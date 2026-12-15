@@ -57,8 +57,8 @@ const MAX_BLOB_BYTES = 1024 * 1024;
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 
-const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.(?:skip\.each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:(?:QUnit\s*\.\s*)?module|QUnit)\s*\.\s*skip\s*\(|(?:xit|xtest|xdescribe)\s*\()/;
-const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite|(?:QUnit\s*\.\s*)?module|QUnit)\s*\.\s*only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
+const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite|module)\s*\.(?:skip\.each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|QUnit\s*\.\s*(?:(?:test|module)\s*\.\s*skip(?:\.each)?|skip)\s*\(|(?:xit|xtest|xdescribe)\s*\()/;
+const JS_ONLY_RE = /(?<![.\w$])(?:(?:(?:it|test|describe|context|suite)\s*\.\s*only(?:\.each)?|QUnit\s*\.\s*(?:(?:test|module)\s*\.\s*)?only(?:\.each)?|(?:fit|fdescribe))\s*\(|module\s*\.\s*only\s*\(\s*(?:\)|0\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b)))/;
 const PY_SKIP_RE = /@\s*pytest\.mark\.skip(?!if\b)(?:\s*\(|\s*$)|(?<![.\w])unittest\.skip(?!If\b|Unless\b)\s*\(/;
 const RUST_IGNORE_RE = /#\[\s*ignore(?:\s*=|\s*\])/;
 const RUST_ALLOW_RE = /#!?\[\s*allow\s*\([^)]*\b(warnings|dead_code)\b[^)]*\)\s*\]/;
@@ -401,7 +401,7 @@ function countTestCases(codeLines: string[], file: string): number {
     : /\.(?:java|kt|swift|php|cs)$/.test(file) ? /@Test\b|^\s*(?:public\s+)?(?:func|void|fun|function)\s+test\w+\s*\(/i
     : file.endsWith('.bats') ? /^\s*@test\b/ : null;
   if (re) { for (const l of codeLines) if (re.test(l)) count++; return count; }
-  for (const l of codeLines) for (const _ of l.matchAll(/(?<![.\w$])(?:QUnit\s*\.\s*(?:test|skip|only)|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if|todo|only|skip))?|xit|xtest|fit)\s*\(/g)) count++;
+  for (const l of codeLines) for (const _ of l.matchAll(/(?<![.\w$])(?:QUnit\s*\.\s*(?:test(?:\.(?:each|skip(?:\.each)?|only(?:\.each)?|todo))?|skip|only)|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if|todo|only|skip))?|xit|xtest|fit)\s*\(/g)) count++;
   return count;
 }
 
@@ -414,8 +414,8 @@ function extractTestNames(rawLines: string[], codeLines: string[], file: string)
     else if (RUST_EXT.test(file) && /#\[(?:\w+::)*test\b/.test(code)) {
       const m = /\bfn\s+(\w+)\s*\(/.exec((codeLines[i + 1] ?? '') + ' ' + (codeLines[i + 2] ?? ''));
       if (m) names.push(m[1]!);
-    } else if (/(?<![.\w$])(?:QUnit\s*\.\s*test|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?)\s*\(/.test(code)) {
-      const m = /(?<![.\w$])(?:QUnit\s*\.\s*test|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?)\s*\(\s*(['"`])([^'"`\n]+)\1/.exec(raw);
+    } else if (/(?<![.\w$])(?:QUnit\s*\.\s*test(?:\.each)?|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?)\s*\(/.test(code)) {
+      const m = /(?<![.\w$])(?:QUnit\s*\.\s*test(?:\.each)?|(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?)\s*\(\s*(['"`])([^'"`\n]+)\1/.exec(raw);
       if (m) names.push(m[2]!.trim());
     }
   }
@@ -465,28 +465,113 @@ function detectLintDisable(commentLine: string, codeLine: string, file: string):
   return null;
 }
 
-interface QUnitBindings { skip: RegExp | null; only: RegExp | null }
+interface QUnitBindings {
+  skipNames: Set<string>;
+  onlyNames: Set<string>;
+  nsNames: Set<string>;
+  moduleNames: Set<string>;
+  testNames: Set<string>;
+  skip: RegExp | null;
+  only: RegExp | null;
+  probeTail: RegExp | null;
+}
+
+const EMPTY_QUNIT_BINDINGS: QUnitBindings = {
+  skipNames: new Set(), onlyNames: new Set(), nsNames: new Set(), moduleNames: new Set(), testNames: new Set(),
+  skip: null, only: null, probeTail: null,
+};
+
+function buildQUnitBindings(
+  skipNames: Set<string>, onlyNames: Set<string>, nsNames: Set<string>, moduleNames: Set<string>, testNames: Set<string>,
+): QUnitBindings {
+  const esc = (names: Set<string>) => [...names].map(n => n.replace(/\$/g, '\\$')).join('|');
+  const skipParts: string[] = [], onlyParts: string[] = [];
+  if (skipNames.size) skipParts.push(`(?:${esc(skipNames)})\\s*\\(`);
+  if (onlyNames.size) onlyParts.push(`(?:${esc(onlyNames)})\\s*\\(`);
+  if (nsNames.size) {
+    const ns = esc(nsNames);
+    skipParts.push(`(?:${ns})\\s*\\.\\s*(?:(?:test|module)\\s*\\.\\s*skip(?:\\.each)?|skip)\\s*\\(`);
+    onlyParts.push(`(?:${ns})\\s*\\.\\s*(?:(?:test|module)\\s*\\.\\s*)?only(?:\\.each)?\\s*\\(`);
+  }
+  if (moduleNames.size) {
+    const mod = esc(moduleNames);
+    skipParts.push(`(?:${mod})\\s*\\.\\s*skip\\s*\\(`);
+    onlyParts.push(`(?:${mod})\\s*\\.\\s*only\\s*\\(`);
+  }
+  if (testNames.size) {
+    const tst = esc(testNames);
+    skipParts.push(`(?:${tst})\\s*\\.\\s*skip(?:\\.each)?\\s*\\(`);
+    onlyParts.push(`(?:${tst})\\s*\\.\\s*only(?:\\.each)?\\s*\\(`);
+  }
+  const allNames = new Set([...skipNames, ...onlyNames, ...nsNames, ...moduleNames, ...testNames]);
+  return {
+    skipNames, onlyNames, nsNames, moduleNames, testNames,
+    skip: skipParts.length ? new RegExp(`(?<![.\\w$])(?:${skipParts.join('|')})`) : null,
+    only: onlyParts.length ? new RegExp(`(?<![.\\w$])(?:${onlyParts.join('|')})`) : null,
+    probeTail: allNames.size ? new RegExp(`(?<![.\\w$])(?:${esc(allNames)})(?:\\s*\\.\\s*(?:test|module))?\\s*$`) : null,
+  };
+}
 
 function collectQUnitBindings(split: { raw: string[]; code: string[]; comments: string[] } | null, file: string): QUnitBindings {
-  if (!split || !JS_EXT.test(file)) return { skip: null, only: null };
+  if (!split || !JS_EXT.test(file)) return EMPTY_QUNIT_BINDINGS;
   const stripped = split.raw.map((r, i) => stripLineComments(r, split.comments[i] ?? '')).join('\n');
+  if (!stripped.includes('qunit')) return EMPTY_QUNIT_BINDINGS;
   const codeText = split.code.join('\n');
-  const skipNames: string[] = [], onlyNames: string[] = [];
-  for (const m of stripped.matchAll(/^\s*import(?:\s+[A-Za-z_$][\w$]*\s*,)?\s*\{([^}{]+)\}\s*from\s*['"](?:qunit|ember-qunit)['"]/gm)) {
+  const skipNames = new Set<string>(), onlyNames = new Set<string>(), nsNames = new Set<string>(), moduleNames = new Set<string>(), testNames = new Set<string>();
+  const importPositions: number[] = [];
+  for (const m of stripped.matchAll(/(?:^|;)[ \t]*import\b/gm)) {
     const impAt = (m.index ?? 0) + m[0].indexOf('import');
-    if (codeText.slice(impAt, impAt + 6) !== 'import') continue;
-    for (const part of m[1]!.split(',')) {
+    if (codeText.slice(impAt, impAt + 6) === 'import') importPositions.push(impAt);
+  }
+  const parseNamedBlock = (inner: string) => {
+    for (const part of inner.split(',')) {
       const cleaned = part.trim();
       if (!cleaned || /^type\s+/.test(cleaned)) continue;
-      const [orig, alias] = cleaned.split(/\s+as\s+/).map(s => s.trim());
-      const local = alias || orig;
-      if (!local || !/^[A-Za-z_$][\w$]*$/.test(local)) continue;
-      if (orig === 'skip') skipNames.push(local.replace(/\$/g, '\\$'));
-      else if (orig === 'only') onlyNames.push(local.replace(/\$/g, '\\$'));
+      const spec = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(cleaned);
+      if (!spec) continue;
+      const orig = spec[1]!, local = spec[2] ?? orig;
+      if (orig === 'skip') skipNames.add(local);
+      else if (orig === 'only') onlyNames.add(local);
+      else if (orig === 'module') moduleNames.add(local);
+      else if (orig === 'test') testNames.add(local);
+      else if (orig === 'default') nsNames.add(local);
     }
+  };
+  for (let i = 0; i < importPositions.length; i++) {
+    const start = importPositions[i]! + 6;
+    const end = i + 1 < importPositions.length ? importPositions[i + 1]! : stripped.length;
+    const rawSlice = stripped.slice(start, end);
+    const semi = rawSlice.indexOf(';');
+    const stmt = semi >= 0 ? rawSlice.slice(0, semi) : rawSlice;
+    if (/^\s*type\b(?!\s*(?:,|from\b))/.test(stmt)) continue;
+    const fromM = /\bfrom\s*['"](?:qunit|ember-qunit)['"]/.exec(stmt);
+    if (!fromM || codeText.slice(start + fromM.index, start + fromM.index + 4) !== 'from') continue;
+    const clause = stmt.slice(0, fromM.index).trim();
+    if (!clause || /[=();'"]/.test(clause)) continue;
+    let rest = clause;
+    const defM = /^([A-Za-z_$][\w$]*)(?:\s*,\s*([\s\S]+))?$/.exec(clause);
+    if (defM) {
+      nsNames.add(defM[1]!);
+      if (!defM[2]) continue;
+      rest = defM[2].trim();
+    }
+    const nsM = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/.exec(rest);
+    if (nsM) { nsNames.add(nsM[1]!); continue; }
+    const braceM = /^\{([^{}]+)\}$/.exec(rest);
+    if (braceM) parseNamedBlock(braceM[1]!);
   }
-  const toCallRe = (names: string[]) => (names.length ? new RegExp(`(?<![.\\w$])(?:${names.join('|')})\\s*\\(`) : null);
-  return { skip: toCallRe(skipNames), only: toCallRe(onlyNames) };
+  return buildQUnitBindings(skipNames, onlyNames, nsNames, moduleNames, testNames);
+}
+
+function diffQUnitBindings(after: QUnitBindings, base: QUnitBindings): QUnitBindings {
+  const onlyNew = (a: Set<string>, b: Set<string>) => new Set([...a].filter(x => !b.has(x)));
+  return buildQUnitBindings(
+    onlyNew(after.skipNames, base.skipNames),
+    onlyNew(after.onlyNames, base.onlyNames),
+    onlyNew(after.nsNames, base.nsNames),
+    onlyNew(after.moduleNames, base.moduleNames),
+    onlyNew(after.testNames, base.testNames),
+  );
 }
 
 function detectSkipOrOnly(codeLine: string, file: string, qunit?: QUnitBindings): { rule: 'test-skip' | 'test-only'; token: string } | null {
@@ -685,6 +770,7 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
     : diff ? [...diff.addedLines.entries()] : (t.status === 'A' && split ? split.raw.map((r, i): [number, string] => [i + 1, r]) : []);
   if (!addedEntries.length) return;
   const qunit = isTest ? collectQUnitBindings(split, file) : undefined;
+  const reportedSkipLines = new Set<number>();
   for (const [n, diffRaw] of addedEntries) {
     const fallback = split ? null : splitCodeAndComments(diffRaw, file);
     const codeLine = split ? (split.code[n - 1] ?? '') : (fallback!.code[0] ?? '');
@@ -694,11 +780,19 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
       let probe = codeLine;
       if (split && JS_EXT.test(file)) {
         const nextAdded = diff ? diff.addedLines.has(n + 1) : true;
-        if (/^\s*(?:\.(?:module\s*\.\s*)?(?:skip|only|todo|skipIf|if)\b|\()/.test(codeLine)) probe = `${split.code[n - 2] ?? ''} ${codeLine}`;
-        else if (!nextAdded && /(?:\b(?:it|test|describe|context|suite|module|QUnit)|\.(?:skip|only|todo|skipIf|if))\s*$/.test(codeLine)) probe = `${codeLine} ${split.code[n] ?? ''}`;
+        if (/^\s*(?:\.(?:(?:test|module)\s*\.\s*)?(?:skip|only|todo|skipIf|if|each)\b|\()/.test(codeLine)) {
+          const prev = split.code[n - 2] ?? '';
+          probe = /^\s*\.(?:test|module)\s*$/.test(prev) ? `${split.code[n - 3] ?? ''} ${prev} ${codeLine}` : `${prev} ${codeLine}`;
+        } else if (!nextAdded && (/(?:(?:\b(?:it|test|describe|context|suite|module|QUnit))(?:\s*\.\s*(?:test|module))?|\.(?:skip|only|todo|skipIf|if))\s*$/.test(codeLine) || qunit?.probeTail?.test(codeLine))) {
+          const next = split.code[n] ?? '';
+          probe = /^\s*\.(?:test|module)\s*$/.test(next) ? `${codeLine} ${next} ${split.code[n + 1] ?? ''}` : `${codeLine} ${next}`;
+        }
       }
       const skipHit = detectSkipOrOnly(probe, file, qunit);
-      if (skipHit && (isTest || skipHit.token === '#[ignore]')) findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: n, detail: `added unconditional ${skipHit.token}` });
+      if (skipHit && (isTest || skipHit.token === '#[ignore]')) {
+        reportedSkipLines.add(n);
+        findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: n, detail: `added unconditional ${skipHit.token}` });
+      }
     }
     if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
     const lintHit = detectLintDisable(commentLine, codeLine, file);
@@ -708,6 +802,33 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
         waived.push({ category: 'lint-disable', rule: 'lint-disable', severity: 'fail', file, line: n, detail: `added ${lintHit}`, waived: { marker: 'diff-guard-ok', reason: w.reason } });
         explain.push(`diff-guard: ${file}:${n} ${lintHit} waived: ${w.reason}`);
       } else findings.push({ category: 'lint-disable', rule: 'lint-disable', severity: 'fail', file, line: n, detail: `added ${lintHit}${w ? ' (diff-guard-ok needs a reason >=10 chars)' : ''}` });
+    }
+  }
+  if (isTest && split && qunit && (qunit.skip || qunit.only) && t.status !== 'A' && !enteredScope) {
+    const baseKey = oldFile || file;
+    const baseText = input.baseFiles.get(baseKey);
+    if (baseText !== undefined || addedEntries.some(([, raw]) => raw.includes('qunit'))) {
+      const baseSplit = baseText !== undefined ? getSplit(idx.splitCache, 'base:' + baseKey, baseText, baseKey) : null;
+      const baseQunit = collectQUnitBindings(baseSplit, baseKey);
+      const newlyBound = diffQUnitBindings(qunit, baseQunit);
+      if (newlyBound.skip || newlyBound.only) {
+        for (let i = 0; i < split.code.length; i++) {
+          if (reportedSkipLines.has(i + 1)) continue;
+          const line = split.code[i] ?? '';
+          const next = split.code[i + 1] ?? '';
+          const probe = newlyBound.probeTail?.test(line)
+            ? (/^\s*\.(?:test|module)\s*$/.test(next) ? `${line} ${next} ${split.code[i + 2] ?? ''}` : `${line} ${next}`)
+            : line;
+          const oM = newlyBound.only?.exec(probe);
+          const sM = oM ? null : newlyBound.skip?.exec(probe);
+          const hit = oM ? { rule: 'test-only' as const, token: oM[0].trim() }
+            : sM ? { rule: 'test-skip' as const, token: sM[0].trim() } : null;
+          if (hit && !detectSkipOrOnly(probe, file, baseQunit)) {
+            reportedSkipLines.add(i + 1);
+            findings.push({ category: 'test-hollowing', rule: hit.rule, severity: 'fail', file, line: i + 1, detail: `added unconditional ${hit.token}` });
+          }
+        }
+      }
     }
   }
 }

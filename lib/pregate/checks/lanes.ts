@@ -166,7 +166,7 @@ function hasVitestOrJest(pkg: PackageJson): boolean {
 function hasClassicEmberDeps(pkg: PackageJson): boolean {
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
-  return Boolean(deps['ember-qunit'] || deps['ember-cli'] || deps['ember-mocha'] || /\bember[ \t]+(?:test|exam)(?=$|[\s;&|)])/.test(script));
+  return Boolean(deps['ember-qunit'] || deps['ember-cli'] || deps['ember-mocha'] || /\bember[ \t]+(?:test|exam)(?=$|[\s"'`;|&)])/i.test(script));
 }
 
 /** Whether `dir` or an ancestor up to the repo root belongs to a classic Ember package without a nearer or co-located vitest/jest runner. */

@@ -11,6 +11,7 @@ import {
   parseUnifiedDiff,
   type DiffGuardInput,
 } from '../lib/pregate/checks/diff-guard';
+import { commandSet } from '../lib/checks';
 import { detectRunner, planRuns } from '../lib/pregate/checks/lanes';
 import { DEFAULT_CONFIG } from '../lib/pregate/config';
 import { buildGraph, isTestFile, testsFor } from '../lib/pregate/import-graph';
@@ -116,6 +117,8 @@ describe('Ember *-test.* recognition (import-graph)', () => {
       // Strict exclusions: fixtures, __fixtures__, __snapshots__, dummy/app
       'test/fixtures/foo-test.js',
       'tests/fixtures/ember/bar-test.ts',
+      'tests/testdata/foo-test.js',
+      'tests/golden/bar-test.ts',
       'tests/__fixtures__/foo-test.js',
       'tests/__snapshots__/foo-test.js',
       'tests/dummy/app/components/speed-test.js',
@@ -352,6 +355,61 @@ describe('Classic-Ember runner safety (lanes)', () => {
     expect(detectRunner(ctx, ['test/plain.test.js'])).toBe('node --test {files}');
     expect(detectRunner(ctx, ['test/plain.test.ts'])).toBe('bun test {files}');
   });
+
+  test('guards scripts.test ember test/exam fallback (including quoted commands) without over-matching', () => {
+    const quotedRepo = makeFixtureRepo({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'script-ember', scripts: { test: 'concurrently "ember test" "npm run lint"' } }) + '\n',
+        'tests/unit/a-test.js': "import { test } from 'qunit';\n",
+      },
+    });
+    repos.push(quotedRepo);
+    expect(detectRunner(makeCtx(quotedRepo), ['tests/unit/a-test.js'])).toBeNull();
+
+    const singleQuotedRepo = makeFixtureRepo({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'script-exam', scripts: { test: "sh -c 'ember exam'" } }) + '\n',
+        'tests/unit/a-test.js': "import { test } from 'qunit';\n",
+      },
+    });
+    repos.push(singleQuotedRepo);
+    expect(detectRunner(makeCtx(singleQuotedRepo), ['tests/unit/a-test.js'])).toBeNull();
+
+    const nonEmberScriptRepo = makeFixtureRepo({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'not-ember', scripts: { test: 'node --test && echo "ember test-helper"' } }) + '\n',
+        'test/a.test.js': 'console.log(1);\n',
+      },
+    });
+    repos.push(nonEmberScriptRepo);
+    expect(detectRunner(makeCtx(nonEmberScriptRepo), ['test/a.test.js'])).toBe('node --test {files}');
+  });
+
+  test('commandSet trust hash invalidates when classic Ember guard deps change and stays stable for non-Ember repos', () => {
+    const repo = makeFixtureRepo({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'ember-trust', devDependencies: { 'ember-qunit': '^8.0.0' } }) + '\n',
+        'tests/unit/a-test.js': "import { test } from 'qunit';\n",
+      },
+    });
+    repos.push(repo);
+
+    const beforeHash = commandSet(repo.work, [], { runner: null, selection: {} });
+    expect(detectRunner(makeCtx(repo), ['tests/unit/a-test.js'])).toBeNull();
+
+    fs.writeFileSync(path.join(repo.work, 'package.json'), JSON.stringify({ name: 'ember-trust', devDependencies: {} }) + '\n');
+    const afterHash = commandSet(repo.work, [], { runner: null, selection: {} });
+    expect(afterHash).not.toBe(beforeHash);
+    expect(detectRunner(makeCtx(repo), ['tests/unit/a-test.js'])).toBe('node --test {files}');
+
+    // Adding an unrelated non-runner dep keeps the trust hash unchanged
+    fs.writeFileSync(path.join(repo.work, 'package.json'), JSON.stringify({ name: 'ember-trust', devDependencies: { lodash: '^4.17.21' } }) + '\n');
+    expect(commandSet(repo.work, [], { runner: null, selection: {} })).toBe(afterHash);
+  });
 });
 
 describe('Ember workflow commands & literal paths (workflows)', () => {
@@ -483,6 +541,29 @@ describe('Testem TAP summary parsing (summary)', () => {
     expect(parseSummary(multiPartition, 'npx ember exam --split=2')).toEqual({
       executed: 4,
       skipped: 1,
+      failed: 1,
+    });
+
+    // Compound runner combining another recognized runner with ember test/exam keeps Testem counts
+    const compound = [
+      ' Test Files  1 passed (1)',
+      '      Tests  3 passed (3)',
+      '1..2',
+      'ok 1 Chrome - passes',
+      'not ok 2 Chrome - fails',
+      '# tests 2',
+      '# pass  1',
+      '# skip  0',
+      '# fail  1',
+    ].join('\n');
+    expect(parseSummary(compound, 'vitest run && ember test')).toEqual({
+      executed: 5,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(parseSummary(compound, 'vitest run && npx ember exam --split=2')).toEqual({
+      executed: 5,
+      skipped: 0,
       failed: 1,
     });
   });
@@ -617,6 +698,61 @@ describe('diff-guard Ember testStem and QUnit skip/only support', () => {
         content: "import QUnit, { skip } from 'qunit';\nskip('renders', function (assert) { assert.ok(x); });\n",
         rule: 'test-skip',
       },
+      {
+        name: 'QUnit.test.skip',
+        content: "QUnit.test.skip('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-skip',
+      },
+      {
+        name: 'QUnit.test.only',
+        content: "QUnit.test.only('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-only',
+      },
+      {
+        name: 'QUnit.test.skip.each',
+        content: "QUnit.test.skip.each('cases', [1], function (assert) { assert.ok(x); });\n",
+        rule: 'test-skip',
+      },
+      {
+        name: 'QUnit.test.only.each',
+        content: "QUnit.test.only.each('cases', [1], function (assert) { assert.ok(x); });\n",
+        rule: 'test-only',
+      },
+      {
+        name: 'semicolon-chained qunit import',
+        content: "import { module } from 'qunit'; import { skip } from 'qunit';\nskip('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-skip',
+      },
+      {
+        name: 'default qunit alias Q.skip',
+        content: "import Q from 'qunit';\nQ.skip('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-skip',
+      },
+      {
+        name: 'default qunit alias Q.module.only',
+        content: "import Q, { test } from 'qunit';\nQ.module.only('Unit', function () {});\n",
+        rule: 'test-only',
+      },
+      {
+        name: 'namespace qunit alias Q.test.skip',
+        content: "import * as Q from 'qunit';\nQ.test.skip('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-skip',
+      },
+      {
+        name: 'aliased module.skip from qunit',
+        content: "import { module as m } from 'qunit';\nm.skip('Unit', function () {});\n",
+        rule: 'test-skip',
+      },
+      {
+        name: 'aliased test.only from ember-qunit',
+        content: "import { test as t } from 'ember-qunit';\nt.only('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-only',
+      },
+      {
+        name: '3-line multiline QUnit.test.skip',
+        content: "QUnit\n  .test\n  .skip('renders', function (assert) { assert.ok(x); });\n",
+        rule: 'test-skip',
+      },
     ];
 
     for (const c of cases) {
@@ -653,6 +789,9 @@ describe('diff-guard Ember testStem and QUnit skip/only support', () => {
       '  expect(only([1, 2])).toBe(1);',
       '  expect(other.module.skip(1)).toBe(1);',
       '  expect(myQUnit.only(1)).toBe(1);',
+      '  const module = { skip: (n: number) => n, only: (n: number) => n };',
+      '  expect(module.skip(4)).toBe(4);',
+      '  expect(module.only(4)).toBe(4);',
       '  expect(sample.length).toBeGreaterThan(0);',
       '});',
       '',
@@ -703,8 +842,95 @@ describe('diff-guard Ember testStem and QUnit skip/only support', () => {
     );
     expect(emptyRes.findings.map(f => f.rule)).toContain('empty-test-body');
 
-    // Linear-time guard against pathological unclosed import clauses
-    const pathological = 'import {\n'.repeat(10_000) + "test('ok', () => { expect(val()).toBe(1); });\n";
+    // QUnit.test.each deletion is counted as a real test file deletion
+    const qEach = "QUnit.test.each('matrix', [1, 2], function (assert, v) { assert.ok(v > 0); });\n";
+    const eachDel = analyzeDiffGuard(
+      dgInput({
+        touched: [{ status: 'D', path: 'tests/unit/matrix-test.js' }],
+        baseFiles: { 'tests/unit/matrix-test.js': qEach },
+      }),
+    );
+    expect(eachDel.findings.map(f => f.rule)).toEqual(['deleted-test-file']);
+
+    // Editing only the QUnit import to alias skip/only as test catches pre-existing untouched calls
+    const baseSkipAlias = "import { module, test } from 'qunit';\ntest('a', (a) => a.ok(x));\n";
+    const afterSkipAlias = "import { module, skip as test } from 'qunit';\ntest('a', (a) => a.ok(x));\n";
+    const aliasDiff = [
+      'diff --git a/tests/unit/alias-test.js b/tests/unit/alias-test.js',
+      '--- a/tests/unit/alias-test.js',
+      '+++ b/tests/unit/alias-test.js',
+      '@@ -1 +1 @@',
+      '-' + baseSkipAlias.split('\n')[0],
+      '+' + afterSkipAlias.split('\n')[0],
+      '',
+    ].join('\n');
+    const aliasRes = analyzeDiffGuard(
+      dgInput({
+        touched: [{ status: 'M', path: 'tests/unit/alias-test.js' }],
+        baseFiles: { 'tests/unit/alias-test.js': baseSkipAlias },
+        afterFiles: { 'tests/unit/alias-test.js': afterSkipAlias },
+        diff: aliasDiff,
+      }),
+    );
+    expect(aliasRes.findings.map(f => f.rule)).toContain('test-skip');
+
+    // Editing only the callee line of a multiline imported skip call is caught
+    const baseMulti = "import { skip, test } from 'qunit';\ntest\n('a', (a) => a.ok(x));\n";
+    const afterMulti = "import { skip, test } from 'qunit';\nskip\n('a', (a) => a.ok(x));\n";
+    const multiDiff = [
+      'diff --git a/tests/unit/multi-test.js b/tests/unit/multi-test.js',
+      '--- a/tests/unit/multi-test.js',
+      '+++ b/tests/unit/multi-test.js',
+      '@@ -2 +2 @@',
+      '-test',
+      '+skip',
+      '',
+    ].join('\n');
+    const multiRes = analyzeDiffGuard(
+      dgInput({
+        touched: [{ status: 'M', path: 'tests/unit/multi-test.js' }],
+        baseFiles: { 'tests/unit/multi-test.js': baseMulti },
+        afterFiles: { 'tests/unit/multi-test.js': afterMulti },
+        diff: multiDiff,
+      }),
+    );
+    expect(multiRes.findings.map(f => f.rule)).toContain('test-skip');
+
+    // Pre-existing unchanged skip import is NOT flagged on unrelated edits
+    const preSkipBase = "import { skip, test } from 'qunit';\nskip('legacy', (a) => a.ok(x));\ntest('a', (a) => a.ok(x));\n";
+    const preSkipAfter = "import { skip, test } from 'qunit';\nskip('legacy', (a) => a.ok(x));\ntest('a', (a) => a.ok(y));\n";
+    const preSkipDiff = [
+      'diff --git a/tests/unit/preskip-test.js b/tests/unit/preskip-test.js',
+      '--- a/tests/unit/preskip-test.js',
+      '+++ b/tests/unit/preskip-test.js',
+      '@@ -3 +3 @@',
+      "-test('a', (a) => a.ok(x));",
+      "+test('a', (a) => a.ok(y));",
+      '',
+    ].join('\n');
+    const preSkipRes = analyzeDiffGuard(
+      dgInput({
+        touched: [{ status: 'M', path: 'tests/unit/preskip-test.js' }],
+        baseFiles: { 'tests/unit/preskip-test.js': preSkipBase },
+        afterFiles: { 'tests/unit/preskip-test.js': preSkipAfter },
+        diff: preSkipDiff,
+      }),
+    );
+    expect(preSkipRes.findings).toEqual([]);
+
+    // Linear-time guards against pathological blank/comment lines and unclosed import clauses
+    const blankComments = ' // x\n'.repeat(40_000) + "import { a } from 'qunit';\n";
+    const tBlank = performance.now();
+    const blankRes = analyzeDiffGuard(
+      dgInput({
+        touched: [{ status: 'A', path: 'tests/unit/blank-perf-test.js' }],
+        afterFiles: { 'tests/unit/blank-perf-test.js': blankComments },
+      }),
+    );
+    expect(performance.now() - tBlank).toBeLessThan(300);
+    expect(blankRes.findings).toEqual([]);
+
+    const pathological = 'import {\n'.repeat(10_000) + "import { test } from 'qunit';\ntest('ok', (a) => a.ok(val()));\n";
     const t0 = performance.now();
     const pathRes = analyzeDiffGuard(
       dgInput({

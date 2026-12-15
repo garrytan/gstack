@@ -79,7 +79,7 @@ const DEVICE_TEST_DIR = /(?:^|\/)(?:integration_test|test_driver)\//;
 export function isDeviceDart(rel: string): boolean { return rel.endsWith('.dart') && DEVICE_TEST_DIR.test(rel); }
 /** Ember-style `*-test.{js,ts,jsx,tsx,mjs,cjs,mts,cts}` under `test/` or `tests/`, excluding fixture, snapshot, and addon dummy-app trees. */
 const EMBER_TEST_DIR = /(?:^|\/)tests?\//;
-const EMBER_TEST_EXCLUDED = /(?:^|\/)(?:fixtures|__fixtures__|__snapshots__|dummy\/app)\//;
+const EMBER_TEST_EXCLUDED = /(?:^|\/)(?:fixtures|__fixtures__|testdata|golden|__snapshots__|dummy\/app)\//;
 const EMBER_TEST_BASE = /^[^/]+-test\.(?:[cm]?[jt]s|[jt]sx)$/;
 export function isEmberTestFile(rel: string): boolean {
   const slash = rel.lastIndexOf('/');

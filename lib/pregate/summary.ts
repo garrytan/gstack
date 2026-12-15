@@ -213,7 +213,7 @@ export function parseSummary(raw: string, runner = ''): RunnerSummary {
   if (dartRun) { const d = parseDart(output); if (d) return d; }
   const named = [
     [/(?<![\w-])bun\s+test(?![\w-])/.test(runner), parseBun],
-    [/(?<![\w-])node\s+--test(?![\w-])/.test(runner), parseNode],
+    [/(?<![\w-])(?:node\s+--test|ember[ \t]+(?:test|exam))(?![\w-])/.test(runner), parseNode],
     [/(?<![\w-])pytest(?![\w-])/.test(runner), parsePytest],
     [/(?<![\w-])vitest(?![\w-])/.test(runner), parseVitest],
     [/(?<![\w-])jest(?![\w-])/.test(runner), parseJest],
