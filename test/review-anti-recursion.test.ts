@@ -682,7 +682,12 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['standalone spawned after mid-paragraph non-interrupting 2. fence line', 'Intro\n2. ```bash\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['standalone spawned after hard line breaks', 'Intro  \n`SESSION_KIND: spawned`\n' + jsonTail + '\n'],
       ['standalone spawned after backslash line break', 'Intro\\\n`SESSION_KIND: spawned`\n' + jsonTail + '\n'],
-      ['standalone spawned when output also contains internal sentinel prefix', 'GSTACKSESSIONKIND\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned when output contains internal sentinel prefix and numeric collisions', 'GSTACKSESSIONKIND0\nGSTACKSESSIONKIND00\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned between tilde shell path and JSON HEAD~1', 'Ran ~/.claude/skills/gstack/bin/gstack-skill-start --skill document-release\nSESSION_KIND: spawned\n' + JSON.stringify({ ...okResult, decisions: ['Checked diff against HEAD~1'] }) + '\n'],
+      ['standalone spawned between tilde shell path and prose HEAD~1', 'Ran ~/.claude/skills/gstack/bin/gstack-skill-start --skill document-release\n`SESSION_KIND: spawned`\nDiff against HEAD~1\n' + jsonTail + '\n'],
+      ['standalone spawned between docs/*.md glob and JSON docs/*.md', 'Checked docs/*.md\nSESSION_KIND: spawned\n' + JSON.stringify({ ...okResult, documentation_section: '**Status:** current — verified docs/*.md.' }) + '\n'],
+      ['standalone spawned inside raw gstack-skill-start stdout with underscores', 'BRANCH: feat/_internal\nSESSION_KIND: spawned\nSTATE_ROOT: /tmp/test_/.gstack\n' + jsonTail + '\n'],
+      ['standalone spawned after odd backtick line before JSON containing backticks', 'Note: odd ` tick\nSESSION_KIND: spawned\n' + JSON.stringify({ ...okResult, documentation_section: 'Updated `README.md`.' }) + '\n'],
     ];
     for (const [label, raw] of accepted) {
       expect(broadCompletionBlockReason(raw, okResult), label).toBeNull();
@@ -734,10 +739,11 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['multi-line double-backtick span wrapping backticked marker', '``\n`SESSION_KIND: spawned`\n``\n' + jsonTail + '\n'],
       ['multi-line single-backtick span wrapping backticked marker', '`\n`SESSION_KIND: spawned`\n`\n' + jsonTail + '\n'],
       ['unclosed single-backtick before backticked marker', 'foo `\n`SESSION_KIND: spawned`\n' + jsonTail + '\n'],
-      ['multi-line emphasis wrapping marker', '*foo\nSESSION_KIND: spawned\nbar*\n' + jsonTail + '\n'],
-      ['multi-line strong wrapping marker', '**foo\nSESSION_KIND: spawned\nbar**\n' + jsonTail + '\n'],
-      ['multi-line strikethrough wrapping marker', '~~foo\nSESSION_KIND: spawned\nbar~~\n' + jsonTail + '\n'],
-      ['multi-line link text wrapping marker', '[foo\nSESSION_KIND: spawned\nbar](https://example.com)\n' + jsonTail + '\n'],
+      ['single-line emphasis wrapping marker', '*SESSION_KIND: spawned*\n' + jsonTail + '\n'],
+      ['single-line strong wrapping marker', '**SESSION_KIND: spawned**\n' + jsonTail + '\n'],
+      ['single-line strikethrough wrapping marker', '~~SESSION_KIND: spawned~~\n' + jsonTail + '\n'],
+      ['single-line link wrapping marker', '[SESSION_KIND: spawned](https://example.com)\n' + jsonTail + '\n'],
+      ['single-line image wrapping marker', '![SESSION_KIND: spawned](https://example.com/x.png)\n' + jsonTail + '\n'],
       ['multi-line link title wrapping marker', '[foo](https://example.com "\nSESSION_KIND: spawned\n")\n' + jsonTail + '\n'],
       ['ATX heading', '# SESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['Setext H1 heading', 'SESSION_KIND: spawned\n===\n' + jsonTail + '\n'],
@@ -801,11 +807,17 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['backticked spawned then backticked headless', '`SESSION_KIND: spawned`\n`SESSION_KIND: headless`\n' + jsonTail + '\n'],
       ['spawned then interactive with unknown-kind suffix', "SESSION_KIND: spawned\nSESSION_KIND: interactive (unknown kind 'robot')\n" + jsonTail + '\n'],
       ['link-ref-like prefix does not hide conflicting interactive marker', '[label]:\nSESSION_KIND: interactive\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['tilde shell path and HEAD~1 do not hide conflicting interactive marker', 'Ran ~/.claude/skills/gstack/bin/gstack-skill-start --skill document-release\nSESSION_KIND: interactive\nDiff against HEAD~1\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['underscored skill-start stdout lines do not hide conflicting interactive marker', 'BRANCH: feat/_internal\nSESSION_KIND: interactive\nSTATE_ROOT: /tmp/test_/.gstack\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
     ];
     for (const [label, raw] of rejectedConflict) {
       const reason = broadCompletionBlockReason(raw, okResult);
       expect(reason, label).toContain('conflicting non-spawned marker');
     }
+
+    // Linear sentinel sizing: long sentinel-prefix runs plus many SESSION_KIND lines do not amplify memory
+    const dosPayload = 'GSTACKSESSIONKIND' + 'X'.repeat(50_000) + '\n' + 'SESSION_KIND: spawned\n'.repeat(2_000) + jsonTail + '\n';
+    expect(broadCompletionBlockReason(dosPayload, okResult)).toBeNull();
 
     // Empty preflight-blocked result still rejected even with valid backticked standalone marker
     expect(broadCompletionBlockReason('`SESSION_KIND: spawned`\n' + jsonTail + '\n', {

@@ -268,26 +268,48 @@ export function protectedDocsEdits(paths: readonly string[]): string[] {
 
 const SESSION_KIND_STANDALONE_RE = /^( {0,3})(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\2[ \t]*$/;
 
+function isJsonObjectLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Extract unique standalone `SESSION_KIND: <kind>` markers (bare or single-backticked, with optional
  * `gstack-skill-start` unknown-kind note) via Bun's built-in CommonMark engine (`Bun.markdown.render`),
- * skipping fenced/indented code blocks, blockquotes, HTML blocks, headings, multiline code spans,
- * inline formatting, and inline prose.
+ * skipping the trailing JSON result line, fenced/indented code blocks, blockquotes, HTML blocks,
+ * headings, multiline code spans, and inline prose.
  */
 function extractStandaloneSessionKinds(rawOutput: string): string[] {
   const normalized = rawOutput.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]!.trim()) continue;
+    if (isJsonObjectLine(lines[i]!)) lines[i] = '';
+    break;
+  }
   const rawMatches: Array<{ idx: number; indent: string; tick: string; kind: string }> = [];
   for (let i = 0; i < lines.length; i++) {
     const m = SESSION_KIND_STANDALONE_RE.exec(lines[i]!);
     if (m) rawMatches.push({ idx: i, indent: m[1]!, tick: m[2]!, kind: m[3]! });
   }
   if (rawMatches.length === 0) return [];
-  let maxX = -1;
-  for (const m of normalized.matchAll(/GSTACKSESSIONKIND(X*)/g)) {
-    if (m[1]!.length > maxX) maxX = m[1]!.length;
+  let tok = 'GSTACKSESSIONKIND0';
+  if (normalized.includes('GSTACKSESSIONKIND')) {
+    const used = new Set<number>();
+    for (const m of normalized.matchAll(/GSTACKSESSIONKIND(\d+)/g)) {
+      const n = Number(m[1]);
+      if (Number.isSafeInteger(n)) used.add(n);
+    }
+    let nextId = 0;
+    while (used.has(nextId)) nextId++;
+    tok = `GSTACKSESSIONKIND${nextId}`;
   }
-  const tok = `GSTACKSESSIONKIND${'X'.repeat(maxX + 1)}`;
   const candidates = new Map<string, string>();
   for (const { idx, indent, tick, kind } of rawMatches) {
     const expected = tick ? `\x01${tok}: L${idx}Z\x01` : `${tok}: L${idx}Z`;
@@ -307,13 +329,8 @@ function extractStandaloneSessionKinds(rawOutput: string): string[] {
       html: () => '\x00',
       heading: () => '',
       hr: () => '',
-      strong: () => '\x00',
-      emphasis: () => '\x00',
-      strikethrough: () => '\x00',
-      link: () => '\x00',
-      image: () => '\x00',
     },
-    { tables: false },
+    { tables: false, strikethrough: false },
   );
   const markers: string[] = [];
   for (const line of rendered.split('\n')) {
