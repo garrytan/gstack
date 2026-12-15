@@ -25,9 +25,9 @@ const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
 const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit']);
 const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
-const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed', 'restored']);
+const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);
 const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
-const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'restored', 'closed']);
+const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 const DERIVED_COMPARE_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
 const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/;
@@ -62,9 +62,11 @@ const commitTouchedFiles = (repoRoot: string, commit: string): string[] | null =
   const out = git(repoRoot, ['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', '--no-renames', '--root', '--end-of-options', commit]);
   return out === null ? null : out.split('\0').filter(Boolean);
 };
-const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.filter((f: unknown) => !!f && typeof f === 'object') : []);
+const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.filter((f: unknown) => !!f && typeof f === 'object' && !Array.isArray(f)) : []);
 const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
 const isRank4 = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
+const isKnownBelowFloorSeverity = (s: unknown): boolean =>
+  typeof s === 'string' && /^(?:high|p1|medium|p2|informational|low|p3|fixable|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 const isZeroCount = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v === 0);
 const isNonNegFinite = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
 const isGateFinding = (f: Row): boolean =>
@@ -151,25 +153,28 @@ function isOpenFindingItem(f: Row, gateDispositions?: ReadonlySet<string>, getOu
     if (isVerifiedOutsideDeferred(f, getOutsideDiff())) return false;
   }
   const rank4 = isRank4(f.severity);
-  if (f.blocking !== true && (f.blocking === false || f.advisory === true) && !rank4) return false;
+  const belowFloor = (f.blocking === false && !rank4) || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity));
   if (act) {
     if (CLOSED_ACTIONS.has(act)) return false;
-    if (BELOW_FLOOR_ACTIONS.has(act)) return f.blocking === true || rank4;
+    if (BELOW_FLOOR_ACTIONS.has(act)) return !belowFloor;
     return true;
   }
   if (disp) {
     if (CLOSED_DERIVED.has(disp)) return false;
-    if (BELOW_FLOOR_ACTIONS.has(disp)) return f.blocking === true || rank4;
+    if (BELOW_FLOOR_ACTIONS.has(disp)) return !belowFloor;
     return true;
   }
   if (st) return !CLOSED_DERIVED.has(st);
-  return (f.severity !== undefined || f.blocking !== undefined) ? (f.blocking === true || rank4) : true;
+  return !belowFloor;
 }
 
 function hasNumericUnfixedFindings(r: Row): boolean {
-  if (typeof r.findings !== 'number' || !Number.isFinite(r.findings) || r.findings <= 0) return false;
-  const fixed = r.findings_fixed === undefined || r.findings_fixed === null ? 0 : Number(r.findings_fixed);
-  return !Number.isFinite(fixed) || r.findings > fixed;
+  if (typeof r.findings !== 'number') return false;
+  if (!Number.isFinite(r.findings) || r.findings < 0) return true;
+  if (r.findings === 0) return false;
+  if (r.findings_fixed === undefined || r.findings_fixed === null) return true;
+  if (typeof r.findings_fixed !== 'number' || !Number.isFinite(r.findings_fixed) || r.findings_fixed < 0) return true;
+  return r.findings > r.findings_fixed;
 }
 
 /** Fail-closed verification of a derived --findings file so autoplan dispositions cannot mask unfixed blockers. */
@@ -179,7 +184,7 @@ function derivedFindingsOpenOrUnreadable(r: Row, getOutsideDiff?: OutsideDiffPro
   try { read = readJsonl(r.findings_file); }
   catch { return true; }
   if (read.errors.length > 0) return true;
-  const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object');
+  const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object' && !Array.isArray(f));
   if (rows.length !== read.rows.length) return true;
   const stamped = rows.map(f => (isGateFinding(f) ? { ...f, action: 'open' } : f));
   const derived = deriveReviewStatus(stamped);
@@ -192,16 +197,15 @@ function derivedFindingsOpenOrUnreadable(r: Row, getOutsideDiff?: OutsideDiffPro
 
 function rowHasOpenBlocker(r: Row, getOutsideDiff?: OutsideDiffProvider): boolean {
   if (r.findings_unread) return true;
+  if (r.findings !== undefined && r.findings !== null && typeof r.findings !== 'number' && !Array.isArray(r.findings)) return true;
+  if (Array.isArray(r.findings) && r.findings.some((f: unknown) => !f || typeof f !== 'object' || Array.isArray(f))) return true;
   const findings = findingsOf(r);
   const ownFindings = typeof r.findings_from === 'string' ? [] : findings;
   const gateDisps = Array.isArray(r.gate_dispositions)
     ? new Set(r.gate_dispositions.filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0).map(d => d.trim()))
     : undefined;
   if (findings.some(f => isOpenFindingItem(f, gateDisps, getOutsideDiff))) return true;
-  if (r.findings_open !== undefined && r.findings_open !== null) {
-    const n = Number(r.findings_open);
-    if (!Number.isFinite(n) || n > 0) return true;
-  }
+  if (!isNonNegFinite(r.findings_open) || (typeof r.findings_open === 'number' && r.findings_open > 0)) return true;
   if (hasNumericUnfixedFindings(r)) return true;
   for (const v of [r.issues_found, r.critical, r.findings_total, r.findings_resolved, r.unresolved, r.critical_gaps]) {
     if (!isNonNegFinite(v)) return true;
@@ -432,10 +436,13 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
     const after = Math.max(...raised.map(x => rowTime(x.r)));
     if (!Number.isFinite(after)) return [];
     const traceFp = isSec ? `${targetFile}:${m[2]}:check` : `${targetFile}:${m[2]}:${m[3]}`;
-    const guardedPaths = new Set<string>([targetFile, ...collectFindingPaths(fp, raised)]);
+    const baseGuardedPaths = new Set<string>([targetFile, ...collectFindingPaths(fp, raised)]);
     const touched = (git(repoRoot, ['--literal-pathspecs', 'log', '--no-merges', '--format=%H', '--end-of-options', `${baseRef}..${head}`, '--', targetFile]) ?? '')
       .split('\n').map(c => c.trim()).filter(c => SHA.test(c));
     for (const fix of touched.filter(c => at.every(a => !ancestor(repoRoot, c, a)) && ancestor(repoRoot, newest, c) && traceFinding(repoRoot, traceFp, newest, c) === 'changed')) {
+      const commitFiles = commitTouchedFiles(repoRoot, fix);
+      if (commitFiles === null) continue;
+      const guardedPaths = new Set<string>([...baseGuardedPaths, ...commitFiles]);
       const review = cleanReviewOf(
         repoRoot,
         o.rows,

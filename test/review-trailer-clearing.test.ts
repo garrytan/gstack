@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchRoundsPath, recordBranchStop } from '../lib/branch-review-rounds';
 import { checkReviewSummary } from '../lib/review-eligibility';
+import { prOutsideDiffChecker } from '../lib/review-outside-defer';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
 import { securityFingerprints } from '../lib/security-findings';
@@ -1071,6 +1072,161 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     expect(clearByReview(gCol.f.work, {
       head: colFixHead, baseRef: 'origin/main', rows: [...colRows, dateOnlyLateRow], open: [{ id: ID, fingerprint: FP }],
     })).toEqual([]);
+  });
+
+  // Value: protects=Pass 1 review fixes (non-gate restored blocking, clearByReview companion-file stability,
+  //   unclassified/unknown-severity fail-closed, malformed findings & findings_open fail-closed, and prOutsideDiffChecker
+  //   targetHead + strict commit validation); fails_when=any fail-open regression clears blockers or skips diff checks;
+  //   seam=lib/review-trailer-clearing.ts and lib/review-outside-defer.ts
+  test('Pass 1 security fixes: non-gate restored, companion fix files, unclassified severities, malformed rows, and prOutsideDiffChecker targetHead/commit', () => {
+    // 1. Non-gate finding with action/disposition/status='restored' stays OPEN and blocks clearByReview and clearByTrailer.
+    const gRest = raised({ 'src/x.ts': 'export const x = 2;\n' }, blocker);
+    gRest.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    gRest.f.git('add', '-A');
+    gRest.f.git('commit', '-qm', 'fix x', '--trailer', `Review-Finding: ${ID} reader=outside-voice`);
+    const restHead = headOf(gRest.f);
+    logRow(gRest, 'review', { pass: 2, range_base: null, ...CLEAN });
+    const restRows = rowsOf(gRest);
+    const restPass2 = restRows.find(r => r.skill === 'review' && r.pass === 2)!;
+    const restoredSiblings = [
+      { fingerprint: 'src/x.ts:1:sec', severity: 'CRITICAL', blocking: true, action: 'restored' },
+      { fingerprint: 'src/x.ts:1:sec', severity: 'CRITICAL', blocking: true, disposition: 'restored' },
+      { fingerprint: 'src/x.ts:1:sec', severity: 'CRITICAL', blocking: true, status: 'restored' },
+      { fingerprint: 'src/x.ts:1:note', severity: 'INFORMATIONAL', blocking: false, action: 'restored' },
+    ];
+    for (const fItem of restoredSiblings) {
+      const sibling = {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found',
+        commit_full: restHead, tree: restPass2.tree, completed: true,
+        timestamp: new Date(Date.now() + 1000).toISOString(),
+        findings: [fItem],
+      };
+      expect(clearByReview(gRest.f.work, {
+        head: restHead, baseRef: 'origin/main', rows: [...restRows, sibling], open: [{ id: ID, fingerprint: FP }],
+      })).toEqual([]);
+      expect(clearByTrailer(gRest.f.work, {
+        head: restHead, baseRef: 'origin/main', rows: [...restRows, sibling], open: [{ id: ID, fingerprint: FP }],
+      })).toEqual([]);
+    }
+
+    // 2. clearByReview rejects post-review edit/revert to a companion file touched by the fix commit.
+    const gComp = raised({ 'src/handler.ts': 'export const handle = () => 1;\n', 'src/auth.ts': 'export const check = () => false;\n' }, {
+      fingerprint: 'src/handler.ts:1:security', category: 'security', severity: 'CRITICAL',
+      action: 'open', blocking: true, ledger_id: 'p1/specialist/security#1', raised_by: 'security',
+    });
+    gComp.f.write({
+      'src/handler.ts': 'export const handle = () => check();\n',
+      'src/auth.ts': 'export const check = () => true;\n',
+    });
+    gComp.f.git('add', '-A');
+    gComp.f.git('commit', '-qm', 'fix handler and companion auth helper');
+    const compFixHead = headOf(gComp.f);
+    logRow(gComp, 'review', { pass: 2, range_base: null, ...CLEAN });
+    const compRows = rowsOf(gComp);
+    expect(clearByReview(gComp.f.work, {
+      head: compFixHead, baseRef: 'origin/main', rows: compRows,
+      open: [{ id: 'p1/specialist/security#1', fingerprint: 'src/handler.ts:1:security' }],
+    }).length).toBe(1);
+    // Revert only the companion file after review while leaving src/handler.ts untouched
+    gComp.f.write({ 'src/auth.ts': 'export const check = () => false;\n' });
+    gComp.f.git('add', '-A');
+    gComp.f.git('commit', '-qm', 'revert companion auth helper after review');
+    expect(clearByReview(gComp.f.work, {
+      head: headOf(gComp.f), baseRef: 'origin/main', rows: compRows,
+      open: [{ id: 'p1/specialist/security#1', fingerprint: 'src/handler.ts:1:security' }],
+    })).toEqual([]);
+
+    // 3. Unclassified review-late-defer and null/empty/unknown severity findings fail closed; known below-floor severities pass.
+    const unclassifiedCases: Array<[string, Record<string, unknown>]> = [
+      ['in-diff review-late-defer omitting severity/blocking', { skill: 'review-late-defer', findings: [{ fingerprint: 'src/x.ts:1:bug', action: 'deferred', locus: 'diff', scope: 'defer' }] }],
+      ['null severity no action', { skill: 'adversarial-review', findings: [{ fingerprint: 'src/x.ts:1:bug', severity: null }] }],
+      ['empty severity no action', { skill: 'adversarial-review', findings: [{ fingerprint: 'src/x.ts:1:bug', severity: '' }] }],
+      ['unknown severity Blocker deferred', { skill: 'adversarial-review', findings: [{ fingerprint: 'src/x.ts:1:bug', severity: 'Blocker', action: 'deferred' }] }],
+      ['unknown severity Blocker no action', { skill: 'adversarial-review', findings: [{ fingerprint: 'src/x.ts:1:bug', severity: 'Blocker' }] }],
+    ];
+    for (const [label, extra] of unclassifiedCases) {
+      const sibling = {
+        via: 'ship', status: 'issues_found', commit_full: restHead, tree: restPass2.tree, completed: true,
+        timestamp: new Date(Date.now() + 1500).toISOString(), ...extra,
+      };
+      expect(clearByReview(gRest.f.work, {
+        head: restHead, baseRef: 'origin/main', rows: [...restRows, sibling], open: [{ id: ID, fingerprint: FP }],
+      }), 'unclassified ' + label).toEqual([]);
+    }
+    // Control: known below-floor severity deferred/noted does NOT block.
+    const belowFloorSibling = {
+      skill: 'adversarial-review', via: 'ship', status: 'issues_found',
+      commit_full: restHead, tree: restPass2.tree, completed: true,
+      timestamp: new Date(Date.now() + 1500).toISOString(),
+      findings: [
+        { fingerprint: 'src/x.ts:1:info', severity: 'INFORMATIONAL', action: 'deferred' },
+        { fingerprint: 'src/x.ts:1:low', severity: 'LOW', action: 'noted' },
+        { fingerprint: 'src/x.ts:1:nb', blocking: false, action: 'deferred' },
+      ],
+    };
+    expect(clearByReview(gRest.f.work, {
+      head: restHead, baseRef: 'origin/main', rows: [...restRows, belowFloorSibling], open: [{ id: ID, fingerprint: FP }],
+    }).length).toBe(1);
+
+    // 4. Malformed non-object findings entries and negative/coerced findings_open fail closed.
+    const malformedRows: Array<[string, Record<string, unknown>]> = [
+      ['string finding element', { findings: ['CRITICAL auth bypass in src/auth.ts'] }],
+      ['null finding element', { findings: [null] }],
+      ['array finding element', { findings: [[]] }],
+      ['non-array non-number findings', { findings: 'none' }],
+      ['negative findings_open', { findings: [], findings_open: -1 }],
+      ['empty-string findings_open', { findings: [], findings_open: '' }],
+      ['boolean false findings_open', { findings: [], findings_open: false }],
+      ['NaN findings_open', { findings: [], findings_open: Number.NaN }],
+      ['negative numeric findings', { findings: -1 }],
+    ];
+    for (const [label, extra] of malformedRows) {
+      const sibling = {
+        skill: 'adversarial-review', via: 'ship', status: 'clean',
+        commit_full: restHead, tree: restPass2.tree, completed: true,
+        timestamp: new Date(Date.now() + 1500).toISOString(), ...extra,
+      };
+      expect(clearByReview(gRest.f.work, {
+        head: restHead, baseRef: 'origin/main', rows: [...restRows, sibling], open: [{ id: ID, fingerprint: FP }],
+      }), 'malformed ' + label).toEqual([]);
+    }
+
+    // 5. prOutsideDiffChecker honors targetHead behind HEAD, ignores dirty HEAD worktree for older targetHead,
+    //    and fails closed on malformed targetHead, targetHead === baseSha, and malformed/short commit arguments.
+    const fOut = shipFixture(
+      { 'src/a.ts': 'export const a = 1;\n', 'src/b.ts': 'export const b = 1;\n' },
+      { 'src/a.ts': 'export const a = 2;\n' },
+    );
+    fxs.push(fOut);
+    const baseSha = fOut.git('rev-parse', 'origin/main').stdout.trim();
+    const h1 = headOf(fOut);
+    fOut.write({ 'src/b.ts': 'export const b = 2;\n' });
+    fOut.git('add', '-A');
+    fOut.git('commit', '-qm', 'h2 touches b');
+    const h2 = headOf(fOut);
+    // Dirty working tree at HEAD (h2) touches src/b.ts and adds untracked file
+    fOut.write({ 'src/b.ts': 'export const b = 999;\n', 'src/untracked.ts': 'export const u = 1;\n' });
+    const atH1 = prOutsideDiffChecker(fOut.work, 'main', undefined, h1);
+    expect(atH1).toBeDefined();
+    expect(atH1!('src/a.ts')).toBe(false);
+    expect(atH1!('src/b.ts')).toBe(true);
+    const atH2 = prOutsideDiffChecker(fOut.work, 'main', undefined, h2);
+    expect(atH2).toBeDefined();
+    expect(atH2!('src/a.ts')).toBe(false);
+    expect(atH2!('src/b.ts')).toBe(false);
+    expect(prOutsideDiffChecker(fOut.work, 'main', undefined, 'not-a-sha')).toBeUndefined();
+    expect(prOutsideDiffChecker(fOut.work, 'main', undefined, h1.slice(0, 7))).toBeUndefined();
+    expect(prOutsideDiffChecker(fOut.work, 'main', undefined, baseSha)).toBeUndefined();
+    // Malformed / short / empty / whitespace commit arguments fail closed (not silently skipped).
+    expect(prOutsideDiffChecker(fOut.work, 'main', 'not-a-sha', h2)).toBeUndefined();
+    expect(prOutsideDiffChecker(fOut.work, 'main', h1.slice(0, 7), h2)).toBeUndefined();
+    expect(prOutsideDiffChecker(fOut.work, 'main', '', h2)).toBeUndefined();
+    expect(prOutsideDiffChecker(fOut.work, 'main', ` ${h1} `, h2)).toBeUndefined();
+    // Valid 40-hex commit resolves normally
+    const withCommit = prOutsideDiffChecker(fOut.work, 'main', h1, h2);
+    expect(withCommit).toBeDefined();
+    expect(withCommit!('src/a.ts')).toBe(false);
+    expect(withCommit!('src/b.ts')).toBe(false);
   });
 });
 

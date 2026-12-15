@@ -121,8 +121,12 @@ export function prOutsideDiffChecker(cwd: string, base: string, commit?: string,
         !collect(['ls-files', '--others', '--exclude-standard', '-z'])) return undefined;
   }
   let recMb: string | undefined;
-  const commitSha = commit && HASH.test(commit) ? rev(`${commit}^{commit}`) : undefined;
-  if (commit && HASH.test(commit) && !commitSha) return undefined;
+  let commitSha: string | undefined;
+  if (commit !== undefined) {
+    if (!HASH.test(commit)) return undefined;
+    commitSha = rev(`${commit}^{commit}`);
+    if (!commitSha) return undefined;
+  }
   if (commitSha && commitSha !== head) {
     if (baseSha === commitSha) return undefined;
     const rmb = run(['merge-base', baseRef, commitSha]);
