@@ -1,9 +1,10 @@
 import * as path from 'node:path';
 import { SafeReportRootError, assertNoUserSymlinks, readRegularFileBounded } from '../safe-report-root';
-import { classifyRunnerLabel } from './pricing';
+import { classifyRunnerLabel, resolveCustomRate, resolveUtcCalendarDay, safeExtractIsoDate } from './pricing';
 import { CiAuditError, type ReconciledLedger } from './types';
 
 const MAX_CSV_BYTES = 32 * 1024 * 1024;
+const MAX_RUNNER_VCPUS = 1024;
 
 export type CsvFormat = 'github-actions' | 'ubicloud' | 'generic';
 export type BillingRowKind = 'usage' | 'unallocated' | 'adjustment' | 'non_actions';
@@ -12,6 +13,28 @@ const NON_ACTIONS_PRODUCT_RE = /\b(?:copilot|packages?|git\s+lfs|lfs|codespaces?
 const GITHUB_ACTIONS_PRODUCT_RE = /\bactions\b|^(?:github|ci|runners?|compute|runner\s+minutes)$/i;
 const COMMA_QTY_RE = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
 const PLAIN_QTY_RE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+const MONTH_NAME_MAP = new Map<string, number>([
+  ['jan', 1], ['january', 1],
+  ['feb', 2], ['february', 2],
+  ['mar', 3], ['march', 3],
+  ['apr', 4], ['april', 4],
+  ['may', 5],
+  ['jun', 6], ['june', 6],
+  ['jul', 7], ['july', 7],
+  ['aug', 8], ['august', 8],
+  ['sep', 9], ['sept', 9], ['september', 9],
+  ['oct', 10], ['october', 10],
+  ['nov', 11], ['november', 11],
+  ['dec', 12], ['december', 12],
+]);
+
+const NON_ISO_TIME_TAIL = '(?:[T ](\\d{1,2}):(\\d{2})(?::(\\d{2})(?:\\.\\d{1,9})?)?(?:\\s*(Z|UTC|GMT|[+-]\\d{2}(?::?\\d{2})?))?|\\s+(UTC|GMT))?';
+const SLASH_YMD_RE = new RegExp('^(\\d{4})/(\\d{1,2})/(\\d{1,2})' + NON_ISO_TIME_TAIL + '$', 'i');
+const SLASH_MDY_RE = new RegExp('^(\\d{1,2})/(\\d{1,2})/(\\d{4})' + NON_ISO_TIME_TAIL + '$', 'i');
+const WEEKDAY_PREFIX = '(?:(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?),?\\s+)?';
+const MONTH_DAY_YEAR_RE = new RegExp('^' + WEEKDAY_PREFIX + '([a-z]{3,9})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})' + NON_ISO_TIME_TAIL + '$', 'i');
+const DAY_MONTH_YEAR_RE = new RegExp('^' + WEEKDAY_PREFIX + '(\\d{1,2})[\\s-]+([a-z]{3,9})\\.?[\\s-]+(\\d{4})' + NON_ISO_TIME_TAIL + '$', 'i');
 
 export interface NormalizedBillingRow {
   date: string;
@@ -157,17 +180,76 @@ function isNonActionsRow(format: CsvFormat, product: string, rawSku: string): bo
   return NON_ACTIONS_PRODUCT_RE.test(normSku);
 }
 
+function resolveNonIsoMatch(
+  y: number,
+  mo: number,
+  d: number,
+  match: RegExpMatchArray,
+  tailStart: number,
+): string | null {
+  const hh = match[tailStart] ? Number.parseInt(match[tailStart]!, 10) : 0;
+  const mm = match[tailStart + 1] ? Number.parseInt(match[tailStart + 1]!, 10) : 0;
+  const ss = match[tailStart + 2] ? Number.parseInt(match[tailStart + 2]!, 10) : 0;
+  const tz = match[tailStart + 3] ?? match[tailStart + 4];
+  return resolveUtcCalendarDay(y, mo, d, hh, mm, ss, tz);
+}
+
+function parseNonIsoUtcDay(s: string): string | null {
+  const ymd = s.match(SLASH_YMD_RE);
+  if (ymd) {
+    return resolveNonIsoMatch(
+      Number.parseInt(ymd[1]!, 10),
+      Number.parseInt(ymd[2]!, 10),
+      Number.parseInt(ymd[3]!, 10),
+      ymd,
+      4,
+    );
+  }
+  const mdy = s.match(SLASH_MDY_RE);
+  if (mdy) {
+    return resolveNonIsoMatch(
+      Number.parseInt(mdy[3]!, 10),
+      Number.parseInt(mdy[1]!, 10),
+      Number.parseInt(mdy[2]!, 10),
+      mdy,
+      4,
+    );
+  }
+  const monDayY = s.match(MONTH_DAY_YEAR_RE);
+  if (monDayY) {
+    const mo = MONTH_NAME_MAP.get(monDayY[1]!.toLowerCase());
+    if (!mo) return null;
+    return resolveNonIsoMatch(
+      Number.parseInt(monDayY[3]!, 10),
+      mo,
+      Number.parseInt(monDayY[2]!, 10),
+      monDayY,
+      4,
+    );
+  }
+  const dayMonY = s.match(DAY_MONTH_YEAR_RE);
+  if (dayMonY) {
+    const mo = MONTH_NAME_MAP.get(dayMonY[2]!.toLowerCase());
+    if (!mo) return null;
+    return resolveNonIsoMatch(
+      Number.parseInt(dayMonY[3]!, 10),
+      mo,
+      Number.parseInt(dayMonY[1]!, 10),
+      dayMonY,
+      4,
+    );
+  }
+  return null;
+}
+
 function parseDateIso(raw: string | undefined): string | null {
   if (!raw) return null;
   const s = raw.trim();
-  const direct = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (direct) {
-    const ms = Date.parse(`${direct[1]}T00:00:00Z`);
-    if (Number.isFinite(ms)) return direct[1]!;
-  }
-  const parsed = Date.parse(s);
-  if (Number.isFinite(parsed)) return new Date(parsed).toISOString().slice(0, 10);
-  return null;
+  if (!s) return null;
+  const strictIso = safeExtractIsoDate(s);
+  if (strictIso) return strictIso;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return null;
+  return parseNonIsoUtcDay(s);
 }
 
 function colIndex(headers: string[], candidates: string[]): number {
@@ -201,24 +283,62 @@ function detectFormat(headers: string[]): CsvFormat {
   );
 }
 
-function normalizeSku(rawSku: string, format: CsvFormat): string {
+function normalizeSku(rawSku: string, format: CsvFormat, provider: string): string {
   const s = rawSku.trim().toLowerCase();
   if (!s) return 'unknown';
+  const normProvider = provider.trim().toLowerCase();
   const norm = s.replace(/[\s-]+/g, '_');
-  if (format === 'github-actions' || norm.startsWith('actions_')) {
-    if (norm === 'actions_linux' || norm === 'linux' || norm === 'ubuntu') return 'ubuntu-latest';
-    if (norm === 'actions_windows' || norm === 'windows') return 'windows-latest';
+  const isGithub = format === 'github-actions'
+    || normProvider === 'github'
+    || normProvider === 'github-actions'
+    || normProvider === 'github_actions';
+  if (isGithub) {
+    if (norm === 'actions_linux_slim' || norm === 'linux_slim') return 'ubuntu-slim';
+    if (
+      norm === 'actions_linux'
+      || norm === 'linux'
+      || norm === 'ubuntu'
+      || norm === 'linux_2_core'
+      || norm === 'linux_2_cores'
+      || norm === 'actions_linux_2_core'
+      || norm === 'actions_linux_2_cores'
+      || norm === 'linux_2_core_advanced'
+      || norm === 'linux_2_cores_advanced'
+      || norm === 'actions_linux_2_core_advanced'
+      || norm === 'actions_linux_2_cores_advanced'
+    ) return 'ubuntu-latest';
+    if (norm === 'actions_linux_arm' || norm === 'linux_arm') return 'ubuntu-24.04-arm';
+    if (
+      norm === 'actions_windows'
+      || norm === 'windows'
+      || norm === 'windows_2_core'
+      || norm === 'windows_2_cores'
+      || norm === 'actions_windows_2_core'
+      || norm === 'actions_windows_2_cores'
+    ) return 'windows-latest';
+    if (norm === 'actions_windows_arm' || norm === 'windows_arm') return 'windows-11-arm';
     if (norm === 'actions_macos' || norm === 'macos') return 'macos-latest';
-    const ghCores = norm.match(/actions_(linux|windows)_(\d+)_core(?:s)?(?:_(arm)(?:64)?)?/);
+    if (norm === 'actions_macos_l' || norm === 'macos_l') return 'macos-latest-large';
+    if (norm === 'actions_macos_xl' || norm === 'macos_xl') return 'macos-latest-xlarge';
+    const ghCores = norm.match(/^(?:actions_)?(linux|windows)_(\d+)_core(?:s)?(?:_(arm)(?:64)?)?$/);
     if (ghCores) {
-      const osName = ghCores[1] === 'windows' ? 'windows-latest' : 'ubuntu-latest';
-      const arm = ghCores[3] ? '-arm' : '';
-      return `${osName}-${ghCores[2]}-cores${arm}`;
+      const vcpus = Number.parseInt(ghCores[2]!, 10);
+      if (Number.isSafeInteger(vcpus) && vcpus >= 1 && vcpus <= MAX_RUNNER_VCPUS) {
+        const osName = ghCores[1] === 'windows' ? 'windows-latest' : 'ubuntu-latest';
+        const arm = ghCores[3] ? '-arm' : '';
+        return `${osName}-${vcpus}-cores${arm}`;
+      }
     }
   }
-  const ubiRun = s.match(/(?:ubicloud[-_\s]*)?(standard|premium)[-_\s]?(\d+)(?:[-_\s]?v?cpus?)?/);
-  if (ubiRun && (format === 'ubicloud' || s.includes('ubicloud'))) {
-    return `ubicloud-${ubiRun[1]}-${ubiRun[2]}`;
+  const isUbicloud = format === 'ubicloud' || normProvider === 'ubicloud';
+  if (isUbicloud) {
+    const ubiRun = s.match(/(?:^|[^a-z0-9])(?:ubicloud[-_\s]*)?(standard|premium)[-_\s]?(\d+)(?:[-_\s]?v?cpus?)?(?:$|[^a-z0-9])/);
+    if (ubiRun) {
+      const vcpus = Number.parseInt(ubiRun[2]!, 10);
+      if (Number.isSafeInteger(vcpus) && vcpus >= 1 && vcpus <= MAX_RUNNER_VCPUS) {
+        return `ubicloud-${ubiRun[1]}-${vcpus}`;
+      }
+    }
   }
   return s;
 }
@@ -334,7 +454,7 @@ function parseSingleCsvRows(rawText: string, sourceLabel: string): { format: Csv
       date,
       provider,
       repo,
-      sku: normalizeSku(rawSku, format),
+      sku: normalizeSku(rawSku, format, provider),
       minutes,
       billedUsd: effectiveUsd,
       kind,
@@ -374,34 +494,60 @@ export function loadBillingCsvFiles(
   return parseBillingCsvTexts(rawInputs, opts);
 }
 
-function buildSkuBillingSummaries(
-  bySku: Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>,
+interface SkuAccumulator {
+  provider: string;
+  minutes: number;
+  billedUsd: number;
+  expectedUsd: number;
+  allExpectedKnown: boolean;
+  sawConfigRate: boolean;
+  repos: Set<string>;
+}
+
+function resolveRowExpectedBaseline(
+  sku: string,
+  date: string,
   customRates?: Record<string, number>,
-): SkuBillingSummary[] {
+): { rate: number | null; source: 'config' | 'rates_table' | 'unknown' } {
+  const safeDate = safeExtractIsoDate(date);
+  const cls = classifyRunnerLabel(sku, customRates, safeDate);
+  const customRate = resolveCustomRate(customRates, sku, sku.toLowerCase());
+  let rate = cls.ratePerMinUsd;
+  let source: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
+    ? 'config'
+    : typeof cls.ratePerMinUsd === 'number' && Number.isFinite(cls.ratePerMinUsd)
+      ? 'rates_table'
+      : 'unknown';
+  if (customRate === undefined && cls.isPremium && sku.startsWith('ubicloud-premium-')) {
+    const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
+    const stdCls = classifyRunnerLabel(stdSku, customRates, safeDate);
+    if (typeof stdCls.ratePerMinUsd === 'number' && Number.isFinite(stdCls.ratePerMinUsd)) {
+      rate = stdCls.ratePerMinUsd;
+      const stdCustom = resolveCustomRate(customRates, stdSku, stdSku.toLowerCase());
+      source = stdCustom !== undefined ? 'config' : 'rates_table';
+    }
+  }
+  return { rate: typeof rate === 'number' && Number.isFinite(rate) ? rate : null, source };
+}
+
+function buildSkuBillingSummaries(bySku: Map<string, SkuAccumulator>): SkuBillingSummary[] {
   const skuSummaries: SkuBillingSummary[] = [];
   for (const [sku, slot] of [...bySku.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const observedEffectiveRate = slot.billedUsd / slot.minutes;
-    const cls = classifyRunnerLabel(sku, customRates);
-    const customRate = customRates?.[sku] ?? customRates?.[sku.toLowerCase()];
-    let expectedListRate = cls.ratePerMinUsd;
-    let expectedSource: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
-      ? 'config'
-      : cls.ratePerMinUsd !== null
-        ? 'rates_table'
-        : 'unknown';
-    if (cls.isPremium && sku.startsWith('ubicloud-premium-')) {
-      const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
-      const stdCls = classifyRunnerLabel(stdSku, customRates);
-      if (stdCls.ratePerMinUsd !== null) {
-        expectedListRate = stdCls.ratePerMinUsd;
-        expectedSource = customRates?.[stdSku] !== undefined ? 'config' : 'rates_table';
-      }
-    }
+    const allExpectedKnown = slot.minutes > 0 && slot.allExpectedKnown;
+    const expectedListRate = allExpectedKnown
+      ? Number((slot.expectedUsd / slot.minutes).toFixed(6))
+      : null;
+    const expectedSource: 'config' | 'rates_table' | 'unknown' = !allExpectedKnown
+      ? 'unknown'
+      : slot.sawConfigRate
+        ? 'config'
+        : 'rates_table';
     const multiplier = expectedListRate !== null && expectedListRate > 0
       ? Number((observedEffectiveRate / expectedListRate).toFixed(4))
       : null;
-    const extraUsd = expectedListRate !== null && observedEffectiveRate > expectedListRate
-      ? round2((observedEffectiveRate - expectedListRate) * slot.minutes)
+    const extraUsd = allExpectedKnown && slot.billedUsd > slot.expectedUsd
+      ? round2(slot.billedUsd - slot.expectedUsd)
       : 0;
     skuSummaries.push({
       sku,
@@ -468,7 +614,7 @@ export function parseBillingCsvTexts(
   let totalUsageMinutes = 0;
   let matchedUsageMinutes = 0;
   const byRepo = new Map<string, number>();
-  const bySku = new Map<string, { provider: string; minutes: number; billedUsd: number; repos: Set<string> }>();
+  const bySku = new Map<string, SkuAccumulator>();
 
   for (const r of rows) {
     accountTotal += r.billedUsd;
@@ -493,15 +639,30 @@ export function parseBillingCsvTexts(
     }
 
     if (r.minutes > 0 && r.billedUsd > 0) {
-      const slot = bySku.get(r.sku) ?? { provider: r.provider, minutes: 0, billedUsd: 0, repos: new Set<string>() };
+      const slot = bySku.get(r.sku) ?? {
+        provider: r.provider,
+        minutes: 0,
+        billedUsd: 0,
+        expectedUsd: 0,
+        allExpectedKnown: true,
+        sawConfigRate: false,
+        repos: new Set<string>(),
+      };
       slot.minutes += r.minutes;
       slot.billedUsd += r.billedUsd;
+      const baseline = resolveRowExpectedBaseline(r.sku, r.date, opts.customRates);
+      if (typeof baseline.rate === 'number' && Number.isFinite(baseline.rate)) {
+        slot.expectedUsd += baseline.rate * r.minutes;
+        if (baseline.source === 'config') slot.sawConfigRate = true;
+      } else {
+        slot.allExpectedKnown = false;
+      }
       if (r.repo) slot.repos.add(r.repo);
       bySku.set(r.sku, slot);
     }
   }
 
-  const skuSummaries = buildSkuBillingSummaries(bySku, opts.customRates);
+  const skuSummaries = buildSkuBillingSummaries(bySku);
 
   const byRepoUsd: Record<string, number> = {};
   for (const [repo, usd] of [...byRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
