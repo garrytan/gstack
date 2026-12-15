@@ -160,7 +160,12 @@ _status_install_checks() {
   echo "Install checks:"
   while IFS='	' read -r host scope project dest root src rest; do
     case "$host" in ''|'#'*) continue ;; esac
-    fix="Fix: cd $src && ./setup --host $host"
+    if _fix_cmd="$(gstack_install_setup_command "$src" "$host" "$scope" "$dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$root" "$project")"; then
+      fix="Fix: $_fix_cmd"
+    else
+      _proj_label="$project"; [ -n "$_proj_label" ] && [ "$_proj_label" != "-" ] || _proj_label="<project>"
+      fix="Fix: restore $_proj_label/.claude/skills/gstack and run ./setup --host $host from it"
+    fi
     _move="$(gstack_install_move_hint "$src" "$host" "$root")" && fix="Fix: the checkout lives in this host's runtime root, so move it first: $_move"
     router="$root/SKILL.md"
     if [ -L "$router" ]; then router="router is a symlink, which Codex skips. $fix"
@@ -1394,10 +1399,7 @@ claude	"*) ;;
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
         _rf_fail_dest="$_rf_dest"
         [ -n "$_rf_fail_dest" ] && [ "$_rf_fail_dest" != "-" ] || _rf_fail_dest="${_rf_root:--}"
-        _rf_retry="$(printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$_rf_host")"
-        if [ -n "$_rf_codex_home" ] && { [ "$_rf_codex_home" != "$HOME/.codex" ] || { [ -n "${CODEX_HOME:-}" ] && [ "$CODEX_HOME" != "$HOME/.codex" ]; }; }; then
-          _rf_retry="$(printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$_rf_codex_home" "$_rf_host")"
-        fi
+        _rf_retry="$(gstack_install_setup_command "$(dirname "$_rf_setup")" "$_rf_host" "$_rf_scope" "$_rf_dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$_rf_root" || printf 'restore project checkout entry and re-run ./setup --host %s' "$_rf_host")"
         printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: %s
 ' \
           "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "$_rf_fail_dest" "$SETUP_VERSION" "$_rf_retry" >> "$_RF_SUMMARY"
@@ -2098,15 +2100,17 @@ _setup_row() {
 "
 }
 _setup_retry_command() {
-  local host="$1" scope="${2:-}" dest="${3:-}" codex_home="" caller_codex_home="${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}"
-  if [ "$host" = codex ] && [ "$scope" = global ] && [ -n "$dest" ] && [ "$dest" != "-" ] && [ "$(basename -- "$dest")" = "skills" ]; then
-    codex_home="$(dirname -- "$dest")"
-    if [ "$codex_home" != "$HOME/.codex" ] || { [ -n "$caller_codex_home" ] && [ "$caller_codex_home" != "$HOME/.codex" ]; }; then
-      printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$codex_home" "$host"
-      return 0
-    fi
+  local _src="$SOURCE_GSTACK_DIR"
+  if [ "${2:-}" = "project" ] && [ -n "${INSTALL_GSTACK_DIR:-}" ]; then
+    _src="$INSTALL_GSTACK_DIR"
   fi
-  printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$host"
+  # Guarded for standalone helper extraction in test/setup-runtime-root-guard.test.ts.
+  if command -v gstack_install_setup_command >/dev/null 2>&1; then
+    gstack_install_setup_command "$_src" "$1" "${2:-}" "${3:-}" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "${4:-}" "${5:-}" \
+      || printf 'cd %q && ./setup --host %s' "$_src" "$1"
+  else
+    printf 'cd %q && ./setup --host %s' "$_src" "$1"
+  fi
 }
 _setup_arm_begin() { _SETUP_ARM="$1	$2	$3"; _SETUP_ARM_ROOT=""; }
 _setup_arm_publish() {
@@ -2114,7 +2118,7 @@ _setup_arm_publish() {
   old="$(gstack_install_registry_rows | awk -F '\t' -v h="$host" -v d="$dest" '$1 == h && $4 == d { v = $7 } END { print v }')"
   _SETUP_ARM=""
   if ! gstack_install_registry_upsert "$host" "$scope" "$project" "$dest" "$root" "$SOURCE_GSTACK_DIR" "$SETUP_VERSION" "$prefix" "$render"; then
-    _setup_row "$host" "$scope" "$dest" "${old:--}" "$SETUP_VERSION" failed "installed, but the registry write failed, so upgrades will not refresh it; retry: $(_setup_retry_command "$host" "$scope" "$dest")"
+    _setup_row "$host" "$scope" "$dest" "${old:--}" "$SETUP_VERSION" failed "installed, but the registry write failed, so upgrades will not refresh it; retry: $(_setup_retry_command "$host" "$scope" "$dest" "$root" "$project")"
     return 0
   fi
   if [ -z "$old" ]; then
@@ -2170,7 +2174,7 @@ EOF
       _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "$_SETUP_REFUSED"
     elif [ -f "$SOURCE_GSTACK_DIR/setup" ] && [ -d "$dest" ] \
       && { [ -z "${_SETUP_ARM_ROOT:-}" ] || [ -e "$_SETUP_ARM_ROOT" ] || [ -L "$_SETUP_ARM_ROOT" ]; }; then
-      _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host; its previous install was left in place. Retry: $(_setup_retry_command "$host" "$scope" "$dest")"
+      _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host; its previous install was left in place. Retry: $(_setup_retry_command "$host" "$scope" "$dest" "${_SETUP_ARM_ROOT:-}")"
     else
       _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host, and its install could not be verified (checkout $SOURCE_GSTACK_DIR, runtime root ${_SETUP_ARM_ROOT:-unknown}). Reinstall from a fresh clone: git clone --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host $host"
     fi

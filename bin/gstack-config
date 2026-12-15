@@ -1224,7 +1224,19 @@ $_gstack_legacy_root"
       # applies the change on its next setup run.
       if { [ "$KEY" = "disabled_skills" ] || [ "$KEY" = "skill_packs" ] || [ "$KEY" = "skill_includes" ]; } && [ -f "$(dirname "$0")/gstack-install-registry.sh" ]; then
         ( GSTACK_STATE_ROOT="$STATE_DIR"; . "$(dirname "$0")/gstack-install-registry.sh"
-          gstack_install_registry_rows | awk -F '\t' '$1 != "claude" { print "  apply to " $1 " (" $4 "): cd " $6 " && ./setup --host " $1 }' )
+          if _reg_rows="$(gstack_install_registry_rows)" && [ -n "$_reg_rows" ]; then
+            while IFS='	' read -r _h _scope _proj _dest _root _src _rest; do
+              [ -n "$_h" ] && [ "$_h" != "claude" ] && [ -n "$_src" ] && [ "$_src" != "-" ] || continue
+              if _apply_cmd="$(gstack_install_setup_command "$_src" "$_h" "$_scope" "$_dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$_root" "$_proj")"; then
+                printf '  apply to %s (%s): %s\n' "$_h" "$_dest" "$_apply_cmd"
+              else
+                _p_label="$_proj"; [ -n "$_p_label" ] && [ "$_p_label" != "-" ] || _p_label="<project>"
+                printf '  apply to %s (%s): project checkout entry is missing; restore %s/.claude/skills/gstack and re-run ./setup --host %s\n' "$_h" "$_dest" "$_p_label" "$_h"
+              fi
+            done <<EOF
+$_reg_rows
+EOF
+          fi )
       fi
     fi
     # Installed skills are rendered by ./setup, so the preamble choice lands

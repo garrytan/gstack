@@ -84,6 +84,29 @@ _gstack_registry_unlock() {
   rm -rf "$(gstack_install_registry_file).lock"
 }
 
+# True when this shell process already holds LOCK via an outer caller (such as
+# bin/gstack-uninstall running harness unregister or reconcile inside its lock
+# window). Kept in unexported shell variables so external processes never match.
+_gstack_registry_lock_held_by_me() {
+  local lock="$1" lock_dir lock_real="" owner
+  [ "${_GSTACK_REGISTRY_HELD_PID:-}" = "$$" ] || return 1
+  lock_dir="$(dirname "$lock")"
+  lock_real="$(cd -P -- "$lock_dir" 2>/dev/null && pwd -P)"
+  [ -n "$lock_real" ] && lock_real="${lock_real%/}/$(basename "$lock")"
+  case "${_GSTACK_REGISTRY_HELD_LOCKS:-}" in
+    *"|$lock|"*) ;;
+    *)
+      [ -n "$lock_real" ] || return 1
+      case "${_GSTACK_REGISTRY_HELD_LOCKS:-}" in
+        *"|$lock_real|"*) ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  owner="$(cat "$lock/pid" 2>/dev/null || true)"
+  [ "$owner" = "$$" ]
+}
+
 # _gstack_registry_publish TMP — atomically replace the registry with TMP.
 _gstack_registry_publish() {
   local file
@@ -92,18 +115,23 @@ _gstack_registry_publish() {
 }
 
 # gstack_install_registry_rows — print every row (comments skipped).
+# Fails non-zero when an existing registry file cannot be read so callers never
+# mistake a read error for an empty registry.
 gstack_install_registry_rows() {
-  local file
+  local file rc=0
   file="$(gstack_install_registry_file)" || return 1
   [ -f "$file" ] || return 0
-  grep -v '^#' "$file" | grep -v '^[[:space:]]*$' || true
+  [ -r "$file" ] || { echo "gstack-install-registry: cannot read $file" >&2; return 1; }
+  grep -Ev '^(#|[[:space:]]*$)' "$file" || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
+  return 0
 }
 
 # gstack_install_registry_upsert HOST SCOPE PROJECT DESTINATION INSTALL_ROOT SOURCE VERSION PREFIX RENDER
 # Publish one row (replacing the row with the same host + destination). Call
 # only after the install is active.
 gstack_install_registry_upsert() {
-  local field file tmp now rc
+  local field file tmp now rc existing
   for field in "$@"; do
     case "$field" in
       *"	"*|*"
@@ -116,10 +144,16 @@ gstack_install_registry_upsert() {
   tmp="$file.tmp.$$"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   rc=0
-  {
-    gstack_install_registry_rows | awk -F '\t' -v h="$1" -v d="$4" '!($1 == h && $4 == d)'
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${1:--}" "${2:--}" "${3:--}" "${4:--}" "${5:--}" "${6:--}" "${7:--}" "${8:--}" "${9:--}" "$now"
-  } > "$tmp" || rc=1
+  if existing="$(gstack_install_registry_rows)"; then
+    {
+      if [ -n "$existing" ]; then
+        printf '%s\n' "$existing" | awk -F '\t' -v h="$1" -v d="$4" '!($1 == h && $4 == d)'
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${1:--}" "${2:--}" "${3:--}" "${4:--}" "${5:--}" "${6:--}" "${7:--}" "${8:--}" "${9:--}" "$now"
+    } > "$tmp" || rc=1
+  else
+    rc=1
+  fi
   [ "$rc" -eq 0 ] && { _gstack_registry_publish "$tmp" || rc=1; }
   rm -f "$tmp"
   _gstack_registry_unlock
@@ -128,15 +162,27 @@ gstack_install_registry_upsert() {
 
 # gstack_install_registry_remove HOST DESTINATION — drop one row ('*' host = any).
 gstack_install_registry_remove() {
-  local file tmp rc=0
+  local file tmp rc=0 existing held=0
   file="$(gstack_install_registry_file)" || return 1
   [ -f "$file" ] || return 0
-  _gstack_registry_lock || return 1
+  if _gstack_registry_lock_held_by_me "$file.lock"; then
+    held=1
+  else
+    _gstack_registry_lock || return 1
+  fi
   tmp="$file.tmp.$$"
-  gstack_install_registry_rows | awk -F '\t' -v h="$1" -v d="$2" '!((h == "*" || $1 == h) && $4 == d)' > "$tmp" || rc=1
+  if existing="$(gstack_install_registry_rows)"; then
+    if [ -n "$existing" ]; then
+      printf '%s\n' "$existing" | awk -F '\t' -v h="$1" -v d="$2" '!((h == "*" || $1 == h) && $4 == d)' > "$tmp" || rc=1
+    else
+      : > "$tmp" || rc=1
+    fi
+  else
+    rc=1
+  fi
   [ "$rc" -eq 0 ] && { _gstack_registry_publish "$tmp" || rc=1; }
   rm -f "$tmp"
-  _gstack_registry_unlock
+  [ "$held" -eq 1 ] || _gstack_registry_unlock
   return "$rc"
 }
 
@@ -144,25 +190,35 @@ gstack_install_registry_remove() {
 # (uninstalled or moved), so an upgrade never resurrects a removed install.
 # Prints one "dropped" line per removed row.
 gstack_install_registry_reconcile() {
-  local file tmp rc=0 host scope project dest root rest
+  local file tmp rc=0 existing held=0 host scope project dest root rest
   file="$(gstack_install_registry_file)" || return 1
   [ -f "$file" ] || return 0
-  _gstack_registry_lock || return 1
+  if _gstack_registry_lock_held_by_me "$file.lock"; then
+    held=1
+  else
+    _gstack_registry_lock || return 1
+  fi
   tmp="$file.tmp.$$"
-  : > "$tmp"
-  while IFS='	' read -r host scope project dest root rest; do
-    [ -n "$host" ] || continue
-    if [ -e "$root" ] || [ -L "$root" ]; then
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$host" "$scope" "$project" "$dest" "$root" "$rest" >> "$tmp" || rc=1
-    else
-      echo "  registry: dropped $host install at $dest (its install root $root no longer exists)"
-    fi
-  done <<EOF
-$(gstack_install_registry_rows)
+  if existing="$(gstack_install_registry_rows)"; then
+    : > "$tmp" || rc=1
+    if [ "$rc" -eq 0 ] && [ -n "$existing" ]; then
+      while IFS='	' read -r host scope project dest root rest; do
+        [ -n "$host" ] || continue
+        if [ -e "$root" ] || [ -L "$root" ]; then
+          printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$host" "$scope" "$project" "$dest" "$root" "$rest" >> "$tmp" || rc=1
+        else
+          echo "  registry: dropped $host install at $dest (its install root $root no longer exists)"
+        fi
+      done <<EOF
+$existing
 EOF
+    fi
+  else
+    rc=1
+  fi
   [ "$rc" -eq 0 ] && { _gstack_registry_publish "$tmp" || rc=1; }
   rm -f "$tmp"
-  _gstack_registry_unlock
+  [ "$held" -eq 1 ] || _gstack_registry_unlock
   return "$rc"
 }
 
@@ -241,6 +297,65 @@ _gstack_vendored_source() {
   return 1
 }
 
+# gstack_install_setup_command SOURCE HOST [SCOPE] [DESTINATION] [CALLER_CODEX_HOME] [INSTALL_ROOT] [PROJECT]
+# Format the shell command that refreshes or applies settings to one registered
+# install. Quotes paths cleanly, pins CODEX_HOME and --global for global Codex
+# installs targeting a custom profile (or when ambient CODEX_HOME differs from
+# ~/.codex), keeps --global for global Codex installs served from a vendored
+# checkout, and resolves the verified logical project checkout entry for
+# scope=project rows (returning non-zero when missing rather than targeting the
+# ambient global profile).
+gstack_install_setup_command() {
+  local src="$1" host="$2" scope="${3:-}" dest="${4:-}"
+  local caller_codex_home="${5-${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}}"
+  local install_root="${6:-}" project="${7:-}"
+  local clean_dest="" codex_home="" clean_default="${HOME:-}/.codex" clean_caller="$caller_codex_home"
+  local src_real try try_real entry="" derived_proj=""
+  while [ "$clean_default" != "/" ] && [ "${clean_default%/}" != "$clean_default" ]; do clean_default="${clean_default%/}"; done
+  while [ "$clean_caller" != "/" ] && [ "${clean_caller%/}" != "$clean_caller" ]; do clean_caller="${clean_caller%/}"; done
+  if [ -n "$dest" ] && [ "$dest" != "-" ]; then
+    clean_dest="$dest"
+    while [ "$clean_dest" != "/" ] && [ "${clean_dest%/}" != "$clean_dest" ]; do clean_dest="${clean_dest%/}"; done
+  fi
+  if [ "$scope" = project ]; then
+    if _gstack_vendored_source "$src"; then
+      entry="$src"
+    else
+      src_real="$(cd -P -- "$src" 2>/dev/null && pwd -P)" || src_real="$src"
+      [ -n "$install_root" ] && [ "$install_root" != "-" ] && derived_proj="$(dirname "$(dirname "$(dirname "$install_root")")")"
+      [ "$project" = "-" ] && project=""
+      for try in \
+        "$install_root" \
+        "${project:+$project/.claude/skills/gstack}" \
+        "${derived_proj:+$derived_proj/.claude/skills/gstack}"; do
+        [ -n "$try" ] && [ "$try" != "-" ] && _gstack_vendored_source "$try" && [ -f "$try/setup" ] || continue
+        try_real="$(cd -P -- "$try" 2>/dev/null && pwd -P)" || continue
+        if [ "$try_real" = "$src_real" ]; then
+          entry="$try"
+          break
+        fi
+      done
+      [ -n "$entry" ] || return 1
+    fi
+    printf 'cd %q && ./setup --host %s' "$entry" "$host"
+    return 0
+  fi
+  if [ "$host" = codex ] && [ "$scope" = global ]; then
+    if [ -n "$clean_dest" ] && [ "$(basename -- "$clean_dest")" = "skills" ]; then
+      codex_home="$(dirname -- "$clean_dest")"
+      if [ "$codex_home" != "$clean_default" ] || { [ -n "$clean_caller" ] && [ "$clean_caller" != "$clean_default" ]; }; then
+        printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$src" "$codex_home" "$host"
+        return 0
+      fi
+    fi
+    if _gstack_vendored_source "$src"; then
+      printf 'cd %q && ./setup --host %s --global' "$src" "$host"
+      return 0
+    fi
+  fi
+  printf 'cd %q && ./setup --host %s' "$src" "$host"
+}
+
 # gstack_install_known_roots — "host<TAB>scope<TAB>destination<TAB>install_root"
 # for every location setup can install into, global and (inside a git repo)
 # project-local. Used to discover installs made before the registry existed.
@@ -287,7 +402,13 @@ _gstack_status_rows() {
     elif [ "$cur" = "$ver" ]; then
       result=current
     else
-      result=stale; note="refresh: cd $src && ./setup --host $host"
+      local _refresh_cmd="" _proj_label="$project"
+      [ -n "$_proj_label" ] && [ "$_proj_label" != "-" ] || _proj_label="<project>"
+      if _refresh_cmd="$(gstack_install_setup_command "$src" "$host" "$scope" "$dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$root" "$project")"; then
+        result=stale; note="refresh: $_refresh_cmd"
+      else
+        result=stale; note="project checkout entry is missing; restore $_proj_label/.claude/skills/gstack and re-run ./setup --host $host"
+      fi
     fi
     if [ "$result" != missing ] && move="$(gstack_install_move_hint "$src" "$host" "$root")"; then
       note="the gstack checkout lives in this host's runtime root ($root), so ./setup --host $host would replace it; move it first: $move (docs/troubleshooting.md#setup-runtime-root-contains-checkout)"
