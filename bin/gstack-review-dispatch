@@ -49,8 +49,32 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
-import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
+import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
+
+function snapshotShadowSafe(
+  summary?: BranchRoundSummary | null,
+  opts: { preserveSummaryStops?: boolean } = {},
+): { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null {
+  try {
+    if (!summary) return null;
+    const diskLedger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
+    const ledger = opts.preserveSummaryStops ? { ...diskLedger, stops: [...summary.stops] } : diskLedger;
+    return { summary, ledger };
+  } catch { return null; }
+}
+
+function emitShadowTelemetrySafe(
+  root: string,
+  eventKind: 'pass' | 'stop',
+  opts: { nextStep?: string | null; standingAllowed: boolean; standingMode: string; snap?: { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null },
+): void {
+  try {
+    if (!opts.snap) return;
+    recordShadowConvergenceTelemetry(root, process.env, { summary: opts.snap.summary, ledger: opts.snap.ledger, eventKind, nextStep: opts.nextStep ?? null, standingAllowed: opts.standingAllowed, standingMode: opts.standingMode });
+  } catch { /* Strictly read-only fail-open telemetry: never alters dispatch outcomes or exit codes. */ }
+}
 
 const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined): boolean => Boolean(
   gate
@@ -594,9 +618,12 @@ function pass(): number {
       ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull, summary: hydratedResume.summary ?? undefined } : {}),
     });
     if (resumeGate && !resumeGate.allowed) {
+      let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
+      const resumeSnap = resumeRefused ? snapshotShadowSafe(resumeRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(resumeGate.summary);
+      emitShadowTelemetrySafe(resumeRoot, 'stop', { nextStep: m.next, standingAllowed: false, standingMode: resumeGate.mode, snap: resumeSnap });
       process.stdout.write(resumeGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
@@ -652,14 +679,17 @@ function pass(): number {
       && (p.branch_round_cap.unresolved_blockers?.length ?? 0) === 0
       && !p.branch_round_cap.dirty,
     );
+    let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence) {
-      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
+      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
     }
+    const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
+    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap });
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
-  if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
+  if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { emitShadowTelemetrySafe(root, step === 'stop' ? 'stop' : 'pass', { nextStep: step, standingAllowed: step !== 'stop', standingMode: step === 'stop' ? 'blocked' : 'non-round', snap: snapshotShadowSafe(hydratedPass.summary) }); process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
   const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
@@ -668,9 +698,12 @@ function pass(): number {
     kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
   });
   if (preGate && !preGate.allowed) {
+    let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, ...planHistory });
+      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, ...planHistory });
     }
+    const preSnap = preRefused ? snapshotShadowSafe(preRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(preGate.summary);
+    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap });
     process.stdout.write(preGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -700,16 +733,21 @@ function pass(): number {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
     m.citation = p.citation;
   }
+  let admittedMode = preGate?.mode ?? 'normal';
+  let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
       run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
     });
     if (!admitted.ok) {
+      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }) });
       process.stdout.write(admitted.gate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
+    admittedMode = admitted.gate.mode;
+    admittedSummary = admitted.gate.summary;
     for (const l of admitted.gate.lines) {
       if (!planLines.includes(l)) planLines.push(l);
       if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
@@ -728,6 +766,7 @@ function pass(): number {
   renderStage(m, 'first', t, branchDiff);
   renderStage(m, 'specialists', t, branchDiff);
   writeManifest(file, m);
+  emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary) });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
   process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
   return EXIT.ok;
