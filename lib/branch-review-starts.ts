@@ -232,7 +232,13 @@ interface ParsedVoiceRow {
 }
 
 function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean {
-  if (cov.movedCommit) return false;
+  if (cov.movedCommit) {
+    if (cov.pass === undefined || v.pass === undefined || cov.pass !== v.pass) return false;
+    const sameEndCommit = v.commit === cov.commit || (cov.commit.length >= 7 && v.commit.length >= 7 && (cov.commit.startsWith(v.commit) || v.commit.startsWith(cov.commit)));
+    const sameEndTree = !!v.tree && (v.tree === cov.tree || v.tree === cov.endWtree);
+    const notStartTree = (!v.tree || v.tree !== cov.startWtree) && (!v.startWtree || v.startWtree !== cov.startWtree);
+    return sameEndCommit && sameEndTree && notStartTree;
+  }
   if (cov.pass !== undefined && v.pass !== undefined) {
     if (cov.pass !== v.pass) return false;
     if (
@@ -286,7 +292,7 @@ export function readShipReviewRows(
         coveringReviews.delete(key);
       }
       deduped.set(key, r);
-      if (!incompleteOrStopped && !movedCommit) {
+      if (!incompleteOrStopped) {
         coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedCommit });
       }
     } else if (r.skill === 'codex-review') {
@@ -326,7 +332,7 @@ export function readShipReviewRows(
           if (fid) closedInReview.add(fid);
         }
       }
-      const openVoice = rowOpenBlockers(v.row).filter(b => !closedInReview.has(b));
+      const openVoice = cov.movedCommit ? rowOpenBlockers(v.row) : rowOpenBlockers(v.row).filter(b => !closedInReview.has(b));
       if (openVoice.length) {
         const set = mergedVoiceBlockers.get(cov.key) ?? new Set<string>();
         for (const b of openVoice) set.add(b);

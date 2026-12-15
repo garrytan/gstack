@@ -309,9 +309,9 @@ rows, `claim`) was removed in GST-3562 part 4.
 | a full pass that fixed a blocking finding, below the cap (full depth, a larger range, or a range or depth it could not read) | full pass on the range |
 | a full pass whose fix touched a gate-class path, below the cap | full pass on the range |
 | a full pass that fixed only below-floor findings | full pass on the range (round 2; GST-3562 A plans no new fix-check) |
-| a light pass 1 whose below-floor fixes change no runtime lines | done |
+| a light pass 1 whose below-floor fixes change no runtime lines | done when Step 9 already holds a `CURRENT` record on HEAD (or no non-converged Step 9 row exists); whenever a Step 9 pass applied fixes and logged `converged: false` (`STALE`/`UNVERIFIED` in the branch review log, or via `--step-11-5-rebind`), full pass 2 on the range at light depth to rebind Step 11.5 |
 | round 2 that fixed anything, blocking or below the floor | stop at the branch dispatch gate (`PR_ROUND_CAP`, `HUMAN_DISPOSITION_REQUIRED`): no third automated full round dispatches; escalate for Captain/human disposition (ruled note/edit or park; stateless `lib/review-depth.ts` retains its pinned `read-only` row for replay compatibility) |
-| round 2 on a light diff whose below-floor fixes change no runtime lines | done: notes in the PR body |
+| round 2 on a light diff whose below-floor fixes change no runtime lines | done (notes in the PR body) when Step 9 already holds a `CURRENT` record on HEAD; `stop` (`PR_ROUND_CAP`) for the lane's Captain whenever Step 9 ended non-converged |
 | a fix after the 2-round cap | stop: the lane's Captain rules it a note (one `gstack-approvals rule --finding edit:<path>` per changed path, deletions included, which finish then routes as `RULED_EDIT`: [ruled edits](ship-policy.md#ruled-edits)) or parks the branch |
 | a full pass that leaves a blocking finding open (fixed or not) | stop: name it for the owner |
 | a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |
@@ -774,7 +774,9 @@ the specialists, audits and watchers at the host default too
   class makes it full. Two rounds is the hard cap: the durable branch round ledger
   mechanically refuses any third automated full dispatch (`PR_ROUND_CAP`) and
   escalates for Captain/human disposition, while a light pass whose below-floor
-  fixes change no runtime lines is done.
+  fixes change no runtime lines is done only when Step 9 already holds a `CURRENT`
+  record on HEAD (whenever Step 9 logged `converged: false`, pass 1 rebinds in pass 2
+  at light depth and round 2 stops at the cap for the lane's Captain).
 - A JSON, CSV, TSV or raster data file no code names is docs, not runtime (GSTA-167
   part 4a). A binary image no code names is no longer a `binary_code_path` error
   that forces full depth; one that code names still is.

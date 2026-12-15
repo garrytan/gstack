@@ -2673,9 +2673,16 @@ cannot repair it.
 **Fix.** Keep the checkout frozen (no edits, commits, merges or pushes) from a pass's start
 until every reviewer in it has returned and its row is logged. If the mid-pass change was
 your own fix to that pass's findings, log the pass with `"converged":false` and the fix
-as `"action":"fixed"`. `gstack-review-plan` then picks the repeat, never a fix-check since GST-3562: a fix
-after round 1 gets a full round 2 on the range, and past two rounds the branch dispatch
-gate stops with `PR_ROUND_CAP` for Captain/owner disposition. Step 11.5 binds that pass's record. Rerun Step 11's native pass on the same frozen tree.
+as `"action":"fixed"` (or `"auto-fixed"`), then commit the fix. `gstack-review-plan` detects
+the non-converged Step 9 row from the branch review log (or accepts `--step-11-5-rebind`,
+verified fail-closed against the review log) and picks the repeat, never a fix-check since
+GST-3562: after round 1 it plans a full round 2 into a fresh `<run>/p2` (leaving `<run>/p1`
+untouched and preserving `REVIEW_DEPTH: light` even when a test-only fix gives
+`FIX_RANGE: runtime_lines=0`, skipping `adversarial-native` when `--adversarial-ran`
+confirms Step 11 is already `CURRENT` on HEAD); past two rounds the branch dispatch gate
+and planner both stop (`NEXT: stop`, `PR_ROUND_CAP`) for Captain/owner disposition instead
+of deadlocking at `done`. Step 11.5 binds the converged pass's record; rerun Step 11's
+native pass only if its record is not already `CURRENT` on the same frozen tree.
 
 **Expected result.** `gstack-review-read` shows both records at one tree with
 `review_freshness` `CURRENT`, and Step 11.5 continues to Step 12.
