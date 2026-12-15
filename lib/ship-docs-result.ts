@@ -266,29 +266,51 @@ export function protectedDocsEdits(paths: readonly string[]): string[] {
   return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();
 }
 
-const SESSION_KIND_LINE_RE = /^(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\1$/;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const SESSION_KIND_LINE_RE = /^ {0,3}(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\1[ \t]*$/;
+const FENCE_OPEN_RE = /^([ \t]*)((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/;
+
+function indentCols(prefix: string): number {
+  let cols = 0;
+  for (const ch of prefix) cols += ch === '\t' ? 4 - (cols % 4) : 1;
+  return cols;
+}
 
 /**
  * Return a concrete reason why a parsed broad-audit output did NOT complete a valid spawned broad audit
- * (missing/non-spawned standalone SESSION_KIND line outside top-level fenced code blocks when rawOutput
- * is supplied, or blocked before auditing any documentation file), or null if eligible.
+ * (missing/non-spawned standalone SESSION_KIND line outside fenced and 4-space/tab indented code blocks
+ * when rawOutput is supplied, or blocked before auditing any documentation file), or null if eligible.
  */
 export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
   if (rawOutput !== null) {
     const markers: string[] = [];
     let fenceChar = '';
     let fenceLen = 0;
+    let fenceMaxIndent = 0;
+    let fenceMinIndent = 0;
     for (const rawLine of rawOutput.replace(/\r\n?/g, '\n').split('\n')) {
       if (fenceChar) {
         const close = FENCE_CLOSE_RE.exec(rawLine);
-        if (close && close[1]![0] === fenceChar && close[1]!.length >= fenceLen) { fenceChar = ''; fenceLen = 0; }
-        continue;
+        if (close && indentCols(close[1]!) <= fenceMaxIndent && close[2]![0] === fenceChar && close[2]!.length >= fenceLen) {
+          fenceChar = ''; fenceLen = 0; fenceMaxIndent = 0; fenceMinIndent = 0;
+          continue;
+        }
+        if (fenceMinIndent > 0 && rawLine.trim() !== '' && indentCols(/^[ \t]*/.exec(rawLine)![0]) < fenceMinIndent) {
+          fenceChar = ''; fenceLen = 0; fenceMaxIndent = 0; fenceMinIndent = 0;
+        } else {
+          continue;
+        }
       }
       const open = FENCE_OPEN_RE.exec(rawLine);
-      if (open && (open[1]![0] === '~' || !open[2]!.includes('`'))) { fenceChar = open[1]![0]!; fenceLen = open[1]!.length; continue; }
-      const kind = SESSION_KIND_LINE_RE.exec(rawLine.trim())?.[2];
+      if (open && (open[3]![0] === '~' || !open[4]!.includes('`'))) {
+        const cols = indentCols(open[1]! + open[2]!);
+        fenceChar = open[3]![0]!;
+        fenceLen = open[3]!.length;
+        fenceMaxIndent = cols + 3;
+        fenceMinIndent = open[2] ? cols : (cols >= 4 ? 1 : 0);
+        continue;
+      }
+      const kind = SESSION_KIND_LINE_RE.exec(rawLine)?.[2];
       if (kind) markers.push(kind);
     }
     if (!markers.includes('spawned')) {

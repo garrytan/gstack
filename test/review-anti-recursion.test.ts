@@ -667,7 +667,16 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['bare standalone with empty unknown-kind suffix', "SESSION_KIND: spawned (unknown kind '')\n" + jsonTail + '\n'],
       ['standalone spawned after closed fenced block containing interactive', '```\nSESSION_KIND: interactive\n```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['standalone spawned after fenced diff containing 4-space-indented fence', '```diff\n    ```\n```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after 3-backtick fence closed by 4-backtick line', '```\nSESSION_KIND: interactive\n````\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['standalone spawned alongside single-line triple-backtick code span', '```SESSION_KIND: interactive```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after unordered list-item fenced block', '- ```bash\n  echo hi\n  ```\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after ordered list-item fenced block', '1. ```md\n   hello\n   ```\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after 4-space indented fence closed by 2-space fence', '    ```bash\n    echo hi\n  ```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after 2-space indented fence closed by 4-space fence', '  ```bash\n  echo hi\n    ```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after unclosed list-item fence dedented to column 0', '- ```bash\n  echo hi\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after unclosed 4-space indented fence snippet dedented to column 0', '    ```bash\n    echo hi\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after unclosed blockquoted fence', '> ```bash\n> echo hi\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after list-item single-line triple-backtick code span', '- ```SESSION_KIND: interactive```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
     ];
     for (const [label, raw] of accepted) {
       expect(broadCompletionBlockReason(raw, okResult), label).toBeNull();
@@ -694,8 +703,19 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['4-backtick fence not closed by 3-backtick line', '````markdown\n```\nSESSION_KIND: spawned\n````\n' + jsonTail + '\n'],
       ['closing fence with info string does not close fence', '```\n```bash\nSESSION_KIND: spawned\n```\n' + jsonTail + '\n'],
       ['4-space indented fence inside fenced block does not close fence', '```markdown\n    ```\nSESSION_KIND: spawned\n```\n' + jsonTail + '\n'],
+      ['space+tab indented fence inside fenced block does not close fence', '```markdown\n \t```\nSESSION_KIND: spawned\n```\n' + jsonTail + '\n'],
+      ['tilde line does not close backtick fence', '```\n~~~\nSESSION_KIND: spawned\n```\n' + jsonTail + '\n'],
+      ['backtick line does not close tilde fence', '~~~\n```\nSESSION_KIND: spawned\n~~~\n' + jsonTail + '\n'],
       ['unclosed fence before marker', '```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['bare-CR fenced block', '```\rSESSION_KIND: spawned\r```\r' + jsonTail + '\r'],
+      ['4-space indented code block', 'Expected:\n\n    SESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['tab-indented code block', 'Expected:\n\n\tSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['space+tab indented code block', ' \tSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['unordered list-item fenced block', '- ```\n  SESSION_KIND: spawned\n  ```\n' + jsonTail + '\n'],
+      ['ordered list-item fenced block', '1. ```\n   SESSION_KIND: spawned\n   ```\n' + jsonTail + '\n'],
+      ['4-space indented fenced block inside list item', '1. Example:\n\n    ```\n    SESSION_KIND: spawned\n    ```\n' + jsonTail + '\n'],
+      ['nested list-item fenced block', '- outer\n  - ```\n    SESSION_KIND: spawned\n    ```\n' + jsonTail + '\n'],
+      ['list-item fenced block containing blank line before marker', '- ```\n  echo hi\n\n  SESSION_KIND: spawned\n  ```\n' + jsonTail + '\n'],
     ];
     for (const [label, raw] of rejectedMissing) {
       expect(broadCompletionBlockReason(raw, okResult), label).toBe('missing SESSION_KIND: spawned marker in child output');
@@ -846,6 +866,33 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
     expect(protRes.out).toContain('protected file edits');
     expect(protRes.out).toContain('2/2 failed/stopped broad attempts recorded — broad retry cap reached (DOCS_BROAD_AUDIT_CAP_REACHED)');
     expect(protRes.out).not.toContain('retry may run');
+
+    // 4. result --repair-of --broad-cap records broad completion from original backticked standalone marker
+    const repCap = path.join(repo.root, 'rep-cap.json');
+    const cRep = path.join(repo.root, 'c-rep.json');
+    expect(runBin(repo, 'gstack-docs-candidate', [
+      'snapshot', '--out', cRep, '--audit-id', 'bt-rep', '--mode', 'read-only',
+      '--base', 'main', '--docs', 'docs/guide.md', '--broad-cap', repCap,
+    ]).status).toBe(0);
+    const repOrig = path.join(repo.root, 'bt-rep-orig.txt');
+    fs.writeFileSync(repOrig, '`SESSION_KIND: spawned`\n' + JSON.stringify({
+      schema_version: 1, audit_id: 'bt-rep', status: 'current',
+      files_updated: [], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [],
+    }) + '\n');
+    const repFixed = path.join(repo.root, 'bt-rep-fixed.txt');
+    fs.writeFileSync(repFixed, JSON.stringify({
+      schema_version: 1, audit_id: 'bt-rep', status: 'current',
+      files_updated: [], files_reviewed: ['docs/guide.md'],
+      blockers: [], decisions: [], documentation_section: 'Repaired section.',
+    }) + '\n');
+    const repRes = runBin(repo, 'gstack-docs-candidate', [
+      'result', repFixed, '--repair-of', repOrig, '--audit-id', 'bt-rep', '--candidate', cRep,
+      '--out-dir', path.join(repo.root, 'out-rep'), '--broad-cap', repCap,
+    ]);
+    expect(repRes.status, repRes.err).toBe(0);
+    expect(repRes.out).toContain('FORMAT_REPAIR: applied');
+    expect(repRes.out).toContain('DOCS_BROAD_CAP: recorded audit_id=bt-rep status=current');
   });
 });
 
