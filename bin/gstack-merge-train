@@ -1,0 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+import { runMergeTrainCli } from '../lib/merge-train/cli';
+
+process.exit(runMergeTrainCli(process.argv.slice(2)));

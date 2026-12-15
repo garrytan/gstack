@@ -75,6 +75,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [The recommended harness](recommended-harness.md) | reference | Pointer to the zero-to-merge-train Capy harness guide in [`crew/docs/recommended-harness.md`](../crew/docs/recommended-harness.md). |
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
 | [Repo ship policy (`.gstack/ship-policy.json`)](ship-policy.md) | reference | Schema and operations for merge queues, merge trains, changelog fragments, and release stamps. |
+| [Speculative merge shadow validator (`gstack-merge-train`)](merge-train.md) | reference | Zero-authority depth-2 shadow validator and offline counterfactual replay CLI (`bin/gstack-merge-train`), kill-switch matrix, and `TRAIN_*` error codes. |
 | [Review policy](review-policy.md) | reference | Canonical blocking floor, review depth by diff class, convergence rules, and ship receipts. |
 | [The pre-gate (`.gstack/pregate.json`)](pregate.md) | reference | Free pre-gate checks: generated-file freshness, docs-only lanes, CI carry, and credential scanning. |
 | [Crew troubleshooting](../crew/docs/troubleshooting.md) | reference | Lookup table for Capy crew, pre-gate, ship-queue, receipt, token-budget, unattended-artifact, and field-wave result codes. |
