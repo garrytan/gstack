@@ -5493,3 +5493,12 @@ Garry for each; revisit 2026-10-29 unless a date says otherwise.
 - **P3 — move the /learn eval onto the shared skill eval** (`docs/designs/SKILL_EVAL_CONTRACT.md`) once GSTA-2 ships it,
   and drop the interim upstream `eval.mjs` path from `write-skill/references/diet.md`.
 
+### /implement B-stage deferrals (filed 2026-12-15, CEO review SELECTIVE EXPANSION)
+
+- **Deferred from the `/implement` skill design** (`docs/designs/implementation-skill.md`) — not rejected. These are B-stage items for the planned `/implement` skill (turns an approved plan into verified, slop-free code), to be revisited once the A-core per-task cycle (TDD red-first + deterministic gates + two-hat test/impl separation + receipts) is proven on real tasks:
+  - **Structured deviation-escalation receipt.** Formalize the design's halt-and-show behavior into a fixed-shape report (plan said X / reality did Y / options / what I need from you).
+  - **Model-size auto-detection.** Detect the running model and auto-select task granularity / gate strictness (the model-aware knob).
+  - **Resume CLI (`--resume`).** Read durable per-task state and continue mid-graph; v1 already writes crash-safe state.
+  - **Live task-graph dashboard.** ASCII/HTML view of task states (pending→red→green→gated→committed) as a run progresses.
+  - **Effort:** M each. **Priority:** P3 (blocked on proving the /implement A-core cycle).
+

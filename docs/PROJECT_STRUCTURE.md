@@ -58,6 +58,7 @@ gstack/
 ├── digital-twin/    # Opt-in headless E2E digital twins + deferred references/ (bin/gstack-e2e-receipt)
 ├── ci-audit/        # Opt-in CI & GitHub Actions speed, critical-path, and cost/hygiene audit skill (bin/gstack-ci-audit)
 ├── port/            # Opt-in incremental migration & rewrite orchestration skill (bin/gstack-port)
+├── implement/       # Opt-in /implement skill (execute an approved plan into verified code: frozen test per task, deterministic gates, negative control, atomic commit with receipt)
 ├── eval-plan/       # Preregistered paid evals: prereg, arms, $0 dry run, priced pilot (bin/gstack-eval-plan)
 ├── captain/         # /captain (also /crew): one controller, many lanes; templates/ holds CREW.md, AGENTS.md, NOTES.md, DIGEST.md, the flaky ledger, the lane report, the READY block, slot call, the lane brief, asks and the daily automation prompt
 ├── plan-ceo-review/ # /plan-ceo-review skill

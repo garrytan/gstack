@@ -29,6 +29,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/autoplan` | plan |
 | `/design-consultation` | plan |
 | `/spec` | plan |
+| `/implement` | build + review |
 | `/review` | build + review |
 | `/deslop-shared-libs` | build + review |
 | `/write-skill` | build + review |

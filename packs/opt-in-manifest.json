@@ -87,8 +87,8 @@
       ]
     },
     "dev-tools": {
-      "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
-      "count": 16,
+      "description": "Second-opinion models, devex/spec reviews, plan execution, diagrams, PDFs, skill authoring, and test audits.",
+      "count": 17,
       "skills": [
         "claude-code",
         "codex",
@@ -98,6 +98,7 @@
         "digital-twin",
         "document-generate",
         "guard",
+        "implement",
         "make-pdf",
         "plan-devex-review",
         "plan-tune",
@@ -341,6 +342,14 @@
       "description": "Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time. Use for: code health check. (gstack)",
       "path": "health/SKILL.md",
       "template_path": "health/SKILL.md.tmpl"
+    },
+    {
+      "name": "implement",
+      "dir": "implement",
+      "pack": "dev-tools",
+      "description": "Execute an approved plan into verified, slop-free code, one task at a time. Use for: implement this plan, build out this feature. (gstack)",
+      "path": "implement/SKILL.md",
+      "template_path": "implement/SKILL.md.tmpl"
     },
     {
       "name": "ios-clean",

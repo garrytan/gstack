@@ -209,6 +209,13 @@
       "plan": "none",
       "seed": "GEVA-2, 2026-11-02: health: untested (never measured)"
     },
+    "implement": {
+      "status": "untested",
+      "plan": "docs/evals/implement-prereg.md",
+      "reason": "new opt-in plan-execution skill: turns an approved plan into verified, slop-free code — a test frozen from each task's acceptance criteria before any code, deterministic gates (typecheck / slop:diff / tests, fail-closed), negative controls that prove the test bites, and atomic commits with re-checkable receipts. Model-agnostic floor (mechanical, not judgment); not yet measured on frontier models.",
+      "owner": "TBMoonwalker/gstack maintainers",
+      "measure_by": "2027-01-31"
+    },
     "ios-clean": {
       "status": "untested",
       "grandfathered": true,

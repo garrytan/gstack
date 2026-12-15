@@ -85,7 +85,7 @@
       ]
     },
     "dev-tools": {
-      "description": "Second-opinion models, devex/spec reviews, diagrams, PDFs, skill authoring, and test audits.",
+      "description": "Second-opinion models, devex/spec reviews, plan execution, diagrams, PDFs, skill authoring, and test audits.",
       "skills": [
         "claude-code",
         "codex",
@@ -95,6 +95,7 @@
         "digital-twin",
         "document-generate",
         "guard",
+        "implement",
         "make-pdf",
         "plan-devex-review",
         "plan-tune",

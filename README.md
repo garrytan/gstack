@@ -143,6 +143,7 @@ Turn on the opt-in [PR receipt footer](docs/pr-receipt.md) (`~/.claude/skills/gs
 | `/autoplan` | Core-10 (default) | Runs the plan reviews that apply (CEO, design, developer experience, eng) and brings the taste and scope calls to you in one approval. |
 | `/plan-ceo-review` | Core-10 (default) | Rethinks the problem and finds the better product inside the request. |
 | `/plan-eng-review` | Core-10 (default) | Locks architecture, data flow, edge cases and the test plan before code. |
+| `/implement` | `dev-tools` (opt-in) | Executes an approved plan into verified code: a test frozen from each task before any code, deterministic gates, a negative control, and an atomic commit with a receipt. |
 | `/plan-design-review` | `design` (opt-in) | Rates each design dimension 0 to 10 and edits the plan to get there. |
 | `/build-check` | `release` (opt-in) | Runs the repo's typecheck, lint, build and the tests your change needs; fixes and reruns until green, or says why it could not verify. |
 | `/careful` | Core-10 (default) | Warns before destructive commands; on by default in Claude Code. `/guard` (`dev-tools`, opt-in) adds an edit lock. |
