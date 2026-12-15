@@ -476,16 +476,16 @@ describe('structural active checklist emission in gstack-review-precision select
     );
     expect(withMarkers.status, withMarkers.stderr).toBe(0);
     expect(withMarkers.stdout).toContain('PR_TYPE: application');
-    expect(withMarkers.stdout).toContain('ACTIVE_CHECKLIST_BEGIN');
+    expect(withMarkers.stdout).toContain('ACTIVE_CHECKLIST_BEGIN:');
     expect(withMarkers.stdout).toContain('CHECKLIST [state-data-preservation] (CRITICAL):');
     expect(withMarkers.stdout).toContain('CHECKLIST [python] (INFORMATIONAL):');
     expect(withMarkers.stdout).toContain('CHECKLIST [ts-js] (INFORMATIONAL):');
     expect(withMarkers.stdout).toContain('CHECKLIST [edge-case-inline] (INLINE):');
     expect(withMarkers.stdout).toContain('CHECKLIST [calibration] (RULE):');
-    expect(withMarkers.stdout).toContain('ACTIVE_CHECKLIST_END');
+    expect(withMarkers.stdout).toContain('ACTIVE_CHECKLIST_END:');
 
     const checklistLines = withMarkers.stdout
-      .slice(withMarkers.stdout.indexOf('ACTIVE_CHECKLIST_BEGIN'), withMarkers.stdout.indexOf('ACTIVE_CHECKLIST_END'))
+      .slice(withMarkers.stdout.indexOf('ACTIVE_CHECKLIST_BEGIN:'), withMarkers.stdout.indexOf('ACTIVE_CHECKLIST_END:'))
       .split('\n');
     for (const line of checklistLines) {
       expect(line).not.toMatch(/^[+-]/);
@@ -508,8 +508,8 @@ describe('structural active checklist emission in gstack-review-precision select
       { cwd: ROOT, encoding: 'utf8', timeout: 20_000 },
     );
     expect(baseMarkers.status, baseMarkers.stderr).toBe(0);
-    expect(baseMarkers.stdout).toContain('ACTIVE_CHECKLIST_BEGIN');
-    expect(baseMarkers.stdout).toContain('ACTIVE_CHECKLIST_END');
+    expect(baseMarkers.stdout).toContain('ACTIVE_CHECKLIST_BEGIN:');
+    expect(baseMarkers.stdout).toContain('ACTIVE_CHECKLIST_END:');
     expect(JSON.parse(baseMarkers.stdout.trim().split('\n').at(-1)!).prType).toBe('application');
 
     // CLI select --paths with Windows \\ + ./ prefixes normalizes CHANGED_PATHS, PR_TYPE, and triggers consistently
@@ -613,6 +613,55 @@ describe('structural active checklist emission in gstack-review-precision select
       ['outside-voice', 'met'],
       ['review-report', 'met'],
     ]);
+
+    // Combined Step 1.4 shell call with labeled start tokens + select --markers must NOT hijack extractReviewStartToken
+    // via ACTIVE_CHECKLIST_BEGIN / ACTIVE_CHECKLIST_END and reject Step 5.8 --finish with mismatched_finish_token.
+    const revTok = '11111111-2222-4333-8444-555555555555';
+    const ecaTok = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const reviewLogBin = path.join(ROOT, 'bin', 'gstack-review-log');
+    const labeledStartFallback = checkContract(
+      {
+        sessionId: 'labeled-start-no-collision',
+        events: [
+          { kind: 'prompt', line: 1, text: 'review my changes' },
+          { kind: 'tool_use', line: 2, id: 'u1', name: 'Skill', input: { skill: 'review' } },
+          { kind: 'tool_result', line: 3, id: 'u1', text: 'loaded', isError: false },
+          {
+            kind: 'tool_use',
+            line: 4,
+            id: 'u2',
+            name: 'Bash',
+            input: {
+              command: 'REV_TOK=$("' + reviewLogBin + '" --start review); ECA_TOK=$("' + reviewLogBin + '" --start edge-case-audit); echo "REV_TOK=$REV_TOK ECA_TOK=$ECA_TOK"; "' + PRECISION_BIN + '" select --diff-base ' + baseSha + ' --markers',
+            },
+          },
+          {
+            kind: 'tool_result',
+            line: 5,
+            id: 'u2',
+            text: 'REV_TOK=' + revTok + ' ECA_TOK=' + ecaTok + '\n' + withMarkers.stdout,
+            isError: false,
+          },
+          { kind: 'tool_use', line: 6, id: 'u3', name: 'Bash', input: { command: claudePreflightCmd } },
+          { kind: 'tool_result', line: 7, id: 'u3', text: preflightRes.stdout, isError: false },
+          {
+            kind: 'tool_use',
+            line: 8,
+            id: 'u4',
+            name: 'Bash',
+            input: {
+              command: '"' + reviewLogBin + '" \'{"skill":"review","status":"clean","critical":0,"findings":[],"completed":true,"converged":true}\' --finish ' + revTok,
+            },
+          },
+          { kind: 'tool_result', line: 9, id: 'u4', text: 'logged\n', isError: false },
+          { kind: 'text', line: 10, text: 'EDGE-CASE AUDIT (inline): NO FINDINGS\n\nGate edits: none' },
+        ],
+      },
+      'review',
+      contract,
+      { env: cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state, GSTACK_OFFLINE: '1' }) },
+    );
+    expect(labeledStartFallback.items.find((i) => i.id === 'review-report')?.status).toBe('met');
 
     // Docs-only CLI select --markers emits NOT_APPLICABLE: and still cannot spoof checkContract
     const docsFixture = initGitFixture('sel-docs-', { 'docs/guide.md': '# Guide\n\nUpdated docs.\n' });

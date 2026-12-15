@@ -2469,13 +2469,13 @@ export function buildActiveReviewChecklist(input: {
 export function formatActiveChecklistMarkers(checklist: ActiveReviewChecklist): string {
   const lines = [
     'PR_TYPE: ' + checklist.prType,
-    'ACTIVE_CHECKLIST_BEGIN',
+    'ACTIVE_CHECKLIST_BEGIN:',
     ...checklist.items.map((item) => 'CHECKLIST [' + item.id + '] (' + item.pass + '): ' + item.text),
   ];
   if (checklist.notApplicable.length > 0) {
     lines.push('NOT_APPLICABLE: ' + checklist.notApplicable.join(', '));
   }
-  lines.push('ACTIVE_CHECKLIST_END');
+  lines.push('ACTIVE_CHECKLIST_END:');
   return lines.join('\n') + '\n';
 }
 
