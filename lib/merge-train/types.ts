@@ -342,6 +342,7 @@ export interface TrainSlot {
   readonly priority: 'hotfix' | 'normal';
   readonly isRelease: boolean;
   readonly mergeMethod: MergeMethod;
+  readonly touchedFiles: readonly string[];
   readonly status: SlotStatus;
   readonly binding: SixTupleBindingProof;
   readonly workerPidGroupId: string;
@@ -372,13 +373,18 @@ export interface WriterLockState {
   readonly freezeReason?: string;
 }
 
-/** Standard FreezeRecord shape compatible with read-only merge-queue inventory readers. */
+/** Standard FreezeRecord shape compatible with merge-queue inventory readers. */
 export interface SpecTrainFreezeRecord {
   readonly schema: 1;
   readonly kind: 'freeze';
   readonly train: 'spec-train';
   readonly note_key: string;
   readonly repo_key: string;
+  readonly merged: readonly string[];
+  readonly unmerged: readonly { readonly pr: string; readonly head: string }[];
+  readonly main: { readonly sha: string; readonly tree: string };
+  readonly backstop: { readonly nonce: string; readonly run: number | null; readonly state: string } | null;
+  readonly repair: { readonly pr: string; readonly head: string; readonly train: string | null } | null;
   readonly reason: string;
   readonly pr: number;
   readonly head_sha: string;
@@ -387,6 +393,7 @@ export interface SpecTrainFreezeRecord {
   readonly created_at: string;
   readonly updated_at: string;
   readonly cleared_at: string | null;
+  readonly cleared_by: string | null;
   readonly cleared_by_repair_sha?: string | null;
 }
 

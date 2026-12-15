@@ -126,7 +126,11 @@ function parseTimelineNdjson(timelinePath?: string): {
   for (const line of rawBytes.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    const parsedLine = JSON.parse(trimmed) as unknown;
+    if (!parsedLine || typeof parsedLine !== 'object' || Array.isArray(parsedLine)) {
+      throw new Error('timeline NDJSON line must be a JSON object');
+    }
+    const obj = parsedLine as Record<string, unknown>;
     const prRaw = obj.pr ?? obj.pr_number;
     const writerRaw = obj.writer_id ?? obj.writer_lane ?? obj.lane_id;
     events.push({
@@ -296,7 +300,11 @@ export function loadReplayCorpus(params: {
 }): LoadedReplayCorpus {
   const rawText = fs.readFileSync(params.corpusPath, 'utf8');
   const corpusSha256 = computeSha256Hex(rawText);
-  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  const rawParsed = JSON.parse(rawText) as unknown;
+  if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+    throw new Error('corpus JSON root must be an object');
+  }
+  const parsed = rawParsed as Record<string, unknown>;
   const { events: timeline, sha256: timelineSha256 } = parseTimelineNdjson(params.timelinePath);
 
   const isHistorical = Array.isArray(parsed.merged_window_prs);
@@ -305,12 +313,31 @@ export function loadReplayCorpus(params: {
     throw new Error('corpus JSON must contain either merged_window_prs[] or landings[]');
   }
   const format: CorpusFormat = isHistorical ? 'historical_window' : 'landing_adapter';
-  const rawList = (isHistorical ? parsed.merged_window_prs : parsed.landings) as Record<string, unknown>[];
+  const rawListUnknown = (isHistorical ? parsed.merged_window_prs : parsed.landings) as unknown[];
+  const rawList: Record<string, unknown>[] = [];
+  for (const item of rawListUnknown) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('corpus PR entry must be a JSON object');
+    }
+    rawList.push(item as Record<string, unknown>);
+  }
 
+  const getMergedTs = (entry: Record<string, unknown>): string =>
+    String(
+      entry.merged_at ??
+        entry.merged_at_utc ??
+        asRec(entry.timestamps).merged_utc ??
+        entry.merged_utc ??
+        entry.mergedAt ??
+        '',
+    );
   const sortedRaw = [...rawList].sort((a, b) => {
-    const ta = String(a.merged_at ?? asRec(a.timestamps).merged_utc ?? a.mergedAt ?? '');
-    const tb = String(b.merged_at ?? asRec(b.timestamps).merged_utc ?? b.mergedAt ?? '');
-    return ta.localeCompare(tb);
+    const sa = getMergedTs(a);
+    const sb = getMergedTs(b);
+    const ta = Date.parse(sa);
+    const tb = Date.parse(sb);
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return sa.localeCompare(sb) || asNum(a.pr ?? a.number ?? a.pr_number, 0) - asNum(b.pr ?? b.number ?? b.pr_number, 0);
   });
 
   const repoObj = asRec(parsed.repository);

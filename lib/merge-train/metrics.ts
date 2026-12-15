@@ -185,26 +185,15 @@ export interface ComputeCostReport {
 /**
  * Separates PR-side speculative compute from post-merge ci-reuse misses and
  * stratifies outcomes across the 2x2 factorial {existing_flake, improved_flake} x {serial, depth2}.
- * Keeps the 1.05x compute ceiling strictly unrelaxed.
+ * Keeps the 1.05x compute ceiling strictly unrelaxed; never pools mismatched flake
+ * regimes into the headline ratio and fails closed (within*Ceiling=false) when
+ * either arm has zero observations in a matched regime.
  */
 export function evaluateCostAndFactorialAttribution(
   rows: readonly CostAttributionRow[],
 ): ComputeCostReport {
-  const serialRows = rows.filter((r) => r.arm === 'serial');
-  const depth2Rows = rows.filter((r) => r.arm === 'depth2');
-
   const mean = (nums: readonly number[]): number =>
     nums.length === 0 ? 0 : nums.reduce((a, b) => a + b, 0) / nums.length;
-
-  const serialPrMean = mean(serialRows.map((r) => r.prSideRunnerMin));
-  const depth2PrMean = mean(depth2Rows.map((r) => r.prSideRunnerMin));
-  const serialE2eMean = mean(serialRows.map((r) => r.prSideRunnerMin + r.postMergePushRunnerMin));
-  const depth2E2eMean = mean(depth2Rows.map((r) => r.prSideRunnerMin + r.postMergePushRunnerMin));
-
-  const prSideCostRatio =
-    serialPrMean > 0 && depth2Rows.length > 0 ? Number((depth2PrMean / serialPrMean).toFixed(4)) : null;
-  const endToEndCostRatio =
-    serialE2eMean > 0 && depth2Rows.length > 0 ? Number((depth2E2eMean / serialE2eMean).toFixed(4)) : null;
 
   let ciReuseTotalObserved = 0;
   let ciReuseMissedCount = 0;
@@ -238,12 +227,45 @@ export function evaluateCostAndFactorialAttribution(
     }
   }
 
+  // Compute headline cost ratios strictly across matched flake-regime pairs
+  // (existing_flake serial vs depth2, improved_flake serial vs depth2).
+  let matchedSerialPr = 0;
+  let matchedDepth2Pr = 0;
+  let matchedSerialE2e = 0;
+  let matchedDepth2E2e = 0;
+  let matchedStrata = 0;
+  for (const regime of ['existing_flake', 'improved_flake'] as const) {
+    const ser = cells.find((c) => c.flakeRegime === regime && c.arm === 'serial');
+    const d2 = cells.find((c) => c.flakeRegime === regime && c.arm === 'depth2');
+    if (
+      ser &&
+      d2 &&
+      ser.sampleCount > 0 &&
+      d2.sampleCount > 0 &&
+      ser.meanPrSideRunnerMin !== null &&
+      d2.meanPrSideRunnerMin !== null &&
+      ser.meanEndToEndRunnerMin !== null &&
+      d2.meanEndToEndRunnerMin !== null
+    ) {
+      matchedSerialPr += ser.meanPrSideRunnerMin;
+      matchedDepth2Pr += d2.meanPrSideRunnerMin;
+      matchedSerialE2e += ser.meanEndToEndRunnerMin;
+      matchedDepth2E2e += d2.meanEndToEndRunnerMin;
+      matchedStrata += 1;
+    }
+  }
+
+  const prSideCostRatio =
+    matchedStrata > 0 && matchedSerialPr > 0 ? Number((matchedDepth2Pr / matchedSerialPr).toFixed(4)) : null;
+  const endToEndCostRatio =
+    matchedStrata > 0 && matchedSerialE2e > 0 ? Number((matchedDepth2E2e / matchedSerialE2e).toFixed(4)) : null;
+
   return {
     costRatioCeiling: COST_RATIO_CEILING,
     prSideCostRatio,
     endToEndCostRatio,
-    withinPrSideCeiling: prSideCostRatio === null || prSideCostRatio <= COST_RATIO_CEILING,
-    withinEndToEndCeiling: endToEndCostRatio === null || endToEndCostRatio <= COST_RATIO_CEILING,
+    withinPrSideCeiling: prSideCostRatio !== null && prSideCostRatio <= COST_RATIO_CEILING,
+    withinEndToEndCeiling: endToEndCostRatio !== null && endToEndCostRatio <= COST_RATIO_CEILING,
     ciReuseTotalObserved,
     ciReuseMissedCount,
     ciReuseMissedRunnerMin: Number(ciReuseMissedRunnerMin.toFixed(2)),

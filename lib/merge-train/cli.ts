@@ -1,12 +1,5 @@
 /**
  * CLI entrypoint for bin/gstack-merge-train.
- *
- * Subcommands:
- * - replay     Offline deterministic depth 1..3 replay + Draft 2020-12 shadow event stream
- * - shadow     Bounded zero-authority live shadow evaluation (max_depth <= 2 ONLY)
- * - run        Kill-switch guarded entrypoint (--shadow-only delegates to shadow; live merge refused)
- * - status     Inspect persisted shadow state and active freeze record
- * - reconcile  Reconcile pending lock or clear freeze after verified repair (--clear-freeze --repair-sha)
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -20,7 +13,8 @@ import { loadReplayCorpus } from './replay-adapter';
 import { runCorpusReplay } from './replay-corpus';
 import { executeGuardedRepoCommand } from './sandbox';
 import {
-  readPersistedShadowState,
+  checkShadowPreconditions,
+  readPersistedShadowStateStrict,
   reconcileShadowFreeze,
   runBoundedShadow,
   shadowStateFilePath,
@@ -56,7 +50,7 @@ export interface ParsedCliArgs {
   readonly repoCommand?: string;
   readonly probePaths: readonly string[];
   readonly rawFlags: readonly string[];
-  readonly unknownFlag?: string;
+  readonly parseError?: string;
 }
 
 const KNOWN_ENV_VARS = ['GSTACK_MERGE_TRAIN_ENABLED', 'GBRAIN_MERGE_TRAIN_CANARY', 'GSTACK_STATE_ROOT'] as const;
@@ -88,84 +82,60 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let repoCommand: string | undefined;
   const probePaths: string[] = [];
   const rawFlags: string[] = [command];
-  let unknownFlag: string | undefined;
+  let parseError: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--help' || a === '-h') return { command: 'help', maxDepth, mergeMethod, shadowOnly, allowRepoCommands, reconcileMethodOverride, clearFreeze, json, probePaths, rawFlags };
     if (a === '--version' || a === '-V') return { command: 'version', maxDepth, mergeMethod, shadowOnly, allowRepoCommands, reconcileMethodOverride, clearFreeze, json, probePaths, rawFlags };
     rawFlags.push(a);
-    const next = () => {
+    const nextVal = (flagName: string): string | undefined => {
       const v = args[++i];
-      if (v !== undefined) rawFlags.push(v);
+      if (v === undefined || v.startsWith('-')) {
+        parseError = parseError ?? `${flagName} requires a value`;
+        if (v !== undefined && v.startsWith('-')) i -= 1;
+        return undefined;
+      }
+      rawFlags.push(v);
       return v;
     };
     switch (a) {
       case '--max-depth': {
-        const v = Number(next());
-        maxDepth = Number.isInteger(v) ? v : -1;
+        const raw = nextVal('--max-depth');
+        if (raw !== undefined) {
+          const v = Number(raw);
+          maxDepth = Number.isInteger(v) ? v : -1;
+        }
         break;
       }
       case '--merge-method': {
-        const v = next();
-        mergeMethod = v === 'squash' ? 'squash' : v === 'merge' ? 'merge' : ('invalid' as MergeMethod);
+        const v = nextVal('--merge-method');
+        if (v !== undefined) mergeMethod = v === 'squash' ? 'squash' : v === 'merge' ? 'merge' : ('invalid' as MergeMethod);
         break;
       }
-      case '--shadow-only':
-        shadowOnly = true;
-        break;
-      case '--allow-repo-commands':
-        allowRepoCommands = true;
-        break;
-      case '--reconcile-method-override':
-        reconcileMethodOverride = true;
-        break;
-      case '--clear-freeze':
-        clearFreeze = true;
-        break;
-      case '--json':
-        json = true;
-        break;
-      case '--corpus':
-        corpusPath = next();
-        break;
-      case '--timeline':
-        timelinePath = next();
-        break;
-      case '--emit-shadow-events':
-        emitEventsPath = next();
-        break;
-      case '--emit-live-receipt':
-        emitLiveReceiptPath = next();
-        break;
-      case '--repo-dir':
-        repoDir = next();
-        break;
-      case '--base':
-        baseRef = next();
-        break;
-      case '--head':
-        headRef = next();
-        break;
-      case '--repair-sha':
-        repairSha = next();
-        break;
-      case '--program-id':
-        programId = next();
-        break;
-      case '--writer-id':
-        writerId = next();
-        break;
-      case '--repo-command':
-        repoCommand = next();
-        break;
+      case '--shadow-only': shadowOnly = true; break;
+      case '--allow-repo-commands': allowRepoCommands = true; break;
+      case '--reconcile-method-override': reconcileMethodOverride = true; break;
+      case '--clear-freeze': clearFreeze = true; break;
+      case '--json': json = true; break;
+      case '--corpus': corpusPath = nextVal('--corpus'); break;
+      case '--timeline': timelinePath = nextVal('--timeline'); break;
+      case '--emit-shadow-events': emitEventsPath = nextVal('--emit-shadow-events'); break;
+      case '--emit-live-receipt': emitLiveReceiptPath = nextVal('--emit-live-receipt'); break;
+      case '--repo-dir': repoDir = nextVal('--repo-dir'); break;
+      case '--base': baseRef = nextVal('--base'); break;
+      case '--head': headRef = nextVal('--head'); break;
+      case '--repair-sha': repairSha = nextVal('--repair-sha'); break;
+      case '--program-id': programId = nextVal('--program-id'); break;
+      case '--writer-id': writerId = nextVal('--writer-id'); break;
+      case '--repo-command': repoCommand = nextVal('--repo-command'); break;
       case '--probe-path': {
-        const p = next();
+        const p = nextVal('--probe-path');
         if (p) probePaths.push(p);
         break;
       }
       default:
-        unknownFlag = unknownFlag ?? a;
+        parseError = parseError ?? `unknown option: ${a}`;
         break;
     }
   }
@@ -192,7 +162,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     repoCommand,
     probePaths,
     rawFlags,
-    unknownFlag,
+    parseError,
   };
 }
 
@@ -202,10 +172,10 @@ function usageText(): string {
     '',
     'Usage:',
     '  gstack-merge-train replay --corpus <file.json> [--timeline <file.ndjson>] [--max-depth 1|2|3] [--merge-method merge|squash] [--emit-shadow-events <out.json>] [--json]',
-    '  gstack-merge-train shadow [--max-depth 1|2] [--merge-method merge|squash] [--repo-dir <dir>] [--base <ref>] [--head <ref>] [--corpus <file.json>] [--emit-shadow-events <out.json>] [--json]',
+    '  gstack-merge-train shadow [--max-depth 1|2] [--merge-method merge|squash] [--repo-dir <dir>] [--base <ref>] [--head <ref>] [--corpus <file.json>] [--emit-shadow-events <out.json>] [--emit-live-receipt <out.json>] [--json]',
     '  gstack-merge-train run [--shadow-only] [--max-depth 1|2] [--merge-method merge|squash] [--json]',
     '  gstack-merge-train status [--json]',
-    '  gstack-merge-train reconcile [--clear-freeze --repair-sha <40-hex-sha>] [--json]',
+    '  gstack-merge-train reconcile [--clear-freeze --repair-sha <40-hex-sha> [--repo-dir <dir>]] [--json]',
   ].join('\n');
 }
 
@@ -244,18 +214,13 @@ function emitError(
     writeTrace: code !== 'TRAIN_USAGE' && code !== 'REPO_COMMANDS_NOT_ALLOWED',
     env,
   });
-  if (parsed.json) {
-    io.stdout(JSON.stringify(envelope, null, 2));
-  } else {
-    io.stderr(formatTrainErrorStderr(envelope));
-  }
+  if (parsed.json) io.stdout(JSON.stringify(envelope, null, 2));
+  else io.stderr(formatTrainErrorStderr(envelope));
   return envelope.exit_code;
 }
 
 function handleReplay(parsed: ParsedCliArgs, io: CliIo, env: NodeJS.ProcessEnv): number {
-  if (!parsed.corpusPath) {
-    return emitError(io, parsed, 'TRAIN_USAGE', 'replay requires --corpus <path>', env);
-  }
+  if (!parsed.corpusPath) return emitError(io, parsed, 'TRAIN_USAGE', 'replay requires --corpus <path>', env);
   if (parsed.maxDepth < 1 || parsed.maxDepth > 3) {
     return emitError(io, parsed, 'TRAIN_USAGE', `replay --max-depth must be 1, 2, or 3 (got ${parsed.maxDepth})`, env);
   }
@@ -279,13 +244,8 @@ function handleReplay(parsed: ParsedCliArgs, io: CliIo, env: NodeJS.ProcessEnv):
       eventsPath = path.resolve(parsed.emitEventsPath);
     }
     const payload = { ok: true, ...summary, ...(eventsPath ? { events_output_path: eventsPath } : {}) };
-    if (parsed.json) {
-      io.stdout(JSON.stringify(payload, null, 2));
-    } else {
-      io.stdout(
-        `replay ok: corpus=${summary.corpus_id} depth=${summary.max_depth} prs=${summary.total_prs} events=${summary.events_emitted} spec_unknown=${summary.unknown_speculative_outcomes} ci_reuse_missed=${summary.ci_reuse_missed_count}/${summary.ci_reuse_observed}`,
-      );
-    }
+    if (parsed.json) io.stdout(JSON.stringify(payload, null, 2));
+    else io.stdout(`replay ok: corpus=${summary.corpus_id} depth=${summary.max_depth} prs=${summary.total_prs} events=${summary.events_emitted} spec_unknown=${summary.unknown_speculative_outcomes} ci_reuse_missed=${summary.ci_reuse_missed_count}/${summary.ci_reuse_observed}`);
     return 0;
   } catch (err) {
     return emitError(io, parsed, 'TRAIN_CORPUS_INVALID', err instanceof Error ? err.message : String(err), env);
@@ -293,12 +253,35 @@ function handleReplay(parsed: ParsedCliArgs, io: CliIo, env: NodeJS.ProcessEnv):
 }
 
 function handleShadow(parsed: ParsedCliArgs, io: CliIo, env: NodeJS.ProcessEnv): number {
+  // Enforce kill-switch, depth ceiling, and persisted freeze/corruption BEFORE any --repo-command execution!
+  const pre = checkShadowPreconditions(parsed.maxDepth, env);
+  if (pre.kind === 'error') {
+    return emitError(io, parsed, pre.code, pre.cause, env);
+  }
+  if (pre.kind === 'disabled') {
+    if (parsed.maxDepth < 1) {
+      return emitError(io, parsed, 'TRAIN_USAGE', `invalid --max-depth: ${parsed.maxDepth}`, env);
+    }
+    const disabledPayload = {
+      ok: true,
+      mode: 'shadow_disabled',
+      authority_mode: 'shadow_zero_merge_authority',
+      max_depth: Math.min(parsed.maxDepth, 2),
+      merge_method: parsed.mergeMethod,
+      zero_live_writes: true,
+    };
+    if (parsed.json) io.stdout(JSON.stringify(disabledPayload, null, 2));
+    else io.stdout(`shadow ok: mode=shadow_disabled authority=shadow_zero_merge_authority depth=${disabledPayload.max_depth} method=${parsed.mergeMethod} zero_live_writes=true`);
+    return 0;
+  }
+
   if (parsed.repoCommand) {
     const cmdRes = executeGuardedRepoCommand({
       allowRepoCommands: parsed.allowRepoCommands,
       command: parsed.repoCommand,
       args: [],
       cwd: parsed.repoDir ?? process.cwd(),
+      baseEnv: env,
     });
     if (!cmdRes.ok) {
       return emitError(
@@ -310,6 +293,7 @@ function handleShadow(parsed: ParsedCliArgs, io: CliIo, env: NodeJS.ProcessEnv):
       );
     }
   }
+
   const res = runBoundedShadow({
     maxDepth: parsed.maxDepth,
     mergeMethod: parsed.mergeMethod,
@@ -325,20 +309,18 @@ function handleShadow(parsed: ParsedCliArgs, io: CliIo, env: NodeJS.ProcessEnv):
     reconcileMethodOverride: parsed.reconcileMethodOverride,
     env,
   });
-  if (!res.ok) {
-    return emitError(io, parsed, res.code, res.cause, env);
-  }
+  if (!res.ok) return emitError(io, parsed, res.code, res.cause, env);
+
   if (parsed.emitLiveReceiptPath && res.live_event_receipt) {
-    fs.mkdirSync(path.dirname(path.resolve(parsed.emitLiveReceiptPath)), { recursive: true });
-    fs.writeFileSync(parsed.emitLiveReceiptPath, `${JSON.stringify(res.live_event_receipt, null, 2)}\n`, 'utf8');
+    try {
+      fs.mkdirSync(path.dirname(path.resolve(parsed.emitLiveReceiptPath)), { recursive: true });
+      fs.writeFileSync(parsed.emitLiveReceiptPath, `${JSON.stringify(res.live_event_receipt, null, 2)}\n`, 'utf8');
+    } catch (err) {
+      return emitError(io, parsed, 'TRAIN_ADMISSION_REFUSED', `failed writing live receipt: ${err instanceof Error ? err.message : String(err)}`, env);
+    }
   }
-  if (parsed.json) {
-    io.stdout(JSON.stringify(res, null, 2));
-  } else {
-    io.stdout(
-      `shadow ok: mode=${res.mode} authority=${res.authority_mode} depth=${res.max_depth} method=${res.merge_method} zero_live_writes=true`,
-    );
-  }
+  if (parsed.json) io.stdout(JSON.stringify(res, null, 2));
+  else io.stdout(`shadow ok: mode=${res.mode} authority=${res.authority_mode} depth=${res.max_depth} method=${res.merge_method} zero_live_writes=true`);
   return 0;
 }
 
@@ -351,41 +333,28 @@ export function runMergeTrainCli(argv: readonly string[], io?: Partial<CliIo>): 
     env,
   };
   const parsed = parseCliArgs(argv);
-  if (parsed.command === 'help') {
-    out.stdout(usageText());
-    return 0;
-  }
-  if (parsed.command === 'version') {
-    out.stdout(`gstack-merge-train ${CLI_VERSION}`);
-    return 0;
-  }
-  if (parsed.unknownFlag) {
-    return emitError(out, parsed, 'TRAIN_USAGE', `unknown option: ${parsed.unknownFlag}`, env);
-  }
+  if (parsed.command === 'help') { out.stdout(usageText()); return 0; }
+  if (parsed.command === 'version') { out.stdout(`gstack-merge-train ${CLI_VERSION}`); return 0; }
+  if (parsed.parseError) return emitError(out, parsed, 'TRAIN_USAGE', parsed.parseError, env);
   if (parsed.mergeMethod !== 'merge' && parsed.mergeMethod !== 'squash') {
     return emitError(out, parsed, 'TRAIN_USAGE', '--merge-method must be merge or squash', env);
   }
 
   switch (parsed.command) {
-    case 'replay':
-      return handleReplay(parsed, out, env);
-    case 'shadow':
-      return handleShadow(parsed, out, env);
+    case 'replay': return handleReplay(parsed, out, env);
+    case 'shadow': return handleShadow(parsed, out, env);
     case 'run': {
       if (parsed.shadowOnly) return handleShadow(parsed, out, env);
+      if (!Number.isInteger(parsed.maxDepth) || parsed.maxDepth < 1 || parsed.maxDepth > 2) {
+        return emitError(out, parsed, 'TRAIN_SHADOW_DEPTH_EXCEEDED', `invalid max_depth=${parsed.maxDepth} (bounded ceiling 2)`, env);
+      }
       const ks = resolveKillSwitchMode({
         GSTACK_MERGE_TRAIN_ENABLED: env.GSTACK_MERGE_TRAIN_ENABLED,
         GBRAIN_MERGE_TRAIN_CANARY: env.GBRAIN_MERGE_TRAIN_CANARY,
         shadowOnlyFlag: false,
       });
       if (ks === 'live_merge_requested') {
-        return emitError(
-          out,
-          parsed,
-          'TRAIN_LIVE_MERGE_REFUSED',
-          'live merge authority is disabled in bounded shadow builds; pass --shadow-only or use existing serial landing',
-          env,
-        );
+        return emitError(out, parsed, 'TRAIN_LIVE_MERGE_REFUSED', 'live merge authority is disabled in bounded shadow builds; pass --shadow-only or use existing serial landing', env);
       }
       const fallback = {
         ok: true,
@@ -395,17 +364,14 @@ export function runMergeTrainCli(argv: readonly string[], io?: Partial<CliIo>): 
         zero_live_writes: true,
         detail: 'kill-switch requires both GSTACK_MERGE_TRAIN_ENABLED=1 and GBRAIN_MERGE_TRAIN_CANARY=1; fell back to serial depth 1',
       };
-      out.stdout(parsed.json ? JSON.stringify(fallback, null, 2) : `run: serial_fallback (depth=1, zero_live_writes=true)`);
+      out.stdout(parsed.json ? JSON.stringify(fallback, null, 2) : 'run: serial_fallback (depth=1, zero_live_writes=true)');
       return 0;
     }
     case 'status': {
-      const state = readPersistedShadowState(env);
-      const payload = {
-        ok: true,
-        version: CLI_VERSION,
-        state_file: shadowStateFilePath(env),
-        state,
-      };
+      const read = readPersistedShadowStateStrict(env);
+      if (read.kind === 'corrupt') return emitError(out, parsed, 'TRAIN_LOCK_FROZEN', read.cause, env);
+      const state = read.kind === 'ok' ? read.state : null;
+      const payload = { ok: true, version: CLI_VERSION, state_file: shadowStateFilePath(env), state };
       out.stdout(
         parsed.json
           ? JSON.stringify(payload, null, 2)
@@ -417,14 +383,12 @@ export function runMergeTrainCli(argv: readonly string[], io?: Partial<CliIo>): 
       const rec = reconcileShadowFreeze({
         clearFreeze: parsed.clearFreeze,
         repairSha: parsed.repairSha,
+        repoDir: parsed.repoDir,
+        targetRef: parsed.baseRef,
         env,
       });
       if (!rec.ok) return emitError(out, parsed, rec.code, rec.cause, env);
-      out.stdout(
-        parsed.json
-          ? JSON.stringify(rec, null, 2)
-          : `reconcile ok: cleared=${rec.cleared} state_file=${rec.state_file}`,
-      );
+      out.stdout(parsed.json ? JSON.stringify(rec, null, 2) : `reconcile ok: cleared=${rec.cleared} state_file=${rec.state_file}`);
       return 0;
     }
     default:

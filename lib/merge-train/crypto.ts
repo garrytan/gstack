@@ -123,6 +123,27 @@ export function verifyRerootTree(
 }
 
 /**
+ * Deterministic check-run recency comparison: compares timestamps on the same
+ * epoch-ms scale (startedAtMs / completedAtMs) and checkRunId separately —
+ * never compares epoch ms against checkRunId. A newer pending rerun (higher
+ * startedAtMs or checkRunId) always supersedes an older completed success.
+ */
+export function isNewerCheckRun(prev: CheckStatusRecord, next: CheckStatusRecord): boolean {
+  const prevTs = prev.completedAtMs ?? prev.startedAtMs;
+  const nextTs = next.completedAtMs ?? next.startedAtMs;
+  if (prevTs !== undefined && nextTs !== undefined) {
+    if (nextTs !== prevTs) return nextTs > prevTs;
+    if (next.startedAtMs !== undefined && prev.startedAtMs !== undefined && next.startedAtMs !== prev.startedAtMs) {
+      return next.startedAtMs > prev.startedAtMs;
+    }
+  }
+  if (prev.checkRunId !== undefined && next.checkRunId !== undefined && next.checkRunId !== prev.checkRunId) {
+    return next.checkRunId > prev.checkRunId;
+  }
+  return true;
+}
+
+/**
  * Cryptographic digest over BOTH Tier-A ruleset checks and Tier-B full-CI checks
  * (excluding post-merge closed-event runs). Unobserved Tier-B hashes as unobserved@0.
  */
@@ -136,7 +157,8 @@ export function computeRequiredChecksDigest(
   const byName = new Map<string, CheckStatusRecord>();
   for (const c of observedChecks) {
     if (c.triggerEvent === 'closed') continue;
-    byName.set(c.name, c);
+    const prev = byName.get(c.name);
+    if (!prev || isNewerCheckRun(prev, c)) byName.set(c.name, c);
   }
   const tierANormalized = [...requiredChecks]
     .sort()
@@ -150,7 +172,8 @@ export function computeRequiredChecksDigest(
   if (observedTierBChecks !== undefined) {
     for (const c of observedTierBChecks) {
       if (c.triggerEvent === 'closed') continue;
-      tierBByName.set(c.name, c);
+      const prev = tierBByName.get(c.name);
+      if (!prev || isNewerCheckRun(prev, c)) tierBByName.set(c.name, c);
     }
   }
   const tierBNormalized = [...tierBRequiredChecks]

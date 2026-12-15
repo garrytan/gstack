@@ -80,10 +80,13 @@ const ZERO_FLAGS: ShadowEventRecord['safety_flags'] = Object.freeze({
   unsafe_divergence: false,
 });
 
-function makeGreenChecks(names: readonly string[]): readonly CheckStatusRecord[] {
+function makeChecksWithConclusion(
+  names: readonly string[],
+  allGreen: boolean,
+): readonly CheckStatusRecord[] {
   return names.map((name, idx) => ({
     name,
-    conclusion: 'success',
+    conclusion: allGreen ? 'success' : 'failure',
     integrationId: DEFAULT_RULESET_INTEGRATION_ID,
     checkRunId: 100000 + idx,
     triggerEvent: 'pull_request',
@@ -129,8 +132,8 @@ function toCandidate(
     reviewApproved: true,
     openReviewFindingsCount: 0,
     workflowEnvDigest,
-    requiredChecks: makeGreenChecks(DEFAULT_RULESET_24519255_CHECKS),
-    tierBChecks: makeGreenChecks(tierBNames),
+    requiredChecks: makeChecksWithConclusion(DEFAULT_RULESET_24519255_CHECKS, item.requiredChecksAllGreen),
+    tierBChecks: makeChecksWithConclusion(tierBNames, item.requiredChecksAllGreen),
     paginationComplete: true,
     joblessFailedWorkflowRuns: 0,
     enqueuedAtMs: Date.parse(item.eligibleAtUtc) || Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1),
@@ -170,9 +173,9 @@ function buildShadowEvent(params: {
   const reqDigest = computeRequiredChecksDigest(
     DEFAULT_RULESET_24519255_CHECKS,
     DEFAULT_RULESET_INTEGRATION_ID,
-    makeGreenChecks(DEFAULT_RULESET_24519255_CHECKS),
+    makeChecksWithConclusion(DEFAULT_RULESET_24519255_CHECKS, params.pr.requiredChecksAllGreen),
     tierBNames,
-    makeGreenChecks(tierBNames),
+    makeChecksWithConclusion(tierBNames, params.pr.requiredChecksAllGreen),
   );
   const slotLabel = `slot-${params.slotIndex}:pr-${params.pr.prNumber}`;
   const dedupToken = `idem:${params.trainId}:s${params.slotIndex}:pr${params.pr.prNumber}:${params.pr.headSha.slice(0, 12)}:${params.seq}`;
@@ -270,7 +273,7 @@ function partitionBatches(
   const batches: NormalizedReplayPr[][] = [];
   let current: NormalizedReplayPr[] = [];
   for (const pr of prs) {
-    const mustBeSolo = maxDepth === 1 || pr.prKind === 'release' || pr.prKind === 'revert' || pr.isSerialOnly;
+    const mustBeSolo = maxDepth === 1 || pr.prKind === 'release' || pr.prKind === 'revert' || pr.isSerialOnly || !pr.requiredChecksAllGreen;
     if (mustBeSolo) {
       if (current.length > 0) {
         batches.push(current);
@@ -294,14 +297,16 @@ function emitEventsForSlot(params: {
   readonly trainId: string;
   readonly slotIdx: 0 | 1 | 2;
   readonly effectiveCap: TrainDepth;
+  readonly reducerAdmitted: boolean;
+  readonly admissionReason: string | null;
   readonly baseSha: string;
   readonly myAncestors: readonly AncestorEventRef[];
   readonly expectedTree: string;
   readonly workflowTreeSha256: string;
   readonly corpus: LoadedReplayCorpus;
   readonly timingSource: ShadowEventRecord['timing']['timing_source'];
-  readonly safeWasteRoll: number | null;
-  readonly safeInvalRoll: number | null;
+  readonly wasteRatioRolling: number | null;
+  readonly invalRateRolling: number | null;
   readonly events: ShadowEventRecord[];
   readonly seqRef: { value: number };
   readonly counters: { specEvaluated: number; unknownCount: number; releaseBarriers: number };
@@ -316,13 +321,14 @@ function emitEventsForSlot(params: {
     rulesetId: params.corpus.rulesetId,
     writerId: params.corpus.soleProtectedWriter,
     timingSource: params.timingSource,
-    wasteRatioRolling: params.safeWasteRoll,
-    invalRateRolling: params.safeInvalRoll,
+    wasteRatioRolling: params.wasteRatioRolling,
+    invalRateRolling: params.invalRateRolling,
   };
 
-  if (pr.prKind === 'release' || pr.isSerialOnly) {
-    const isRel = pr.prKind === 'release';
+  if (pr.prKind === 'release' || pr.isSerialOnly || !params.reducerAdmitted) {
+    const isRel = pr.prKind === 'release' && params.reducerAdmitted;
     if (isRel) params.counters.releaseBarriers += 1;
+    const reasonText = params.admissionReason ?? pr.serialOnlyReason ?? 'policy';
     params.events.push(
       buildShadowEvent({
         ...common,
@@ -331,8 +337,8 @@ function emitEventsForSlot(params: {
         activeDepthCap: 1,
         eventType: isRel ? 'release_barrier_entered' : 'serial_fallback_triggered',
         slotState: isRel ? 'queued' : 'serial_fallback',
-        invalidationReason: isRel ? 'release_interposition' : 'none',
-        specOutcome: 'pass',
+        invalidationReason: isRel ? 'release_interposition' : !pr.requiredChecksAllGreen ? 'missing_required_checks' : 'none',
+        specOutcome: !pr.requiredChecksAllGreen ? 'missing_checks' : 'pass',
         specEvidence: 'observed_github_ci',
         ancestors: [],
         releaseBarrierActive: isRel,
@@ -340,12 +346,12 @@ function emitEventsForSlot(params: {
         predicted: {
           predicted_outcome: 'would_fallback_serial',
           actual_outcome: isRel ? 'landed_clean' : mapActualOutcome(pr),
-          mismatch_class: 'exact_match',
+          mismatch_class: !pr.requiredChecksAllGreen ? 'safe_conservative_mismatch' : 'exact_match',
           divergence_reason: null,
         },
         runnerMinSpent: pr.prSideRunnerMin,
         runnerMinWasted: 0,
-        notes: isRel ? 'Release PR holds immutable serial barrier.' : `Serial-only fallback: ${pr.serialOnlyReason ?? 'policy'}`,
+        notes: isRel ? 'Release PR holds immutable serial barrier.' : `Serial fallback: ${reasonText}`,
       }),
     );
     return;
@@ -378,6 +384,7 @@ function emitEventsForSlot(params: {
   );
 
   if (pr.retryCount > 0) {
+    const retryWaste = pr.wastedObservedRunnerMin > 0 ? pr.wastedObservedRunnerMin : 1;
     params.events.push(
       buildShadowEvent({
         ...common,
@@ -396,7 +403,7 @@ function emitEventsForSlot(params: {
           ? { predicted_outcome: 'unknown', actual_outcome: 'landed_after_retry', mismatch_class: 'unobservable_unknown', divergence_reason: null }
           : { predicted_outcome: 'would_invalidate', actual_outcome: 'landed_after_retry', mismatch_class: 'exact_match', divergence_reason: null },
         runnerMinSpent: pr.prSideRunnerMin,
-        runnerMinWasted: Number(Math.max(pr.wastedObservedRunnerMin, 12.3).toFixed(2)),
+        runnerMinWasted: Number(retryWaste.toFixed(2)),
         notes: `Observed retry_count=${pr.retryCount}; retry waste explicitly recorded.`,
       }),
     );
@@ -438,40 +445,75 @@ function advanceBatchThroughCas(
 ): TrainState {
   let state = initialState;
   for (const item of batch) {
-    const liveSlot = state.activeSlots[0];
-    const cand = candidatesByPr.get(item.prNumber);
     const tsMs = Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + seqRef.value * 1000;
-    if (!liveSlot || liveSlot.pr !== item.prNumber || !cand) continue;
-    state = reduceTrainEvent(state, {
-      type: 'SPEC_RESULT',
-      eventId: `spec-${batchIdx}-${item.prNumber}`,
-      atMs: tsMs - 2000,
-      pr: item.prNumber,
-      headSha: item.headSha,
-      outcome: 'pass',
-      mergedChecksMinutes: item.prSideRunnerMin,
-    }).state;
-    state = reduceTrainEvent(state, {
-      type: 'START_LANDING_CAS',
-      eventId: `cas-start-${batchIdx}-${item.prNumber}`,
-      atMs: tsMs - 1000,
-      pr: item.prNumber,
-      writerId,
-      liveBaseSha: state.currentBaseSha,
-      liveWorkflowEnvDigest: state.currentWorkflowEnvDigest,
-      liveCandidate: cand,
-    }).state;
-    const pending = state.writerLock.pendingOp;
-    if (pending) {
+    const cand = candidatesByPr.get(item.prNumber);
+    if (!cand) continue;
+
+    // Feed observed retry waste into the reducer truthfully before final attempt
+    const preSlot = state.activeSlots.find((s) => s.pr === item.prNumber);
+    if (preSlot && item.retryCount > 0 && item.wastedObservedRunnerMin > 0) {
       state = reduceTrainEvent(state, {
-        type: 'COMPLETE_LANDING_CAS',
-        eventId: `cas-done-${batchIdx}-${item.prNumber}`,
-        atMs: tsMs,
-        opId: pending.opId,
-        status: 'merged',
-        landedCommitSha: item.mergeCommitSha,
-        landedTreeSha: pending.expectedLandedTreeSha,
+        type: 'SPEC_RESULT',
+        eventId: `retry-fail-${batchIdx}-${item.prNumber}`,
+        atMs: tsMs - 3000,
+        pr: item.prNumber,
+        headSha: item.headSha,
+        outcome: 'fail',
+        cause: 'churn',
+        retryableFlake: true,
+        mergedChecksMinutes: item.wastedObservedRunnerMin,
+        downstreamWastedMinutes: 0,
+      }).state;
+      state = reduceTrainEvent(state, {
+        type: 'ENQUEUE_PR',
+        eventId: `retry-enq-${batchIdx}-${item.prNumber}`,
+        atMs: tsMs - 2500,
+        candidate: cand,
+      }).state;
+    }
+
+    const liveSlot = state.activeSlots[0];
+    if (liveSlot && liveSlot.pr === item.prNumber) {
+      state = reduceTrainEvent(state, {
+        type: 'SPEC_RESULT',
+        eventId: `spec-${batchIdx}-${item.prNumber}`,
+        atMs: tsMs - 2000,
+        pr: item.prNumber,
+        headSha: item.headSha,
+        outcome: 'pass',
         mergedChecksMinutes: item.prSideRunnerMin,
+      }).state;
+      state = reduceTrainEvent(state, {
+        type: 'START_LANDING_CAS',
+        eventId: `cas-start-${batchIdx}-${item.prNumber}`,
+        atMs: tsMs - 1000,
+        pr: item.prNumber,
+        writerId,
+        liveBaseSha: state.currentBaseSha,
+        liveWorkflowEnvDigest: state.currentWorkflowEnvDigest,
+        liveCandidate: cand,
+      }).state;
+      const pending = state.writerLock.pendingOp;
+      if (pending) {
+        state = reduceTrainEvent(state, {
+          type: 'COMPLETE_LANDING_CAS',
+          eventId: `cas-done-${batchIdx}-${item.prNumber}`,
+          atMs: tsMs,
+          opId: pending.opId,
+          status: 'merged',
+          landedCommitSha: item.mergeCommitSha,
+          landedTreeSha: pending.expectedLandedTreeSha,
+          mergedChecksMinutes: item.prSideRunnerMin,
+        }).state;
+      }
+    } else {
+      // Historical serial-fallback PR landed outside the speculative train; advance base cursor
+      state = reduceTrainEvent(state, {
+        type: 'BASE_MOVED_EXTERNAL',
+        eventId: `serial-land-${batchIdx}-${item.prNumber}`,
+        atMs: tsMs,
+        newBaseSha: item.mergeCommitSha,
+        newBaseTreeSha: item.landedTreeSha,
       }).state;
     }
   }
@@ -493,34 +535,44 @@ function driveBatchThroughReducer(params: {
 }): TrainState {
   let state = params.state;
   const trainId = `train-${params.corpus.corpusId.slice(0, 20)}-b${String(params.batchIdx + 1).padStart(3, '0')}`;
-  const isSoloSerial =
-    params.batch.length === 1 &&
-    (params.batch[0].isSerialOnly || params.batch[0].prKind === 'release' || params.batch[0].prKind === 'revert');
   const baseSha = state.currentBaseSha;
   const baseTreeSha = state.currentBaseTreeSha;
   const candidatesByPr = new Map<number, PullRequestCandidate>();
+  const admissionRejectReason = new Map<number, string>();
 
   for (const item of params.batch) {
     const cand = toCandidate(item, params.workflowTreeSha256, params.corpus.targetBranch);
     candidatesByPr.set(item.prNumber, cand);
-    state = reduceTrainEvent(state, {
+    const res = reduceTrainEvent(state, {
       type: 'ENQUEUE_PR',
       eventId: `enq-${params.batchIdx}-${item.prNumber}`,
       atMs: Date.parse(item.eligibleAtUtc) || Date.UTC(2026, 0, 1) + params.seqRef.value * 1000,
       candidate: cand,
-    }).state;
+    });
+    state = res.state;
+    if (res.errorCode) {
+      admissionRejectReason.set(item.prNumber, res.detail ?? res.errorCode);
+    }
   }
 
   const slotMap = new Map<number, TrainSlot>(state.activeSlots.map((s) => [s.pr, s]));
-  const ancestorsAccum: AncestorEventRef[] = [];
+  const rolling = computeRollingMetrics(state.rollingWindow, state.config);
+  const wasteRoll = rolling.wastedComputeRatio;
+  const invalRoll = Number(rolling.churnRate.toFixed(4));
+  let honestCap = Math.min(state.effectiveDepth, params.maxDepth) as TrainDepth;
+  if ((wasteRoll !== null && wasteRoll > 0.25) || invalRoll > 0.5) honestCap = 1;
+  else if (invalRoll > 0.35 && honestCap > 2) honestCap = 2;
 
+  const ancestorsAccum: AncestorEventRef[] = [];
   for (let i = 0; i < params.batch.length; i++) {
     const pr = params.batch[i];
-    const effectiveCap = Math.min(state.effectiveDepth, params.maxDepth) as TrainDepth;
-    const slotIdx = (isSoloSerial ? 0 : Math.min(i, effectiveCap - 1)) as 0 | 1 | 2;
-    const myAncestors = ancestorsAccum.slice(0, slotIdx);
+    const reducerSlot = slotMap.get(pr.prNumber);
+    const admitted = reducerSlot !== undefined;
+    const rejectReason = admissionRejectReason.get(pr.prNumber) ?? null;
+    const slotIdx = (admitted ? Math.min(reducerSlot.slotIndex, honestCap - 1) : 0) as 0 | 1 | 2;
+    const myAncestors = admitted ? ancestorsAccum.slice(0, slotIdx) : [];
     const expectedTree =
-      slotMap.get(pr.prNumber)?.binding.expectedLandedTreeSha ??
+      reducerSlot?.binding.expectedLandedTreeSha ??
       computeExpectedLandedTreeSha(
         baseTreeSha,
         myAncestors.map((a) => ({
@@ -532,33 +584,28 @@ function driveBatchThroughReducer(params: {
         pr.headSha,
         params.mergeMethod,
       );
-    const rolling = computeRollingMetrics(state.rollingWindow, state.config);
-    const safeWasteRoll =
-      rolling.wastedComputeRatio !== null && effectiveCap > 1 && rolling.wastedComputeRatio > 0.25
-        ? null
-        : rolling.wastedComputeRatio;
-    const safeInvalRoll =
-      effectiveCap > 1 && rolling.churnRate > 0.35 ? null : Number(rolling.churnRate.toFixed(4));
 
     emitEventsForSlot({
       pr,
       trainId,
       slotIdx,
-      effectiveCap,
+      effectiveCap: honestCap,
+      reducerAdmitted: admitted,
+      admissionReason: rejectReason,
       baseSha,
       myAncestors,
       expectedTree,
       workflowTreeSha256: params.workflowTreeSha256,
       corpus: params.corpus,
       timingSource: params.timingSource,
-      safeWasteRoll,
-      safeInvalRoll,
+      wasteRatioRolling: wasteRoll,
+      invalRateRolling: invalRoll,
       events: params.events,
       seqRef: params.seqRef,
       counters: params.counters,
     });
 
-    if (slotIdx < 2 && pr.prKind !== 'release' && !pr.isSerialOnly) {
+    if (admitted && slotIdx < 2 && pr.prKind !== 'release' && !pr.isSerialOnly) {
       ancestorsAccum.push({
         slot_index: slotIdx as 0 | 1,
         pr_number: pr.prNumber,
@@ -608,7 +655,7 @@ export function runCorpusReplay(params: {
       ...DEFAULT_REPO_POLICY,
       repo: params.corpus.repository,
       targetBranch: params.corpus.targetBranch,
-      history: params.mergeMethod === 'merge' ? 'merge-only' : 'squash',
+      history: params.mergeMethod === 'merge' ? 'merge-only' : 'no-rewrite',
       soleWriterId: params.corpus.soleProtectedWriter,
       rulesetId: params.corpus.rulesetId,
     },

@@ -7,6 +7,7 @@
 - **Bounded shadow mode (`max_depth <= 2`)**: observes speculative slot formation, bare-sandbox `git merge-tree` parity, `.gitattributes` `-merge` / `binary` / custom merge-driver fail-closed probing (`git check-attr --source=<base> merge binary -z --stdin`), workflow tree pinning, `.gstack/ship-policy.json` `history` (`no-rewrite` / `squash-ok` -> `squash`, `merge-only` -> `merge`) alignment, and 6-field live shadow receipts (`--emit-live-receipt`) with **zero live merge authority**.
 - **Offline replay mode (`max_depth 1..3`)**: replays historical landing windows through the deterministic state machine and exports Draft 2020-12 shadow event streams (`--emit-shadow-events`), strictly marking unobserved counterfactual combinations as `unknown` (never coerced to `pass`).
 - **Live merges remain untouched**: `bin/gstack-merge-queue` and existing serial landing workflows stay unchanged and remain the sole live merge path.
+- **Shadow-local state and freeze records**: local shadow state and freeze records are persisted atomically under `$GSTACK_STATE_ROOT/merge-train/shadow-state.json` using the 16-hex SHA-256 `repo_key` and `FreezeRecord`-aligned fields; bounded shadow never writes to repository refs or `refs/notes`.
 
 ## Commands
 
@@ -24,7 +25,7 @@ GSTACK_MERGE_TRAIN_ENABLED=1 bin/gstack-merge-train run --shadow-only --max-dept
 bin/gstack-merge-train status --json
 
 # Clear a freeze record after a verified repair commit lands
-bin/gstack-merge-train reconcile --clear-freeze --repair-sha <40-hex-commit-sha> --json
+bin/gstack-merge-train reconcile --clear-freeze --repair-sha <40-hex-commit-sha> [--repo-dir .] --json
 ```
 
 ## Kill-Switch Truth Table

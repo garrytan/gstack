@@ -3,7 +3,7 @@
  * fail-closed Tier-A + Tier-B verification, admission security gate, and
  * 6-tuple cryptographic binding verification.
  */
-import { computeRequiredChecksDigest } from './crypto';
+import { computeRequiredChecksDigest, isNewerCheckRun } from './crypto';
 import {
   RELEASE_BRANCH_RE,
   type AdmissionResult,
@@ -21,10 +21,28 @@ import {
   type WorkflowRunMetadata,
 } from './types';
 
+const RELEASE_ALLOWED_EXACT = new Set([
+  'VERSION',
+  'CHANGELOG.md',
+  'package.json',
+  'src/core/behavior-changes.generated.ts',
+  'BOOTSTRAP_FOR_AGENTS.md',
+  'openclaw.plugin.json',
+  'README.md',
+]);
+
+function isAllowedReleaseFile(filePath: string, policy: RepoPolicy): boolean {
+  if (policy.stampFiles.includes(filePath) || RELEASE_ALLOWED_EXACT.has(filePath)) return true;
+  if (filePath.startsWith('changelog.d/')) return true;
+  if (filePath.endsWith('/plugin.json') || filePath.endsWith('/openclaw.plugin.json')) return true;
+  if (filePath.endsWith('/README.md')) return true;
+  return false;
+}
+
 /**
- * Paginates multi-page GitHub check-runs responses and filters post-merge
- * 'closed'-event triggers via direct triggerEvent, check_suite.id join, or
- * post-merge startedAtMs. Retains the latest pre-merge attempt per context.
+ * Paginates multi-page GitHub check-runs responses, verifies non-empty contiguous
+ * page coverage and unique check-run counts against declaredTotal, filters
+ * post-merge 'closed'-event triggers, and keeps the newest attempt per context.
  */
 export function collectPaginatedCheckRuns(
   pages: readonly PaginatedCheckRunPage[],
@@ -35,6 +53,7 @@ export function collectPaginatedCheckRuns(
 ): {
   readonly checks: readonly CheckStatusRecord[];
   readonly totalRawRuns: number;
+  readonly uniqueRunsCount: number;
   readonly pagesProcessed: number;
   readonly filteredPostMergeClosedRuns: number;
   readonly joblessFailedWorkflowRuns: number;
@@ -45,6 +64,8 @@ export function collectPaginatedCheckRuns(
   let joblessFailedWorkflowRuns = 0;
   let declaredTotal = 0;
   const latestByName = new Map<string, CheckStatusRecord>();
+  const uniqueKeys = new Set<string>();
+  const seenPages = new Set<number>();
 
   if (options.workflowRunsBySuiteId) {
     for (const wf of options.workflowRunsBySuiteId.values()) {
@@ -55,9 +76,17 @@ export function collectPaginatedCheckRuns(
   }
 
   for (const p of pages) {
+    seenPages.add(p.page);
     declaredTotal = Math.max(declaredTotal, p.totalCount);
-    for (const run of p.checkRuns) {
+    for (let idx = 0; idx < p.checkRuns.length; idx++) {
+      const run = p.checkRuns[idx];
       totalRawRuns += 1;
+      const ukey =
+        run.checkRunId !== undefined
+          ? `id:${run.checkRunId}`
+          : `anon:${p.page}:${idx}:${run.name}:${run.startedAtMs ?? 0}:${run.completedAtMs ?? 0}:${run.conclusion}`;
+      uniqueKeys.add(ukey);
+
       const joinedSuite =
         run.checkSuiteId !== undefined
           ? options.workflowRunsBySuiteId?.get(run.checkSuiteId)
@@ -73,12 +102,18 @@ export function collectPaginatedCheckRuns(
         continue;
       }
       const prev = latestByName.get(run.name);
-      if (
-        !prev ||
-        (run.completedAtMs ?? run.checkRunId ?? 0) >=
-          (prev.completedAtMs ?? prev.checkRunId ?? 0)
-      ) {
+      if (!prev || isNewerCheckRun(prev, run)) {
         latestByName.set(run.name, run);
+      }
+    }
+  }
+
+  let pagesContiguous = pages.length > 0 && seenPages.size === pages.length;
+  if (pagesContiguous) {
+    for (let pNum = 1; pNum <= pages.length; pNum++) {
+      if (!seenPages.has(pNum)) {
+        pagesContiguous = false;
+        break;
       }
     }
   }
@@ -86,10 +121,11 @@ export function collectPaginatedCheckRuns(
   return {
     checks: [...latestByName.values()],
     totalRawRuns,
+    uniqueRunsCount: uniqueKeys.size,
     pagesProcessed: pages.length,
     filteredPostMergeClosedRuns,
     joblessFailedWorkflowRuns,
-    paginationComplete: totalRawRuns >= declaredTotal,
+    paginationComplete: pagesContiguous && uniqueKeys.size >= declaredTotal,
   };
 }
 
@@ -109,11 +145,19 @@ export function resolveMergeMethod(
   return 'squash';
 }
 
-/** Read-only structural release PR detector (never runs repo commands). */
+/**
+ * Read-only structural release PR detector.
+ * Requires non-empty touchedFiles where EVERY file is a release/stamp artifact so
+ * an author-controlled release/v* branch modifying production code cannot bypass
+ * Tier-B full-CI checks or the pre_stamped_non_release_file guard.
+ */
 export function isReleasePr(
   pr: Pick<PullRequestCandidate, 'isRelease' | 'headRefName' | 'touchedFiles'>,
   policy: RepoPolicy,
 ): boolean {
+  if (pr.touchedFiles.length === 0) return false;
+  const allReleaseFiles = pr.touchedFiles.every((f) => isAllowedReleaseFile(f, policy));
+  if (!allReleaseFiles) return false;
   if (pr.isRelease) return true;
   if (RELEASE_BRANCH_RE.test(pr.headRefName)) return true;
   return (
@@ -123,7 +167,7 @@ export function isReleasePr(
   );
 }
 
-/** Validates Tier-A ruleset checks and fail-closed Tier-B full-CI checks. */
+/** Validates Tier-A ruleset checks and fail-closed Tier-B full-CI checks using recency ordering. */
 export function validateRequiredHeadChecks(
   policy: RepoPolicy,
   observedChecks: readonly CheckStatusRecord[],
@@ -133,7 +177,8 @@ export function validateRequiredHeadChecks(
   const byName = new Map<string, CheckStatusRecord>();
   for (const c of observedChecks) {
     if (c.triggerEvent === 'closed') continue;
-    byName.set(c.name, c);
+    const prev = byName.get(c.name);
+    if (!prev || isNewerCheckRun(prev, c)) byName.set(c.name, c);
   }
   const bad: string[] = [];
   for (const req of policy.requiredChecks) {
@@ -155,7 +200,8 @@ export function validateRequiredHeadChecks(
       const tierBMap = new Map<string, CheckStatusRecord>();
       for (const c of observedTierBChecks) {
         if (c.triggerEvent === 'closed') continue;
-        tierBMap.set(c.name, c);
+        const prev = tierBMap.get(c.name);
+        if (!prev || isNewerCheckRun(prev, c)) tierBMap.set(c.name, c);
       }
       for (const req of requiredTierB) {
         const rec = tierBMap.get(req);

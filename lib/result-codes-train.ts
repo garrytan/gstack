@@ -1,12 +1,8 @@
 /**
  * Result codes, error context, and secret redaction for the deterministic
  * speculative merge validator CLI (bin/gstack-merge-train, lib/merge-train/*).
- *
- * Kept in its own module so existing result-code tables remain within the
- * module-size ratchet. Every TRAIN_* code maps to a stable anchor in
- * docs/merge-train.md, while repo-command consent reuses
- * REPO_COMMANDS_NOT_ALLOWED from lib/result-codes.ts.
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { RESULT_CODES } from './result-codes';
@@ -237,18 +233,61 @@ export interface TrainErrorEnvelope {
   readonly trace_path?: string;
 }
 
-/** Redacts secrets from an error cause before it reaches stderr, JSON, notes, or trace files. */
-export function redactTrainCause(message: string): string {
-  const compact = message.replace(/\s+/g, ' ').trim().slice(0, 400);
-  if (!compact) return '(no detail)';
-  return redactFindingSpans(compact) ?? '(cause withheld: it could not be redacted safely)';
+const MAX_CAUSE_CHARS = 400;
+
+function truncatePreservingMarkers(text: string, limit = MAX_CAUSE_CHARS): string {
+  if (text.length <= limit) return text;
+  let cut = limit;
+  const openIdx = text.lastIndexOf('<REDACTED', cut);
+  if (openIdx !== -1) {
+    const closeIdx = text.indexOf('>', openIdx);
+    if (closeIdx === -1 || closeIdx >= cut) {
+      cut = openIdx;
+    }
+  }
+  return text.slice(0, cut).trimEnd();
 }
 
-/** Formats REPO_COMMANDS_NOT_ALLOWED fix echoing the caller's exact mode flags without hardcoding --shadow-only. */
-export function formatRepoCommandsFix(callerFlags: readonly string[]): string {
-  const preserved = callerFlags.filter((f) => f !== '--allow-repo-commands');
-  const flagStr = preserved.length > 0 ? `${preserved.join(' ')} --allow-repo-commands` : '--allow-repo-commands';
-  return `rerun with ${flagStr} to opt in to repository commands`;
+/**
+ * Redacts secrets on the FULL message first (so tokens straddling offset 400
+ * are never truncated into unredacted prefixes), then normalizes whitespace
+ * and truncates cleanly without splitting <REDACTED-...> markers.
+ */
+export function redactTrainCause(
+  message: string,
+  env?: NodeJS.ProcessEnv,
+): string {
+  if (!message || !message.trim()) return '(no detail)';
+  const redacted = redactFindingSpans(message, env ? { processEnv: env } : undefined);
+  if (redacted === null) return '(cause withheld: it could not be redacted safely)';
+  const compact = redacted.replace(/\s+/g, ' ').trim();
+  if (!compact) return '(no detail)';
+  return truncatePreservingMarkers(compact, MAX_CAUSE_CHARS);
+}
+
+function shellQuoteArg(arg: string): string {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Formats REPO_COMMANDS_NOT_ALLOWED fix echoing the caller's exact mode flags
+ * (shell-quoted and fully redacted so CLI secrets never leak).
+ */
+export function formatRepoCommandsFix(
+  callerFlags: readonly string[],
+  env?: NodeJS.ProcessEnv,
+): string {
+  const preserved = callerFlags
+    .filter((f) => f !== '--allow-repo-commands')
+    .map(shellQuoteArg);
+  const flagStr =
+    preserved.length > 0
+      ? `${preserved.join(' ')} --allow-repo-commands`
+      : '--allow-repo-commands';
+  const rawFix = `rerun with ${flagStr} to opt in to repository commands`;
+  const redacted = redactFindingSpans(rawFix, env ? { processEnv: env } : undefined);
+  return redacted ?? 'rerun with --allow-repo-commands to opt in to repository commands';
 }
 
 /** Writes a redacted diagnostic trace under resolveStateRoot() with 0600 permissions. */
@@ -262,11 +301,12 @@ export function writeRedactedTrace(
     const dir = path.join(resolveStateRoot(env), 'merge-train', 'traces');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const file = path.join(dir, `${stamp}-${code.toLowerCase()}.log`);
+    const uniq = `${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+    const file = path.join(dir, `${stamp}-${uniq}-${code.toLowerCase()}.log`);
     const safeLines = [
-      `command=${redactTrainCause(command)}`,
+      `command=${redactTrainCause(command, env)}`,
       `code=${code}`,
-      `cause=${redactTrainCause(detail)}`,
+      `cause=${redactTrainCause(detail, env)}`,
     ].join('\n') + '\n';
     fs.writeFileSync(file, safeLines, { encoding: 'utf8', mode: 0o600 });
     return file;
@@ -284,10 +324,15 @@ export function buildTrainErrorEnvelope(params: {
   readonly writeTrace?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): TrainErrorEnvelope {
-  const safeCause = redactTrainCause(params.context.cause);
+  const safeCause = redactTrainCause(params.context.cause, params.env);
+  const safeFixOverride = params.fixOverride
+    ? (redactFindingSpans(params.fixOverride, params.env ? { processEnv: params.env } : undefined) ??
+        '(fix text withheld: could not be redacted safely)')
+    : undefined;
+
   if (params.code === 'REPO_COMMANDS_NOT_ALLOWED') {
     const base = RESULT_CODES.REPO_COMMANDS_NOT_ALLOWED;
-    const fix = params.fixOverride ?? formatRepoCommandsFix(params.callerFlags ?? []);
+    const fix = safeFixOverride ?? formatRepoCommandsFix(params.callerFlags ?? [], params.env);
     return {
       schema_version: 1,
       ok: false,
@@ -315,7 +360,7 @@ export function buildTrainErrorEnvelope(params: {
     recovery: entry.recovery,
     max_retries: entry.max_retries,
     summary: entry.summary,
-    fix: params.fixOverride ?? entry.fix,
+    fix: safeFixOverride ?? entry.fix,
     doc: `${entry.doc}#${entry.anchor}`,
     context: { ...params.context, cause: safeCause },
     ...(tracePath ? { trace_path: tracePath } : {}),

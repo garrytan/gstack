@@ -1,10 +1,11 @@
 /**
  * Single-writer CAS landing transitions, post-merge landed-tree verification,
- * standard SpecTrainFreezeRecord creation/clearance, and slot re-rooting.
+ * FreezeRecord-compatible spec-train freeze creation/clearance, and slot re-rooting.
  */
 import { resolveMergeMethod, verifySixTupleBinding } from './checks';
 import {
   computeExpectedLandedTreeSha,
+  computeSha256Hex,
   deterministicDigest,
   verifyRerootTree,
 } from './crypto';
@@ -76,24 +77,36 @@ export function pushRollingRecord(
   return [...state.rollingWindow, next].slice(-Math.max(state.config.rollingWindowSize * 2, 20));
 }
 
+/** Computes the 16-hex SHA-256 repository identity key matching ship-queue FreezeRecord. */
+export function computeRepoIdentityKey(repo: string): string {
+  const normalized = `https://github.com/${repo.trim().toLowerCase().replace(/^\/+|\/+$/g, '')}`;
+  return computeSha256Hex(normalized).slice(0, 16);
+}
+
 export function makeFreezeRecord(params: {
   readonly repo: string;
   readonly reason: string;
   readonly pr: number;
   readonly headSha: string;
+  readonly baseSha: string;
   readonly expectedTreeSha: string;
   readonly actualTreeSha: string;
   readonly atMs: number;
 }): SpecTrainFreezeRecord {
-  const repoSlug = params.repo.replace(/[^a-zA-Z0-9._-]+/g, '-');
-  const freezeRef = `gstack-trains:freeze:${repoSlug}`;
+  const identityHash = computeRepoIdentityKey(params.repo);
+  const freezeRef = `gstack-trains:freeze:${identityHash}`;
   const iso = new Date(params.atMs).toISOString();
   return {
     schema: 1,
     kind: 'freeze',
     train: 'spec-train',
     note_key: freezeRef,
-    repo_key: repoSlug,
+    repo_key: identityHash,
+    merged: [],
+    unmerged: [{ pr: String(params.pr), head: params.headSha }],
+    main: { sha: params.baseSha, tree: params.actualTreeSha },
+    backstop: null,
+    repair: null,
     reason: params.reason,
     pr: params.pr,
     head_sha: params.headSha,
@@ -102,11 +115,12 @@ export function makeFreezeRecord(params: {
     created_at: iso,
     updated_at: iso,
     cleared_at: null,
+    cleared_by: null,
     cleared_by_repair_sha: null,
   };
 }
 
-/** Clears an active spec-train freeze after a verified post-merge repair commit. */
+/** Clears an active spec-train freeze and any stale release barrier after a verified repair commit. */
 export function clearFreezeRecord(
   state: TrainState,
   repairSha: string,
@@ -116,20 +130,43 @@ export function clearFreezeRecord(
   if (!state.freezeRecord && state.writerLock.phase !== 'freeze') return state;
   const iso = new Date(atMs).toISOString();
   const clearedRecord = state.freezeRecord
-    ? { ...state.freezeRecord, updated_at: iso, cleared_at: iso, cleared_by_repair_sha: repairSha }
+    ? {
+        ...state.freezeRecord,
+        updated_at: iso,
+        cleared_at: iso,
+        cleared_by: repairSha,
+        cleared_by_repair_sha: repairSha,
+      }
     : null;
+  const barrierStillActive =
+    state.activeReleaseBarrierPr !== null &&
+    state.activeSlots.some((s) => s.pr === state.activeReleaseBarrierPr);
   const next: TrainState = {
     ...state,
     halted: false,
     fallbackMode: 'serial',
     effectiveDepth: 1,
+    activeReleaseBarrierPr: barrierStillActive ? state.activeReleaseBarrierPr : null,
     freezeRecord: clearedRecord,
     writerLock: { held: false, ownerLaneId: null, phase: 'between', pendingOp: null, expiresAt: null },
   };
   return appendAuditEntry(next, atMs, eventId, 'freeze_cleared', `repair_sha=${repairSha}`);
 }
 
-/** Pre-merge single-writer CAS guard and exact 6-tuple binding verification. */
+function validateLiveCandidateAdmission(
+  pr: number,
+  live: PullRequestCandidate,
+  targetBranch: string,
+): string | null {
+  if (live.pr !== pr) return `live_candidate_pr_mismatch:${live.pr}!=${pr}`;
+  if (live.isCrossRepository) return 'live_candidate_cross_repo_fork';
+  if (live.isDraft) return 'live_candidate_draft';
+  if (live.baseRefName !== targetBranch) return `live_candidate_base_mismatch:${live.baseRefName}!=${targetBranch}`;
+  if (!live.hasPinAcceptance || !live.hasLandPlan) return 'live_candidate_missing_pin_or_plan';
+  return null;
+}
+
+/** Pre-merge single-writer CAS guard, halt/enable check, TOCTOU check, and 6-tuple binding check. */
 export function handleStartLandingCas(
   state: TrainState,
   event: Extract<TrainEvent, { type: 'START_LANDING_CAS' }>,
@@ -141,6 +178,7 @@ export function handleStartLandingCas(
       reason: `duplicate_writer_detected:${writerId}!=${state.policy.soleWriterId}`,
       pr,
       headSha: liveCandidate.headSha,
+      baseSha: state.currentBaseSha,
       expectedTreeSha: state.currentBaseTreeSha,
       actualTreeSha: state.currentBaseTreeSha,
       atMs,
@@ -164,6 +202,18 @@ export function handleStartLandingCas(
     return {
       state: appendAuditEntry(state, atMs, eventId, 'cas_refused_frozen', state.writerLock.freezeReason ?? 'frozen', pr, 'TRAIN_LOCK_FROZEN'),
       errorCode: 'TRAIN_LOCK_FROZEN',
+    };
+  }
+  if (state.halted) {
+    return {
+      state: appendAuditEntry(state, atMs, eventId, 'cas_refused_halted', 'train_halted', pr, 'TRAIN_COMPUTE_CAP_EXCEEDED'),
+      errorCode: 'TRAIN_COMPUTE_CAP_EXCEEDED',
+    };
+  }
+  if (!state.config.trainEnabled) {
+    return {
+      state: appendAuditEntry(state, atMs, eventId, 'cas_refused_disabled', 'train_disabled', pr, 'TRAIN_ADMISSION_REFUSED'),
+      errorCode: 'TRAIN_ADMISSION_REFUSED',
     };
   }
   if (state.writerLock.held || state.writerLock.pendingOp !== null) {
@@ -192,6 +242,15 @@ export function handleStartLandingCas(
       errorCode: 'TRAIN_BINDING_MISMATCH',
     };
   }
+  const toctouErr = validateLiveCandidateAdmission(pr, liveCandidate, state.policy.targetBranch);
+  if (toctouErr) {
+    return {
+      state: appendAuditEntry(state, atMs, eventId, 'cas_refused_toctou_admission', toctouErr, pr, 'TRAIN_ADMISSION_REFUSED'),
+      errorCode: 'TRAIN_ADMISSION_REFUSED',
+      detail: toctouErr,
+    };
+  }
+
   const liveMethod = resolveMergeMethod(liveCandidate, state.policy);
   const liveExpectedTree = computeExpectedLandedTreeSha(state.currentBaseTreeSha, [], liveCandidate.headSha, liveMethod);
   const check = verifySixTupleBinding(
@@ -251,19 +310,20 @@ export function handleStartLandingCas(
 
 function rerootRemainingSlots(params: {
   readonly state: TrainState;
+  readonly remaining: readonly TrainSlot[];
   readonly landedCommitSha: string;
   readonly landedTreeSha: string;
   readonly observedRerootNextTreeSha?: string;
   readonly observedRerootTreeByPr?: Readonly<Record<number, string>>;
   readonly atMs: number;
 }): { readonly slots: readonly TrainSlot[]; readonly cancellations: readonly CancellationReceipt[] } {
-  const remaining = params.state.activeSlots.slice(1);
   const rerooted: TrainSlot[] = [];
   let runningAncestors: AncestorBinding[] = [];
   let cancellations = params.state.cancellations;
+  let ancestorFailedReroot = false;
 
-  for (let i = 0; i < remaining.length; i++) {
-    const s = remaining[i];
+  for (let i = 0; i < params.remaining.length; i++) {
+    const s = params.remaining[i];
     const observed =
       params.observedRerootTreeByPr?.[s.pr] ??
       (i === 0 ? params.observedRerootNextTreeSha : undefined);
@@ -271,27 +331,37 @@ function rerootRemainingSlots(params: {
       runningAncestors.length > 0
         ? runningAncestors[runningAncestors.length - 1].expectedLandedTreeSha
         : params.landedTreeSha;
-    const verified = verifyRerootTree(
-      parentTree,
-      s.headSha,
-      s.mergeMethod,
-      s.binding.expectedLandedTreeSha,
-      observed,
-    );
+    const verified =
+      !ancestorFailedReroot &&
+      verifyRerootTree(parentTree, s.headSha, s.mergeMethod, s.binding.expectedLandedTreeSha, observed);
+
+    if (!verified) ancestorFailedReroot = true;
     const nextTree = verified
       ? s.binding.expectedLandedTreeSha
-      : computeExpectedLandedTreeSha(params.landedTreeSha, runningAncestors, s.headSha, s.mergeMethod);
+      : observed ?? computeExpectedLandedTreeSha(params.landedTreeSha, runningAncestors, s.headSha, s.mergeMethod);
+    const workerPidGroupId = verified
+      ? s.workerPidGroupId
+      : `pgid-${deterministicDigest(`reroot:${s.pr}:${s.headSha}:${nextTree}:${params.atMs}`).slice(0, 10)}`;
+
     if (!verified) {
       cancellations = [
         ...cancellations,
-        { workerPidGroupId: s.workerPidGroupId, pr: s.pr, headSha: s.headSha, reason: 'reroot_tree_mismatch', atMs: params.atMs },
+        {
+          workerPidGroupId: s.workerPidGroupId,
+          pr: s.pr,
+          headSha: s.headSha,
+          reason: observed && observed !== s.binding.expectedLandedTreeSha ? 'reroot_tree_mismatch' : 'ancestor_reroot_invalidated',
+          atMs: params.atMs,
+        },
       ];
     }
+
     const nextSlot: TrainSlot = {
       ...s,
       slotIndex: i as 0 | 1 | 2,
       status: verified && s.speculativeOutcome === 'pass' ? 'spec_green' : 'validating',
       speculativeOutcome: verified ? s.speculativeOutcome : undefined,
+      workerPidGroupId,
       binding: {
         ...s.binding,
         baseSha: params.landedCommitSha,
@@ -357,13 +427,17 @@ export function finalizeMergedPendingOp(
   if (!pending) {
     return { state: appendAuditEntry(state, params.atMs, params.eventId, 'complete_no_pending_op', 'no_pending_op') };
   }
-  const headSlot = state.activeSlots[0];
+  const headSlot = state.activeSlots[0]?.pr === pending.pr ? state.activeSlots[0] : undefined;
+  const remainingSlots = headSlot ? state.activeSlots.slice(1) : state.activeSlots;
+  const wasRelease = headSlot?.isRelease ?? state.activeReleaseBarrierPr === pending.pr;
+
   if (params.landedTreeSha !== pending.expectedLandedTreeSha) {
     const freezeRecord = makeFreezeRecord({
       repo: state.repo,
       reason: `landed_tree_mismatch:expected=${pending.expectedLandedTreeSha},actual=${params.landedTreeSha}`,
       pr: pending.pr,
       headSha: pending.headSha,
+      baseSha: params.landedCommitSha,
       expectedTreeSha: pending.expectedLandedTreeSha,
       actualTreeSha: params.landedTreeSha,
       atMs: params.atMs,
@@ -373,6 +447,7 @@ export function finalizeMergedPendingOp(
       halted: true,
       fallbackMode: 'frozen',
       effectiveDepth: 1,
+      activeReleaseBarrierPr: wasRelease ? null : state.activeReleaseBarrierPr,
       freezeRecord,
       landedTreeMismatchCount: state.landedTreeMismatchCount + 1,
       unsafeDivergenceCount: state.unsafeDivergenceCount + 1,
@@ -381,7 +456,7 @@ export function finalizeMergedPendingOp(
         'UNSAFE_DIVERGENCE',
       ),
       writerLock: { held: true, ownerLaneId: pending.writerId, phase: 'freeze', pendingOp: null, expiresAt: null, freezeReason: freezeRecord.reason },
-      cancellations: cancelActiveSlots(state, state.activeSlots.slice(1), 'landed_tree_mismatch_freeze', params.atMs),
+      cancellations: cancelActiveSlots(state, remainingSlots, 'landed_tree_mismatch_freeze', params.atMs),
       activeSlots: [],
     };
     return {
@@ -393,7 +468,6 @@ export function finalizeMergedPendingOp(
 
   const ciMin = params.mergedChecksMinutes ?? headSlot?.mergedChecksMinutes ?? 0;
   const landedPrs = state.landedPrs.includes(pending.pr) ? state.landedPrs : [...state.landedPrs, pending.pr];
-  const wasRelease = headSlot?.isRelease ?? state.activeReleaseBarrierPr === pending.pr;
   const releaseSnapshots = wasRelease
     ? [
         ...state.releaseSnapshots,
@@ -411,6 +485,7 @@ export function finalizeMergedPendingOp(
   const woken = wakeUnlockedDependents(state, pending.pr, params.landedCommitSha, params.atMs);
   const reroot = rerootRemainingSlots({
     state,
+    remaining: remainingSlots,
     landedCommitSha: params.landedCommitSha,
     landedTreeSha: params.landedTreeSha,
     observedRerootNextTreeSha: params.observedRerootNextTreeSha,

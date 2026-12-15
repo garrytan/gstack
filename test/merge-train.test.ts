@@ -360,15 +360,36 @@ describe('deterministic reducer: CAS, freeze, release barrier, failure isolation
     expect(st.activeSlots.map((s) => s.pr)).toEqual([301, 303]);
     expect(st.activeSlots[1].binding.orderedAncestors.map((x) => x.pr)).toEqual([301]);
 
-    // Release PR arrives -> cancels active speculative slots and holds barrier
+    // Start landing_cas on slot 0 (PR 301): a release PR arriving during active landing_cas must queue instead of clobbering slot 0
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'p-301', atMs: 2500, pr: 301, headSha: a.headSha, outcome: 'pass', mergedChecksMinutes: 20 }).state;
+    st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'cas-301', atMs: 2600, pr: 301, writerId: 'primary-writer', liveBaseSha: st.currentBaseSha, liveWorkflowEnvDigest: st.currentWorkflowEnvDigest, liveCandidate: a }).state;
+    const op301 = st.writerLock.pendingOp!;
+
     const rel = makeCandidate({ pr: 310, isRelease: true, touchedFiles: ['VERSION', 'CHANGELOG.md'] });
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'q-rel', atMs: 3000, candidate: rel }).state;
-    expect(st.activeReleaseBarrierPr).toBe(310);
-    expect(st.activeSlots.map((s) => s.pr)).toEqual([310]);
+    expect(st.activeSlots[0]?.pr).toBe(301);
+    expect(st.activeReleaseBarrierPr).toBeNull();
+    expect(st.waitingQueue.map((w) => w.pr)).toEqual([310]);
 
     // Duplicate event is strictly idempotent
     const dupRes = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'q-rel', atMs: 3001, candidate: rel });
-    expect(dupRes.state.activeSlots.map((s) => s.pr)).toEqual([310]);
+    expect(dupRes.state.waitingQueue.map((w) => w.pr)).toEqual([310]);
+
+    // Land PR 301 -> wakes dependent PR 304 idempotently with exactly one dependencyWakes entry
+    st = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: 'done-301', atMs: 3300, opId: op301.opId, status: 'merged', landedCommitSha: deterministicGitSha('land-301'), landedTreeSha: op301.expectedLandedTreeSha, mergedChecksMinutes: 20 }).state;
+    expect(st.heldDependencies.map((d) => d.pr)).toEqual([]);
+    expect(st.dependencyWakes.length).toBe(1);
+    expect(st.dependencyWakes[0].dependentPr).toBe(304);
+    expect(st.emittedWakeIds.length).toBe(1);
+
+    // Replaying done-301 is idempotent (no duplicate wake)
+    const replay301 = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: 'done-301', atMs: 3301, opId: op301.opId, status: 'merged', landedCommitSha: deterministicGitSha('land-301'), landedTreeSha: op301.expectedLandedTreeSha, mergedChecksMinutes: 20 }).state;
+    expect(replay301.dependencyWakes.length).toBe(1);
+
+    // Once active ordinary slots clear, release PR 310 enters slot 0 and holds the exclusive barrier
+    st = reduceTrainEvent(st, { type: 'BASE_MOVED_EXTERNAL', eventId: 'drain-ext', atMs: 3400, newBaseSha: deterministicGitSha('drain-base'), newBaseTreeSha: deterministicGitSha('drain-tree') }).state;
+    expect(st.activeSlots.map((s) => s.pr)).toEqual([310]);
+    expect(st.activeReleaseBarrierPr).toBe(310);
   });
 
   test('enforces W=10 rolling cap, cold-start ceiling, and Trigger #5 sustained halt', () => {
@@ -508,5 +529,353 @@ describe('2x2 factorial attribution, 6-field live receipt, redaction, and guard 
       const over = measureFunctions(src).filter((fn) => fn.lines > MAX_FUNCTION_LINES);
       expect(over, `${f} has functions > ${MAX_FUNCTION_LINES} lines`).toEqual([]);
     }
+  });
+});
+
+describe('complete 12-cell CAS and reconcile state matrix (ordinary and release)', () => {
+  function prepareLanding(isRelease: boolean, depth: 1 | 2 = 2) {
+    let st = baseState(depth);
+    const pr = isRelease ? 710 : 701;
+    const cand = makeCandidate({
+      pr,
+      isRelease,
+      headRefName: isRelease ? 'release/v0.60.900.0' : 'feat/ordinary-701',
+      touchedFiles: isRelease ? ['VERSION', 'CHANGELOG.md'] : ['src/ordinary-701.ts'],
+    });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: `m-enq-${pr}`, atMs: 1000, candidate: cand }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: `m-spec-${pr}`, atMs: 1100, pr, headSha: cand.headSha, outcome: 'pass', mergedChecksMinutes: 30 }).state;
+    st = reduceTrainEvent(st, {
+      type: 'START_LANDING_CAS',
+      eventId: `m-start-${pr}`,
+      atMs: 1200,
+      pr,
+      writerId: 'primary-writer',
+      liveBaseSha: st.currentBaseSha,
+      liveWorkflowEnvDigest: st.currentWorkflowEnvDigest,
+      liveCandidate: cand,
+    }).state;
+    return { st, cand, op: st.writerLock.pendingOp! };
+  }
+
+  for (const isRelease of [false, true]) {
+    const label = isRelease ? 'release' : 'ordinary';
+
+    test(`${label} x complete_merged advances base, clears slot/barrier, and releases writer lock`, () => {
+      const { st, op } = prepareLanding(isRelease);
+      const next = reduceTrainEvent(st, {
+        type: 'COMPLETE_LANDING_CAS',
+        eventId: `cm-${label}`,
+        atMs: 2000,
+        opId: op.opId,
+        status: 'merged',
+        landedCommitSha: deterministicGitSha(`land-${label}`),
+        landedTreeSha: op.expectedLandedTreeSha,
+        mergedChecksMinutes: 30,
+      });
+      expect(next.errorCode).toBeUndefined();
+      expect(next.state.currentBaseSha).toBe(deterministicGitSha(`land-${label}`));
+      expect(next.state.currentBaseTreeSha).toBe(op.expectedLandedTreeSha);
+      expect(next.state.writerLock.held).toBe(false);
+      expect(next.state.writerLock.pendingOp).toBeNull();
+      expect(next.state.activeSlots).toHaveLength(0);
+      expect(next.state.activeReleaseBarrierPr).toBeNull();
+    });
+
+    test(`${label} x complete_tree_mismatch freezes lock, halts train, clears activeSlots and barrier so post-repair landings unblock`, () => {
+      const { st, op } = prepareLanding(isRelease);
+      const next = reduceTrainEvent(st, {
+        type: 'COMPLETE_LANDING_CAS',
+        eventId: `ctm-${label}`,
+        atMs: 2000,
+        opId: op.opId,
+        status: 'merged',
+        landedCommitSha: deterministicGitSha(`bad-land-${label}`),
+        landedTreeSha: deterministicGitSha(`wrong-tree-${label}`),
+        mergedChecksMinutes: 30,
+      });
+      expect(next.errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+      expect(next.state.halted).toBe(true);
+      expect(next.state.writerLock.phase).toBe('freeze');
+      expect(next.state.writerLock.held).toBe(true);
+      expect(next.state.freezeRecord?.cleared_at).toBeNull();
+      expect(next.state.freezeRecord?.repo_key).toMatch(/^[0-9a-f]{16}$/);
+      expect(next.state.freezeRecord?.cleared_by).toBeNull();
+      expect(next.state.activeSlots).toHaveLength(0);
+      expect(next.state.activeReleaseBarrierPr).toBeNull();
+      const postRepair = clearFreezeRecord(next.state, deterministicGitSha(`repair-${label}`), 3000);
+      expect(postRepair.halted).toBe(false);
+      expect(postRepair.activeReleaseBarrierPr).toBeNull();
+    });
+
+    test(`${label} x complete_outcome_unknown sets reconcile_required and retains lock and barrier`, () => {
+      const { st, cand, op } = prepareLanding(isRelease);
+      const next = reduceTrainEvent(st, {
+        type: 'COMPLETE_LANDING_CAS',
+        eventId: `cou-${label}`,
+        atMs: 2000,
+        opId: op.opId,
+        status: 'outcome_unknown',
+      });
+      expect(next.errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
+      expect(next.state.writerLock.held).toBe(true);
+      expect(next.state.writerLock.pendingOp?.opId).toBe(op.opId);
+      expect(next.state.activeSlots[0]?.status).toBe('reconcile_required');
+      expect(next.state.activeReleaseBarrierPr).toBe(isRelease ? cand.pr : null);
+    });
+
+    test(`${label} x reconcile_merged advances base on matching tree and freezes on mismatch`, () => {
+      const { st, op } = prepareLanding(isRelease);
+      const unk = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: `rm-u-${label}`, atMs: 2000, opId: op.opId, status: 'outcome_unknown' }).state;
+
+      const ok = reduceTrainEvent(unk, {
+        type: 'RECONCILE_PENDING_LAND',
+        eventId: `rm-ok-${label}`,
+        atMs: 2500,
+        readback: {
+          kind: 'merged',
+          landedCommitSha: deterministicGitSha(`rec-land-${label}`),
+          landedTreeSha: op.expectedLandedTreeSha,
+        },
+      });
+      expect(ok.errorCode).toBeUndefined();
+      expect(ok.state.currentBaseSha).toBe(deterministicGitSha(`rec-land-${label}`));
+      expect(ok.state.writerLock.held).toBe(false);
+      expect(ok.state.writerLock.pendingOp).toBeNull();
+      expect(ok.state.activeReleaseBarrierPr).toBeNull();
+
+      const mis = reduceTrainEvent(unk, {
+        type: 'RECONCILE_PENDING_LAND',
+        eventId: `rm-mis-${label}`,
+        atMs: 2500,
+        readback: {
+          kind: 'merged',
+          landedCommitSha: deterministicGitSha(`rec-bad-${label}`),
+          landedTreeSha: deterministicGitSha(`rec-wrong-tree-${label}`),
+        },
+      });
+      expect(mis.errorCode).toBe('TRAIN_LANDED_TREE_MISMATCH');
+      expect(mis.state.writerLock.phase).toBe('freeze');
+      expect(mis.state.activeReleaseBarrierPr).toBeNull();
+    });
+
+    test(`${label} x reconcile_open_base_unchanged releases lock and returns slot to spec_green`, () => {
+      const { st, cand, op } = prepareLanding(isRelease);
+      const unk = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: `ro-u-${label}`, atMs: 2000, opId: op.opId, status: 'outcome_unknown' }).state;
+      const rec = reduceTrainEvent(unk, {
+        type: 'RECONCILE_PENDING_LAND',
+        eventId: `ro-ok-${label}`,
+        atMs: 2500,
+        readback: { kind: 'open_base_unchanged' },
+      });
+      expect(rec.errorCode).toBeUndefined();
+      expect(rec.state.writerLock.held).toBe(false);
+      expect(rec.state.writerLock.pendingOp).toBeNull();
+      expect(rec.state.activeSlots.map((s) => s.pr)).toEqual([cand.pr]);
+      expect(rec.state.activeSlots[0].status).toBe('spec_green');
+      expect(rec.state.activeReleaseBarrierPr).toBe(isRelease ? cand.pr : null);
+    });
+
+    test(`${label} x reconcile_unknown retains writerLock, pendingOp, and barrier`, () => {
+      const { st, cand, op } = prepareLanding(isRelease);
+      const unk = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: `ru-u-${label}`, atMs: 2000, opId: op.opId, status: 'outcome_unknown' }).state;
+      const rec = reduceTrainEvent(unk, {
+        type: 'RECONCILE_PENDING_LAND',
+        eventId: `ru-still-${label}`,
+        atMs: 2500,
+        readback: { kind: 'unknown' },
+      });
+      expect(rec.errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
+      expect(rec.state.writerLock.held).toBe(true);
+      expect(rec.state.writerLock.pendingOp?.opId).toBe(op.opId);
+      expect(rec.state.activeReleaseBarrierPr).toBe(isRelease ? cand.pr : null);
+    });
+  }
+});
+
+describe('Pass 1 security, CAS, checks, and reducer regressions', () => {
+  test('redacts secrets past 400 chars and strips tokens from formatRepoCommandsFix', () => {
+    const secret = ['ghp', 'abcdefghijklmnopqrstuvwxyz1234567890'].join('_');
+    const longCause = `${'x'.repeat(420)} bearer token=${secret}`;
+    const redacted = redactTrainCause(longCause);
+    expect(redacted).not.toContain(secret);
+    expect(redacted.length).toBeLessThanOrEqual(415);
+
+    const fix = formatRepoCommandsFix(['shadow', '--corpus', `/tmp/${secret}.json`, '--repair-sha', `Bearer ${secret}`]);
+    expect(fix).not.toContain(secret);
+    expect(fix).toContain('--allow-repo-commands');
+  });
+
+  test('collectPaginatedCheckRuns normalizes ISO timestamps vs epoch ms and flags incomplete pagination accurately', () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      name: i === 0 ? 'typecheck' : `job-${i}`,
+      conclusion: 'success' as const,
+      integrationId: DEFAULT_RULESET_INTEGRATION_ID,
+      checkRunId: 1000 + i,
+      completedAtMs: Date.parse('2026-12-15T09:00:00Z'),
+    }));
+    // Declared total 150 with only 100 delivered (or empty pages) => paginationComplete=false
+    const trunc = collectPaginatedCheckRuns([{ page: 1, perPage: 100, totalCount: 150, checkRuns: page1 }]);
+    expect(trunc.paginationComplete).toBe(false);
+    expect(collectPaginatedCheckRuns([]).paginationComplete).toBe(false);
+
+    // Mixed epoch ms vs numeric checkRunId picks latest attempt accurately
+    const newer = collectPaginatedCheckRuns([
+      {
+        page: 1,
+        perPage: 100,
+        totalCount: 2,
+        checkRuns: [
+          { name: 'typecheck', conclusion: 'failure', integrationId: DEFAULT_RULESET_INTEGRATION_ID, checkRunId: 1, completedAtMs: Date.parse('2026-12-15T08:00:00Z') },
+          { name: 'typecheck', conclusion: 'success', integrationId: DEFAULT_RULESET_INTEGRATION_ID, checkRunId: 2, completedAtMs: Date.parse('2026-12-15T09:00:00Z') },
+        ],
+      },
+    ]);
+    expect(newer.paginationComplete).toBe(true);
+    expect(newer.checks[0].conclusion).toBe('success');
+  });
+
+  test('isReleasePr requires release branch or stamp-only release files (never arbitrary non-release files)', () => {
+    expect(isReleasePr(makeCandidate({ pr: 790, isRelease: false, headRefName: 'fix/lock-release', touchedFiles: ['lib/lock.ts'] }), DEFAULT_REPO_POLICY)).toBe(false);
+    expect(isReleasePr(makeCandidate({ pr: 791, isRelease: false, headRefName: 'feat/mixed-release', touchedFiles: ['VERSION', 'src/feature.ts'] }), DEFAULT_REPO_POLICY)).toBe(false);
+    expect(isReleasePr(makeCandidate({ pr: 792, isRelease: false, headRefName: 'release/v1.2.3', touchedFiles: ['VERSION'] }), DEFAULT_REPO_POLICY)).toBe(true);
+    expect(isReleasePr(makeCandidate({ pr: 793, isRelease: false, headRefName: 'feat/stamp-only', touchedFiles: ['VERSION', 'CHANGELOG.md'] }), DEFAULT_REPO_POLICY)).toBe(true);
+  });
+
+  test('enforces sequential .gitattributes overlap check, opId verification, halted CAS refusal, and pending-slot protection', () => {
+    let st = baseState(2);
+    const p1 = makeCandidate({ pr: 801, touchedFiles: ['plugins/gbrain-context-engine/index.js'] });
+    const p2 = makeCandidate({ pr: 802, touchedFiles: ['plugins/gbrain-context-engine/index.js'] });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'ga1', atMs: 1000, candidate: p1 }).state;
+    const r2 = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'ga2', atMs: 1100, candidate: p2 });
+    expect(r2.errorCode).toBe('TRAIN_ADMISSION_REFUSED');
+    expect(r2.state.activeSlots.map((s) => s.pr)).toEqual([801]);
+    expect(r2.state.serialFallbackQueue.some((s) => s.pr === 802)).toBe(true);
+
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'ga-pass', atMs: 1200, pr: 801, headSha: p1.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'ga-cas', atMs: 1300, pr: 801, writerId: 'primary-writer', liveBaseSha: st.currentBaseSha, liveWorkflowEnvDigest: st.currentWorkflowEnvDigest, liveCandidate: p1 }).state;
+    const op = st.writerLock.pendingOp!;
+
+    const wrongOp = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: 'wrong-op', atMs: 1350, opId: 'op-bogus', status: 'merged', landedCommitSha: deterministicGitSha('x'), landedTreeSha: op.expectedLandedTreeSha });
+    expect(wrongOp.state.writerLock.pendingOp?.opId).toBe(op.opId);
+
+    const afterHead = reduceTrainEvent(st, { type: 'HEAD_MOVED', eventId: 'hm-prot', atMs: 1400, pr: 801, newHeadSha: deterministicGitSha('new-801') }).state;
+    expect(afterHead.activeSlots.map((s) => s.pr)).toEqual([801]);
+    const afterBase = reduceTrainEvent(afterHead, { type: 'BASE_MOVED_EXTERNAL', eventId: 'bm-prot', atMs: 1450, newBaseSha: deterministicGitSha('ext-b'), newBaseTreeSha: deterministicGitSha('ext-t') }).state;
+    expect(afterBase.activeSlots.map((s) => s.pr)).toEqual([801]);
+
+    const haltedState = { ...baseState(2), halted: true };
+    const refusedCas = reduceTrainEvent(haltedState, {
+      type: 'START_LANDING_CAS',
+      eventId: 'cas-halted',
+      atMs: 1500,
+      pr: 801,
+      writerId: 'primary-writer',
+      liveBaseSha: haltedState.currentBaseSha,
+      liveWorkflowEnvDigest: haltedState.currentWorkflowEnvDigest,
+      liveCandidate: p1,
+    });
+    expect(refusedCas.errorCode).toBe('TRAIN_COMPUTE_CAP_EXCEEDED');
+  });
+
+  test('invalidates entire suffix and rotates pgid when slot 1 fails observed reroot verification without discarding slot 0 landing', () => {
+    let st = baseState(3);
+    const p1 = makeCandidate({ pr: 811 });
+    const p2 = makeCandidate({ pr: 812 });
+    const p3 = makeCandidate({ pr: 813 });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'rr1', atMs: 1000, candidate: p1 }).state;
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'rr2', atMs: 1100, candidate: p2 }).state;
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'rr3', atMs: 1150, candidate: p3 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'rr-s1', atMs: 1200, pr: 811, headSha: p1.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'rr-s2', atMs: 1210, pr: 812, headSha: p2.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'rr-s3', atMs: 1220, pr: 813, headSha: p3.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    const oldPgid2 = st.activeSlots[1].workerPidGroupId;
+    const oldPgid3 = st.activeSlots[2].workerPidGroupId;
+    st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'rr-cas', atMs: 1300, pr: 811, writerId: 'primary-writer', liveBaseSha: st.currentBaseSha, liveWorkflowEnvDigest: st.currentWorkflowEnvDigest, liveCandidate: p1 }).state;
+    const op = st.writerLock.pendingOp!;
+    const obsTree = deterministicGitSha('mismatch-reroot-812');
+    const done = reduceTrainEvent(st, {
+      type: 'COMPLETE_LANDING_CAS',
+      eventId: 'rr-done',
+      atMs: 1400,
+      opId: op.opId,
+      status: 'merged',
+      landedCommitSha: deterministicGitSha('land-811'),
+      landedTreeSha: op.expectedLandedTreeSha,
+      observedRerootNextTreeSha: obsTree,
+    });
+    expect(done.errorCode).toBeUndefined();
+    expect(done.state.currentBaseSha).toBe(deterministicGitSha('land-811'));
+    expect(done.state.halted).toBe(false);
+    expect(done.state.activeSlots.map((s) => s.pr)).toEqual([812, 813]);
+    expect(done.state.activeSlots[0].binding.expectedLandedTreeSha).toBe(obsTree);
+    expect(done.state.activeSlots[0].status).toBe('validating');
+    expect(done.state.activeSlots[0].speculativeOutcome).toBeUndefined();
+    expect(done.state.activeSlots[0].workerPidGroupId).not.toBe(oldPgid2);
+    expect(done.state.activeSlots[1].status).toBe('validating');
+    expect(done.state.activeSlots[1].speculativeOutcome).toBeUndefined();
+    expect(done.state.activeSlots[1].workerPidGroupId).not.toBe(oldPgid3);
+    expect(done.state.cancellations.some((c) => c.pr === 812 && c.reason === 'reroot_tree_mismatch')).toBe(true);
+    expect(done.state.cancellations.some((c) => c.pr === 813 && c.reason === 'ancestor_reroot_invalidated')).toBe(true);
+  });
+
+  test('covers remaining reducer handlers, release-barrier eviction clearing, FIFO order, and stratified cost ratios', () => {
+    let st = baseState(2);
+    const rel = makeCandidate({ pr: 820, isRelease: true, touchedFiles: ['VERSION'] });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'rel-enq', atMs: 1000, candidate: rel }).state;
+    expect(st.activeReleaseBarrierPr).toBe(820);
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'rel-fail', atMs: 1100, pr: 820, headSha: rel.headSha, outcome: 'conflict', mergedChecksMinutes: 5 }).state;
+    expect(st.activeReleaseBarrierPr).toBeNull();
+
+    const u1 = makeCandidate({ pr: 821 });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'u1-enq', atMs: 1200, candidate: u1 }).state;
+    const unkRes = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'u1-unk', atMs: 1300, pr: 821, headSha: u1.headSha, outcome: 'unknown', mergedChecksMinutes: 5 });
+    expect(unkRes.errorCode).toBe('TRAIN_SPEC_OUTCOME_UNKNOWN');
+    expect(unkRes.state.serialFallbackQueue.some((s) => s.pr === 821)).toBe(true);
+    st = unkRes.state;
+
+    const n1 = makeCandidate({ pr: 831 });
+    const n2 = makeCandidate({ pr: 832 });
+    const n3 = makeCandidate({ pr: 833 });
+    const n4 = makeCandidate({ pr: 834 });
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'f1', atMs: 2000, candidate: n1 }).state;
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'f2', atMs: 2010, candidate: n2 }).state;
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'f3', atMs: 2020, candidate: n3 }).state;
+    st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'f4', atMs: 2030, candidate: n4 }).state;
+    expect(st.waitingQueue.map((w) => w.pr)).toEqual([833, 834]);
+    st = reduceTrainEvent(st, { type: 'PRIORITY_REORDER', eventId: 'prio', atMs: 2040, orderedWaitingPrs: [834, 833] }).state;
+    expect(st.waitingQueue.map((w) => w.pr)).toEqual([834, 833]);
+
+    st = reduceTrainEvent(st, { type: 'IDENTITY_STATUS', eventId: 'id-off', atMs: 2100, uncertain: true, reason: 'api_500' }).state;
+    expect(st.identityUncertain).toBe(true);
+    expect(st.effectiveDepth).toBe(1);
+    st = reduceTrainEvent(st, { type: 'IDENTITY_STATUS', eventId: 'id-on', atMs: 2110, uncertain: false }).state;
+    expect(st.identityUncertain).toBe(false);
+
+    st = reduceTrainEvent(st, { type: 'ATTRIBUTABLE_REVERT', eventId: 'rev1', atMs: 2200, pr: 831, reason: 'post_merge_regression' }).state;
+    expect(st.halted).toBe(true);
+    expect(st.fallbackMode).toBe('serial');
+    const afterKs = reduceTrainEvent(st, { type: 'KILL_SWITCH', eventId: 'ks-re', atMs: 2210, enabled: true }).state;
+    expect(afterKs.halted).toBe(true);
+    expect(afterKs.effectiveDepth).toBe(1);
+
+    // KILL_SWITCH enabled=true must also never clobber fallbackMode=frozen while halted
+    const frozenState = { ...st, fallbackMode: 'frozen' as const };
+    const afterKsFrozen = reduceTrainEvent(frozenState, { type: 'KILL_SWITCH', eventId: 'ks-frz', atMs: 2220, enabled: true }).state;
+    expect(afterKsFrozen.fallbackMode).toBe('frozen');
+    expect(afterKsFrozen.effectiveDepth).toBe(1);
+
+    const singleArm = evaluateCostAndFactorialAttribution([
+      { prNumber: 1, prSideRunnerMin: 100, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: true, flakeRegime: 'improved_flake', arm: 'depth2', latencyMinutes: 10 },
+    ]);
+    expect(singleArm.prSideCostRatio).toBeNull();
+    expect(singleArm.withinPrSideCeiling).toBe(false);
+    expect(singleArm.withinEndToEndCeiling).toBe(false);
+
+    const mismatchedRegimes = evaluateCostAndFactorialAttribution([
+      { prNumber: 1, prSideRunnerMin: 200, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: true, flakeRegime: 'existing_flake', arm: 'serial', latencyMinutes: 20 },
+      { prNumber: 2, prSideRunnerMin: 100, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: true, flakeRegime: 'improved_flake', arm: 'depth2', latencyMinutes: 10 },
+    ]);
+    expect(mismatchedRegimes.prSideCostRatio).toBeNull();
+    expect(mismatchedRegimes.withinPrSideCeiling).toBe(false);
   });
 });

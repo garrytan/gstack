@@ -242,7 +242,7 @@ describe('reducer-backed corpus replay and Draft 2020-12 shadow stream invariant
     }
   });
 
-  test('fails closed with TRAIN_CORPUS_INVALID on corrupt corpus JSON', () => {
+  test('fails closed with TRAIN_CORPUS_INVALID on corrupt corpus JSON with isolated GSTACK_STATE_ROOT', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-mt-bad-'));
     try {
       const badPath = path.join(dir, 'corrupt.json');
@@ -251,9 +251,50 @@ describe('reducer-backed corpus replay and Draft 2020-12 shadow stream invariant
       const code = runMergeTrainCli(['replay', '--corpus', badPath, '--json'], {
         stdout: (s) => out.push(s),
         stderr: () => {},
+        env: { ...process.env, GSTACK_STATE_ROOT: dir },
       });
       expect(code).toBe(2);
       expect(JSON.parse(out.join('\n')).code).toBe('TRAIN_CORPUS_INVALID');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('sorts mixed timezone offsets chronologically and refuses non-green PRs to serial fallback without fabricating green checks', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-mt-tz-'));
+    try {
+      const corpusPath = path.join(dir, 'tz-red.json');
+      fs.writeFileSync(
+        corpusPath,
+        JSON.stringify({
+          corpus_id: 'tz-red-test',
+          repository: 'garrytan/gbrain',
+          merged_window_prs: [
+            {
+              number: 5002,
+              title: 'feat: later UTC despite earlier wall-clock offset',
+              merged_at_utc: '2026-01-01T05:00:00-08:00',
+              created_at: '2026-01-01T04:00:00-08:00',
+              required_checks_all_green: false,
+            },
+            {
+              number: 5001,
+              title: 'feat: earlier UTC',
+              merged_at_utc: '2026-01-01T12:00:00Z',
+              created_at: '2026-01-01T11:00:00Z',
+              required_checks_all_green: true,
+            },
+          ],
+        }),
+      );
+      const loaded = loadReplayCorpus({ corpusPath });
+      // 12:00Z (PR 5001) comes BEFORE 05:00-08:00 == 13:00Z (PR 5002)
+      expect(loaded.prs.map((p) => p.prNumber)).toEqual([5001, 5002]);
+      const rep = runCorpusReplay({ corpus: loaded, maxDepth: 2, mergeMethod: 'squash' });
+      const ev5002 = rep.stream.events.find((e) => e.pr_number === 5002)!;
+      expect(ev5002.event_type).toBe('serial_fallback_triggered');
+      expect(ev5002.binding.required_checks_bound.all_required_checks_green).toBe(false);
+      expect(ev5002.binding.required_checks_bound.ruleset_checks.every((c) => c.conclusion === 'failure')).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

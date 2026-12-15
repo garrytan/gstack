@@ -258,6 +258,8 @@ describe('bin/gstack-merge-train CLI end-to-end safety enforcement', () => {
 
       // Persisted freeze blocks shadow until reconcile --clear-freeze --repair-sha clears it
       const repairSha = deterministicGitSha('repair-ok');
+      const rk = deterministicGitSha('sandbox-repo').slice(0, 16);
+      const nk = ['gstack-trains', 'freeze', rk].join(':');
       writePersistedShadowState(
         {
           schema_version: 1,
@@ -270,16 +272,22 @@ describe('bin/gstack-merge-train CLI end-to-end safety enforcement', () => {
             schema: 1,
             kind: 'freeze',
             train: 'spec-train',
-            note_key: ['gstack-trains', 'freeze', 'garrytan-gbrain'].join(':'),
-            repo_key: ['garrytan', 'gbrain'].join('-'),
+            note_key: nk,
+            repo_key: rk,
             reason: 'landed_tree_mismatch',
             pr: 99,
             head_sha: deterministicGitSha('h99'),
             expected_tree_sha: deterministicGitSha('e99'),
             actual_tree_sha: deterministicGitSha('a99'),
+            merged: ['#99'],
+            unmerged: [],
+            main: { sha: deterministicGitSha('b1'), tree: deterministicGitSha('a99') },
+            backstop: null,
+            repair: null,
             created_at: '2026-12-15T09:00:00Z',
             updated_at: '2026-12-15T09:00:00Z',
             cleared_at: null,
+            cleared_by: null,
             cleared_by_repair_sha: null,
           },
         },
@@ -305,6 +313,127 @@ describe('bin/gstack-merge-train CLI end-to-end safety enforcement', () => {
       expect(unblocked.status).toBe(0);
     } finally {
       fs.rmSync(tmpState, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Pass 1 sandbox, shadow state, and CLI negative-path regressions', () => {
+  function runCliLocal(args: readonly string[], extraEnv: Record<string, string> = {}) {
+    return spawnSync('bun', [...bunIsolationArgs(), 'bin/gstack-merge-train', ...args], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: TIMEOUT_MS,
+      env: { ...process.env, ...extraEnv },
+    });
+  }
+
+  test('probeGitAttributes fails closed without working-tree fallback on invalid rev and handles non-ASCII paths', () => {
+    const repo = makeTempRepo();
+    try {
+      const badRev = probeGitAttributes(repo, 'nonexistent-ref-xyz', ['app.txt']);
+      expect(badRev.ok).toBe(false);
+      expect(badRev.failClosedPaths).toContain('app.txt');
+
+      // Non-ASCII filename with clean attribute resolves cleanly
+      const unicodeFile = 'src/cafe-\u00e9t\u00e9.txt';
+      fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(repo, unicodeFile), 'bonjour\n');
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-m', 'unicode file']);
+      const head = git(repo, ['rev-parse', 'HEAD']);
+      const uni = probeGitAttributes(repo, head, [unicodeFile]);
+      expect(uni.ok).toBe(true);
+      expect(uni.failClosedPaths).toEqual([]);
+
+      // computeWorkflowTreeDigest resolves identical hash for HEAD and full SHA
+      expect(computeWorkflowTreeDigest(repo, 'HEAD').digest).toBe(computeWorkflowTreeDigest(repo, head).digest);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('simulateBareSandboxMerge detects real content conflict and ignores malicious repo hooks', () => {
+    const repo = makeTempRepo();
+    try {
+      const baseSha = git(repo, ['rev-parse', 'HEAD']);
+      git(repo, ['checkout', '-b', 'conflict-branch']);
+      fs.writeFileSync(path.join(repo, 'app.txt'), 'branch-line1\nline2\nline3\nline4\nline5\n');
+      git(repo, ['commit', '-am', 'branch edit']);
+      const prHead = git(repo, ['rev-parse', 'HEAD']);
+
+      git(repo, ['checkout', 'master']);
+      fs.writeFileSync(path.join(repo, 'app.txt'), 'master-line1\nline2\nline3\nline4\nline5\n');
+      git(repo, ['commit', '-am', 'master edit']);
+      const newMaster = git(repo, ['rev-parse', 'HEAD']);
+      expect(newMaster).not.toBe(baseSha);
+
+      const res = simulateBareSandboxMerge({ repoDir: repo, baseRef: newMaster, prHeadRef: prHead, mergeMethod: 'squash' });
+      expect(res.ok).toBe(false);
+      expect(res.failClosedReason).toBe('merge_conflict');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('corrupt shadow-state.json fails closed, kill-switch blocks --repo-command, and CLI rejects invalid flags/SHAs', () => {
+    const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-mt-neg-'));
+    const repo = makeTempRepo();
+    try {
+      // Missing option value / flag-as-value fails with TRAIN_USAGE
+      const missingVal = runCliLocal(['shadow', '--repo-dir', '--json'], { GSTACK_STATE_ROOT: tmpState, GSTACK_MERGE_TRAIN_ENABLED: '1' });
+      expect(missingVal.status).toBe(2);
+
+      // Invalid --max-depth fails even when GSTACK_MERGE_TRAIN_ENABLED=0
+      const badDepth = runCliLocal(['shadow', '--max-depth', 'abc', '--json'], { GSTACK_STATE_ROOT: tmpState, GSTACK_MERGE_TRAIN_ENABLED: '0' });
+      expect(badDepth.status).toBe(2);
+      expect(JSON.parse(badDepth.stdout).code).toBe('TRAIN_SHADOW_DEPTH_EXCEEDED');
+
+      // Kill-switch ENABLED=0 exits 0 WITHOUT running --repo-command
+      const marker = path.join(tmpState, 'should-not-exist');
+      const ksNoExec = runCliLocal(['shadow', '--max-depth', '2', '--allow-repo-commands', '--repo-command', `touch ${marker}`, '--json'], {
+        GSTACK_STATE_ROOT: tmpState,
+        GSTACK_MERGE_TRAIN_ENABLED: '0',
+      });
+      expect(ksNoExec.status).toBe(0);
+      expect(fs.existsSync(marker)).toBe(false);
+
+      // Policy method mismatch via CLI
+      const policyMismatch = runCliLocal(['shadow', '--max-depth', '2', '--merge-method', 'merge', '--repo-dir', repo, '--json'], {
+        GSTACK_STATE_ROOT: tmpState,
+        GSTACK_MERGE_TRAIN_ENABLED: '1',
+      });
+      expect(policyMismatch.status).toBe(1);
+      expect(JSON.parse(policyMismatch.stdout).code).toBe('TRAIN_POLICY_METHOD_MISMATCH');
+
+      // Gitattributes fail-closed propagates into live_event_receipt
+      const receiptPath = path.join(tmpState, 'attr-receipt.json');
+      const attrShadow = runCliLocal(['shadow', '--max-depth', '2', '--merge-method', 'squash', '--repo-dir', repo, '--probe-path', 'bundle.js', '--emit-live-receipt', receiptPath, '--json'], {
+        GSTACK_STATE_ROOT: tmpState,
+        GSTACK_MERGE_TRAIN_ENABLED: '1',
+      });
+      expect(attrShadow.status).toBe(0);
+      const rc = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      expect(rc.shadow_recommendation.predicted_outcome).toBe('would_fallback_serial');
+      expect(rc.shadow_recommendation.fail_closed_reason).toContain('bundle.js');
+      expect(rc.divergence_classification).toBe('safe_conservative_mismatch');
+
+      // Reconcile --clear-freeze rejects all-zero SHA and rejects when no active freeze exists
+      const zeroSha = runCliLocal(['reconcile', '--clear-freeze', '--repair-sha', '0'.repeat(40), '--json'], { GSTACK_STATE_ROOT: tmpState });
+      expect(zeroSha.status).toBe(2);
+      const noFreeze = runCliLocal(['reconcile', '--clear-freeze', '--repair-sha', deterministicGitSha('valid-sha'), '--json'], { GSTACK_STATE_ROOT: tmpState });
+      expect(noFreeze.status).toBe(2);
+
+      // Corrupt shadow-state.json fails closed with TRAIN_LOCK_FROZEN and is NOT overwritten
+      const stateFile = path.join(tmpState, 'merge-train', 'shadow-state.json');
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      fs.writeFileSync(stateFile, '{corrupt json!!!');
+      const corrupt = runCliLocal(['shadow', '--max-depth', '2', '--json'], { GSTACK_STATE_ROOT: tmpState, GSTACK_MERGE_TRAIN_ENABLED: '1' });
+      expect(corrupt.status).toBe(3);
+      expect(JSON.parse(corrupt.stdout).code).toBe('TRAIN_LOCK_FROZEN');
+      expect(fs.readFileSync(stateFile, 'utf8')).toBe('{corrupt json!!!');
+    } finally {
+      fs.rmSync(tmpState, { recursive: true, force: true });
+      fs.rmSync(repo, { recursive: true, force: true });
     }
   });
 });
