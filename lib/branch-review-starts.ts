@@ -100,7 +100,7 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number }>(
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true }>(
   file: string,
   branch: string,
   slug: string,
@@ -123,6 +123,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     ...(Array.isArray(parsed.voice_slots) && parsed.voice_slots.length > 0 ? { voice_slots: parsed.voice_slots } : {}),
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
+    ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
   } as unknown as T;
 }
 
@@ -716,10 +717,12 @@ export function matchesOriginalInterruptedManifest(
   rounds: number,
   cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
-  opts: { admittedVoiceOut?: string } = {},
+  opts: { admittedVoiceOut?: string; effectiveCap?: number; admittedRound?: boolean } = {},
 ): boolean {
+  const effCap = opts.effectiveCap ?? cap;
   const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (admittedVoice ? rounds > cap : rounds >= cap)) return false;
+  const allowAtCap = admittedVoice || Boolean(opts.admittedRound);
+  if (unconsumedStarts.length === 0 || (allowAtCap ? rounds > effCap : rounds >= effCap)) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -828,6 +831,21 @@ export function formatAmbiguousStartLines(params: {
   ];
 }
 
+export type OpenPrHistoryLookup =
+  | { kind: 'not_hosted' }
+  | { kind: 'none' }
+  | { kind: 'error'; error: string }
+  | {
+      kind: 'found';
+      priorRounds: number;
+      priorFull: number;
+      unmatchedRounds: number;
+      unmatchedFull: number;
+      authoritative?: boolean;
+      selfStubDeducted?: boolean;
+      hasStopMark?: boolean;
+    };
+
 export function discoverOpenPrHistory(
   cwd: string,
   base: string,
@@ -835,23 +853,44 @@ export function discoverOpenPrHistory(
   opts: {
     activeRun?: string;
     passedInRun?: number;
+    branch?: string;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
   } = {},
-): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean; selfStubDeducted?: boolean } | null {
+): OpenPrHistoryLookup {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
-  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return null;
-  const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
-  const branch = String(br.stdout ?? '').trim();
-  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
+  if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return { kind: 'not_hosted' };
+  let branch = (opts.branch ?? '').trim();
+  if (!branch || /^detached-[0-9a-f]{12}$/i.test(branch)) {
+    const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
+    branch = br.status === 0 ? String(br.stdout ?? '').trim() : '';
+  }
+  if (!branch || branch === 'HEAD') return { kind: 'error', error: 'detached HEAD or unreadable branch prevents hosted PR history lookup' };
+  if (branch === base) return { kind: 'none' };
   const pr = ghSpawnSync(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty'], { cwd, encoding: 'utf8', timeout: 15_000, env: gitEnv });
+  if (pr.status !== 0) {
+    const detail = String(pr.stderr ?? '').trim().split('\n')[0] || `exit ${pr.status ?? 'null'}`;
+    return { kind: 'error', error: `gh pr list failed: ${detail}` };
+  }
   const prNum = String(pr.stdout ?? '').trim();
-  if (pr.status !== 0 || !/^\d+$/.test(prNum)) return null;
+  if (!prNum) return { kind: 'none' };
+  if (!/^\d+$/.test(prNum)) return { kind: 'error', error: `gh pr list returned invalid PR number: ${prNum.slice(0, 40)}` };
   const view = ghSpawnSync(['pr', 'view', prNum, '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
-  if (view.status !== 0) return null;
+  if (view.status !== 0) {
+    const detail = String(view.stderr ?? '').trim().split('\n')[0] || `exit ${view.status ?? 'null'}`;
+    return { kind: 'error', error: `gh pr view #${prNum} failed: ${detail}` };
+  }
   let body = '';
-  try { body = String(JSON.parse(view.stdout ?? '').body ?? ''); } catch { return null; }
+  try {
+    const parsed = JSON.parse(view.stdout ?? '') as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { body?: unknown }).body !== 'string') {
+      return { kind: 'error', error: `gh pr view #${prNum} returned invalid JSON body` };
+    }
+    body = (parsed as { body: string }).body;
+  } catch {
+    return { kind: 'error', error: `gh pr view #${prNum} returned unparseable JSON` };
+  }
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;
@@ -859,10 +898,12 @@ export function discoverOpenPrHistory(
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
-  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
-  return hasPrHistory || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
-    : null;
+  const runs = receiptRuns(body);
+  const hasPrHistory = runs.length > 0 || Boolean(extractReceipt(body).receipt);
+  const hasStopMark = runs.some(r => r.mark === 'stop');
+  return hasPrHistory || hasStopMark || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
+    ? { kind: 'found', priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted, ...(hasStopMark ? { hasStopMark: true } : {}) }
+    : { kind: 'none' };
 }
 
 export interface PersistedRoundLike {

@@ -53,12 +53,16 @@ import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, recordCapR
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 
 const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined): boolean => Boolean(
-  gate
-  && gate.summary.evidence.valid
-  && gate.summary.evidence.head === gate.summary.revision.head
-  && gate.summary.evidence.tree === gate.summary.revision.tree
-  && gate.summary.unresolved_blockers.length === 0
-  && !gate.summary.revision.dirty,
+  gate && (
+    gate.recoverablePilotRefusal === true
+    || (
+      gate.summary.evidence.valid
+      && gate.summary.evidence.head === gate.summary.revision.head
+      && gate.summary.evidence.tree === gate.summary.revision.tree
+      && gate.summary.unresolved_blockers.length === 0
+      && !gate.summary.revision.dirty
+    )
+  ),
 );
 
 function hydrateOrRefuse(
@@ -487,21 +491,22 @@ function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'exce
  * One gstack-review-plan run under the limit every plan caller shares (reviewPlanTimeoutMs: GSTACK_REVIEW_PLAN_TIMEOUT_MS, else
  * 180 s; GST-3398), and stopLine, the plan's stderr and the REVIEW_PLAN_STOPPED line, when the run did not finish.
  */
-function runPlan(context: string, base: string, tail: string[], json: boolean) {
+function runPlan(context: string, base: string, tail: string[], json: boolean, opts: { skipShadow?: boolean } = {}) {
   const timeoutMs = reviewPlanTimeoutMs();
+  const planEnv = { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1', ...(opts.skipShadow ? { GSTACK_SKIP_SHADOW_TELEMETRY: '1' } : {}) };
   const stopFor = (r: ReturnType<typeof runScriptSync>) => {
     const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
     return `${r.stderr ?? ''}${resultLine(context, 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}`;
   };
   if (!json || tail.includes('--json-out')) {
-    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, ...(json ? ['--json'] : [])], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
+    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, ...(json ? ['--json'] : [])], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: planEnv });
     if (r.status !== null || (!r.signal && !r.error)) return { ...r, stopLine: undefined };
     return { ...r, stopLine: stopFor(r) };
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plan-json-'));
   try {
     const jsonFile = path.join(dir, 'plan.json');
-    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, '--json', '--json-out', jsonFile], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
+    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, '--json', '--json-out', jsonFile], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: planEnv });
     if (r.status !== null || (!r.signal && !r.error)) {
       if (r.status === 0 && fs.existsSync(jsonFile)) return { ...r, stdout: fs.readFileSync(jsonFile, 'utf8'), stopLine: undefined };
       return { ...r, stopLine: undefined };
@@ -632,10 +637,10 @@ function pass(): number {
   const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
-  const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
+  const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true, { skipShadow: true });
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; recoverable_pilot_refusal?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -652,7 +657,7 @@ function pass(): number {
       && (p.branch_round_cap.unresolved_blockers?.length ?? 0) === 0
       && !p.branch_round_cap.dirty,
     );
-    if (!planValidEvidence) {
+    if (!planValidEvidence && !p.branch_round_cap.recoverable_pilot_refusal) {
       recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
     }
     process.stdout.write(planLines.join('\n') + '\n');
@@ -665,7 +670,7 @@ function pass(): number {
   const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
   // Evaluate gate read-only BEFORE building/slicing manifest, and persist the round ONLY after all pre-dispatch checks succeed.
   const preGate = evaluateDispatchGate(root, process.env, {
-    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
+    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory, skipShadow: true,
   });
   if (preGate && !preGate.allowed) {
     if (!shouldSkipCapRefusalRecord(preGate)) {
