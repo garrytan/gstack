@@ -2739,7 +2739,7 @@ describe('historical rate lookup and hardened date/SKU normalization in billing 
   });
 
   test('billing CSV scopes SKU normalization strictly to provider, honors customRates, and preserves premium overrides', () => {
-    // Regression: provider=custom bare SKUs must never be rewritten to GitHub SKUs or bypass customRates
+    // Provider=custom bare SKUs must never be rewritten to GitHub SKUs or bypass customRates
     const customCsv = [
       'date,provider,repo,runner_label,minutes,billed_usd',
       '2026-11-10,custom,acme/a,linux-8-cores,100,2.50',
@@ -2819,6 +2819,46 @@ describe('historical rate lookup and hardened date/SKU normalization in billing 
     const ctor = parsed.skuSummaries.find((s) => s.sku === 'constructor')!;
     expect(ctor.expectedListRate).toBeNull();
     expect(ctor.expectedSource).toBe('unknown');
+
+    // Standard-counterpart customRates baseline applies to ubicloud-premium-* when no exact premium override exists
+    const stdCounterpart = parseBillingCsvTexts(
+      [{ label: 'std-counterpart.csv', text: 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-10,ubicloud,acme/app,ubicloud-premium-8,1000,9.00\n' }],
+      { customRates: { 'ubicloud-standard-8': 0.0045 } },
+    );
+    expect(stdCounterpart.skuSummaries[0]!.expectedSource).toBe('config');
+    expect(stdCounterpart.skuSummaries[0]!.expectedListRate).toBe(0.0045);
+    expect(stdCounterpart.skuSummaries[0]!.multiplier).toBeCloseTo(2.0, 4);
+    expect(stdCounterpart.skuSummaries[0]!.extraUsd).toBe(4.5);
+
+    // Non-ISO UTC/tz rollover, non-alphanumeric Ubicloud SKU delimiters, provider=other ubicloud substring, and vCPU bounds
+    const edgeCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      'Sep 1 2026 UTC,ubicloud,acme/app,"Actions Runner (ubicloud-standard-8)",100,0.50',
+      '08/31/2026 23:30:00-08:00,other,acme/app,ubicloud-standard-8,100,0.50',
+      '2026-11-10,ubicloud,acme/app,ubicloud-standard-0,10,0.10',
+      '2026-11-10,ubicloud,acme/app,ubicloud-standard-99999,10,0.10',
+      '2026-11-10,github,acme/app,linux_0_core,10,0.10',
+      '2026-11-10,github,acme/app,linux_99999_core,10,0.10',
+    ].join('\n') + '\n';
+    const parsedEdge = parseBillingCsvTexts([{ label: 'edge.csv', text: edgeCsv }]);
+    expect(parsedEdge.rows[0]!.date).toBe('2026-09-01');
+    expect(parsedEdge.rows[1]!.date).toBe('2026-09-01');
+    const ubiEdge = parsedEdge.skuSummaries.find((s) => s.sku === 'ubicloud-standard-8')!;
+    expect(ubiEdge.minutes).toBe(200);
+    expect(ubiEdge.expectedListRate).toBe(0.005);
+    expect(ubiEdge.multiplier).toBeCloseTo(1.0, 4);
+    for (const badSku of ['ubicloud-standard-0', 'ubicloud-standard-99999', 'linux_0_core', 'linux_99999_core']) {
+      const s = parsedEdge.skuSummaries.find((x) => x.sku === badSku)!;
+      expect(s.expectedListRate).toBeNull();
+      expect(s.expectedSource).toBe('unknown');
+    }
+
+    // Unknown month name and invalid offsets fail closed
+    for (const bad of ['Foo 1 2026', '2026-09-01T00:00:00+24:00', '2026-09-01T00:00:00-00:60']) {
+      expect(() =>
+        parseBillingCsvTexts([{ label: 'bad.csv', text: `date,provider,repo,runner_label,minutes,billed_usd\n${bad},ubicloud,acme/app,ubicloud-standard-8,100,0.50\n` }]),
+      ).toThrow(/CI_AUDIT_CSV_INVALID|invalid date/i);
+    }
   });
 });
 

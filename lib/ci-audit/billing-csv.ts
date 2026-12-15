@@ -330,9 +330,9 @@ function normalizeSku(rawSku: string, format: CsvFormat, provider: string): stri
       }
     }
   }
-  const isUbicloud = format === 'ubicloud' || normProvider === 'ubicloud';
+  const isUbicloud = format === 'ubicloud' || normProvider === 'ubicloud' || (!isGithub && s.includes('ubicloud'));
   if (isUbicloud) {
-    const ubiRun = s.match(/(?:^|[\s_-])(?:ubicloud[-_\s]*)?(standard|premium)[-_\s]?(\d+)(?:[-_\s]?v?cpus?)?(?:$|[\s_.-])/);
+    const ubiRun = s.match(/(?:^|[^a-z0-9])(?:ubicloud[-_\s]*)?(standard|premium)[-_\s]?(\d+)(?:[-_\s]?v?cpus?)?(?:$|[^a-z0-9])/);
     if (ubiRun) {
       const vcpus = Number.parseInt(ubiRun[2]!, 10);
       if (Number.isSafeInteger(vcpus) && vcpus >= 1 && vcpus <= MAX_RUNNER_VCPUS) {

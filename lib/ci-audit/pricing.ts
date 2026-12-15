@@ -103,6 +103,8 @@ export interface RepoMarginalCostSummary {
   repo: string;
   visibility: RepoVisibility;
   billedMinutes: number;
+  unpricedMinutes: number;
+  unknownItemCount: number;
   publishedListUsd: number;
   allowanceConsumedUsd: number;
   marginalBilledUsd: number;
@@ -113,6 +115,8 @@ export interface AccountMarginalCostResult {
   byRepo: Record<string, RepoMarginalCostSummary>;
   totals: {
     billedMinutes: number;
+    unpricedMinutes: number;
+    unknownItemCount: number;
     publishedListUsd: number;
     allowanceConsumedUsd: number;
     marginalBilledUsd: number;
@@ -144,26 +148,30 @@ const MAX_YEAR = 9999;
 const MAX_RUNNER_VCPUS = 1024;
 const VALID_GITHUB_PLANS = new Set<string>(['free', 'pro', 'team', 'enterprise_cloud']);
 const VALID_PROVIDERS = new Set<string>(['github', 'ubicloud', 'self-hosted', 'custom']);
-const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:\s*(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?))?$/i;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:\s+(?:UTC|GMT))?$/i;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:\s*(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?(?:\s+(?:UTC|GMT))?))?$/i;
+const ZERO_OFFSET_UTC_RE = /^[+-]00(?::?00)?(?:\s+(?:UTC|GMT))?$/i;
+const STRICT_NUMERIC_OFFSET_RE = /^([+-])(\d{2})(?::?(\d{2}))?$/;
 
 function isValidCalendarDate(y: number, m: number, d: number): boolean {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
   if (y < MIN_YEAR || y > MAX_YEAR || m < 1 || m > 12 || d < 1 || d > 31) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 function parseUtcOffsetMinutes(tz?: string): number | null {
-  if (!tz) return 0;
-  const upper = tz.toUpperCase();
-  if (upper === 'Z' || upper === 'UTC' || upper === 'GMT') return 0;
-  const sign = tz[0] === '-' ? -1 : tz[0] === '+' ? 1 : 0;
-  if (sign === 0) return null;
-  const digits = tz.slice(1).replace(':', '');
-  if (digits.length !== 2 && digits.length !== 4) return null;
-  const offH = Number.parseInt(digits.slice(0, 2), 10);
-  const offM = digits.length === 4 ? Number.parseInt(digits.slice(2, 4), 10) : 0;
-  if (!Number.isFinite(offH) || !Number.isFinite(offM) || offH > 23 || offM > 59) return null;
+  if (tz === undefined || tz === '') return 0;
+  const trimmed = tz.trim();
+  if (!trimmed) return 0;
+  const upper = trimmed.toUpperCase();
+  if (upper === 'Z' || upper === 'UTC' || upper === 'GMT' || ZERO_OFFSET_UTC_RE.test(trimmed)) return 0;
+  const m = trimmed.match(STRICT_NUMERIC_OFFSET_RE);
+  if (!m) return null;
+  const sign = m[1] === '-' ? -1 : 1;
+  const offH = Number.parseInt(m[2]!, 10);
+  const offM = m[3] ? Number.parseInt(m[3], 10) : 0;
+  if (offH > 23 || offM > 59) return null;
   return sign * (offH * 60 + offM);
 }
 
@@ -177,7 +185,11 @@ export function resolveUtcCalendarDay(
   ss = 0,
   tz?: string,
 ): string | null {
-  if (!isValidCalendarDate(y, mo, d) || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return null;
+  if (
+    !isValidCalendarDate(y, mo, d)
+    || !Number.isInteger(hh) || !Number.isInteger(mm) || !Number.isInteger(ss)
+    || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59
+  ) return null;
   const offsetMin = parseUtcOffsetMinutes(tz);
   if (offsetMin === null) return null;
   const utcMs = Date.UTC(y, mo - 1, d, hh, mm, ss) - offsetMin * 60_000;
@@ -301,7 +313,7 @@ function inferUbicloudPattern(norm: string, asOfDay: string | null): RunnerClass
       isPaidOnPublic: true, isPremium: false, isFreeOnPublic: false, isKnown: true,
     };
   }
-  const ubiMatch = norm.match(/^ubicloud-(standard|premium)-(\d+)(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?$/);
+  const ubiMatch = norm.match(/^ubicloud-(standard|premium)-(\d+)(?:[-_][a-z0-9]+(?:[._-][a-z0-9]+)*)?$/);
   if (!ubiMatch) return null;
   const vcpus = parseBoundedVcpus(ubiMatch[2]!);
   if (vcpus === null) return null;
@@ -362,11 +374,9 @@ function inferFromPattern(norm: string, asOfDay: string | null): RunnerClassific
   if (norm.startsWith('ubicloud')) {
     const ubi = inferUbicloudPattern(norm, asOfDay);
     if (ubi) return ubi;
-    if (/^ubicloud-(?:standard|premium)-\d+/.test(norm)) return null;
   }
   const gh = inferGithubPattern(norm, asOfDay);
   if (gh) return gh;
-  if (/^(?:ubuntu|windows)-[\w.-]+-\d+-cores(?:-arm)?$/.test(norm)) return null;
 
   if (/(?:^|[-_])premium(?:[-_]|$)/.test(norm)) {
     const vcpuMatch = norm.match(/(?:^|[-_])(\d+)(?:v?cpu|cores?)?(?:$|[-_])/);
@@ -384,6 +394,7 @@ function inferFromPattern(norm: string, asOfDay: string | null): RunnerClassific
       isPaidOnPublic: true, isPremium: false, isFreeOnPublic: false, isKnown: true,
     };
   }
+  if (/^(?:ubicloud-(?:standard|premium)-\d+|(?:ubuntu|windows)-[\w.-]+-\d+-cores(?:-arm)?)$/.test(norm)) return null;
   const genericVcpu = norm.match(/(?:^|[-_])(\d+)[-_]?(?:v?cpus?|cores?)(?:$|[-_])/);
   if (genericVcpu) {
     const vcpus = parseBoundedVcpus(genericVcpu[1]!);
@@ -552,12 +563,13 @@ function isAllowanceEligible(
 function priceMarginalUsageItem(
   usage: RunnerUsageItem,
   asOfDay: string | null,
+  rateAsOfDay: string | null,
   monthPool: Map<RunnerProvider, number>,
   opts: AccountMarginalCostOptions,
   roundGithub: boolean,
   allowLarger: boolean,
 ): RunnerUsageCostBreakdown {
-  const cls = classifyRunnerLabel(usage.label, opts.customRates, asOfDay ?? undefined);
+  const cls = classifyRunnerLabel(usage.label, opts.customRates, rateAsOfDay ?? undefined);
   const rawMinutes = usage.minutes;
   const billedMinutes = cls.provider === 'github' && roundGithub && rawMinutes > 0
     ? Math.ceil(rawMinutes)
@@ -662,23 +674,30 @@ export function estimateAccountMarginalCost(
   const items = new Array<RunnerUsageCostBreakdown>(usageItems.length);
   const repoMap = new Map<string, RepoMarginalCostSummary>();
   let totalBilledMinutes = 0;
+  let totalUnpricedMinutes = 0;
+  let totalUnknownItems = 0;
   let totalPublishedListUsd = 0;
   let totalAllowanceConsumedUsd = 0;
   let totalMarginalBilledUsd = 0;
 
   for (const entry of ordered) {
     const bucketMonth = entry.datedMonth ?? latestDatedMonth ?? 'undated';
+    const scheduleDay = entry.asOfDay ?? (bucketMonth !== 'undated' ? `${bucketMonth}-01` : null);
     let monthPool = poolsByMonth.get(bucketMonth);
     if (!monthPool) {
-      const scheduleDay = entry.asOfDay ?? (bucketMonth !== 'undated' ? `${bucketMonth}-01` : null);
       monthPool = resolveConfiguredAllowances(opts, scheduleDay);
       poolsByMonth.set(bucketMonth, monthPool);
     }
-    const breakdown = priceMarginalUsageItem(entry.usage, entry.asOfDay, monthPool, opts, roundGithub, allowLarger);
+    const breakdown = priceMarginalUsageItem(entry.usage, entry.asOfDay, scheduleDay, monthPool, opts, roundGithub, allowLarger);
     items[entry.index] = breakdown;
 
     totalBilledMinutes += breakdown.billedMinutes;
-    if (breakdown.publishedListUsd !== null) totalPublishedListUsd += breakdown.publishedListUsd;
+    if (breakdown.publishedListUsd === null) {
+      totalUnpricedMinutes += breakdown.billedMinutes;
+      totalUnknownItems += 1;
+    } else {
+      totalPublishedListUsd += breakdown.publishedListUsd;
+    }
     totalAllowanceConsumedUsd += breakdown.allowanceConsumedUsd;
     if (breakdown.marginalBilledUsd !== null) totalMarginalBilledUsd += breakdown.marginalBilledUsd;
 
@@ -686,12 +705,19 @@ export function estimateAccountMarginalCost(
       repo: breakdown.repo,
       visibility: breakdown.visibility,
       billedMinutes: 0,
+      unpricedMinutes: 0,
+      unknownItemCount: 0,
       publishedListUsd: 0,
       allowanceConsumedUsd: 0,
       marginalBilledUsd: 0,
     };
     existing.billedMinutes = roundUsd6(existing.billedMinutes + breakdown.billedMinutes);
-    if (breakdown.publishedListUsd !== null) existing.publishedListUsd = roundUsd6(existing.publishedListUsd + breakdown.publishedListUsd);
+    if (breakdown.publishedListUsd === null) {
+      existing.unpricedMinutes = roundUsd6(existing.unpricedMinutes + breakdown.billedMinutes);
+      existing.unknownItemCount += 1;
+    } else {
+      existing.publishedListUsd = roundUsd6(existing.publishedListUsd + breakdown.publishedListUsd);
+    }
     existing.allowanceConsumedUsd = roundUsd6(existing.allowanceConsumedUsd + breakdown.allowanceConsumedUsd);
     if (breakdown.marginalBilledUsd !== null) existing.marginalBilledUsd = roundUsd6(existing.marginalBilledUsd + breakdown.marginalBilledUsd);
     repoMap.set(breakdown.repo, existing);
@@ -725,6 +751,8 @@ export function estimateAccountMarginalCost(
     byRepo,
     totals: {
       billedMinutes: roundUsd6(totalBilledMinutes),
+      unpricedMinutes: roundUsd6(totalUnpricedMinutes),
+      unknownItemCount: totalUnknownItems,
       publishedListUsd: roundUsd6(totalPublishedListUsd),
       allowanceConsumedUsd: roundUsd6(totalAllowanceConsumedUsd),
       marginalBilledUsd: roundUsd6(totalMarginalBilledUsd),
