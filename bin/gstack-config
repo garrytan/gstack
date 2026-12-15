@@ -734,6 +734,148 @@ report_root_disagreement() {
   echo "# note: root-selecting variables disagree:$_set; using $STATE_DIR ($_gstack_sr_var wins). Explain: $(dirname "$_SELF")/gstack-paths --explain ($_STATE_DOC)"
 }
 
+# _gstack_config_trim_slashes PATH — strip trailing slashes while keeping "/".
+_gstack_config_trim_slashes() {
+  local p="$1"
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+# _gstack_config_is_vendored_source PATH — true when PATH is a project-vendored
+# checkout (.../.claude/skills/gstack or .../.agents/skills/gstack outside $HOME's own).
+_gstack_config_is_vendored_source() {
+  local p clean_home
+  p="$(_gstack_config_trim_slashes "$1")"
+  clean_home="$(_gstack_config_trim_slashes "${HOME:-}")"
+  if [ -n "$clean_home" ]; then
+    case "$p" in
+      "${clean_home%/}/.claude/skills/gstack"|"${clean_home%/}/.agents/skills/gstack") return 1 ;;
+    esac
+  fi
+  case "$p" in
+    */.claude/skills/gstack|*/.agents/skills/gstack) return 0 ;;
+  esac
+  return 1
+}
+
+# _gstack_config_cd_prefix PATH — shell-quote a cd target safely (adding "--"
+# only if PATH starts with "-").
+_gstack_config_cd_prefix() {
+  case "$1" in
+    -*) printf 'cd -- %q' "$1" ;;
+    *)  printf 'cd %q' "$1" ;;
+  esac
+}
+
+# _gstack_config_project_label PROJECT INSTALL_ROOT DEST — best-effort project
+# path label for missing project-checkout recovery messages.
+_gstack_config_project_label() {
+  local proj="${1:-}" root="${2:-}" dest="${3:-}" clean
+  if [ -n "$proj" ] && [ "$proj" != "-" ]; then
+    _gstack_config_trim_slashes "$proj"
+    return 0
+  fi
+  if [ -n "$root" ] && [ "$root" != "-" ]; then
+    clean="$(_gstack_config_trim_slashes "$root")"
+    case "$clean" in
+      */.agents/skills/gstack|*/.claude/skills/gstack)
+        _gstack_config_trim_slashes "$(dirname -- "$(dirname -- "$(dirname -- "$clean")")")"
+        return 0
+        ;;
+    esac
+  fi
+  if [ -n "$dest" ] && [ "$dest" != "-" ]; then
+    clean="$(_gstack_config_trim_slashes "$dest")"
+    case "$clean" in
+      */.agents/skills)
+        _gstack_config_trim_slashes "$(dirname -- "$(dirname -- "$clean")")"
+        return 0
+        ;;
+    esac
+  fi
+  printf '%s' "<project>"
+}
+
+# _gstack_config_apply_command SOURCE HOST [SCOPE] [DESTINATION] [CALLER_CODEX_HOME] [INSTALL_ROOT] [PROJECT]
+# Format the shell command that applies skill-selection changes to one registered
+# non-Claude install. Quotes paths safely, pins CODEX_HOME and --global for global
+# Codex installs targeting a custom profile (or when ambient CODEX_HOME differs
+# from ~/.codex), keeps --global for global Codex installs served from a vendored
+# checkout, and resolves the verified logical project checkout entry for
+# scope=project Codex rows (returning non-zero when missing rather than emitting a
+# global command).
+_gstack_config_apply_command() {
+  local src="$1" host="$2" scope="${3:-}" dest="${4:-}"
+  local caller_codex_home="${5-${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}}"
+  local install_root="${6:-}" project="${7:-}"
+  local clean_home clean_default="" clean_caller clean_dest="" clean_root="" clean_proj=""
+  local codex_home="" src_real try try_real entry="" derived_proj=""
+  clean_home="$(_gstack_config_trim_slashes "${HOME:-}")"
+  if [ -n "$clean_home" ]; then
+    clean_default="${clean_home%/}/.codex"
+  fi
+  clean_caller="$(_gstack_config_trim_slashes "$caller_codex_home")"
+  if [ -n "$dest" ] && [ "$dest" != "-" ]; then
+    clean_dest="$(_gstack_config_trim_slashes "$dest")"
+  fi
+  if [ "$host" = codex ] && [ "$scope" = project ]; then
+    [ "$install_root" = "-" ] && install_root=""
+    [ "$project" = "-" ] && project=""
+    [ -n "$install_root" ] && clean_root="$(_gstack_config_trim_slashes "$install_root")"
+    [ -n "$project" ] && clean_proj="$(_gstack_config_trim_slashes "$project")"
+    case "$clean_root" in
+      */.agents/skills/gstack|*/.claude/skills/gstack)
+        derived_proj="$(_gstack_config_trim_slashes "$(dirname -- "$(dirname -- "$(dirname -- "$clean_root")")")")"
+        ;;
+    esac
+    if [ -z "$derived_proj" ]; then
+      case "$clean_dest" in
+        */.agents/skills)
+          derived_proj="$(_gstack_config_trim_slashes "$(dirname -- "$(dirname -- "$clean_dest")")")"
+          ;;
+      esac
+    fi
+    if [ -z "$clean_root" ] && [ -z "$clean_proj" ] && [ -z "$derived_proj" ]; then
+      _gstack_config_is_vendored_source "$src" && [ -f "$src/setup" ] || return 1
+      entry="$src"
+    else
+      src_real="$(cd -P -- "$src" 2>/dev/null && pwd -P)" || return 1
+      for try in \
+        "$clean_root" \
+        "${derived_proj:+${derived_proj%/}/.agents/skills/gstack}" \
+        "${derived_proj:+${derived_proj%/}/.claude/skills/gstack}" \
+        "${clean_proj:+${clean_proj%/}/.agents/skills/gstack}" \
+        "${clean_proj:+${clean_proj%/}/.claude/skills/gstack}"; do
+        [ -n "$try" ] && _gstack_config_is_vendored_source "$try" && [ -f "$try/setup" ] || continue
+        try_real="$(cd -P -- "$try" 2>/dev/null && pwd -P)" || continue
+        if [ "$try_real" = "$src_real" ]; then
+          entry="$try"
+          break
+        fi
+      done
+      [ -n "$entry" ] || return 1
+    fi
+    printf '%s && ./setup --host %q' "$(_gstack_config_cd_prefix "$entry")" "$host"
+    return 0
+  fi
+  if [ "$host" = codex ] && [ "$scope" = global ]; then
+    case "$clean_dest" in
+      */skills)
+        codex_home="$(_gstack_config_trim_slashes "$(dirname -- "$clean_dest")")"
+        if [ "$codex_home" != "$clean_default" ] || { [ -n "$clean_caller" ] && [ "$clean_caller" != "$clean_default" ]; }; then
+          printf '%s && CODEX_HOME=%q ./setup --host %q --global' "$(_gstack_config_cd_prefix "$src")" "$codex_home" "$host"
+          return 0
+        fi
+        ;;
+    esac
+    if _gstack_config_is_vendored_source "$src"; then
+      printf '%s && ./setup --host %q --global' "$(_gstack_config_cd_prefix "$src")" "$host"
+      return 0
+    fi
+  fi
+  printf '%s && ./setup --host %q' "$(_gstack_config_cd_prefix "$src")" "$host"
+}
+
 case "${1:-}" in
   get)
     if [ "${2:-}" = "--stored" ]; then
@@ -1223,8 +1365,30 @@ $_gstack_legacy_root"
       # gstack-relink covers Claude installs; every other registered host
       # applies the change on its next setup run.
       if { [ "$KEY" = "disabled_skills" ] || [ "$KEY" = "skill_packs" ] || [ "$KEY" = "skill_includes" ]; } && [ -f "$(dirname "$0")/gstack-install-registry.sh" ]; then
-        ( GSTACK_STATE_ROOT="$STATE_DIR"; . "$(dirname "$0")/gstack-install-registry.sh"
-          gstack_install_registry_rows | awk -F '\t' '$1 != "claude" { print "  apply to " $1 " (" $4 "): cd " $6 " && ./setup --host " $1 }' )
+        (
+          GSTACK_STATE_ROOT="$STATE_DIR"
+          . "$(dirname "$0")/gstack-install-registry.sh"
+          _reg_file="$(gstack_install_registry_file)"
+          if [ -L "$_reg_file" ] && [ ! -e "$_reg_file" ]; then
+            echo "gstack-config: $KEY saved, but install registry $_reg_file is a dangling symlink; non-Claude apply commands were not printed." >&2
+          elif [ -e "$_reg_file" ] && [ ! -f "$_reg_file" ]; then
+            echo "gstack-config: $KEY saved, but install registry $_reg_file is not a regular file; non-Claude apply commands were not printed." >&2
+          elif [ -f "$_reg_file" ] && [ ! -r "$_reg_file" ]; then
+            echo "gstack-config: $KEY saved, but install registry $_reg_file is unreadable; non-Claude apply commands were not printed." >&2
+          elif ! _reg_rows="$(gstack_install_registry_rows)"; then
+            echo "gstack-config: $KEY saved, but could not read install registry $_reg_file; non-Claude apply commands were not printed." >&2
+          elif [ -n "$_reg_rows" ]; then
+            while IFS=$'\t' read -r _h _scope _proj _dest _root _src _rest; do
+              [ -n "$_h" ] && [ "$_h" != "claude" ] && [ -n "$_src" ] && [ "$_src" != "-" ] || continue
+              if _apply_cmd="$(_gstack_config_apply_command "$_src" "$_h" "$_scope" "$_dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$_root" "$_proj")"; then
+                printf '  apply to %s (%s): %s\n' "$_h" "$_dest" "$_apply_cmd"
+              else
+                _p_label="$(_gstack_config_project_label "$_proj" "$_root" "$_dest")"
+                printf '  apply to %s (%s): project checkout entry is missing; restore %s/.claude/skills/gstack and re-run ./setup --host %q\n' "$_h" "$_dest" "${_p_label%/}" "$_h"
+              fi
+            done <<< "$_reg_rows"
+          fi
+        )
       fi
     fi
     # Installed skills are rendered by ./setup, so the preamble choice lands
