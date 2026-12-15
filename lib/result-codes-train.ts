@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { RESULT_CODES } from './result-codes';
 import { redactFindingSpans, scan } from './redact-engine';
+import { isSecretShapedValue } from './redact-patterns';
 import { resolveStateRoot } from './state-root';
 
 export type TrainExitCode = 1 | 2 | 3;
@@ -114,7 +115,10 @@ const FIX_WITHHELD = '(fix text withheld: could not be redacted safely)';
 
 const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/;
 const WHITESPACE_ONLY_RE = /^[ \t\r\n]*$/;
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const ENV_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const SAFE_WORD_RE = /^(?:[a-z]{1,18}|[A-Z]{1,16}|[A-Z][a-z]{1,17}|[0-9]{1,8}|[A-Za-z]{1,10}[0-9]{1,6}|[a-z0-9]{1,8})$/;
+const SAFE_ENV_WORD_RE = /^(?:[A-Z]{1,16}|[a-z]{1,16}|[A-Z]{1,10}[0-9]{1,4}|[a-z]{1,10}[0-9]{1,4}|[0-9]{1,4})$/;
+const SAFE_IDENTIFIER_FLAGS: ReadonlySet<string> = new Set(['--repo', '--base', '--head']);
 const SAFE_VERSION_RE = /^(?:v?\d{1,4}(?:\.\d{1,4}){1,3}(?:-(?:alpha|beta|rc|dev|canary|nightly)(?:\.\d{1,4})?)?|dev|unknown)$/;
 
 const SAFE_SUBCOMMANDS: ReadonlySet<string> = new Set(['replay', 'status', 'run', 'shadow', 'reconcile']);
@@ -164,17 +168,46 @@ const SAFE_FIX_STRINGS: ReadonlySet<string> = new Set([
 const engineOpts = (env?: NodeJS.ProcessEnv): { processEnv: NodeJS.ProcessEnv } | undefined => (env ? { processEnv: env } : undefined);
 const isEngineClean = (text: string, opts?: { processEnv: NodeJS.ProcessEnv }): boolean =>
   text.length <= MAX_RAW_INPUT_CHARS && redactFindingSpans(text, opts) === text;
+function hasEmbeddedSecret(value: string, opts?: { processEnv: NodeJS.ProcessEnv }): boolean {
+  if (isSecretShapedValue(value)) return true;
+  if (value.length < 10) return false;
+  const suffixes: string[] = [];
+  for (let i = 1; i <= value.length - 8; i++) suffixes.push(value.slice(i));
+  const res = scan(suffixes.join('\n'), opts);
+  return res.oversize || res.findings.some((f) => f.category === 'secret');
+}
+const isSafeEnvName = (name: unknown, opts?: { processEnv: NodeJS.ProcessEnv }): name is string =>
+  typeof name === 'string' && ENV_NAME_RE.test(name) && name.split('_').every((w) => SAFE_ENV_WORD_RE.test(w))
+  && isEngineClean(name, opts) && !hasEmbeddedSecret(name, opts);
 const isSafeFlagValue = (flag: string, value: string, opts?: { processEnv: NodeJS.ProcessEnv }): boolean => {
   if (value.length > MAX_COMMAND_CHARS) return false;
   const re = SAFE_VALUE_FLAGS.get(flag);
-  return Boolean(
-    re && re.test(value) && !value.includes('..') && !value.includes('//') && !value.includes('/.')
-    && !value.endsWith('/') && !value.endsWith('.') && isEngineClean(value, opts),
-  );
+  if (
+    !re || !re.test(value) || value.includes('..') || value.includes('//') || value.includes('/.')
+    || value.endsWith('/') || value.endsWith('.') || !isEngineClean(value, opts)
+  ) return false;
+  if (SAFE_IDENTIFIER_FLAGS.has(flag)) {
+    const segs = value.split('/');
+    if (segs.length > 6 || !value.split(/[/_.-]/).every((w) => SAFE_WORD_RE.test(w)) || hasEmbeddedSecret(value, opts)) return false;
+  }
+  return true;
+};
+const isPathScanClean = (p: string, opts?: { processEnv: NodeJS.ProcessEnv }): boolean => {
+  const res = scan(p, opts);
+  return !res.oversize && res.findings.every((f) => f.id === 'internal.user_path');
 };
 const resolveEnvelopeCode = (code: TrainEnvelopeCode): TrainEnvelopeCode =>
   code === 'REPO_COMMANDS_NOT_ALLOWED' || Object.prototype.hasOwnProperty.call(TRAIN_RESULT_CODES, code) ? code : 'TRAIN_USAGE';
 const isSymlinkPath = (p: string): boolean => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+function deepestExistingAncestor(target: string): string | undefined {
+  let cur = target;
+  for (;;) {
+    try { fs.lstatSync(cur); return cur; } catch { /* walk up */ }
+    const parent = path.dirname(cur);
+    if (parent === cur) return undefined;
+    cur = parent;
+  }
+}
 
 function redactTrainVersion(version: string, env?: NodeJS.ProcessEnv): string {
   if (typeof version !== 'string' || version.length > 64) return VERSION_WITHHELD;
@@ -289,20 +322,49 @@ export function writeRedactedTrace(
 ): string | undefined {
   try {
     const safeCode = resolveEnvelopeCode(code);
+    const opts = engineOpts(env);
     const root = resolveStateRoot(env);
-    if (!PRINTABLE_ASCII_RE.test(root)) return undefined;
-    const rootScan = scan(root, engineOpts(env));
-    if (rootScan.oversize || rootScan.findings.some((f) => f.category === 'secret')) return undefined;
+    if (
+      typeof root !== 'string' || root.length === 0 || root.length > MAX_RAW_INPUT_CHARS
+      || root.trim() !== root || !PRINTABLE_ASCII_RE.test(root) || !path.isAbsolute(root)
+      || root.split(/[\\/]/).some((seg) => seg === '.' || seg === '..')
+      || !isPathScanClean(root, opts)
+    ) return undefined;
     const parentDir = path.join(root, 'merge-train');
     const dir = path.join(parentDir, 'traces');
+    if (!isPathScanClean(dir, opts)) return undefined;
+    const anc = deepestExistingAncestor(root);
+    if (!anc) return undefined;
+    const ancStat = fs.lstatSync(anc);
+    if (ancStat.isSymbolicLink() || !ancStat.isDirectory()) return undefined;
     if (isSymlinkPath(parentDir) || isSymlinkPath(dir)) return undefined;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (isSymlinkPath(parentDir) || isSymlinkPath(dir)) return undefined;
+    const rootStat = fs.lstatSync(root);
+    const parentStat = fs.lstatSync(parentDir);
+    const dirStat = fs.lstatSync(dir);
+    if (
+      rootStat.isSymbolicLink() || !rootStat.isDirectory()
+      || parentStat.isSymbolicLink() || !parentStat.isDirectory()
+      || dirStat.isSymbolicLink() || !dirStat.isDirectory()
+    ) return undefined;
+    const realRoot = fs.realpathSync(root);
+    const realDir = fs.realpathSync(dir);
+    if (realDir !== path.join(realRoot, 'merge-train', 'traces') || !isPathScanClean(realDir, opts)) return undefined;
+    if (process.platform !== 'win32') { fs.chmodSync(parentDir, 0o700); fs.chmodSync(dir, 0o700); }
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const file = path.join(dir, `${stamp}-${process.pid}-${crypto.randomBytes(6).toString('hex')}-${safeCode.toLowerCase()}.log`);
+    const name = `${stamp}-p${process.pid}-r${crypto.randomBytes(6).toString('hex')}-${safeCode.toLowerCase()}.log`;
+    const file = path.join(dir, name);
+    const realFile = path.join(realDir, name);
+    if (!isPathScanClean(file, opts) || !isPathScanClean(realFile, opts)) return undefined;
     const body = `command=${redactTrainCommand(command, env)}\ncode=${safeCode}\ncause=${redactTrainCause(detail, env)}\n`;
-    fs.writeFileSync(file, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if (process.platform !== 'win32') { fs.chmodSync(parentDir, 0o700); fs.chmodSync(dir, 0o700); fs.chmodSync(file, 0o600); }
+    const openFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(file, openFlags, 0o600);
+    try {
+      if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, body, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
     return file;
   } catch { return undefined; }
 }
@@ -318,7 +380,7 @@ export function buildTrainErrorEnvelope(params: {
   const opts = engineOpts(params.env);
   const safeEnvNames = (Array.isArray(params.context.env_var_names) ? params.context.env_var_names : [])
     .slice(0, MAX_ENV_VAR_NAMES)
-    .map((n) => (typeof n === 'string' && ENV_NAME_RE.test(n) && isEngineClean(n, opts) ? n : '<REDACTED-ENV-NAME>'));
+    .map((n) => (isSafeEnvName(n, opts) ? n : '<REDACTED-ENV-NAME>'));
   const safeContext: TrainErrorContext = {
     version: redactTrainVersion(params.context.version, params.env),
     command: redactTrainCommand(params.context.command, params.env),

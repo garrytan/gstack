@@ -441,4 +441,88 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test('withholds prefixed provider tokens across --base, --head, --repo, formatRepoCommandsFix, and env_var_names', () => {
+    const prefixedGhp = `x${FAKE_GHP}`;
+    const prefixedGl = ['x', 'glpat', '-abc-def-ghi-jkl-mno-pqr'].join('');
+    const prefixedAws = ['X', 'AKIA', 'ABCDEFGHIJKLMNOP'].join('');
+
+    for (const token of [prefixedGhp, `${prefixedGhp}y`, `feat/${prefixedGhp}`, prefixedGl, prefixedAws]) {
+      expect(redactTrainCommand(`gstack-merge-train shadow --base ${token}`, {})).toBe(CMD_WITHHELD);
+      expect(redactTrainCommand(`gstack-merge-train shadow --head ${token}`, {})).toBe(CMD_WITHHELD);
+      expect(redactTrainCommand(`gstack-merge-train shadow --repo garrytan/${token}`, {})).toBe(CMD_WITHHELD);
+
+      const fix = formatRepoCommandsFix(['shadow', '--base', token, '--repo', `garrytan/${token}`], {});
+      expect(fix).not.toContain(token);
+      expect(fix).toContain('--base <REDACTED-ARG>');
+      expect(fix).toContain('--repo <REDACTED-ARG>');
+
+      const envObj = buildTrainErrorEnvelope({
+        code: 'TRAIN_USAGE',
+        context: {
+          version: SAMPLE_VERSION,
+          command: `gstack-merge-train shadow --base ${token}`,
+          max_depth: 1,
+          merge_method: 'squash',
+          shadow_only: true,
+          authority_mode: 'shadow_zero_merge_authority',
+          env_var_names: ['GSTACK_OK', token],
+          cause: 'invalid_usage',
+        },
+        env: {},
+      });
+      expect(envObj.context.command).toBe(CMD_WITHHELD);
+      expect(envObj.context.env_var_names).toEqual(['GSTACK_OK', '<REDACTED-ENV-NAME>']);
+      expect(JSON.stringify(envObj)).not.toContain(token);
+      expect(formatTrainErrorStderr(envObj)).not.toContain(token);
+    }
+  });
+
+  test('writeRedactedTrace refuses symlinked root/ancestor, traversal, relative/whitespace roots, PII roots, and normalized-secret roots', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'train-hard-'));
+    try {
+      const target = path.join(base, 'target');
+      fs.mkdirSync(target);
+      const sym = path.join(base, 'sym');
+      fs.symlinkSync(target, sym);
+
+      // Symlinked root, symlinked ancestor, and .. / . traversal segments
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: sym })).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: path.join(sym, 'sub') })).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: `${base}/safe/../target` })).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: `${base}/./target` })).toBeUndefined();
+      expect(fs.existsSync(path.join(target, 'merge-train'))).toBe(false);
+
+      // Relative roots (including empty env falling back to '.gstack') and whitespace roots
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', {})).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: 'relative/root' })).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: '   ' })).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: ` ${target} ` })).toBeUndefined();
+
+      // PII/internal findings in state root fail closed
+      const emailRoot = path.join(base, ['alice', 'company.com'].join('@'));
+      fs.mkdirSync(emailRoot);
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: emailRoot })).toBeUndefined();
+      expect(fs.existsSync(path.join(emailRoot, 'merge-train'))).toBe(false);
+
+      // Normalized path reconstructing an env.value secret fails closed (both /./ and //)
+      const splitSecret = ['m7QpV2aK', 'x8RbC4dN'].join('/');
+      const secretEnvBase = Object.fromEntries([[['API', 'KEY'].join('_'), splitSecret]]);
+      expect(
+        writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', {
+          ...secretEnvBase,
+          GSTACK_STATE_ROOT: `${base}/m7QpV2aK/./x8RbC4dN`,
+        }),
+      ).toBeUndefined();
+      expect(
+        writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', {
+          ...secretEnvBase,
+          GSTACK_STATE_ROOT: `${base}/m7QpV2aK//x8RbC4dN`,
+        }),
+      ).toBeUndefined();
+      expect(fs.existsSync(path.join(base, 'm7QpV2aK'))).toBe(false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
 });
