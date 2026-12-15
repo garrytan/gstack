@@ -3,7 +3,8 @@ import ratesData from './rates.json';
 
 export type RunnerProvider = 'github' | 'ubicloud' | 'self-hosted' | 'custom';
 export type RunnerTier = 'standard' | 'larger' | 'premium' | 'unknown';
-export type MarginalBillingBasis = 'public_free' | 'within_allowance' | 'partial_overage' | 'overage' | 'unknown';
+export type GithubPlanTier = 'free' | 'pro' | 'team' | 'enterprise_cloud';
+export type MarginalBillingBasis = 'public_free' | 'within_allowance' | 'partial_overage' | 'overage' | 'zero_usage' | 'unknown';
 
 export interface RunnerRateEntry {
   provider: RunnerProvider;
@@ -66,8 +67,10 @@ export interface RunnerUsageItem {
 }
 
 export interface AccountMarginalCostOptions {
-  /** Monthly included compute credit/allowance in USD, applied ONCE per provider across the entire billing account. */
+  /** Monthly included compute credit/allowance in USD, applied ONCE per provider per billing month across the account. */
   includedAllowanceUsdByProvider?: Partial<Record<RunnerProvider, number>>;
+  /** Optional GitHub plan tier whose published monthly included allowance populates the GitHub pool when not explicitly set. */
+  githubPlan?: GithubPlanTier;
   customRates?: Record<string, number>;
   /** GitHub rounds partial minutes up to whole minutes by default. */
   roundGithubMinutes?: boolean;
@@ -112,6 +115,7 @@ export interface AccountMarginalCostResult {
     allowanceConsumedUsd: number;
     marginalBilledUsd: number;
     remainingAllowanceUsdByProvider: Partial<Record<RunnerProvider, number>>;
+    remainingAllowanceUsdByMonth: Record<string, Partial<Record<RunnerProvider, number>>>;
   };
 }
 
@@ -133,7 +137,8 @@ export const INCLUDED_ALLOWANCES_USD_PER_MONTH: Readonly<Record<string, number>>
   ...(RATES.included_allowances_usd_per_month ?? {}),
 });
 
-const ISO_DAY_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
 function isValidCalendarDate(y: number, m: number, d: number): boolean {
   if (m < 1 || m > 12 || d < 1 || d > 31) return false;
@@ -141,33 +146,78 @@ function isValidCalendarDate(y: number, m: number, d: number): boolean {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
-/** Extract a strict YYYY-MM-DD date from an ISO date/timestamp; returns null when omitted, throws RangeError if invalid. */
+function parseStrictUtcIsoDay(trimmed: string): string | null {
+  const dayMatch = trimmed.match(ISO_DATE_ONLY_RE);
+  if (dayMatch) {
+    const y = Number.parseInt(dayMatch[1]!, 10);
+    const mo = Number.parseInt(dayMatch[2]!, 10);
+    const d = Number.parseInt(dayMatch[3]!, 10);
+    return isValidCalendarDate(y, mo, d) ? `${dayMatch[1]}-${dayMatch[2]}-${dayMatch[3]}` : null;
+  }
+  const tsMatch = trimmed.match(ISO_TIMESTAMP_RE);
+  if (!tsMatch) return null;
+  const y = Number.parseInt(tsMatch[1]!, 10);
+  const mo = Number.parseInt(tsMatch[2]!, 10);
+  const d = Number.parseInt(tsMatch[3]!, 10);
+  const hh = Number.parseInt(tsMatch[4]!, 10);
+  const mm = Number.parseInt(tsMatch[5]!, 10);
+  const ss = tsMatch[6] ? Number.parseInt(tsMatch[6], 10) : 0;
+  if (!isValidCalendarDate(y, mo, d) || hh > 23 || mm > 59 || ss > 59) return null;
+  let offsetMin = 0;
+  const tz = tsMatch[8]!;
+  if (tz !== 'Z' && tz !== 'z') {
+    const sign = tz[0] === '-' ? -1 : 1;
+    const digits = tz.slice(1).replace(':', '');
+    const offH = Number.parseInt(digits.slice(0, 2), 10);
+    const offM = Number.parseInt(digits.slice(2, 4), 10);
+    if (offH > 23 || offM > 59) return null;
+    offsetMin = sign * (offH * 60 + offM);
+  }
+  const utcMs = Date.UTC(y, mo - 1, d, hh, mm, ss) - offsetMin * 60_000;
+  return Number.isFinite(utcMs) ? new Date(utcMs).toISOString().slice(0, 10) : null;
+}
+
+/** Look up an own property on a plain record, blocking Object.prototype keys like toString/__proto__/constructor. */
+export function lookupOwnRecord<T>(map: Record<string, T> | undefined, key: string): T | undefined {
+  if (!map || !Object.hasOwn(map, key)) return undefined;
+  return map[key];
+}
+
+/** Resolve a validated own custom rate for a runner label (checks exact key, then normalized lowercase key). */
+export function resolveCustomRate(
+  customRates: Record<string, number> | undefined,
+  label: string,
+  norm: string,
+): number | undefined {
+  if (!customRates) return undefined;
+  const raw = Object.hasOwn(customRates, label)
+    ? customRates[label]
+    : Object.hasOwn(customRates, norm)
+      ? customRates[norm]
+      : undefined;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    throw new RangeError(`Invalid custom rate for "${label}": expected a non-negative finite number.`);
+  }
+  return raw;
+}
+
+/** Extract a strict UTC YYYY-MM-DD date from an ISO date/timestamp; returns null when omitted, throws RangeError if invalid. */
 export function normalizeAsOfDate(asOfDate?: string): string | null {
   if (asOfDate === undefined) return null;
   const trimmed = asOfDate.trim();
   if (!trimmed) return null;
-  const m = trimmed.match(ISO_DAY_PREFIX_RE);
-  if (!m) {
-    throw new RangeError(`Invalid asOfDate "${asOfDate}": expected YYYY-MM-DD or ISO-8601 timestamp.`);
+  const parsed = parseStrictUtcIsoDay(trimmed);
+  if (!parsed) {
+    throw new RangeError(`Invalid asOfDate "${asOfDate}": expected YYYY-MM-DD or ISO-8601 timestamp with timezone.`);
   }
-  const y = Number.parseInt(m[1]!, 10);
-  const mo = Number.parseInt(m[2]!, 10);
-  const d = Number.parseInt(m[3]!, 10);
-  if (!isValidCalendarDate(y, mo, d)) {
-    throw new RangeError(`Invalid calendar date in asOfDate "${asOfDate}".`);
-  }
-  return `${m[1]}-${m[2]}-${m[3]}`;
+  return parsed;
 }
 
-/** Leniently extract YYYY-MM-DD from an external API timestamp, returning undefined if absent or unparseable. */
+/** Leniently extract UTC YYYY-MM-DD from an external API timestamp, returning undefined if absent or unparseable. */
 export function safeExtractIsoDate(raw?: string | null): string | undefined {
   if (!raw) return undefined;
-  const m = raw.trim().match(ISO_DAY_PREFIX_RE);
-  if (!m) return undefined;
-  const y = Number.parseInt(m[1]!, 10);
-  const mo = Number.parseInt(m[2]!, 10);
-  const d = Number.parseInt(m[3]!, 10);
-  return isValidCalendarDate(y, mo, d) ? `${m[1]}-${m[2]}-${m[3]}` : undefined;
+  return parseStrictUtcIsoDay(raw.trim()) ?? undefined;
 }
 
 function findHistoricalSchedule(provider: RunnerProvider, asOfDay: string | null): HistoricalRateSchedule | null {
@@ -191,7 +241,8 @@ function inferGithubLargerRate(norm: string, vcpus: number, patterns: PatternRat
   const table = isWin
     ? (isArm ? (patterns.github_win_arm ?? RATES.pattern_rates.github_win_arm) : (patterns.github_win_x64 ?? RATES.pattern_rates.github_win_x64))
     : (isArm ? (patterns.github_linux_arm ?? RATES.pattern_rates.github_linux_arm) : (patterns.github_linux_x64 ?? RATES.pattern_rates.github_linux_x64));
-  return table[String(vcpus)] ?? null;
+  const rate = lookupOwnRecord(table, String(vcpus));
+  return typeof rate === 'number' && Number.isFinite(rate) ? rate : null;
 }
 
 function inferFromPattern(norm: string, asOfDay: string | null): RunnerClassification | null {
@@ -357,11 +408,11 @@ export function classifyRunnerLabel(
 ): RunnerClassification {
   const norm = label.trim().toLowerCase();
   const asOfDay = normalizeAsOfDate(asOfDate);
-  const customRate = customRates?.[label] ?? customRates?.[norm];
-  const exact = RATES.runners[norm];
+  const customRate = resolveCustomRate(customRates, label, norm);
+  const exact = lookupOwnRecord(RATES.runners, norm);
   if (exact) {
     const hist = customRate === undefined ? findHistoricalSchedule(exact.provider, asOfDay) : null;
-    const histRate = hist ? hist.runners[norm] : undefined;
+    const histRate = hist ? lookupOwnRecord(hist.runners, norm) : undefined;
     const effectiveRate = customRate ?? histRate ?? exact.rate_per_min_usd;
     const rateEffectiveFrom = customRate !== undefined
       ? null
@@ -418,19 +469,26 @@ function roundUsd6(n: number): number {
   return Number(n.toFixed(6));
 }
 
-function initAllowancePool(
-  configured?: Partial<Record<RunnerProvider, number>>,
+function resolveConfiguredAllowances(
+  opts: AccountMarginalCostOptions,
 ): Map<RunnerProvider, number> {
-  const pool = new Map<RunnerProvider, number>();
-  if (!configured) return pool;
-  for (const [provider, amount] of Object.entries(configured) as Array<[RunnerProvider, number | undefined]>) {
+  const base = new Map<RunnerProvider, number>();
+  if (opts.githubPlan) {
+    const planKey = `github_${opts.githubPlan}`;
+    const planUsd = lookupOwnRecord(INCLUDED_ALLOWANCES_USD_PER_MONTH as Record<string, number>, planKey);
+    if (typeof planUsd === 'number' && Number.isFinite(planUsd) && planUsd >= 0) {
+      base.set('github', planUsd);
+    }
+  }
+  if (!opts.includedAllowanceUsdByProvider) return base;
+  for (const [provider, amount] of Object.entries(opts.includedAllowanceUsdByProvider) as Array<[RunnerProvider, number | undefined]>) {
     if (amount === undefined) continue;
-    if (!Number.isFinite(amount) || amount < 0) {
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) {
       throw new RangeError(`Included allowance for provider "${provider}" must be a non-negative finite number.`);
     }
-    pool.set(provider, amount);
+    base.set(provider, amount);
   }
-  return pool;
+  return base;
 }
 
 function isAllowanceEligible(
@@ -439,15 +497,79 @@ function isAllowanceEligible(
   allowGithubLargerOnAllowance: boolean,
 ): boolean {
   if (cls.provider === 'github') {
-    if (cls.tier === 'larger' && allowGithubLargerOnAllowance) {
-      return visibility === 'private' || visibility === 'public';
-    }
+    if (cls.tier === 'larger' && allowGithubLargerOnAllowance) return true;
     return visibility === 'private' && cls.tier === 'standard';
   }
-  if (cls.provider === 'ubicloud') {
-    return true;
+  return cls.provider === 'ubicloud';
+}
+
+function priceMarginalUsageItem(
+  usage: RunnerUsageItem,
+  asOfDay: string | null,
+  monthPool: Map<RunnerProvider, number>,
+  opts: AccountMarginalCostOptions,
+  roundGithub: boolean,
+  allowLarger: boolean,
+): RunnerUsageCostBreakdown {
+  const cls = classifyRunnerLabel(usage.label, opts.customRates, asOfDay ?? undefined);
+  const rawMinutes = Number.isFinite(usage.minutes) && usage.minutes > 0 ? usage.minutes : 0;
+  const billedMinutes = cls.provider === 'github' && roundGithub && rawMinutes > 0
+    ? Math.ceil(rawMinutes)
+    : rawMinutes;
+  const publishedRate = cls.ratePerMinUsd;
+  const publishedListUsd = publishedRate !== null ? roundUsd6(billedMinutes * publishedRate) : null;
+
+  let allowanceConsumedUsd = 0;
+  let marginalBilledUsd: number | null = null;
+  let marginalRatePerMinUsd: number | null = null;
+  let billingBasis: MarginalBillingBasis = 'unknown';
+
+  if (publishedListUsd !== null) {
+    if (usage.visibility === 'public' && cls.isFreeOnPublic) {
+      marginalBilledUsd = 0;
+      marginalRatePerMinUsd = 0;
+      billingBasis = 'public_free';
+    } else if (billedMinutes === 0 || publishedListUsd === 0) {
+      marginalBilledUsd = 0;
+      marginalRatePerMinUsd = 0;
+      billingBasis = 'zero_usage';
+    } else if (isAllowanceEligible(cls, usage.visibility, allowLarger)) {
+      const avail = monthPool.get(cls.provider) ?? 0;
+      allowanceConsumedUsd = roundUsd6(Math.min(avail, publishedListUsd));
+      const nextAvail = roundUsd6(Math.max(0, avail - allowanceConsumedUsd));
+      if (monthPool.has(cls.provider)) monthPool.set(cls.provider, nextAvail);
+      marginalBilledUsd = roundUsd6(Math.max(0, publishedListUsd - allowanceConsumedUsd));
+      marginalRatePerMinUsd = roundUsd6(marginalBilledUsd / billedMinutes);
+      billingBasis = marginalBilledUsd === 0
+        ? 'within_allowance'
+        : allowanceConsumedUsd > 0
+          ? 'partial_overage'
+          : 'overage';
+    } else {
+      marginalBilledUsd = publishedListUsd;
+      marginalRatePerMinUsd = roundUsd6(marginalBilledUsd / billedMinutes);
+      billingBasis = 'overage';
+    }
   }
-  return false;
+
+  return {
+    repo: usage.repo,
+    visibility: usage.visibility,
+    label: usage.label,
+    provider: cls.provider,
+    tier: cls.tier,
+    date: asOfDay,
+    rawMinutes,
+    billedMinutes,
+    publishedRatePerMinUsd: publishedRate,
+    publishedListUsd,
+    allowanceConsumedUsd,
+    marginalBilledUsd,
+    marginalRatePerMinUsd,
+    billingBasis,
+    rateEffectiveFrom: cls.rateEffectiveFrom,
+    rateEffectiveTo: cls.rateEffectiveTo,
+  };
 }
 
 /**
@@ -455,9 +577,10 @@ function isAllowanceEligible(
  * billing account while keeping published runner price strictly distinct from
  * incremental billed cost:
  *  - Public repo on a free-eligible runner: $0 marginal cost (allowance untouched).
- *  - Private repo within the billing-account included allowance: $0 incremental.
+ *  - Private repo within the billing-account monthly included allowance: $0 incremental.
  *  - Private repo beyond the allowance: applicable published overage rate for that date.
- *  - Included allowance is applied ONCE at the billing-account level, never per repo.
+ *  - Included monthly allowance is applied ONCE per provider per YYYY-MM billing month
+ *    at the billing-account level (sorted chronologically), never per repo.
  */
 export function estimateAccountMarginalCost(
   usageItems: readonly RunnerUsageItem[],
@@ -465,99 +588,72 @@ export function estimateAccountMarginalCost(
 ): AccountMarginalCostResult {
   const roundGithub = opts.roundGithubMinutes ?? true;
   const allowLarger = opts.allowGithubLargerOnAllowance ?? false;
-  const remainingPool = initAllowancePool(opts.includedAllowanceUsdByProvider);
+  const baseAllowance = resolveConfiguredAllowances(opts);
+  const poolsByMonth = new Map<string, Map<RunnerProvider, number>>();
 
-  const items: RunnerUsageCostBreakdown[] = [];
+  const indexed = usageItems.map((usage, index) => {
+    const asOfDay = normalizeAsOfDate(usage.date);
+    return { index, usage, asOfDay, month: asOfDay ? asOfDay.slice(0, 7) : 'undated' };
+  });
+  const ordered = [...indexed].sort((a, b) => {
+    const dayCmp = (a.asOfDay ?? '9999-99-99').localeCompare(b.asOfDay ?? '9999-99-99');
+    return dayCmp !== 0 ? dayCmp : a.index - b.index;
+  });
+
+  const items = new Array<RunnerUsageCostBreakdown>(usageItems.length);
   const repoMap = new Map<string, RepoMarginalCostSummary>();
   let totalBilledMinutes = 0;
   let totalPublishedListUsd = 0;
   let totalAllowanceConsumedUsd = 0;
   let totalMarginalBilledUsd = 0;
 
-  for (const usage of usageItems) {
-    const asOfDay = normalizeAsOfDate(usage.date);
-    const cls = classifyRunnerLabel(usage.label, opts.customRates, asOfDay ?? undefined);
-    const rawMinutes = Number.isFinite(usage.minutes) && usage.minutes > 0 ? usage.minutes : 0;
-    const billedMinutes = cls.provider === 'github' && roundGithub && rawMinutes > 0
-      ? Math.ceil(rawMinutes)
-      : rawMinutes;
-    const publishedRate = cls.ratePerMinUsd;
-    const publishedListUsd = publishedRate !== null ? roundUsd6(billedMinutes * publishedRate) : null;
-
-    let allowanceConsumedUsd = 0;
-    let marginalBilledUsd: number | null = null;
-    let marginalRatePerMinUsd: number | null = null;
-    let billingBasis: MarginalBillingBasis = 'unknown';
-
-    if (publishedListUsd !== null) {
-      if (usage.visibility === 'public' && cls.isFreeOnPublic) {
-        marginalBilledUsd = 0;
-        marginalRatePerMinUsd = 0;
-        billingBasis = 'public_free';
-      } else if (isAllowanceEligible(cls, usage.visibility, allowLarger)) {
-        const avail = remainingPool.get(cls.provider) ?? 0;
-        allowanceConsumedUsd = roundUsd6(Math.min(avail, publishedListUsd));
-        const nextAvail = roundUsd6(Math.max(0, avail - allowanceConsumedUsd));
-        if (remainingPool.has(cls.provider)) remainingPool.set(cls.provider, nextAvail);
-        marginalBilledUsd = roundUsd6(Math.max(0, publishedListUsd - allowanceConsumedUsd));
-        marginalRatePerMinUsd = billedMinutes > 0 ? roundUsd6(marginalBilledUsd / billedMinutes) : 0;
-        billingBasis = marginalBilledUsd === 0
-          ? 'within_allowance'
-          : allowanceConsumedUsd > 0
-            ? 'partial_overage'
-            : 'overage';
-      } else {
-        marginalBilledUsd = publishedListUsd;
-        marginalRatePerMinUsd = billedMinutes > 0 ? roundUsd6(marginalBilledUsd / billedMinutes) : publishedRate;
-        billingBasis = 'overage';
-      }
+  for (const entry of ordered) {
+    let monthPool = poolsByMonth.get(entry.month);
+    if (!monthPool) {
+      monthPool = new Map(baseAllowance);
+      poolsByMonth.set(entry.month, monthPool);
     }
+    const breakdown = priceMarginalUsageItem(entry.usage, entry.asOfDay, monthPool, opts, roundGithub, allowLarger);
+    items[entry.index] = breakdown;
 
-    items.push({
-      repo: usage.repo,
-      visibility: usage.visibility,
-      label: usage.label,
-      provider: cls.provider,
-      tier: cls.tier,
-      date: asOfDay,
-      rawMinutes,
-      billedMinutes,
-      publishedRatePerMinUsd: publishedRate,
-      publishedListUsd,
-      allowanceConsumedUsd,
-      marginalBilledUsd,
-      marginalRatePerMinUsd,
-      billingBasis,
-      rateEffectiveFrom: cls.rateEffectiveFrom,
-      rateEffectiveTo: cls.rateEffectiveTo,
-    });
+    totalBilledMinutes += breakdown.billedMinutes;
+    if (breakdown.publishedListUsd !== null) totalPublishedListUsd += breakdown.publishedListUsd;
+    totalAllowanceConsumedUsd += breakdown.allowanceConsumedUsd;
+    if (breakdown.marginalBilledUsd !== null) totalMarginalBilledUsd += breakdown.marginalBilledUsd;
 
-    totalBilledMinutes += billedMinutes;
-    if (publishedListUsd !== null) totalPublishedListUsd += publishedListUsd;
-    totalAllowanceConsumedUsd += allowanceConsumedUsd;
-    if (marginalBilledUsd !== null) totalMarginalBilledUsd += marginalBilledUsd;
-
-    const existing = repoMap.get(usage.repo) ?? {
-      repo: usage.repo,
-      visibility: usage.visibility,
+    const existing = repoMap.get(breakdown.repo) ?? {
+      repo: breakdown.repo,
+      visibility: breakdown.visibility,
       billedMinutes: 0,
       publishedListUsd: 0,
       allowanceConsumedUsd: 0,
       marginalBilledUsd: 0,
     };
-    existing.billedMinutes = roundUsd6(existing.billedMinutes + billedMinutes);
-    if (publishedListUsd !== null) existing.publishedListUsd = roundUsd6(existing.publishedListUsd + publishedListUsd);
-    existing.allowanceConsumedUsd = roundUsd6(existing.allowanceConsumedUsd + allowanceConsumedUsd);
-    if (marginalBilledUsd !== null) existing.marginalBilledUsd = roundUsd6(existing.marginalBilledUsd + marginalBilledUsd);
-    repoMap.set(usage.repo, existing);
+    existing.billedMinutes = roundUsd6(existing.billedMinutes + breakdown.billedMinutes);
+    if (breakdown.publishedListUsd !== null) existing.publishedListUsd = roundUsd6(existing.publishedListUsd + breakdown.publishedListUsd);
+    existing.allowanceConsumedUsd = roundUsd6(existing.allowanceConsumedUsd + breakdown.allowanceConsumedUsd);
+    if (breakdown.marginalBilledUsd !== null) existing.marginalBilledUsd = roundUsd6(existing.marginalBilledUsd + breakdown.marginalBilledUsd);
+    repoMap.set(breakdown.repo, existing);
   }
 
-  const byRepo: Record<string, RepoMarginalCostSummary> = {};
+  const byRepo: Record<string, RepoMarginalCostSummary> = Object.create(null);
   for (const [repo, summary] of [...repoMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     byRepo[repo] = summary;
   }
-  const remainingAllowanceUsdByProvider: Partial<Record<RunnerProvider, number>> = {};
-  for (const [provider, amount] of remainingPool.entries()) {
+
+  const remainingAllowanceUsdByMonth: Record<string, Partial<Record<RunnerProvider, number>>> = Object.create(null);
+  const sortedMonths = [...poolsByMonth.keys()].sort();
+  for (const month of sortedMonths) {
+    const rec: Partial<Record<RunnerProvider, number>> = Object.create(null);
+    for (const [provider, amount] of poolsByMonth.get(month)!.entries()) {
+      rec[provider] = roundUsd6(amount);
+    }
+    remainingAllowanceUsdByMonth[month] = rec;
+  }
+
+  const latestPool = sortedMonths.length > 0 ? poolsByMonth.get(sortedMonths[sortedMonths.length - 1]!)! : baseAllowance;
+  const remainingAllowanceUsdByProvider: Partial<Record<RunnerProvider, number>> = Object.create(null);
+  for (const [provider, amount] of latestPool.entries()) {
     remainingAllowanceUsdByProvider[provider] = roundUsd6(amount);
   }
 
@@ -570,6 +666,48 @@ export function estimateAccountMarginalCost(
       allowanceConsumedUsd: roundUsd6(totalAllowanceConsumedUsd),
       marginalBilledUsd: roundUsd6(totalMarginalBilledUsd),
       remainingAllowanceUsdByProvider,
+      remainingAllowanceUsdByMonth,
     },
+  };
+}
+
+export interface RuntimeMarginalInputRepo {
+  repo: string;
+  visibility: RepoVisibility;
+  jobMetrics: ReadonlyArray<{
+    provider: RunnerProvider;
+    primaryLabel: string;
+    minutes: number;
+    weight: number;
+    jobDate?: string;
+    publishedRatePerMinUsd: number | null;
+  }>;
+}
+
+/** Aggregate published list USD vs once-per-account marginal billed USD across collected runtime repos. */
+export function summarizeRuntimeMarginalCost(
+  collectedRepos: readonly RuntimeMarginalInputRepo[],
+  opts: AccountMarginalCostOptions = {},
+): { publishedListUsd: number; allowanceConsumedUsd: number; marginalBilledUsd: number } | null {
+  const usage: RunnerUsageItem[] = [];
+  for (const col of collectedRepos) {
+    for (const m of col.jobMetrics) {
+      if (m.publishedRatePerMinUsd === null) continue;
+      const billedMin = m.provider === 'github' && m.minutes > 0 ? Math.ceil(m.minutes) : m.minutes;
+      usage.push({
+        repo: col.repo,
+        visibility: col.visibility,
+        label: m.primaryLabel,
+        minutes: billedMin * m.weight,
+        date: m.jobDate,
+      });
+    }
+  }
+  if (usage.length === 0) return null;
+  const res = estimateAccountMarginalCost(usage, { ...opts, roundGithubMinutes: false });
+  return {
+    publishedListUsd: Number(res.totals.publishedListUsd.toFixed(2)),
+    allowanceConsumedUsd: Number(res.totals.allowanceConsumedUsd.toFixed(2)),
+    marginalBilledUsd: Number(res.totals.marginalBilledUsd.toFixed(2)),
   };
 }

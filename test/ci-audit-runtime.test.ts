@@ -2765,6 +2765,177 @@ describe('historical rate lookup in billing CSV and runtime job pricing', () => 
     expect(priv2026.estimatedUsd).toBeCloseTo(0.6, 2);
     expect(priv2026.jobMetrics[0]!.publishedRatePerMinUsd).toBe(0.006);
   });
+
+  test('billing CSV normalizes UTC offset timestamps, rejects impossible dates, honors custom premium overrides, and maps official SKUs', () => {
+    // Non-UTC offset crossing Sep 1 midnight UTC prices at Sep 1 rate ($0.010/min) with 1.0x multiplier (no false-positive surcharge)
+    const offsetCsv = [
+      'date,provider,repo,runner_label,minutes,billed_usd',
+      '2026-08-31T23:30:00-08:00,ubicloud,acme/app,ubicloud-standard-16,1000,10.00',
+      '2026-06-15,ubicloud,acme/app,ubicloud-premium-8,1000,6.40',
+      '2026-11-10,github,acme/app,linux_slim,100,0.20',
+      '2026-11-10,github,acme/app,linux_2_core_advanced,100,0.60',
+      '2026-11-10,github,acme/app,linux_2_core,100,0.60',
+      '2026-11-10,github,acme/app,linux_arm,100,0.50',
+      '2026-11-10,github,acme/app,windows_arm,100,1.00',
+      '2026-11-10,github,acme/app,linux_8_core_arm64,100,1.40',
+      '2026-11-10,github,acme/app,windows_4_core_arm,100,1.40',
+      '2026-11-10,ubicloud,acme/app,constructor,10,1.00',
+    ].join('\n') + '\n';
+
+    const parsed = parseBillingCsvTexts([{ label: 'surcharges.csv', text: offsetCsv }]);
+    const ubi16 = parsed.skuSummaries.find((s) => s.sku === 'ubicloud-standard-16')!;
+    expect(ubi16.expectedListRate).toBe(0.01);
+    expect(ubi16.multiplier).toBeCloseTo(1.0, 4);
+    expect(ubi16.extraUsd).toBe(0);
+
+    // Without customRates, ubicloud-premium-8 in June 2026 flags 1.60x over June's $0.004 standard rate
+    const prem = parsed.skuSummaries.find((s) => s.sku === 'ubicloud-premium-8')!;
+    expect(prem.expectedListRate).toBe(0.004);
+    expect(prem.multiplier).toBeCloseTo(1.6, 4);
+    expect(prem.extraUsd).toBe(2.4);
+
+    // With explicit customRates['ubicloud-premium-8'], config override is honored instead of clobbered by standard tier
+    const overridden = parseBillingCsvTexts(
+      [{ label: 'prem-override.csv', text: 'date,provider,repo,runner_label,minutes,billed_usd\n2026-11-10,ubicloud,acme/app,ubicloud-premium-8,1000,8.00\n' }],
+      { customRates: { 'ubicloud-premium-8': 0.008 } },
+    );
+    expect(overridden.skuSummaries[0]!.expectedSource).toBe('config');
+    expect(overridden.skuSummaries[0]!.expectedListRate).toBe(0.008);
+    expect(overridden.skuSummaries[0]!.multiplier).toBeCloseTo(1.0, 4);
+    expect(overridden.skuSummaries[0]!.extraUsd).toBe(0);
+
+    // All official bare GitHub SKUs normalize cleanly and prototype key 'constructor' stays unknown (never NaN)
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-slim')?.expectedListRate).toBe(0.002);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-latest')?.expectedListRate).toBe(0.006);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-24.04-arm')?.expectedListRate).toBe(0.005);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'windows-11-arm')?.expectedListRate).toBe(0.01);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'ubuntu-latest-8-cores-arm')?.expectedListRate).toBe(0.014);
+    expect(parsed.skuSummaries.find((s) => s.sku === 'windows-latest-4-cores-arm')?.expectedListRate).toBe(0.014);
+    const ctor = parsed.skuSummaries.find((s) => s.sku === 'constructor')!;
+    expect(ctor.expectedListRate).toBeNull();
+    expect(ctor.expectedSource).toBe('unknown');
+
+    // Impossible ISO calendar date fails closed with CI_AUDIT_CSV_INVALID instead of silently rolling over
+    expect(() =>
+      parseBillingCsvTexts([{ label: 'bad-date.csv', text: 'date,provider,repo,runner_label,minutes,billed_usd\n2026-04-31,ubicloud,acme/app,ubicloud-standard-8,100,0.50\n' }]),
+    ).toThrow(/CI_AUDIT_CSV_INVALID|invalid date/i);
+  });
+
+  test('runtime fallbackRate isolates ubuntu-latest overrides, uses run_started_at fallback, and wires runLiveAudit marginal cost', async () => {
+    const dir = makeDir('ci-audit-rt-marginal-');
+    const wfYml = 'name: CI\non: [push]\njobs:\n  t:\n    runs-on: self-hosted\n    timeout-minutes: 10\n    steps:\n      - run: echo hi\n';
+    const ghWfYml = 'name: CI\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    steps:\n      - run: echo hi\n';
+    writeFiles(dir, { '.github/workflows/ci.yml': wfYml });
+    const transport = makeReplayTransport({
+      'acme/priv-a': {
+        visibility: 'private',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: wfYml }],
+        runs: [
+          {
+            id: 2101,
+            workflow_id: 1,
+            name: 'CI',
+            path: '.github/workflows/ci.yml',
+            event: 'push',
+            conclusion: 'success',
+            head_sha: 'aaa111',
+            head_branch: 'main',
+            run_attempt: 1,
+            created_at: '2025-12-15T10:00:00Z',
+            updated_at: '2025-12-15T11:40:00Z',
+            run_started_at: '2025-12-15T10:00:00Z',
+            jobs: [
+              {
+                id: 210101,
+                name: 'self-hosted-job',
+                conclusion: 'success',
+                started_at: null,
+                completed_at: '2025-12-15T11:40:00Z',
+                labels: ['self-hosted'],
+              },
+            ],
+          },
+        ],
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+    const client = new GitHubActionsHistoryClient(transport);
+    // Even when ubuntu-latest is overridden to $0 in customRates, unpriced self-hosted uses published 2025 rate ($0.008) via run_started_at
+    const col = await collectRepoRuntimeData({
+      repo: 'acme/priv-a',
+      repoRoot: dir,
+      startIso: '2025-12-15T00:00:00Z',
+      endIso: '2025-12-15T23:59:59Z',
+      maxListCalls: 20,
+      maxJobCalls: 20,
+      deadlineMs: Date.now() + 30_000,
+      client,
+      cache: null,
+      customRates: { 'ubuntu-latest': 0 },
+    });
+    expect(col.jobMetrics[0]!.publishedRatePerMinUsd).toBeNull();
+    expect(col.jobMetrics[0]!.ratePerMinUsd).toBe(0.008);
+
+    // End-to-end runLiveAudit fleet check: 2 private repos + 1 public repo share ONE $12/mo GitHub Free allowance
+    const fleetTransport = makeReplayTransport({
+      'acme/pub': {
+        visibility: 'public',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: ghWfYml }],
+        runs: [{
+          id: 3101, workflow_id: 1, name: 'CI', path: '.github/workflows/ci.yml', event: 'push', conclusion: 'success',
+          head_sha: 'p1', head_branch: 'main', run_attempt: 1,
+          created_at: '2026-11-10T10:00:00Z', updated_at: '2026-11-11T02:40:00Z', run_started_at: '2026-11-10T10:00:00Z',
+          jobs: [{ id: 310101, name: 'pub', conclusion: 'success', started_at: '2026-11-10T10:00:00Z', completed_at: '2026-11-11T02:40:00Z', labels: ['ubuntu-24.04'] }],
+        }],
+        mergedPrs: [],
+        caches: [],
+      },
+      'acme/priv-1': {
+        visibility: 'private',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: ghWfYml }],
+        runs: [{
+          id: 3201, workflow_id: 1, name: 'CI', path: '.github/workflows/ci.yml', event: 'push', conclusion: 'success',
+          head_sha: 'p2', head_branch: 'main', run_attempt: 1,
+          created_at: '2026-11-10T10:00:00Z', updated_at: '2026-11-11T19:20:00Z', run_started_at: '2026-11-10T10:00:00Z',
+          jobs: [{ id: 320101, name: 'p1', conclusion: 'success', started_at: '2026-11-10T10:00:00Z', completed_at: '2026-11-11T19:20:00Z', labels: ['ubuntu-24.04'] }],
+        }],
+        mergedPrs: [],
+        caches: [],
+      },
+      'acme/priv-2': {
+        visibility: 'private',
+        workflows: [{ id: 1, name: 'CI', path: '.github/workflows/ci.yml', yaml: ghWfYml }],
+        runs: [{
+          id: 3301, workflow_id: 1, name: 'CI', path: '.github/workflows/ci.yml', event: 'push', conclusion: 'success',
+          head_sha: 'p3', head_branch: 'main', run_attempt: 1,
+          created_at: '2026-11-11T10:00:00Z', updated_at: '2026-11-12T02:40:00Z', run_started_at: '2026-11-11T10:00:00Z',
+          jobs: [{ id: 330101, name: 'p2', conclusion: 'success', started_at: '2026-11-11T10:00:00Z', completed_at: '2026-11-12T02:40:00Z', labels: ['ubuntu-24.04'] }],
+        }],
+        mergedPrs: [],
+        caches: [],
+      },
+    });
+    const fleetRes = await runLiveAudit({
+      repoRoot: dir,
+      repos: ['acme/pub', 'acme/priv-1', 'acme/priv-2'],
+      since: '2026-11-09',
+      until: '2026-11-13',
+      noCache: true,
+      noConfig: true,
+      noSpeed: true,
+      githubPlan: 'free',
+      transport: fleetTransport,
+      todayIsoDate: '2026-11-14',
+    });
+    // Published list total = $6 (pub) + $12 (priv-1) + $6 (priv-2) = $24
+    expect(fleetRes.report.runtime?.published_list_usd).toBe(24);
+    // Allowance applied ONCE across billing account ($12), leaving $6 marginal billed USD (pub stays $0 free)
+    expect(fleetRes.report.runtime?.allowance_consumed_usd).toBe(12);
+    expect(fleetRes.report.runtime?.marginal_billed_usd).toBe(6);
+    expect(fleetRes.report.runtime?.per_repo.find((r) => r.repo === 'acme/pub')?.published_list_usd).toBe(6);
+    expect(fleetRes.report.runtime?.per_repo.find((r) => r.repo === 'acme/pub')?.estimated_usd).toBe(0);
+  });
 });
 
 

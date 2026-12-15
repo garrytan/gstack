@@ -14,7 +14,7 @@ import {
 } from '../github-actions-history';
 import { spawnSync } from '../spawn-sync';
 import { OFFLINE_GIT_FLAGS, offlineGitEnv } from './config';
-import { classifyRunnerLabel, safeExtractIsoDate } from './pricing';
+import { classifyRunnerLabel, safeExtractIsoDate, type RunnerProvider } from './pricing';
 import {
   computeStratifiedCi95HalfWidth,
   expectedAttemptCalls,
@@ -41,9 +41,11 @@ export interface JobAttemptMetric {
   conclusion: string | null;
   labels: string[];
   primaryLabel: string;
+  provider: RunnerProvider;
   isStandardFreeOnPublic: boolean;
   isPaidOnRepo: boolean;
   vcpus: number | null;
+  jobDate?: string;
   publishedRatePerMinUsd: number | null;
   ratePerMinUsd: number;
   minutes: number;
@@ -82,6 +84,7 @@ export interface CollectedRepoRuntime {
   caches: HistoryCacheEntry[];
   totalMinutes: number;
   estimatedUsd: number;
+  publishedListUsd: number;
   ci95HalfWidthMinutes: number;
   sampleInsufficient: boolean;
   passAComplete: boolean;
@@ -257,7 +260,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
   const deadlineEmpty = (): CollectedRepoRuntime => ({
     repo: opts.repo, visibility: 'unknown', localCheckout, sources: emptySources, workflows: [], runs: [],
     jobsByRunAttempt: new Map(), passBRunWeights: new Map(), jobMetrics: [], workflowSummaries: [], mergedPrs: [], caches: [],
-    totalMinutes: 0, estimatedUsd: 0, ci95HalfWidthMinutes: 0, sampleInsufficient: true, passAComplete: false,
+    totalMinutes: 0, estimatedUsd: 0, publishedListUsd: 0, ci95HalfWidthMinutes: 0, sampleInsufficient: true, passAComplete: false,
     observedFailedMinutes: 0, avoidableWasteMinutes: 0, peakStandardConcurrency: 0, standardIntervals: [], peakConcurrencyByWorkflow: new Map(),
     peakConcurrencyCoverage: 'lower_bound', coverage: 'lower_bound', truncated: true,
     uncoveredRanges: [{ repo: opts.repo, workflow: '*', start_iso: opts.startIso, end_iso: opts.endIso, reason: 'deadline' }],
@@ -378,6 +381,7 @@ export async function collectRepoRuntimeData(opts: CollectRepoRuntimeOptions): P
     caches: cacheRes.caches,
     totalMinutes: built.totalMinutes,
     estimatedUsd: built.estimatedUsd,
+    publishedListUsd: built.publishedListUsd,
     ci95HalfWidthMinutes: allRunsFetched ? 0 : built.ci95HalfWidthMinutes,
     sampleInsufficient: !allRunsFetched && reconciled.sampleInsufficient,
     passAComplete,
@@ -455,7 +459,7 @@ function aggregateJobMetrics(
       const { label: primaryLabel, cls } = resolveJobRunnerClassification(job.labels, customRates, jobDate);
       const isStandardFreeOnPublic = cls.isFreeOnPublic && visibility === 'public';
       const isPaidOnRepo = !isStandardFreeOnPublic && (cls.ratePerMinUsd === null ? true : cls.ratePerMinUsd > 0);
-      const fallbackRate = classifyRunnerLabel('ubuntu-latest', customRates, jobDate).ratePerMinUsd ?? 0.006;
+      const fallbackRate = classifyRunnerLabel('ubuntu-latest', undefined, jobDate).ratePerMinUsd ?? 0.006;
       const ratePerMinUsd = isStandardFreeOnPublic ? 0 : (cls.ratePerMinUsd ?? fallbackRate);
       const billedMinutes = cls.provider === 'github' && minutes > 0 ? Math.ceil(minutes) : minutes;
       const estUsd = billedMinutes * ratePerMinUsd;
@@ -495,9 +499,11 @@ function aggregateJobMetrics(
           conclusion: job.conclusion,
           labels: job.labels,
           primaryLabel,
+          provider: cls.provider,
           isStandardFreeOnPublic,
           isPaidOnRepo,
           vcpus: cls.vcpus,
+          jobDate,
           publishedRatePerMinUsd: cls.ratePerMinUsd,
           ratePerMinUsd,
           minutes,
@@ -524,10 +530,18 @@ function aggregateJobMetrics(
     if (wfSlot) wfSlot.sampledRuns++;
   }
 
+  let publishedListUsd = 0;
+  for (const m of jobMetrics) {
+    if (m.publishedRatePerMinUsd !== null) {
+      const billedMin = m.provider === 'github' && m.minutes > 0 ? Math.ceil(m.minutes) : m.minutes;
+      publishedListUsd += billedMin * m.publishedRatePerMinUsd * m.weight;
+    }
+  }
   const summary = finalizeWorkflowSummaries(wfStats, wfIntervals, wfStdIntervals, stdIntervals);
   return {
     jobMetrics,
     ...summary,
+    publishedListUsd: Number(publishedListUsd.toFixed(2)),
     ci95HalfWidthMinutes: computeStratifiedCi95HalfWidth(strata, runMinutesById),
   };
 }

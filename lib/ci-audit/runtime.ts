@@ -9,7 +9,7 @@ import { assertCsvPeriodOverlap, loadBillingCsvFiles, type ParsedBillingCsv } fr
 import { summarizeChecks } from './check-summary';
 import { applyWaivers, loadWorktreeConfig, resolveThresholds } from './config';
 import { collectRepoRuntimeData, computeSweepPeak, inferLocalGitHubOriginRepo, inferLocalOriginRepo, type CollectedRepoRuntime } from './github';
-import { RATES_AS_OF } from './pricing';
+import { RATES_AS_OF, summarizeRuntimeMarginalCost, type GithubPlanTier, type RunnerProvider } from './pricing';
 import { mergeWeeklySnapshot, readSnapshotHistoryFile, writeSnapshotHistoryFile } from './snapshot';
 import { compareAscii, discoverWorktreeSources } from './sources';
 import {
@@ -67,6 +67,8 @@ export interface RunAuditOptions {
   allowPartial?: boolean;
   publicSafe?: boolean;
   todayIsoDate?: string;
+  includedAllowanceUsdByProvider?: Partial<Record<RunnerProvider, number>>;
+  githubPlan?: GithubPlanTier;
   forceRemote?: boolean;
   noSpeed?: boolean;
   transport?: HistoryTransport;
@@ -430,6 +432,7 @@ function buildPerRepoBreakdowns(
       jobs_sampled: c.jobMetrics.length,
       total_minutes: c.totalMinutes,
       estimated_usd: c.estimatedUsd,
+      published_list_usd: c.publishedListUsd,
       ...(repoBilled !== undefined ? { billed_usd: repoBilled } : {}),
       peak_standard_concurrency: c.peakStandardConcurrency,
       peak_concurrency_coverage: c.peakConcurrencyCoverage,
@@ -665,6 +668,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
   const counts = computeCounts(active, waived, expired.length);
 
   const perRepo = buildPerRepoBreakdowns(collectedRepos, billing, attrSummary);
+  const marginal = summarizeRuntimeMarginalCost(collectedRepos, { includedAllowanceUsdByProvider: opts.includedAllowanceUsdByProvider, githubPlan: opts.githubPlan, customRates: config?.rates });
 
   const runtime: RuntimeSection = {
     window_start: startIso,
@@ -674,6 +678,7 @@ export async function runLiveAudit(opts: RunAuditOptions): Promise<RunAuditResul
     total_runs: totalRuns,
     total_minutes: totalMinutes,
     estimated_usd: estimatedUsd,
+    ...(marginal ? { published_list_usd: marginal.publishedListUsd, allowance_consumed_usd: marginal.allowanceConsumedUsd, marginal_billed_usd: marginal.marginalBilledUsd } : {}),
     ...(billedTotalUsd !== undefined ? { billed_usd: billedTotalUsd } : {}),
     ci95_half_width_minutes: ci95HalfWidth,
     observed_failed_minutes: observedFailedMinutes,

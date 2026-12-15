@@ -11,6 +11,8 @@ import {
   RATES_AS_OF,
   classifyRunnerLabel,
   estimateAccountMarginalCost,
+  normalizeAsOfDate,
+  safeExtractIsoDate,
 } from '../lib/ci-audit/pricing';
 import { escapePublicMarkdown } from '../lib/ci-audit/report';
 import type { AuditReport } from '../lib/ci-audit/types';
@@ -1825,13 +1827,102 @@ describe('published runner pricing, historical rate schedules, and account-level
     expect(historical.items[2]!.publishedListUsd).toBe(2);
     expect(historical.items[2]!.allowanceConsumedUsd).toBe(0.5);
     expect(historical.items[2]!.marginalBilledUsd).toBe(1.5);
+    // April 2026 is a distinct billing month from October 2026, so each month receives its $2.50 Ubicloud allowance once
     expect(historical.items[3]!.publishedRatePerMinUsd).toBe(0.0032);
-    expect(historical.items[3]!.marginalBilledUsd).toBe(3.2);
+    expect(historical.items[3]!.allowanceConsumedUsd).toBe(2.5);
+    expect(historical.items[3]!.marginalBilledUsd).toBe(0.7);
+    expect(historical.totals.remainingAllowanceUsdByMonth['2026-04']!.ubicloud).toBe(0);
+    expect(historical.totals.remainingAllowanceUsdByMonth['2026-10']!.ubicloud).toBe(0);
     expect(historical.totals.remainingAllowanceUsdByProvider.ubicloud).toBe(0);
 
     expect(() =>
       estimateAccountMarginalCost([], { includedAllowanceUsdByProvider: { github: -1 } }),
     ).toThrow(RangeError);
+    expect(() =>
+      estimateAccountMarginalCost([], { includedAllowanceUsdByProvider: { github: Number.NaN } }),
+    ).toThrow(RangeError);
+  });
+
+  test('hardens prototype-chain keys, strict UTC ISO-8601 dates, and historical pattern inference', () => {
+    // Prototype-chain keys must never resolve through customRates or rates.json
+    const protoCustom = classifyRunnerLabel('toString', { 'ubuntu-24.04': 0.006 });
+    expect(protoCustom.ratePerMinUsd).toBeNull();
+    expect(protoCustom.isKnown).toBe(false);
+    const protoBuiltIn = classifyRunnerLabel('constructor');
+    expect(protoBuiltIn.ratePerMinUsd).toBeNull();
+    expect(protoBuiltIn.isKnown).toBe(false);
+    const protoDunder = classifyRunnerLabel('__proto__', { 'ubuntu-24.04': 0.006 });
+    expect(protoDunder.ratePerMinUsd).toBeNull();
+
+    // Negative or non-finite custom rates fail closed
+    expect(() => classifyRunnerLabel('ubuntu-24.04', { 'ubuntu-24.04': -0.01 })).toThrow(RangeError);
+    expect(() => classifyRunnerLabel('ubuntu-24.04', { 'ubuntu-24.04': Number.NaN })).toThrow(RangeError);
+
+    // Strict ISO-8601 date/time validation & UTC offset midnight rollover
+    expect(() => normalizeAsOfDate('2026-08-31Tgarbage')).toThrow(RangeError);
+    expect(() => normalizeAsOfDate('2026-08-31T99:99:99Z')).toThrow(RangeError);
+    expect(() => normalizeAsOfDate('2026-04-31')).toThrow(RangeError);
+    expect(safeExtractIsoDate('2026-08-31T99:99:99Z')).toBeUndefined();
+    expect(safeExtractIsoDate('2026-02-29')).toBeUndefined();
+    expect(normalizeAsOfDate('   ')).toBeNull();
+    expect(normalizeAsOfDate('2024-02-29')).toBe('2024-02-29');
+
+    // Non-UTC timestamp crossing Sep 1 00:00Z rolls into Sep 1 UTC pricing ($0.005/min)
+    expect(normalizeAsOfDate('2026-08-31T23:30:00-08:00')).toBe('2026-09-01');
+    expect(classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-08-31T23:30:00-08:00').ratePerMinUsd).toBe(0.005);
+    expect(classifyRunnerLabel('ubicloud-standard-8', undefined, '2026-08-31T23:30:00Z').ratePerMinUsd).toBe(0.004);
+
+    // Pattern-inferred historical labels resolve against dated pattern_rates
+    expect(classifyRunnerLabel('ubuntu-20.04', undefined, '2025-12-31').ratePerMinUsd).toBe(0.008);
+    expect(classifyRunnerLabel('macos-13-intel', undefined, '2025-12-31').ratePerMinUsd).toBe(0.08);
+    expect(classifyRunnerLabel('ubicloud', undefined, '2026-04-30').ratePerMinUsd).toBe(0.0008);
+    expect(classifyRunnerLabel('ubicloud', undefined, '2026-07-01').ratePerMinUsd).toBe(0.001);
+    expect(classifyRunnerLabel('ubicloud', undefined, '2026-10-01').ratePerMinUsd).toBe(0.00125);
+  });
+
+  test('estimateAccountMarginalCost handles chronological ordering, larger runners, rounding, zero usage, and __proto__ repos', () => {
+    // Chronological draining within a month regardless of input order + githubPlan allowance lookup
+    const unordered = estimateAccountMarginalCost(
+      [
+        { repo: 'acme/late', visibility: 'private', label: 'ubuntu-24.04', minutes: 2000, date: '2026-11-20' },
+        { repo: 'acme/early', visibility: 'private', label: 'ubuntu-24.04', minutes: 2000, date: '2026-11-05' },
+      ],
+      { githubPlan: 'free' }, // $12/mo -> early consumes all $12, late pays full $12 overage
+    );
+    expect(unordered.items[1]!.repo).toBe('acme/early');
+    expect(unordered.items[1]!.billingBasis).toBe('within_allowance');
+    expect(unordered.items[1]!.allowanceConsumedUsd).toBe(12);
+    expect(unordered.items[0]!.repo).toBe('acme/late');
+    expect(unordered.items[0]!.billingBasis).toBe('overage');
+    expect(unordered.items[0]!.marginalBilledUsd).toBe(12);
+
+    // Larger runners, fractional GitHub rounding, unpriced labels, zero usage, multi-item same-repo, and __proto__ safety
+    const edges = estimateAccountMarginalCost(
+      [
+        { repo: 'acme/a', visibility: 'private', label: 'ubuntu-latest-8-cores', minutes: 1.2, date: '2026-11-10' },
+        { repo: 'acme/a', visibility: 'private', label: 'self-hosted', minutes: 5, date: '2026-11-10' },
+        { repo: 'acme/a', visibility: 'private', label: 'ubuntu-24.04', minutes: 0, date: '2026-11-10' },
+        { repo: '__proto__', visibility: 'private', label: 'ubuntu-24.04', minutes: 10, date: '2026-11-10' },
+      ],
+      { includedAllowanceUsdByProvider: { github: 0 } },
+    );
+    expect(edges.items[0]!.billedMinutes).toBe(2);
+    expect(edges.items[0]!.billingBasis).toBe('overage');
+    expect(edges.items[1]!.billingBasis).toBe('unknown');
+    expect(edges.items[2]!.billingBasis).toBe('zero_usage');
+    expect(edges.items[2]!.marginalBilledUsd).toBe(0);
+    expect(edges.byRepo['acme/a']!.billedMinutes).toBe(7);
+    expect(Object.getPrototypeOf(edges.byRepo)).toBeNull();
+    expect(edges.byRepo['__proto__']!.billedMinutes).toBe(10);
+
+    // allowGithubLargerOnAllowance covers unknown visibility and roundGithubMinutes: false preserves fractional minutes
+    const largerAllowed = estimateAccountMarginalCost(
+      [{ repo: 'acme/b', visibility: 'unknown', label: 'ubuntu-latest-8-cores', minutes: 1.2, date: '2026-11-10' }],
+      { includedAllowanceUsdByProvider: { github: 18 }, allowGithubLargerOnAllowance: true, roundGithubMinutes: false },
+    );
+    expect(largerAllowed.items[0]!.billedMinutes).toBe(1.2);
+    expect(largerAllowed.items[0]!.billingBasis).toBe('within_allowance');
+    expect(largerAllowed.items[0]!.marginalBilledUsd).toBe(0);
   });
 });
 

@@ -3326,5 +3326,57 @@ describe('Suite E: root-cause hardening regressions', () => {
     expect(parseShardIdentityLinear('sharding-docs')).toBeNull();
     expect(parseShardIdentityLinear('build')).toBeNull();
   });
+
+  test('analyzeRepoSpeed resolves historical runner rates from job dates for CI-13 estimated_delta_usd', () => {
+    const wf = parseWorkflowYaml(
+      '.github/workflows/ci.yml',
+      'name: CI\non: pull_request\njobs:\n  long-test:\n    runs-on: ubicloud-standard-8\n    timeout-minutes: 20\n    steps:\n      - uses: actions/checkout@v4\n      - run: bun test\n',
+    );
+    const makeSpeedCase = (baseIso: string) => {
+      const baseMs = Date.parse(baseIso);
+      const runs: HistoryRun[] = [];
+      const jobs = new Map<string, HistoryJob[]>();
+      for (let i = 0; i < 5; i++) {
+        const b = baseMs - i * 3600_000;
+        const id = 9900 + i;
+        runs.push(makeRun({ id, workflowPath: wf.file, headSha: `h-${baseIso}-${i}`, baseMs: b, elapsedS: 240 }));
+        jobs.set(`${id}:1`, [
+          makeJob({
+            id: id * 10,
+            runId: id,
+            name: 'long-test',
+            labels: ['ubicloud-standard-8'],
+            baseMs: b,
+            startOffsetS: 0,
+            endOffsetS: 240,
+            steps: [
+              { name: 'Checkout', conclusion: 'success', number: 1, startOffsetS: 0, endOffsetS: 60 },
+              { name: 'Run tests', conclusion: 'success', number: 2, startOffsetS: 60, endOffsetS: 240 },
+            ],
+          }),
+        ]);
+      }
+      return analyzeRepoSpeed({
+        repo: 'acme/app',
+        repoRoot: null,
+        visibility: 'public',
+        windowStart: isoAt(baseMs - 7 * 86_400_000, 0),
+        windowEnd: isoAt(baseMs, 0),
+        samplingBasis: 'focused_pr',
+        workflows: [wf],
+        phase1Runs: runs,
+        selectedRuns: runs,
+        jobsByRunAttempt: jobs,
+        thresholds: DEFAULT_THRESHOLDS,
+      });
+    };
+
+    const apr = makeSpeedCase('2026-04-15T12:00:00Z');
+    const nov = makeSpeedCase('2026-11-15T12:00:00Z');
+    const aprFinding = apr.findings.find((f) => f.id === 'CI-13' && f.category === 'unsharded-long-pole');
+    const novFinding = nov.findings.find((f) => f.id === 'CI-13' && f.category === 'unsharded-long-pole');
+    expect(aprFinding?.estimated_delta_usd).toBeCloseTo(0.0032, 4);
+    expect(novFinding?.estimated_delta_usd).toBeCloseTo(0.005, 4);
+  });
 });
 

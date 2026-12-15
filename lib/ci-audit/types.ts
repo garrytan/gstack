@@ -315,6 +315,7 @@ export interface RepoRuntimeBreakdown {
   jobs_sampled: number;
   total_minutes: number;
   estimated_usd: number;
+  published_list_usd?: number;
   billed_usd?: number;
   peak_standard_concurrency: number;
   peak_concurrency_coverage: 'exact' | 'lower_bound';
@@ -332,6 +333,9 @@ export interface RuntimeSection {
   total_runs: number;
   total_minutes: number;
   estimated_usd: number;
+  published_list_usd?: number;
+  allowance_consumed_usd?: number;
+  marginal_billed_usd?: number;
   billed_usd?: number;
   ci95_half_width_minutes: number;
   observed_failed_minutes: number;

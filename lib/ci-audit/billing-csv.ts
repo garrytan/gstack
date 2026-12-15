@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import { SafeReportRootError, assertNoUserSymlinks, readRegularFileBounded } from '../safe-report-root';
-import { classifyRunnerLabel, safeExtractIsoDate } from './pricing';
+import { classifyRunnerLabel, resolveCustomRate, safeExtractIsoDate } from './pricing';
 import { CiAuditError, type ReconciledLedger } from './types';
 
 const MAX_CSV_BYTES = 32 * 1024 * 1024;
@@ -160,11 +160,10 @@ function isNonActionsRow(format: CsvFormat, product: string, rawSku: string): bo
 function parseDateIso(raw: string | undefined): string | null {
   if (!raw) return null;
   const s = raw.trim();
-  const direct = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (direct) {
-    const ms = Date.parse(`${direct[1]}T00:00:00Z`);
-    if (Number.isFinite(ms)) return direct[1]!;
-  }
+  if (!s) return null;
+  const strictIso = safeExtractIsoDate(s);
+  if (strictIso) return strictIso;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return null;
   const parsed = Date.parse(s);
   if (Number.isFinite(parsed)) return new Date(parsed).toISOString().slice(0, 10);
   return null;
@@ -208,19 +207,32 @@ function normalizeSku(rawSku: string, format: CsvFormat): string {
   if (
     format === 'github-actions'
     || norm.startsWith('actions_')
-    || /^(?:(?:linux|windows)_\d+_core(?:s)?(?:_arm(?:64)?)?|macos_x?l)$/.test(norm)
+    || /^(?:linux_slim|linux_2_cores?_advanced|(?:linux|windows)_arm|(?:linux|windows)_\d+_core(?:s)?(?:_arm(?:64)?)?|macos_x?l)$/.test(norm)
   ) {
     if (norm === 'actions_linux_slim' || norm === 'linux_slim') return 'ubuntu-slim';
     if (
       norm === 'actions_linux'
       || norm === 'linux'
       || norm === 'ubuntu'
+      || norm === 'linux_2_core'
+      || norm === 'linux_2_cores'
+      || norm === 'actions_linux_2_core'
+      || norm === 'actions_linux_2_cores'
       || norm === 'linux_2_core_advanced'
+      || norm === 'linux_2_cores_advanced'
       || norm === 'actions_linux_2_core_advanced'
+      || norm === 'actions_linux_2_cores_advanced'
     ) return 'ubuntu-latest';
-    if (norm === 'actions_linux_arm') return 'ubuntu-24.04-arm';
-    if (norm === 'actions_windows' || norm === 'windows') return 'windows-latest';
-    if (norm === 'actions_windows_arm') return 'windows-11-arm';
+    if (norm === 'actions_linux_arm' || norm === 'linux_arm') return 'ubuntu-24.04-arm';
+    if (
+      norm === 'actions_windows'
+      || norm === 'windows'
+      || norm === 'windows_2_core'
+      || norm === 'windows_2_cores'
+      || norm === 'actions_windows_2_core'
+      || norm === 'actions_windows_2_cores'
+    ) return 'windows-latest';
+    if (norm === 'actions_windows_arm' || norm === 'windows_arm') return 'windows-11-arm';
     if (norm === 'actions_macos' || norm === 'macos') return 'macos-latest';
     if (norm === 'actions_macos_l' || norm === 'macos_l') return 'macos-latest-large';
     if (norm === 'actions_macos_xl' || norm === 'macos_xl') return 'macos-latest-xlarge';
@@ -406,23 +418,23 @@ function resolveRowExpectedBaseline(
 ): { rate: number | null; source: 'config' | 'rates_table' | 'unknown' } {
   const safeDate = safeExtractIsoDate(date);
   const cls = classifyRunnerLabel(sku, customRates, safeDate);
-  const customRate = customRates?.[sku] ?? customRates?.[sku.toLowerCase()];
+  const customRate = resolveCustomRate(customRates, sku, sku.toLowerCase());
   let rate = cls.ratePerMinUsd;
   let source: 'config' | 'rates_table' | 'unknown' = customRate !== undefined
     ? 'config'
-    : cls.ratePerMinUsd !== null
+    : typeof cls.ratePerMinUsd === 'number' && Number.isFinite(cls.ratePerMinUsd)
       ? 'rates_table'
       : 'unknown';
-  if (cls.isPremium && sku.startsWith('ubicloud-premium-')) {
+  if (customRate === undefined && cls.isPremium && sku.startsWith('ubicloud-premium-')) {
     const stdSku = sku.replace(/^ubicloud-premium-/, 'ubicloud-standard-');
     const stdCls = classifyRunnerLabel(stdSku, customRates, safeDate);
-    if (stdCls.ratePerMinUsd !== null) {
+    if (typeof stdCls.ratePerMinUsd === 'number' && Number.isFinite(stdCls.ratePerMinUsd)) {
       rate = stdCls.ratePerMinUsd;
-      const stdCustom = customRates?.[stdSku] ?? customRates?.[stdSku.toLowerCase()];
+      const stdCustom = resolveCustomRate(customRates, stdSku, stdSku.toLowerCase());
       source = stdCustom !== undefined ? 'config' : 'rates_table';
     }
   }
-  return { rate, source };
+  return { rate: typeof rate === 'number' && Number.isFinite(rate) ? rate : null, source };
 }
 
 function buildSkuBillingSummaries(bySku: Map<string, SkuAccumulator>): SkuBillingSummary[] {
@@ -546,7 +558,7 @@ export function parseBillingCsvTexts(
       slot.minutes += r.minutes;
       slot.billedUsd += r.billedUsd;
       const baseline = resolveRowExpectedBaseline(r.sku, r.date, opts.customRates);
-      if (baseline.rate !== null) {
+      if (typeof baseline.rate === 'number' && Number.isFinite(baseline.rate)) {
         slot.expectedUsd += baseline.rate * r.minutes;
         slot.expectedMinutes += r.minutes;
         if (baseline.source === 'config') slot.sawConfigRate = true;
