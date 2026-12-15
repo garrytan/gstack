@@ -16,6 +16,7 @@ import {
   evaluateConvergence,
   evaluateRollback,
   isConvergencePilotEnabled,
+  mergeActiveIntervalsMs,
   type DecisionPointInput,
   type Finding,
   type RoundSnapshot,
@@ -25,6 +26,7 @@ import {
 import {
   convergenceShadowPath,
   convergenceStatePath,
+  isSafePathUnderProjects,
   isStructurallyValidInput,
   recordShadowConvergenceTelemetry,
   type ShadowConvergenceTelemetry,
@@ -1845,6 +1847,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
 
     // Ordinary 1-round clean branch (PASS: none next=done) emits shadow telemetry without altering output
     const fxClean = makeShadowFixtureRepo("feat/dispatch-clean");
+    const cleanNow = Date.now();
     writeBranchRoundsFixture(fxClean.env, fxClean.branch, fxClean.slug, [
       {
         id: "r1-clean",
@@ -1852,8 +1855,8 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
         source: "dispatch",
         head: fxClean.head,
         tree: fxClean.tree,
-        started_at: new Date(Date.now() - 120_000).toISOString(),
-        completed_at: new Date(Date.now() - 60_000).toISOString(),
+        started_at: new Date(cleanNow - 120_000).toISOString(),
+        completed_at: new Date(cleanNow - 60_000).toISOString(),
         status: "clean",
         blocking_open: [],
         evidence_paths: [],
@@ -2087,4 +2090,170 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
       }
     }
   }, 30_000);
+
+  test("Pass 1 review fixes: failing-first regressions for derived gate findings, hindsight stripping, blank SHAs, locked-state poisoning, ancestor tree spoofing, review_log staleness, rollback env, and negative paths", () => {
+    // 1. evaluateConvergence fails closed on blank/whitespace head SHAs (p1/specialist-batched#3)
+    const blankShaInput = mkBaseInput({
+      current_head_sha: "   ",
+      rounds: [
+        {
+          round_number: 1,
+          pr_ref: "demo/repo#42",
+          evaluated_head_sha: "   ",
+          evaluated_at_utc: "2026-12-10T10:00:00.000Z",
+          scope_drift_detected: false,
+          findings: [],
+        },
+      ],
+    });
+    const blankRes = evaluateConvergence(blankShaInput);
+    expect(blankRes.decision).toBe("stop_stale_revision");
+    expect(blankRes.can_ship).toBe(false);
+    expect(blankRes.stop_reasons).toContain("stale_revision_sha");
+
+    // 2. buildPilotPolicyConfig honors GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1 alongside PILOT=1 (p1/red-team#4)
+    const rbCfg = buildPilotPolicyConfig({}, {
+      [CONVERGENCE_TOGGLE_ENV]: "1",
+      [CONVERGENCE_ROLLBACK_ENV]: "1",
+    });
+    expect(rbCfg.pilot_enabled).toBe(true);
+    expect(rbCfg.rollback_state.active).toBe(true);
+    expect(rbCfg.rollback_state.reverted_to_policy).toBe("hard_two_round_cap");
+    expect(rbCfg.rollback_state.triggered_reasons).toContain("rollback_env_active");
+
+    // 3. Derived findings_file preserves stamped unattended gate findings and disposition="open" precedence (p1/specialist-batched#1)
+    const fx = makeShadowFixtureRepo("feat/p1-regressions");
+    const nowMs = Date.parse("2026-12-15T12:00:00.000Z");
+    const emptySummary = readBranchRoundSummary(fx.repoDir, fx.env)!;
+    const emptyLedger = readBranchRoundLedger(emptySummary.file, emptySummary.branch, emptySummary.slug);
+    const derivedFile = path.join(fx.root, "derived-gate-findings.jsonl");
+    fs.writeFileSync(
+      derivedFile,
+      [
+        JSON.stringify({ gate: "RH-16", severity: "CRITICAL", action: "restored" }),
+        JSON.stringify({ severity: "HIGH", disposition: "open", status: "resolved", action: "fixed" }),
+      ].join("\n") + "\n",
+    );
+    fs.writeFileSync(
+      emptySummary.review_log,
+      JSON.stringify({
+        skill: "review",
+        via: "ship",
+        status: "issues_open",
+        status_source: "derived",
+        findings_file: derivedFile,
+        unresolved: 2,
+        issues_found: 2,
+        critical_gaps: 1,
+        findings_total: 2,
+        findings_open: 2,
+        findings_resolved: 0,
+        timestamp: "2026-12-15T11:00:00.000Z",
+      }) + "\n",
+    );
+    const stampedEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: emptySummary, ledger: emptyLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", nowMs,
+    });
+    expect(stampedEntry!.findings.observed).toBe(true);
+    expect(stampedEntry!.findings.open_critical).toBe(1);
+    expect(stampedEntry!.findings.open_high).toBe(1);
+
+    // 4. Negative paths: ENOENT, symlinked, and malformed findings_file + isSafePathUnderProjects + mergeActiveIntervalsMs (p1/specialist-batched#5)
+    for (const [label, filePath] of [
+      ["enoent", path.join(fx.root, "does-not-exist.jsonl")],
+      ["malformed", (() => { const p = path.join(fx.root, "bad.jsonl"); fs.writeFileSync(p, "{not-json\n"); return p; })()],
+      ["symlink", (() => { const p = path.join(fx.root, "sym.jsonl"); fs.symlinkSync(derivedFile, p); return p; })()],
+    ] as const) {
+      fs.writeFileSync(
+        emptySummary.review_log,
+        JSON.stringify({ skill: "review", via: "ship", status: "issues_open", findings_file: filePath, timestamp: "2026-12-15T11:00:00.000Z" }) + "\n",
+      );
+      const neg = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+        summary: emptySummary, ledger: emptyLedger, eventKind: "plan", nextStep: "full", standingAllowed: true, standingMode: "normal", nowMs,
+      });
+      expect(neg!.findings.observed).toBe(false);
+      expect(neg!.findings.source).toBe("unavailable");
+      expect(label).toBeTruthy();
+    }
+    const symDir = path.join(fx.env.GSTACK_STATE_ROOT!, "projects", "sym-parent");
+    fs.symlinkSync(fx.root, symDir);
+    expect(isSafePathUnderProjects(fx.env.GSTACK_STATE_ROOT!, path.join(symDir, "shadow.jsonl"))).toBe(false);
+    expect(isSafePathUnderProjects(fx.env.GSTACK_STATE_ROOT!, path.join(fx.env.GSTACK_STATE_ROOT!, "projects", "..", "escape.jsonl"))).toBe(false);
+    expect(mergeActiveIntervalsMs([[1000, 5000], [3000, 8000], [10000, 12000], [9000, 9000]])).toBe(9000);
+
+    // 5. review_log fallback flags stale_revision when lastRow commit_full/tree/binding mismatches live HEAD (p1/red-team#3)
+    const oldSha = "1".repeat(40);
+    fs.writeFileSync(
+      emptySummary.review_log,
+      JSON.stringify({
+        skill: "review",
+        via: "ship",
+        status: "issues_open",
+        commit_full: oldSha,
+        review_binding: { end_wtree: fx.tree, state: "clean" },
+        findings: [{ severity: "HIGH", action: "open" }],
+        timestamp: "2026-12-15T11:00:00.000Z",
+      }) + "\n",
+    );
+    const staleLogEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: emptySummary, ledger: emptyLedger, eventKind: "pass", nextStep: "full", standingAllowed: true, standingMode: "normal", nowMs,
+    });
+    expect(staleLogEntry!.findings.source).toBe("review_log");
+    expect(staleLogEntry!.findings.stale_revision).toBe(true);
+
+    // 6. bindShadowDecisionInput rejects forbidden hindsight keys in ship_gates / rollback_state / captain_authorization (p1/specialist-batched#2)
+    writeBranchRoundsFixture(fx.env, fx.branch, fx.slug, mkTwoRounds(fx.head, fx.tree));
+    const twoSummary = readBranchRoundSummary(fx.repoDir, fx.env)!;
+    const twoLedger = readBranchRoundLedger(twoSummary.file, twoSummary.branch, twoSummary.slug);
+    const taintedHindsight = mkLiveConvergingState(fx.head, fx.tree, 2, nowMs);
+    (taintedHindsight.ship_gates as unknown as Record<string, unknown>).hidden_outcome = "merged";
+    const hindsightEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: twoSummary, ledger: twoLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: taintedHindsight, nowMs,
+    });
+    expect(hindsightEntry!.shadow_evaluation.would_decision).toBe("stop_anti_hindsight_violation");
+    expect(hindsightEntry!.shadow_evaluation.would_allow_continue).toBe(false);
+    expect(hindsightEntry!.findings.source).not.toBe("convergence_state");
+
+    // 7. prior_r171_stop_locked untrusted state does not poison validatedState or .meta.json (p1/red-team#1)
+    const fxLock = makeShadowFixtureRepo("feat/p1-locked-poison");
+    writeBranchRoundsFixture(fxLock.env, fxLock.branch, fxLock.slug, mkTwoRounds(fxLock.head, fxLock.tree));
+    const lockSummary = readBranchRoundSummary(fxLock.repoDir, fxLock.env)!;
+    const lockLedger = readBranchRoundLedger(lockSummary.file, lockSummary.branch, lockSummary.slug);
+    const poisonedLocked = mkLiveConvergingState(fxLock.head, fxLock.tree, 2, nowMs);
+    poisonedLocked.lineage.prior_r171_stop_locked = true;
+    poisonedLocked.lineage.objective_started_at_utc = "2020-01-01T00:00:00.000Z";
+    poisonedLocked.lineage.predecessor_attempts = [
+      { pr_ref: "garrytan/gstack#9999", head_sha: fxLock.head, rounds_used: 2, review_cost_usd: 500, implementation_cost_usd: 499, elapsed_wall_seconds: 864000, disposition: "implementation_rejected", preserved_reproducers: [], stopped_at_utc: "2020-01-02T00:00:00.000Z" },
+    ];
+    const lockedEntry = recordShadowConvergenceTelemetry(fxLock.repoDir, fxLock.env, {
+      summary: lockSummary, ledger: lockLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: poisonedLocked, nowMs,
+    });
+    expect(lockedEntry!.shadow_evaluation.would_decision).toBe("stop_retroactive_unlock_forbidden");
+    expect(lockedEntry!.findings.source).not.toBe("convergence_state");
+    expect(lockedEntry!.lineage.predecessor_count).toBe(0);
+    expect(lockedEntry!.lineage.prior_stop_locked).toBe(false);
+    expect(Date.parse(lockedEntry!.timing.objective_started_at_utc!)).toBeGreaterThan(Date.parse("2026-01-01T00:00:00.000Z"));
+
+    // 8. verifyHeadAlignment rejects spoofed evaluated_tree_sha on ancestor head with external prior rounds (p1/red-team#2)
+    const fxAnc = makeShadowFixtureRepo("feat/p1-anc-spoof");
+    const ancHead = fxAnc.head;
+    fs.writeFileSync(path.join(fxAnc.repoDir, "extra.txt"), "new commit\n");
+    spawnSync("git", ["add", "extra.txt"], { cwd: fxAnc.repoDir, encoding: "utf8", timeout: 10_000 });
+    spawnSync("git", ["commit", "-m", "advance head"], {
+      cwd: fxAnc.repoDir,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...process.env, GIT_AUTHOR_DATE: "2026-12-15T11:30:00Z", GIT_COMMITTER_DATE: "2026-12-15T11:30:00Z" },
+    });
+    const ancSummaryBase = readBranchRoundSummary(fxAnc.repoDir, fxAnc.env)!;
+    const externalSummary = { ...ancSummaryBase, rounds: 2, records: [] };
+    const ancLedger = readBranchRoundLedger(ancSummaryBase.file, ancSummaryBase.branch, ancSummaryBase.slug);
+    const bogusTree = "f".repeat(40);
+    const spoofed = mkLiveConvergingState(ancHead, bogusTree, 2, nowMs);
+    const spoofEntry = recordShadowConvergenceTelemetry(fxAnc.repoDir, fxAnc.env, {
+      summary: externalSummary, ledger: ancLedger, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: spoofed, nowMs,
+    });
+    expect(spoofEntry!.shadow_evaluation.would_decision).toBe("stop_stale_revision");
+    expect(spoofEntry!.shadow_evaluation.would_stop_reasons).toContain("stale_tree_sha");
+  });
 });

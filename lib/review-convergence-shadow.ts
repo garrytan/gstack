@@ -27,6 +27,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   DEFAULT_MAX_ROUNDS,
   evaluateConvergence,
+  hasForbiddenHindsightKey,
   isConvergencePilotEnabled,
   isFiniteNonNegative,
   isStructurallyValidInput,
@@ -76,6 +77,7 @@ const REJECTED_STATE_DECISIONS = new Set([
   "stop_anti_hindsight_violation",
   "stop_lineage_violation",
   "stop_stale_revision",
+  "stop_retroactive_unlock_forbidden",
 ]);
 
 interface ShadowClockSummary {
@@ -238,12 +240,17 @@ function verifyHeadAlignment(
     if ((lastTree && lastTree !== liveTree) || (rawTree && rawTree !== liveTree)) return { ok: false, reason: "stale_tree_sha" };
     return { ok: true, boundHead: liveHead, boundTree: liveTree, isAncestorHead: false };
   }
-  const expectedLastTree =
-    lastTree ||
-    localFix.at(-1)?.tree?.trim().toLowerCase() ||
-    (rawTree && !isAncestorFn
+  const authLocalTree = localFix.at(-1)?.tree?.trim().toLowerCase() || undefined;
+  const authGitTree =
+    !authLocalTree && !isAncestorFn && (lastTree || rawTree)
       ? spawnSync("git", ["rev-parse", "--verify", "--quiet", `${lastHead}^{tree}`], { cwd, encoding: "utf8", timeout: 10_000 }).stdout?.trim().toLowerCase() || undefined
-      : undefined);
+      : undefined;
+  const authoritativeLastTree = authLocalTree || authGitTree;
+  if (lastTree) {
+    if (authoritativeLastTree && lastTree !== authoritativeLastTree) return { ok: false, reason: "stale_tree_sha" };
+    if (!authoritativeLastTree && !isAncestorFn) return { ok: false, reason: "stale_tree_sha" };
+  }
+  const expectedLastTree = authoritativeLastTree || (isAncestorFn ? lastTree : undefined);
   if (rawHead === liveHead) {
     if (rawTree && rawTree !== liveTree) return { ok: false, reason: "stale_tree_sha" };
   } else if (rawTree && (!expectedLastTree || rawTree !== expectedLastTree)) {
@@ -285,6 +292,7 @@ function bindShadowDecisionInput(
   ledger: ShadowBranchLedger,
   opts: { prBody?: string; nowMs: number; liveWallSeconds: number; boundHeadSha: string; boundTreeSha?: string; isSupersededStop: (s: ShadowBranchStop) => boolean },
 ): { ok: true; input: DecisionPointInput; costEnvClamped: boolean } | { ok: false; reason: string } {
+  if (hasForbiddenHindsightKey(raw)) return { ok: false, reason: "anti_hindsight_violation" };
   const decisionMs = Date.parse(raw.decision_timestamp_utc);
   if (!Number.isFinite(decisionMs) || decisionMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "anti_hindsight_violation" };
   const objStartMs = Date.parse(raw.lineage.objective_started_at_utc);
@@ -401,18 +409,35 @@ const DERIVED_CHECK_KEYS = ["status", "unresolved", "issues_found", "critical_ga
 function isClosedReviewFinding(f: Record<string, unknown>): boolean {
   const action = typeof f.action === "string" ? f.action.trim().toLowerCase() : "";
   if (action === "open") return false;
-  if (CLOSED_ACTIONS.has(action)) return true;
-  const disp = typeof f.disposition === "string" ? f.disposition.trim().toLowerCase() : "";
-  if (CLOSED_DISPOSITIONS.has(disp)) return true;
-  const st = typeof f.status === "string" ? f.status.trim().toLowerCase() : "";
-  return st === "resolved" || st === "fixed" || st === "closed";
+  if (typeof f.disposition === "string" && f.disposition.trim().length > 0) {
+    return CLOSED_DISPOSITIONS.has(f.disposition.trim().toLowerCase());
+  }
+  if (typeof f.status === "string" && f.status.trim().length > 0) {
+    const st = f.status.trim().toLowerCase();
+    return st === "resolved" || st === "fixed" || st === "closed";
+  }
+  return CLOSED_ACTIONS.has(action);
+}
+
+function verifyDerivedFindings(
+  lastRow: Record<string, unknown>,
+  rows: Array<Record<string, unknown>>,
+): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; status: "unreadable" } {
+  if (lastRow.status_source !== "derived") return { ok: true, findings: rows };
+  const cloned = rows.map((r) => ({ ...r }));
+  stampGateFindings(cloned, "unattended");
+  const derived = deriveReviewStatus(cloned) as unknown as Record<string, unknown>;
+  for (const k of DERIVED_CHECK_KEYS) {
+    if (lastRow[k] !== undefined && lastRow[k] !== derived[k]) return { ok: false, status: "unreadable" };
+  }
+  return { ok: true, findings: cloned };
 }
 
 function resolveReviewRowFindings(
   lastRow: Record<string, unknown>,
 ): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; status: "malformed" | "unreadable" } {
   const inline = Array.isArray(lastRow.findings) ? (lastRow.findings as Array<Record<string, unknown>>) : null;
-  if (inline && inline.length > 0) return { ok: true, findings: inline };
+  if (inline && inline.length > 0) return verifyDerivedFindings(lastRow, inline);
   if (typeof lastRow.findings_file === "string" && lastRow.findings_file.trim().length > 0) {
     const filePath = lastRow.findings_file.trim();
     let st: fs.Stats;
@@ -431,15 +456,7 @@ function resolveReviewRowFindings(
         return { ok: false, status: "malformed" };
       }
     }
-    if (lastRow.status_source === "derived") {
-      const cloned = rows.map((r) => ({ ...r }));
-      stampGateFindings(cloned, "unattended");
-      const derived = deriveReviewStatus(cloned) as unknown as Record<string, unknown>;
-      for (const k of DERIVED_CHECK_KEYS) {
-        if (lastRow[k] !== undefined && lastRow[k] !== derived[k]) return { ok: false, status: "unreadable" };
-      }
-    }
-    return { ok: true, findings: rows };
+    return verifyDerivedFindings(lastRow, rows);
   }
   const claimedNonZero =
     Number(lastRow.issues_found ?? 0) > 0 ||
@@ -497,7 +514,25 @@ function parseReviewLogMeta(reviewLogPath: string): ShadowReviewLogMeta {
     else if (sev === "informational" || sev === "advisory" || sev === "info" || sev === "nit") counts.cosmetic += 1;
     else counts.unknown += 1;
   }
-  return { status: "ok", earliestTsMs, counts, malformedLines };
+  const binding =
+    lastRow.review_binding && typeof lastRow.review_binding === "object" && !Array.isArray(lastRow.review_binding)
+      ? (lastRow.review_binding as Record<string, unknown>)
+      : null;
+  const lastHeadSha =
+    typeof lastRow.commit_full === "string" && SHA40_RE.test(lastRow.commit_full.trim())
+      ? lastRow.commit_full.trim().toLowerCase()
+      : null;
+  const lastTreeSha =
+    typeof binding?.end_wtree === "string" && SHA40_RE.test(binding.end_wtree.trim())
+      ? binding.end_wtree.trim().toLowerCase()
+      : typeof lastRow.tree === "string" && SHA40_RE.test(lastRow.tree.trim())
+        ? lastRow.tree.trim().toLowerCase()
+        : null;
+  const lastBindingState =
+    typeof binding?.state === "string" && binding.state.trim().length > 0
+      ? binding.state.trim().toLowerCase()
+      : null;
+  return { status: "ok", earliestTsMs, counts, malformedLines, lastHeadSha, lastTreeSha, lastBindingState };
 }
 
 export function computeObjectiveTiming(
@@ -551,6 +586,9 @@ function evaluateShadowOnly(
     return { decision: null, summary: { evaluated: false, would_decision: null, would_allow_continue: null, would_next_round: null, would_stop_reasons: priorLocked ? ["prior_r171_stop_locked"] : [], note: stateStatus === "invalid" ? "invalid_or_unreadable_convergence_state" : "no_structured_convergence_state" } };
   }
   try {
+    if (hasForbiddenHindsightKey(raw)) {
+      return { decision: null, summary: { evaluated: true, would_decision: "stop_anti_hindsight_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["anti_hindsight_violation"] } };
+    }
     const nonVerified = summary.records.find((r) => !r.read_only && r.status !== "clean" && r.status !== "issues_found");
     if (nonVerified) {
       const reason = nonVerified.status === "stopped" ? "non_verified_stopped_round" : "non_verified_in_progress_round";

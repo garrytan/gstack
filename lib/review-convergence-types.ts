@@ -589,6 +589,9 @@ export interface ShadowReviewLogMeta {
   earliestTsMs: number | null;
   counts: { critical: number; high: number; medium: number; low: number; cosmetic: number; unknown: number };
   malformedLines: number;
+  lastHeadSha?: string | null;
+  lastTreeSha?: string | null;
+  lastBindingState?: string | null;
 }
 
 export function buildShadowFindings(
@@ -623,6 +626,9 @@ export function buildShadowFindings(
     };
   }
   if (logMeta.status === "ok") {
+    if (logMeta.lastHeadSha && logMeta.lastHeadSha !== summary.revision.head.trim().toLowerCase()) staleRevision = true;
+    if (logMeta.lastTreeSha && logMeta.lastTreeSha !== summary.revision.tree.trim().toLowerCase()) staleRevision = true;
+    if (logMeta.lastBindingState === "changed") staleRevision = true;
     return {
       observed: true, source: "review_log",
       open_critical: logMeta.counts.critical, open_high: logMeta.counts.high, open_medium: logMeta.counts.medium, open_low: logMeta.counts.low,

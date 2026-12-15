@@ -12,6 +12,7 @@
  *   or rollback_state.active is true.
  */
 import {
+  CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_SCHEMA_VERSION,
   CONVERGENCE_TOGGLE_ENV,
   DEFAULT_MAX_COST_RATIO_WITHOUT_COMPLETION_GAIN,
@@ -63,6 +64,17 @@ export function buildPilotPolicyConfig(
     overrides.pilot_enabled !== undefined
       ? overrides.pilot_enabled
       : isConvergencePilotEnabled(env);
+  const envRollback = env[CONVERGENCE_ROLLBACK_ENV] === "1";
+  const baseRollback = overrides.rollback_state ?? {
+    active: false,
+    triggered_at_utc: null,
+    triggered_reasons: [],
+    reverted_to_policy: pilotEnabled ? "pilot_active" : "hard_two_round_cap",
+  };
+  const rollbackActive = Boolean(baseRollback.active) || envRollback;
+  const rollbackReasons = envRollback
+    ? sortedUnique([...(baseRollback.triggered_reasons ?? []), "rollback_env_active"])
+    : [...(baseRollback.triggered_reasons ?? [])];
   return {
     pilot_enabled: pilotEnabled,
     toggle_env_var: CONVERGENCE_TOGGLE_ENV,
@@ -72,11 +84,11 @@ export function buildPilotPolicyConfig(
       overrides.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD,
     max_cumulative_elapsed_hours:
       overrides.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
-    rollback_state: overrides.rollback_state ?? {
-      active: false,
-      triggered_at_utc: null,
-      triggered_reasons: [],
-      reverted_to_policy: pilotEnabled ? "pilot_active" : "hard_two_round_cap",
+    rollback_state: {
+      active: rollbackActive,
+      triggered_at_utc: baseRollback.triggered_at_utc ?? null,
+      triggered_reasons: rollbackReasons,
+      reverted_to_policy: rollbackActive || !pilotEnabled ? "hard_two_round_cap" : "pilot_active",
     },
   };
 }
@@ -95,7 +107,7 @@ function parseIsoUtcMs(ts: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function hasForbiddenHindsightKey(value: unknown, seen = new Set<unknown>()): boolean {
+export function hasForbiddenHindsightKey(value: unknown, seen = new Set<unknown>()): boolean {
   if (value === null || typeof value !== "object" || seen.has(value)) return false;
   seen.add(value);
   if (Array.isArray(value)) return value.some((item) => hasForbiddenHindsightKey(item, seen));
@@ -631,7 +643,13 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
   });
 
   const staleReasons: string[] = [];
-  if (currentRound.evaluated_head_sha !== input.current_head_sha) staleReasons.push("stale_revision_sha");
+  if (
+    !nonEmpty(input.current_head_sha) ||
+    !nonEmpty(currentRound.evaluated_head_sha) ||
+    currentRound.evaluated_head_sha !== input.current_head_sha
+  ) {
+    staleReasons.push("stale_revision_sha");
+  }
   if (
     nonEmpty(input.current_tree_sha) &&
     nonEmpty(currentRound.evaluated_tree_sha) &&
