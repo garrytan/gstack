@@ -763,12 +763,17 @@ describe('Schema validation, ENOTDIR/ELOOP, SHA/base/close guards, mirror contai
       expect(escaped.mirrorDir).toBeUndefined();
     }
 
-    // GSTACK_APPROVALS_DIR directly inside os.tmpdir() does not escape to /tmp/outcomes
-    const topTmpEnv: NodeJS.ProcessEnv = { ...fx.env, GSTACK_APPROVALS_DIR: path.join(os.tmpdir(), 'approvals-12345') };
+    // GSTACK_APPROVALS_DIR directly inside os.tmpdir() does not escape to <tmpdir>/outcomes, while nested <tmp>/cap/approvals maps to <tmp>/cap/outcomes
+    const topTmpEnv: NodeJS.ProcessEnv = { ...fx.env, GSTACK_APPROVALS_DIR: path.join(os.tmpdir(), 'approvals') };
     delete topTmpEnv.GSTACK_OUTCOMES_DIR;
     const noEscape = locateOutcomesRoot(fx.repo, topTmpEnv);
     expect('code' in noEscape).toBe(false);
     if (!('code' in noEscape)) expect(noEscape.mirrorDir).toBeUndefined();
+    const nestedAppEnv: NodeJS.ProcessEnv = { ...fx.env, GSTACK_APPROVALS_DIR: path.join(fx.root, 'cap', 'approvals') };
+    delete nestedAppEnv.GSTACK_OUTCOMES_DIR;
+    const nestedOk = locateOutcomesRoot(fx.repo, nestedAppEnv);
+    expect('code' in nestedOk).toBe(false);
+    if (!('code' in nestedOk)) expect(nestedOk.mirrorDir).toBe(path.join(fx.root, 'cap', 'outcomes', nestedOk.slug));
   }, 30_000);
 
   test('scanOutcomeFields enforces normalized-text parity while accepting legitimate session IDs, epoch ownerRefs, and SHAs', () => {
@@ -791,5 +796,584 @@ describe('Schema validation, ENOTDIR/ELOOP, SHA/base/close guards, mirror contai
 
     // Phone/CC embedded in stopRun prefix rejected
     expect(scanOutcomeFields({ stopRun: '+14155550199-20261215120000' })?.code).toBe('APPROVAL_RECORD_SECRET');
+  }, 30_000);
+});
+
+describe('Pass 1 security, atomicity, base-resolution, and slug-parity regressions', () => {
+  test('superseded_by rejects whitespace after colon at write time and round-trips canonical superseded_by:<other-id>', () => {
+    const fx = makeRepo('superseded-by-ws');
+    fx.git('checkout', '-b', 'feat/sup-ws');
+    fx.commit('lib/s.ts', 'export const s = 1;\n', 'work');
+
+    const badWs = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-SUP-1',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Owner',
+      evidence: 'docs/sup.md',
+      rationale: 'Superseded by newer design',
+      authority: 'Owner',
+      words: 'Close and supersede',
+      deadEnd: 'superseded_by: OBJ-SUP-NEW',
+      base: 'main',
+    });
+    expect('code' in badWs).toBe(true);
+    if ('code' in badWs) expect(badWs.reason).toBe('outcome_abandon_unapproved');
+    expect(listRepoOutcomesStrict(fx.repo, fx.env).error).toBeUndefined();
+
+    const good = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-SUP-1',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Owner',
+      evidence: 'docs/sup.md',
+      rationale: 'Superseded by newer design',
+      authority: 'Owner',
+      words: 'Close and supersede',
+      deadEnd: 'superseded_by:OBJ-SUP-NEW',
+      base: 'main',
+    });
+    expect('code' in good).toBe(false);
+    const read = readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-SUP-1');
+    expect(read.error).toBeUndefined();
+    expect(read.rows).toHaveLength(1);
+    expect(read.rows[0]?.dead_end_condition).toBe('superseded_by:OBJ-SUP-NEW');
+    expect(listRepoOutcomesStrict(fx.repo, fx.env).error).toBeUndefined();
+  }, 30_000);
+
+  test('closing code parent from main deduplicates descendant mechanisms; temporarily_blocked code parent blocks plan-only rejections and checkOutcomeRetry --stop-kind plan', () => {
+    const fx = makeRepo('close-main-dedup-and-plan-bypass');
+    fx.git('checkout', '-b', 'feat/lin-1');
+    fx.commit('lib/lin.ts', 'export const lin = 1;\n', 'attempt 1');
+    const r1 = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-LIN',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/lin.test.ts',
+      mechanism: 'mech-one',
+      base: 'main',
+    });
+    expect('code' in r1).toBe(false);
+
+    fx.git('checkout', '-b', 'feat/lin-1-desc');
+    fx.commit('lib/lin.ts', 'export const lin = 2;\n', 'descendant edit');
+    const r2 = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-LIN',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/lin.test.ts',
+      mechanism: 'mech-two-same-lineage',
+      base: 'main',
+    });
+    expect('code' in r2).toBe(false);
+
+    const planBypass = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OBJ-LIN',
+      mechanism: 'fresh-plan-mech',
+      reproducer: 'test/lin.test.ts',
+      stopKind: 'plan',
+    });
+    expect('code' in planBypass).toBe(true);
+    if ('code' in planBypass) expect(planBypass.reason).toBe('outcome_cap_reset_refused');
+
+    fx.git('checkout', 'main');
+    const closeFromMain = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-LIN',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Owner',
+      evidence: 'docs/lin.md',
+      rationale: 'Tried two mechanisms',
+      authority: 'Owner',
+      words: 'Close after two mechanisms',
+      deadEnd: 'two_failed_mechanisms',
+      base: 'main',
+    });
+    expect('code' in closeFromMain).toBe(true);
+    if ('code' in closeFromMain) expect(closeFromMain.reason).toBe('outcome_dead_end_unmet');
+
+    fx.git('checkout', '-b', 'feat/tb-code');
+    fx.commit('lib/tb.ts', 'export const tb = 1;\n', 'tb code work');
+    const tbRec = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-TB-CODE',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/tb.test.ts',
+      nextStep: 'Wait on upstream fix',
+      base: 'main',
+    });
+    expect('code' in tbRec).toBe(false);
+    const planRejOnCode = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-TB-CODE',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'docs/plan-1.md',
+      mechanism: 'fabricated-plan-1',
+      stopKind: 'plan',
+    });
+    expect('code' in planRejOnCode).toBe(true);
+    if ('code' in planRejOnCode) expect(planRejOnCode.reason).toBe('outcome_cap_reset_refused');
+  }, 30_000);
+
+  test('withDirLock fails closed on dangling symlink, mirror rolls back on local append failure, and stale --base behind canonicalBase is refused', () => {
+    const fx = makeRepo('lock-rollback-stale-base');
+    const m0 = fx.git('rev-parse', 'main');
+    fx.git('branch', 'old-base', m0);
+    fx.commit('docs/m1.md', 'advance main\n', 'advance main to M1');
+    fx.git('update-ref', 'refs/remotes/origin/main', fx.git('rev-parse', 'main'));
+    fx.git('checkout', '-b', 'feat/stale-test');
+    fx.commit('lib/st.ts', 'export const st = 1;\n', 'feature on M1');
+
+    const staleWrite = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-STALE',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/st.test.ts',
+      mechanism: 'm1',
+      base: 'old-base',
+    });
+    expect('code' in staleWrite).toBe(true);
+    if ('code' in staleWrite) expect(staleWrite.reason).toBe('outcome_cap_reset_refused');
+
+    const okWrite = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-STALE',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/st.test.ts',
+      mechanism: 'm1',
+      base: 'main',
+    });
+    expect('code' in okWrite).toBe(false);
+    if ('code' in okWrite) return;
+
+    const badCloseBase = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-STALE',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Owner',
+      evidence: 'docs/st.md',
+      rationale: 'Close attempt',
+      authority: 'Owner',
+      words: 'Close it',
+      deadEnd: 'owner_cancelled',
+      base: 'feat/stale-test',
+    });
+    expect('code' in badCloseBase).toBe(true);
+    expect(effectiveParentState(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-STALE').rows)).toBe('open');
+
+    if (process.platform !== 'win32') {
+      const lockPath = path.join(okWrite.loc.dir, '.gstack-outcome.lock');
+      fs.symlinkSync('/nonexistent-outcome-lock-target', lockPath);
+      try {
+        const start = Date.now();
+        const lockFail = recordOutcome(fx.repo, fx.env, {
+          parentId: 'OBJ-LOCK-SYM',
+          status: 'temporarily_blocked',
+          path: 'path_b_reproducer_retry',
+          owner: 'Owner',
+          checkpoint: futureIso(5),
+          evidence: 'test/st.test.ts',
+          nextStep: 'Unblock lock',
+          base: 'main',
+        });
+        expect(Date.now() - start).toBeLessThan(3_000);
+        expect('code' in lockFail).toBe(true);
+        if ('code' in lockFail) expect(lockFail.code).toBe('APPROVAL_RECORD_WRITE_FAILED');
+      } finally {
+        fs.rmSync(lockPath, { force: true });
+      }
+    }
+
+    if (process.platform !== 'win32' && okWrite.loc.mirror && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const beforeMirror = fs.readFileSync(okWrite.loc.mirror, 'utf8');
+      fs.chmodSync(okWrite.loc.file, 0o444);
+      try {
+        const localFail = recordOutcome(fx.repo, fx.env, {
+          parentId: 'OBJ-STALE',
+          status: 'temporarily_blocked',
+          path: 'path_b_reproducer_retry',
+          owner: 'Owner',
+          checkpoint: futureIso(6),
+          evidence: 'test/st.test.ts',
+          nextStep: 'Wait on local perms',
+          base: 'main',
+        });
+        expect('code' in localFail).toBe(true);
+        if ('code' in localFail) expect(localFail.code).toBe('APPROVAL_RECORD_WRITE_FAILED');
+        expect(fs.readFileSync(okWrite.loc.mirror, 'utf8')).toBe(beforeMirror);
+        expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-STALE').rows).toHaveLength(1);
+      } finally {
+        fs.chmodSync(okWrite.loc.file, 0o600);
+      }
+    }
+  }, 30_000);
+
+  test('local-only resolveOutcomeBase works offline on develop via origin/HEAD without gh and multi-commit Path A blocks reverse-ancestry S', () => {
+    const fxDev = makeRepo('dev-default-branch', { initBranch: 'develop' });
+    fxDev.git('update-ref', 'refs/remotes/origin/develop', fxDev.git('rev-parse', 'develop'));
+    fxDev.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+    fxDev.git('checkout', '-b', 'feat/dev-pa');
+    fxDev.commit('lib/dev.ts', 'export const d = 1;\n', 'S');
+    const t1 = fxDev.commit('lib/dev.ts', 'export const d = 2;\n', 'T1');
+    const recDev = recordOutcome(fxDev.repo, fxDev.env, {
+      parentId: 'OBJ-DEV-1',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Owner',
+      checkpoint: futureIso(4),
+      evidence: 'test/dev.test.ts',
+      targetHead: t1,
+      base: 'develop',
+    });
+    expect('code' in recDev).toBe(false);
+    fxDev.git('checkout', 'develop');
+    fxDev.git('merge', '--no-ff', 'feat/dev-pa', '-m', 'merge feat/dev-pa');
+    fxDev.git('update-ref', 'refs/remotes/origin/develop', fxDev.git('rev-parse', 'develop'));
+    fxDev.git('checkout', '-b', 'feat/dev-next');
+    fxDev.commit('lib/next.ts', 'export const n = 1;\n', 'next feature');
+    const nextRec = recordOutcome(fxDev.repo, { ...fxDev.env, GSTACK_OFFLINE: '1' }, {
+      parentId: 'OBJ-DEV-2',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(4),
+      evidence: 'test/next.test.ts',
+      mechanism: 'dev-next-mech',
+      base: 'develop',
+    });
+    expect('code' in nextRec).toBe(false);
+
+    const fxMc = makeRepo('multi-commit-pa-rev');
+    fxMc.git('checkout', '-b', 'feat/mc-pa');
+    const s = fxMc.commit('lib/mc.ts', 'export const mc = "S";\n', 'stopped S');
+    fxMc.commit('lib/mc.ts', 'export const mc = "R1";\n', 'intermediate R1');
+    const tEnd = fxMc.commit('lib/mc.ts', 'export const mc = "T1";\n', 'target T1');
+    const rrDir = path.join(fxMc.stateRoot, 'projects', fxMc.env.GSTACK_PROJECT_SLUG!, 'review-rounds');
+    fs.mkdirSync(rrDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(rrDir, branchKey('feat/mc-pa') + '.json'),
+      JSON.stringify({ branch: 'feat/mc-pa', stops: [{ head: s }, { head: tEnd }], rounds: [] }),
+    );
+    const pa1 = recordOutcome(fxMc.repo, fxMc.env, {
+      parentId: 'OBJ-MC',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/mc.test.ts',
+      targetHead: tEnd,
+      base: 'main',
+    });
+    expect('code' in pa1).toBe(false);
+    if (!('code' in pa1)) expect(pa1.record.stopped_revision?.head).toBe(s);
+
+    fxMc.git('checkout', '-b', 'feat/mc-pa-ancestor', s);
+    const paAnc = recordOutcome(fxMc.repo, fxMc.env, {
+      parentId: 'OBJ-MC',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/mc.test.ts',
+      targetHead: s,
+      base: 'main',
+    });
+    expect('code' in paAnc).toBe(true);
+    if ('code' in paAnc) expect(paAnc.reason).toBe('outcome_cap_reset_refused');
+  }, 30_000);
+
+  test('nested-repo read/write slug parity finds mirrored outcomes on a fresh ephemeral machine', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'outcome-nested-'));
+    dirs.push(root);
+    const outer = path.join(root, 'outer-repo');
+    const inner = path.join(outer, 'packages', 'inner-repo');
+    const stateA = path.join(root, 'state-a');
+    const stateB = path.join(root, 'state-b');
+    const mirror = path.join(root, 'mirror', 'outcomes');
+    fs.mkdirSync(inner, { recursive: true });
+    fs.mkdirSync(stateA, { recursive: true });
+    fs.mkdirSync(stateB, { recursive: true });
+
+    const runGit = (cwd: string, ...args: string[]) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15_000 });
+      if (r.status !== 0) throw new Error('git failed: ' + r.stderr);
+      return (r.stdout ?? '').trim();
+    };
+    runGit(outer, 'init', '-b', 'main');
+    runGit(outer, 'config', 'user.name', 'Test');
+    runGit(outer, 'config', 'user.email', 'test@example.com');
+    runGit(outer, 'remote', 'add', 'origin', 'https://github.com/acme/outer-project.git');
+    fs.writeFileSync(path.join(outer, 'README.md'), '# outer\n');
+    runGit(outer, 'add', 'README.md');
+    runGit(outer, 'commit', '-m', 'init outer');
+
+    runGit(inner, 'init', '-b', 'main');
+    runGit(inner, 'config', 'user.name', 'Test');
+    runGit(inner, 'config', 'user.email', 'test@example.com');
+    runGit(inner, 'remote', 'add', 'origin', 'https://github.com/acme/inner-pkg.git');
+    fs.writeFileSync(path.join(inner, 'README.md'), '# inner\n');
+    runGit(inner, 'add', 'README.md');
+    runGit(inner, 'commit', '-m', 'init inner');
+    runGit(inner, 'checkout', '-b', 'feat/nested-stop');
+    fs.writeFileSync(path.join(inner, 'index.ts'), 'export const x = 1;\n');
+    runGit(inner, 'add', 'index.ts');
+    runGit(inner, 'commit', '-m', 'nested work');
+
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env, GSTACK_APPROVALS_MIRROR: '1', GSTACK_OUTCOMES_DIR: mirror };
+    delete baseEnv.GSTACK_PROJECT_SLUG;
+    delete baseEnv.GSTACK_APPROVALS_DIR;
+    delete baseEnv.GSTACK_CAPY;
+    const envA: NodeJS.ProcessEnv = { ...baseEnv, GSTACK_STATE_ROOT: stateA };
+    const envB: NodeJS.ProcessEnv = { ...baseEnv, GSTACK_STATE_ROOT: stateB };
+
+    const rec = recordOutcome(inner, envA, {
+      parentId: 'OBJ-NESTED',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/nested.test.ts',
+      mechanism: 'nested-mech-1',
+      base: 'main',
+    });
+    expect('code' in rec).toBe(false);
+
+    const locB = locateOutcomesRoot(inner, envB, false);
+    expect('code' in locB).toBe(false);
+    if (!('code' in rec) && !('code' in locB)) {
+      expect(locB.slug).toBe(rec.loc.slug);
+    }
+    const retryB = checkOutcomeRetry(inner, envB, {
+      parentId: 'OBJ-NESTED',
+      mechanism: 'nested-mech-2',
+      reproducer: 'test/nested.test.ts',
+      base: 'main',
+    });
+    expect('code' in retryB).toBe(true);
+    if ('code' in retryB) expect(retryB.reason).toBe('outcome_cap_reset_refused');
+  }, 30_000);
+});
+
+describe('Complete parent_outcome_lifecycle state-machine matrix coverage', () => {
+  test('covers Path A -> temporarily_blocked, Path A -> check_retry, Path A -> close, and Path B -> temporarily_blocked', () => {
+    const fx = makeRepo('matrix-a');
+    fx.git('checkout', '-b', 'feat/m-pa');
+    fx.commit('lib/a.ts', 'export const a = 1;\n', 'S');
+    const t1 = fx.commit('lib/a.ts', 'export const a = 2;\n', 'T1');
+
+    const pa = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PA',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Owner',
+      checkpoint: futureIso(4),
+      evidence: 'test/a.test.ts',
+      targetHead: t1,
+      base: 'main',
+    });
+    expect('code' in pa).toBe(false);
+
+    fx.git('checkout', '-b', 'feat/m-pa-desc');
+    fx.commit('lib/a2.ts', 'export const a2 = 1;\n', 'descendant of T1');
+    const retryDesc = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PA',
+      mechanism: 'fresh-mech',
+      reproducer: 'test/a.test.ts',
+      base: 'main',
+    });
+    expect('code' in retryDesc).toBe(true);
+    if ('code' in retryDesc) expect(retryDesc.reason).toBe('outcome_cap_reset_refused');
+
+    fx.git('checkout', 'main');
+    fx.git('checkout', '-b', 'feat/m-pa-fresh');
+    fx.commit('lib/fresh.ts', 'export const fresh = 1;\n', 'distinct fresh branch');
+    const retryFresh = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PA',
+      mechanism: 'fresh-mech',
+      reproducer: 'test/a.test.ts',
+      base: 'main',
+    });
+    expect('ok' in retryFresh && retryFresh.ok).toBe(true);
+    expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-PA').rows).toHaveLength(1);
+
+    fx.git('checkout', 'feat/m-pa');
+    const paTb = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PA',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(6),
+      evidence: 'test/a.test.ts',
+      nextStep: 'Wait on CI runner capacity',
+      base: 'main',
+    });
+    expect('code' in paTb).toBe(false);
+    expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-PA').rows).toHaveLength(2);
+    expect(effectiveParentState(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-PA').rows)).toBe('open');
+
+    const paClose = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PA',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Owner',
+      evidence: 'docs/pa-close.md',
+      rationale: 'Owner cancelled goal',
+      authority: 'Owner',
+      words: 'Cancel OBJ-MX-PA',
+      deadEnd: 'owner_cancelled',
+      base: 'main',
+    });
+    expect('code' in paClose).toBe(false);
+    expect(effectiveParentState(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-PA').rows)).toBe('closed');
+
+    fx.git('checkout', 'main');
+    fx.git('checkout', '-b', 'feat/m-pb');
+    fx.commit('lib/b.ts', 'export const b = 1;\n', 'pb work');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PB',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(4),
+      evidence: 'test/b.test.ts',
+      mechanism: 'pb-mech-1',
+      base: 'main',
+    })).toBe(false);
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-PB',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(6),
+      evidence: 'test/b.test.ts',
+      nextStep: 'Wait on schema decision',
+      base: 'main',
+    })).toBe(false);
+    expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-PB').rows).toHaveLength(2);
+    expect(effectiveParentState(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-PB').rows)).toBe('open');
+  }, 30_000);
+
+  test('covers temporarily_blocked -> (check_retry, record_path_b, close) and objective_invalidated -> (record_path_a, record_path_b)', () => {
+    const fx = makeRepo('matrix-b');
+    fx.git('checkout', '-b', 'feat/m-tb1');
+    fx.commit('lib/tb1.ts', 'export const tb1 = 1;\n', 'tb1 work');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB1',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/tb1.test.ts',
+      nextStep: 'Wait on access',
+      base: 'main',
+    })).toBe(false);
+
+    const tbRetry = checkOutcomeRetry(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB1',
+      mechanism: 'first-real-mech',
+      reproducer: 'test/tb1.test.ts',
+      base: 'main',
+    });
+    expect('ok' in tbRetry && tbRetry.ok).toBe(true);
+    if ('ok' in tbRetry) {
+      expect(tbRetry.priorRejected).toBe(0);
+      expect(tbRetry.attempt).toBe(1);
+    }
+    expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-TB1').rows).toHaveLength(1);
+
+    const tbToPb = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB1',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(6),
+      evidence: 'test/tb1.test.ts',
+      mechanism: 'first-real-mech',
+      base: 'main',
+    });
+    expect('code' in tbToPb).toBe(false);
+    expect(effectiveLatestOutcome(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-TB1').rows)?.outcome_status).toBe('implementation_rejected');
+
+    fx.git('checkout', 'main');
+    fx.git('checkout', '-b', 'feat/m-tb2');
+    const tb2Head = fx.commit('lib/tb2.ts', 'export const tb2 = 1;\n', 'tb2 work');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB2',
+      status: 'temporarily_blocked',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/tb2.test.ts',
+      nextStep: 'Wait on vendor',
+      base: 'main',
+    })).toBe(false);
+    fx.git('checkout', 'main');
+    expect('code' in recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB2',
+      status: 'objective_invalidated',
+      path: 'path_c_abandon_supersede',
+      owner: 'Owner',
+      evidence: 'docs/tb2.md',
+      rationale: 'Vendor deprecated API',
+      authority: 'Owner',
+      words: 'Close OBJ-MX-TB2',
+      deadEnd: 'empirical_falsification',
+      base: 'main',
+    })).toBe(false);
+    expect(effectiveParentState(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-TB2').rows)).toBe('closed');
+
+    fx.git('checkout', 'feat/m-tb2');
+    const closedSamePa = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB2',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/tb2.test.ts',
+      targetHead: tb2Head,
+      base: 'main',
+    });
+    expect('code' in closedSamePa).toBe(true);
+    if ('code' in closedSamePa) expect(closedSamePa.reason).toBe('outcome_dead_end_unmet');
+
+    const closedCrossPa = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-OTHER',
+      status: 'implementation_rejected',
+      path: 'path_a_ruled_finish',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/tb2.test.ts',
+      targetHead: tb2Head,
+      base: 'main',
+    });
+    expect('code' in closedCrossPa).toBe(true);
+    if ('code' in closedCrossPa) expect(closedCrossPa.reason).toBe('outcome_cap_reset_refused');
+    expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-OTHER').rows).toHaveLength(0);
+
+    const closedPb = recordOutcome(fx.repo, fx.env, {
+      parentId: 'OBJ-MX-TB2',
+      status: 'implementation_rejected',
+      path: 'path_b_reproducer_retry',
+      owner: 'Owner',
+      checkpoint: futureIso(5),
+      evidence: 'test/tb2.test.ts',
+      mechanism: 'post-close-mech',
+      base: 'main',
+    });
+    expect('code' in closedPb).toBe(true);
+    if ('code' in closedPb) expect(closedPb.reason).toBe('outcome_dead_end_unmet');
+    expect(readOutcomeRowsStrict(fx.repo, fx.env, 'OBJ-MX-TB2').rows).toHaveLength(2);
   }, 30_000);
 });

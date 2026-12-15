@@ -9,13 +9,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, captainApprovalsDir, type Env, type RecordError } from './approval-record';
 import { capyDriveFolder } from './autoplan-checkpoint';
-import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
+import { outermostProjectRoot, outermostRemoteRepo, readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { appendJsonl } from './jsonl-store';
 import { normalizeWithMap, scan, type Finding } from './redact-engine';
 import { remoteSlug } from './remote-identity';
 import type { ResultCodeName } from './result-codes';
 import { OWNER_REF } from './ruled-notes';
-import { resolveBaseBranch } from './ship-policy';
 import { patchId, productPatchAgainstBase, productRules } from './ship-receipt-patch';
 import { withGateLock } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
@@ -334,8 +333,14 @@ function resolveOutcomeSlug(stateRoot: string, cwd: string, env: Env, write: boo
   }
   const cached = readVersionedSlugCache(stateRoot, cwd, { scope: 'repository' });
   if (cached && cached !== '.' && cached !== '..') return cached;
-  const rs = remoteSlug(gitOut(cwd, ['remote', 'get-url', 'origin']) || '');
+  const { url: outerUrl } = outermostRemoteRepo(cwd);
+  const rs = remoteSlug(outerUrl || gitOut(cwd, ['remote', 'get-url', 'origin']) || '');
   if (rs && rs !== '.' && rs !== '..' && !rs.includes('/')) return rs;
+  const outerRoot = outermostProjectRoot(cwd);
+  if (outerRoot) {
+    const ob = sanitizeSlug(path.basename(outerRoot));
+    if (ob && ob !== '.' && ob !== '..') return ob;
+  }
   const common = gitOut(cwd, ['rev-parse', '--git-common-dir']);
   const abs = common ? path.resolve(cwd, common) : '';
   const base = abs && path.basename(abs) === '.git' ? sanitizeSlug(path.basename(path.dirname(abs))) : '';
@@ -495,7 +500,15 @@ function withDirLock<T>(lockPath: string, fn: () => T, waitMs = 15_000): T | Out
   for (;;) {
     try { fs.mkdirSync(lockPath); break; } catch (e: unknown) {
       if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `${lockPath}: ${(e as Error).message}`);
-      try { if (Date.now() - fs.statSync(lockPath).mtimeMs > 60_000) { fs.rmSync(lockPath, { recursive: true, force: true }); continue; } } catch { continue; }
+      let st: fs.Stats | null = null;
+      try { st = fs.lstatSync(lockPath); } catch (le: unknown) {
+        if ((le as NodeJS.ErrnoException)?.code !== 'ENOENT') return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `${lockPath}: ${(le as Error).message}`);
+      }
+      if (st && !st.isDirectory()) return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `${lockPath} is not a lock directory`);
+      if (st && Date.now() - st.mtimeMs > 60_000) {
+        try { fs.rmSync(lockPath, { recursive: true, force: true }); } catch {}
+        continue;
+      }
       if (Date.now() > until) return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `${lockPath} is held; another outcome writer is active`);
       Bun.sleepSync(100);
     }
@@ -566,18 +579,26 @@ export function resolveOutcomeBase(repoRoot: string, explicitBase?: string): Res
         : [`refs/remotes/origin/${name}`, `refs/heads/${name}`];
   }
 
-  const defaultBase = (resolveBaseBranch(repoRoot) || 'main')
-    .replace(/^refs\/remotes\/origin\//, '')
-    .replace(/^refs\/heads\//, '')
-    .replace(/^origin\//, '');
-  const candidates: Array<{ ref: string; name: string }> = explicitCandidates && explicitNorm
-    ? explicitCandidates.map(ref => ({ ref, name: explicitNorm! }))
-    : [...new Map<string, { ref: string; name: string }>(
-        [defaultBase, 'main', 'master'].flatMap((n): Array<[string, { ref: string; name: string }]> => [
-          [`refs/remotes/origin/${n}`, { ref: `refs/remotes/origin/${n}`, name: n }],
-          [`refs/heads/${n}`, { ref: `refs/heads/${n}`, name: n }],
-        ]),
-      ).values()];
+  let candidates: Array<{ ref: string; name: string }>;
+  if (explicitCandidates && explicitNorm) {
+    candidates = explicitCandidates.map(ref => ({ ref, name: explicitNorm! }));
+  } else {
+    const names: string[] = [];
+    const oh = gitOut(repoRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+    if (oh?.startsWith('refs/remotes/origin/')) {
+      const n = oh.slice('refs/remotes/origin/'.length).trim();
+      if (n && n !== 'HEAD') names.push(n);
+    }
+    const cfg = gitOut(repoRoot, ['config', '--local', '--get', 'init.defaultBranch'])?.trim();
+    if (cfg && cfg !== 'HEAD' && gitOut(repoRoot, ['check-ref-format', '--branch', cfg])) names.push(cfg);
+    names.push('main', 'master');
+    candidates = [...new Map<string, { ref: string; name: string }>(
+      names.flatMap((n): Array<[string, { ref: string; name: string }]> => [
+        [`refs/remotes/origin/${n}`, { ref: `refs/remotes/origin/${n}`, name: n }],
+        [`refs/heads/${n}`, { ref: `refs/heads/${n}`, name: n }],
+      ]),
+    ).values()];
+  }
 
   const batch = spawnSync('git', ['cat-file', '--batch-check=%(objecttype) %(objectname)'], {
     cwd: repoRoot,
@@ -680,8 +701,9 @@ export function samePatchFingerprint(
 }
 
 /** Read the latest cap-stopped or reviewed commit SHA for a branch from its review-rounds ledger, if present. */
-export function latestStoppedHeadOnBranch(cwd: string, env: Env, branch: string): string | undefined {
+export function latestStoppedHeadOnBranch(cwd: string, env: Env, branch: string, excludeHead?: string): string | undefined {
   if (isSyntheticBranch(branch)) return undefined;
+  const excl = excludeHead?.toLowerCase();
   try {
     const stateRoot = resolveStateRoot(env);
     const slug = resolveOutcomeSlug(stateRoot, cwd, env, false);
@@ -691,15 +713,15 @@ export function latestStoppedHeadOnBranch(cwd: string, env: Env, branch: string)
     for (const list of [raw.stops, raw.rounds]) {
       if (!Array.isArray(list)) continue;
       for (let i = list.length - 1; i >= 0; i--) {
-        const h = list[i]?.head?.trim();
-        if (h && SHA40.test(h)) return h.toLowerCase();
+        const h = list[i]?.head?.trim().toLowerCase();
+        if (h && SHA40.test(h) && h !== excl) return h;
       }
     }
   } catch { /* best-effort lookup */ }
   return undefined;
 }
 
-/** Refuse a caller-supplied --base that names, descends from, or clones an unmerged stopped/closed revision. */
+/** Refuse a caller-supplied --base that is stale behind canonical base, or names/descends/clones a stopped revision. */
 export function guardBaseNotStopped(
   repoRoot: string | null,
   callerBase: ResolvedBaseInfo | undefined,
@@ -707,8 +729,14 @@ export function guardBaseNotStopped(
   stoppedRows: readonly OutcomeRecord[],
   needFullPatch: boolean,
 ): OutcomeError | null {
-  if (!repoRoot || !callerBase || !stoppedRows.length) return null;
-  const canonicalCommit = canonicalBase?.baseCommit;
+  if (!repoRoot || !callerBase) return null;
+  const canonicalPoisoned = Boolean(canonicalBase && stoppedRows.some(r => r.revision.head !== 'plan-only' && r.revision.branch === canonicalBase.resolvedBase));
+  const safeCanonical = canonicalPoisoned ? undefined : canonicalBase;
+  const canonicalCommit = safeCanonical?.baseCommit;
+  if (canonicalCommit && callerBase.baseCommit !== canonicalCommit && isAncestorCommit(repoRoot, callerBase.baseCommit, canonicalCommit)) {
+    return outcomeErr('APPROVAL_RECORD_INVALID', `--base ${callerBase.resolvedBase} is behind repository base ${safeCanonical!.resolvedBase}; rebase onto the current base instead`, 'outcome_cap_reset_refused');
+  }
+  if (!stoppedRows.length) return null;
   const isCanonicalBase = Boolean(canonicalCommit && callerBase.baseCommit === canonicalCommit);
   let callerBaseTree: string | null | undefined;
   let baseFp: RevisionFingerprint | OutcomeError | undefined;
@@ -731,8 +759,8 @@ export function guardBaseNotStopped(
     if (callerBaseTree === undefined) {
       callerBaseTree = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${callerBase.baseCommit}^{tree}`])?.toLowerCase() ?? null;
     }
-    if (canonicalBase && baseFp === undefined) {
-      baseFp = captureRevisionFingerprint(repoRoot, { base: canonicalBase.baseRef, head: callerBase.baseCommit, needFullPatch });
+    if (safeCanonical && baseFp === undefined) {
+      baseFp = captureRevisionFingerprint(repoRoot, { base: safeCanonical.baseRef, head: callerBase.baseCommit, needFullPatch });
     }
     for (const rv of recordRevisions(r)) {
       if (canonicalCommit && isAncestorCommit(repoRoot, rv.head, canonicalCommit)) continue;

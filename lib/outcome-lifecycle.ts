@@ -3,7 +3,8 @@
  * Stores parent outcomes under <stateRoot>/projects/<slug>/outcomes/<key>.jsonl (mirrored on Capy),
  * enforcing 3-state stops, <= 1 Path A finish, fresh-PR cap-reset checks, and explicit Path C authority.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import type { Env } from './approval-record';
 import { ONE_LINE } from './gate-dispositions';
 import { isGstackActor, openShipRun, OWNER_REF, OWNER_REF_SHAPE } from './ruled-notes';
@@ -77,18 +78,32 @@ function recordsOverlapAttempt(
   a: OutcomeRecord,
   b: OutcomeRecord,
   repoRoot: string | null,
-  canonicalBaseCommit: string | undefined,
+  canonicalBase: ResolvedBaseInfo | undefined,
+  canonCache: Map<string, RevisionFingerprint | null>,
 ): boolean {
   if (!isSyntheticBranch(a.revision.branch) && a.revision.branch === b.revision.branch) return true;
+  const canonicalCommit = canonicalBase?.baseCommit;
+  const canonFp = (head: string): RevisionFingerprint | null => {
+    if (!repoRoot || !canonicalBase) return null;
+    const k = head.toLowerCase();
+    if (canonCache.has(k)) return canonCache.get(k)!;
+    const r = captureRevisionFingerprint(repoRoot, { base: canonicalBase.baseRef, head: k, needFullPatch: true });
+    const val = 'code' in r ? null : r;
+    canonCache.set(k, val);
+    return val;
+  };
   for (const ra of recordRevisions(a)) {
     for (const rb of recordRevisions(b)) {
       if (samePatchFingerprint(ra, rb)) return true;
       if (ra.head !== 'plan-only' && rb.head !== 'plan-only') {
         if (ra.head.toLowerCase() === rb.head.toLowerCase()) return true;
-        if (repoRoot && (isUnmergedAncestor(repoRoot, canonicalBaseCommit, ra.head, rb.head)
-          || isUnmergedAncestor(repoRoot, canonicalBaseCommit, rb.head, ra.head))) {
+        if (repoRoot && (isUnmergedAncestor(repoRoot, canonicalCommit, ra.head, rb.head)
+          || isUnmergedAncestor(repoRoot, canonicalCommit, rb.head, ra.head))) {
           return true;
         }
+        const ca = canonFp(ra.head);
+        const cb = canonFp(rb.head);
+        if (ca && cb && (ca.product_patch_id !== 'none' || !!ca.full_patch_id) && samePatchFingerprint(ca, cb)) return true;
       }
     }
   }
@@ -100,14 +115,15 @@ function countDistinctFailedMechanisms(
   closeStopKind: 'code' | 'plan' | undefined,
   closeIsPlanOnly: boolean,
   repoRoot: string | null,
-  canonicalBaseCommit: string | undefined,
+  canonicalBase: ResolvedBaseInfo | undefined,
 ): number {
   const hasCodeGoal = closeStopKind === 'code'
     || (!closeIsPlanOnly && closeStopKind !== 'plan')
-    || existing.some(r => r.outcome_status === 'implementation_rejected' && r.revision.head !== 'plan-only');
+    || existing.some(r => r.revision.head !== 'plan-only');
   const accepted: OutcomeRecord[] = [];
   const seenMechanisms = new Set<string>();
   const seenPlanEvidence = new Set<string>();
+  const canonCache = new Map<string, RevisionFingerprint | null>();
   for (const r of existing) {
     if (r.outcome_status !== 'implementation_rejected') continue;
     const mech = r.mechanism ? norm(r.mechanism) : '';
@@ -117,7 +133,7 @@ function countDistinctFailedMechanisms(
       const ek = norm(r.preserved_evidence_ref);
       if (seenPlanEvidence.has(ek)) continue;
       seenPlanEvidence.add(ek);
-    } else if (accepted.some(a => recordsOverlapAttempt(a, r, repoRoot, canonicalBaseCommit))) {
+    } else if (accepted.some(a => recordsOverlapAttempt(a, r, repoRoot, canonicalBase, canonCache))) {
       continue;
     }
     seenMechanisms.add(mech);
@@ -132,7 +148,7 @@ function validateClosure(
   existing: readonly OutcomeRecord[],
   closeIsPlanOnly: boolean,
   repoRoot: string | null,
-  canonicalBaseCommit: string | undefined,
+  canonicalBase: ResolvedBaseInfo | undefined,
 ): OutcomeError | { rationale: string; authority: string; words: string; owner_ref?: string; dead_end_condition: DeadEndCondition } {
   const rationale = (input.rationale ?? '').trim();
   const authority = (input.authority ?? '').trim();
@@ -155,12 +171,12 @@ function validateClosure(
     return outcomeErr('APPROVAL_RULING_RUN_OPEN', 'cannot close a parent outcome inside an open /gstack-ship run without --owner-ref relaying explicit authority', 'outcome_abandon_unapproved');
   }
   const isSup = deadEnd.startsWith('superseded_by:');
-  const supTarget = isSup ? deadEnd.slice('superseded_by:'.length).trim() : '';
+  const supTarget = isSup ? deadEnd.slice('superseded_by:'.length) : '';
   if (!(DEAD_END_KINDS as readonly string[]).includes(deadEnd) && !(isSup && /^[A-Za-z0-9][A-Za-z0-9._#:/-]{1,119}$/.test(supTarget) && supTarget !== input.parentId.trim())) {
     return outcomeErr('APPROVAL_RECORD_INVALID', `--dead-end must be ${DEAD_END_KINDS.join('|')} or superseded_by:<other-id>`, 'outcome_abandon_unapproved');
   }
   if (deadEnd === 'two_failed_mechanisms') {
-    const distinct = countDistinctFailedMechanisms(existing, input.stopKind, closeIsPlanOnly, repoRoot, canonicalBaseCommit);
+    const distinct = countDistinctFailedMechanisms(existing, input.stopKind, closeIsPlanOnly, repoRoot, canonicalBase);
     if (distinct < 2) {
       return outcomeErr('APPROVAL_RECORD_INVALID', `--dead-end two_failed_mechanisms requires >= 2 distinct non-empty rejected mechanisms in the outcome ledger (found ${distinct})`, 'outcome_dead_end_unmet');
     }
@@ -246,7 +262,7 @@ function captureStoppedRevision(
     || Boolean(canonicalBase && isAncestorCommit(repoRoot, sha, canonicalBase.baseCommit));
 
   let stoppedHead: string | undefined;
-  const logged = latestStoppedHeadOnBranch(cwd, env, rev.branch);
+  const logged = latestStoppedHeadOnBranch(cwd, env, rev.branch, rev.head);
   if (logged && logged !== rev.head) {
     const resolved = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${logged}^{commit}`])?.toLowerCase();
     if (resolved && SHA40.test(resolved) && !mergedIntoBase(resolved)) {
@@ -278,13 +294,15 @@ function captureCloseRevision(cwd: string, input: OutcomeInput, stopRun: string 
   const explicitBranch = input.branch?.trim();
   const baseInfo = resolveOutcomeBase(repoRoot, input.base);
   if ('code' in baseInfo && input.base !== undefined) return baseInfo;
-  const allowPlanDowngrade = !explicitBranch && input.stopKind !== 'code';
-  if (allowPlanDowngrade && !('code' in baseInfo)) {
+  const canonicalBase = canonicalBaseOrUndefined(repoRoot);
+  const baseMatchesCanonical = Boolean(canonicalBase && (input.base === undefined || (!('code' in baseInfo) && baseInfo.baseCommit === canonicalBase.baseCommit)));
+  const allowPlanDowngrade = !explicitBranch && input.stopKind !== 'code' && baseMatchesCanonical;
+  if (allowPlanDowngrade && canonicalBase) {
     const head = gitOut(repoRoot, ['rev-parse', 'HEAD'])?.toLowerCase();
-    const mb = head ? gitOut(repoRoot, ['merge-base', baseInfo.baseRef, head])?.toLowerCase() : null;
+    const mb = head ? gitOut(repoRoot, ['merge-base', canonicalBase.baseRef, head])?.toLowerCase() : null;
     const headTree = head ? gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])?.toLowerCase() : null;
     const mbTree = mb ? gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${mb}^{tree}`])?.toLowerCase() : null;
-    if (currentBranch === baseInfo.resolvedBase || (head && mb && head === mb) || (headTree && mbTree && headTree === mbTree)) {
+    if (currentBranch === canonicalBase.resolvedBase || (head && mb && head === mb) || (headTree && mbTree && headTree === mbTree)) {
       return captureRevisionFingerprint(cwd, { stopKind: 'plan', rounds: input.rounds ?? 0, cap: input.cap, stopRun, prNumber: input.prNumber });
     }
   }
@@ -379,6 +397,15 @@ function validateRecordInputs(
   return { status, forkPath, parent_state, owner, evidence, stopRun, mechanism, nextStep, writeup, next_checkpoint_utc, target_head, rev, stopped_rev };
 }
 
+function rollbackMirror(mirror: string, prev: Buffer | null): void {
+  try {
+    if (prev === null) { fs.rmSync(mirror, { force: true }); return; }
+    const tmp = `${mirror}.${process.pid}.${randomUUID().slice(0, 8)}.rb.tmp`;
+    fs.writeFileSync(tmp, prev, { mode: 0o600 });
+    fs.renameSync(tmp, mirror);
+  } catch { /* best-effort rollback */ }
+}
+
 function guardPathARecordWrite(
   repoRoot: string | null,
   canonicalBaseCommit: string | undefined,
@@ -387,10 +414,11 @@ function guardPathARecordWrite(
   rev: RevisionFingerprint,
   stoppedRev: RevisionFingerprint | undefined,
   targetHead: string,
+  canonicalRevs: readonly RevisionFingerprint[] = [],
 ): OutcomeError | null {
   const closedAll = new Set(repoRows.filter(r => r.parent_state === 'closed' || r.outcome_status === 'objective_invalidated').map(r => r.parent_outcome_id));
   const codeRows = repoRows.filter(r => r.revision.head !== 'plan-only');
-  const candidateRevs = stoppedRev ? [rev, stoppedRev] : [rev];
+  const candidateRevs = [rev, ...(stoppedRev ? [stoppedRev] : []), ...canonicalRevs];
 
   const relatesToTarget = (r: OutcomeRecord, allowReverseSameParent: boolean): boolean => {
     if (r.revision.branch === rev.branch) return true;
@@ -420,7 +448,7 @@ function guardPathARecordWrite(
     if (r.outcome_status === 'implementation_rejected' && r.path === 'path_b_reproducer_retry' && relatesToTarget(r, true)) {
       return outcomeErr('APPROVAL_RECORD_INVALID', `branch ${rev.branch} matches or descends from branch ${r.revision.branch} already retired for Path B (parent=${r.parent_outcome_id}); cannot record Path A`, 'outcome_cap_reset_refused');
     }
-    if (r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch !== rev.branch && relatesToTarget(r, false)) {
+    if (r.outcome_status === 'implementation_rejected' && r.path === 'path_a_ruled_finish' && r.revision.branch !== rev.branch && relatesToTarget(r, true)) {
       return outcomeErr('APPROVAL_RECORD_INVALID', `branch ${rev.branch} clones or descends from existing Path A branch ${r.revision.branch} (parent=${r.parent_outcome_id}); cannot open a second Path A finish on a clone`, 'outcome_cap_reset_refused');
     }
   }
@@ -452,20 +480,30 @@ export function recordOutcome(
     if (v.parent_state === 'open' && closedAlready) {
       return outcomeErr('APPROVAL_RECORD_INVALID', `parent outcome ${parentId} is closed (objective_invalidated); cannot add open states without explicit owner reopen`, 'outcome_dead_end_unmet');
     }
-    const repoRoot = v.rev.head === 'plan-only' ? null : gitOut(cwd, ['rev-parse', '--show-toplevel']);
+    const hasExistingCode = existing.some(r => r.revision.head !== 'plan-only');
+    if (v.parent_state === 'open' && v.status === 'implementation_rejected' && v.rev.head === 'plan-only' && hasExistingCode) {
+      return outcomeErr('APPROVAL_RECORD_INVALID', `parent outcome ${parentId} already has code revisions; --stop-kind plan cannot record an implementation_rejected attempt`, 'outcome_cap_reset_refused');
+    }
+    const needsGit = v.rev.head !== 'plan-only' || hasExistingCode || input.base !== undefined;
+    const repoRoot = needsGit ? gitOut(cwd, ['rev-parse', '--show-toplevel']) : null;
+    if (v.parent_state === 'closed' && hasExistingCode && !repoRoot) {
+      return outcomeErr('APPROVAL_RECORD_INVALID', 'closing a code parent outcome requires running inside its git repository so commit lineage can be verified', 'outcome_record_invalid');
+    }
     const canonicalBase = canonicalBaseOrUndefined(repoRoot);
     let closure: { rationale: string; authority: string; words: string; owner_ref?: string; dead_end_condition: DeadEndCondition } | undefined;
     if (v.parent_state === 'closed') {
-      const c = validateClosure(cwd, input, existing, v.rev.head === 'plan-only', repoRoot, canonicalBase?.baseCommit);
+      const c = validateClosure(cwd, input, existing, v.rev.head === 'plan-only', repoRoot, canonicalBase);
       if ('code' in c) return c;
       closure = c;
     }
-    if (v.rev.head !== 'plan-only') {
+    if (v.rev.head !== 'plan-only' || (repoRoot && input.base !== undefined)) {
       const repoAll = listRepoOutcomesStrict(cwd, env);
       if (repoAll.error) return outcomeErr('APPROVAL_RECORD_UNAVAILABLE', `cannot read repo outcomes: ${repoAll.error}`);
+      let callerBaseRes: ResolvedBaseInfo | undefined;
       if (repoRoot) {
-        const callerBaseRes = resolveOutcomeBase(repoRoot, input.base);
-        if ('code' in callerBaseRes) return callerBaseRes;
+        const res = resolveOutcomeBase(repoRoot, input.base);
+        if ('code' in res) return res;
+        callerBaseRes = res;
         const closedAll = new Set(repoAll.rows.filter(r => r.parent_state === 'closed' || r.outcome_status === 'objective_invalidated').map(r => r.parent_outcome_id));
         const stoppedRows = repoAll.rows.filter(r =>
           r.revision.head !== 'plan-only'
@@ -474,8 +512,15 @@ export function recordOutcome(
         const baseErr = guardBaseNotStopped(repoRoot, callerBaseRes, canonicalBase, stoppedRows, needFull);
         if (baseErr) return baseErr;
       }
-      if (v.parent_state === 'open' && v.forkPath === 'path_a_ruled_finish' && v.target_head) {
-        const paErr = guardPathARecordWrite(repoRoot, canonicalBase?.baseCommit, repoAll.rows, parentId, v.rev, v.stopped_rev, v.target_head);
+      if (v.rev.head !== 'plan-only' && v.parent_state === 'open' && v.forkPath === 'path_a_ruled_finish' && v.target_head) {
+        const canonicalRevs: RevisionFingerprint[] = [];
+        if (repoRoot && canonicalBase && callerBaseRes && canonicalBase.baseCommit !== callerBaseRes.baseCommit) {
+          for (const h of [v.rev.head, ...(v.stopped_rev ? [v.stopped_rev.head] : [])]) {
+            const cfp = captureRevisionFingerprint(repoRoot, { base: canonicalBase.baseRef, head: h, needFullPatch: true });
+            if (!('code' in cfp) && (cfp.product_patch_id !== 'none' || !!cfp.full_patch_id)) canonicalRevs.push(cfp);
+          }
+        }
+        const paErr = guardPathARecordWrite(repoRoot, canonicalBase?.baseCommit, repoAll.rows, parentId, v.rev, v.stopped_rev, v.target_head, canonicalRevs);
         if (paErr) return paErr;
       }
     }
@@ -507,22 +552,33 @@ export function recordOutcome(
     };
 
     let mirrorError: OutcomeError | undefined;
+    let prevMirror: Buffer | null | undefined;
+    let wroteMirror = false;
     if (loc.mirror_refused) {
       mirrorError = outcomeErr('APPROVAL_RECORD_WRITE_FAILED', loc.mirror_refused);
     } else if (loc.mirror) {
+      try { prevMirror = fs.existsSync(loc.mirror) ? fs.readFileSync(loc.mirror) : null; }
+      catch (e: unknown) { return outcomeErr('APPROVAL_RECORD_WRITE_FAILED', `mirror ${loc.mirror}: ${(e as Error).message}`); }
       const mergedById = new Map<string, OutcomeRecord>();
       for (const row of existing) mergedById.set(row.id, row);
       mergedById.set(record.id, record);
       const mergedRows = [...mergedById.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
       const writeErr = writeMirrorAtomic(loc.mirror, mergedRows);
       if (writeErr) return writeErr;
+      wroteMirror = true;
     }
 
     const localRead = readJsonlStrict(loc.file);
-    if (localRead.error) return outcomeErr('APPROVAL_RECORD_UNAVAILABLE', `cannot read local outcome ledger: ${localRead.error}`);
+    if (localRead.error) {
+      if (wroteMirror && loc.mirror && prevMirror !== undefined) rollbackMirror(loc.mirror, prevMirror);
+      return outcomeErr('APPROVAL_RECORD_UNAVAILABLE', `cannot read local outcome ledger: ${localRead.error}`);
+    }
     if (!localRead.rows.some(r => r.id === record.id)) {
       const localErr = appendOutcomeLocal(loc.file, record);
-      if (localErr) return localErr;
+      if (localErr) {
+        if (wroteMirror && loc.mirror && prevMirror !== undefined) rollbackMirror(loc.mirror, prevMirror);
+        return localErr;
+      }
     }
     return { record, loc, skipped: Boolean(dup), ...(mirrorError ? { mirrorError } : {}) };
   });
@@ -550,6 +606,12 @@ export function checkOutcomeRetry(
     return outcomeErr('APPROVAL_RECORD_INVALID', `--mechanism ${JSON.stringify(mechanism)} repeats a prior rejected mechanism under ${parentId}; propose a distinct approach`, 'outcome_record_invalid');
   }
   if (opts.stopKind === 'plan') {
+    if (opts.branch !== undefined || opts.base !== undefined) {
+      return outcomeErr('APPROVAL_RECORD_INVALID', '--stop-kind plan cannot be combined with --branch or --base', 'outcome_cap_reset_refused');
+    }
+    if (rows.some(r => r.revision.head !== 'plan-only')) {
+      return outcomeErr('APPROVAL_RECORD_INVALID', `parent outcome ${parentId} already has code revisions; --stop-kind plan cannot bypass code retry checks`, 'outcome_cap_reset_refused');
+    }
     return { ok: true, parentId, attempt: rejected.length + 1, priorRejected: rejected.length, mechanism, reproducer };
   }
   const repoAll = listRepoOutcomesStrict(cwd, env);
