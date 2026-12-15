@@ -340,4 +340,82 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect([r.status, r.stderr.trim()]).toEqual([2, `gstack-review-dispatch pass: --pass ${JSON.stringify(bad)} is not a pass id: use letters, digits and dashes (read as lowercase, so P1 is p1)`]);
     }
   }, 120_000);
+
+  test('Round 2 --fix-range stores only the clean start UUID in pass-manifest.json across multi-poll resume and red-team staging, and rejects malformed multi-line start output', async () => {
+    const { dir, env } = repo();
+    const h1 = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+
+    // Pass 1 completes with a fixed blocking finding so --start review --fix-range is eligible on Round 2
+    const p1Out = path.join(dir, '.state/run/p1');
+    const hP1 = host(dir, env);
+    const p1Res = await runPass(hP1, { base: 'main', out: p1Out, pass: 'p1', planFlags: ['--depth-floor', 'full'], logStart: ['review'] });
+    expect(p1Res).toContain('NEXT: judge (Phase 4)');
+    const p1Token = /REVIEW_LOG_START: review token=(\S+)/.exec(p1Res)![1]!;
+    const p1Finish = spawnSync(path.join(BIN, 'gstack-review-log'), [
+      '--finish', p1Token,
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen',
+        completed: true, converged: false, status: 'issues_found',
+        findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed', blocking: true }],
+      }),
+    ], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+    expect(p1Finish.status, p1Finish.stderr).toBe(0);
+
+    // Commit Pass-1 fix so Round 2 runs with --fix-range (which prints <uuid>\nFIX_BASE=<h1>)
+    fs.writeFileSync(path.join(dir, 'src/a.ts'), 'export const a = 2;\n');
+    expect(spawnSync('bash', ['-c', 'git add -A && git commit -qm fix-r1'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+
+    // Multi-poll Round 2 with logStart: ['review --fix-range'] must resume cleanly AND stage red-team at rounds=2/2
+    const p2Out = path.join(dir, '.state/run/p2');
+    const hP2 = host(dir, env, { pollsToFinish: 20 });
+    const p2Input = {
+      base: 'main', out: p2Out, pass: 'p2',
+      planFlags: ['--depth-floor', 'full', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1],
+      logStart: ['review --fix-range'],
+    };
+    const firstPoll = await runPass(hP2, p2Input);
+    expect(firstPoll).toContain('NEXT: poll');
+    expect(firstPoll).toMatch(/REVIEW_LOG_START: review --fix-range token=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\s+FIX_BASE=[0-9a-f]{40})?/i);
+    const mAfterFirst = JSON.parse(fs.readFileSync(path.join(p2Out, 'pass-manifest.json'), 'utf8')) as Manifest & { log_starts?: Record<string, string> };
+    const storedToken = mAfterFirst.log_starts?.['pass:review --fix-range'] ?? '';
+    expect(storedToken).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    expect(storedToken).not.toContain('\n');
+    expect(storedToken).not.toContain('FIX_BASE=');
+
+    let p2Res = firstPoll;
+    for (let i = 0; i < 8 && !p2Res.includes('NEXT: judge'); i++) {
+      p2Res = await runPass(hP2, p2Input);
+    }
+    expect(p2Res).toContain('NEXT: judge (Phase 4)');
+    expect(p2Res).not.toContain('STOP:');
+    expect(hP2.creates.some(c => c.title === 'ship p2 red-team')).toBe(true);
+
+    // Stored UUID finishes cleanly via gstack-review-log --finish
+    const p2Finish = spawnSync(path.join(BIN, 'gstack-review-log'), [
+      '--finish', storedToken,
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, status: 'clean', findings: [] }),
+    ], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+    expect(p2Finish.status, p2Finish.stderr).toBe(0);
+
+    // Negative controls: malformed multi-line or non-UUID start output must STOP before recording log_starts or dispatching subagents
+    for (const [label, body] of [
+      ['non-uuid-multiline', `printf 'not-a-uuid\nFIX_BASE=${h1}\n'`],
+      ['uuid-with-garbage-line', `printf '11111111-1111-4111-8111-111111111111\nunexpected-extra\n'`],
+      ['empty-output', 'true'],
+    ] as const) {
+      const badRepo = repo();
+      const shim = path.join(badRepo.dir, '.state/shim-' + label);
+      fs.mkdirSync(shim, { recursive: true });
+      fs.writeFileSync(path.join(shim, 'gstack-review-log'), `#!/bin/sh\n${body}\nexit 0\n`, { mode: 0o755 });
+      const badH = host(badRepo.dir, { ...badRepo.env, PATH: shim + path.delimiter + badRepo.env.PATH });
+      const badOut = path.join(badRepo.dir, '.state/run/bad-' + label);
+      const badRes = await runPass(badH, {
+        base: 'main', out: badOut, pass: 'p1', planFlags: ['--depth-floor', 'full'], logStart: ['review --fix-range'],
+      });
+      expect(badRes, label).toContain('STOP:');
+      expect(badH.creates, label).toHaveLength(0);
+      const badMf = JSON.parse(fs.readFileSync(path.join(badOut, 'pass-manifest.json'), 'utf8')) as { log_starts?: Record<string, string> };
+      expect(badMf.log_starts?.['pass:review --fix-range'], label).toBeUndefined();
+    }
+  }, 240_000);
 });
