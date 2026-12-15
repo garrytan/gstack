@@ -408,6 +408,49 @@ describe.skipIf(process.platform === 'win32')('disabled_skills (#1206)', () => {
     expect(existsSync(join(codexMakePdf, 'SKILL.md'))).toBe(false);
     expect(readFileSync(join(codexMakePdf, 'my-notes.md'), 'utf8')).toBe('keep my personal notes\n');
   }, 120_000);
+
+  test('disabled_skills removes relocated GSTACK_STATE_ROOT/render symlink, keeps foreign symlink, and leaves self-hosted render dir intact', () => {
+    const f = makeFixture();
+    const customState = join(f.home, 'relocated-state-root');
+    mkdirSync(customState, { recursive: true });
+    const customEnv = { ...f.env, GSTACK_STATE_ROOT: customState };
+    const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex', '--no-prefix', '--pack', 'full'], { env: customEnv }).status).toBe(0);
+
+    // 1. Relocated render symlink (state root does not end in /.gstack) must be removed when disabled.
+    const relocatedRenderSkill = join(customState, 'render/installs/codex-custom/gstack-make-pdf');
+    mkdirSync(relocatedRenderSkill, { recursive: true });
+    writeFileSync(join(relocatedRenderSkill, 'SKILL.md'), '<!-- AUTO-GENERATED from make-pdf/SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n');
+    const codexMakePdf = join(f.home, '.codex/skills/gstack-make-pdf');
+    rmSync(codexMakePdf, { recursive: true, force: true });
+    symlinkSync(relocatedRenderSkill, codexMakePdf);
+
+    // 2. Foreign symlink under a disabled skill name must be kept untouched.
+    const foreignSkill = join(f.home, 'my-foreign-pair-agent');
+    mkdirSync(foreignSkill, { recursive: true });
+    writeFileSync(join(foreignSkill, 'SKILL.md'), '# my own skill\n');
+    const codexPair = join(f.home, '.codex/skills/gstack-pair-agent');
+    rmSync(codexPair, { recursive: true, force: true });
+    symlinkSync(foreignSkill, codexPair);
+
+    const config = (...args: string[]) => spawnSync('bash', [join(src, 'bin/gstack-config'), 'set', 'disabled_skills', ...args], { cwd: f.home, env: customEnv, encoding: 'utf8', timeout: 30_000 });
+    expect(config('make-pdf,pair-agent').status).toBe(0);
+
+    const refresh = runSetup(f, join(src, 'setup'), ['--host', 'codex', '--no-prefix', '--pack', 'full'], { env: customEnv });
+    expect(refresh.status, refresh.stdout + refresh.stderr).toBe(0);
+    expect(existsSync(codexMakePdf)).toBe(false);
+    expect(lstatSync(codexPair).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(foreignSkill, 'SKILL.md'), 'utf8')).toBe('# my own skill\n');
+
+    // 3. Self-hosted repo-local Codex install (cwd=<src>, skills_dir=<src>/.agents/skills) must never delete <src>/.agents/skills/gstack-make-pdf.
+    expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: src, env: customEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    const selfHost = runSetup(f, join(src, 'setup'), ['--host', 'codex', '--no-prefix', '--pack', 'full'], {
+      cwd: src,
+      env: customEnv,
+    });
+    expect(selfHost.status, selfHost.stdout + selfHost.stderr).toBe(0);
+    expect(existsSync(join(src, '.agents/skills/gstack-make-pdf/SKILL.md'))).toBe(true);
+  }, 120_000);
 });
 
 describe.skipIf(process.platform === 'win32')('Antigravity CLI shares ~/.gemini with Gemini CLI', () => {

@@ -3178,6 +3178,7 @@ exec "${realSleep}" "$@"
       expect(r0500.status, r0500.stderr).toBe(2);
       expect(r0500.stderr).toContain('cannot write');
       expect(r0500.stderr).toContain('could not lock install registry');
+      expect(r0500.stderr).toContain('re-run gstack-uninstall --keep-state');
       expect(fs.existsSync(sharedCheckout)).toBe(true);
     } finally {
       fs.chmodSync(state, 0o700);
@@ -3799,6 +3800,117 @@ exec "${realSleep}" "$@"
     expect(rRefuse.stderr).not.toContain(`CODEX_HOME=${customCodex}`);
     expect(fs.existsSync(path.join(renderDef, 'review', 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(renderCustom, 'review', 'SKILL.md'))).toBe(true);
+  });
+
+  test.skipIf(!canRevokeReads())('unreadable surviving profile root, .source-path, nested subdir, or 0600 ancestor fails closed instead of deleting sharedCheckout', () => {
+    // 1. Unsearchable 0600 ancestor above surviving custom Codex profile.
+    const lockedParent = path.join(tmp, 'locked-surv-parent');
+    const lockedCodex = path.join(lockedParent, 'codex');
+    const lc = makeCodexProfile(lockedCodex, sharedCheckout, { copied: true });
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', lc.skills, lc.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    fs.chmodSync(lockedParent, 0o600);
+    try {
+      const rAnc = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+      expect(rAnc.status, rAnc.stderr).toBe(2);
+      expect(fs.existsSync(sharedCheckout)).toBe(true);
+    } finally {
+      fs.chmodSync(lockedParent, 0o700);
+    }
+
+    // 2. Unreadable 0000 .source-path inside copy-mode surviving profile.
+    const spCodex = path.join(tmp, 'unreadable-srcpath-codex');
+    const sp = makeCodexProfile(spCodex, sharedCheckout, { copied: true });
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', sp.skills, sp.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    fs.chmodSync(path.join(sp.root, '.source-path'), 0o000);
+    try {
+      const rSp = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+      expect(rSp.status, rSp.stderr).toBe(2);
+      expect(fs.existsSync(sharedCheckout)).toBe(true);
+    } finally {
+      fs.chmodSync(path.join(sp.root, '.source-path'), 0o644);
+    }
+
+    // 3. Unreadable 0000 surviving install_root directory.
+    fs.chmodSync(sp.root, 0o000);
+    try {
+      const rRoot = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+      expect(rRoot.status, rRoot.stderr).toBe(2);
+      expect(fs.existsSync(sharedCheckout)).toBe(true);
+    } finally {
+      fs.chmodSync(sp.root, 0o755);
+    }
+
+    // 4. Unreadable 0000 nested subdirectory inside surviving install_root (find EACCES).
+    const subCodex = path.join(tmp, 'unreadable-sub-codex');
+    const subSkills = path.join(subCodex, 'skills');
+    const subRoot = path.join(subSkills, 'gstack');
+    const subDir = path.join(subRoot, 'nested');
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(subRoot, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n');
+    fs.symlinkSync(path.join(sharedCheckout, 'bin'), path.join(subDir, 'bin'), 'dir');
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', subSkills, subRoot, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    fs.chmodSync(subDir, 0o000);
+    try {
+      const rSub = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+      expect(rSub.status, rSub.stderr).toBe(2);
+      expect(fs.existsSync(sharedCheckout)).toBe(true);
+    } finally {
+      fs.chmodSync(subDir, 0o755);
+    }
+  });
+
+  test('setup --local project row sharing install_root with global Claude install refuses uninstall from outside the project and succeeds from inside', () => {
+    const proj = path.join(tmp, 'local-proj');
+    fs.mkdirSync(proj, { recursive: true });
+    const gitEnv = {
+      ...process.env,
+      HOME: home,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const git = (args: string[]) => spawnSync('git', args, { cwd: proj, env: gitEnv, encoding: 'utf8', timeout: 30_000 });
+    expect(git(['init', '-q', '-b', 'main']).status).toBe(0);
+    fs.writeFileSync(path.join(proj, 'README.md'), 'hi\n');
+    expect(git(['add', 'README.md']).status).toBe(0);
+    expect(git(['commit', '-q', '-m', 'init']).status).toBe(0);
+
+    const projSkills = path.join(proj, '.claude', 'skills');
+    const qaDir = path.join(projSkills, 'qa');
+    fs.mkdirSync(qaDir, { recursive: true });
+    fs.mkdirSync(path.join(sharedCheckout, 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(sharedCheckout, 'qa', 'SKILL.md'), '---\nname: qa\n---\n<!-- AUTO-GENERATED from qa/SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n');
+    fs.symlinkSync(path.join(sharedCheckout, 'qa', 'SKILL.md'), path.join(qaDir, 'SKILL.md'));
+
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['claude', 'project', proj, projSkills, sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+
+    // From outside proj ($HOME), global uninstall must refuse (exit 2) so proj/.claude/skills/qa/SKILL.md never dangles.
+    const rOutside = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state'], { cwd: home });
+    expect(rOutside.status, rOutside.stderr).toBe(2);
+    expect(rOutside.stderr).toContain(projSkills);
+    expect(rOutside.stderr).not.toContain('non-gstack files');
+    expect(fs.existsSync(sharedCheckout)).toBe(true);
+    expect(fs.existsSync(path.join(qaDir, 'SKILL.md'))).toBe(true);
+
+    // From inside proj, both global and project-local skills are in the deletion plan so uninstall succeeds (exit 0).
+    const rInside = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state'], { cwd: proj });
+    expect(rInside.status, rInside.stderr).toBe(0);
+    expect(fs.existsSync(sharedCheckout)).toBe(false);
+    expect(fs.existsSync(qaDir)).toBe(false);
   });
 });
 

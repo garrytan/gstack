@@ -2297,7 +2297,7 @@ _OP_LEARN_ARG=""
 # non-Claude host's gstack-owned entry for a disabled skill (a link, or a
 # generated copy); mixed real directories keep user files via _cleanup_weak_dir.
 _remove_disabled_host_entry() {
-  local entry="$1" gstack_dir="${2:-${SOURCE_GSTACK_DIR:-}}" src_md="${3:-}" dest gen_dir gen_real name label
+  local entry="$1" gstack_dir="${2:-${SOURCE_GSTACK_DIR:-}}" src_md="${3:-}" dest gen_dir gen_real render_root render_base render_real name label
   { [ -e "$entry" ] || [ -L "$entry" ]; } || return 0
   if [ -L "$entry" ]; then
     dest="$(_gstack_link_target_abs "$entry")" || return 0
@@ -2309,6 +2309,21 @@ _remove_disabled_host_entry() {
           "$gen_dir"/*|"$gen_real"/*) rm -f "$entry"; return 0 ;;
         esac
       fi
+    fi
+    render_root="$GSTACK_STATE_ROOT"
+    if [ -n "$render_root" ]; then
+      while [ "$render_root" != "/" ] && [ "${render_root%/}" != "$render_root" ]; do render_root="${render_root%/}"; done
+      render_base="${render_root%/}/render"
+      if [ -d "$render_base" ]; then
+        render_real="$(cd "$render_base" 2>/dev/null && pwd -P || printf '%s' "$render_base")"
+      elif [ -d "$render_root" ]; then
+        render_real="$(cd "$render_root" 2>/dev/null && pwd -P || printf '%s' "$render_root")/render"
+      else
+        render_real="$render_base"
+      fi
+      case "$dest" in
+        "$render_base"/*|"$render_real"/*) rm -f "$entry"; return 0 ;;
+      esac
     fi
     case "$dest" in
       */.gstack/render/*) rm -f "$entry"; return 0 ;;

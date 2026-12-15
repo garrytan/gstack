@@ -1361,68 +1361,117 @@ _collect_symlink_chain() {
   done
 }
 
-# Scan registered install (HOST, DEST, ROOT[, SKIP_PLANNED[, RENDER]]) once and
-# cache its root, .source-path, render directory, and symlink targets in _INST_*.
+# Scan registered install (HOST, DEST, ROOT[, SKIP_PLANNED[, RENDER[, SCAN_ROOT]]])
+# once and cache its root, .source-path, render directory, and symlink targets in _INST_*.
+_INST_ACCESS_ERR=""
 _collect_install_dep_targets() {
-  local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}" _render="${5:-}"
-  local _sp _l _entry _entry_dir _epid _root_pid _root_dir _render_real _render_root _render_root_real
+  local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}" _render="${5:-}" _scan_root="${6:-1}"
+  local _sp _l _entry _entry_dir _epid _root_pid _root_dir _root_real_skip="" _render_real _render_root _render_root_real _frc _rlt
   local -a _entries=()
   _INST_ROOT_REAL=""
-  _INST_ROOT_LOGICAL="$(_logical_norm "$_root")"
+  _INST_ROOT_LOGICAL=""
   _INST_SRCPATH_REAL=""
   _INST_SRCPATH_ID=""
   _INST_SRCPATH_RAW=""
   _INST_LINK_TARGETS=()
-  _collect_ancestor_links "$_root"
+  _INST_ACCESS_ERR=""
 
-  if [ -L "$_root" ]; then
-    _collect_symlink_chain "$_root"
-  fi
-  if [ -d "$_root" ]; then
-    _INST_ROOT_REAL="$(_real "$_root")"
-    _root_dir="${_INST_ROOT_REAL:-$_root}"
-    if [ -f "$_root_dir/.source-path" ] && [ ! -L "$_root_dir/.source-path" ]; then
-      _sp=""
-      IFS= read -r _sp < "$_root_dir/.source-path" 2>/dev/null || [ -n "$_sp" ] || _sp=""
-      _sp="${_sp%$'\r'}"
-      if [ -n "$_sp" ]; then
-        command -v gstack_path_shell >/dev/null 2>&1 && _sp="$(gstack_path_shell "$_sp")"
-        _INST_SRCPATH_RAW="$(_logical_norm "$_sp")"
-        _INST_SRCPATH_REAL="$(_real "$_sp")"
-        _INST_SRCPATH_ID="$(_path_id "$_sp")"
-        _collect_ancestor_links "$_sp"
+  if [ "$_scan_root" -eq 1 ]; then
+    _INST_ROOT_LOGICAL="$(_logical_norm "$_root")"
+    _collect_ancestor_links "$_root"
+    if [ -L "$_root" ]; then
+      _collect_symlink_chain "$_root"
+      if [ ! -e "$_root" ]; then
+        _rlt="$(_link_target_abs "$_root" 2>/dev/null || true)"
+        if [ -n "$_rlt" ] && ! _path_ancestors_searchable "$_rlt"; then
+          _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_root (permission denied)}"
+        fi
       fi
     fi
-    while IFS= read -r -d '' _l; do
-      _collect_symlink_chain "$_l"
-    done < <(find "$_root_dir" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null)
+    if [ -d "$_root" ]; then
+      _INST_ROOT_REAL="$(_real "$_root")"
+      _root_dir="${_INST_ROOT_REAL:-$_root}"
+      if [ ! -r "$_root_dir" ] || [ ! -x "$_root_dir" ]; then
+        _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_root (permission denied)}"
+      else
+        if [ -f "$_root_dir/.source-path" ] && [ ! -L "$_root_dir/.source-path" ]; then
+          if [ ! -r "$_root_dir/.source-path" ]; then
+            _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot read $_root_dir/.source-path (permission denied)}"
+          else
+            _sp=""
+            if ! IFS= read -r _sp < "$_root_dir/.source-path" 2>/dev/null && [ -z "$_sp" ] && [ -s "$_root_dir/.source-path" ]; then
+              _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot read $_root_dir/.source-path}"
+            fi
+            _sp="${_sp%$'\r'}"
+            if [ -n "$_sp" ]; then
+              command -v gstack_path_shell >/dev/null 2>&1 && _sp="$(gstack_path_shell "$_sp")"
+              _INST_SRCPATH_RAW="$(_logical_norm "$_sp")"
+              _INST_SRCPATH_REAL="$(_real "$_sp")"
+              _INST_SRCPATH_ID="$(_path_id "$_sp")"
+              _collect_ancestor_links "$_sp"
+            fi
+          fi
+        fi
+        while IFS= read -r -d '' _l; do
+          if [ ! -L "$_l" ]; then
+            case "$_l" in
+              __GSTACK_FINDRC__0) continue ;;
+              __GSTACK_FINDRC__*) _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot scan $_root_dir (permission denied)}"; continue ;;
+            esac
+          fi
+          _collect_symlink_chain "$_l"
+        done < <(_frc=0; find "$_root_dir" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null || _frc=$?; printf '__GSTACK_FINDRC__%d\0' "$_frc")
+      fi
+    fi
   fi
 
   if [ -n "$_dest" ] && [ "$_dest" != "-" ] && [ -d "$_dest" ]; then
-    _root_pid="$(_path_id "$_root")"
-    _entries=("$_dest"/*)
-    for _entry in ${_entries[@]+"${_entries[@]}"}; do
-      [ -e "$_entry" ] || [ -L "$_entry" ] || continue
-      _epid="$(_path_id "$_entry")"
-      [ "$_epid" = "$_root_pid" ] && continue
-      if [ "$_skip_planned" -eq 1 ] && _in_list "$_epid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then continue; fi
-      if [ -L "$_entry" ]; then
-        _collect_symlink_chain "$_entry"
-      fi
-      if [ -d "$_entry" ]; then
-        _entry_dir="$(_real "$_entry")"
-        _entry_dir="${_entry_dir:-$_entry}"
-        if [ -z "$_INST_ROOT_REAL" ] || [ "$_entry_dir" != "$_INST_ROOT_REAL" ]; then
-          while IFS= read -r -d '' _l; do
-            _collect_symlink_chain "$_l"
-          done < <(find "$_entry_dir" -maxdepth 3 \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null)
+    if [ ! -r "$_dest" ] || [ ! -x "$_dest" ]; then
+      _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_dest (permission denied)}"
+    else
+      _root_pid="$(_path_id "$_root")"
+      _root_real_skip="${_INST_ROOT_REAL:-$(_real "$_root")}"
+      _entries=("$_dest"/*)
+      for _entry in ${_entries[@]+"${_entries[@]}"}; do
+        [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+        _epid="$(_path_id "$_entry")"
+        [ "$_epid" = "$_root_pid" ] && continue
+        if [ "$_skip_planned" -eq 1 ] && _in_list "$_epid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then continue; fi
+        if [ -L "$_entry" ]; then
+          _collect_symlink_chain "$_entry"
+          if [ ! -e "$_entry" ]; then
+            _rlt="$(_link_target_abs "$_entry" 2>/dev/null || true)"
+            if [ -n "$_rlt" ] && ! _path_ancestors_searchable "$_rlt"; then
+              _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_entry (permission denied)}"
+            fi
+          fi
         fi
-      fi
-    done
+        if [ -d "$_entry" ]; then
+          _entry_dir="$(_real "$_entry")"
+          _entry_dir="${_entry_dir:-$_entry}"
+          if [ ! -r "$_entry_dir" ] || [ ! -x "$_entry_dir" ]; then
+            _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_entry (permission denied)}"
+          elif [ -z "$_root_real_skip" ] || [ "$_entry_dir" != "$_root_real_skip" ]; then
+            while IFS= read -r -d '' _l; do
+              if [ ! -L "$_l" ]; then
+                case "$_l" in
+                  __GSTACK_FINDRC__0) continue ;;
+                  __GSTACK_FINDRC__*) _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot scan $_entry_dir (permission denied)}"; continue ;;
+                esac
+              fi
+              _collect_symlink_chain "$_l"
+            done < <(_frc=0; find "$_entry_dir" -maxdepth 3 \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null || _frc=$?; printf '__GSTACK_FINDRC__%d\0' "$_frc")
+          fi
+        fi
+      done
+    fi
   fi
 
   if [ -n "$_render" ] && [ "$_render" != "-" ] && [ "$_render" != "committed" ]; then
     command -v gstack_path_shell >/dev/null 2>&1 && _render="$(gstack_path_shell "$_render")"
+    if ! _path_ancestors_searchable "$_render"; then
+      _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_render (permission denied)}"
+    fi
     while [ "$_render" != "/" ]; do
       if [ "${_render%/}" != "$_render" ]; then
         _render="${_render%/}"
@@ -1533,8 +1582,34 @@ _state_dir_accessible() {
   return 0
 }
 
+_path_ancestors_searchable() {
+  local _p="$1" _depth="${2:-0}" _c _n _lt
+  [ "$_depth" -lt 8 ] || return 1
+  while [ "$_p" != "/" ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
+  case "$_p" in
+    /*|[A-Za-z]:|[A-Za-z]:/*) ;;
+    .) _p="$(pwd -L 2>/dev/null)" || return 1 ;;
+    *) _n="$(pwd -L 2>/dev/null)" || return 1; _p="${_n%/}/$_p" ;;
+  esac
+  while [ "$_p" != "/" ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
+  _c="$_p"
+  while :; do
+    case "$_c" in /|[A-Za-z]:|[A-Za-z]:/) break ;; esac
+    _n="$(dirname -- "$_c")"; [ "$_n" = "$_c" ] && break; _c="$_n"
+    if [ -d "$_c" ]; then [ -x "$_c" ]; return; fi
+    if [ -L "$_c" ]; then
+      _lt="$(_link_target_abs "$_c" 2>/dev/null || true)"
+      [ -n "$_lt" ] || return 1
+      _path_ancestors_searchable "$_lt" $(( _depth + 1 ))
+      return $?
+    fi
+    if [ -e "$_c" ]; then return 0; fi
+  done
+  return 0
+}
+
 _collect_registered_installs() {
-  local _reg_root _reg_file _rows _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts _rpid _rrender_key _row_key _start _lt _st
+  local _reg_root _reg_file _rows _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts _rpid _rdpid _rrdir_pid _cl_global_pid _cl_local_pid _rrender_key _row_key _start _lt _st _slabel _dest_only
   local -a _reg_seen=()
   _ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=(); _ALL_REG_RENDER=()
   _SURV_HOST=(); _SURV_SCOPE=(); _SURV_DEST=(); _SURV_ROOT=()
@@ -1542,6 +1617,11 @@ _collect_registered_installs() {
   _SURV_SRCPATH_REAL=(); _SURV_SRCPATH_ID=(); _SURV_SRCPATH_RAW=()
   _SURV_LINK_START=(); _SURV_LINK_END=(); _SURV_LINKS=()
   _REG_READ_ERRORS=""
+  _cl_global_pid="$(_path_id "$CLAUDE_SKILLS")"
+  _cl_local_pid=""
+  if [ -n "$_GIT_ROOT" ] && [ "$_GIT_REAL" != "$_HOME_REAL" ]; then
+    _cl_local_pid="$(_path_id "$_GIT_ROOT/.claude/skills")"
+  fi
   _collect_registry_roots
   if [ "$_REGISTRY_LOADED" -eq 0 ]; then
     for _reg_root in "${_REG_ROOTS[@]}"; do
@@ -1569,6 +1649,13 @@ _collect_registered_installs() {
     [ -n "$_rows" ] || continue
     while IFS='	' read -r _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts; do
       [ -n "$_rh" ] && [ -n "$_rr" ] && [ "$_rr" != "-" ] || continue
+      _slabel="$_rd"
+      [ -n "$_slabel" ] && [ "$_slabel" != "-" ] || _slabel="$_rr"
+      if ! _path_ancestors_searchable "$_rr" \
+         || { [ -n "$_rd" ] && [ "$_rd" != "-" ] && ! _path_ancestors_searchable "$_rd"; }; then
+        _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot verify registered $_rh install at $_slabel (permission denied)"$'\n'
+        continue
+      fi
       { [ -e "$_rr" ] || [ -L "$_rr" ]; } || continue
       _rpid="$(_path_id "$_rr")"
       _rrender_key="-"
@@ -1593,13 +1680,41 @@ _collect_registered_installs() {
       _reg_seen+=("$_row_key")
       _ALL_REG_HOST+=("$_rh"); _ALL_REG_SCOPE+=("$_rs"); _ALL_REG_DEST+=("$_rd"); _ALL_REG_ROOT+=("$_rr"); _ALL_REG_RENDER+=("$_rrender")
       if ! _in_list "$_rpid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then
-        _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1 "$_rrender"
+        _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1 "$_rrender" 1
+        if [ -n "$_INST_ACCESS_ERR" ]; then
+          _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot verify registered $_rh install at $_slabel ($_INST_ACCESS_ERR)"$'\n'
+        fi
         _start="${#_SURV_LINKS[@]}"
         for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do _SURV_LINKS+=("$_lt"); done
         _SURV_HOST+=("$_rh"); _SURV_SCOPE+=("$_rs"); _SURV_DEST+=("$_rd"); _SURV_ROOT+=("$_rr")
         _SURV_ROOT_REAL+=("$_INST_ROOT_REAL"); _SURV_ROOT_LOGICAL+=("$_INST_ROOT_LOGICAL")
         _SURV_SRCPATH_REAL+=("$_INST_SRCPATH_REAL"); _SURV_SRCPATH_ID+=("$_INST_SRCPATH_ID"); _SURV_SRCPATH_RAW+=("$_INST_SRCPATH_RAW")
         _SURV_LINK_START+=("$_start"); _SURV_LINK_END+=("${#_SURV_LINKS[@]}")
+      else
+        _dest_only=0
+        case "$_rh" in openclaw|hermes) ;; *)
+          if [ -n "$_rd" ] && [ "$_rd" != "-" ] && [ -d "$_rd" ]; then
+            _rdpid="$(_path_id "$_rd")"
+            _rrdir_pid="$(_path_id "$(dirname -- "$_rr")")"
+            if [ "$_rdpid" != "$_rrdir_pid" ] && [ "$_rdpid" != "$_cl_global_pid" ] && { [ -z "$_cl_local_pid" ] || [ "$_rdpid" != "$_cl_local_pid" ]; }; then
+              _dest_only=1
+            fi
+          fi
+        ;; esac
+        if [ "$_dest_only" -eq 1 ]; then
+          _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1 "$_rrender" 0
+          if [ -n "$_INST_ACCESS_ERR" ]; then
+            _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot verify registered $_rh install at $_slabel ($_INST_ACCESS_ERR)"$'\n'
+          fi
+          if [ "${#_INST_LINK_TARGETS[@]}" -gt 0 ]; then
+            _start="${#_SURV_LINKS[@]}"
+            for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do _SURV_LINKS+=("$_lt"); done
+            _SURV_HOST+=("$_rh"); _SURV_SCOPE+=("$_rs"); _SURV_DEST+=("$_rd"); _SURV_ROOT+=("$_rr")
+            _SURV_ROOT_REAL+=(""); _SURV_ROOT_LOGICAL+=("")
+            _SURV_SRCPATH_REAL+=(""); _SURV_SRCPATH_ID+=(""); _SURV_SRCPATH_RAW+=("")
+            _SURV_LINK_START+=("$_start"); _SURV_LINK_END+=("${#_SURV_LINKS[@]}")
+          fi
+        fi
       fi
     done <<EOF
 $_rows
@@ -1657,7 +1772,7 @@ _dep_root_is_mixed() {
     else
       case "$_host" in
         claude|openclaw|hermes)
-          if ! _claude_root_is_gstack "$_root" "$_scope"; then
+          if ! _in_list "$_rpid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"} && ! _claude_root_is_gstack "$_root" "$_scope"; then
             _DEP_MIXED_PATHS+=("$_root")
             _mixed=1
           fi
@@ -1932,7 +2047,7 @@ _check_target_against_survivors() {
         "${_SURV_SRCPATH_REAL[$_idx]}" "${_SURV_SRCPATH_ID[$_idx]}" "${_SURV_SRCPATH_RAW[$_idx]}" && _matched=1
     fi
     [ "$_matched" -eq 1 ] || continue
-    _dep_dedup="${_ctarget}	${_SURV_ROOT[$_idx]}"
+    _dep_dedup="${_ctarget}	${_SURV_DEST[$_idx]}	${_SURV_ROOT[$_idx]}"
     _in_list "$_dep_dedup" ${_DEP_REF_SEEN[@]+"${_DEP_REF_SEEN[@]}"} && continue
     _DEP_REF_SEEN+=("$_dep_dedup")
     _DEP_REF_KIND+=("$_ckind"); _DEP_REF_TARGET+=("$_ctarget")
@@ -2076,7 +2191,7 @@ _check_deletion_targets() {
   local -a _fix_parts=()
   local _fp _combined="" _reg_keep=""
   [ "$KEEP_STATE" -eq 1 ] && _reg_keep=" --keep-state"
-  [ "$_has_reg_err" -eq 1 ] && _fix_parts+=("fix permissions or symlink target for installs.tsv so gstack-uninstall can verify surviving registered installs, then re-run gstack-uninstall$_reg_keep")
+  [ "$_has_reg_err" -eq 1 ] && _fix_parts+=("fix permissions or symlink targets for installs.tsv and registered install paths so gstack-uninstall can verify surviving registered installs, then re-run gstack-uninstall$_reg_keep")
   [ "$_has_dep_refusal" -eq 1 ] && _fix_parts+=("$(_shared_dep_fix_line)")
   [ "$_has_kept_refusal" -eq 1 ] && _fix_parts+=("re-run with --keep-state, or relocate the state root outside the folder being deleted and re-run gstack-uninstall (docs: $_STATE_DOC)")
   [ "$_has_other_refusal" -eq 1 ] && _fix_parts+=("commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall")
@@ -2133,7 +2248,7 @@ _acquire_registry_locks() {
     if [ "$_lrc" -ne 0 ]; then
       _release_registry_locks
       echo "gstack-uninstall: refusing to continue: could not lock install registry under $_r" >&2
-      echo "fix: wait for the concurrent ./setup to finish (or fix permissions on $_r), then re-run gstack-uninstall" >&2
+      echo "fix: wait for the concurrent ./setup to finish (or fix permissions on $_r), then re-run gstack-uninstall$_lock_keep" >&2
       exit 2
     fi
     _LOCKED_REG_PATHS+=("$_lp")
