@@ -386,6 +386,18 @@ describe('Ember workflow commands & literal paths (workflows)', () => {
     expect(wf('npx ember build --environment=production').runsTests).toBe(false);
     expect(wf('npx ember test-helper').runsTests).toBe(false);
     expect(wf('echo "remember test"').runsTests).toBe(false);
+
+    // Quoted single-line YAML scalars (outline() preserves surrounding quotes)
+    const wfSingle = (runLine: string) =>
+      parseWorkflow(
+        'ci.yml',
+        ['name: CI', 'on: [push]', 'jobs:', '  win:', '    runs-on: windows-latest', '    steps:', `      - run: ${runLine}`, ''].join('\n'),
+        'linux',
+      )[0]!;
+    expect(wfSingle('"npx ember test"').runsTests).toBe(true);
+    expect(wfSingle("'ember exam'").runsTests).toBe(true);
+    expect(wfSingle('"npx ember test --path tests/unit/foo-test.js"').testFiles).toEqual(['tests/unit/foo-test.js']);
+    expect(wfSingle('"npx ember test-helper"').runsTests).toBe(false);
   });
 
   test('extracts Ember *-test.* literal paths while respecting cd, exclusions, and zero .gjs/.gts', () => {
