@@ -7,15 +7,17 @@
  * which blockers are open.
  */
 import { spawnSync } from './spawn-sync';
+import { ruledOn } from './gate-dispositions';
 import { deriveReviewStatus, readJsonl } from './headless-artifacts';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
-import { traceFinding } from './ruled-notes';
+import { readRuledNotes, traceFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, SECURITY_CATEGORIES } from './security-findings';
 
 type Row = Record<string, any>;
 type OutsideDiffProvider = () => ((path: string) => boolean) | undefined;
+type RuledResolver = (items: readonly Row[]) => ReadonlySet<string>;
 /** One entry of the loop summary's `open` list: a ledger id or fingerprint, or both. */
 export type OpenBlocker = string | { id: string; fingerprint: string };
 export interface TrailerClearing { id: string; commit: string; review: string }
@@ -27,6 +29,7 @@ const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);
 const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
+const RULABLE_ACTIONS = new Set(['open', 'skipped', 'noted', 'deferred']);
 const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 const DERIVED_COMPARE_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
 const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
@@ -164,12 +167,38 @@ const parseFindingToken = (v: unknown): string | null => {
   return trimmed.length > 0 ? trimmed : null;
 };
 
+const loadLiveRulings = (repoRoot: string, head: string): readonly RuledNote[] => {
+  try {
+    return readRuledNotes(repoRoot).filter(n => SHA.test(n.head) && ancestor(repoRoot, n.head, head));
+  } catch {
+    return [];
+  }
+};
+
+function isRuledByOwner(f: Row, ruledFps?: ReadonlySet<string>, derived = false): boolean {
+  if (!ruledFps?.size || isGateFinding(f) || typeof f.fingerprint !== 'string' || !ruledFps.has(f.fingerprint)) return false;
+  const act = parseFindingToken(f.action);
+  const disp = parseFindingToken(f.disposition);
+  const st = parseFindingToken(f.status);
+  if (act === null || disp === null || st === null) return false;
+  if (act) return RULABLE_ACTIONS.has(act) && (!disp || disp === 'open' || BELOW_FLOOR_ACTIONS.has(disp)) && (!st || st === 'open');
+  return derived && (((disp === 'open' || BELOW_FLOOR_ACTIONS.has(disp)) && (!st || st === 'open')) || (!disp && st === 'open'));
+}
+
 /** Pure inline open-finding check (keeps this module leaf-only, zero branch-review-starts import). */
-function isOpenFindingItem(f: Row, gateDispositions?: ReadonlySet<string>, getOutsideDiff?: OutsideDiffProvider): boolean {
+function isOpenFindingItem(
+  f: Row,
+  gateDispositions?: ReadonlySet<string>,
+  getOutsideDiff?: OutsideDiffProvider,
+  derived = false,
+  ruledFps?: ReadonlySet<string>,
+): boolean {
   const act = parseFindingToken(f.action);
   const disp = parseFindingToken(f.disposition);
   const st = parseFindingToken(f.status);
   if (act === null || disp === null || st === null) return true;
+  if (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean') return true;
+  if (isRuledByOwner(f, ruledFps, derived)) return false;
   if (act === 'open' || disp === 'open' || st === 'open') return true;
   if (isGateFinding(f)) {
     if (act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive'
@@ -178,13 +207,13 @@ function isOpenFindingItem(f: Row, gateDispositions?: ReadonlySet<string>, getOu
       && (!st || CLOSED_DERIVED.has(st))) return false;
     return true;
   }
-  if (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean') return true;
   if (f.action === 'deferred' && f.locus === 'outside' && f.scope === 'defer'
     && (!disp || disp === 'deferred') && (!st || st === 'deferred') && getOutsideDiff) {
     if (isVerifiedOutsideDeferred(f, getOutsideDiff())) return false;
   }
   const belowFloor = (f.blocking === false && f.severity === undefined)
     || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity));
+  if (!derived && !act && !belowFloor) return true;
   if (!act && !disp && !st) return !belowFloor;
   if (act && !CLOSED_ACTIONS.has(act) && !(BELOW_FLOOR_ACTIONS.has(act) && belowFloor)) return true;
   if (disp && !CLOSED_DERIVED.has(disp) && !(BELOW_FLOOR_ACTIONS.has(disp) && belowFloor)) return true;
@@ -203,7 +232,7 @@ function hasNumericUnfixedFindings(r: Row): boolean {
 }
 
 /** Fail-closed verification of a derived --findings file so autoplan dispositions cannot mask unfixed blockers. */
-function derivedFindingsOpenOrUnreadable(r: Row, getOutsideDiff?: OutsideDiffProvider): boolean {
+function derivedFindingsOpenOrUnreadable(r: Row, getOutsideDiff?: OutsideDiffProvider, resolveRuledFps?: RuledResolver): boolean {
   if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return true;
   let read: ReturnType<typeof readJsonl>;
   try { read = readJsonl(r.findings_file); }
@@ -217,10 +246,11 @@ function derivedFindingsOpenOrUnreadable(r: Row, getOutsideDiff?: OutsideDiffPro
     if (r[key] !== undefined && r[key] !== null && r[key] !== derived[key]) return true;
   }
   if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4(f.severity)).length) return true;
-  return stamped.some(f => isOpenFindingItem(f, undefined, getOutsideDiff));
+  const ruledFps = resolveRuledFps?.(stamped);
+  return stamped.some(f => isOpenFindingItem(f, undefined, getOutsideDiff, true, ruledFps));
 }
 
-function rowHasOpenBlocker(r: Row, getOutsideDiff?: OutsideDiffProvider): boolean {
+function rowHasOpenBlocker(r: Row, getOutsideDiff?: OutsideDiffProvider, resolveRuledFps?: RuledResolver): boolean {
   if (r.findings_unread) return true;
   if (r.findings !== undefined && r.findings !== null && typeof r.findings !== 'number' && !Array.isArray(r.findings)) return true;
   if (Array.isArray(r.findings) && r.findings.some((f: unknown) => !f || typeof f !== 'object' || Array.isArray(f))) return true;
@@ -229,21 +259,34 @@ function rowHasOpenBlocker(r: Row, getOutsideDiff?: OutsideDiffProvider): boolea
   const gateDisps = Array.isArray(r.gate_dispositions)
     ? new Set(r.gate_dispositions.filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0).map(d => d.trim()))
     : undefined;
-  if (findings.some(f => isOpenFindingItem(f, gateDisps, getOutsideDiff))) return true;
-  if (!isNonNegFinite(r.findings_open) || (typeof r.findings_open === 'number' && r.findings_open > 0)) return true;
+  const isDerived = r.status_source === 'derived';
+  const explicitlyZeroDerived = isDerived && r.issues_found === 0 && r.findings_total === 0
+    && isZeroCount(r.critical) && isZeroCount(r.findings_resolved);
+  if (explicitlyZeroDerived && findings.length > 0) return true;
+  if (!isNonNegFinite(r.findings_open)) return true;
   if (hasNumericUnfixedFindings(r)) return true;
   for (const v of [r.issues_found, r.critical, r.findings_total, r.findings_resolved, r.unresolved, r.critical_gaps, r.findings_fixed]) {
     if (!isNonNegFinite(v)) return true;
   }
-  if (Number(r.unresolved ?? 0) > 0 || Number(r.critical_gaps ?? 0) > 0) return true;
-  const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
-  if (st === 'issues_open') return true;
-  if (r.status_source === 'derived') {
-    const explicitlyZeroDerived = r.issues_found === 0 && r.findings_total === 0
-      && isZeroCount(r.critical) && isZeroCount(r.findings_resolved);
-    if (!explicitlyZeroDerived) return derivedFindingsOpenOrUnreadable(r, getOutsideDiff);
-    return st === 'issues_found';
+  if (isDerived && !explicitlyZeroDerived) {
+    if (findings.length > 0) {
+      const inlineRuled = typeof r.findings_from === 'string' && r.findings_from !== r.findings_file ? undefined : resolveRuledFps?.(findings);
+      if (findings.some(f => isOpenFindingItem(f, gateDisps, getOutsideDiff, true, inlineRuled))) return true;
+    }
+    return derivedFindingsOpenOrUnreadable(r, getOutsideDiff, resolveRuledFps);
   }
+  const ruledFps = ownFindings.length > 0 ? resolveRuledFps?.(ownFindings) : undefined;
+  if (findings.some(f => isOpenFindingItem(f, gateDisps, getOutsideDiff, false, ruledFps))) return true;
+  const ruledItems = ruledFps?.size
+    ? ownFindings.filter(f => isOpenFindingItem(f, gateDisps, getOutsideDiff, false) && isRuledByOwner(f, ruledFps, false))
+    : [];
+  const ruledCount = ruledItems.length;
+  const ruledCritCount = ruledItems.filter(f => isRank4(f.severity)).length;
+  if (typeof r.findings_open === 'number' && r.findings_open > ruledCount) return true;
+  if (Number(r.unresolved ?? 0) > ruledCount || Number(r.critical_gaps ?? 0) > ruledCritCount) return true;
+  const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+  if (st === 'issues_open' && ruledCount === 0) return true;
+  if (explicitlyZeroDerived) return st === 'issues_found';
   if (typeof r.findings === 'number') {
     if (typeof r.critical === 'number' && r.critical > 0) return true;
     const fixed = typeof r.findings_fixed === 'number' ? Math.min(r.findings_fixed, r.findings) : 0;
@@ -264,6 +307,7 @@ function hasOpenRowAtOrAfterReview(
   reviewIdx: number,
   head: string,
   outsideCheckerFor?: (commit?: string) => ((path: string) => boolean) | undefined,
+  liveRulings: readonly RuledNote[] = [],
 ): boolean {
   const reviewCommit = String(review.commit_full).toLowerCase();
   const reviewTree = typeof review.tree === 'string' ? review.tree.toLowerCase() : '';
@@ -320,7 +364,10 @@ function hasOpenRowAtOrAfterReview(
     if (isReviewOrFixCheck && !strictDescendant && !unanchoredLater && !isLater) return false;
     const allowOutside = reviewAllowsOutside && (other.review_scope === undefined || other.review_scope === 'frozen');
     const getOutsideDiff = allowOutside && outsideCheckerFor && c ? () => outsideCheckerFor(c) : undefined;
-    return rowHasOpenBlocker(other, getOutsideDiff);
+    const resolveRuledFps: RuledResolver | undefined = c && liveRulings.length
+      ? items => new Set(ruledOn(repoRoot, { ...other, commit_full: c, findings: items }, liveRulings).map(n => n.finding))
+      : undefined;
+    return rowHasOpenBlocker(other, getOutsideDiff, resolveRuledFps);
   });
 }
 
@@ -341,6 +388,7 @@ function cleanReviewOf(
   whole = false,
   extraCheck?: (review: Row) => boolean,
   outsideCheckerFor?: (commit?: string) => ((path: string) => boolean) | undefined,
+  liveRulings: readonly RuledNote[] = [],
 ): Row | undefined {
   const inRange = (from: unknown) =>
     from == null || (typeof from === 'string' && !from.trim().startsWith('-')
@@ -358,7 +406,7 @@ function cleanReviewOf(
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
     if (rowHasOpenBlocker(r, reviewOutsideDiff)) return false;
-    if (hasOpenRowAtOrAfterReview(repoRoot, rows, r, idx, head, outsideCheckerFor)) return false;
+    if (hasOpenRowAtOrAfterReview(repoRoot, rows, r, idx, head, outsideCheckerFor, liveRulings)) return false;
     return !extraCheck || extraCheck(r);
   });
 }
@@ -385,6 +433,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : [];
   });
   const outsideCheckerFor = makeOutsideDiffFactory(repoRoot, baseRef, head);
+  const liveRulings = loadLiveRulings(repoRoot, head);
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const raised = raisedBy(o.rows, b);
@@ -417,6 +466,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
         false,
         r => guardedFilesUnchanged(repoRoot, newest, r.commit_full as string, head, guardedPaths),
         outsideCheckerFor,
+        liveRulings,
       );
       if (review) return [{ id, commit: t.commit, review: review.commit_full as string }];
     }
@@ -439,6 +489,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
   if (!repoRoot || !baseRef || !SHA.test(String(o.head))) return [];
   const head = o.head;
   const outsideCheckerFor = makeOutsideDiffFactory(repoRoot, baseRef, head);
+  const liveRulings = loadLiveRulings(repoRoot, head);
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const m = /^(.+):([1-9]\d*):([^:\s]+)$/.exec(fp);
@@ -483,6 +534,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
         r => traceFinding(repoRoot, traceFp, newest, r.commit_full as string) === 'changed'
           && guardedFilesUnchanged(repoRoot, newest, r.commit_full as string, head, guardedPaths),
         outsideCheckerFor,
+        liveRulings,
       );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }
