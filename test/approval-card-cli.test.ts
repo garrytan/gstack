@@ -1,0 +1,463 @@
+/**
+ * CLI and isolated end-to-end integration tests for gstack-owner-brief card,
+ * --validate, --wire, overflow file security (0o600/0o700, symlink refusal),
+ * render --captain --json single-tap p1 cards, gstack-autoplan answer whole-gate
+ * roundtrips, and idempotent gstack-approvals recording (zero real Drive writes).
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { decisionRows, recHash, type GateList } from '../lib/gate-list';
+import { buildEli5 } from '../lib/captain-brief';
+import { validateWireCard, type ApprovalCardInput } from '../lib/approval-card';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const OWNER_BRIEF = path.join(ROOT, 'bin', 'gstack-owner-brief');
+const AUTOPLAN = path.join(ROOT, 'bin', 'gstack-autoplan');
+const APPROVALS = path.join(ROOT, 'bin', 'gstack-approvals');
+const SKILL_START = path.join(ROOT, 'bin', 'gstack-skill-start');
+
+const temps: string[] = [];
+afterAll(() => {
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function mkTmp(prefix: string): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  temps.push(d);
+  return d;
+}
+
+function isoEnv(base: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const state = path.join(base, 'state');
+  const approvals = path.join(base, 'approvals');
+  fs.mkdirSync(state, { recursive: true });
+  fs.mkdirSync(approvals, { recursive: true });
+  return {
+    ...process.env,
+    HOME: base,
+    GSTACK_HOME: state,
+    GSTACK_STATE_ROOT: state,
+    GSTACK_APPROVALS_DIR: approvals,
+    GSTACK_APPROVALS_MIRROR: '0',
+    GSTACK_PROJECT_SLUG: 'approval-card-fixture',
+    GSTACK_CAPY: '',
+    ...extra,
+  };
+}
+
+function runBun(binPath: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; input?: string }) {
+  const r = spawnSync('bun', [...bunIsolationArgs(), binPath, ...args], {
+    cwd: opts.cwd ?? ROOT,
+    env: opts.env,
+    input: opts.input,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  return {
+    status: r.status,
+    stdout: (r.stdout ?? '').replace(/\r\n/g, '\n'),
+    stderr: (r.stderr ?? '').replace(/\r\n/g, '\n'),
+  };
+}
+
+function sampleCard(overrides: Partial<ApprovalCardInput> = {}): ApprovalCardInput {
+  return {
+    schema_version: 1,
+    surface: 'captain',
+    key: 'cli-pick',
+    title: 'Pick rollout scope for Capy approval cards',
+    eli10: 'Mobile approval cards currently drop tradeoffs and fail over 4,000 characters. Pick whether to ship the lean fix now or wait.',
+    if_we_wait: 'Approvals keep landing as cramped text walls.',
+    recommendation: { label: 'Ship lean fix', why: 'Solves all six mobile defects now with zero template conflicts.' },
+    risk_reversibility: 'Low branch-local risk; reversible by reverting one PR.',
+    net: 'Fast clean rollout now vs delaying for bundled templates.',
+    recommended: 0,
+    options: [
+      {
+        label: 'Ship lean fix',
+        completeness: 8,
+        scope_tag: 'balanced',
+        accomplishes: 'Ships shared Capy card standard, validator, overflow guard, and one-tap plan cards.',
+        leaves_undone: 'Defers firewalled templates to PR 2.',
+        pro: 'Unblocks mobile approvals immediately with minimal blast radius.',
+        con: 'Requires one small follow-up PR later.',
+        effort: '2 hours AI',
+        cost: '$120 internal tokens',
+        risk: 'Low — isolated Capy surface',
+        reversible: 'Yes — single PR revert',
+      },
+      {
+        label: 'Rewrite everything',
+        completeness: 10,
+        scope_tag: 'boil the ocean',
+        accomplishes: 'Rewrites all Capy docs, CLI, and templates in one shot.',
+        leaves_undone: 'Nothing deferred, but collides with active template work.',
+        pro: 'One PR for every file.',
+        con: 'High merge-conflict and review cost.',
+        effort: '2 days AI',
+        cost: '$900 internal tokens',
+        risk: 'High — collides with active template PR',
+        reversible: 'Harder — touches 15+ files',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+const FULL_PLAN = [
+  '# Widget export reliability fix',
+  '',
+  '## ELI5',
+  '',
+  'Exports currently time out when a customer has more than ten thousand rows. We add streaming chunks so large exports finish smoothly without memory spikes.',
+  '',
+  '## Before → after',
+  '',
+  'Before: large exports hit memory limits and fail. After: exports stream row chunks steadily and finish under 256 MB.',
+  '',
+  '## Why it matters',
+  '',
+  'Every large account export currently fails and forces manual CSV pulls.',
+  '',
+  '## What caused this work',
+  '',
+  'Customer export timeout alerts on the nightly billing export.',
+  '',
+  '## Big decisions',
+  '',
+  '1. Stream chunks at 256 MB cap (recommended) vs raising container RAM.',
+  '',
+].join('\n');
+
+function initGitFixture(dir: string, env: NodeJS.ProcessEnv): void {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: dir, env, encoding: 'utf8', timeout: 15_000 });
+  expect(git(['init', '-b', 'fix/card-cli-fixture']).status).toBe(0);
+  expect(git(['config', 'user.name', 'Test User']).status).toBe(0);
+  expect(git(['config', 'user.email', 'test@example.com']).status).toBe(0);
+  fs.writeFileSync(path.join(dir, 'README.md'), '# fixture\n');
+  expect(git(['add', 'README.md']).status).toBe(0);
+  expect(git(['commit', '-m', 'seed']).status).toBe(0);
+}
+
+function makeAutoplanGateDir(base: string, opts: { extraApprovals?: number; planText?: string; willReopen?: boolean; answered?: boolean } = {}): string {
+  const dir = path.join(base, 'run');
+  fs.mkdirSync(dir, { recursive: true });
+  const planFile = path.join(dir, 'plan-active.md');
+  const planText = opts.planText ?? FULL_PLAN;
+  fs.writeFileSync(planFile, planText);
+  const eli5 = buildEli5(planText, planFile);
+  const extraCount = opts.extraApprovals ?? 4;
+  const items: GateList['items'] = [
+    ...Array.from({ length: extraCount }, (_, i) => ({
+      id: `uc${i + 1}`,
+      title: `Approval choice ${i + 1} for export chunking [c${i + 1}]`,
+      kind: 'approval' as const,
+      recommended: 'b',
+      phase: 'eng',
+      options: [
+        { key: 'a', text: 'keep your direction', changes_plan: false },
+        { key: 'b', text: 'accept the change', changes_plan: true },
+      ],
+    })),
+    {
+      id: 'p1',
+      title: 'Approve the plan "Widget export reliability fix"',
+      kind: 'approval',
+      recommended: 'b',
+      recommended_basis: 'both reviewers agreed on streaming chunks',
+      options: [
+        { key: 'a', text: 'approve as-is', changes_plan: false },
+        { key: 'b', text: 'approve with the recommended changes', changes_plan: true },
+        { key: 'c', text: 'ask questions' },
+        { key: 'd', text: 'send back for another review round' },
+        { key: 'e', text: 'reject' },
+      ],
+    },
+  ];
+  const gate: GateList = { schema_version: 1, run: 'autoplan-cli-fixture-20261215191000', gate_rev: 1, rec_hash_v: 2, eli5, items };
+  fs.writeFileSync(path.join(dir, 'gate.json'), JSON.stringify(gate, null, 2));
+  const rows = decisionRows(gate).map(r => opts.answered ? { ...r, status: 'decided', chosen: r.recommended, answered_at: '2026-12-15T19:15:00Z', owner_reply: 'do it' } : r);
+  fs.writeFileSync(path.join(dir, 'decisions.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'findings.jsonl'), '');
+  fs.writeFileSync(path.join(dir, 'ceo-consensus.json'), JSON.stringify({ phase: 'ceo', rows: [], disagreements: [], agreements: [] }));
+  fs.writeFileSync(path.join(dir, 'eng-consensus.json'), JSON.stringify({ phase: 'eng', rows: [], disagreements: [], agreements: [] }));
+  const ts = '2026-12-15T19:10:00Z';
+  const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+  fs.writeFileSync(path.join(dir, 'restore.md'), planText);
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({
+    schema_version: 1,
+    run: gate.run,
+    revision: 1,
+    out: dir,
+    status: opts.answered ? 'approved' : 'gate_pending',
+    gate_rev: 1,
+    gstack_version: version,
+    plan_source: planFile,
+    active_plan: planFile,
+    plan_file: planFile,
+    restore: path.join(dir, 'restore.md'),
+    scope: { ui: false, dx: false, docs_only: false },
+    phase_order: ['ceo', 'eng'],
+    phases: {
+      ceo: { closed_at: ts, native: { status: 'completed' }, outside: { status: 'completed' } },
+      eng: { closed_at: ts, native: { status: 'completed' }, outside: { status: 'completed' } },
+    },
+    outside_enabled: true,
+    attempt_counter: 4,
+    spend_cap_usd: null,
+    max_rounds: opts.willReopen ? 2 : 1,
+    artifacts: {},
+    created_at: ts,
+    updated_at: ts,
+    history: [{ phase: 'ceo', round: 1, status: 'closed' }, { phase: 'eng', round: 1, status: 'closed' }],
+  }));
+  return dir;
+}
+
+describe('gstack-owner-brief card CLI', () => {
+  test('formats valid captain and crew cards via file and stdin (-), and audits wire payloads read-only', () => {
+    const base = mkTmp('gstack-card-cli-');
+    const env = isoEnv(base);
+    const inFile = path.join(base, 'card.json');
+    fs.writeFileSync(inFile, JSON.stringify(sampleCard()));
+
+    const r1 = runBun(OWNER_BRIEF, ['card', '--in', inFile, '--surface', 'captain', '--json'], { env });
+    expect(r1.status, r1.stderr).toBe(0);
+    const out1 = JSON.parse(r1.stdout);
+    expect(out1.ok).toBe(true);
+    expect(out1.card_id).toMatch(/^card:[a-z-]+-h[a-z]{8}$/);
+    expect(out1.options).toHaveLength(2);
+
+    // Pipe rendered wire payload directly into --validate --wire via stdin '-'
+    const wirePayload = { title: out1.title, context: out1.context, options: out1.options, recommended: out1.recommended, key: out1.key };
+    const rWire = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--validate', '--wire', '--json'], {
+      env,
+      input: JSON.stringify(wirePayload),
+    });
+    expect(rWire.status, rWire.stderr).toBe(0);
+    expect(JSON.parse(rWire.stdout).ok).toBe(true);
+
+    // Reject a cramped legacy 1-line wire payload
+    const badWire = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--validate', '--wire', '--json'], {
+      env,
+      input: JSON.stringify({
+        title: 'Quick pick',
+        key: 'pick',
+        context: 'A: hit problem at gate_rev 2. Option 1 or 2?',
+        options: [{ label: 'One', does: 'Run **bold** now.' }, { label: 'Two', does: 'Skip.' }],
+        recommended: 0,
+      }),
+    });
+    expect(badWire.status).toBe(1);
+    expect(badWire.stderr).toContain('APPROVAL_CARD_INVALID');
+
+    // Crew surface accepts key-less input and refuses key
+    const crewCard = sampleCard({ surface: 'crew', key: undefined });
+    const rCrew = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'crew', '--json'], { env, input: JSON.stringify(crewCard) });
+    expect(rCrew.status, rCrew.stderr).toBe(0);
+    const badCrew = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'crew', '--json'], { env, input: JSON.stringify(sampleCard({ surface: 'crew', key: 'bad' })) });
+    expect(badCrew.status).toBe(1);
+    expect(badCrew.stderr).toContain('APPROVAL_CARD_INVALID');
+  });
+
+  test('sequential flag parser rejects unknown flags, option-like values, and >1 MiB stdin', () => {
+    const base = mkTmp('gstack-card-flags-');
+    const env = isoEnv(base);
+    expect(runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--bogus'], { env, input: '{}' }).status).toBe(2);
+    expect(runBun(OWNER_BRIEF, ['card', '--in', '--json', '--surface', 'captain'], { env }).status).toBe(2);
+    expect(runBun(OWNER_BRIEF, ['card', '--in', '-'], { env, input: '{}' }).status).toBe(2);
+    const huge = JSON.stringify({ pad: 'x'.repeat(1024 * 1024 + 64) });
+    const oversize = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain'], { env, input: huge });
+    expect(oversize.status).toBe(2);
+    expect(oversize.stderr).toContain('exceeds');
+  });
+
+  test('overflow writes 0o600 detail inside 0o700 dir, refuses missing --overflow-dir, refuses secrets & symlinks, and stays read-only under --validate', () => {
+    const base = mkTmp('gstack-card-ovf-cli-');
+    const env = isoEnv(base);
+    const longDetail = Array.from({ length: 120 }, (_, i) => `Supporting detail row ${i + 1}: extra context for attachment.`).join('\n');
+    const ovfCard = sampleCard({ supporting_detail: longDetail });
+
+    // Without --overflow-dir, formatting refuses instead of writing /tmp or cwd
+    const noDir = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--json'], { env, input: JSON.stringify(ovfCard) });
+    expect(noDir.status).toBe(1);
+    expect(noDir.stderr).toContain('APPROVAL_CARD_INVALID');
+
+    // --validate never writes to disk even when --overflow-dir is provided
+    const ovfDir = path.join(base, 'overflow');
+    const val = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', ovfDir, '--validate', '--json'], {
+      env,
+      input: JSON.stringify(ovfCard),
+    });
+    expect(val.status, val.stderr).toBe(0);
+    const valJson = JSON.parse(val.stdout);
+    expect(valJson.overflowed).toBe(true);
+    expect(valJson.needs_write).toBe(true);
+    expect(valJson.files).toEqual([]);
+    expect(fs.existsSync(ovfDir)).toBe(false);
+
+    // Formatting with explicit --overflow-dir writes the 0o600 file in 0o700 dir and keeps all option tradeoffs inline
+    const wr = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', ovfDir, '--json'], {
+      env,
+      input: JSON.stringify(ovfCard),
+    });
+    expect(wr.status, wr.stderr).toBe(0);
+    const wrJson = JSON.parse(wr.stdout);
+    expect(wrJson.overflowed).toBe(true);
+    expect(wrJson.files).toHaveLength(1);
+    expect(fs.existsSync(wrJson.files[0])).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(ovfDir).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(wrJson.files[0]).mode & 0o777).toBe(0o600);
+      // Symlinked --overflow-dir must be refused
+      const linkDir = path.join(base, 'sym-overflow');
+      fs.symlinkSync(ovfDir, linkDir);
+      const symRes = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', linkDir, '--json'], {
+        env,
+        input: JSON.stringify(ovfCard),
+      });
+      expect(symRes.status).toBe(1);
+      expect(symRes.stderr).toContain('APPROVAL_CARD_INVALID');
+    }
+
+    // Secret in supporting_detail refuses with APPROVAL_CARD_SECRET and writes zero files
+    const secDir = path.join(base, 'secret-overflow');
+    const syntheticStripe = ['sk', 'live', '51AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('_');
+    const secCard = sampleCard({ supporting_detail: `${longDetail}\n${syntheticStripe}` });
+    const secRes = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', secDir, '--json'], {
+      env,
+      input: JSON.stringify(secCard),
+    });
+    expect(secRes.status).toBe(1);
+    expect(secRes.stderr).toContain('APPROVAL_CARD_SECRET');
+    expect(fs.existsSync(secDir)).toBe(false);
+  });
+});
+
+describe('isolated /autoplan render --captain --json and full answer/approval roundtrip (zero real votes)', () => {
+  test('read-only --json emits single-tap p1 card; --write materializes overflow; every button resolves gate via gstack-autoplan answer and imports cleanly', () => {
+    const base = mkTmp('gstack-card-e2e-');
+    const env = isoEnv(base);
+    initGitFixture(base, env);
+    const longPlan = FULL_PLAN.replace(
+      '1. Stream chunks at 256 MB cap (recommended) vs raising container RAM.',
+      Array.from({ length: 20 }, (_, i) => `${i + 1}. Decision note ${i + 1}: additional detailed reasoning explaining streaming chunk tradeoffs for large exports.`).join('\n'),
+    );
+    const out = makeAutoplanGateDir(base, { extraApprovals: 35, planText: longPlan });
+
+    // 1. Read-only --json emits 1 card, leaves files: [] + needs_write: true on overflow, writes ZERO files to out!
+    const beforeFiles = fs.readdirSync(out).sort();
+    const ro = runBun(OWNER_BRIEF, ['render', '--captain', '--out', out, '--json'], { cwd: base, env });
+    expect(ro.status, ro.stderr).toBe(0);
+    expect(fs.readdirSync(out).sort()).toEqual(beforeFiles);
+    const roJson = JSON.parse(ro.stdout);
+    expect(roJson.cards).toHaveLength(1);
+    const card = roJson.cards[0];
+    expect(validateWireCard(card, { surface: 'captain' }).ok).toBe(true);
+    expect(card.overflowed).toBe(true);
+    expect(card.files).toEqual([]);
+    expect(card.needs_write).toBe(true);
+    expect(card.overflow_content).toContain('Decision note 20');
+    expect(card.overflow_content).toContain('Approval choice 35');
+
+    // 2. With --write, overflow file and captain-brief.md are written inside out
+    const wr = runBun(OWNER_BRIEF, ['render', '--captain', '--out', out, '--json', '--write'], { cwd: base, env });
+    expect(wr.status, wr.stderr).toBe(0);
+    const wrJson = JSON.parse(wr.stdout);
+    expect(wrJson.overflow_files).toHaveLength(1);
+    expect(wrJson.cards[0].needs_write).toBe(false);
+    expect(fs.existsSync(wrJson.overflow_files[0])).toBe(true);
+
+    // 3. Every single-tap button token resolves ALL 7 approval items cleanly via gstack-autoplan answer (never GATE_PENDING!)
+    const expectedOutcomes: Record<string, RegExp> = {
+      'rec': /^AMEND_PENDING: 35 accepted change\(s\)/m,
+      'as-is': /^APPROVED: gate_rev=1/m,
+      'as-is except p1d': /^REOPENED:/m,
+      'as-is except p1e': /^REJECTED:/m,
+    };
+    for (const opt of card.options) {
+      const copy = path.join(base, `run-${opt.token.replace(/\s+/g, '_')}`);
+      fs.cpSync(out, copy, { recursive: true });
+      const ans = runBun(AUTOPLAN, [
+        'answer', '--out', copy, '--gate-rev', '1', '--reply', opt.token,
+        '--rec-hash', roJson.rec_hash, '--by', 'agent:fixture', '--owner-reply', `Owner clicked ${opt.label}`,
+      ], { cwd: base, env });
+      expect(ans.stdout, `token ${opt.token} stderr=${ans.stderr}`).not.toContain('GATE_PENDING:');
+      expect(ans.stdout, `token ${opt.token} stderr=${ans.stderr}`).toMatch(expectedOutcomes[opt.token]!);
+    }
+
+    // 4. Import approved run into isolated gstack-approvals + verify idempotent card_id manual row across UTC date
+    const asIsCopy = path.join(base, 'run-as-is');
+    const imp = runBun(APPROVALS, ['import', '--autoplan', asIsCopy, '--by', 'Owner'], { cwd: base, env });
+    expect(imp.status, imp.stderr).toBe(0);
+    expect(imp.stdout).toContain('APPROVAL_IMPORTED:');
+
+    const add1 = runBun(APPROVALS, [
+      'add', '--date', '2026-12-15', '--source', card.card_id,
+      '--ask', `Approve ${card.title}`, '--words', 'Approve + fixes',
+      '--by', 'Owner', '--scope', 'fixture card standard proof',
+    ], { cwd: base, env });
+    expect(add1.status, add1.stderr).toBe(0);
+    const add2 = runBun(APPROVALS, [
+      'add', '--date', '2026-12-15', '--source', card.card_id,
+      '--ask', `Approve ${card.title}`, '--words', 'Approve + fixes',
+      '--by', 'Owner', '--scope', 'fixture card standard proof',
+    ], { cwd: base, env });
+    expect(add2.status, add2.stderr).toBe(0);
+    expect(add2.stdout).toContain('(already present)');
+
+    // 5. Cancellation (never answering) leaves zero approval rows on a fresh branch
+    const freshRepo = mkTmp('gstack-card-cancel-');
+    const freshEnv = isoEnv(freshRepo);
+    initGitFixture(freshRepo, freshEnv);
+    const rendered = runBun(APPROVALS, ['render'], { cwd: freshRepo, env: freshEnv });
+    expect(rendered.stdout).toContain('No approvals recorded');
+  });
+
+  test('refusal gates on render --captain --json emit cards: [] with exact exit codes', () => {
+    const base = mkTmp('gstack-card-refusals-');
+    const env = isoEnv(base);
+
+    // Held (CAPTAIN_BRIEF_WILL_REOPEN) -> exit 1, cards: [], brief: null
+    const heldDir = makeAutoplanGateDir(path.join(base, 'held'), { willReopen: true });
+    const held = runBun(OWNER_BRIEF, ['render', '--captain', '--out', heldDir, '--json'], { env });
+    expect(held.status).toBe(1);
+    expect(held.stderr).toContain('CAPTAIN_BRIEF_WILL_REOPEN');
+    const heldJson = JSON.parse(held.stdout);
+    expect(heldJson.cards).toEqual([]);
+    expect(heldJson.brief).toBeNull();
+
+    // Incomplete without --allow-incomplete -> exit 1, cards: []
+    const incDir = makeAutoplanGateDir(path.join(base, 'inc'), { planText: '# Minimal\n\n## ELI5\n\nShort summary.\n' });
+    const incFail = runBun(OWNER_BRIEF, ['render', '--captain', '--out', incDir, '--json'], { env });
+    expect(incFail.status).toBe(1);
+    expect(incFail.stderr).toContain('CAPTAIN_BRIEF_INCOMPLETE');
+    expect(JSON.parse(incFail.stdout).cards).toEqual([]);
+
+    // Incomplete WITH --allow-incomplete -> exit 0, cards: []
+    const incOk = runBun(OWNER_BRIEF, ['render', '--captain', '--out', incDir, '--allow-incomplete', '--json'], { env });
+    expect(incOk.status).toBe(0);
+    expect(JSON.parse(incOk.stdout).cards).toEqual([]);
+
+    // Already answered -> exit 0, cards: []
+    const ansDir = makeAutoplanGateDir(path.join(base, 'ans'), { answered: true });
+    const ans = runBun(OWNER_BRIEF, ['render', '--captain', '--out', ansDir, '--json'], { env });
+    expect(ans.status, ans.stderr).toBe(0);
+    expect(JSON.parse(ans.stdout).cards).toEqual([]);
+  });
+
+  test('runtime bin/gstack-skill-start capy-asks emits ELI10 card guidance under GSTACK_CAPY=1', () => {
+    const base = mkTmp('gstack-card-start-');
+    const env = isoEnv(base, { GSTACK_CAPY: '1', GSTACK_CAPY_ASKS: '1' });
+    fs.writeFileSync(path.join(base, 'state', 'config.yaml'), 'update_check: false\n');
+    const r = spawnSync('bash', [SKILL_START, '--skill', 'ship'], { cwd: base, env, encoding: 'utf8', timeout: 30_000 });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('native ELI10 Capy decision card');
+    expect(r.stdout).toContain('gstack-owner-brief card');
+    expect(r.stdout).toContain('never double-prompt the person');
+  });
+});

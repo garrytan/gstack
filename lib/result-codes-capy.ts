@@ -10,6 +10,21 @@
 import type { ResultCode } from './result-codes';
 
 export const CAPY_RESULT_CODES = {
+  APPROVAL_CARD_INVALID: {
+    anchor: 'approval-card-invalid', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a Capy approval card input or wire payload failed schema, surface, ELI10 required-field, shorthand, or overflow-path validation',
+    fix: 'fix every named field or surface issue (captain requires key; crew forbids key; title <=80, context <=4000, 2-4 options with 1-3 word unique labels and plain-text does; explicit --overflow-dir when overflowing) and rerun gstack-owner-brief card',
+  },
+  APPROVAL_CARD_SECRET: {
+    anchor: 'approval-card-secret', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a field of the approval card or its supporting detail matched the secret scanner (HIGH/MEDIUM or oversize), so nothing was emitted or written',
+    fix: 'remove or replace the secret value in the named field and rerun; the refusal names only the field and rule id, never the matched text',
+  },
+  APPROVAL_CARD_OVERFLOW_UNBOUNDED: {
+    anchor: 'approval-card-overflow-unbounded', doc: 'crew/docs/troubleshooting.md',
+    summary: 'the mandatory inline decision floor (every option\'s cost, risk, reversibility, consequence, pros/cons, and completeness) exceeds Capy\'s 4,000-char card limit on its own',
+    fix: 'shorten the inline option copy and move narrative background into supporting_detail so cost, risk, reversibility, and consequences stay inline above the buttons without truncation',
+  },
   APPROVAL_RECORD_INVALID: {
     anchor: 'approval-record-invalid', doc: 'crew/docs/troubleshooting.md',
     summary: 'an approval row is missing a required field, holds a value outside its enum, or exceeds a length cap',

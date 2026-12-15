@@ -160,6 +160,44 @@ the run is reviewing it) and render again. For a missing lettered choice, revise
 so the gate is rebuilt from the current plan. `--allow-incomplete` exits 0 for a preview,
 but the text still says it is not ready.
 
+<a id="approval-card-invalid"></a>
+### `gstack-owner-brief card: ... (APPROVAL_CARD_INVALID)`
+
+**Meaning.** The structured approval-card input or `--wire` payload failed validation: missing
+required ELI10 decision fields (plain-English stakes, wait impact, recommendation, per-option
+pros/cons, completeness score or `N/A`, effort/cost, risk/reversibility, leaves-undone, net
+tradeoff), invalid surface/key rules (`captain` requires `key`; `crew` forbids `key`), host
+schema limits (`title <= 80`, `context <= 4000`, 2-4 options, 1-3 word unique labels, plain-text
+`does`), leaked internal tokens (`gate_rev`, `rec_hash`, run ids), or an unsafe/missing
+`--overflow-dir` when writing overflow details. Exit 1.
+
+**Fix.** Fix the listed issues in the card payload and rerun `gstack-owner-brief card`. When a
+card exceeds 4,000 characters and needs to write its supporting detail file, pass an explicit
+writable `--overflow-dir <dir>` (never a symlink, `/tmp`, or implicit cwd).
+
+<a id="approval-card-secret"></a>
+### `gstack-owner-brief card: ... (APPROVAL_CARD_SECRET)`
+
+**Meaning.** A field of the approval card (including `supporting_detail`) matched the secret
+scanner at HIGH/MEDIUM severity or hit the scanner size cap. Nothing was emitted or written to
+disk. Exit 1.
+
+**Fix.** Remove or redact the secret from the named field and rerun. The refusal names only the
+field and scanner rule id, never the matched value.
+
+<a id="approval-card-overflow-unbounded"></a>
+### `gstack-owner-brief card: ... (APPROVAL_CARD_OVERFLOW_UNBOUNDED)`
+
+**Meaning.** Even after moving all optional `supporting_detail` out to an attached file, the
+mandatory inline decision floor (plain-English stakes, wait impact, recommendation, and every
+option's pros/cons, completeness, effort/cost, risk, reversibility, and consequences) exceeds
+Capy's 4,000-character card limit. gstack refuses rather than truncating decision-critical facts
+above the buttons. Exit 1.
+
+**Fix.** Tighten the per-option copy so every option's cost, risk, reversibility, and consequence
+fit cleanly above the buttons under 4,000 characters, and move narrative background or long lists
+into `supporting_detail`.
+
 <a id="captain-brief-will-reopen"></a>
 ### `gstack-owner-brief render --captain: ... (CAPTAIN_BRIEF_WILL_REOPEN)`
 

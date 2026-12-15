@@ -728,7 +728,7 @@ describe('dropped requests: anything the owner asked for that the plan leaves ou
     expect(page).toContain("### What it won't do yet\n\n- No Android build\n");
     expect(page).not.toContain('Asked for:');
     const captain = renderCaptainBrief({ gate: list, decisions: decisionRows(list), findings: [], run: { status: 'gate_pending', active_plan: state.active_plan } }, { outDir: state.out });
-    expect(captain.text).toMatch(/^- [A-Z]: You asked for a weekly summary email, which this plan leaves out\. We could: 1\) build it in this version \(size not stated\); 2\) leave it out for now\. Recommendation: build it in this version \(size not stated\) \(changes the plan\)/m);
+    expect(captain.text).toMatch(/^- [A-Z]: You asked for a weekly summary email, which this plan leaves out\.[\s\S]*?  - Options: 1\) build it in this version \(size not stated\); 2\) leave it out for now\.[\s\S]*?  - Recommendation: build it in this version \(size not stated\) \(changes the plan\)/m);
     expect(captain.missing.filter(m => m.startsWith('a lettered choice'))).toEqual([]);
   });
 

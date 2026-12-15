@@ -940,20 +940,34 @@ body in this shape on Capy; the controller's merge report shows the key image in
 
 ## The ask format
 
-Every ask to the owner, from a plan gate to a merge question to the digest, is written so a
-five-year-old could follow it: the Captain's name, then one lettered line per decision, with
-letters unique across the list.
+Every decision ask to the owner defaults to a **native ELI10 Capy decision card** (full contract
+and CLI in [capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md), *ELI10 decision
+cards*): plain English a 10-year-old can follow on mobile without opening tickets or transcripts,
+naming what we are deciding and why it matters, what you recommend and why (option 1), what each
+option accomplishes and leaves undone, per-option `✅` pros and `❌` cons, `X/10` completeness
+scoring flagging boil-the-ocean (noting 10/10 can still be wrong when the last 30% costs 10x as
+much; `N/A` when options differ in kind), effort/cost, risk/reversibility, and what happens if
+we wait. Format and check freeform cards with
+`gstack-owner-brief card --in <json|-> --surface captain|crew [--overflow-dir <dir>] [--validate] [--wire] [--json]`,
+and render single-tap `/autoplan` gates with `gstack-owner-brief render --captain --out <dir> --json`
+(offloading `supporting_detail` past 4,000 chars while keeping cost, risk, reversibility, and
+consequences inline above the buttons). Crew threads route through their Captain (`--surface crew`,
+no `key`) and never double-prompt the owner.
+
+When rendering a multi-choice text brief or digest list alongside a card, use phone-readable
+multi-line ELI10 blocks under the Captain's name with unique letters (`A..Z, AA..`, read in any
+case):
 
 ```text
 <Captain name>
-- A: <code> hit problem <p>, which happens when <h>. We could fix it in these ways: 1) <x>; 2) <y>; 3) <z>. Recommendation: <x> because <why>. A1 to take recommendation.
-- B: …
+- A: <plain-English decision>.
+  - Options: 1) <recommended option>; 2) <alternate>; 3) <hold>.
+  - Recommendation: <recommended option> (why: <plain reason>). A1 to take recommendation.
 ```
 
-The recommendation is always option 1. "do it" takes every recommendation in the last
-list; a named option ("A2") takes that option instead. Past Z the letters go on AA, AB
-and so on, like spreadsheet columns, and are read in any case. `<code>` is the issue, PR or thread
-the decision is about. An ask that cannot be put this way is not ready to send.
+The recommendation is always option 1. "do it" takes every recommendation in the list; a named
+option ("A2") takes that option instead. An ask that cannot be explained in plain English with
+honest tradeoffs is not ready to send.
 
 Letters repeat across asks, so each ask's reply line starts with its choice id
 (`ui-craft-7f2a: do it`, `ui-craft-7f2a: A2`); a line carrying another ask's id is refused,

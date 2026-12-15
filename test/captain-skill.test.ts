@@ -9,6 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { registerApprovalCardStandardTests } from './helpers/approval-card-standard';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -234,3 +235,5 @@ describe('/captain skill', () => {
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
 });
+
+registerApprovalCardStandardTests();

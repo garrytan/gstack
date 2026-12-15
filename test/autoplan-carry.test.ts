@@ -199,7 +199,9 @@ describe('carry-forward', () => {
     expect(carried.by).toBe('Garry (words from gate_rev 1, relayed by agent:gstack-minder), carried forward by gstack-autoplan');
     const loaded = loadBriefInputs(s.out);
     if ('error' in loaded) throw new Error(String(loaded.error));
-    expect(renderCaptainBrief(loaded.inputs, { outDir: s.out }).text).toContain('**Nothing pending.** Carried forward from gate_rev 1: approved as reviewed under the owner\'s words “Garry: Do it”');
+    const carriedBrief = renderCaptainBrief(loaded.inputs, { outDir: s.out }).text;
+    expect(carriedBrief).toContain('**Nothing pending.** Carried forward from an earlier review round: approved as reviewed under the owner\'s words “Garry: Do it”');
+    expect(carriedBrief.split('\n---\n')[0]).not.toContain('gate_rev');
   });
 
   test('--no-carry-forward: the second gate goes to the owner', () => {

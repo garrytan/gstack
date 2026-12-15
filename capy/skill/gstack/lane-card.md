@@ -22,7 +22,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 ## Plan, approve, ship
 
 - New functionality gets a lean `/autoplan` (`--kind feature`) right after the check. Bug fixes skip plan review (`--kind fix`) with a repro on main or a failing test first. Exempt: read-only work, daily flaky repairs, slot stamps, CHANGELOG-only resolves, cap re-pins under a written grant, S1 emergencies, and fixes from an audited problem list.
-- Send the gate to the Captain as `gstack-owner-brief render --captain --out <run dir>`, whole. Build only after the owner's word is answered into the run and it reports `APPROVED`, then `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
+- Relay the gate via `gstack-owner-brief render --captain --out <run dir> --json` (ELI10 card). Build only after `APPROVED`, then `gstack-approvals import --autoplan <run dir> --by "<owner>"`.
 - One integration owner per unit of work. Overlap early-push CI, review, and host prep; bind checks, reviews, and `SHIP_RECEIPT: pr=<n> head=<head>` to exact commit/tree/head SHAs (later push needs new /gstack-ship).
 - Run /gstack-ship in this thread (`ship/DRIVER.md`), with its reviewers as your subagents, never in a subagent of its own. After the receipt, read the PR's checks and comments once and run `gstack-ship-queue ready`.
 - Never merge. The controller merges on a recorded standing approval.
@@ -31,7 +31,7 @@ For a crew lane (a thread under a Captain). Read this once `gstack: ok <revision
 
 ## Under a Captain
 
-- Asks go to the Captain as a needs-you report, never to the person. Cite a standing approval instead of asking again.
+- Send ELI10 asks (`gstack-owner-brief card --surface crew`) to the Captain as needs-you, never the person. Cite standing approvals.
 - Owner-only asks: product/UX/behaviour, owner-set caps/restrictions, external spend, access/credentials, anything published outside the repo, eval thresholds/eval gate budgets/trials/kinds, closing owner's issue/PR, destructive. Audit receipts, prior findings, and CI first; route routine caps to Captain (share gaps to orchestrator), never an owner picker. Triage outside issues/PRs; ask in doubt.
 - Record answers with `gstack-approvals add` or `gstack-approvals import`; `gstack-approvals render` prints the report/PR table. Full guide: [captain.md](captain.md).
 
