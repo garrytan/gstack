@@ -59,9 +59,19 @@ function writeJournal(file: string, j: Journal): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
+function inlineIsolationEnv(cmd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const re = new RegExp(`(?:^|[;&|]\\s*|\\bexport\\s+)${ISOLATION_ENV_VAR}=(?:'([^']*)'|"([^"]*)"|([^\\s;|&)'"]+))`, 'g');
+  let last: string | undefined;
+  for (const m of cmd.matchAll(re)) {
+    const prefix = cmd.slice(0, m.index ?? 0);
+    if ((prefix.match(/'/g)?.length ?? 0) % 2 === 1 || (prefix.match(/"/g)?.length ?? 0) % 2 === 1) continue;
+    last = m[1] ?? m[2] ?? m[3];
+  }
+  return last === undefined ? env : { ...env, [ISOLATION_ENV_VAR]: last };
+}
+
 function stepFivePin(cwd: string, env: NodeJS.ProcessEnv = process.env, cmd = ''): string | undefined {
-  const cmdEnvMatch = new RegExp(`(?:^|\\s)${ISOLATION_ENV_VAR}=(\\S+)`).exec(cmd);
-  const effectiveEnv = cmdEnvMatch ? { ...env, [ISOLATION_ENV_VAR]: cmdEnvMatch[1]!.replace(/^['"]|['"]$/g, '') } : env;
+  const effectiveEnv = inlineIsolationEnv(cmd, env);
   const isoMode = resolveIsolationMode(/(?:^|\s)--isolate-tests(?=\s|$)/.test(cmd), effectiveEnv);
   if (!isoMode.ok) return;
   const root = gitToplevel(cwd);

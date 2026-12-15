@@ -108,7 +108,7 @@ import { carriedFromLine, findCarry, laneMapping, mappingCoverage, perFileComman
 import { DEFAULT_MAX_AGE_HOURS, rerunByRun, rerunMarker, runChanged } from "../lib/run-evidence";
 import { isConfigUnavailable, loadConfigFromBase } from "../lib/pregate/config";
 import { buildRunCheck } from "../lib/pregate/run-check";
-import { buildIsolatedArgv, cleanupActiveSandboxes, createIsolatedChildHandle, createSandbox, isolatedProbeEnv, resolveAndPreflightIsolation, resolveIsolationMode, resolveRealBun, type IsolatedChildHandle, type IsolationSandbox } from "../lib/pregate/isolation";
+import { buildIsolatedArgv, cleanupActiveSandboxes, createIsolatedChildHandle, createSandbox, probeIsolatedRuntimeVersions, resolveAndPreflightIsolation, resolveIsolationMode, type IsolatedChildHandle, type IsolationConfig, type IsolationSandbox } from "../lib/pregate/isolation";
 import { readTestLaneExceptions, testLaneExceptionText, type BoundLaneException } from "../lib/test-lane-exception";
 
 const BIN_DIR = dirname(Bun.fileURLToPath(import.meta.url));
@@ -499,7 +499,8 @@ async function cmdRun(argv: string[]): Promise<number> {
   } catch (e: any) {
     warn(`ledger setup failed (${e?.message ?? e}) — result will not be recorded`);
   }
-  if (reuse && paths && reused(paths.file, label, cmdSha, reuseMaxAge, iso.enabled)) return 0;
+  const isoConfig = iso.enabled ? iso.config : undefined;
+  if (reuse && paths && reused(paths.file, label, cmdSha, reuseMaxAge, iso.enabled, isoConfig)) return 0;
   const log = paths ? openLog(paths.logsDir, label, cmdSha) : undefined;
 
   // Fingerprint the content BEFORE the child runs: a working-tree edit made
@@ -575,7 +576,7 @@ async function cmdRun(argv: string[]): Promise<number> {
     // Spawn failure (ENOENT on argv-direct form): record exit 127, propagate 127.
     exitCode = 127;
     warn(`spawn failed: ${e?.message ?? e}`);
-    record(paths, log?.path, label, commandString, cmdSha, exitCode, started, wtreeBefore, "unknown", iso.enabled);
+    record(paths, log?.path, label, commandString, cmdSha, exitCode, started, wtreeBefore, "unknown", iso.enabled, isoConfig);
     return exitCode;
   }
 
@@ -689,7 +690,7 @@ async function cmdRun(argv: string[]): Promise<number> {
   } catch (e: any) {
     warn(`tests_ran parse failed (${e?.message ?? e}) — recorded as unknown; the command result stands`);
   }
-  record(paths, log?.path, label, commandString, cmdSha, exitCode, started, wtreeBefore, testsRan, iso.enabled);
+  record(paths, log?.path, label, commandString, cmdSha, exitCode, started, wtreeBefore, testsRan, iso.enabled, isoConfig);
   return exitCode;
 }
 
@@ -704,6 +705,7 @@ function record(
   wtreeBefore: string | undefined,
   testsRan: number | "unknown" = "unknown",
   isolated = false,
+  isoConfig?: IsolationConfig,
 ): void {
   if (!paths) return;
   try {
@@ -730,7 +732,8 @@ function record(
       const wtreeAfter = currentWtree();
       if (wtreeBefore && wtreeAfter && wtreeBefore === wtreeAfter) {
         rec.wtree = wtreeAfter;
-        rec.identity = identityDigest(isolated);
+        const id = identityDigest(isolated, isoConfig);
+        if (id) rec.identity = id;
       } else if (wtreeBefore || wtreeAfter) {
         const changed = wtreeBefore && wtreeAfter ? (git(["diff", "--name-only", wtreeBefore, wtreeAfter]) ?? "").split("\n").map((s) => s.trim()).filter(Boolean) : [];
         if (changed.length) rec.wtree_changed = changed.slice(0, 5);
@@ -755,25 +758,28 @@ function record(
  * sha256 of the runtime a lane ran under: the bun and node on PATH, OS, architecture and runner image. The lockfiles and
  * pins the execution identity also names (lib/evidence-bundle.ts) are working-tree content, so the fingerprint binds them.
  */
-function identityDigest(isolated = false): string {
-  const probeEnv = isolated ? isolatedProbeEnv(process.env) : process.env;
-  const version = (b: string, env: NodeJS.ProcessEnv = probeEnv) => {
-    const r = spawnSync(b, ["--version"], { encoding: "utf-8", timeout: 15000, env });
+function identityDigest(isolated = false, isoConfig?: IsolationConfig): string | null {
+  if (isolated) {
+    if (!isoConfig) return null;
+    const probed = probeIsolatedRuntimeVersions(isoConfig, process.env, process.cwd());
+    if (!probed.ok) return null;
+    return sha256(JSON.stringify({ bun: probed.bun, node: probed.node, os: process.platform, arch: process.arch, image: process.env.GSTACK_RUNNER_IMAGE || null, isolated: true }));
+  }
+  const version = (b: string) => {
+    const r = spawnSync(b, ["--version"], { encoding: "utf-8", timeout: 15000, env: process.env });
     return r.status === 0 ? (r.stdout || "").trim().replace(/^v/, "") || null : null;
   };
-  const bunBin = isolated ? (resolveRealBun(process.env, process.cwd())?.real ?? null) : "bun";
-  const bunVer = bunBin ? version(bunBin, isolated ? process.env : probeEnv) : null;
-  const base = { bun: bunVer, node: version("node"), os: process.platform, arch: process.arch, image: process.env.GSTACK_RUNNER_IMAGE || null };
-  return sha256(JSON.stringify(isolated ? { ...base, isolated: true } : base));
+  return sha256(JSON.stringify({ bun: version("bun"), node: version("node"), os: process.platform, arch: process.arch, image: process.env.GSTACK_RUNNER_IMAGE || null }));
 }
 
 /** A local row that passed with a counted run within the max age, under this machine's identity. */
-function countedPass(r: EvidenceRecord, maxAgeHours: number, isolated = false): boolean {
+function countedPass(r: EvidenceRecord, maxAgeHours: number, isolated = false, isoConfig?: IsolationConfig): boolean {
   if (r.exit !== 0 || typeof r.tests_ran !== "number" || r.tests_ran <= 0) return false;
   if (isolated && r.isolated !== true) return false;
   const age = Date.now() - Date.parse(r.ts);
   if (!(age >= 0 && age <= maxAgeHours * 3600_000)) return false;
-  return r.identity === identityDigest(isolated);
+  const id = identityDigest(isolated, isoConfig);
+  return id !== null && r.identity === id;
 }
 
 /**
@@ -799,7 +805,13 @@ function cmdPassed(argv: string[]): number {
   if (!wtree) { console.log("NOT_PASSED: no working-tree fingerprint"); return 1; }
   const newest = local.findLast((r) => r.wtree === wtree);
   if (!newest) { console.log(`NOT_PASSED: no local ledger row for this command at tree ${wtree.slice(0, 12)}`); return 1; }
-  if (!countedPass(newest, 24, iso.enabled)) { console.log(`NOT_PASSED: the newest row (label=${newest.label} ts=${newest.ts}) is not a counted pass within 24 h under this runtime`); return 1; }
+  let isoConfig: IsolationConfig | undefined;
+  if (iso.enabled && newest.isolated === true) {
+    const pre = resolveAndPreflightIsolation(true, process.env, { repoRoot: process.cwd() });
+    if (!pre.ok) { console.error(resultLine("gstack-evidence passed", pre.code, pre.detail)); return 3; }
+    if (pre.enabled) isoConfig = pre.config;
+  }
+  if (!countedPass(newest, 24, iso.enabled, isoConfig)) { console.log(`NOT_PASSED: the newest row (label=${newest.label} ts=${newest.ts}) is not a counted pass within 24 h under this runtime`); return 1; }
   console.log(`PASSED: label=${newest.label} source=local ts=${newest.reused_from ?? newest.ts}`);
   return 0;
 }
@@ -808,7 +820,7 @@ function cmdPassed(argv: string[]): number {
  * `run --reuse`: the newest local row for this label, command and working tree decides. A counted pass under the same
  * identity within the max age is copied (original ts kept) and printed as a run would be; anything else runs the command.
  */
-function reused(file: string, label: string, cmdSha: string, maxAgeHours: number, isolated = false): boolean {
+function reused(file: string, label: string, cmdSha: string, maxAgeHours: number, isolated = false, isoConfig?: IsolationConfig): boolean {
   const wtree = currentWtree();
   if (!wtree) return false;
   let records: EvidenceRecord[] = [];
@@ -818,7 +830,7 @@ function reused(file: string, label: string, cmdSha: string, maxAgeHours: number
     return false;
   }
   const newest = records.findLast((r) => r.label === label && r.cmd_sha256 === cmdSha && r.wtree === wtree && r.source === undefined);
-  if (!newest || !countedPass(newest, maxAgeHours, isolated)) return false;
+  if (!newest || !countedPass(newest, maxAgeHours, isolated, isoConfig)) return false;
   try {
     appendJsonl(file, { ...newest, reused_from: newest.reused_from ?? newest.ts }, { mode: 0o600 });
   } catch (e: any) {
@@ -841,7 +853,7 @@ const recordedCiLine = (r: EvidenceRecord): string =>
  * this tree written before that row (the run the row was validated from) and a pass under this runtime. Anything else records afresh.
  * The caller has already verified the run itself live.
  */
-function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: string[], perFile: string | undefined, isolated = false): EvidenceRecord | null {
+function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: string[], perFile: string | undefined, isolated = false, isoConfig?: IsolationConfig): EvidenceRecord | null {
   let rows: EvidenceRecord[] = [];
   try { rows = readJsonl<EvidenceRecord>(ledgerPath().file); } catch { return null; }
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -851,7 +863,9 @@ function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: 
   if (!Object.entries(want).every(([k, v]) => same(r[k as keyof EvidenceRecord], v))) return null;
   if (gradeRecord(r, { maxAgeHours: DEFAULT_MAX_AGE_HOURS, allowPaths: [], wtreeNow: want.wtree, requireIsolated: isolated }).verdict !== "FRESH") return null;
   if (!same(r.skipped_here?.files ?? [], remainder)) return null;
-  const identity = identityDigest(isolated);
+  if (!remainder.length) return r;
+  const identity = identityDigest(isolated, isoConfig);
+  if (!identity) return null;
   const passedHere = (file: string) => {
     const i = rows.findLastIndex((x) => x.label === `${label}.skipped` && x.source === undefined && x.cmd_sha256 === sha256(perFileCommand(perFile!, [file])) && x.wtree === want.wtree);
     return i >= 0 && i < at && rows[i]!.exit === 0 && rows[i]!.identity === identity && (!isolated || rows[i]!.isolated === true);
@@ -920,7 +934,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
       console.error(`gstack-evidence record-ci: ledger setup failed (${e?.message ?? e}); nothing recorded`);
       return 1;
     }
-    const row: EvidenceRecord = { ts: gate.clearedAt, label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0, commit: head, tree, dirty: false, wtree: tree, tests_ran: gate.tests, source: "remote_gate", remote_gate: gate.receipt, policy: loaded.label };
+    const row: EvidenceRecord = { ts: gate.clearedAt, label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0, commit: head, tree, dirty: false, wtree: tree, tests_ran: gate.tests, source: "remote_gate", remote_gate: gate.receipt, policy: loaded.label, ...(iso.enabled ? { isolated: true as const } : {}) };
     appendJsonl(gatePaths.file, row, { mode: 0o600 });
     console.error(`CARRY_STANDIN: ${v.reason}: ${v.detail}`);
     console.error(`gstack-evidence: recorded label=${label} exit=0 tests_ran=${gate.tests} log=- source=remote_gate receipt=${gate.receipt}`);
@@ -932,7 +946,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
   const rerun = reran.size ? Object.fromEntries(reran) : undefined;
   const logged = v.runs.filter((r) => r.tree_source === "job-log");
   const tree_source = logged.length ? Object.fromEntries(logged.map((r) => [`${r.run_id}/${r.run_attempt}`, "job-log" as const])) : undefined;
-  const prior = v.excepted?.length ? null : reusableCiRow(label, { commit: head, wtree: tree, cmd_sha256: sha256(command), runs, profiles: m.profiles, policy: loaded.label, jobs: m.jobs, tests_ran: v.tests, tests_unit: v.unit, not_owed: v.notOwed, rerun, tree_source }, v.remainder ?? [], m.per_file, iso.enabled);
+  const prior = v.excepted?.length ? null : reusableCiRow(label, { commit: head, wtree: tree, cmd_sha256: sha256(command), runs, profiles: m.profiles, policy: loaded.label, jobs: m.jobs, tests_ran: v.tests, tests_unit: v.unit, not_owed: v.notOwed, rerun, tree_source }, v.remainder ?? [], m.per_file, iso.enabled, isoConfig);
   if (prior) {
     console.error(recordedCiLine(prior));
     if (prior.not_owed) console.error(`gstack-evidence: not owed: ${prior.not_owed}`);
@@ -1076,6 +1090,9 @@ function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCm
     } else if (latest.source === "ci" && (latest.skipped_here !== undefined || latest.exception !== undefined) && latest.isolated !== true) {
       verdict = "STALE";
       reason = "CI carry ran local skipped/exception files without --isolate-tests";
+    } else if (latest.source === "remote_gate" && latest.isolated !== true) {
+      verdict = "STALE";
+      reason = "remote_gate stand-in recorded without --isolate-tests";
     }
   }
   if (verdict === "FRESH") {
@@ -1211,6 +1228,8 @@ function cmdBundle(argv: string[]): number {
   }
   if (!out) { console.error("usage: gstack-evidence bundle --out <file> [--label <L>]... [--require <csv>] [--selection L=<text>]... [--run-url L=<url>]... [--import <json>]"); return 2; }
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
+  const iso = resolveAndPreflightIsolation(argv.includes("--isolate-tests"), process.env, { repoRoot });
+  if (!iso.ok) { console.error(resultLine("gstack-evidence bundle", iso.code, iso.detail)); return 3; }
   let records: Record<string, unknown>[] = [];
   try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
   const policy = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, base));
@@ -1222,7 +1241,7 @@ function cmdBundle(argv: string[]): number {
   };
   let gstackVersion: string | null = null;
   try { gstackVersion = readFileSync(join(BIN_DIR, "..", "VERSION"), "utf-8").trim(); } catch {}
-  const built = buildBundle({ repoRoot, ledgerRecords: records, labels, required, selections, runUrls, imported, comparison, gstackVersion });
+  const built = buildBundle({ repoRoot, ledgerRecords: records, labels, required, selections, runUrls, imported, comparison, gstackVersion, ...(iso.enabled ? { isolation: iso.config } : {}) });
   for (const e of built.errors) console.error(resultLine("gstack-evidence bundle", e.code, e.message));
   if (!built.bundle) return 1;
   mkdirpSync(dirname(out));

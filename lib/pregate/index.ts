@@ -283,6 +283,13 @@ export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: Wtre
     return { ok: false, code: 'PREGATE_ENVIRONMENT', message: `${environment.length} check(s) blocked by the environment (${[...new Set(environment.map(c => c.environment?.kind ?? 'unknown'))].join(', ')}), not by the diff: ${environment.map(c => `${c.id}: ${c.environment?.evidence ?? c.detail}`).join('; ')}${caveat}`, current, uncleared };
   }
   if (incomplete.length) return { ok: false, code: 'PREGATE_INCOMPLETE', message: `${incomplete.length} check(s) incomplete: ${incomplete.map(c => c.id).join(', ')}${environment.length ? ` (blocked by the environment: ${environment.map(c => `${c.id} ${c.environment?.kind}`).join(', ')})` : ''}`, current, uncleared };
+  if (opts?.requireIsolated) {
+    const unisolated = file.checks.filter(c => c.inputs?.isolation !== ISOLATION_LABEL).map(c => c.id);
+    if (unisolated.length || file.checks.length === 0) {
+      const label = unisolated.length ? unisolated.join(', ') : '(none)';
+      return { ok: false, code: 'PREGATE_STALE', message: `pregate.json check(s) ${label} were recorded without --isolate-tests; rerun gstack-pregate --allow-repo-commands --isolate-tests`, current: false, uncleared };
+    }
+  }
   if (uncleared.length) return { ok: false, code: 'PREGATE_REMOTE_UNCLEARED', message: `${uncleared.length} requires-remote obligation(s) without a receipt: ${uncleared.map(r => r.lane).join(', ')}`, current, uncleared };
   // A receipt accepted from a stamp-only predecessor tree was accepted for one head tree; recorded for another, it clears nothing here.
   const misapplied = (file.requires_remote ?? []).filter(r => r.substitution && (r.substitution.accepted_for !== file.tree || !(r.receipt ?? '').includes(`tree=${r.substitution.gated_tree.slice(0, 12)} `)));
@@ -295,10 +302,6 @@ export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: Wtre
   if (exception) return { ok: false, code: 'PREGATE_REMOTE_UNCLEARED', message: exception, current, uncleared: [] };
   const missing = CHECK_IDS.filter(id => !file.checks.some(c => c.id === id));
   if (missing.length) return { ok: false, code: 'PREGATE_INCOMPLETE', message: `pregate.json holds checks=${CHECK_IDS.length - missing.length} of ${CHECK_IDS.length} (missing: ${missing.join(', ')}); a --only or --stage run is not a full pass: run gstack-pregate --allow-repo-commands with neither at tree ${file.tree.slice(0, 12)}`, current, uncleared };
-  if (opts?.requireIsolated) {
-    const unisolated = file.checks.filter(c => c.inputs?.isolation !== ISOLATION_LABEL).map(c => c.id);
-    if (unisolated.length) return { ok: false, code: 'PREGATE_STALE', message: `pregate.json check(s) ${unisolated.join(', ')} were recorded without --isolate-tests; rerun gstack-pregate --allow-repo-commands --isolate-tests`, current: false, uncleared };
-  }
   const substituted = (file.requires_remote ?? []).filter(r => r.substitution).map(r => `${r.lane}: ${describeSubstitution(r.substitution!)}`);
   const excepted = exceptionSummary(file);
   return { ok: true, message: `pregate ${file.verdict} is current for tree ${file.tree.slice(0, 12)}${substituted.length ? `; ${substituted.join('; ')}` : ''}${excepted ? `; ${excepted}` : ''}`, current, uncleared };

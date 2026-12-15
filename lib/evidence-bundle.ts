@@ -81,7 +81,12 @@ function blobAt(repoRoot: string, treeish: string, rel: string): string | null {
 }
 
 /** The identity a gate ran (or would run) under for a committed tree, on this machine. */
-export function executionIdentity(repoRoot: string, treeish: string, env: NodeJS.ProcessEnv = process.env): ExecutionIdentity {
+export function executionIdentity(
+  repoRoot: string,
+  treeish: string,
+  env: NodeJS.ProcessEnv = process.env,
+  isolation?: import('./pregate/isolation').IsolationConfig,
+): ExecutionIdentity {
   const lockfiles: Record<string, string> = {};
   for (const name of LOCKFILES) {
     const text = blobAt(repoRoot, treeish, name);
@@ -100,8 +105,19 @@ export function executionIdentity(repoRoot: string, treeish: string, env: NodeJS
     } catch { pins['package.json#engines'] = 'unparsable'; }
   }
   const workflows = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${treeish}:.github/workflows`]);
+  let bunVer: string | null;
+  let nodeVer: string | null;
+  if (isolation?.enabled) {
+    const { probeIsolatedRuntimeVersions } = require('./pregate/isolation') as typeof import('./pregate/isolation');
+    const probed = probeIsolatedRuntimeVersions(isolation, env, repoRoot);
+    bunVer = probed.ok ? probed.bun : null;
+    nodeVer = probed.ok ? probed.node : null;
+  } else {
+    bunVer = versionOf('bun');
+    nodeVer = versionOf('node');
+  }
   return {
-    runtime: { bun: versionOf('bun'), node: versionOf('node'), os: process.platform, arch: process.arch },
+    runtime: { bun: bunVer, node: nodeVer, os: process.platform, arch: process.arch },
     lockfiles, ci_workflows: workflows || null, runtime_pins: pins,
     runner_image: env.GSTACK_RUNNER_IMAGE || (env.ImageOS && env.ImageVersion ? `${env.ImageOS}/${env.ImageVersion}` : null),
   };
@@ -124,6 +140,8 @@ export interface BuildBundleOptions {
   repoRoot: string; ledgerRecords: Array<Record<string, unknown>>; labels?: string[]; required?: string[];
   selections?: Record<string, string>; runUrls?: Record<string, string>; imported?: Array<Record<string, unknown>>;
   comparison: EvidenceBundle['comparison']; env?: NodeJS.ProcessEnv; now?: Date; gstackVersion?: string | null;
+  /** Opt-in Linux unshare/setpriv isolation config so runtime version probes stay sandboxed. */
+  isolation?: import('./pregate/isolation').IsolationConfig;
 }
 
 /** Build a bundle for HEAD from the ledger's latest record per label. */
@@ -158,7 +176,7 @@ export function buildBundle(o: BuildBundleOptions): { bundle: EvidenceBundle; er
     schema_version: 1, kind: BUNDLE_KIND, produced_at: (o.now ?? new Date()).toISOString(),
     producer: { host: os.hostname(), user: os.userInfo().username ?? null, pid: process.pid, machine_id: (o.env ?? process.env).GSTACK_MACHINE_ID ?? null, gstack: o.gstackVersion ?? null },
     repo: { branch: git(o.repoRoot, ['branch', '--show-current']) || null, commit, tree, dirty },
-    identity: executionIdentity(o.repoRoot, commit, o.env), comparison: o.comparison,
+    identity: executionIdentity(o.repoRoot, commit, o.env, o.isolation), comparison: o.comparison,
     required_lanes: o.required ?? labels, lanes, imported,
   };
   return { bundle, errors };
@@ -253,7 +271,7 @@ export function verifyBundle(o: VerifyOptions): BundleVerification {
     const record = (o.ledgerRecords ?? []).findLast(r => r.label === l.label && r.cmd_sha256 === l.cmd_sha256 && r.commit === l.commit);
     if (!record) { claims.push({ ...base, verdict: 'unverified', reason: 'no matching record in this machine’s evidence ledger (produced elsewhere); rerun to verify' }); continue; }
     if (o.requireIsolated) {
-      const needsIso = record.source === undefined || (record.source === 'ci' && (record.skipped_here !== undefined || record.exception !== undefined));
+      const needsIso = record.source === undefined || record.source === 'remote_gate' || (record.source === 'ci' && (record.skipped_here !== undefined || record.exception !== undefined));
       if (needsIso && record.isolated !== true) {
         claims.push({ ...base, verdict: 'unverified', reason: 'ledger record was recorded without --isolate-tests; rerun with --isolate-tests to verify' });
         continue;

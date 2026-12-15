@@ -29,6 +29,7 @@ import {
   isBlockedPath,
   isExecutableByOther,
   isGstackBunShim,
+  isIsolatedBinaryAvailable,
   isolatedProbeEnv,
   isolatedTmpParent,
   isSafeTmpChild,
@@ -44,8 +45,10 @@ import {
 export {
   isExecutableByOther,
   isGstackBunShim,
+  isIsolatedBinaryAvailable,
   isolatedProbeEnv,
   isolatedTmpParent,
+  isSafeTmpChild,
   isTraversableByOther,
   normalizePosixPath,
   prepareIsolatedScratchDir,
@@ -543,7 +546,10 @@ export function parseAndValidateProof(
   };
 }
 
+const PROOF_SAFE_PATH = '/usr/sbin:/usr/bin:/sbin:/bin';
+
 const PROOF_SCRIPT = `
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ip_bin=$1
 state_dir=$2
 drive_dir=$3
@@ -557,8 +563,8 @@ root_own=$(stat -c '%u:%g' /)
 tmp_own=$(stat -c '%u:%g' /tmp)
 hw=0; ( : > "$HOME/.probe" && rm -f "$HOME/.probe" ) 2>/dev/null && hw=1
 tw=0; ( : > "$TMPDIR/.probe" && rm -f "$TMPDIR/.probe" ) 2>/dev/null && tw=1
-sb=1; if [ -n "$state_dir" ] && ls "$state_dir" >/dev/null 2>&1; then sb=0; fi
-db=1; if [ -n "$drive_dir" ] && ls "$drive_dir" >/dev/null 2>&1; then db=0; fi
+sb=1; if [ -n "$state_dir" ] && ( ls "$state_dir" >/dev/null 2>&1 || [ -x "$state_dir" ] || [ -r "$state_dir" ] ); then sb=0; fi
+db=1; if [ -n "$drive_dir" ] && ( ls "$drive_dir" >/dev/null 2>&1 || [ -x "$drive_dir" ] || [ -r "$drive_dir" ] ); then db=0; fi
 ro=1; if [ -n "$repo_dir" ] && ! ( [ -r "$repo_dir" ] && [ -x "$repo_dir" ] ); then ro=0; fi
 printf 'uid=%s\n' "$uid_val"
 printf 'gid=%s\n' "$gid_val"
@@ -656,7 +662,7 @@ export function preflightIsolation(opts: {
       sandbox,
       probeEnv,
       draftConfig,
-      { timeoutSeconds: 10 },
+      { timeoutSeconds: 10, extraAllowedEnv: { PATH: PROOF_SAFE_PATH } },
     );
     const probeCwd = isolatedTmpParent();
     const run = opts.execProbe
@@ -776,4 +782,16 @@ export function runIsolatedBashSync(
   },
 ): ReturnType<typeof runIsolatedCommandSync> {
   return runIsolatedCommandSync('bash', ['-c', script], opts);
+}
+
+/** Probe bun and node versions strictly inside the isolated sandbox (never as host). */
+export function probeIsolatedRuntimeVersions(
+  isolation: IsolationConfig,
+  hostEnv: NodeJS.ProcessEnv,
+  cwd: string,
+): { ok: true; bun: string | null; node: string | null } | { ok: false } {
+  const r = runIsolatedCommandSync('/bin/sh', ['-c', 'bv=$(bun --version 2>/dev/null | head -n 1 || true); nv=$(node --version 2>/dev/null | head -n 1 || true); printf "bun=%s\nnode=%s\n" "$bv" "$nv"'], { cwd, env: hostEnv, isolation, timeoutMs: 15_000 });
+  if (r.isolationError || r.timedOut || r.status !== 0) return { ok: false };
+  const clean = (k: string) => { const m = new RegExp(`^${k}=(.*)$`, 'm').exec(r.stdout); return m?.[1]?.trim().replace(/^v/, '') || null; };
+  return { ok: true, bun: clean('bun'), node: clean('node') };
 }

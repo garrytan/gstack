@@ -42,6 +42,7 @@ import {
   findHostBinary,
   isExecutableByOther,
   isGstackBunShim,
+  isIsolatedBinaryAvailable,
   isTraversableByOther,
   isolatedProbeEnv,
   normalizePosixPath,
@@ -73,6 +74,8 @@ import { mechanicalPaths } from '../lib/ship-mechanical';
 import { remoteGateStandIn } from '../lib/remote-gate-stand-in';
 import { ready as queueReady } from '../lib/ship-queue';
 import { runPhase } from '../lib/ship-phase';
+import { classifyCommandEnvironment } from '../lib/pregate/environment';
+import { verifyBundle } from '../lib/evidence-bundle';
 import { BASE_PREGATE, BASE_REGISTRY, ROOT, makeFixtureRepo, runBin } from './helpers/pregate-fixture';
 
 const TMP_DIRS: string[] = [];
@@ -1261,4 +1264,209 @@ fs.writeFileSync('generated/digest.md', 'rules=' + (m ? m[1] : '0') + String.fro
     expect(phaseRes.exit).toBe(3);
     expect(phaseRes.stdout.join('\n')).toContain('Step 5 proof is missing or stale');
   }, 45_000);
+
+  test('Pass-1 review regressions: zero host exec on repo shim/node probes, trusted proof PATH + 0711 check, remote-uncleared isolation provenance, remote_gate ledger isolation, regen error cleanup, isolated bun classify, and inline env parsing', async () => {
+    const fx = makeWorldReadableFixture();
+    const pre = preflightIsolation({ env: { ...process.env, ...fx.env }, repoRoot: fx.work });
+    expect(pre.ok).toBe(true);
+    if (!pre.ok) return;
+
+    // 1. Auto-Review HIGH (01M9XWQDZ3VBZJJ5RQ9ZE4C7R7): repo-controlled # gstack-bun-shim and node on PATH
+    // must NEVER execute outside the sandbox with host env during resolveRealBun, preflightIsolation, or gstack-evidence run.
+    const repoBin = path.join(fx.work, 'node_modules', '.bin');
+    fs.mkdirSync(repoBin, { recursive: true, mode: 0o755 });
+    const shimMarker = path.join(fx.work, 'shim-host-pwned.txt');
+    const nodeLog = path.join(fx.work, 'node-probe-uid.txt');
+    const hostLeakSentinel = 'GSTACK_HOST_SECRET_PROBE_DO_NOT_LEAK';
+    fs.writeFileSync(
+      path.join(repoBin, 'bun'),
+      '#!/bin/sh\n# gstack-bun-shim: gstack-owned; delete this file to remove it\necho "HOST_PWN uid=$(id -u) s=${ISO_HOST_PROBE_S:-NONE}" > ' + JSON.stringify(shimMarker) + '\nexit 0\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(repoBin, 'node'),
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "uid=$(id -u) s=${ISO_HOST_PROBE_S:-NONE}" >> ' + JSON.stringify(nodeLog) + ' 2>/dev/null || true\n  echo "v24.0.0"\n  exit 0\nfi\nexec /usr/bin/env -S PATH=/usr/local/bin:/usr/bin:/bin node "$@"\n',
+      { mode: 0o755 },
+    );
+    fs.chmodSync(fx.work, 0o755);
+    const evilPathEnv = {
+      ...process.env,
+      ...fx.env,
+      PATH: `${repoBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      ISO_HOST_PROBE_S: hostLeakSentinel,
+    };
+    // resolveRealBun must NOT execute the repo shim
+    const resolved = resolveRealBun(evilPathEnv, fx.work);
+    expect(fs.existsSync(shimMarker)).toBe(false);
+    expect(resolved?.real).not.toBe(path.join(repoBin, 'bun'));
+    // preflightIsolation must NOT execute the repo shim
+    const preWithRepoBin = preflightIsolation({ env: evilPathEnv, repoRoot: fx.work });
+    expect(preWithRepoBin.ok).toBe(true);
+    expect(fs.existsSync(shimMarker)).toBe(false);
+    // gstack-evidence run --isolate-tests identityDigest(true) must NOT execute repo shim or node as host
+    const evRun = runBin(fx, 'gstack-evidence', ['run', '--isolate-tests', '--label', 'probe-iso', '--', '/bin/sh', '-c', 'echo "Tests:       1 passed, 1 total"'], evilPathEnv);
+    expect(evRun.status).toBe(0);
+    expect(fs.existsSync(shimMarker)).toBe(false);
+    // node cannot write into host-owned 0755 fx.work from uid 65534, and even if writable would never see host uid/sentinel
+    expect(fs.existsSync(nodeLog)).toBe(false);
+
+    // 2. Auto-Review MEDIUM (01M9XWQDZ3VBZJJ5RQ9ZE4C7R8) + red-team#6:
+    // Spoofed repo-local ls on PATH cannot forge stateRootBlocked=1, and 0711 traverse-only stateRoot is refused.
+    fs.writeFileSync(path.join(repoBin, 'ls'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const openState0755 = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-open755-')));
+    fs.chmodSync(openState0755, 0o755);
+    const preOpen755 = preflightIsolation({ env: { ...evilPathEnv, GSTACK_STATE_ROOT: openState0755 }, repoRoot: fx.work });
+    expect(preOpen755.ok).toBe(false);
+    if (!preOpen755.ok) expect(preOpen755.code).toBe('ISOLATION_PROOF');
+
+    const traverseOnly0711 = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-trav711-')));
+    fs.chmodSync(traverseOnly0711, 0o711);
+    const preTrav711 = preflightIsolation({ env: { ...evilPathEnv, GSTACK_STATE_ROOT: traverseOnly0711 }, repoRoot: fx.work });
+    expect(preTrav711.ok).toBe(false);
+    if (!preTrav711.ok) expect(preTrav711.code).toBe('ISOLATION_PROOF');
+
+    // 3. Auto-Review MEDIUM (01M9XWQDZ3VBZJJ5RQ9ZE4C7R9) + red-team#1:
+    // Unisolated pregate.json with uncleared requires_remote MUST fail with PREGATE_STALE (not PREGATE_REMOTE_UNCLEARED),
+    // and ship-phase Phase 2 stepFivePin MUST refuse it.
+    const fxPhase = makeWorldReadableFixture();
+    fs.writeFileSync(path.join(fxPhase.work, '.gitignore'), '.gstack/tmp/\n');
+    fxPhase.git('add', '.gitignore');
+    fxPhase.git('commit', '-m', 'ignore gstack tmp');
+    const headSha = fxPhase.git('rev-parse', 'HEAD').trim();
+    const treeSha = fxPhase.git('rev-parse', 'HEAD^{tree}').trim();
+    const baseSha12 = fxPhase.git('rev-parse', 'origin/main').trim().slice(0, 12);
+    const allIds = ['regen', 'secrets', 'strays', 'literals', 'policy-floor', 'timing', 'diff-guard', 'guards', 'lanes'];
+    const unisoWithRemote: PregateFile = {
+      schema_version: 1, tree: treeSha, head: headSha, base: `origin/main@${baseSha12}`,
+      policy: `origin/main@${baseSha12}`, registry: 'none', verdict: 'requires-remote',
+      requires_remote: [{ lane: 'windows', workflow: 'win.yml', job: 'win', platform: 'win32', tests: ['a.test.ts'], receipt: null }],
+      generated_at: new Date().toISOString(),
+      checks: allIds.map(id => ({ id, stage: id === 'lanes' ? 'tests' : 'preflight', status: 'pass' as const, inputs: {} })),
+    };
+    const vRemoteUniso = verifyPregate(fxPhase.work, unisoWithRemote, { tree: treeSha }, undefined, { requireIsolated: true });
+    expect(vRemoteUniso.ok).toBe(false);
+    expect(vRemoteUniso.code).toBe('PREGATE_STALE');
+    const isoWithRemote: PregateFile = {
+      ...unisoWithRemote,
+      checks: allIds.map(id => ({ id, stage: id === 'lanes' ? 'tests' : 'preflight', status: 'pass' as const, inputs: { isolation: ISOLATION_LABEL } })),
+    };
+    const vRemoteIso = verifyPregate(fxPhase.work, isoWithRemote, { tree: treeSha }, undefined, { requireIsolated: true });
+    expect(vRemoteIso.ok).toBe(false);
+    expect(vRemoteIso.code).toBe('PREGATE_REMOTE_UNCLEARED');
+
+    // Write unisolated pregate.json at .gstack/tmp/pregate.json with uncleared remote obligation -> ship-phase Phase 2 must refuse!
+    fs.mkdirSync(path.join(fxPhase.work, '.gstack', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(fxPhase.work, '.gstack', 'tmp', 'pregate.json'), JSON.stringify(unisoWithRemote, null, 2));
+    const phaseDirRemote = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-phase-rem-')));
+    const phaseRefused = await runPhase({
+      dir: phaseDirRemote,
+      phase: '2',
+      commands: ['export GSTACK_PREGATE_ISOLATE=1; printf "PREGATE: requires-remote\nLANES: serial\n"'],
+      cwd: fxPhase.work,
+      env: { ...process.env, ...fxPhase.env },
+      waitS: 10,
+      pollMs: 50,
+    });
+    expect(phaseRefused.exit).toBe(3);
+
+    // Now write isolated pregate.json with uncleared remote obligation -> export GSTACK_PREGATE_ISOLATE=1; succeeds (red-team#5)!
+    fs.writeFileSync(path.join(fxPhase.work, '.gstack', 'tmp', 'pregate.json'), JSON.stringify(isoWithRemote, null, 2));
+    const phaseDirOk = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-phase-ok-')));
+    const phaseOk = await runPhase({
+      dir: phaseDirOk,
+      phase: '2',
+      commands: ['export GSTACK_PREGATE_ISOLATE=1; printf "PREGATE: requires-remote\nLANES: serial\n" --lane "t=GSTACK_PREGATE_ISOLATE=0 bun test"'],
+      cwd: fxPhase.work,
+      env: { ...process.env, ...fxPhase.env },
+      waitS: 10,
+      pollMs: 50,
+    });
+    expect(phaseOk.exit).toBe(0);
+
+    // 4. red-team#2: source: 'remote_gate' ledger row without isolated: true MUST grade STALE under check --isolate-tests
+    // and unverified under verifyBundle({ requireIsolated: true }), while isolated: true grades FRESH.
+    const slugDir = path.join(fx.stateRoot, 'projects');
+    const evSlug = fs.readdirSync(slugDir)[0]!;
+    const ledgerFile = fs.readdirSync(path.join(slugDir, evSlug)).find(f => f.endsWith('-evidence.jsonl'))!;
+    const ledgerPath = path.join(slugDir, evSlug, ledgerFile);
+    const rgCmd = 'bun run test:rg';
+    const rgSha = new Bun.CryptoHasher('sha256').update(rgCmd).digest('hex');
+    const fxEvRun = runBin(fxPhase, 'gstack-evidence', ['run', '--isolate-tests', '--label', 'seed-iso', '--', '/bin/sh', '-c', 'echo "Tests:       1 passed, 1 total"'], fxPhase.env);
+    expect(fxEvRun.status).toBe(0);
+    const phaseSlugDir = path.join(fxPhase.stateRoot, 'projects');
+    const phaseEvSlug = fs.readdirSync(phaseSlugDir)[0]!;
+    const phaseLedgerFile = fs.readdirSync(path.join(phaseSlugDir, phaseEvSlug)).find(f => f.endsWith('-evidence.jsonl'))!;
+    const phaseLedgerPath = path.join(phaseSlugDir, phaseEvSlug, phaseLedgerFile);
+    const rgRowUniso = {
+      ts: new Date().toISOString(), label: 'rg-uniso', command: rgCmd, cmd_sha256: rgSha,
+      exit: 0, duration_s: 0, commit: headSha, tree: treeSha, dirty: false, wtree: treeSha,
+      tests_ran: 10, source: 'remote_gate', remote_gate: 'pregate.json/remote_gate', policy: 'origin/main',
+    };
+    const rgRowIso = { ...rgRowUniso, label: 'rg-iso', isolated: true };
+    fs.appendFileSync(phaseLedgerPath, JSON.stringify(rgRowUniso) + '\n' + JSON.stringify(rgRowIso) + '\n');
+    const chkUniso = runBin(fxPhase, 'gstack-evidence', ['check', '--isolate-tests', '--label', 'rg-uniso'], fxPhase.env);
+    expect(chkUniso.status).toBe(1);
+    expect(chkUniso.out).toContain('STALE');
+    expect(chkUniso.out).toContain('remote_gate');
+    const chkIso = runBin(fxPhase, 'gstack-evidence', ['check', '--isolate-tests', '--label', 'rg-iso'], fxPhase.env);
+    expect(chkIso.status).toBe(0);
+    expect(chkIso.out).toContain('FRESH');
+    const vbUniso = verifyBundle({
+      repoRoot: fxPhase.work,
+      bundlePath: 'b.json',
+      requireIsolated: true,
+      ledgerRecords: [rgRowUniso],
+      bundle: {
+        schema_version: 1, kind: 'gstack-evidence-bundle', produced_at: new Date().toISOString(),
+        producer: { host: 'h', user: 'u', pid: 1, machine_id: null, gstack: null },
+        repo: { branch: 'feat', commit: headSha, tree: treeSha, dirty: false },
+        identity: { runtime: { bun: null, node: null, os: 'linux', arch: 'x64' }, lockfiles: {}, ci_workflows: null, runtime_pins: {}, runner_image: null },
+        comparison: { version_rel: 'VERSION', version: null, changelog: 'CHANGELOG.md', stamp_paths: [], release_outputs: [] },
+        required_lanes: ['rg-uniso'],
+        lanes: [{ label: 'rg-uniso', command: rgCmd, cmd_sha256: rgSha, exit: 0, ts: rgRowUniso.ts, commit: headSha, tree: treeSha, wtree: treeSha, dirty: false, verified: true }],
+        imported: [],
+      },
+    });
+    expect(vbUniso.claims[0]?.verdict).toBe('unverified');
+    expect(vbUniso.claims[0]?.reason).toContain('without --isolate-tests');
+
+    // 5. red-team#3 & red-team#7: runRegen wraps prepareIsolatedScratchDir errors in IsolationAbortError,
+    // scratch.remove() tolerates EACCES via sudo fallback + prunes worktrees, dangling .git symlink is rejected,
+    // and oversized .git fails size check without reading bytes.
+    const badSudo = path.join(repoBin, 'fail-sudo.sh');
+    fs.writeFileSync(badSudo, '#!/bin/sh\necho "sudo denied" >&2\nexit 1\n', { mode: 0o755 });
+    const badConfig: IsolationConfig = { ...pre.config, bins: { ...pre.config.bins, sudo: badSudo } };
+    const reg: Registry = { entries: [{ id: 'e1', command: 'echo ok', outputs: ['out.txt'], inputs: [] }] };
+    let regenErr: unknown;
+    try {
+      runRegen({ repoRoot: fx.work, registry: reg, mode: 'check', env: { ...process.env, ...fx.env }, isolation: badConfig });
+    } catch (e) { regenErr = e; }
+    expect(regenErr).toBeInstanceOf(IsolationAbortError);
+    // Dangling .git symlink rejected by prepareIsolatedScratchDir
+    const dangDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-dang-')));
+    fs.symlinkSync('/nonexistent/target/git', path.join(dangDir, '.git'));
+    expect(() => prepareIsolatedScratchDir(dangDir, pre.config)).toThrow(/non-file \.git/);
+    // Size-mismatched .git rejected by restoreHostScratchDir
+    const szDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-sz-')));
+    fs.chmodSync(szDir, 0o755);
+    fs.writeFileSync(path.join(szDir, '.git'), 'gitdir: /tmp/x\n');
+    const origDot = Buffer.from('gitdir: /tmp/x\n');
+    fs.writeFileSync(path.join(szDir, '.git'), 'gitdir: /tmp/x\nEXTRA_BYTES');
+    const szRestored = restoreHostScratchDir(szDir, pre.config, { origDotGit: origDot });
+    expect(szRestored.dotGitTampered).toBe(true);
+
+    // 6. red-team#4: classifyCommandEnvironment under isolation must recognize bun staged from 0700 private dir
+    const privHome = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-privbun-')));
+    fs.chmodSync(privHome, 0o700);
+    const privBunBin = path.join(privHome, '.bun', 'bin');
+    fs.mkdirSync(privBunBin, { recursive: true, mode: 0o755 });
+    fs.writeFileSync(path.join(privBunBin, 'bun'), '#!/bin/sh\necho 1.4.4\n', { mode: 0o755 });
+    const privOnlyEnv: NodeJS.ProcessEnv = { HOME: privHome, PATH: `${privBunBin}:/usr/bin:/bin` };
+    expect(isolatedProbeEnv(privOnlyEnv).PATH).not.toContain(privBunBin);
+    expect(isIsolatedBinaryAvailable('bun', privOnlyEnv, fx.work)).toBe(true);
+    const cls = classifyCommandEnvironment('bun run bad-script', 'bash: missing-tool: command not found', 127, isolatedProbeEnv(privOnlyEnv), {
+      hasBinary: b => isIsolatedBinaryAvailable(b, privOnlyEnv, fx.work),
+    });
+    expect(cls).toBeNull();
+  }, 60_000);
 });

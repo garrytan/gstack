@@ -3,6 +3,7 @@
  * resolution, and regen scratch worktree ownership prep/restore for opt-in
  * Linux test isolation.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -127,7 +128,7 @@ export function prepareIsolatedScratchDir(
     throw new Error(`refusing to chown non-regen directory: ${dir}`);
   }
   const dotGitPath = path.join(dir, '.git');
-  const dotGitStat = fs.existsSync(dotGitPath) ? fs.lstatSync(dotGitPath) : null;
+  const dotGitStat = (() => { try { return fs.lstatSync(dotGitPath); } catch { return null; } })();
   if (dotGitStat && (dotGitStat.isSymbolicLink() || !dotGitStat.isFile())) {
     throw new Error(`refusing to isolate regen scratch with non-file .git: ${dotGitPath}`);
   }
@@ -197,7 +198,7 @@ export function restoreHostScratchDir(
     const dotGitPath = path.join(dir, '.git');
     try {
       const st = fs.lstatSync(dotGitPath);
-      if (st.isSymbolicLink() || !st.isFile() || !fs.readFileSync(dotGitPath).equals(opts.origDotGit)) {
+      if (st.isSymbolicLink() || !st.isFile() || st.size !== opts.origDotGit.length || !fs.readFileSync(dotGitPath).equals(opts.origDotGit)) {
         dotGitTampered = true;
       }
     } catch {
@@ -266,10 +267,149 @@ export function findFirstExecutable(
   return null;
 }
 
+function isNonShimExecFile(p: string): string | null {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile()) return null;
+    fs.accessSync(p, fs.constants.X_OK);
+    if (isGstackBunShim(p)) return null;
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function unquoteShellSingle(raw: string): string {
+  return raw.replace(/'\\''/g, "'");
+}
+
+function readShimVar(text: string, name: string): string | null {
+  const m = new RegExp(`^${name}='((?:[^'\\n]|'\\\\'')*)'`, 'm').exec(text);
+  return m ? unquoteShellSingle(m[1]!) : null;
+}
+
+function resolveStoreBun(store: string, ver: string | null): string | null {
+  if (!ver || !/^\d+\.\d+\.\d+$/.test(ver)) return null;
+  const candidate = path.join(store, ver, 'bun');
+  try {
+    const st = fs.lstatSync(candidate);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    if (isGstackBunShim(candidate)) return null;
+    const real = fs.realpathSync(candidate);
+    const storeReal = normalizePosixPath(fs.realpathSync(store));
+    if (!isBlockedPath(real, [storeReal])) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function readProjectBunPin(projectRoot: string): string | null {
+  try {
+    const bv = path.join(projectRoot, '.bun-version');
+    if (fs.existsSync(bv)) {
+      const pin = fs.readFileSync(bv, 'utf8').split('\n')[0]?.replace(/[\s\rv]/g, '') ?? '';
+      if (/^\d+\.\d+\.\d+$/.test(pin)) return pin;
+    }
+    const pkgPath = path.join(projectRoot, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { packageManager?: unknown; engines?: { bun?: unknown } };
+      const pm = typeof pkg.packageManager === 'string' ? /^bun@(\d+\.\d+\.\d+)$/.exec(pkg.packageManager.trim())?.[1] : null;
+      if (pm) return pm;
+      const eng = typeof pkg.engines?.bun === 'string' ? /^v?(\d+\.\d+\.\d+)$/.exec(pkg.engines.bun.trim())?.[1] : null;
+      if (eng) return eng;
+    }
+  } catch { /* unreadable pin */ }
+  return null;
+}
+
 /**
- * Resolve the real non-shim bun binary corresponding to hostEnv.PATH.
- * If the first bun on PATH is a # gstack-bun-shim wrapper (which reads host
- * 0700 ~/.gstack state), resolves its underlying target binary instead.
+ * Pure static resolution of a gstack-bun-shim (zero subprocess execution).
+ * Only accepts shim metadata pointing inside host resolveStateRoot() and never
+ * parses shims living inside the repository working directory.
+ */
+function resolveGstackShimStatic(
+  shimPath: string,
+  hostEnv: NodeJS.ProcessEnv,
+  cwd?: string,
+): string | null {
+  let shimReal: string;
+  try { shimReal = normalizePosixPath(fs.realpathSync(shimPath)); } catch { return null; }
+  if (cwd) {
+    try {
+      const cwdReal = normalizePosixPath(fs.realpathSync(cwd));
+      if (isBlockedPath(shimReal, [cwdReal])) return null;
+    } catch { /* ignore */ }
+  }
+  let head = '';
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(shimReal, 'r');
+    const buf = Buffer.alloc(4096);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    head = buf.subarray(0, n).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+  }
+  const store = readShimVar(head, 'store');
+  const verdicts = readShimVar(head, 'verdicts');
+  const checkout = readShimVar(head, 'checkout');
+  const defVer = readShimVar(head, 'default');
+  if (!store || !verdicts) return null;
+
+  const stateRoot = normalizePosixPath(resolveStateRoot(hostEnv));
+  const expectedStore = normalizePosixPath(path.join(stateRoot, 'runtimes', 'bun'));
+  const expectedVerdicts = normalizePosixPath(path.join(stateRoot, 'install-verdicts'));
+  if (normalizePosixPath(store) !== expectedStore || !isBlockedPath(verdicts, [expectedVerdicts])) return null;
+
+  let projectRoot = '';
+  if (cwd && fs.existsSync(cwd)) {
+    try {
+      let cur = normalizePosixPath(fs.realpathSync(cwd));
+      while (cur) {
+        if (fs.existsSync(path.join(cur, '.git'))) { projectRoot = cur; break; }
+        if (cur === '/') break;
+        cur = path.posix.dirname(cur);
+      }
+    } catch { /* ignore */ }
+  }
+  const key = !projectRoot || (checkout && projectRoot === normalizePosixPath(checkout)) ? 'none' : projectRoot;
+  const keyHash = createHash('sha256').update(key).digest('hex');
+  try {
+    const recPath = path.join(verdicts, `${keyHash}.json`);
+    if (fs.existsSync(recPath)) {
+      const parsed = JSON.parse(fs.readFileSync(recPath, 'utf8')) as { bun_path?: unknown };
+      if (typeof parsed.bun_path === 'string' && path.basename(parsed.bun_path) === 'bun') {
+        const real = isNonShimExecFile(parsed.bun_path);
+        const prefixes = blockedPathPrefixes(hostEnv);
+        if (real && (!isBlockedPath(real, prefixes) || isBlockedPath(real, [expectedStore]))) return real;
+      }
+    }
+  } catch { /* fall through */ }
+
+  if (projectRoot && key !== 'none') {
+    const pinned = resolveStoreBun(store, readProjectBunPin(projectRoot));
+    if (pinned) return pinned;
+  }
+  const defBun = resolveStoreBun(store, defVer);
+  if (defBun) return defBun;
+  if (hostEnv.BUN_INSTALL) {
+    const bi = isNonShimExecFile(path.join(hostEnv.BUN_INSTALL, 'bin', 'bun'));
+    if (bi) return bi;
+  }
+  if (hostEnv.HOME) {
+    const hb = isNonShimExecFile(path.join(hostEnv.HOME, '.bun', 'bin', 'bun'));
+    if (hb) return hb;
+  }
+  return null;
+}
+
+/**
+ * Resolve the real non-shim bun binary corresponding to hostEnv.PATH without
+ * executing any repository- or PATH-controlled binary on the host.
  */
 export function resolveRealBun(
   hostEnv: NodeJS.ProcessEnv,
@@ -280,27 +420,8 @@ export function resolveRealBun(
   if (!isGstackBunShim(found)) {
     try { return { found, real: fs.realpathSync(found), wasShim: false }; } catch { return null; }
   }
-  // Ask a user/root-owned gstack-bun-shim which real bun binary it selects.
-  try {
-    const st = fs.statSync(found);
-    const myUid = process.getuid ? process.getuid() : 0;
-    if (st.uid === myUid || st.uid === 0) {
-      const r = spawnSync(found, ['--version'], {
-        cwd: cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
-        env: { ...hostEnv, GSTACK_BUN_SHIM_EXPLAIN: '1' },
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
-      const chose = /\bchose=(\/\S+)/.exec(String(r.stderr ?? ''))?.[1];
-      if (chose && !isGstackBunShim(chose)) {
-        const cst = fs.statSync(chose);
-        if (cst.isFile()) {
-          fs.accessSync(chose, fs.constants.X_OK);
-          return { found, real: fs.realpathSync(chose), wasShim: true };
-        }
-      }
-    }
-  } catch { /* fall through to PATH scan */ }
+  const staticReal = resolveGstackShimStatic(found, hostEnv, cwd);
+  if (staticReal) return { found, real: staticReal, wasShim: true };
   const next = findFirstExecutable('bun', hostEnv.PATH, { skip: isGstackBunShim });
   if (next) {
     try { return { found, real: fs.realpathSync(next), wasShim: true }; } catch {}
@@ -309,6 +430,26 @@ export function resolveRealBun(
     try { return { found, real: fs.realpathSync(process.execPath), wasShim: true }; } catch {}
   }
   return null;
+}
+
+/**
+ * True when `bin` will resolve inside an isolated uid-65534 sandbox for `hostEnv`:
+ * either it is reachable via `isolatedProbeEnv(hostEnv).PATH`, or it is `bun`
+ * and `resolveRealBun(hostEnv, cwd)` succeeds (staged into `sandbox/bin/bun`).
+ */
+export function isIsolatedBinaryAvailable(
+  bin: string,
+  hostEnv: NodeJS.ProcessEnv,
+  cwd?: string,
+): boolean {
+  if (!bin) return false;
+  if (bin === 'bun' || (path.isAbsolute(bin) && path.basename(bin) === 'bun' && fs.existsSync(bin))) {
+    return !!resolveRealBun(hostEnv, cwd);
+  }
+  if (path.isAbsolute(bin)) {
+    return !isBlockedPath(bin, blockedPathPrefixes(hostEnv)) && isExecutableByOther(bin);
+  }
+  return !!findFirstExecutable(bin, isolatedProbeEnv(hostEnv).PATH);
 }
 
 export function sanitizePath(rawPath: string | undefined, hostEnv: NodeJS.ProcessEnv, sandboxBin?: string): string {
@@ -381,6 +522,10 @@ export function stagePinnedBun(binDir: string, hostEnv?: NodeJS.ProcessEnv, cwd?
   if (!isBlockedPath(resolved.real, prefixes) && isExecutableByOther(resolved.real)) {
     fs.symlinkSync(resolved.real, dest);
   } else {
+    const allowedBlockedStore = normalizePosixPath(path.join(resolveStateRoot(hostEnv), 'runtimes', 'bun'));
+    if (isBlockedPath(resolved.real, prefixes) && (!isBlockedPath(resolved.real, [allowedBlockedStore]) || path.basename(resolved.real) !== 'bun')) {
+      throw new Error(`refusing to stage bun from blocked host path outside runtime store: ${resolved.real}`);
+    }
     fs.copyFileSync(resolved.real, dest);
     fs.chmodSync(dest, 0o555);
   }

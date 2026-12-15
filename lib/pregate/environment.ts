@@ -64,11 +64,18 @@ export function commandBinary(command: string): string | null {
  * guard that resolved and then exited 127, or printed "command not found" from
  * a script the diff controls, is the diff's failure.
  */
-export function classifyCommandEnvironment(command: string, output: string, exit: number | null, env: NodeJS.ProcessEnv): EnvironmentCause | null {
+export function classifyCommandEnvironment(
+  command: string,
+  output: string,
+  exit: number | null,
+  env: NodeJS.ProcessEnv,
+  opts?: { hasBinary?: (bin: string) => boolean },
+): EnvironmentCause | null {
   const cause = classifyEnvironment(output, exit);
   if (cause?.kind !== 'missing-binary') return cause;
   const bin = commandBinary(command);
-  return bin && Bun.which(bin, { PATH: env.PATH ?? '' }) ? null : { ...cause, proof: 'launch' };
+  const present = bin ? (opts?.hasBinary ? opts.hasBinary(bin) : !!Bun.which(bin, { PATH: env.PATH ?? '' })) : false;
+  return present ? null : { ...cause, proof: 'launch' };
 }
 
 const FIX: Record<EnvironmentKind, string> = {
