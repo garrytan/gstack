@@ -747,8 +747,12 @@ function rewriteGeminiReviewShellCommands(content: string): string {
     .replaceAll('gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"', 'gstack-review-precision gate --repo . [--read-only] --format text --base <base>');
 }
 
-function applyHostRewrites(content: string, hostConfig: HostConfig): string {
-  let result = content;
+function applyHostRewrites(content: string, hostConfig: HostConfig, installRoot: string | null = null): string {
+  // #5386: a per-install render names its install root before these relative rules run, so a root ending in
+  // `/.claude/skills/gstack` would be rewritten inside itself. Hide it for the rewrites, then put it back.
+  const root = installRoot ? installRoot.replace(/\/+$/, '') : '';
+  const held = '\u0000GSTACK_INSTALL_ROOT\u0000';
+  let result = root ? content.split(root).join(held) : content;
   for (const rewrite of hostConfig.pathRewrites) {
     result = result.replaceAll(rewrite.from, rewrite.to);
   }
@@ -757,7 +761,7 @@ function applyHostRewrites(content: string, hostConfig: HostConfig): string {
       result = result.replaceAll(from, to);
     }
   }
-  return result;
+  return root ? result.split(held).join(root) : result;
 }
 
 /**
@@ -908,7 +912,7 @@ function processExternalHost(
 
   // Config-driven path + tool rewrites (shared with processSectionTemplate so
   // section cross-references get the same per-host treatment as SKILL.md).
-  result = applyHostRewrites(result, hostConfig);
+  result = applyHostRewrites(result, hostConfig, options.installRoot);
 
   // Config-driven: generate metadata (e.g., openai.yaml for Codex). The
   // default_prompt comes from the template's codex_default_prompt: key when set.
@@ -924,7 +928,7 @@ function processExternalHost(
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
   const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
-  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig);
+  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig, options.installRoot);
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (ctx.host === 'gemini') content = rewriteGeminiRuntimeRoot(content);
   content = rewriteInstallRoot(content, hostConfig, options.installRoot);
@@ -1086,7 +1090,7 @@ function processSectionTemplate(
 
   // External hosts: rewrite cross-reference paths/tools (no frontmatter to transform).
   if (host !== 'claude') {
-    content = applyHostRewrites(content, hostConfig);
+    content = applyHostRewrites(content, hostConfig, options.installRoot);
   } else {
     // --out-dir: a section may cross-reference another section by absolute path;
     // repoint those to the out-dir too (no-op when --out-dir is unset).
@@ -1249,7 +1253,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             for (const name of fs.readdirSync(refsDir).sort()) {
               if (!name.endsWith('.md')) continue;
               const body = fs.readFileSync(path.join(refsDir, name), 'utf-8');
-              let renderedRef = applyHostRewrites(body, hostConfig);
+              let renderedRef = applyHostRewrites(body, hostConfig, options.installRoot);
               if (host === 'gemini') renderedRef = rewriteGeminiReviewLocalRefs(renderedRef);
               renderedRef = rewriteInstallRoot(renderedRef, hostConfig, options.installRoot);
               emit(path.join(path.dirname(result.outputPath), 'references', name),
@@ -1261,7 +1265,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
               const srcPath = path.join(ROOT, 'review', name);
               if (!fs.existsSync(srcPath)) continue;
               const body = fs.readFileSync(srcPath, 'utf-8').replace(/\r\n/g, '\n');
-              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig)), hostConfig, options.installRoot);
+              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig, options.installRoot)), hostConfig, options.installRoot);
               emit(path.join(path.dirname(result.outputPath), 'references', name),
                 GENERATED_HEADER.replace('{{SOURCE}}', `review/${name}`) + renderedRef, 'asset', host);
             }
@@ -1321,7 +1325,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           operationalLearnings: options.operationalLearnings,
         };
         let refContent = generateFullPreambleReference(refCtx);
-        if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig);
+        if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig, options.installRoot);
         refContent = rewriteInstallRoot(insertRuntimePreludes(refContent, refCtx), hostConfig, options.installRoot);
         const refOut = host === 'claude'
           ? path.join(options.outputRoot, FULL_PREAMBLE_REFERENCE_PATH)
