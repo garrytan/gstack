@@ -130,7 +130,11 @@ describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are c
         expect(tasteText).toContain('GSTACK_ROOT=');
       }
       const reviewText = fs.readFileSync(path.join(skillDir(config, renders.all, 'review'), 'SKILL.md'), 'utf8');
-      expect(reviewText, `${config.name}: missing offline git fetch guard`).toContain('[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
+      if (config.name === 'gemini') {
+        expect(reviewText, `${config.name}: missing substitution-free base-refresh helper`).toContain('gstack-review-precision base-refresh <base>');
+      } else {
+        expect(reviewText, `${config.name}: missing offline git fetch guard`).toContain('[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base>');
+      }
       expect(reviewText, `${config.name}: missing offline flag hint`).toContain('(offline: `GSTACK_OFFLINE=1`)');
     }
   });
