@@ -36,8 +36,8 @@ import { matchesAny } from '../ship-policy';
 import { djangoEdges } from './django';
 import { rustEdges } from './rust';
 
-export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|sh|bash|go|rs|dart)$/;
-export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$/;
+export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|g[jt]s|py|rb|sh|bash|go|rs|dart)$/;
+export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$|(?:^|\/)(?:test|tests)\/(?:.*\/)?[^/]+-test\.(?:[cm]?[jt]sx?|gjs|gts)$/;
 
 export interface Edge { from: string; via: 'import' | 'literal' | 'convention' | 'declared' | 'generated' | 'framework' }
 export interface Graph {
@@ -66,7 +66,7 @@ const QUOTED = /['"`]((?:\.\.?\/)*[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)['"`]/g;
 // closing quote unconsumed, so a closing quote followed by `.method(` never eats the next literal's quote.
 const DOTFILE = /['"`]((?:\.\.?\/)*\.[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)(?=['"`])/g;
 const JOIN = /\bjoin\(([^()]*)\)/g;
-const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs'];
+const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.gts', '.gjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs', '/index.gts', '/index.gjs'];
 // A statement starts a line or follows `;` or a compound statement's `:`. The module spec is
 // non-empty and starts with a dot or a word character, so no two repetitions can share a dot or a space.
 const PY_IMPORT = /(?:^|[;:])[ \t\f]*(?:from[ \t]+(\.+(?:\w[\w.]*)?|\w[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))/gm;
@@ -322,8 +322,8 @@ function matchAliases(aliases: readonly PathAlias[], ref: string): { chosen: str
 /** One candidate repo path → the file it names (trying extensions), `dir/**`, a bare bin, or null. */
 function resolveCandidate(files: Set<string>, dirs: Set<string>, c: string, literal: boolean): string | null {
   if (c.startsWith('../') || c === '..' || c === '.' || c === '') return null;
-  const ts = literal ? null : /\.([mc]?)js(x?)$/.exec(c);
-  if (ts) for (const t of ts[1] || ts[2] ? [`.${ts[1]}ts${ts[2]}`] : ['.ts', '.tsx']) { const f = c.slice(0, -ts[0].length) + t; if (files.has(f)) return f; }
+  const ts = literal ? null : /\.([mc]?)js(x?)$|\.gjs$/.exec(c);
+  if (ts) for (const t of ts[0] === '.gjs' ? ['.gts'] : ts[1] || ts[2] ? [`.${ts[1]}ts${ts[2]}`] : ['.ts', '.tsx']) { const f = c.slice(0, -ts[0].length) + t; if (files.has(f)) return f; }
   for (const ext of RESOLVE_EXT) if (files.has(c + ext)) return c + ext;
   // A directory literal needs two segments (`test/fixtures/x`): a bare word is a name, not a path.
   if (dirs.has(c) && (!literal || c.includes('/'))) return `${c}/**`;
@@ -445,6 +445,63 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
+const GLIMMER_IMPORT_FROM = /(?:^|[;}\n])[ \t]*import(?:\s+type)?(?:\s*\*\s*as\s+[\w$]+\s+|\s*\{[^};]*\}\s*|\s+[\w$]+(?:\s*,\s*(?:\*\s*as\s+[\w$]+\s+|\{[^};]*\}\s*)|\s+))from\s*'(\d+)'/g;
+const GLIMMER_EXPORT_FROM = /(?:^|[;}\n])[ \t]*export(?:\s+type)?(?:\s*\*(?:\s*as\s+[\w$]+\s+|\s*)|\s*\{[^};]*\}\s*)from\s*'(\d+)'/g;
+const GLIMMER_IMPORT_SIDE = /(?:^|[;}\n])[ \t]*import\s*'(\d+)'/g;
+const GLIMMER_DYNAMIC = /(?<![.\w$])(?:import|require)\s*\(\s*'(\d+)'\s*(?:,|\))/g;
+
+/** Module specifiers in Glimmer .gjs/.gts sources: blanks comments, template literals, and <template> blocks, substitutes strings with numeric tokens, then reads ES import/export and dynamic import/require specifiers. */
+function glimmerImports(source: string): string[] {
+  const src = source.replace(/^\uFEFF/, '');
+  const strings: string[] = [];
+  const tplBraces: number[] = [];
+  let code = '';
+  for (let i = 0; i < src.length;) {
+    const c = src[i]!;
+    if (src.startsWith('//', i) && src[i - 1] !== '\\') { const e = src.indexOf('\n', i); i = e < 0 ? src.length : e; continue; }
+    if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); const stop = e < 0 ? src.length : e + 2; code += src.slice(i, stop).includes('\n') ? '\n' : ' '; i = stop; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c && src[j] !== '\n' && src[j] !== '\r') j += src[j] === '\\' ? 2 : 1;
+      code += `'${strings.push(src.slice(i + 1, j)) - 1}'`;
+      i = j < src.length && src[j] === c ? j + 1 : j;
+      continue;
+    }
+    if (c === '`' || (c === '}' && tplBraces.length > 0 && tplBraces[tplBraces.length - 1] === 0)) {
+      if (c === '}') tplBraces.pop();
+      let j = i + 1, hasNl = false, enteredExpr = false;
+      while (j < src.length && src[j] !== '`') {
+        if (src[j] === '\\') { j += 2; continue; }
+        if (src[j] === '$' && src[j + 1] === '{') { tplBraces.push(0); j += 2; enteredExpr = true; break; }
+        if (src[j] === '\n') hasNl = true;
+        j++;
+      }
+      code += hasNl ? '\n' : ' ';
+      i = enteredExpr ? j : (j < src.length ? j + 1 : j);
+      continue;
+    }
+    if (tplBraces.length > 0) { if (c === '{') tplBraces[tplBraces.length - 1]!++; else if (c === '}') tplBraces[tplBraces.length - 1]!--; }
+    if (c === '<' && src[i - 1] !== '/') {
+      const open = /<template\s*>/y;
+      open.lastIndex = i;
+      const m = open.exec(src);
+      if (m) {
+        const close = /<\/template\s*>/g;
+        close.lastIndex = i + m[0].length;
+        const end = close.exec(src);
+        if (end) { const stop = end.index + end[0].length; code += src.slice(i, stop).includes('\n') ? '\n' : ' '; i = stop; continue; }
+      }
+    }
+    code += c;
+    i++;
+  }
+  const out: string[] = [];
+  for (const re of [GLIMMER_IMPORT_FROM, GLIMMER_EXPORT_FROM, GLIMMER_IMPORT_SIDE, GLIMMER_DYNAMIC]) {
+    for (const m of code.matchAll(re)) { const s = strings[Number(m[1])]; if (s !== undefined) out.push(s); }
+  }
+  return out;
+}
+
 function addEdge(graph: Graph, dependency: string, dependent: string, via: Edge['via']): void {
   if (dependency === dependent) return;
   const list = graph.reverse.get(dependency) ?? [];
@@ -472,6 +529,8 @@ export function referencesIn(files: Set<string>, dirs: Set<string>, rel: string,
     for (const { path: spec } of imports) importOf(spec);
     // The transpiler erases type-only imports; a types module still binds its importers' contracts.
     for (const m of source.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);
+  } else if (/\.g[jt]s$/.test(rel)) {
+    for (const spec of glimmerImports(source)) importOf(spec);
   }
   const python = rel.endsWith('.py');
   if (python) for (const mod of pythonImports(rel, source)) for (const t of pythonModuleFiles(files, mod)) out.push({ target: t, via: 'import' });

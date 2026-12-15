@@ -1,0 +1,1 @@
+- **Recognize Ember-style `*-test.*` files in pre-gate:** `gstack-pregate` now recognizes `*-test.{js,ts,jsx,tsx,mjs,cjs,mts,cts,gjs,gts}` files under `test/` or `tests/` as tests and scans Glimmer `.gjs`/`.gts` imports so Ember repositories map touched files to their test lanes instead of failing with `PREGATE_NO_LANE`.
