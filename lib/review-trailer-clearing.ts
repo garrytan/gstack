@@ -11,7 +11,7 @@ import { deriveReviewStatus, readJsonl } from './headless-artifacts';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { traceFinding } from './ruled-notes';
-import { isSecurityFinding } from './security-findings';
+import { isSecurityFinding, SECURITY_CATEGORIES } from './security-findings';
 
 type Row = Record<string, any>;
 /** One entry of the loop summary's `open` list: a ledger id or fingerprint, or both. */
@@ -21,14 +21,16 @@ export interface TrailerClearing { id: string; commit: string; review: string }
 const SHA = /^[0-9a-f]{40}$/i;
 const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
 const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit']);
+const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed', 'restored']);
 const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
 const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'restored', 'closed']);
 const DERIVED_COMPARE_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
+const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/;
 const OPAQUE_PASS_DIR = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
-const OPAQUE_READER_ROLE = '(?:specialist-batched|specialist|red-team|cross-cutting|adversarial-native|outside-voice|fix-check|targeted|audit)';
+const OPAQUE_READER_ROLE = '(?:specialist-batched|specialist|red-team|cross-cutting|adversarial-native|outside-voice|fix-check|targeted|audit|security|auth|secret)';
 const OPAQUE_BARE_READER_ID = new RegExp(`^${OPAQUE_READER_ROLE}(?:\\/[a-z0-9][a-z0-9_-]*)?(?:#[1-9]\\d*(?:\\/[1-9]\\d*)?)?#(?:[1-9]\\d*\\.)?v?[1-9]\\d*$`);
 
 const git = (cwd: string, args: string[]) => {
@@ -36,12 +38,17 @@ const git = (cwd: string, args: string[]) => {
   return r.status === 0 ? r.stdout ?? '' : null;
 };
 const ancestor = (cwd: string, a: string, d: string) => a.toLowerCase() === d.toLowerCase() || git(cwd, ['merge-base', '--is-ancestor', a, d]) !== null;
+const fileUnchanged = (cwd: string, from: string, to: string, file: string): boolean =>
+  from.toLowerCase() === to.toLowerCase() || git(cwd, ['--literal-pathspecs', 'diff', '--quiet', from, to, '--', file]) !== null;
 const treeOf = (cwd: string, c: string) => git(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{tree}`])?.trim().toLowerCase();
 const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.filter((f: unknown) => !!f && typeof f === 'object') : []);
 const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
 const isRank4 = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 const isZeroCount = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v === 0);
 const isNonNegFinite = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+const isGateFinding = (f: Row): boolean =>
+  (f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false)
+  || (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false);
 
 /** Strict opaque security ledger ID check: accepts only reader finding IDs or sf- hashes, never file paths. */
 function isOpaqueSecurityLedgerId(id: string): boolean {
@@ -51,22 +58,35 @@ function isOpaqueSecurityLedgerId(id: string): boolean {
   return OPAQUE_BARE_READER_ID.test(id);
 }
 
+function isSecurityRaiser(v: unknown): boolean {
+  if (typeof v !== 'string' || v.includes(':') || v.includes('.')) return false;
+  const norm = v.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return norm.length > 0 && norm.split('/').some(seg => SECURITY_CATS.has(seg));
+}
+
+function isSecurityLedgerId(id: unknown): boolean {
+  if (typeof id !== 'string' || !id.includes('#') || id.includes(':')) return false;
+  const bare = parsePassQualifiedLedgerId(id)?.bareId ?? id;
+  const prefix = bare.split('#')[0] ?? '';
+  return prefix.split('/').some(seg => SECURITY_CATS.has(seg.trim().toLowerCase()));
+}
+
+const isSecurityClassFinding = (f: Row): boolean =>
+  isSecurityFinding(f) || isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id);
+
 /** Pure inline open-finding check (keeps this module leaf-only, zero branch-review-starts import). */
-function isOpenFindingItem(f: Row): boolean {
-  const isGate = (f.gate !== undefined && f.gate !== null && f.gate !== '')
-    || (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '');
+function isOpenFindingItem(f: Row, gateDispositions?: ReadonlySet<string>): boolean {
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   if (act === 'open' || disp === 'open' || st === 'open') return true;
-  if (isGate) {
-    if (act) return CLOSED_ACTIONS.has(act) ? false : !(act === 'kept' && disp.length > 0);
-    if (disp) return !CLOSED_DERIVED.has(disp);
-    if (st) return !CLOSED_DERIVED.has(st);
+  if (isGateFinding(f)) {
+    if (act === 'restored') return false;
+    if (act === 'kept' && typeof f.disposition === 'string' && f.disposition.trim().length > 0 && gateDispositions?.has(f.disposition.trim())) return false;
     return true;
   }
   const rank4 = isRank4(f.severity);
-  if ((f.blocking === false || f.advisory === true) && !rank4) return false;
+  if (f.blocking !== true && (f.blocking === false || f.advisory === true) && !rank4) return false;
   if (act) {
     if (CLOSED_ACTIONS.has(act)) return false;
     if (BELOW_FLOOR_ACTIONS.has(act)) return f.blocking === true || rank4;
@@ -96,19 +116,22 @@ function derivedFindingsOpenOrUnreadable(r: Row): boolean {
   if (read.errors.length > 0) return true;
   const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object');
   if (rows.length !== read.rows.length) return true;
-  const stamped = rows.map(f => (typeof f.gate === 'string' && f.gate.length > 0 ? { ...f, action: 'open' } : f));
+  const stamped = rows.map(f => (isGateFinding(f) ? { ...f, action: 'open' } : f));
   const derived = deriveReviewStatus(stamped);
   for (const key of DERIVED_COMPARE_KEYS) {
     if (r[key] !== undefined && r[key] !== null && r[key] !== derived[key]) return true;
   }
   if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4(f.severity)).length) return true;
-  return stamped.some(isOpenFindingItem);
+  return stamped.some(f => isOpenFindingItem(f));
 }
 
 function rowHasOpenBlocker(r: Row): boolean {
   if (r.findings_unread) return true;
   const findings = findingsOf(r);
-  if (findings.some(isOpenFindingItem)) return true;
+  const gateDisps = Array.isArray(r.gate_dispositions)
+    ? new Set(r.gate_dispositions.filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0).map(d => d.trim()))
+    : undefined;
+  if (findings.some(f => isOpenFindingItem(f, gateDisps))) return true;
   if (r.findings_open !== undefined && r.findings_open !== null) {
     const n = Number(r.findings_open);
     if (!Number.isFinite(n) || n > 0) return true;
@@ -130,7 +153,7 @@ function rowHasOpenBlocker(r: Row): boolean {
     if (typeof r.issues_found === 'number' && r.issues_found > findings.length) return true;
     if (typeof r.critical === 'number' && r.critical > findings.filter(f => isRank4(f.severity)).length) return true;
   }
-  if (st === 'issues_found' && findings.length === 0) return true;
+  if (st === 'issues_found' && (findings.length === 0 || typeof r.findings_from === 'string')) return true;
   return false;
 }
 
@@ -167,17 +190,17 @@ function hasOpenRowAtOrAfterReview(cwd: string, rows: readonly Row[], review: Ro
   return rows.some((other, idx) => {
     if (!other || other === review || other.via !== 'ship') return false;
     const skill = String(other.skill ?? '');
-    const isVoice = VOICE_SKILLS.has(skill);
+    const isVoiceOrLateDefer = VOICE_SKILLS.has(skill) || skill === LATE_DEFER_SKILL;
     const isReviewOrFixCheck = skill === 'review' || skill === 'review-fix-check';
-    if (!isVoice && !isReviewOrFixCheck) return false;
+    if (!isVoiceOrLateDefer && !isReviewOrFixCheck) return false;
     const c = resolveRowCommit(other);
     const tc = resolveRowTree(other, c);
     const lt = rowTime(other);
     const isLater = Number.isFinite(lt) && Number.isFinite(t) ? (lt > t || (lt === t && idx > reviewIdx)) : idx > reviewIdx;
     const samePoint = Boolean((c && c === reviewCommit) || (reviewTree && tc === reviewTree));
     const strictDescendant = Boolean(c && c !== reviewCommit && ancestor(cwd, reviewCommit, c) && ancestor(cwd, c, headLower));
-    const matchesHeadTree = Boolean(!c && headTree && tc === headTree);
-    const unanchoredLater = Boolean(!c && !tc && isLater);
+    const matchesHeadTree = Boolean(headTree && tc === headTree && (!c || isLater));
+    const unanchoredLater = Boolean(!c && isLater);
     if (!samePoint && !strictDescendant && !matchesHeadTree && !unanchoredLater) return false;
     if (isReviewOrFixCheck && !strictDescendant && !unanchoredLater && !isLater) return false;
     return rowHasOpenBlocker(other);
@@ -188,11 +211,11 @@ function hasOpenRowAtOrAfterReview(cwd: string, rows: readonly Row[], review: Ro
  * The later complete full review that read `fix` clean: a `review` row of /ship (not a fix-range or scoped repeat) that started after
  * `after`, finished and converged, bound to its own committed tree on this branch with `fix` inside its range and its commit, and
  * left nothing open (allowlisted clean/passed status, zero issues_found/critical/findings_open, verified derived findings_file,
- * no open inline findings, and no sibling voice or later review/review-fix-check/voice row on review.commit_full..head with
- * open blockers). `whole` also requires it to have read the whole PR (`range_base` null: a pass 1 or the read-only final review),
- * not only a repeat round's range.
+ * no open inline findings, and no sibling voice, review-late-defer, or later review/review-fix-check/voice row on
+ * review.commit_full..head with open blockers). `whole` also requires it to have read the whole PR (`range_base` null: a pass 1 or
+ * the read-only final review), not only a repeat round's range.
  */
-function cleanReviewOf(cwd: string, rows: readonly Row[], after: number, fix: string, head: string, whole = false): Row | undefined {
+function cleanReviewOf(cwd: string, rows: readonly Row[], after: number, fix: string, head: string, whole = false, extraCheck?: (review: Row) => boolean): Row | undefined {
   const inRange = (from: unknown) => from == null || (typeof from === 'string' && (b => !!b && !ancestor(cwd, fix, b))(git(cwd, ['rev-parse', '--verify', '--quiet', `${from}^{commit}`])?.trim()));
   return rows.find((r, idx) => {
     if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || r.scope === 'fix-range' || r.scope === 'scoped') return false;
@@ -204,7 +227,8 @@ function cleanReviewOf(cwd: string, rows: readonly Row[], after: number, fix: st
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;
     if (!SHA.test(String(r.commit_full)) || treeOf(cwd, r.commit_full) !== r.tree.toLowerCase() || !ancestor(cwd, fix, r.commit_full) || !ancestor(cwd, r.commit_full, head)) return false;
     if (rowHasOpenBlocker(r)) return false;
-    return !hasOpenRowAtOrAfterReview(cwd, rows, r, idx, head);
+    if (hasOpenRowAtOrAfterReview(cwd, rows, r, idx, head)) return false;
+    return !extraCheck || extraCheck(r);
   });
 }
 
@@ -232,8 +256,17 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
       && o.open.filter(c => { const n = nameOf(c); return bareOf(n) === bare || n.endsWith(':' + bare); }).length === 1
       && !o.rows.some(r => findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
     const t = trailers.find(x => x.finding === id || (alone && x.finding === fp) || (bareAlone && x.finding === bare));
-    if (!t || !raised.length || raised.some(x => x.f.gate !== undefined || isSecurityFinding(x.f)) || isSecurityFinding(t.finding) || isSecurityFinding(fp) || isSecurityFinding(id)) return [];
-    const review = cleanReviewOf(cwd, o.rows, Math.max(...raised.map(x => rowTime(x.r))), t.commit, o.head);
+    if (!t || !raised.length || raised.some(x => isGateFinding(x.f) || isSecurityClassFinding(x.f)) || isSecurityFinding(t.finding) || isSecurityLedgerId(t.finding) || isSecurityFinding(fp) || isSecurityFinding(id) || isSecurityLedgerId(id)) return [];
+    const trailerFile = /^(.+):\d*:[^:\s]+$/.exec(fp)?.[1];
+    const review = cleanReviewOf(
+      cwd,
+      o.rows,
+      Math.max(...raised.map(x => rowTime(x.r))),
+      t.commit,
+      o.head,
+      false,
+      trailerFile ? r => fileUnchanged(cwd, r.commit_full as string, o.head, trailerFile) : undefined,
+    );
     return review ? [{ id, commit: t.commit, review: review.commit_full as string }] : [];
   });
 }
@@ -241,31 +274,41 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
 /**
  * The GSKI-1 #4 route, for a fix commit with no trailer: an open blocker closes when a commit made after every row that holds it open
  * (not an ancestor of any of their commits) changed the finding's own line (its `path:line:category` fingerprint does not map unchanged
- * through that commit: traceFinding returns 'changed', never for a binary file or a git error), and a later complete full review that read the whole PR (cleanReviewOf with `whole`: a pass 1 or
- * the read-only final review, never a repeat round that read only its range) holding that commit read it clean. The invariant that keeps a
- * real blocker open: a finding with no line, a raising row with no commit or another fingerprint under the same ledger id (ids restart per
- * /ship run), a gate finding, a security finding without a strict opaque reader/hash ledger id (preventing public PR body leaks), a commit
- * that left the finding's line as it was, a change made only before it was raised, a review of only a range, and a later round or sibling
- * voice row on review.commit_full..head that left anything open never close. A ledger-identified security finding closes here only after a
- * descendant commit changes its line and a completed whole-PR review verifies blocking=0 across voices.
+ * through that commit: traceFinding returns 'changed', never for a binary file or a git error), and a later complete full review that
+ * read the whole PR (cleanReviewOf with `whole`: a pass 1 or the read-only final review, never a repeat round that read only its range)
+ * holding that commit read it clean, with the finding's line still changed at that review and its file unchanged across
+ * review.commit_full..head. The invariant that keeps a real blocker open: a finding with no line, a raising row with no commit or
+ * another fingerprint under the same ledger id (ids restart per /ship run), a gate finding, a security finding without a strict opaque
+ * reader/hash ledger id (preventing public PR body leaks), a commit that left the finding's line as it was, a pre-review revert bounce
+ * or post-review unreviewed edit to the file, a change made only before it was raised, a review of only a range, and a later round or
+ * sibling voice/late-defer row on review.commit_full..head that left anything open never close. A ledger-identified security finding
+ * closes here only after a descendant commit changes its line and a completed whole-PR review verifies blocking=0 across voices.
  */
 export function clearByReview(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[] }): TrailerClearing[] {
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const raised = raisedBy(o.rows, b).filter(x => x.f.fingerprint === fp);
     const m = /^(.+):([1-9]\d*):[^:\s]+$/.exec(fp);
-    const isSec = isSecurityFinding(fp) || raised.some(x => isSecurityFinding(x.f));
+    const isSec = isSecurityFinding(fp) || isSecurityLedgerId(id) || raised.some(x => isSecurityClassFinding(x.f));
     const hasValidOpaqueId = isOpaqueSecurityLedgerId(id);
     const allRowsHaveOpaqueLedgerId = raised.every(x => typeof x.f.ledger_id === 'string' && isOpaqueSecurityLedgerId(x.f.ledger_id));
-    if (!m || !raised.length || raised.some(x => x.f.gate !== undefined) || isSecurityFinding(id) || (isSec && (id === fp || !hasValidOpaqueId || !allRowsHaveOpaqueLedgerId))) return [];
+    if (!m || !raised.length || raised.some(x => isGateFinding(x.f)) || isSecurityFinding(id) || (isSec && (id === fp || !hasValidOpaqueId || !allRowsHaveOpaqueLedgerId))) return [];
     const at = raised.map(x => String(x.r.commit_full));
     if (!at.every(c => SHA.test(c))) return [];
     const newest = raised.reduce((a, x) => (rowTime(x.r) >= rowTime(a.r) ? x : a)).r.commit_full as string;
     const after = Math.max(...raised.map(x => rowTime(x.r)));
-    const traceFp = isSecurityFinding(fp) ? `${m[1]}:${m[2]}:check` : fp;
+    const traceFp = isSec ? `${m[1]}:${m[2]}:check` : fp;
     const touched = (git(cwd, ['--literal-pathspecs', 'log', '--no-merges', '--format=%H', `${o.baseRef}..${o.head}`, '--', m[1]!]) ?? '').split('\n').map(c => c.trim()).filter(c => SHA.test(c));
     for (const fix of touched.filter(c => at.every(a => !ancestor(cwd, c, a)) && ancestor(cwd, newest, c) && traceFinding(cwd, traceFp, newest, c) === 'changed')) {
-      const review = cleanReviewOf(cwd, o.rows, after, fix, o.head, true);
+      const review = cleanReviewOf(
+        cwd,
+        o.rows,
+        after,
+        fix,
+        o.head,
+        true,
+        r => traceFinding(cwd, traceFp, newest, r.commit_full as string) === 'changed' && fileUnchanged(cwd, r.commit_full as string, o.head, m[1]!),
+      );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }
     return [];

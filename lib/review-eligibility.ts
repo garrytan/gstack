@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
+import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
@@ -434,13 +435,30 @@ function readReviewRows(root: string, base?: string): Row[] {
   });
 }
 
-function extractBaseArg(args: readonly string[]): string {
-  for (let i = args.length - 1; i >= 0; i--) {
+const normalizeBaseName = (raw: string): string => raw.trim().replace(/^origin\//, '');
+
+function resolveDefaultBase(root: string): string {
+  return defaultBaseBranch(root).branch ?? 'main';
+}
+
+function parseBaseArgs(args: readonly string[]): { base?: string; rest: string[] } {
+  const rest: string[] = [];
+  let base: string | undefined;
+  for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === '--base' && i + 1 < args.length) return args[i + 1]!;
-    if (a.startsWith('--base=')) return a.slice('--base='.length);
+    if (a === '--base' && i + 1 < args.length && !args[i + 1]!.startsWith('--')) {
+      const v = normalizeBaseName(args[++i]!);
+      if (v) base = v;
+      else rest.push(a, args[i]!);
+    } else if (a.startsWith('--base=')) {
+      const v = normalizeBaseName(a.slice('--base='.length));
+      if (v) base = v;
+      else rest.push(a);
+    } else {
+      rest.push(a);
+    }
   }
-  return 'main';
+  return { base, rest };
 }
 
 function unruledOpenCount(root: string, openList: unknown[], base = 'main'): number {
@@ -471,7 +489,10 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
 }
 
 export function checkReviewSummary(root: string, args: string[], expected?: Row): string | undefined {
-  const result = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-scope'), ['summary', '--json', ...args], {
+  const { base: explicitBase, rest } = parseBaseArgs(args);
+  const resolvedBase = explicitBase ?? resolveDefaultBase(root);
+  const scopeArgs = explicitBase ? [...rest, '--base', explicitBase] : [...args];
+  const result = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-scope'), ['summary', '--json', ...scopeArgs], {
     cwd: root, encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024,
   });
   if (result.status !== 0) return result.stderr?.trim() || missing;
@@ -485,7 +506,7 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row)
     }
   }
   if (!expected && actual.open?.length) {
-    const open = unruledOpenCount(root, actual.open, extractBaseArg(args));
+    const open = unruledOpenCount(root, actual.open, resolvedBase);
     if (open) return `${omitted}: ${open} open blockers`;
   }
 }
@@ -530,6 +551,7 @@ function hasShipRowsSince(root: string, since: string): boolean {
 interface FinishReviewContext {
   run?: string;
   since: string;
+  base?: string;
   reviewed_tree?: string;
   head: string;
   head_tree: string;
@@ -562,10 +584,12 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
   if (!file || !since || !head || !headTree) return;
+  const baseArg = parseBaseArgs(argv).base;
   const reviewedTree = flag('--reviewed-tree');
   const ctx: FinishReviewContext = {
     ...(run ? { run: path.basename(path.resolve(run)) } : active ? { run: active.run } : {}),
     since,
+    ...(baseArg ? { base: baseArg } : {}),
     ...(reviewedTree && /^[0-9a-f]{40,64}$/.test(reviewedTree) ? { reviewed_tree: reviewedTree } : {}),
     head,
     head_tree: headTree,
@@ -593,7 +617,8 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
   const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
   const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);
-  const base = flag('--base') ?? 'main';
+  const savedBase = savedMatchesRun && typeof saved?.base === 'string' && saved.base.trim() ? normalizeBaseName(saved.base) : undefined;
+  const base = parseBaseArgs(argv).base ?? savedBase ?? resolveDefaultBase(root);
   const opts = [
     ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),
     ...(reviewedTree ? ['--reviewed-tree', reviewedTree] : []),
