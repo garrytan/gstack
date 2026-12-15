@@ -25,7 +25,47 @@ const isPureReleaseMetadataFile = (filePath: string): boolean =>
   isCanonicalRepoPath(filePath)
   && (PURE_RELEASE_METADATA_EXACT.has(filePath) || (filePath !== 'changelog.d/README.md' && CHANGELOG_FRAGMENT_RE.test(filePath)));
 
-/** Linear-time O(N*M) wildcard matcher for a single path segment (*, ?, [...], escapes). */
+const POSIX_CLASSES: Readonly<Record<string, RegExp>> = {
+  alnum: /^[A-Za-z0-9]$/, alpha: /^[A-Za-z]$/, blank: /^[ \t]$/, cntrl: /^[\x00-\x1f\x7f]$/,
+  digit: /^[0-9]$/, graph: /^[!-~]$/, lower: /^[a-z]$/, print: /^[ -~]$/,
+  punct: /^[!-/:-@[-\`{-~]$/, space: /^[ \t\n\r\v\f]$/, upper: /^[A-Z]$/, xdigit: /^[0-9A-Fa-f]$/,
+};
+
+function findBracketEnd(pat: string, start: number): number {
+  const m = pat.length;
+  let end = start + 1;
+  if (end < m && (pat[end] === '!' || pat[end] === '^')) end += 1;
+  if (end < m && pat[end] === ']') end += 1;
+  while (end < m && pat[end] !== ']') {
+    if (pat[end] === '[' && end + 1 < m && (pat[end + 1] === ':' || pat[end + 1] === '.' || pat[end + 1] === '=')) {
+      const closeSeq = pat[end + 1] + ']';
+      const innerEnd = pat.indexOf(closeSeq, end + 2);
+      if (innerEnd !== -1) { end = innerEnd + 2; continue; }
+    }
+    end += 1;
+  }
+  return end;
+}
+
+function matchBracketBody(body: string, c: string): boolean {
+  let hit = false;
+  for (let bi = 0; bi < body.length; bi++) {
+    if (body[bi] === '[' && bi + 1 < body.length && body[bi + 1] === ':') {
+      const innerEnd = body.indexOf(':]', bi + 2);
+      if (innerEnd !== -1) {
+        const re = POSIX_CLASSES[body.slice(bi + 2, innerEnd)];
+        if (re && re.test(c)) hit = true;
+        bi = innerEnd + 1;
+        continue;
+      }
+    }
+    if (bi + 2 < body.length && body[bi + 1] === '-') { if (c >= body[bi] && c <= body[bi + 2]) hit = true; bi += 2; }
+    else if (c === body[bi]) hit = true;
+  }
+  return hit;
+}
+
+/** Linear-time O(N*M) wildcard matcher for a single path segment (*, ?, [...], POSIX [:class:], escapes). */
 function matchSegmentGlob(seg: string, pat: string): boolean {
   const n = seg.length, m = pat.length;
   const dp: boolean[] = Array(n + 1).fill(false);
@@ -37,22 +77,14 @@ function matchSegmentGlob(seg: string, pat: string): boolean {
     const next = Array<boolean>(n + 1).fill(false);
     if (ch === '?') { for (let si = 1; si <= n; si++) next[si] = dp[si - 1]; pi += 1; }
     else if (ch === '[') {
-      let end = pi + 1;
-      if (end < m && (pat[end] === '!' || pat[end] === '^')) end += 1;
-      if (end < m && pat[end] === ']') end += 1;
-      while (end < m && pat[end] !== ']') end += 1;
+      const end = findBracketEnd(pat, pi);
       if (end >= m) { for (let si = 1; si <= n; si++) next[si] = dp[si - 1] && seg[si - 1] === '['; pi += 1; }
       else {
         const negated = pat[pi + 1] === '!' || pat[pi + 1] === '^';
         const body = pat.slice(pi + (negated ? 2 : 1), end);
         for (let si = 1; si <= n; si++) {
           if (!dp[si - 1]) continue;
-          const c = seg[si - 1];
-          let hit = false;
-          for (let bi = 0; bi < body.length; bi++) {
-            if (bi + 2 < body.length && body[bi + 1] === '-') { if (c >= body[bi] && c <= body[bi + 2]) hit = true; bi += 2; }
-            else if (c === body[bi]) hit = true;
-          }
+          const hit = matchBracketBody(body, seg[si - 1]);
           if (negated ? !hit : hit) next[si] = true;
         }
         pi = end + 1;
@@ -142,10 +174,15 @@ export function validateFreezeRecord(
   const main = r.main as Record<string, unknown> | undefined;
   if (!main || typeof main !== 'object' || Array.isArray(main) || !isValidNonZeroSha40(main.sha)) return { ok: false, cause: 'freeze_record main.sha invalid' };
   if (main.tree !== undefined && !isValidNonZeroSha40(main.tree)) return { ok: false, cause: 'freeze_record main.tree invalid' };
+  if (r.created_at !== undefined && !isStrictUtcIso(r.created_at)) return { ok: false, cause: 'freeze_record created_at invalid' };
+  if (r.updated_at !== undefined && !isStrictUtcIso(r.updated_at)) return { ok: false, cause: 'freeze_record updated_at invalid' };
   if (!('cleared_at' in r)) return { ok: false, cause: 'freeze_record cleared_at missing (fail closed)' };
   if (r.cleared_at === null) return { ok: true, active: true, record: raw as SharedFreezeRecord };
   if (!isStrictUtcIso(r.cleared_at)) {
     return { ok: false, cause: 'freeze_record cleared_at must be null or a valid UTC ISO-8601 timestamp string' };
+  }
+  if (typeof r.created_at === 'string' && Date.parse(r.cleared_at) < Date.parse(r.created_at)) {
+    return { ok: false, cause: 'freeze_record cleared_at precedes created_at' };
   }
   if (typeof r.cleared_by !== 'string' || !r.cleared_by.trim()) return { ok: false, cause: 'freeze_record cleared_by required when cleared_at is set' };
   return { ok: true, active: false, record: raw as SharedFreezeRecord };
@@ -206,8 +243,18 @@ export function collectPaginatedCheckRuns(
   let pagesContiguous = !invalidPageMeta && pages.length > 0 && seenPages.size === pages.length;
   for (let pNum = 1; pagesContiguous && pNum <= pages.length; pNum++) if (!seenPages.has(pNum)) pagesContiguous = false;
   const anonMultiPageUncertain = pages.length > 1 && hasAnonymousRun;
+  const byInt = new Map<number, CheckStatusRecord[]>();
+  for (const run of eligible) {
+    let list = byInt.get(run.integrationId);
+    if (!list) { list = []; byInt.set(run.integrationId, list); }
+    list.push(run);
+  }
+  const latestPerNameAndInt: CheckStatusRecord[] = [];
+  for (const intId of [...byInt.keys()].sort((a, b) => a - b)) {
+    for (const rec of selectLatestCheckRunsByName(byInt.get(intId)!, options.expectedHeadSha).values()) latestPerNameAndInt.push(rec);
+  }
   return {
-    checks: [...selectLatestCheckRunsByName(eligible, options.expectedHeadSha).values()], totalRawRuns,
+    checks: latestPerNameAndInt, totalRawRuns,
     uniqueRunsCount: uniqueKeys.size, pagesProcessed: pages.length, filteredPostMergeClosedRuns,
     filteredWrongHeadRuns, joblessFailedWorkflowRuns,
     paginationComplete: pagesContiguous && !anonMultiPageUncertain && uniqueKeys.size >= declaredTotal,
@@ -224,8 +271,8 @@ export function validateRequiredHeadChecks(
   }
   const bad: string[] = [];
   const checkGroup = (names: readonly string[], rawRecs: readonly CheckStatusRecord[], prefix: string) => {
-    const map = selectLatestCheckRunsByName(rawRecs, options.expectedHeadSha);
-    const anyMap = options.expectedHeadSha !== undefined ? selectLatestCheckRunsByName(rawRecs) : map;
+    const map = selectLatestCheckRunsByName(rawRecs, options.expectedHeadSha, policy.requiredIntegrationId);
+    const anyMap = options.expectedHeadSha !== undefined ? selectLatestCheckRunsByName(rawRecs, undefined, policy.requiredIntegrationId) : map;
     for (const req of names) {
       const rec = map.get(req);
       if (!rec) bad.push(anyMap.has(req) ? `${prefix}${req}:head_sha_mismatch` : `${prefix}${req}:missing`);

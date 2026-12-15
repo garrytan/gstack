@@ -7,7 +7,7 @@ import { isCanonicalRepoPath, isTrainFrozen } from './checks';
 import { isStrictUtcIso, isValidNonZeroSha40 } from './crypto';
 import {
   CALIBRATED_CI_REUSE_HIT_RUNNER_MIN, CI_REUSE_STATUSES, COST_RATIO_CEILING,
-  SHADOW_PREDICTED_OUTCOMES, SHADOW_SPEC_OUTCOMES, STAGE2_MAX_SHADOW_DEPTH,
+  SHADOW_ACTUAL_OUTCOMES, SHADOW_PREDICTED_OUTCOMES, SHADOW_SPEC_OUTCOMES, STAGE2_MAX_SHADOW_DEPTH,
   type CiReuseMissedReason, type CiReuseStatus, type LiveShadowEventReceipt, type MergeMethod,
   type RollingSlotRecord, type ShadowDepth, type ShadowPredictedOutcome, type ShadowSpecOutcome,
   type TrainConfig, type TrainDepth, type TrainState, type WriterLineage, type WriterLineageEpoch,
@@ -66,10 +66,12 @@ export function evaluateDepthController(state: TrainState): {
   if (!Number.isInteger(rawEff) || rawEff < 1 || rawEff > 3) {
     return { nextDepth: 1, reason: 'invalid_effective_depth', metrics, shouldHaltSustained: false };
   }
-  if (!Number.isFinite(state.config.churnThrottleDepth1Rate) || !Number.isFinite(state.config.churnThrottleDepth2Rate)
-    || !Number.isFinite(state.config.sustainedComputeBreachLimit) || !Number.isFinite(state.config.cleanLandingsToRecover)
-    || !Number.isFinite(state.sustainedComputeBreachSlots) || !Number.isFinite(state.consecutiveChurnInvalidations)
-    || !Number.isFinite(state.consecutiveCleanLandings)) {
+  const { churnThrottleDepth1Rate: c1, churnThrottleDepth2Rate: c2, sustainedComputeBreachLimit: bLim, cleanLandingsToRecover: rLim } = state.config;
+  if (!Number.isFinite(c1) || c1 < 0 || c1 > 1 || !Number.isFinite(c2) || c2 < 0 || c2 > 1 || c2 > c1
+    || !Number.isInteger(bLim) || bLim < 1 || !Number.isInteger(rLim) || rLim < 1
+    || !Number.isInteger(state.sustainedComputeBreachSlots) || state.sustainedComputeBreachSlots < 0
+    || !Number.isInteger(state.consecutiveChurnInvalidations) || state.consecutiveChurnInvalidations < 0
+    || !Number.isInteger(state.consecutiveCleanLandings) || state.consecutiveCleanLandings < 0) {
     return { nextDepth: 1, reason: 'invalid_controller_thresholds', metrics, shouldHaltSustained: false };
   }
   const maxD = (state.config.shadowOnly ? Math.min(rawMaxD, STAGE2_MAX_SHADOW_DEPTH) : rawMaxD) as TrainDepth;
@@ -163,7 +165,13 @@ export function evaluateCostAndFactorialAttribution(rows: readonly CostAttributi
   let ciReuseTotalObserved = 0, ciReuseMissedCount = 0, ciReuseMissedRunnerMin = 0, invalidRowsCount = 0;
   const validRows: CostAttributionRow[] = [];
   for (const r of rows) {
-    if (!Number.isFinite(r.prSideRunnerMin) || r.prSideRunnerMin < 0 || !Number.isFinite(r.postMergePushRunnerMin) || r.postMergePushRunnerMin < 0 || !Number.isFinite(r.latencyMinutes) || r.latencyMinutes < 0) {
+    const validRegime = r.flakeRegime === 'existing_flake' || r.flakeRegime === 'improved_flake';
+    const validArm = r.arm === 'serial' || r.arm === 'depth2';
+    const validReuse = r.ciReuseHitOnMasterPush === null || typeof r.ciReuseHitOnMasterPush === 'boolean';
+    if (!validRegime || !validArm || !validReuse
+      || !Number.isFinite(r.prSideRunnerMin) || r.prSideRunnerMin < 0
+      || !Number.isFinite(r.postMergePushRunnerMin) || r.postMergePushRunnerMin < 0
+      || !Number.isFinite(r.latencyMinutes) || r.latencyMinutes < 0) {
       invalidRowsCount += 1; continue;
     }
     validRows.push(r);
@@ -402,6 +410,8 @@ function epochHandoffMatches(ie: WriterLineageEpoch, te: WriterLineageEpoch): bo
   return true;
 }
 
+const VALID_ACTUAL_OUTCOMES = new Set<string>([...SHADOW_ACTUAL_OUTCOMES, 'merged', 'held', 'deferred']);
+const LANDED_ACTUAL_OUTCOMES = new Set(['landed_clean', 'landed_after_retry', 'landed_after_release_interposition', 'merged']);
 const NON_LANDED_ACTUAL_OUTCOMES = new Set(['closed_unmerged', 'conflict_or_failed', 'not_yet_observed', 'unknown']);
 const NON_EXACT_ACTUAL_OUTCOMES = new Set(['reverted_post_merge', 'not_yet_observed', 'unknown']);
 
@@ -412,7 +422,7 @@ function validateDivergenceConsistency(
   else if (dc !== 'exact_match' && dc !== 'safe_conservative_mismatch') errors.push('divergence_classification invalid');
   if (!sd || !sr) return;
   const serialLanded = sd.landed === true || sd.action === 'merged';
-  const actualOutcome = typeof sd.actual_outcome === 'string' ? sd.actual_outcome.trim() : '';
+  const actualOutcome = typeof sd.actual_outcome === 'string' ? sd.actual_outcome.trim().toLowerCase() : '';
   const predictedOutcome = typeof sr.predicted_outcome === 'string' ? sr.predicted_outcome : '';
   const treeMatches = isValidNonZeroSha40(sd.actual_landed_tree_sha) && isValidNonZeroSha40(sr.expected_squash_tree_sha)
     && sd.actual_landed_tree_sha.toLowerCase() === sr.expected_squash_tree_sha.toLowerCase();
@@ -420,6 +430,9 @@ function validateDivergenceConsistency(
 
   if (serialLanded && NON_LANDED_ACTUAL_OUTCOMES.has(actualOutcome)) {
     errors.push(`serial_decision.landed=true conflicts with actual_outcome=${actualOutcome}`);
+  }
+  if (!serialLanded && LANDED_ACTUAL_OUTCOMES.has(actualOutcome)) {
+    errors.push(`serial_decision.landed=false conflicts with actual_outcome=${actualOutcome}`);
   }
   if (predictedOutcome === 'would_land_clean') {
     if (!serialLanded) errors.push('divergence_classification:would_land_clean conflicts with non-landed serial_decision (unsafe_divergence)');
@@ -458,11 +471,15 @@ function resolveReceiptLineage(
       if (typeof inlineObj.repository !== 'string' || inlineObj.repository.toLowerCase() !== trustedRaw.repository.toLowerCase() || inlineObj.ruleset_id !== trustedRaw.ruleset_id) {
         errors.push('inline_lineage:repository or ruleset_id disagrees with trusted lineage');
       }
-      const anchorOk = inline.epochs.length === trusted.epochs.length && trusted.epochs.every((te, idx) => {
-        const ie = inline.epochs[idx];
-        return ie.lane_number === te.lane_number && ie.thread === te.thread && ie.issue === te.issue
-          && ie.status === te.status && ie.active_from_utc === te.active_from_utc && ie.retired_at_utc === te.retired_at_utc
-          && epochHandoffMatches(ie, te);
+      const anchorOk = inline.epochs.length >= 1 && inline.epochs.length <= trusted.epochs.length && inline.epochs.every((ie, idx) => {
+        const te = trusted.epochs[idx];
+        const baseMatch = ie.lane_number === te.lane_number && ie.thread === te.thread && ie.issue === te.issue
+          && ie.active_from_utc === te.active_from_utc && epochHandoffMatches(ie, te);
+        if (!baseMatch) return false;
+        const isLastPrefixSnapshot = idx === inline.epochs.length - 1 && inline.epochs.length < trusted.epochs.length;
+        return isLastPrefixSnapshot
+          ? (ie.status === 'active' && ie.retired_at_utc === null)
+          : (ie.status === te.status && ie.retired_at_utc === te.retired_at_utc);
       });
       if (!anchorOk) errors.push('inline_lineage:does not match trusted anchor lineage');
       return trusted.epochs;
@@ -509,7 +526,11 @@ export function validateLiveShadowEventReceipt(
     if (sd.action !== undefined && (typeof sd.action !== 'string' || !VALID_SERIAL_ACTIONS.has(sd.action))) errors.push('serial_decision.action invalid');
     else if (sd.action === 'merged' && sd.landed !== true) errors.push('serial_decision.action=merged requires landed=true');
     else if (sd.action !== undefined && sd.action !== 'merged' && sd.landed === true) errors.push(`serial_decision.landed=true conflicts with action=${sd.action}`);
-    if (typeof sd.actual_outcome !== 'string' || !sd.actual_outcome.trim()) errors.push('serial_decision.actual_outcome missing');
+    const normActualOutcome = typeof sd.actual_outcome === 'string' ? sd.actual_outcome.trim().toLowerCase() : '';
+    if (!normActualOutcome || !VALID_ACTUAL_OUTCOMES.has(normActualOutcome)) errors.push('serial_decision.actual_outcome missing or invalid');
+    if (sd.paired_serial_observation_present === true && (sd.action === 'not_yet_observed' || normActualOutcome === 'not_yet_observed')) {
+      errors.push('serial_decision.paired_serial_observation_present=true conflicts with not_yet_observed');
+    }
     if (sd.merge_method !== undefined && sd.merge_method !== 'merge' && sd.merge_method !== 'squash') errors.push('serial_decision.merge_method invalid');
     if (!isValidUtcIso(sd.decided_at_utc)) errors.push('serial_decision.decided_at_utc invalid');
     const needSha = sd.action === 'merged' || sd.landed === true;

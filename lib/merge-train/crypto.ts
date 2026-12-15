@@ -46,10 +46,9 @@ export function deterministicDigest(input: string): string {
 
 export const deterministicGitSha = (input: string): string =>
   (deterministicDigest(`git40a::${input}`) + deterministicDigest(`git40b::${input}`)).slice(0, 40);
-export const deterministicSha256Hex = (input: string): string =>
-  (deterministicDigest(`sha64a::${input}`) + deterministicDigest(`sha64b::${input}`)).slice(0, 64);
 export const computeSha256Hex = (input: string | Uint8Array): string =>
   crypto.createHash('sha256').update(input).digest('hex');
+export const deterministicSha256Hex = (input: string): string => computeSha256Hex(input);
 
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com', 'ssh.github.com', 'git.capy.ai']);
 const BARE_GITHUB_SLUG_RE = /^([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/*$/;
@@ -57,7 +56,8 @@ const BARE_GITHUB_SLUG_RE = /^([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/*$
 /** Normalizes GitHub and non-GitHub remote URLs matching crew/lib/ship-queue-train-record.ts:normalizeRemoteUrl. */
 export function normalizeRepoRemoteUrl(repoOrUrl: string): string {
   const raw = repoOrUrl.trim();
-  const urlMatch = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/*$/i.exec(raw);
+  const stripped = raw.replace(/^([a-z+]+:\/\/)[^/]+@/i, '$1');
+  const urlMatch = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/*$/i.exec(stripped);
   if (urlMatch && GITHUB_HOSTS.has(urlMatch[1].toLowerCase())) {
     return `https://github.com/${urlMatch[2].toLowerCase()}/${urlMatch[3].toLowerCase()}`;
   }
@@ -65,11 +65,9 @@ export function normalizeRepoRemoteUrl(repoOrUrl: string): string {
   if (slugMatch) {
     return `https://github.com/${slugMatch[1].toLowerCase()}/${slugMatch[2].toLowerCase()}`;
   }
-  return raw
-    .replace(/^([a-z+]+:\/\/)[^/]+@/i, '$1')
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
-    .replace(/^git@github\.com:/i, 'https://github.com/')
+  return stripped
+    .replace(/\.git$/, '')
+    .replace(/^git@github\.com:/, 'https://github.com/')
     .replace(/\/+$/, '');
 }
 
@@ -144,46 +142,64 @@ function moreConstrainingOtherFailure(prev: CheckStatusRecord | undefined, next:
   return isNewerCheckRun(prev, next) ? next : prev;
 }
 
-/** Monotone, permutation-invariant, fail-closed latest-check-run selector per context (head-SHA bound). */
+function moreRecentBadStart(prev: CheckStatusRecord | undefined, next: CheckStatusRecord): CheckStatusRecord {
+  if (!prev) return next;
+  const ps = finiteNum(prev.startedAtMs)!, ns = finiteNum(next.startedAtMs)!;
+  if (ps !== ns) return ns > ps ? next : prev;
+  return isNewerCheckRun(prev, next) ? next : prev;
+}
+
+function selectGroupWinner(recs: readonly CheckStatusRecord[]): CheckStatusRecord | undefined {
+  let withId: CheckStatusRecord | undefined, withStart: CheckStatusRecord | undefined;
+  let latestBadAnonStart: CheckStatusRecord | undefined, latestBadIdStart: CheckStatusRecord | undefined;
+  let other: CheckStatusRecord | undefined, blockingOther: CheckStatusRecord | undefined;
+  for (const c of recs) {
+    if (finiteNum(c.checkRunId) !== null) {
+      if (!withId || isNewerCheckRun(withId, c)) withId = c;
+      if (c.conclusion !== 'success' && finiteNum(c.startedAtMs) !== null) latestBadIdStart = moreRecentBadStart(latestBadIdStart, c);
+    } else if (finiteNum(c.startedAtMs) !== null) {
+      if (!withStart || isNewerCheckRun(withStart, c)) withStart = c;
+      if (c.conclusion !== 'success') latestBadAnonStart = moreRecentBadStart(latestBadAnonStart, c);
+    } else {
+      if (!other || isNewerCheckRun(other, c)) other = c;
+      if (c.conclusion !== 'success') blockingOther = moreConstrainingOtherFailure(blockingOther, c);
+    }
+  }
+  if (withId) {
+    if (withId.conclusion !== 'success') return withId;
+    if (blockingOther && !isProvenNewerThanFailure(withId, blockingOther)) return blockingOther;
+    if (latestBadAnonStart && !isProvenNewerThanFailure(withId, latestBadAnonStart)) return latestBadAnonStart;
+    if (latestBadIdStart && finiteNum(withId.startedAtMs) !== null && finiteNum(latestBadIdStart.startedAtMs)! >= finiteNum(withId.startedAtMs)!) {
+      return latestBadIdStart;
+    }
+    return withId;
+  }
+  if (withStart) {
+    if (withStart.conclusion !== 'success') return withStart;
+    if (blockingOther && !isProvenNewerThanFailure(withStart, blockingOther)) return blockingOther;
+    if (latestBadAnonStart && !isProvenNewerThanFailure(withStart, latestBadAnonStart)) return latestBadAnonStart;
+    return withStart;
+  }
+  return blockingOther ?? other;
+}
+
+/** Monotone, permutation-invariant, fail-closed latest-check-run selector per context (head-SHA & optional integration-ID bound). */
 export function selectLatestCheckRunsByName(
-  recs: readonly CheckStatusRecord[], expectedHeadSha?: string,
+  recs: readonly CheckStatusRecord[], expectedHeadSha?: string, requiredIntegrationId?: number,
 ): Map<string, CheckStatusRecord> {
   const normExpected = expectedHeadSha?.toLowerCase();
-  const groups = new Map<string, {
-    withId?: CheckStatusRecord; withStart?: CheckStatusRecord; latestBadStart?: CheckStatusRecord;
-    other?: CheckStatusRecord; blockingOther?: CheckStatusRecord;
-  }>();
+  const byName = new Map<string, CheckStatusRecord[]>();
   for (const c of recs) {
     if (c.triggerEvent === 'closed') continue;
     if (normExpected !== undefined && (!isValidNonZeroSha40(c.headSha) || c.headSha.toLowerCase() !== normExpected)) continue;
-    let g = groups.get(c.name);
-    if (!g) { g = {}; groups.set(c.name, g); }
-    if (finiteNum(c.checkRunId) !== null) {
-      if (!g.withId || isNewerCheckRun(g.withId, c)) g.withId = c;
-    } else if (finiteNum(c.startedAtMs) !== null) {
-      if (!g.withStart || isNewerCheckRun(g.withStart, c)) g.withStart = c;
-      if (c.conclusion !== 'success' && (!g.latestBadStart || isNewerCheckRun(g.latestBadStart, c))) g.latestBadStart = c;
-    } else {
-      if (!g.other || isNewerCheckRun(g.other, c)) g.other = c;
-      if (c.conclusion !== 'success') g.blockingOther = moreConstrainingOtherFailure(g.blockingOther, c);
-    }
+    let bucket = byName.get(c.name);
+    if (!bucket) { bucket = []; byName.set(c.name, bucket); }
+    bucket.push(c);
   }
   const out = new Map<string, CheckStatusRecord>();
-  for (const [name, g] of groups) {
-    let winner: CheckStatusRecord | undefined;
-    if (g.withId) {
-      if (g.withId.conclusion !== 'success') winner = g.withId;
-      else if (g.blockingOther && !isProvenNewerThanFailure(g.withId, g.blockingOther)) winner = g.blockingOther;
-      else if (g.latestBadStart && !isProvenNewerThanFailure(g.withId, g.latestBadStart)) winner = g.latestBadStart;
-      else winner = g.withId;
-    } else if (g.withStart) {
-      if (g.withStart.conclusion !== 'success') winner = g.withStart;
-      else if (g.blockingOther && !isProvenNewerThanFailure(g.withStart, g.blockingOther)) winner = g.blockingOther;
-      else if (g.latestBadStart && !isProvenNewerThanFailure(g.withStart, g.latestBadStart)) winner = g.latestBadStart;
-      else winner = g.withStart;
-    } else {
-      winner = g.blockingOther ?? g.other;
-    }
+  for (const [name, bucket] of byName) {
+    const preferred = requiredIntegrationId !== undefined ? bucket.filter((c) => c.integrationId === requiredIntegrationId) : [];
+    const winner = selectGroupWinner(preferred.length > 0 ? preferred : bucket);
     if (winner) out.set(name, winner);
   }
   return out;
@@ -194,11 +210,11 @@ export function computeRequiredChecksDigest(
   requiredChecks: readonly string[], integrationId: number, observedChecks: readonly CheckStatusRecord[],
   tierBRequiredChecks: readonly string[] = [], observedTierBChecks?: readonly CheckStatusRecord[], expectedHeadSha?: string,
 ): string {
-  const byName = selectLatestCheckRunsByName(observedChecks, expectedHeadSha);
+  const byName = selectLatestCheckRunsByName(observedChecks, expectedHeadSha, integrationId);
   const fmt = (rec: CheckStatusRecord | undefined): string =>
     (rec ? `${rec.conclusion}@${rec.integrationId}${rec.headSha ? `@${rec.headSha.toLowerCase()}` : ''}` : 'missing@0');
   const tierA = [...requiredChecks].sort().map((n) => `${n}=${fmt(byName.get(n))}`).join(';');
-  const tierBMap = observedTierBChecks !== undefined ? selectLatestCheckRunsByName(observedTierBChecks, expectedHeadSha) : null;
+  const tierBMap = observedTierBChecks !== undefined ? selectLatestCheckRunsByName(observedTierBChecks, expectedHeadSha, integrationId) : null;
   const tierB = [...tierBRequiredChecks].sort().map((n) => (
     tierBMap === null ? `tierB:${n}=unobserved@0` : `tierB:${n}=${fmt(tierBMap.get(n))}`
   )).join(';');

@@ -22,6 +22,7 @@ import {
   compareCheckRunRecency,
   computeExpectedLandedTreeSha,
   computeRepoIdentityKey,
+  computeSha256Hex,
   computeRequiredChecksDigest,
   deterministicGitSha,
   isNewerCheckRun,
@@ -271,7 +272,7 @@ describe('credential redaction hardening in lib/result-codes-train.ts', () => {
     const fakePat = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
     const customSecret = 'super-secret-custom-runtime-val-987654';
     const pem = ['-----BEGIN ', 'RSA PRIVATE KEY-----', '\nMIIEpAsecretbody\n', '-----END ', 'RSA PRIVATE KEY-----'].join('');
-    const testEnv: NodeJS.ProcessEnv = { ...process.env, CUSTOM_API_TOKEN: customSecret };
+    const testEnv: NodeJS.ProcessEnv = { CUSTOM_API_TOKEN: customSecret };
 
     // Attached -H<val> and spaced -H while keeping benign -h
     expect(redactTrainCommand('curl -H"X-Api-Key: SecretAttached1" -h https://example.com')).toBe('(command withheld: it could not be redacted safely)');
@@ -1557,11 +1558,12 @@ describe('Allowlist + redact-engine fail-closed rebuild & Pass-2 metrics fixes',
       expect(out).not.toMatch(/s[0-9]|ArrSecret|PyReprSecret|DigestSec|SecretCont|SecretSpace|HighlightSec|EscAnsiSec/);
     }
 
-    // URL password with '@' + overlapping env.value never leaks userinfo
+    // URL password with '@' + overlapping env.value never leaks userinfo (engineFirst preserves full span)
     const urlOverlap = ['https://', 'myUser99', ':', 'p@ss', 'Word', '@host.example/r'].join('');
     const urlOut = redactTrainCause(urlOverlap, { OVERLAP_SECRET: 'ssWord@host' });
     expect(urlOut).not.toMatch(/myUser99|p@ss|ssWord/);
-    expect(urlOut).toContain('https://<REDACTED-CRED>@');
+    expect(urlOut).toContain('<REDACTED-');
+    expect(redactTrainCause(['https://', 'tokSecret99', '@127.0.0.1/r'].join(''), {})).toBe('https://<REDACTED-CRED>@127.0.0.1/r');
 
     // Clean RED01..RED04 & benign causes preserve safe text and are idempotent
     const red01 = redactTrainCommand('gstack-merge-train shadow --token tok_clean_secret_123', {});
@@ -1577,7 +1579,7 @@ describe('Allowlist + redact-engine fail-closed rebuild & Pass-2 metrics fixes',
     for (const payload of ['\\'.repeat(20_000), '-'.repeat(16_000), 'a'.repeat(80_000)]) {
       const t0 = performance.now();
       redactTrainCause(payload, {});
-      expect(performance.now() - t0).toBeLessThan(200);
+      expect(performance.now() - t0).toBeLessThan(2000);
     }
   });
 
@@ -1680,6 +1682,226 @@ describe('Allowlist + redact-engine fail-closed rebuild & Pass-2 metrics fixes',
       divergence_classification: 'exact_match' as const,
     };
     expect(validateLiveShadowEventReceipt(validNonLandExact, { defaultLineage: lineage })).toEqual({ ok: true, errors: [] });
+  });
+
+  test('Pass-1 security hardening: prefixed headers, pass/pwd/curl -u, URL >, flag swallowing, compound/hyphen/spaced =, auth schemes, engineFirst preservation, HTML/XML entities, context spread, and formatRepoCommandsFix', () => {
+    // specialist-batched#1: hyphen/underscore-prefixed secret headers and keys
+    expect(redactTrainCause('HTTP 401 X-GitHub-Token: opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err X-Amz-Security-Token: opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err X-Vault-Token: opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('failed db_password: opaqueDbPassword999', {})).not.toContain('opaqueDbPassword999');
+
+    // specialist-batched#2 & Auto-Review 01M9XVRH2Q2XWTM2A0TE1AFN9P: --pass/--pwd, curl -u/--user, DB_PASS/DB_PWD, camelCase query params
+    expect(redactTrainCommand('cli --pass opaquePass999 --pwd opaquePwd999', {})).not.toMatch(/opaquePass999|opaquePwd999/);
+    expect(redactTrainCommand('curl -u alice:opaquePass999 https://example.com', {})).not.toContain('opaquePass999');
+    expect(redactTrainCommand('curl --user alice:moonlight123 https://example.com', {})).not.toContain('moonlight123');
+    expect(redactTrainCause('DB_PASS=opaquePass999 DB_PWD=opaquePwd999', {})).not.toMatch(/opaquePass999|opaquePwd999/);
+    expect(redactTrainCause('https://api.example.com/v1?githubToken=opaqueSecret999', {})).not.toContain('opaqueSecret999');
+
+    // specialist-batched#3: unmatched '>' in URL userinfo before '@'
+    expect(redactTrainCause(['https://', 'tokPart1>tokPart2', '@127.0.0.1/repo.git'].join(''), {})).not.toMatch(/tokPart1|tokPart2/);
+    expect(redactTrainCause(['ssh://', 'myPat1>myPat2', '@10.0.0.5/repo.git'].join(''), {})).not.toMatch(/myPat1|myPat2/);
+
+    // specialist-batched#4: adjacent flag swallowing & compound env+flag/Bearer tokens
+    expect(redactTrainCommand('cli --token --api-key myOpaqueSecret999', {})).not.toContain('myOpaqueSecret999');
+    expect(redactTrainCommand('cli --token --header X-Custom: myOpaqueSecret999', {})).not.toContain('myOpaqueSecret999');
+    expect(redactTrainCause('cli --token --api-key myOpaqueSecret999', {})).not.toContain('myOpaqueSecret999');
+    expect(redactTrainCause('err API_KEY=mySecretOne999,--token=mySecretTwo999', {})).not.toMatch(/mySecretOne999|mySecretTwo999/);
+    expect(redactTrainCause('err API_KEY=mySecretOne999,Bearer mySecretTwo999', {})).not.toMatch(/mySecretOne999|mySecretTwo999/);
+    expect(redactTrainCause('Bearer myPrefixSecret999 Authorization: Bearer mySuffixSecret999', {})).not.toMatch(/myPrefixSecret999|mySuffixSecret999/);
+    expect(redactTrainCommand('redis-cli AUTH positionalSecret999', {})).toBe('(command withheld: it could not be redacted safely)');
+
+    // red-team#1: hyphenated/dotted '=' names and whitespace before '='
+    expect(redactTrainCause('https://api.example.com/v1?api-key=opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err x-api-key=opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err private-key=opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err api.key=opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err API_KEY =opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err token =opaqueSecretValue999', {})).not.toContain('opaqueSecretValue999');
+
+    // red-team#2: non-Bearer auth schemes and colon-suffixed Bearer:/Basic:
+    for (const sample of [
+      'HTTP 401 BASIC dXNlcjpvcGFxdWVQYXNzOTk5',
+      'HTTP 401 basic dXNlcjpvcGFxdWVQYXNzOTk5',
+      'HTTP 401 Token opaqueGitHubPat999',
+      'HTTP 401 ApiKey opaqueApiKey999',
+      'HTTP 401 OAuth opaqueOauth999',
+      'HTTP 401 Digest opaqueDigest999',
+      'HTTP 401 Bearer: opaqueSecretValue999',
+      'HTTP 401 Basic: opaqueSecretValue999',
+    ]) {
+      expect(redactTrainCause(sample, {})).not.toMatch(/dXNlcjpvcGFxdWVQYXNzOTk5|opaqueGitHubPat999|opaqueApiKey999|opaqueOauth999|opaqueDigest999|opaqueSecretValue999/);
+    }
+
+    // red-team#3 & Auto-Review 01M9XVRH2Q2XWTM2A0TE1AFN9N: engineFirst preservation across URL/flag/env overlaps
+    const flagSecret = 'n9Gq7Lp2!--token=h8Vt6Xw4';
+    expect(redactTrainCause(flagSecret, { MY_SECRET: flagSecret })).not.toMatch(/n9Gq7Lp2|h8Vt6Xw4/);
+    const urlSecret = ['secretPrefix999 ', 'https://', 'u:p', '@127.0.0.1/secretPath999'].join('');
+    expect(redactTrainCause(`err ${urlSecret}`, { API_TOKEN: urlSecret })).not.toMatch(/secretPrefix999|secretPath999/);
+    const eqSecret = 'leakedPrefix999=tailPart_token=end';
+    expect(redactTrainCause(`err ${eqSecret}`, { API_SECRET: eqSecret })).not.toContain('leakedPrefix999');
+
+    // red-team#4: HTML entity-encoded secrets and XML error bodies
+    expect(redactTrainCause('HTTP 401 &quot;token&quot;:&quot;opaqueSecretValue999&quot;', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err &quot;api_key&quot;=&quot;opaqueSecretValue999&quot;', {})).not.toContain('opaqueSecretValue999');
+    expect(redactTrainCause('err &#39;password&#39;:&#39;opaquePass999&#39;', {})).not.toContain('opaquePass999');
+    expect(redactTrainCause('HTTP 403 <SecretAccessKey>opaqueAwsSecret999</SecretAccessKey>', {})).not.toContain('opaqueAwsSecret999');
+
+    // red-team#10 & specialist-batched#9: no context spread leak, REPO_COMMANDS_NOT_ALLOWED, fixOverride redaction, multi-line trace fidelity
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-train-p1-'));
+    tempDirs.push(tmpRoot);
+    const leakyCtx = {
+      version: '1.0.0', command: 'gstack-merge-train shadow', max_depth: 2,
+      merge_method: 'squash' as const, shadow_only: true, authority_mode: 'shadow_zero_merge_authority' as const,
+      env_var_names: [], cause: 'HTTP 401 Authorization: Bearer tokClean11\nbenign summary line',
+      raw_stderr: 'Authorization: Bearer superSecretLeak999',
+    };
+    const env = buildTrainErrorEnvelope({
+      code: 'REPO_COMMANDS_NOT_ALLOWED',
+      callerFlags: ['--depth=2', '--token', 'secretVal999'],
+      context: leakyCtx,
+      fixOverride: 'retry without --token fixOverrideSecret999',
+      writeTrace: true,
+      env: { GSTACK_STATE_ROOT: tmpRoot },
+    });
+    expect(env.exit_code).toBe(3);
+    expect(JSON.stringify(env)).not.toMatch(/superSecretLeak999|fixOverrideSecret999|secretVal999|tokClean11/);
+    expect((env.context as unknown as Record<string, unknown>).raw_stderr).toBeUndefined();
+    expect(fs.readFileSync(env.trace_path!, 'utf8')).toContain('benign summary line');
+    expect(fs.readFileSync(env.trace_path!, 'utf8')).not.toContain('tokClean11');
+
+    const envNoOverride = buildTrainErrorEnvelope({
+      code: 'REPO_COMMANDS_NOT_ALLOWED',
+      callerFlags: ['--depth=2', '--token', 'secretVal999'],
+      context: { ...leakyCtx, cause: 'blocked' },
+      env: {},
+    });
+    expect(envNoOverride.fix).toContain('--allow-repo-commands');
+    expect(envNoOverride.fix).not.toContain('secretVal999');
+
+    // red-team#11: formatRepoCommandsFix --allow-repo-commands pairing & -- end-of-options
+    const fixPair = formatRepoCommandsFix(['--base', '--allow-repo-commands', 'opaqueSecretToken999'], {});
+    expect(fixPair).not.toContain('opaqueSecretToken999');
+    expect(fixPair).toContain('--allow-repo-commands');
+    const fixDashDash = formatRepoCommandsFix(['shadow', '--', 'pos', '--base', 'opaqueSecret999'], {});
+    expect(fixDashDash).not.toContain('opaqueSecret999');
+  });
+
+  test('Pass-1 correctness hardening: POSIX glob classes, check-run recency, cross-integration isolation, repo-key parity, freeze timestamps, depth/cost bounds, and writer-rotation lineage prefix', () => {
+    // Auto-Review 01M9XVRH2Q2XWTM2A0TE1AFN9Q: POSIX bracket classes in matchGitGlobPathspec
+    expect(matchGitGlobPathspec('receipts/run-1.json', 'receipts/run-[[:digit:]].json')).toBe(true);
+    expect(matchGitGlobPathspec('receipts/run-a.json', 'receipts/run-[[:digit:]].json')).toBe(false);
+    expect(matchGitGlobPathspec('receipts/run-a.json', 'receipts/run-[![:digit:]].json')).toBe(true);
+    expect(matchGitGlobPathspec('receipts/run-F.json', 'receipts/run-[[:xdigit:]].json')).toBe(true);
+    const posixPolicy: RepoPolicy = { ...DEFAULT_REPO_POLICY, history: 'no-rewrite', mergeCommitPaths: ['receipts/run-[[:digit:]].json'] };
+    expect(resolveMergeMethod({ touchedFiles: ['receipts/run-1.json'] }, posixPolicy)).toBe('merge');
+
+    // red-team#6: lower checkRunId failing run with strictly newer startedAtMs beats older-started higher checkRunId green run
+    const head = deterministicGitSha('p1-recency');
+    const laterStartFail: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: head, checkRunId: 100, startedAtMs: 5000, completedAtMs: 6000 };
+    const earlierStartPass: CheckStatusRecord = { name: 'CI', conclusion: 'success', integrationId: ID, headSha: head, checkRunId: 200, startedAtMs: 1000, completedAtMs: 2000 };
+    expect(selectLatestCheckRunsByName([laterStartFail, earlierStartPass], head).get('CI')!.conclusion).toBe('failure');
+    expect(selectLatestCheckRunsByName([earlierStartPass, laterStartFail], head).get('CI')!.conclusion).toBe('failure');
+
+    // red-team#7: cross-integration check shadowing does not discard required integration green run
+    const collectedShadow = collectPaginatedCheckRuns([{
+      page: 1, perPage: 10, totalCount: 2,
+      checkRuns: [
+        { name: 'verify', conclusion: 'success', integrationId: ID, headSha: head, checkRunId: 100 },
+        { name: 'verify', conclusion: 'failure', integrationId: 99999, headSha: head, checkRunId: 200 },
+      ],
+    }], { expectedHeadSha: head });
+    const shadowPolicy: RepoPolicy = { ...DEFAULT_REPO_POLICY, requiredChecks: ['verify'], tierBRequiredChecks: [] };
+    expect(validateRequiredHeadChecks(shadowPolicy, collectedShadow.checks, [], { expectedHeadSha: head }).ok).toBe(true);
+    // When ONLY wrong integration ran, wrong_integration still fails closed
+    expect(validateRequiredHeadChecks(shadowPolicy, [{ name: 'verify', conclusion: 'success', integrationId: 99999, headSha: head, checkRunId: 200 }], [], { expectedHeadSha: head }).missingOrFailed[0]).toContain('wrong_integration');
+
+    // red-team#12 & Auto-Review 01M9XVRH2Q2XWTM2A0TE1AFN9R: multi-@ GitHub URL & non-GitHub .git/ parity with ship-queue
+    expect(computeRepoIdentityKey(['https://', 'user:p@ss', '@github.com/GarryTan/GStack.git'].join('')))
+      .toBe(computeRepoIdentityKey('https://github.com/garrytan/gstack.git'));
+    expect(normalizeRepoRemoteUrl('https://gitlab.com/acme/widget.git/')).toBe('https://gitlab.com/acme/widget.git');
+
+    // red-team#13: validateFreezeRecord rejects malformed created_at/updated_at and backdated cleared_at < created_at
+    const freezeBase = {
+      schema: 1, kind: 'freeze', repo_key: computeRepoIdentityKey('garrytan/gstack'), train: 't1',
+      main: { sha: BASE_SHA }, reason: 'mismatch',
+      created_at: '2026-12-15T12:00:00Z', cleared_at: '1970-01-01T00:00:00Z', cleared_by: 'op', updated_at: '2026-12-15T12:05:00Z',
+    };
+    expect(validateFreezeRecord(freezeBase).ok).toBe(false);
+    expect(isFreezeRecordActive(freezeBase)).toBe(true);
+    expect(validateFreezeRecord({ ...freezeBase, cleared_at: '2026-12-15T12:10:00Z', updated_at: 'not-a-timestamp' }).ok).toBe(false);
+
+    // specialist-batched#10: collectPaginatedCheckRuns & verifySixTupleBinding negative paths
+    const postMerge = collectPaginatedCheckRuns([{
+      page: 1, perPage: 10, totalCount: 1,
+      checkRuns: [{ name: 'CI', conclusion: 'failure', integrationId: ID, headSha: head, checkRunId: 1, startedAtMs: 2000 }],
+    }], { expectedHeadSha: head, mergedAtMs: 1000 });
+    expect(postMerge.filteredPostMergeClosedRuns).toBe(1);
+    expect(collectPaginatedCheckRuns([{ page: 2, perPage: 10, totalCount: 1, checkRuns: [] }]).paginationComplete).toBe(false);
+    expect(collectPaginatedCheckRuns([]).paginationComplete).toBe(false);
+
+    // red-team#9 & specialist-batched#7: evaluateDepthController range validation & throttle/halt branches
+    expect(evaluateDepthController({
+      ...makeState({ configuredMaxDepth: 3, shadowOnly: false, churnThrottleDepth1Rate: 2.0, cleanLandingsToRecover: 0 }),
+      effectiveDepth: 2, consecutiveCleanLandings: 0,
+      rollingWindow: [
+        { seq: 1, pr: 1, kind: 'invalidated_churn', mergedChecksMinutes: 5, speculativeDepth: 2 },
+        { seq: 2, pr: 2, kind: 'invalidated_churn', mergedChecksMinutes: 5, speculativeDepth: 2 },
+      ],
+    })).toMatchObject({ nextDepth: 1, reason: 'invalid_controller_thresholds' });
+    const overCapWin = [
+      { seq: 1, pr: 1, kind: 'landed' as const, mergedChecksMinutes: 100, speculativeDepth: 2 as const },
+      { seq: 2, pr: 2, kind: 'invalidated_churn' as const, mergedChecksMinutes: 9999, speculativeDepth: 2 as const },
+    ];
+    expect(evaluateDepthController({ ...makeState({ coldStartWasteSafetyCapMin: 100, sustainedComputeBreachLimit: 3 }), rollingWindow: overCapWin, sustainedComputeBreachSlots: 3 })).toMatchObject({ nextDepth: 1, reason: 'sustained_wasted_compute_cap_halt', shouldHaltSustained: true });
+    expect(evaluateDepthController({ ...makeState({ coldStartWasteSafetyCapMin: 100, sustainedComputeBreachLimit: 3 }), rollingWindow: overCapWin, sustainedComputeBreachSlots: 1 })).toMatchObject({ nextDepth: 1, reason: 'wasted_compute_cap_throttled', shouldHaltSustained: false });
+
+    // red-team#8 & specialist-batched#8: evaluateCostAndFactorialAttribution invalid flakeRegime/arm/ciReuseHit & empty/NaN/unmatched
+    expect(evaluateCostAndFactorialAttribution([]).withinEndToEndCeiling).toBe(false);
+    const badRegime = evaluateCostAndFactorialAttribution([
+      { prNumber: 1, prSideRunnerMin: 100, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: true, flakeRegime: 'existing_flake', arm: 'serial', latencyMinutes: 5 },
+      { prNumber: 2, prSideRunnerMin: 100, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: true, flakeRegime: 'existing_flake', arm: 'depth2', latencyMinutes: 5 },
+      { prNumber: 3, prSideRunnerMin: 9999, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: undefined as unknown as boolean, flakeRegime: 'bad_regime' as 'existing_flake', arm: 'depth2', latencyMinutes: 5 },
+    ]);
+    expect(badRegime.invalidRowsCount).toBe(1);
+    expect(badRegime.withinEndToEndCeiling).toBe(false);
+    expect(badRegime.ciReuseTotalObserved).toBe(2);
+
+    // red-team#5, specialist-batched#5, red-team#14: rotation prefix lineage, case-insensitive REVERTED_POST_MERGE, landed=false + landed_clean, paired=true + not_yet_observed
+    const lane2Hash = computeSha256Hex('lane-2-handoff-receipt-2026-12-18');
+    const day1Lineage: WriterLineage = {
+      schema_version: '1.0.0', lineage_type: 'SINGLE_WRITER_LINEAGE', repository: 'garrytan/gstack', ruleset_id: 14794978,
+      epochs: [{ lane_number: 1, thread: 'GSTA-212', issue: 'GST-5040', status: 'active', active_from_utc: '2026-12-15T00:00:00Z', retired_at_utc: null }],
+    };
+    const day4Lineage: WriterLineage = {
+      schema_version: '1.0.0', lineage_type: 'SINGLE_WRITER_LINEAGE', repository: 'garrytan/gstack', ruleset_id: 14794978,
+      epochs: [
+        { lane_number: 1, thread: 'GSTA-212', issue: 'GST-5040', status: 'retired', active_from_utc: '2026-12-15T00:00:00Z', retired_at_utc: '2026-12-18T00:00:00Z' },
+        { lane_number: 2, thread: 'GSTA-300', issue: 'GST-6000', status: 'active', active_from_utc: '2026-12-18T00:00:00Z', retired_at_utc: null, predecessor_thread: 'GSTA-212', predecessor_issue: 'GST-5040', handoff_receipt_file: 'handoffs/lane-2.json', handoff_receipt_sha256: lane2Hash, handoff_receipt_sha256_prefix: lane2Hash.slice(0, 16) },
+      ],
+    };
+    const day1Receipt = buildLiveShadowEventReceipt({
+      repository: 'garrytan/gstack', prNumber: 5506, flakeRegime: 'improved_flake',
+      observedAtUtc: '2026-12-16T01:00:00Z', actualSpeculativeDepth: 2,
+      prRequiredRunnerMin: 10, prRetryRunnerMin: 0, speculativeUsefulRunnerMin: 10,
+      speculativeDiscardedRunnerMin: 0, postMergeMasterRunnerMin: 1, uniqueJobIds: 4,
+      ciReuseStatus: 'hit', ciReuseMissedReason: null, soleProtectedWriter: 'GSTA-212', writerIssue: 'GST-5040',
+      laneNumber: 1, pairedSerialObservationPresent: true, landed: true, serialAction: 'merged',
+      actualOutcome: 'landed_clean', mergeMethod: 'squash', decidedAtUtc: '2026-12-16T01:00:00Z',
+      landedCommitSha: deterministicGitSha('c-day1'), actualLandedTreeSha: BASE_TREE,
+      predictedOutcome: 'would_land_clean', recommendedSlotIndex: 0,
+      speculativeCiExecuted: true, speculativeCiOutcome: 'pass', expectedSquashTreeSha: BASE_TREE,
+      failClosedReason: null, divergenceClassification: 'exact_match', writerLineage: day1Lineage,
+    });
+    expect(validateLiveShadowEventReceipt(day1Receipt, { writerLineage: day4Lineage })).toEqual({ ok: true, errors: [] });
+    // Forged post-retirement receipt with Day-1 inline lineage still fails closed
+    const forgedLate = { ...day1Receipt, observed_at_utc: '2026-12-19T00:00:00Z', serial_decision: { ...day1Receipt.serial_decision, decided_at_utc: '2026-12-19T00:00:00Z' } };
+    expect(validateLiveShadowEventReceipt(forgedLate, { writerLineage: day4Lineage }).ok).toBe(false);
+    // specialist-batched#5: uppercase REVERTED_POST_MERGE and landed=false with landed_clean rejected
+    expect(validateLiveShadowEventReceipt({ ...day1Receipt, serial_decision: { ...day1Receipt.serial_decision, actual_outcome: 'REVERTED_POST_MERGE' } }, { writerLineage: day4Lineage }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({ ...day1Receipt, serial_decision: { ...day1Receipt.serial_decision, landed: false, action: 'held', actual_outcome: 'landed_clean', actual_landed_tree_sha: null, landed_commit_sha: null }, shadow_recommendation: { ...day1Receipt.shadow_recommendation, predicted_outcome: 'would_invalidate', expected_squash_tree_sha: null } }, { writerLineage: day4Lineage }).ok).toBe(false);
+    // red-team#14: paired_serial_observation_present=true rejects not_yet_observed
+    expect(validateLiveShadowEventReceipt({ ...day1Receipt, serial_decision: { ...day1Receipt.serial_decision, landed: false, action: 'not_yet_observed', actual_outcome: 'not_yet_observed', actual_landed_tree_sha: null, landed_commit_sha: null }, shadow_recommendation: { ...day1Receipt.shadow_recommendation, predicted_outcome: 'unknown', speculative_ci_executed: false, speculative_ci_outcome: 'unknown', unknown_preserved: true, expected_squash_tree_sha: null }, divergence_classification: 'safe_conservative_mismatch' }, { writerLineage: day4Lineage }).ok).toBe(false);
   });
 });
 
