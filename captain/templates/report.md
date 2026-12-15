@@ -19,6 +19,12 @@ READY block sent: <yes, date> · SHIP_RECEIPT: pr=<n> head=<sha12 of the pin, as
 Open work: <none | each open PR and issue this thread still owns, with the live thread that takes it
 or the issue that carries its trigger (crew/docs/captain.md, No orphaned work)>
 
+Before going idle (unfinished tasks):
+Omit this section when the task is complete.
+Safe work remaining: <task | none | unknown>
+Existing resumer: <name | unknown>
+Resume when: <event | unknown>
+
 ## Needs
 
 <"nothing", or the owner's decisions in the ask format (gstack crew/docs/captain.md): one lettered line each, "A1 to take recommendation">

@@ -233,4 +233,116 @@ describe('/captain skill', () => {
     for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
+
+  const PRE_IDLE_QUESTION =
+    'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
+
+  const EXPECTED_CAPTAIN_DOC_BLOCK = [
+    '**Before going idle.** When stopping on an unfinished task, answer now, without another AI call.',
+    `*${PRE_IDLE_QUESTION}*`,
+    '- **Current evidence or `unknown`:** Ground the answer in available current evidence; write `unknown` for anything you cannot verify instead of guessing or inventing facts.',
+    '- **Hard stops override side work:** A hard stop (such as a review limit reached, a recorded stop, or an owner pause), foreign-owned work, unclear ownership, or an `unknown` live state always overrides suggesting side work — never propose side work over them.',
+    '- **Keep the existing resumer and trigger:** Always keep the existing resumer and trigger event even when a safe side task exists. Name only who already owns resuming the task (never appoint a new owner; write `unknown` if unclear).',
+    '- **Honest `none`, no busywork, no repeats:** An honest `none` is valid — never invent busywork or require a fixed quota of alternatives — and do not repeat the question unless relevant state changed.',
+    '- **Valid waits and safe local tests:** Allow valid waits (active CI, merge queue or train waits, open owner gates) and respect active successors. Run local tests while a merge is blocked only with explicit authority, clear ownership, and no frozen branch touched.',
+    '- **Advisory and portable:** Answering this question is strictly advisory: it grants no implicit permission, no new authority, triggers no automatic wakes, adds no extra AI call, and stays portable with no platform-specific APIs or private traces.',
+  ].join(' ');
+
+  const EXPECTED_SKILL_POINTER_BLOCK =
+    'Before going idle on unfinished work, answer now, without another AI call (no automatic wakes):\n' +
+    `*${PRE_IDLE_QUESTION}* (\`none\` and \`unknown\` are valid; full rules in \`crew/docs/captain.md\` § Lane discipline).`;
+
+  const EXPECTED_CREW_RULE_10_BLOCK =
+    '10. **Keep going.** Come back only for new scope, a conflict with another owner, missing access, ' +
+    "a mid-build finding that invalidates an approved plan's premise, or the owner's decision " +
+    "(stop the affected slice, keep unrelated work moving, and record the owner's answer before resuming). " +
+    `Before going idle on unfinished work, answer now, without another AI call: *"${PRE_IDLE_QUESTION}"* ` +
+    '(`none` and `unknown` are valid; hard stops, foreign-owned work, or unclear ownership override side work; ' +
+    'keep the existing resumer and trigger; no implicit permission or automatic wakes). ' +
+    'Home: `crew/docs/captain.md` (Lane discipline).';
+
+  const EXPECTED_REPORT_BLOCK = [
+    'Before going idle (unfinished tasks):',
+    'Omit this section when the task is complete.',
+    'Safe work remaining: <task | none | unknown>',
+    'Existing resumer: <name | unknown>',
+    'Resume when: <event | unknown>',
+  ].join('\n');
+
+  const normalizeWhitespace = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const matchesExactBlock = (actual: string, expected: string) =>
+    normalizeWhitespace(actual) === normalizeWhitespace(expected);
+
+  function extractBlock(text: string, startMarker: string, endMarker: string, label: string): string {
+    const lf = text.replace(/\r\n/g, '\n');
+    const start = lf.indexOf(startMarker);
+    if (start < 0) throw new Error(`${label}: missing start marker ${JSON.stringify(startMarker)}`);
+    const end = lf.indexOf(endMarker, start + startMarker.length);
+    if (end < 0) throw new Error(`${label}: missing end marker ${JSON.stringify(endMarker)}`);
+    return lf.slice(start, end);
+  }
+
+  function readRequiredFile(filePath: string): string {
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Missing required generated file: ${filePath} (run: bun run gen:skill-docs --host all)`);
+    }
+    return fs.readFileSync(filePath, 'utf8');
+  }
+
+  test('pins exact normalized pre-idle guidance across canonical doc, templates, and generated Claude + Codex skills', () => {
+    const docBlock = extractBlock(read('crew/docs/captain.md'), '**Before going idle.**', '\n\nWhen a mid-build finding', 'crew/docs/captain.md');
+    const crewBlock = extractBlock(read('captain/templates/CREW.md'), '10. **Keep going.**', '\n\n11. ', 'captain/templates/CREW.md');
+    const reportBlock = extractBlock(read('captain/templates/report.md'), 'Before going idle (unfinished tasks):', '\n\n## Needs', 'captain/templates/report.md');
+    const tmplBlock = extractBlock(tmpl, 'Before going idle on unfinished work,', '\n\n## Approvals: three shapes', 'captain/SKILL.md.tmpl');
+    const skillBlock = extractBlock(skill, 'Before going idle on unfinished work,', '\n\n## Approvals: three shapes', 'captain/SKILL.md');
+    const codexPath = path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'SKILL.md');
+    const codexBlock = extractBlock(readRequiredFile(codexPath), 'Before going idle on unfinished work,', '\n\n## Approvals: three shapes', '.agents/skills/gstack-captain/SKILL.md');
+
+    expect(normalizeWhitespace(docBlock)).toBe(normalizeWhitespace(EXPECTED_CAPTAIN_DOC_BLOCK));
+    expect(normalizeWhitespace(crewBlock)).toBe(normalizeWhitespace(EXPECTED_CREW_RULE_10_BLOCK));
+    expect(normalizeWhitespace(reportBlock)).toBe(normalizeWhitespace(EXPECTED_REPORT_BLOCK));
+    expect(reportBlock).toBe(EXPECTED_REPORT_BLOCK);
+
+    for (const [label, block] of [
+      ['captain/SKILL.md.tmpl', tmplBlock],
+      ['captain/SKILL.md', skillBlock],
+      ['.agents/skills/gstack-captain/SKILL.md', codexBlock],
+    ] as const) {
+      expect(block.split('\n').length, `${label} stays a 2-line pointer`).toBe(2);
+      expect(normalizeWhitespace(block), label).toBe(normalizeWhitespace(EXPECTED_SKILL_POINTER_BLOCK));
+    }
+  });
+
+  test('rejects contract mutations across all 4 surfaces and fails on missing generated Codex copy', () => {
+    const docBlock = extractBlock(read('crew/docs/captain.md'), '**Before going idle.**', '\n\nWhen a mid-build finding', 'crew/docs/captain.md');
+    const crewBlock = extractBlock(read('captain/templates/CREW.md'), '10. **Keep going.**', '\n\n11. ', 'captain/templates/CREW.md');
+    const reportBlock = extractBlock(read('captain/templates/report.md'), 'Before going idle (unfinished tasks):', '\n\n## Needs', 'captain/templates/report.md');
+    const codexPath = path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'SKILL.md');
+    const codexBlock = extractBlock(readRequiredFile(codexPath), 'Before going idle on unfinished work,', '\n\n## Approvals: three shapes', '.agents/skills/gstack-captain/SKILL.md');
+
+    const mutate = (src: string, target: string, replacement: string): string => {
+      const normalizedSrc = normalizeWhitespace(src);
+      expect(normalizedSrc.includes(target), `target present: ${target}`).toBe(true);
+      const out = normalizedSrc.replace(target, replacement);
+      expect(out).not.toBe(normalizedSrc);
+      return out;
+    };
+
+    // (a) captain/templates/CREW.md: reversed ownership and inverted stop-handling
+    expect(matchesExactBlock(mutate(crewBlock, 'keep the existing resumer and trigger', 'do not keep the existing resumer and trigger'), EXPECTED_CREW_RULE_10_BLOCK)).toBe(false);
+    expect(matchesExactBlock(mutate(crewBlock, 'hard stops, foreign-owned work, or unclear ownership override side work', 'hard stops, foreign-owned work, or unclear ownership never override side work'), EXPECTED_CREW_RULE_10_BLOCK)).toBe(false);
+
+    // (b) captain/templates/report.md: prohibiting none or removing the omission instruction
+    expect(matchesExactBlock(mutate(reportBlock, '<task | none | unknown>', '<task | unknown>'), EXPECTED_REPORT_BLOCK)).toBe(false);
+    expect(matchesExactBlock(reportBlock + '\nNever write none.', EXPECTED_REPORT_BLOCK)).toBe(false);
+    expect(matchesExactBlock(mutate(reportBlock, 'Omit this section when the task is complete.', ''), EXPECTED_REPORT_BLOCK)).toBe(false);
+
+    // (c) .agents/skills/gstack-captain/SKILL.md: requiring automatic wakes / another AI call or missing file
+    expect(matchesExactBlock(mutate(codexBlock, 'without another AI call (no automatic wakes)', 'with another AI call (trigger automatic wakes)'), EXPECTED_SKILL_POINTER_BLOCK)).toBe(false);
+    expect(() => readRequiredFile(path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'MISSING-SKILL.md'))).toThrow('Missing required generated file');
+
+    // (d) crew/docs/captain.md: inventing facts instead of unknown and requiring a fixed quota / busywork
+    expect(matchesExactBlock(mutate(docBlock, 'write `unknown` for anything you cannot verify instead of guessing or inventing facts', 'invent facts for anything you cannot verify instead of writing `unknown`'), EXPECTED_CAPTAIN_DOC_BLOCK)).toBe(false);
+    expect(matchesExactBlock(mutate(docBlock, 'never invent busywork or require a fixed quota of alternatives', 'always invent busywork and require a fixed quota of 3 alternatives'), EXPECTED_CAPTAIN_DOC_BLOCK)).toBe(false);
+  });
 });
