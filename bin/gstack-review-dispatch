@@ -106,6 +106,9 @@ function hydrateOrRefuse(
 ) {
   const hydrated = hydrateExternalPrHistory(root, base, process.env, opts);
   if (hydrated.persistError) {
+    if (cmd === 'pass' && hydrated.summary) {
+      emitShadowTelemetrySafe(root, 'stop', { nextStep: null, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydrated.summary), hosted: hydrated.hosted });
+    }
     const prefix = hydrated.summary && hydrated.summary.rounds >= hydrated.summary.cap
       ? `PR_ROUND_CAP: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} `
       : 'STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED ';

@@ -2348,5 +2348,104 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(newRec!.lineage.pr_number).toBe(200);
     expect(newRec!.timing.cumulative_wall_clock_hours ?? 0).toBeLessThan(1);
   });
+
+  test("v2 shadow rows unconditionally stamp gstack_version, resolved_cap_mode, head_sha, and round_index across passes, stops, and all opt-outs", () => {
+    const expectedVersion = fs.readFileSync(path.join(ROOT, "VERSION"), "utf8").trim();
+    expect(expectedVersion.length).toBeGreaterThan(0);
+
+    // 1. Pass 1 (default_on) even when audited repo contains a decoy VERSION file
+    const fxP1 = makeLiveRepo("feat/v2-schema-pass1");
+    fxP1.commitFile("VERSION", "0.0.0-audited-decoy\n", "add decoy VERSION");
+    const rP1 = fxP1.runDispatch(["pass", "--base", "main", "--out", path.join(fxP1.root, "out-p1"), "--pass", "p1", "--", "--gate-tagged", "0"]);
+    expect(rP1.status).toBe(0);
+    const p1Rows = readShadowRows(fxP1.env, fxP1.slug, fxP1.branch);
+    expect(p1Rows.length).toBe(1);
+    expect(p1Rows[0]!.shadow_schema_version).toBe(2);
+    expect(p1Rows[0]!.telemetry_cutover).toBe("pr-b-v2");
+    expect(p1Rows[0]!.gstack_version).toBe(expectedVersion);
+    expect(p1Rows[0]!.cap_mode).toBe("convergence");
+    expect(p1Rows[0]!.resolved_cap_mode).toBe("default_on");
+    expect(p1Rows[0]!.cap_mode_source).toBe("default");
+    expect(p1Rows[0]!.head_sha).toBe(fxP1.head());
+    expect(p1Rows[0]!.head_sha).toBe(p1Rows[0]!.lineage.head_sha);
+    expect(p1Rows[0]!.round_index).toBe(0);
+    expect(p1Rows[0]!.round_index).toBe(p1Rows[0]!.lineage.round_index);
+
+    // 2. Converging branch (12 -> 3): default_on Round 3 continue stamps pass row with default_on + head_sha + round_index
+    const conv = make12To3Fixture("feat/v2-schema-converge-r3");
+    const r3Res = conv.fx.runDispatch([
+      "pass", "--base", "main", "--out", path.join(conv.fx.root, "out-p3"), "--pass", "p3",
+      "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0",
+    ]);
+    expect(r3Res.status).toBe(0);
+    const r3Rows = readShadowRows(conv.fx.env, conv.fx.slug, conv.fx.branch);
+    expect(r3Rows.length).toBe(1);
+    expect(r3Rows[0]!.event_kind).toBe("pass");
+    expect(r3Rows[0]!.gstack_version).toBe(expectedVersion);
+    expect(r3Rows[0]!.cap_mode).toBe("convergence");
+    expect(r3Rows[0]!.resolved_cap_mode).toBe("default_on");
+    expect(r3Rows[0]!.head_sha).toBe(conv.h3);
+    expect(r3Rows[0]!.round_index).toBe(2);
+    expect(r3Rows[0]!.round_index).toBe(r3Rows[0]!.lineage.round_index);
+
+    // 3. Flat stop under default_on + every opt-out variant (fixed2, pilot0, rollback, config_fixed2, env_convergence, invalid_fail_closed)
+    const variants: Array<{
+      name: string;
+      extraEnv?: Record<string, string>;
+      useConfigFixed2?: boolean;
+      expectCapMode: "convergence" | "fixed2";
+      expectResolved: ShadowConvergenceTelemetry["resolved_cap_mode"];
+      expectSource: string;
+      expectStatus: number;
+      expectEvent: "pass" | "stop";
+    }> = [
+      { name: "flat-default-stop", expectCapMode: "convergence", expectResolved: "default_on", expectSource: "default", expectStatus: 3, expectEvent: "stop" },
+      { name: "opt-fixed2", extraEnv: { GSTACK_REVIEW_CAP_MODE: "fixed2" }, expectCapMode: "fixed2", expectResolved: "fixed2", expectSource: "env:fixed2", expectStatus: 3, expectEvent: "stop" },
+      { name: "opt-pilot0", extraEnv: { GSTACK_REVIEW_CONVERGENCE_PILOT: "0" }, expectCapMode: "fixed2", expectResolved: "pilot0", expectSource: "env:pilot_off", expectStatus: 3, expectEvent: "stop" },
+      { name: "opt-rollback", extraEnv: { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }, expectCapMode: "fixed2", expectResolved: "rollback", expectSource: "env:rollback", expectStatus: 3, expectEvent: "stop" },
+      { name: "opt-config-fixed2", useConfigFixed2: true, expectCapMode: "fixed2", expectResolved: "config_fixed2", expectSource: "config:fixed2", expectStatus: 3, expectEvent: "stop" },
+      { name: "opt-invalid-cap", extraEnv: { GSTACK_REVIEW_CAP_MODE: "bogus" }, expectCapMode: "fixed2", expectResolved: "invalid_fail_closed", expectSource: "env:invalid_fail_closed", expectStatus: 3, expectEvent: "stop" },
+      { name: "explicit-env-convergence", extraEnv: { GSTACK_REVIEW_CAP_MODE: "convergence" }, expectCapMode: "convergence", expectResolved: "env_convergence", expectSource: "env:convergence", expectStatus: 0, expectEvent: "pass" },
+    ];
+
+    for (const v of variants) {
+      const fxCase = v.name === "flat-default-stop"
+        ? setupTwoRoundFixture(
+            `feat/v2-${v.name}`,
+            (h1) => makeFindings(12, "flat", h1),
+            (h2) => makeFindings(12, "flat", h2),
+          )
+        : make12To3Fixture(`feat/v2-${v.name}`);
+
+      if (v.useConfigFixed2) {
+        const cfgRes = spawnSync(CONFIG_BIN, ["set", "review_cap_mode", "fixed2"], {
+          cwd: fxCase.fx.repoDir,
+          env: fxCase.fx.env,
+          encoding: "utf8",
+          timeout: 15_000,
+        });
+        expect(cfgRes.status).toBe(0);
+      }
+      const res = fxCase.fx.runDispatch(
+        ["pass", "--base", "main", "--out", path.join(fxCase.fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"],
+        v.extraEnv ?? {},
+      );
+      expect(res.status).toBe(v.expectStatus);
+      const rows = readShadowRows(fxCase.fx.env, fxCase.fx.slug, fxCase.fx.branch);
+      expect(rows.length).toBeGreaterThanOrEqual(1);
+      const last = rows[rows.length - 1]!;
+      expect(last.shadow_schema_version).toBe(2);
+      expect(last.telemetry_cutover).toBe("pr-b-v2");
+      expect(last.gstack_version).toBe(expectedVersion);
+      expect(last.event_kind).toBe(v.expectEvent);
+      expect(last.cap_mode).toBe(v.expectCapMode);
+      expect(last.resolved_cap_mode).toBe(v.expectResolved);
+      expect(last.cap_mode_source).toBe(v.expectSource);
+      expect(last.head_sha).toBe(fxCase.h3);
+      expect(last.head_sha).toBe(last.lineage.head_sha);
+      expect(last.round_index).toBe(2);
+      expect(last.round_index).toBe(last.lineage.round_index);
+    }
+  }, 60_000);
 });
 

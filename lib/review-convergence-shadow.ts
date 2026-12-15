@@ -55,6 +55,7 @@ import {
   isSafePathUnderProjects,
   verifyR4ApprovalMirror,
 } from "./review-convergence-approvals";
+import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
 import { resolveAuthoritativeRowFindings } from "./review-convergence-log";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
@@ -743,12 +744,18 @@ export function recordShadowConvergenceTelemetry(
       prior_stop_locked: priorLocked,
     };
     const missingFields = collectShadowMissingFields(timing, cost, findings, lineage, shadowEval.summary, logMeta.status, logMeta.malformedLines, loaded.status);
+    const resolvedCap = resolveReviewCapMode(env);
     const liveActive = args.liveEnforcementActive === true;
     const entry: ShadowConvergenceTelemetry = {
       schema_version: CONVERGENCE_SCHEMA_VERSION,
       shadow_schema_version: SHADOW_SCHEMA_VERSION,
       telemetry_cutover: TELEMETRY_CUTOVER,
-      cap_mode: args.capMode ?? (liveActive ? "convergence" : "fixed2"),
+      gstack_version: resolveGstackVersion(),
+      cap_mode: args.capMode ?? resolvedCap.mode,
+      resolved_cap_mode: resolvedCap.resolved,
+      cap_mode_source: resolvedCap.source,
+      head_sha: summary.revision.head,
+      round_index: summary.rounds,
       recorded_at_utc: new Date(nowMs).toISOString(),
       observation_status: missingFields.length === 0 ? "complete" : "incomplete",
       missing_fields: missingFields,

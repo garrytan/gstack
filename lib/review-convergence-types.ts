@@ -370,12 +370,26 @@ export interface ShadowLineageTelemetry {
 
 export type ShadowObservationStatus = "complete" | "incomplete";
 export type ShadowReviewLogStatus = "ok" | "missing" | "no_ship_rows" | "malformed" | "unreadable";
+export type ResolvedCapMode =
+  | "default_on"
+  | "env_convergence"
+  | "config_convergence"
+  | "fixed2"
+  | "config_fixed2"
+  | "pilot0"
+  | "rollback"
+  | "invalid_fail_closed";
 
 export interface ShadowConvergenceTelemetry {
   schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
-  shadow_schema_version?: number;
-  telemetry_cutover?: string;
-  cap_mode?: "convergence" | "fixed2";
+  shadow_schema_version: number;
+  telemetry_cutover: string;
+  gstack_version: string;
+  cap_mode: "convergence" | "fixed2";
+  resolved_cap_mode: ResolvedCapMode;
+  cap_mode_source: string;
+  head_sha: string;
+  round_index: number;
   recorded_at_utc: string;
   observation_status: ShadowObservationStatus;
   missing_fields: string[];
