@@ -7,6 +7,12 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 const PHASES = ['ceo', 'design', 'dx', 'eng'];
 const sha256 = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
+/** True for a POSIX read-only data file mode: owner-readable with no write, execute, or special bits (0400/0440/0404/0444). */
+export function isImmutableReadOnlyMode(mode: number): boolean {
+  const perms = mode & 0o7777;
+  return (perms & 0o400) !== 0 && (perms & ~0o444) === 0;
+}
+
 // Exact terms from Autoplan's existing Phase 0 DX trigger. Count occurrences,
 // not a subjective reinterpretation of whether an API is internal or external.
 const DX_TERMS = ["API", "endpoint", "REST", "GraphQL", "gRPC", "webhook", "CLI", "command", "flag", "argument", "terminal", "shell", "SDK", "library", "package", "npm", "pip", "import", "require", "SKILL.md", "skill template", "Claude Code", "MCP", "agent", "OpenClaw", "action", "developer docs", "getting started", "onboarding", "integration", "debug", "implement", "error message"];
@@ -609,7 +615,7 @@ function requireMethodology(phase: string, restore: string, methodologyPath: str
   }
   for (const file of [methodologyPath, manifestPath]) {
     const stat = lstatSync(file);
-    if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o444)) {
+    if (!stat.isFile() || (process.platform !== 'win32' && !isImmutableReadOnlyMode(stat.mode))) {
       throw new Error('Expected immutable regular methodology files');
     }
   }

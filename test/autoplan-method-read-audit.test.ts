@@ -169,6 +169,30 @@ loadAutoplanMethodologyBinding(input.prompt, input.roots);
       }
     }
   });
+  test('umask 0077 (0400) artifacts pass binding while unsafe permission bits fail closed', () => {
+    if (process.platform === 'win32') return;
+    const prevUmask = process.umask(0o077);
+    let f: ReturnType<typeof fixture>;
+    try {
+      f = fixture();
+    } finally {
+      process.umask(prevUmask);
+    }
+    expect(loadAutoplanMethodologyBinding(f.snapshot.nativeDispatchPrompt, [f.dir]).sha256).toBe(f.method.sha256);
+    for (const okMode of [0o400, 0o440, 0o404, 0o444]) {
+      chmodSync(f.method.methodologyPath, okMode);
+      expect(loadAutoplanMethodologyBinding(f.snapshot.nativeDispatchPrompt, [f.dir]).sha256, okMode.toString(8)).toBe(f.method.sha256);
+    }
+    for (const badMode of [0o600, 0o644, 0o446, 0o500, 0o4444, 0o044]) {
+      chmodSync(f.method.methodologyPath, badMode);
+      try {
+        expect(() => loadAutoplanMethodologyBinding(f.snapshot.nativeDispatchPrompt, [f.dir]), badMode.toString(8))
+          .toThrow('Artifact is not immutable bounded regular data');
+      } finally {
+        chmodSync(f.method.methodologyPath, 0o400);
+      }
+    }
+  });
 });
 
 describe('completed parent phase-instruction Reads require an earlier published report', () => {
