@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
+import { securityFingerprints } from '../lib/security-findings';
 import { ruledOn } from '../lib/gate-dispositions';
 import { extractReceipt } from '../lib/ship-receipt';
 import { RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -193,6 +194,107 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     g.f.git('rm', '-q', 'src/x.ts'); g.f.git('commit', '-qm', 'delete the file');
     expect(traceFinding(g.f.work, FP, before, headOf(g.f))).toBe('changed');
     expect(traceFinding(g.f.work, FP, before, 'not-a-commit')).toBeNull();
+  });
+
+  // Value: protects=prior-head ledger-identified security blockers fixed on a descendant commit and verified blocking=0 by a
+  //   completed whole-PR review clear via clearByReview without leaking raw path:line:security into public PR bodies, while
+  //   clearByTrailer still rejects security blockers (never allowing bare trailers or range-only reviews to waive security);
+  //   fails_when=gstack-ship-receipt write refuses RECEIPT_BLOCKER_OPEN after a clean whole-PR re-review of a fixed security
+  //   finding, OR clearByTrailer / range-only review / dirty voice / untouched line closes a security blocker;
+  //   seam=clearByTrailer, clearByReview, and gstack-ship-receipt write
+  test('security blockers: clearByReview clears ledger-identified security findings after line fix + clean whole-PR review while clearByTrailer and fail-closed controls reject', () => {
+    const secId = 'p2/red-team#1';
+    const secFp = 'src/x.ts:1:security';
+    const secBlocker = {
+      fingerprint: secFp,
+      category: 'security',
+      specialist: 'red-team',
+      severity: 'CRITICAL',
+      action: 'open',
+      blocking: true,
+      ledger_id: secId,
+      raised_by: 'red-team',
+    };
+    const g = raised({ 'src/x.ts': 'export const x = 2;\n' }, secBlocker);
+    const raiseHead = headOf(g.f);
+    g.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'fix security blocker', '--trailer', 'Review-Finding: ' + secId + ' reader=red-team');
+    // Before whole-PR clean review, write still refuses.
+    expect(summaryThenWrite(g).w.status).toBe(3);
+
+    // Completed whole-PR review (range_base: null, including READ_ONLY_VERIFICATION shape) + clean voice row at descendant HEAD.
+    logRow(g, 'review', { pass: 2, range_base: null, ...CLEAN });
+    logRow(g, 'adversarial-review', { status: 'clean', source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true, findings: [] });
+    const rows = rowsOf(g);
+    const open = [{ id: secId, fingerprint: secFp }];
+
+    // clearByTrailer MUST keep excluding security findings even with a matching Review-Finding trailer + clean review.
+    expect(clearByTrailer(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows, open })).toEqual([]);
+    // clearByReview clears the ledger-identified security finding after line change + clean whole-PR review.
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows, open })).toEqual([
+      { id: secId, commit: headOf(g.f), review: headOf(g.f) },
+    ]);
+
+    // End-to-end gstack-ship-receipt write succeeds with zero raw path:line:security leaks in the public body.
+    const { loop, w } = summaryThenWrite(g);
+    expect(loop.open).toEqual(open);
+    expect(w.status, w.stderr).toBe(0);
+    expect(w.stderr).toContain('REVIEW_CLEAR: ' + secId);
+    const bodyText = fs.readFileSync(g.body, 'utf8');
+    expect(securityFingerprints(bodyText)).toEqual([]);
+    expect(extractReceipt(bodyText).receipt?.cleared_by_review).toEqual([
+      { id: secId, commit: headOf(g.f), review: headOf(g.f) },
+    ]);
+    expect(extractReceipt(bodyText).receipt?.cleared_by_trailer).toBeUndefined();
+
+    // Negative controls on clearByReview for security findings:
+    const pass2 = rows.filter(r => r.skill === 'review').at(-1)!;
+    const baseRows = rows.filter(r => r !== pass2 && !(r.skill === 'adversarial-review' && r.commit_full === headOf(g.f)));
+    const checkWith = (extraRows: Record<string, unknown>[], checkOpen: any[] = open) =>
+      clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...baseRows, ...extraRows], open: checkOpen });
+
+    // (a) Range-only / scoped review NEVER clears a security blocker.
+    expect(checkWith([{ ...pass2, range_base: raiseHead }])).toEqual([]);
+    expect(checkWith([{ ...pass2, scope: 'scoped' }])).toEqual([]);
+    // (b) Sibling voice row at the clean review commit with an open blocker blocks clearByReview.
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date(Date.now() + 500).toISOString(),
+        commit_full: headOf(g.f), tree: pass2.tree, status: 'issues_found', completed: true,
+        findings: [{ fingerprint: 'src/x.ts:1:other', severity: 'CRITICAL', action: 'open', blocking: true }],
+      },
+    ])).toEqual([]);
+    // (c) Sibling voice row with status='issues_found' and empty inline findings (external findings file) blocks clearByReview.
+    expect(checkWith([
+      pass2,
+      {
+        skill: 'codex-review', via: 'ship', timestamp: new Date(Date.now() + 500).toISOString(),
+        commit_full: headOf(g.f), tree: pass2.tree, status: 'issues_found', findings_open: 1, completed: true, findings: [],
+      },
+    ])).toEqual([]);
+    // (d) Gate security finding NEVER clears via clearByReview.
+    const gateRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...secBlocker, gate: 'RH-1' }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...gateRows, pass2], open })).toEqual([]);
+    // (e) Bare security fingerprint with no ledger_id stays blocked so raw path:line:security never reaches public body.
+    const bareRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...secBlocker, ledger_id: undefined }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...bareRows, pass2], open: [secFp] })).toEqual([]);
+
+    // (f) Editing a different line in the same file + clean whole-PR review still fails closed for security blockers.
+    const gOther = raised({ 'src/x.ts': lines(30) }, { ...secBlocker, fingerprint: 'src/x.ts:5:security' });
+    gOther.f.write({ 'src/x.ts': lines(30).replace('export const v20 = 20;', 'export const v20 = 2000;') });
+    gOther.f.git('add', '-A');
+    gOther.f.git('commit', '-qm', 'edit unrelated line');
+    logRow(gOther, 'review', { pass: 2, range_base: null, ...CLEAN });
+    expect(clearByReview(gOther.f.work, {
+      head: headOf(gOther.f), baseRef: 'origin/main', rows: rowsOf(gOther),
+      open: [{ id: secId, fingerprint: 'src/x.ts:5:security' }],
+    })).toEqual([]);
   });
 });
 
