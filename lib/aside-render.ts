@@ -51,6 +51,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 
 export const RENDER_SENTINEL = 'GSTACK_RENDER_OK';
+const BRIDGE_UNAVAILABLE_PREFIX = 'GSTACK_BRIDGE_UNAVAILABLE';
 const DEFAULT_TIMEOUT_MS = 120_000;
 /** Slack over the script budget so the `aside repl` process can wind down before we kill it;
  *  it also scales runProc's kill and give-up allowances. GSTACK_RENDER_SLACK_MS lets tests shrink it. */
@@ -223,13 +224,15 @@ function validateStepSizes(steps: RenderStep[]): string | null {
   return null;
 }
 
-export function buildRenderScript(url: string, spec: RenderSpec): string {
+export function buildRenderScript(url: string, spec: RenderSpec, bridgeNonce: string = randomBytes(8).toString('hex')): string {
   const sizeErr = validateStepSizes(spec.steps);
   if (sizeErr) throw new Error(sizeErr);
   const L: string[] = [];
   L.push(`const HOOK = ${JSON.stringify(HOOK)};`);
-  L.push(`const pg = await openTab("about:blank");`);
-  L.push(`await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });`);
+  L.push(`const __gstackBridge = async (fn) => { try { return await fn(); } catch (e) { const m = String(e && typeof e.message === "string" && e.message ? (e.name && !e.message.startsWith(e.name + ":") ? e.name + ": " + e.message : e.message) : e); if (/\\bopenTab\\s+is not (?:defined|a function)\\b|Can't find variable:\\s*openTab\\b|\\b_sendToTarget\\s+is not a function\\b|\\bBrowser protocol methods are private\\b/.test(m)) console.log(${JSON.stringify(`${BRIDGE_UNAVAILABLE_PREFIX} ${bridgeNonce} `)} + m.replace(/[\\r\\n]+/g, " ")); throw e; } };`);
+  L.push(`const pg = await __gstackBridge(() => openTab("about:blank"));`);
+  L.push(`try {`);
+  L.push(`await __gstackBridge(() => pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK }));`);
   // "load", not Aside's default "interactive" readiness: a 9MB single-file
   // bundle (lib/diagram-render) never satisfies the interactive heuristic and
   // times out at 30s, while `load` fires in ~0.5s. Readiness is then explicit
@@ -247,8 +250,8 @@ export function buildRenderScript(url: string, spec: RenderSpec): string {
   const sized = (step: Exclude<RenderStep, { kind: 'pdf' }>): string | null => (step.width ? JSON.stringify({ width: step.width, height: step.height ?? Math.round(step.width * DEFAULT_ASPECT), deviceScaleFactor: step.deviceScaleFactor ?? DEFAULT_DEVICE_SCALE, mobile: step.mobile ?? step.width <= MOBILE_MAX_WIDTH }) : null);
   const setOverride = (want: string | null) => {
     if (want === override) return;
-    if (want) L.push(`await pg._sendToTarget("Emulation.setDeviceMetricsOverride", ${want}); await sleep(250);`);
-    else L.push(`await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});`);
+    if (want) L.push(`await __gstackBridge(() => pg._sendToTarget("Emulation.setDeviceMetricsOverride", ${want})); await sleep(250);`);
+    else L.push(`await __gstackBridge(() => pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {}));`);
     override = want;
   };
   spec.steps.forEach((step, i) => {
@@ -262,7 +265,7 @@ export function buildRenderScript(url: string, spec: RenderSpec): string {
       for (const k of ['paperWidth', 'paperHeight', 'landscape', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'displayHeaderFooter', 'headerTemplate', 'footerTemplate', 'printBackground', 'preferCSSPageSize', 'generateTaggedPDF', 'generateDocumentOutline', 'pageRanges', 'scale'] as const) {
         if (o[k] !== undefined) cdp[k] = o[k];
       }
-      L.push(`{ const r = await pg._sendToTarget("Page.printToPDF", ${JSON.stringify(cdp)}); console.log("ARTIFACT ${i} " + r.data); console.log("STEP_OK ${i}"); }`);
+      L.push(`{ const r = await __gstackBridge(() => pg._sendToTarget("Page.printToPDF", ${JSON.stringify(cdp)})); console.log("ARTIFACT ${i} " + r.data); console.log("STEP_OK ${i}"); }`);
     } else if (step.kind === 'screenshot') {
       const shot: Record<string, unknown> = { fullPage: step.fullPage !== false };
       if (step.type) shot.type = step.type;
@@ -294,7 +297,7 @@ export function buildRenderScript(url: string, spec: RenderSpec): string {
   });
   setOverride(null);
   L.push(`console.log("PAGE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs || [])));`);
-  L.push(`await closeTab(pg);`);
+  L.push(`} finally { try { await closeTab(pg); } catch {} }`);
   L.push(`console.log(${JSON.stringify(RENDER_SENTINEL)});`);
   return L.join('\n');
 }
@@ -366,8 +369,11 @@ async function runProc(cmd: string, args: string[], timeoutMs: number, env?: Rec
 
 // ─── Render: Aside ───────────────────────────────────────────────────────────
 
+type AsideRenderOutcome = { result: RenderResult; bridgeUnavailable: boolean };
+
 export async function renderWithAside(spec: RenderSpec): Promise<RenderResult> {
-  return { ...(await asideRender(spec)), engine: 'aside' };
+  const { result } = await asideRender(spec);
+  return { ...result, engine: 'aside' };
 }
 
 /** What the engine opens: an http(s) `file` as it is, else the file served from its root over loopback. */
@@ -390,26 +396,46 @@ function openTarget(target: Exclude<PageTarget, { kind: 'error' }>): { url: stri
   return { url: `${srv.url}/${target.rel.split(path.sep).map(encodeURIComponent).join('/')}`, stop: srv.stop };
 }
 
-async function asideRender(spec: RenderSpec): Promise<RenderResult> {
+async function asideRender(spec: RenderSpec): Promise<AsideRenderOutcome> {
   const target = pageTarget(spec);
-  if (target.kind === 'error') return { ok: false, outputs: [], evals: {}, stdout: '', error: target.error };
+  if (target.kind === 'error') return { result: { ok: false, outputs: [], evals: {}, stdout: '', error: target.error }, bridgeUnavailable: false };
   const sizeErr = validateStepSizes(spec.steps);
-  if (sizeErr) return { ok: false, outputs: [], evals: {}, stdout: '', error: sizeErr };
+  if (sizeErr) return { result: { ok: false, outputs: [], evals: {}, stdout: '', error: sizeErr }, bridgeUnavailable: false };
 
   const srv = openTarget(target);
   try {
-    const script = buildRenderScript(srv.url, spec);
+    const bridgeNonce = randomBytes(8).toString('hex');
+    const script = buildRenderScript(srv.url, spec, bridgeNonce);
     // Async spawn: a synchronous wait would block this event loop, and the
     // loopback server above runs on it — Page.navigate would then time out.
     const proc = await runProc('aside', ['repl', script], (spec.timeoutMs ?? DEFAULT_TIMEOUT_MS) + processSlackMs());
-    const stdout = `${proc.stdout}${proc.stderr}`.replace(/\x1b\[[0-9;]*m/g, '');
+    const combined = proc.stdout && proc.stderr && !proc.stdout.endsWith('\n')
+      ? `${proc.stdout}\n${proc.stderr}`
+      : `${proc.stdout}${proc.stderr}`;
+    const stdout = combined.replace(/\x1b\[[0-9;]*m/g, '');
     const evals: Record<number, string> = {};
     for (const m of stdout.matchAll(/^EVAL (\d+) ([A-Za-z0-9+/=]*)$/gm)) evals[Number(m[1])] = Buffer.from(m[2], 'base64').toString('utf8');
 
-    if (proc.error) return { ok: false, outputs: [], evals, stdout, error: `aside repl did not run: ${proc.error}` };
+    if (proc.error) {
+      return {
+        result: { ok: false, outputs: [], evals, stdout, error: `aside repl did not run: ${proc.error}` },
+        bridgeUnavailable: !/^timed out\b/.test(proc.error),
+      };
+    }
     if (!stdout.split('\n').some((l) => l.trim() === RENDER_SENTINEL)) {
-      const errLine = stdout.split('\n').find((l) => /^(\[error|Error:|\w*Error:)/.test(l.trim())) ?? stdout.trim().split('\n').slice(-3).join(' | ');
-      return { ok: false, outputs: [], evals, stdout, error: `render script did not finish: ${errLine || 'no output'} (GSTACK_SKIP_ASIDE=1 forces gstack's own browser)` };
+      const lines = stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+      const bridgePrefix = `${BRIDGE_UNAVAILABLE_PREFIX} ${bridgeNonce} `;
+      const bridgeLine = lines.find((l) => l.startsWith(bridgePrefix));
+      const bridgeDetail = bridgeLine ? bridgeLine.slice(bridgePrefix.length).trim() : '';
+      const isControl = (l: string) => /^(?:ARTIFACT \d+ |EVAL \d+ |PAGE_ERRORS=|GSTACK_BRIDGE_UNAVAILABLE )/.test(l);
+      const nonControl = lines.filter((l) => !isControl(l));
+      const errLine = bridgeDetail
+        || nonControl.find((l) => /^(\[error|Error:|\w*Error:)/.test(l))
+        || nonControl.slice(-3).join(' | ');
+      return {
+        result: { ok: false, outputs: [], evals, stdout, error: `render script did not finish: ${errLine || 'no output'} (GSTACK_SKIP_ASIDE=1 forces gstack's own browser)` },
+        bridgeUnavailable: bridgeDetail.length > 0,
+      };
     }
     // Control lines are ours alone (every artifact and eval is one base64 token,
     // PAGE_ERRORS is one JSON line); still take the LAST line per step so nothing earlier wins.
@@ -419,12 +445,12 @@ async function asideRender(spec: RenderSpec): Promise<RenderResult> {
     const outputs: string[] = [];
     for (const [i, step] of spec.steps.entries()) {
       if (!('out' in step) || !step.out) continue;
-      if (artifacts[i] === undefined) return { ok: false, outputs, evals, stdout, error: `step ${i} produced no artifact (no ARTIFACT ${i} line)` };
+      if (artifacts[i] === undefined) return { result: { ok: false, outputs, evals, stdout, error: `step ${i} produced no artifact (no ARTIFACT ${i} line)` }, bridgeUnavailable: false };
       fs.mkdirSync(path.dirname(path.resolve(step.out)), { recursive: true });
       fs.writeFileSync(step.out, Buffer.from(artifacts[i], 'base64'));
       outputs.push(step.out);
     }
-    return { ok: true, outputs, evals, stdout };
+    return { result: { ok: true, outputs, evals, stdout }, bridgeUnavailable: false };
   } finally {
     srv.stop();
   }
@@ -767,21 +793,26 @@ export function pickEngine(fresh = false, deps: { probe?: () => AsideProbe; reso
  * gstack's own browser when that is built, and the choice sticks for the rest
  * of the process. A script-level failure (the page itself) is NOT retried.
  */
-export async function render(spec: RenderSpec): Promise<RenderResult> {
+export async function render(spec: RenderSpec, deps: { resolveBin?: () => string | null } = {}): Promise<RenderResult> {
   const c = pickEngine();
   if (c.engine === 'aside') {
-    const r = await renderWithAside(spec);
-    // Retry on gstack's own browser when Aside could not START (spawn error,
-    // not a timeout of a script that was already navigating) or its private
-    // CDP bridge is gone (an Aside release renamed `_sendToTarget`). A page
-    // failure is the page's, on either engine.
-    if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|openTab is not defined/.test(r.error ?? '')) {
-      const bin = resolveBrowseBin();
+    const { result, bridgeUnavailable } = await asideRender(spec);
+    const r: RenderResult = { ...result, engine: 'aside' };
+    // Retry on gstack's own browser only when Aside could not START (spawn error,
+    // not a timeout) or a host bridge call wrapped in __gstackBridge emitted the
+    // per-run nonce-authenticated bridgeUnavailable signal. Page/navigation/eval
+    // errors never set bridgeUnavailable.
+    if (!r.ok && bridgeUnavailable) {
+      const bin = (deps.resolveBin ?? resolveBrowseBin)();
       if (bin) {
         chosen = { engine: 'browse', bin };
         const fb = await renderWithBrowse(spec, bin);
         return { ...fb, stdout: `[aside unavailable mid-run: ${r.error}] retried on gstack's own browser\n${fb.stdout}` };
       }
+      const detail = r.error ?? 'Aside unavailable mid-run';
+      const error = `${NO_BROWSER}: ${NO_BROWSER_HELP} (ASIDE_NOT_RUNNING: ${detail})`;
+      chosen = { engine: null, probe: { ok: false, reason: 'ASIDE_NOT_RUNNING', detail }, error };
+      return { ok: false, outputs: [], evals: r.evals, stdout: r.stdout, error };
     }
     return r;
   }

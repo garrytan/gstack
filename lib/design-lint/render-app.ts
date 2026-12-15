@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { pickEngine, render, renderWithBrowse, type EngineChoice, type RenderStep } from '../aside-render';
+import { NO_BROWSER, pickEngine, render, renderWithBrowse, type EngineChoice, type RenderStep } from '../aside-render';
 import { DEFAULT_VIEWPORTS, redactText, redactUrl, viewportLabel, type AppWaiver, type Viewport } from './app-input';
 import { appInstallScript, appProbeScript, composedWaitExpression, type AppProbeFinding, type AppProbeResult, type AppSetupReport } from './render-probe-app';
 import type { Runner } from './render';
@@ -103,7 +103,7 @@ async function reachable(url: string): Promise<string | null> {
   }
 }
 
-const codeOfRunError = (e: string): AppCode => (/^no browser available/i.test(e) ? 'NO_BROWSER' : /waitFor/.test(e) ? 'NOT_READY' : /timed? ?out|timeout/i.test(e) ? 'TIMEOUT' : 'UNREACHABLE');
+const codeOfRunError = (e: string): AppCode => (/waitFor/.test(e) ? 'NOT_READY' : /timed? ?out|timeout/i.test(e) ? 'TIMEOUT' : 'UNREACHABLE');
 
 const INCOMPLETE_FROM_PROBE = new Set<string>(['NOT_READY', 'STATE_MISMATCH', 'WITHIN_NO_MATCH', 'CLOSED_SHADOW', 'TOO_MUCH_TEXT']);
 
@@ -143,7 +143,7 @@ function probeShape(v: unknown): { ok: AppProbeResult } | { bad: string } {
 
 const field = (s: string): string => oneLine(redactText(s)).replace(/ \| fix: /g, ' / fix: ');
 
-interface StateRun { coverage: AppCoverage[]; findings: Finding[]; notes: string[]; stderr: string[] }
+interface StateRun { coverage: AppCoverage[]; findings: Finding[]; notes: string[]; stderr: string[]; noBrowserError?: string }
 
 /** One state: reachability, one render with the install, setup and one measurement per viewport, then each answer settled. */
 async function lintState(state: AppState, opts: AppOptions, run: Runner, viewports: Viewport[]): Promise<StateRun> {
@@ -175,6 +175,11 @@ async function lintState(state: AppState, opts: AppOptions, run: Runner, viewpor
   const res = await run({ file: state.url, waitFor, steps, timeoutMs: RENDER_TIMEOUT_MS });
   if (!res.ok) {
     const err = res.error ?? 'unknown error';
+    if (!res.engine && err.startsWith(NO_BROWSER)) {
+      out.noBrowserError = err;
+      all('NO_BROWSER', err);
+      return out;
+    }
     const code = codeOfRunError(err);
     all(code, code === 'NOT_READY' ? `${opts.waitFor ? `the --wait-for selector ${opts.waitFor}` : `the section ${within}`} did not match within ${sectionWait / 1000}s` : `the page did not render: ${err.slice(0, 300)}`);
     return out;
@@ -233,11 +238,22 @@ export async function lintApp(opts: AppOptions): Promise<AppResult> {
     const choice = (opts.engine ?? pickEngine)();
     if (choice.engine) run = (spec) => (choice.engine === 'browse' ? renderWithBrowse(spec, choice.bin) : render(spec));
     else {
-      status = `skipped: ${choice.error}`;
+      status = `skipped: ${oneLine(redactText(choice.error))}`;
       runs.push({ findings: [], notes: [], stderr: [], coverage: opts.states.flatMap((s) => viewports.map((v): AppCoverage => ({ name: s.name, url: redactUrl(s.url), viewport: viewportLabel(v), status: 'incomplete', code: 'NO_BROWSER', matched: 0, detail: field(choice.error) }))) });
     }
   }
-  if (run) for (const s of opts.states) runs.push(await lintState(s, opts, run, viewports));
+  if (run) {
+    for (let i = 0; i < opts.states.length; i++) {
+      const stateRun = await lintState(opts.states[i], opts, run, viewports);
+      runs.push(stateRun);
+      if (stateRun.noBrowserError) {
+        status = `skipped: ${oneLine(redactText(stateRun.noBrowserError))}`;
+        const rest = opts.states.slice(i + 1);
+        if (rest.length) runs.push({ findings: [], notes: [], stderr: [], coverage: rest.flatMap((s) => viewports.map((v): AppCoverage => ({ name: s.name, url: redactUrl(s.url), viewport: viewportLabel(v), status: 'incomplete', code: 'NO_BROWSER', matched: 0, detail: field(stateRun.noBrowserError!) }))) });
+        break;
+      }
+    }
+  }
   const coverage = runs.flatMap((r) => r.coverage);
   const findings = finalize(applyAppWaivers(runs.flatMap((r) => r.findings), opts.waivers ?? []));
   const codes = APP_CODES.filter((c) => coverage.some((x) => x.code === c));

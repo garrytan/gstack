@@ -139,15 +139,15 @@ describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
   });
 
   test('cookbook uses only the verified Aside APIs', () => {
-    expect(section).toContain('Page.addScriptToEvaluateOnNewDocument');
-    expect(section).toContain('Emulation.setDeviceMetricsOverride');
-    // Touch and phone recipe: verified on Garry's Mac in Aside 1.26 (GSTA-227 F3, #3058).
-    expect(section).toContain('Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }');
-    expect(section).toContain('Input.dispatchTouchEvent');
+    // Verified against Aside CLI 1.26.1107.24: console.logs() + commit-time error hook, setViewportSize.
+    expect(section).toContain('pg.console.logs()');
+    expect(section).toContain('{ waitUntil: "commit" }');
+    expect(section).toContain('pg.setViewportSize(');
     expect(section).toContain('annotatedScreenshot(pg)');
     expect(section).toContain('snapshot(pg, { interactive: true })');
+    // Raw CDP is private ("Browser protocol methods are private"): no _sendToTarget calls in cookbook scripts.
+    expect(section).not.toMatch(/pg\._sendToTarget\(|\bt\("/);
     // Verified NOT to exist or NOT to persist across CLI calls — must never be recommended.
-    expect(section).not.toContain('setViewportSize');
     expect(section).not.toContain('pg.on("console"');
     expect(section).not.toContain('TARGET_ID=');
     // Every cookbook script ends by closing its tab and printing the sentinel.
@@ -256,7 +256,7 @@ describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
       const sh = shells[0];
       const optOut = spawnSync(sh, ['-c', setupProbe], { env: { PATH: base, GSTACK_SKIP_ASIDE: '1', GSTACK_PLATFORM: 'Darwin' }, encoding: 'utf8', timeout: 30_000 });
       expect(optOut.stdout.trim()).toBe('NEEDS_ASIDE: Darwin');
-      const noAside = spawnSync(sh, ['-c', setupProbe], { env: { PATH: shellPath(path.join(dir, 'gt')), GSTACK_PLATFORM: 'Linux' }, encoding: 'utf8', timeout: 30_000 });
+      const noAside = spawnSync(sh, ['-c', setupProbe], { env: { HOME: path.join(dir, 'no-home'), PATH: shellPath(path.join(dir, 'gt')), GSTACK_PLATFORM: 'Linux' }, encoding: 'utf8', timeout: 30_000 });
       expect(noAside.stdout.trim()).toBe('NEEDS_ASIDE: Linux');
       // E7 (#2902): installed only at ~/.local/bin (not on the macOS login PATH) is still found, and named.
       const home = path.join(dir, 'home');
@@ -540,6 +540,141 @@ describe('browser consolidation tripwires', () => {
       expect({ skill, fallbackCount: md.split("## Browser fallback: gstack's own").length - 1 }).toEqual({ skill, fallbackCount: 1 });
       const hasCookbook = md.includes('### Cookbook (verified against Aside CLI');
       expect({ skill, hasCookbook }).toEqual({ skill, hasCookbook: COOKBOOK_SKILLS.includes(skill) });
+    }
+  });
+
+  test('generated browsing skill docs never call private pg._sendToTarget or Emulation.setDeviceMetricsOverride', () => {
+    const generated = [
+      'browse/SKILL.md',
+      'canary/SKILL.md',
+      'design-review/SKILL.md',
+      'devex-review/SKILL.md',
+      'land-and-deploy/sections/canary.md',
+      'qa/sections/browser-setup.md',
+      'qa/sections/qa-patterns.md',
+      'qa/sections/worst-case.md',
+      'scrape/SKILL.md',
+    ];
+    for (const rel of generated) {
+      const md = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+      expect({ rel, hasPrivateCdpCall: /pg\._sendToTarget\(/.test(md) }).toEqual({ rel, hasPrivateCdpCall: false });
+      expect({ rel, hasDeviceMetrics: md.includes('Emulation.setDeviceMetricsOverride') }).toEqual({ rel, hasDeviceMetrics: false });
+    }
+  });
+
+  test('all 9 Aside HOOK recipes use a CSP-safe idempotent arrow function, catch commit-time redirects, and re-install after load', async () => {
+    const sources = [
+      { rel: 'browse/SKILL.md', expected: 2 },
+      { rel: 'design-review/SKILL.md', expected: 2 },
+      { rel: 'qa/sections/qa-patterns.md', expected: 1 },
+      { rel: 'canary/SKILL.md', expected: 2 },
+      { rel: 'land-and-deploy/sections/canary.md', expected: 1 },
+      { rel: 'scrape/SKILL.md', expected: 1 },
+    ];
+    const extracted: Array<{ label: string; script: string }> = [];
+    for (const { rel, expected } of sources) {
+      const md = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+      const scripts = [...md.matchAll(/(?:aside repl|gstack-aside-repl --out \S+) '([\s\S]*?)'\n```/g)]
+        .map(m => m[1])
+        .filter(s => s.includes('const HOOK ='));
+      expect({ rel, count: scripts.length }).toEqual({ rel, count: expected });
+      scripts.forEach((script, i) => extracted.push({ label: `${rel}#${i + 1}`, script }));
+    }
+    expect(extracted).toHaveLength(9);
+
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const runHookScript = async (script: string, redirectOnCommit: boolean) => {
+      let listeners = new Map<string, Array<(event: any) => void>>();
+      let listenerCounts = { error: 0, unhandledrejection: 0 };
+      const makeWin = () => {
+        listeners = new Map();
+        listenerCounts = { error: 0, unhandledrejection: 0 };
+        return {
+          addEventListener: (name: string, fn: (event: any) => void) => {
+            const list = listeners.get(name) ?? [];
+            list.push(fn);
+            listeners.set(name, list);
+            if (name === 'error' || name === 'unhandledrejection') listenerCounts[name]++;
+          },
+        } as any;
+      };
+      let win = makeWin();
+      const fire = (name: string, ev: any) => { for (const fn of listeners.get(name) ?? []) fn(ev); };
+      const output: string[] = [];
+      let hookCalls = 0;
+      let postLoadFired = false;
+      const firePostLoadOnce = () => {
+        if (postLoadFired) return;
+        postLoadFired = true;
+        fire('error', { message: 'post-load boom' });
+      };
+      const pg = {
+        console: { logs: async () => [{ level: 'error', message: 'console err' }] },
+        goto: async () => {},
+        waitForLoadState: async () => {
+          fire('error', { message: 'during-load boom' });
+          fire('unhandledrejection', { reason: { message: 'during-load rej' } });
+        },
+        evaluate: async (fn: unknown) => {
+          if (typeof fn !== 'function') throw new Error('CSP: pg.evaluate requires a function, not a string');
+          const src = fn.toString();
+          if (src.includes('addEventListener')) {
+            hookCalls++;
+            if (redirectOnCommit && hookCalls === 1) {
+              win = makeWin();
+              throw new Error('Execution context was destroyed, most likely because of a navigation');
+            }
+          }
+          if (!src.includes('addEventListener') && src.includes('__gstackErrs')) firePostLoadOnce();
+          return new Function('window', 'document', 'performance', `return (${src})();`)(
+            win,
+            { readyState: 'complete', body: { innerText: 'hello' } },
+            { getEntriesByType: () => [{ responseStatus: 200, loadEventEnd: 120 }] },
+          );
+        },
+        screenshot: async () => Buffer.from('img'),
+        fill: async () => {},
+        locator: () => ({ click: async () => {} }),
+        url: () => 'https://example.test/',
+      };
+      let closed = 0;
+      await new AsyncFunction('openTab', 'closeTab', 'snapshot', 'console', 'sleep', 'annotatedScreenshot', 'Buffer', 'saveArtifact', script)(
+        async () => pg,
+        async () => { closed++; },
+        async () => ({ tree: '[ref=e1] ok', diff: 'ok' }),
+        { log: (...args: unknown[]) => output.push(args.map(String).join(' ')) },
+        async () => {},
+        async () => ({ base64Image: Buffer.from('img').toString('base64') }),
+        Buffer,
+        () => {},
+      );
+      return { output, listenerCounts, hookCalls, closed };
+    };
+
+    for (const { label, script } of extracted) {
+      expect(script, label).toContain('const HOOK = () => {');
+      expect(script, label).not.toContain('const HOOK = `');
+      expect(script, label).toContain('await pg.evaluate(HOOK).catch(() => {});');
+      expect(script.indexOf('await pg.evaluate(HOOK).catch(() => {});'), label).toBeLessThan(script.indexOf('await pg.waitForLoadState("load");'));
+      expect(script.indexOf('await pg.waitForLoadState("load");'), label).toBeLessThan(script.indexOf('await pg.evaluate(HOOK);'));
+
+      const normal = await runHookScript(script, false);
+      expect(normal.closed, label).toBe(1);
+      expect(normal.hookCalls, label).toBe(2);
+      expect(normal.listenerCounts, label).toEqual({ error: 1, unhandledrejection: 1 });
+      expect(normal.output.at(-1), label).toBe('GSTACK_STEP_OK');
+      expect(normal.output.find(l => l.startsWith('CONSOLE_ERRORS=')), label).toBe(
+        'CONSOLE_ERRORS=["console err","uncaught: during-load boom","unhandledrejection: during-load rej","uncaught: post-load boom"]',
+      );
+
+      const redirected = await runHookScript(script, true);
+      expect(redirected.closed, label).toBe(1);
+      expect(redirected.hookCalls, label).toBe(2);
+      expect(redirected.listenerCounts, label).toEqual({ error: 1, unhandledrejection: 1 });
+      expect(redirected.output.at(-1), label).toBe('GSTACK_STEP_OK');
+      expect(redirected.output.find(l => l.startsWith('CONSOLE_ERRORS=')), label).toBe(
+        'CONSOLE_ERRORS=["console err","uncaught: post-load boom"]',
+      );
     }
   });
 

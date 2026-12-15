@@ -339,7 +339,7 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
   const urlLit = JSON.stringify(url);
   const body: string[] = [
     '  pg = await openTab("about:blank");',
-    '  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: ' + DESKTOP_W + ', height: ' + DESKTOP_H + ', deviceScaleFactor: 1, mobile: false });',
+    '  await pg.setViewportSize({ width: ' + DESKTOP_W + ', height: ' + DESKTOP_H + ' });',
     '  await pg.goto(' + urlLit + ', { waitUntil: "load", timeout: 30000 });',
     '  assertSameOrigin(' + urlLit + ', pg.url());',
     '  await pg.evaluate(() => document.fonts ? document.fonts.ready.catch(() => {}) : null); await sleep(' + settle + ');',
@@ -365,10 +365,10 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
       '        assertSameOrigin(' + urlLit + ', pg.url());',
       '        const pad = 24; const cx = Math.max(0, t.rect.x - pad), cy = Math.max(0, t.rect.y - pad);',
       '        const clip = { x: cx, y: cy, width: Math.max(1, Math.min(' + DESKTOP_W + ' - cx, t.rect.w + pad * 2)), height: Math.max(1, Math.min(' + DESKTOP_H + ' - cy, t.rect.h + pad * 2)) };',
-      '        await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 }); await sleep(250);',
+      '        await pg.mouse.move(2, 2); await sleep(250);',
       '        const restStyles = JSON.parse(await pg.evaluate(readStyle, t.index));',
       '        emitArtifact("hover-" + ord + "-rest", await pg.screenshot({ type: "png", clip }));',
-      '        await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: t.rect.x + t.rect.w / 2, y: t.rect.y + t.rect.h / 2 }); await sleep(450);',
+      '        await pg.mouse.move(t.rect.x + t.rect.w / 2, t.rect.y + t.rect.h / 2); await sleep(450);',
       '        assertSameOrigin(' + urlLit + ', pg.url());',
       '        const hoverStyles = JSON.parse(await pg.evaluate(readStyle, t.index));',
       '        emitArtifact("hover-" + ord + "-hover", await pg.screenshot({ type: "png", clip }));',
@@ -378,7 +378,7 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
       '        console.log("MEASURE_HOVER_ERR " + Buffer.from("hover #" + ord + ": " + String(e && e.message || e), "utf8").toString("base64"));',
       '      }',
       '    }',
-      '    await pg._sendToTarget("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 }).catch(() => {});',
+      '    if (pg.mouse && typeof pg.mouse.move === "function") await pg.mouse.move(2, 2).catch(() => {});',
       '    await pg.evaluate(' + asEvaluateFn(buildCleanupHoverTagsScript()) + ');',
       '    console.log("MEASURE_HOVER_META " + Buffer.from(JSON.stringify(hoverMeta), "utf8").toString("base64"));',
       '  }',
@@ -387,7 +387,7 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
   body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
   body.push('  { const dj = await pg.evaluate(' + asEvaluateFn(buildDigestBrowserScript()) + '); console.log("MEASURE_DIGEST " + Buffer.from(String(dj), "utf8").toString("base64")); }');
   if (doMobile) {
-    body.push('  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: ' + MOBILE_W + ', height: ' + MOBILE_H + ', deviceScaleFactor: 2, mobile: true });');
+    body.push('  await pg.setViewportSize({ width: ' + MOBILE_W + ', height: ' + MOBILE_H + ' });');
     body.push('  await pg.goto(' + urlLit + ', { waitUntil: "load", timeout: 30000 });');
     body.push('  assertSameOrigin(' + urlLit + ', pg.url());');
     body.push('  await pg.evaluate(() => document.fonts ? document.fonts.ready.catch(() => {}) : null); await sleep(' + Math.min(settle, 1000) + ');');
@@ -407,7 +407,6 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
     ...body,
     '} finally {',
     '  if (pg) {',
-    '    await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {}).catch(() => {});',
     '    await closeTab(pg).catch(() => {});',
     '  }',
     '}',

@@ -1254,7 +1254,7 @@ Claude: Submitting the signup form on staging.myapp.com creates a real
 
 You:    yes
 
-Claude: [gstack-aside-repl: console hook → openTab → goto /signup → snapshot
+Claude: [gstack-aside-repl: openTab → goto /signup (commit) → console hook → snapshot
          → fill → click Submit → snapshot → screenshot → closeTab]
 
         DIFF_START … heading "Welcome — set up your workspace" … DIFF_END
