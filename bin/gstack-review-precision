@@ -24,6 +24,8 @@ import {
   measureDiffLineSplit,
   normalizeForcedSpecialist,
   parsePreflightHost,
+  refreshBaseBranch,
+  resolveBaseBranchMergeBase,
   REVIEW_BODY_BYTE_BUDGET,
   type PreflightHost,
   REVIEW_EXCL_PREAMBLE_BYTE_BUDGET,
@@ -37,9 +39,10 @@ import { runScriptSync } from '../lib/script-invocation';
 function usage(stream: NodeJS.WriteStream = process.stderr, code = 2): never {
   stream.write(
     'Usage:\n' +
-      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev> | --base <branch>]\n' +
       '  gstack-review-precision dismiss (--file <path> --line <n> [--reason <text>] [--expires-after-days <n>] | --list) [--repo <dir>] [--dismissals <path>]\n' +
-      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
+      '  gstack-review-precision select (--diff-base <rev> [--repo <dir>] | --base <branch> [--repo <dir>] | --diff-lines <n> [--prod-diff-lines <n>] [--test-diff-lines <n>] --paths <p1,p2,...>) [--scope KEY=VAL ...] [--force <name> ...] [--all-specialists] [--army] [--deep] [--markers]\n' +
+      '  gstack-review-precision base-refresh <branch> [--repo <dir>]\n' +
       '  gstack-review-precision preflight [--host claude|codex|gemini]\n' +
       '  gstack-review-precision budget [--root <dir>]\n' +
       'Gate JSONL ' + GATE_JSONL_SCHEMA_HINT + '\n' +
@@ -60,7 +63,7 @@ function sanitizeTextField(raw: string): string {
 function gateHelp(stream: NodeJS.WriteStream = process.stdout, code = 0): never {
   stream.write(
     'Usage:\n' +
-      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev>]\n\n' +
+      '  gstack-review-precision gate [--repo <dir>] [--read-only] [--format text|json] [--dismissals <path>] [--diff-base <rev> | --base <branch>]\n\n' +
       'Pipe JSONL candidate findings (1 JSON object per line) or NO FINDINGS on stdin.\n' +
       'Pass --diff-base <rev> to enforce diff-locus scoping (downgrading purely pre-existing out-of-diff findings), and pair with --dismissals <path> for post-LLM dismissal memory with caller-change invalidation.\n' +
       GATE_JSONL_SCHEMA_HINT + '\n' +
@@ -184,6 +187,7 @@ async function runGate(args: string[]): Promise<void> {
   let format: 'json' | 'text' = 'json';
   let dismissalPath: string | undefined;
   let diffBase: string | undefined;
+  let baseBranch: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--help' || arg === '-h') {
@@ -220,8 +224,29 @@ async function runGate(args: string[]): Promise<void> {
           'gstack-review-precision: --diff-base is empty; diff-locus scoping is disabled (pass a valid base revision to enable)\n',
         );
       }
+    } else if (arg === '--base' && i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+      const val = args[++i]!.trim();
+      if (!val) gateHelp(process.stderr, 2);
+      baseBranch = val;
+    } else if (arg.startsWith('--base=')) {
+      const val = arg.slice('--base='.length).trim();
+      if (!val) gateHelp(process.stderr, 2);
+      baseBranch = val;
     } else {
       gateHelp(process.stderr, 2);
+    }
+  }
+  if (diffBase !== undefined && baseBranch !== undefined) {
+    process.stderr.write('gstack-review-precision gate: pass either --diff-base or --base, not both\n');
+    process.exit(2);
+  }
+  if (baseBranch !== undefined) {
+    try {
+      diffBase = resolveBaseBranchMergeBase(repoRoot, baseBranch).mergeBaseSha;
+    } catch (err) {
+      process.stderr.write(
+        `gstack-review-precision: --base ${sanitizeTextField(baseBranch)} could not be resolved (${err instanceof Error ? err.message : String(err)}); diff-locus scoping failed open\n`,
+      );
     }
   }
   const stdin = await Bun.stdin.text();
@@ -376,6 +401,7 @@ function runSelect(args: string[]): void {
   let prodDiffLines: number | undefined;
   let testDiffLines: number | undefined;
   let diffBase: string | null = null;
+  let baseBranch: string | null = null;
   let repoRoot: string | null = null;
   let hasPathsFlag = false;
   let changedPaths: string[] = [];
@@ -406,6 +432,12 @@ function runSelect(args: string[]): void {
     } else if (arg.startsWith('--diff-base=')) {
       diffBase = arg.slice('--diff-base='.length).trim();
       if (!diffBase) usage();
+    } else if (arg === '--base' && args[i + 1] !== undefined) {
+      baseBranch = args[++i]!.trim();
+      if (!baseBranch) usage();
+    } else if (arg.startsWith('--base=')) {
+      baseBranch = arg.slice('--base='.length).trim();
+      if (!baseBranch) usage();
     } else if (arg === '--repo' && args[i + 1] !== undefined) {
       repoRoot = path.resolve(args[++i]!);
     } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
@@ -456,6 +488,18 @@ function runSelect(args: string[]): void {
       emitMarkers = true;
     } else {
       usage();
+    }
+  }
+  if (diffBase !== null && baseBranch !== null) usage();
+  if (baseBranch !== null) {
+    if (diffLines !== null || prodDiffLines !== undefined || testDiffLines !== undefined || hasPathsFlag) {
+      usage();
+    }
+    try {
+      diffBase = resolveBaseBranchMergeBase(repoRoot ?? process.cwd(), baseBranch).mergeBaseSha;
+    } catch (err) {
+      process.stderr.write(`gstack-review-precision select error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(2);
     }
   }
   if (diffBase !== null) {
@@ -720,10 +764,47 @@ function runDismiss(args: string[]): void {
   }
 }
 
+function runBaseRefresh(args: string[]): void {
+  let repoRoot = process.cwd();
+  let baseBranch: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write('Usage: gstack-review-precision base-refresh <branch> [--repo <dir>]\n');
+      process.exit(0);
+    } else if (arg === '--repo' && args[i + 1] !== undefined) {
+      repoRoot = path.resolve(args[++i]!);
+    } else if (arg.startsWith('--repo=') && arg.length > '--repo='.length) {
+      repoRoot = path.resolve(arg.slice('--repo='.length));
+    } else if (arg === '--base' && args[i + 1] !== undefined && baseBranch === null) {
+      baseBranch = args[++i]!.trim();
+    } else if (arg.startsWith('--base=') && baseBranch === null) {
+      baseBranch = arg.slice('--base='.length).trim();
+    } else if (!arg.startsWith('-') && baseBranch === null) {
+      baseBranch = arg.trim();
+    } else {
+      usage();
+    }
+  }
+  if (!baseBranch) usage();
+  try {
+    const res = refreshBaseBranch(repoRoot, baseBranch, process.env);
+    process.stdout.write(
+      res.refreshStatus === 'fresh' ? 'BASE_REFRESH: fresh\n' : `BASE_REFRESH: stale ${res.shortRev}\n`,
+    );
+    process.stdout.write(`DIFF_BASE: ${res.mergeBaseSha}\n`);
+    if (res.diffStat) process.stdout.write(res.diffStat);
+  } catch (err) {
+    process.stderr.write(`gstack-review-precision base-refresh error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(2);
+  }
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === 'gate') await runGate(rest);
 else if (cmd === 'dismiss') runDismiss(rest);
 else if (cmd === 'select') runSelect(rest);
+else if (cmd === 'base-refresh') runBaseRefresh(rest);
 else if (cmd === 'preflight') runPreflight(rest);
 else if (cmd === 'budget') runBudget(rest);
 else if (cmd === '--help' || cmd === '-h') usage(process.stdout, 0);
