@@ -60,7 +60,8 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
       Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
 
 --step-timeout <s> (finish, accept, push): the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json
-  step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out
+  step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out.
+  push gives the same budget again to git push, which runs the repository's pre-push hook
 
 At most 30 lines each; STOP: names what the agent must decide or repair, and nothing after it ran.
 Exit codes: 0 ok · 2 usage · 3 STOP`;
@@ -768,7 +769,11 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   try { if (!remote.stdout.trim()) plain = checkBranch(branch, loadPlainTitlePolicy(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim())); }
   catch (e: any) { return refuse(`.gstack/plain-titles.json is invalid (${e.message}): fix it, then rerun push`); }
   if (plain.length) { r.add(`BRANCH: refused ${plain.map(f => `"${f.match}"`).join(', ')}`); return refuse(`the branch name ${branch} is not plain words (docs/ship-policy.md#plain-titles): rename it with git branch -m <plain words>[-<issue code>], then rerun push --branch <new name>`); }
-  const p = git(cwd, ['push', '-u', 'origin', branch], 600_000);
+  // git push runs the repository's own pre-push hook, so the push shares the step budget.
+  const step = stepBudget(cwd, resolveBaseBranch(cwd, flag('--base')), flag('--step-timeout'));
+  const p = git(cwd, ['push', '-u', 'origin', branch], step.seconds * 1000);
+  // At the limit only git is stopped; a pre-push hook it started can keep running. Reaping the tree, as binAsync does, would fix that.
+  if (p.timedOut) return refuse(`git push, with the repository's pre-push hook inside it, ran past its ${step.seconds} s budget (${step.source}); git was stopped, but the hook may still be running: wait for it to exit, then rerun push with --step-timeout <s> above ${step.seconds} (a repo sets its default with step_timeout_s; docs/pregate.md#step-timeout)`, 'PUSH_GIT_FAILED');
   if (p.status !== 0) {
     if (/^remote: error: GH007:|\[remote rejected\][^\n]*\(push declined due to email privacy restrictions\)/m.test(p.stderr)) return refuse(`GitHub refused the push (GH007): a commit carries the private email address your account blocks from command-line pushes. Set git config user.email to your GitHub noreply address (github.com/settings/emails), rewrite every commit that carries the private one (git rebase origin/${flag('--base') ?? '<base>'} --exec 'git commit --amend --reset-author --no-edit'), repeat Step 16, then push; a fetch and merge will not fix it`, 'PUSH_REJECTED');
     if (/^ ! \[rejected\][^\n]*\((?:non-fast-forward|fetch first)\)$/m.test(p.stderr)) return refuse('non-fast-forward: fetch and merge the remote under Step 3\'s conflict rules, run Steps 5-16, then push again; never force-push', 'PUSH_REJECTED');

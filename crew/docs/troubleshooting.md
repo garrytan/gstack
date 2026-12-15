@@ -2860,11 +2860,14 @@ first. Never force-push.
 
 **Meaning.** `git ls-remote` could not read the remote branch, or
 `git push` failed for a reason other than a rejection: authentication, a
-pre-push hook or the network. Nothing was pushed.
+pre-push hook, the network, or the step budget running out
+([`--step-timeout` or `step_timeout_s`](../../docs/pregate.md#step-timeout)).
+Nothing was pushed.
 
 **Fix.** Repair the cause git printed in the `STOP:` line, repeat Step 16
 (even when the content is unchanged), then rerun push. Never bypass a failed
-guard.
+guard. When the step budget ran out, wait for the pre-push hook to exit (only
+git was stopped), then rerun push with a larger `--step-timeout`.
 
 <a id="queue-not-ready"></a>
 ### `QUEUE_NOT_READY`

@@ -220,7 +220,8 @@ means nothing was pushed, with one of three codes:
 `git push` ran), [`PUSH_REJECTED`](../crew/docs/troubleshooting.md#push-rejected)
 (non-fast-forward, or the remote refused the update) and
 [`PUSH_GIT_FAILED`](../crew/docs/troubleshooting.md#push-git-failed) (git could not read
-the remote, or `git push` failed on authentication, a hook or the network).
+the remote, or `git push` failed on authentication, a hook, the network or
+the step budget).
 The line is the last one printed, after any `STOP:` or `NEXT:` line, on
 stdout (stderr for a usage error), and the exit status keeps its meaning: 0
 for `pushed` and `already_pushed`, 3 for a stop, 2 for a usage error. Match

@@ -113,6 +113,26 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
   });
 
+  // Value: protects=git push, which runs the repo's own pre-push hook, gets the step budget instead of a fixed 600 s, and a
+  //   stop at it names the budget and its source; fails_when=the push keeps a fixed limit, ignores step_timeout_s, or the stop
+  //   reads like an auth or network failure; why_new=a pre-push hook running its suite past 10 minutes killed every push; seam=git() in pushOnce
+  test('push: git push, with the pre-push hook inside it, gets --step-timeout or step_timeout_s and names it at the limit', () => {
+    const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
+    ready(f);
+    fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), '#!/bin/sh\nsleep 8\n', { mode: 0o755 });
+    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push, with the repository's pre-push hook inside it, ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\); git was stopped, but the hook may still be running: wait for it to exit, then rerun push with --step-timeout <s> above ${seconds}`);
+    const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
+    expect(viaFlag.status, viaFlag.stdout).toBe(3);
+    expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
+    expect(viaFlag.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
+    const viaRepo = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(lineOf(viaRepo.stdout, 'STOP')).toMatch(stopped(FROM_REPO, 2));
+    expect(pushedHead(f)).toBe('');
+    const raised = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '60']);
+    expect(raised.status, raised.stdout).toBe(0);
+    expect(lineOf(raised.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
+  });
+
   /** Steps 12-14.5 of a fixture ship: the reviewed tree, a micro bump and the docs snapshot finish reads. */
   const finishArgs = (f: ShipFx, lane: string) => {
     const reviewed = f.run(path.join(path.dirname(RELEASE), 'gstack-wtree'), []).stdout.trim();
