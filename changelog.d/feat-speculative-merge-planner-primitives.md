@@ -1,0 +1,1 @@
+Add pure speculative merge-planner primitive modules for core policy types, Draft 2020-12 shadow event schemas, deterministic hashing and check-run recency, PR-required slot eligibility and release/admission/freeze checks, unpooled compute attribution, and live-shadow receipt validation.
