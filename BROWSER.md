@@ -83,13 +83,15 @@ What exists inside `aside repl` (Aside CLI 1.26, verified by running it):
 `annotatedScreenshot(pg)` → `{ base64Image }`, the page surface
 `goto/url/title/evaluate/fill/click/locator/getByRole/getByLabel/getByText/
 screenshot/pdf/waitForSelector/waitForURL/waitForLoadState/reload/goBack/content`,
-raw CDP via `pg._sendToTarget(method, params)`, locators with
+`pg.console.logs()` (console calls on the current document), `setViewportSize`,
+`emulateMedia`, `mouse.move`, locators with
 `click/fill/check/selectOption/press/hover/textContent/innerText/isVisible/
 count/screenshot/waitFor`, `saveArtifact` (added by `gstack-aside-repl`), and the globals `fs` (promises, session dir only),
 `path`, `Buffer`, `pwd`, `fetch` (user's cookies), `sleep`. Nothing else: no
-`process`, `require`, `import`, no viewport setter (use CDP
-`Emulation.setDeviceMetricsOverride`), no console event hook (install one
-through CDP before `goto`, as the cookbook does), and no `file://` navigation.
+`process`, `require`, `import`, no raw CDP (`pg._sendToTarget` throws "Browser protocol methods are private" on Aside 1.26.1107.24+ / 2.x), no
+touch emulation, no console event hook (read `pg.console.logs()` and add error
+listeners right after `goto` commits, as the cookbook does), and no `file://`
+navigation.
 
 ### What each skill does in Aside
 
@@ -97,7 +99,7 @@ through CDP before `goto`, as the cookbook does), and no `file://` navigation.
 |-------|----------|
 | `/browse` | The base skill and the home of the cookbook. Open a page, read it, click through a flow, take screenshots, check console errors. |
 | `/qa`, `/qa-only` | Read the git diff, open the affected routes in their own tabs, run the QA methodology, capture before/after evidence. `/qa` fixes; `/qa-only` reports. |
-| `/design-review` | The 80-item visual audit plus responsive captures (CDP device metrics), then the fix loop with before/after screenshots. |
+| `/design-review` | The 80-item visual audit plus responsive captures (`setViewportSize`), then the fix loop with before/after screenshots. |
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
@@ -128,7 +130,7 @@ is Aside, through two thin wrappers:
   ```
 
   `ENGINE=aside|browse` first (the engine that actually rendered: if Aside's
-  CLI cannot start, or its private CDP bridge is missing, the render retries
+  CLI cannot start, or its private CDP bridge is missing or blocked ("Browser protocol methods are private"), the render retries
   once on gstack's own browser and this line says `browse`; a page failure or
   a timed-out script is never retried), then one `OK <path>` line
   per artifact, then `EVAL <i>: …` for inline evals and `PAGE_ERRORS=[…]` when

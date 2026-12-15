@@ -168,7 +168,7 @@ Every `aside repl` script in this skill maps onto `$B` commands. State persists 
 | `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` (active tab + uncaught pageerrors since pass-start `$B console --clear`) |
 | `pg.screenshot()` + `saveArtifact` | `$B screenshot <path>` (already on disk) |
 | `annotatedScreenshot(pg)` | `$B snapshot -i -a -o <path>` |
-| the responsive loop (`Emulation.setDeviceMetricsOverride`) | `$B responsive <prefix>` |
+| the responsive loop (`pg.setViewportSize`) | `$B responsive <prefix>` |
 | the links script (`LINK <status> <url>`) | `$B links` (`text → href`, no status); for statuses run the HEAD-fetch loop via `$B js` |
 | `document.body.innerText` (`TEXT_START`/`TEXT_END`) | `$B text` |
 | `NAV=` / `RESOURCES=` | `$B perf` (+ `$B js "<expr>"` for resources) |
@@ -192,13 +192,15 @@ Each block is one `aside repl` call (saving ones via `gstack-aside-repl`, rule 8
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);                                                   // refs like [ref=e12] name every interactive element
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
 saveArtifact("initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 await closeTab(pg);
@@ -212,10 +214,12 @@ Then Read the printed `SAVED=` file.
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 await snapshot(pg, { interactive: true });                            // establishes the baseline for .diff
 saveArtifact("issue-001-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.fill("#email", "qa@example.com");                           // CSS selectors work; so do refs: pg.locator("e12"), pg.getByRole("button", { name: "Save" }), pg.getByLabel("Email")
@@ -224,14 +228,14 @@ await sleep(500);                                                      // or: aw
 const s = await snapshot(pg);
 console.log("DIFF_START"); console.log(s.diff); console.log("DIFF_END");   // what changed since the baseline snapshot
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
 '
 ```
 
-A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`.
+A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`. Note: `pg.console.logs()` captures `console.error` on the current document and `window.__gstackErrs` captures post-commit uncaught exceptions on the hooked document (a full-page navigation clears prior logs and listeners; use the fallback browser for first-parse or cross-navigation error capture).
 
 **Annotated screenshot (ref labels drawn on the page):**
 
@@ -250,25 +254,15 @@ await closeTab(pg); console.log("GSTACK_STEP_OK");
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
 const pg = await openTab("<url>");
 for (const [name, width, height] of [["mobile", 375, 812], ["tablet", 768, 1024], ["desktop", 1440, 900]]) {
-  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 1024 });
+  await pg.setViewportSize({ width, height });
   await sleep(300);
   saveArtifact(`page-${name}.jpg`, await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 }
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```
 
-**Touch (verified in Aside 1.26; add the Responsive override for phone size):**
-
-```bash
-aside repl '
-const pg = await openTab("<url>"), t = (m, p) => pg._sendToTarget(m, p);
-await t("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-for (const [type, touchPoints] of [["touchStart", [{ x: <tap-x>, y: <tap-y> }]], ["touchEnd", []]]) await t("Input.dispatchTouchEvent", { type, touchPoints });
-await closeTab(pg); console.log("GSTACK_STEP_OK");
-'
-```
+**Phone & touch emulation:** `pg.setViewportSize` resizes the CSS viewport without `mobile: true` viewport-meta or touch emulation (`pg.touchscreen` is undefined and raw CDP is private). Check phone-specific or touch-only behaviour on the fallback browser.
 
 **Links and their status (same-origin; on a LOCAL target each link is HEAD-checked, on a real site the user's cookies would ride every request so links are listed as `LINK ?` unfetched — consent to LOOK is not consent to hit every URL):**
 
