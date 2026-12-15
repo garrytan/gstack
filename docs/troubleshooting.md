@@ -4467,6 +4467,40 @@ These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-aud
 
 **Fix.** Inspect the redacted error trace locator printed to stderr and file a bug report if reproducible.
 
+## Merge queue
+
+The [optional read-only release skill](merge-queue.md) reports these codes on
+stderr and in `--json`. No automatic retries and no writes.
+
+### MQ-GH-MISSING
+
+`MQ_GH_MISSING` (2): install GitHub CLI and check `gh --version`.
+
+### MQ-GH-VERSION
+
+`MQ_GH_VERSION` (2): upgrade `gh` to at least 2.50.0.
+
+### MQ-GH-AUTH
+
+`MQ_GH_AUTH` (2): check `gh auth status --hostname github.com` and the
+actor's repository read access.
+
+### MQ-HOST-UNSUPPORTED
+
+`MQ_HOST_UNSUPPORTED` (2): use the host's own policy, checks, and queue for
+advice. `bin/gstack-merge-queue` supports GitHub.com targets only.
+
+### MQ-RATE-LIMIT
+
+`MQ_RATE_LIMIT` (3): wait until the reported reset or check `gh api rate_limit`
+if unknown, then refresh once.
+
+### MQ-INCOMPLETE
+
+`MQ_INCOMPLETE` (3): partial pages, missing evidence, unstable pins, or invalid
+options. Verify the target, permissions, and supplied facts, then refresh.
+Observed rows alone are not a complete list.
+
 ## Uninstall
 
 ### `gstack-uninstall: refusing to delete <folder>: <checkout> has uncommitted changes` (or `has commits no remote-tracking branch contains`, `registers the locked worktree <path>`)
