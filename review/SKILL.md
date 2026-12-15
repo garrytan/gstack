@@ -105,7 +105,7 @@ inline:skip
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 2: Read the checklist
-Use Step 1 `ACTIVE_CHECKLIST`(else Read `~/.claude/skills/gstack/review/checklist.md`);`references/blocker-gate.md`,`references/secondary-flows.md`
+inline:Step 1 `ACTIVE_CHECKLIST`;else Read `~/.claude/skills/gstack/review/checklist.md`;`references/blocker-gate.md`,`references/secondary-flows.md`
 ## Step 2.5: Check for review bot comments
 `~/.claude/skills/gstack/review/greptile-triage.md`
 ## Step 3: Get the diff
@@ -116,7 +116,7 @@ Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-sta
 - **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err)
-- **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/guesses; simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10).
+- **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med; simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10).
 - **One root cause = one finding** (max severity).
 **Before `status: clean` (0 findings):** sentinels(`Ellipsis`/`Symbol`/`None` vs falsy),side-effects(`process.env`,module/default kwargs),call order before throws/returns,widened guards;concrete bugs only.
 **Evidence-Backed Blocker Gate:** `path:line`,quote,trigger+trace
@@ -139,4 +139,4 @@ Read-only: report/stop. Interactive: 4.7–4.8(inline:keep 4.7 smoke)
 ## Step 5.8: Persist Eng Review result
 `full-workflow.md`/`--findings`;inline:`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>` (`clean` iff 0 defects+`completed:true`; `edge-case-audit`: same+`"source":"in-host"`+own `--finish`)
 ## Important Rules
-Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean,no nits);no commit/push/PR(`/gstack-ship`).
+Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean,no nits);no commit/push/PR (`/gstack-ship`).

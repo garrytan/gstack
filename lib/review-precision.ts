@@ -2162,7 +2162,13 @@ const NON_APP_NOT_APPLICABLE_BASE = [
 const GATE_INTEGRITY_ITEM: ActiveChecklistItem = {
   id: 'gate-integrity',
   pass: 'CRITICAL',
-  text: 'Inspect gstack-gate-diff read-level hunks (RH-1..RH-16, RH-2/RH-5); flag any relaxed test/threshold/timeout/CI gate that silences a real failure without visible justification (always ASK).',
+  text: 'Inspect gstack-gate-diff read-level hunks (RH-1..RH-16, RH-2/RH-5); flag any relaxed test/threshold/timeout/CI gate silencing a real failure without visible justification, or prereg-with-results (eval preregistration bars/arms changed in the same diff as results/scores), always ASK.',
+};
+
+const APPROVAL_CLASSES_ITEM: ActiveChecklistItem = {
+  id: 'approval-classes-repairs',
+  pass: 'CRITICAL',
+  text: 'Run gstack-approval-classes check --base <base> (when present) and cite every declared APPROVAL_SCOPE token for owner approval; flag any data repair that is not explicit, preview-first, and unreachable from upgrade/migration/startup paths.',
 };
 
 const APP_CORE_CHECKLIST: readonly ActiveChecklistItem[] = [
@@ -2187,10 +2193,12 @@ const APP_CORE_CHECKLIST: readonly ActiveChecklistItem[] = [
     text: 'Check read-check-write races/TOCTOU/lost updates without atomic WHERE/locks, deadlock/fd/resource leaks, SQL/shell/command injection, path traversal, unvalidated external/LLM outputs (SSRF/XSS/prompt injection), skipped auth/validation/safety gates, and uncapped spend/retries (trust-boundary skip and uncapped spend = CRITICAL on sight).',
   },
   GATE_INTEGRITY_ITEM,
+  APPROVAL_CLASSES_ITEM,
 ];
 
 const NON_APP_CHECKLIST: readonly ActiveChecklistItem[] = [
   GATE_INTEGRITY_ITEM,
+  APPROVAL_CLASSES_ITEM,
   {
     id: 'shell-injection',
     pass: 'CRITICAL',
@@ -2215,6 +2223,8 @@ const NON_APP_CHECKLIST: readonly ActiveChecklistItem[] = [
 
 interface SurfaceChecklistRule {
   item: ActiveChecklistItem;
+  allowNonApp?: boolean;
+  clearsNotApplicable?: readonly string[];
   matches: (ctx: {
     paths: string[];
     prType: ReviewPrType;
@@ -2271,6 +2281,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
       pass: 'CRITICAL',
       text: 'Verify every auth, permission, tenancy, sandbox, signature, redaction, and consent check has no fail-open path or cache hit skipping policy checks.',
     },
+    allowNonApp: true,
     matches: ({ triggers }) => triggers.has('auth/security'),
   },
   {
@@ -2279,6 +2290,8 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
       pass: 'CRITICAL',
       text: 'Verify idempotent/non-destructive DDL, unique DB indexes on find-or-create, ORM column/field names against schema, and no pool query inside caller transactions.',
     },
+    allowNonApp: true,
+    clearsNotApplicable: ['SQL & Data Safety', 'Column/Field Name Safety'],
     matches: ({ triggers, paths }) => triggers.has('migrations') || paths.some((p) => /\.sql$/i.test(p)),
   },
   {
@@ -2287,6 +2300,8 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
       pass: 'CRITICAL',
       text: 'Verify request/response/CLI schema, status/exit codes, backwards-compatible field preservation (no silent field erasure on null/omitted keys), and input validation at boundaries.',
     },
+    allowNonApp: true,
+    clearsNotApplicable: ['Type Coercion at Boundaries'],
     matches: ({ triggers }) => triggers.has('api'),
   },
   {
@@ -2295,6 +2310,8 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
       pass: 'CRITICAL',
       text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions.',
     },
+    allowNonApp: true,
+    clearsNotApplicable: ['Race Conditions & Concurrency', 'Enum & Value Completeness'],
     matches: ({ triggers }) => triggers.has('state-machine'),
   },
   {
@@ -2303,6 +2320,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
       pass: 'INFORMATIONAL',
       text: 'Check unsafe HTML/XSS (dangerouslySetInnerHTML/v-html), O(n*m) view lookups, inline <style>, stale effect/listener cleanup, and keyboard/focus regressions.',
     },
+    clearsNotApplicable: ['View/Frontend'],
     matches: ({ hasFrontend }) => hasFrontend,
   },
   {
@@ -2324,6 +2342,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
       pass: 'INFORMATIONAL',
       text: 'Check timing-dependent assertions (Date.now()/fixed sleep without gstack-timing-ok), counted keyboard loops, test-only flake relaxations (RH-15), and mocks asserting their own setup (RH-2/RH-5).',
     },
+    allowNonApp: true,
     matches: ({ testDiffLines, paths }) => testDiffLines > 0 || paths.some((p) => isTestPath(p)),
   },
 ];
@@ -2340,12 +2359,16 @@ const CALIBRATION_RULE_ITEM: ActiveChecklistItem = {
   text: 'Report every concrete code-traced defect with exact on-disk path:line, verbatim quote, trigger+trace, and checked callers/guards (CRITICAL for verified behavioral bugs; INFORMATIONAL for lower-impact real defects or 5-6 med caveats); skip pure style/naming/speculative nits; report clean only after checking every active item above.',
 };
 
+function normalizeReviewPath(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+}
+
 function classifySingleReviewPath(rawPath: string): Exclude<ReviewPrType, 'mixed'> {
-  const norm = rawPath.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  const norm = normalizeReviewPath(rawPath);
   const base = norm.slice(norm.lastIndexOf('/') + 1);
   const isScript = PR_TYPE_SCRIPT_RE.test(base);
   if (PR_TYPE_APP_DIR_RE.test(norm) && !isScript) return 'application';
-  if (PR_TYPE_MANIFEST_BASENAMES.has(base) || /\.tmpl$/i.test(base) || base === 'SKILL.md') return 'application';
+  if (PR_TYPE_MANIFEST_BASENAMES.has(base) || SKILL_OR_PROMPT_PATH.test(norm)) return 'application';
   if (/\.(?:md|txt)$/i.test(norm) && (norm.startsWith('docs/') || /^(?:README|CHANGELOG)(?:\.|$)/i.test(base))) {
     return 'docs-only';
   }
@@ -2355,7 +2378,7 @@ function classifySingleReviewPath(rawPath: string): Exclude<ReviewPrType, 'mixed
 }
 
 export function classifyReviewPrType(paths: string[]): ReviewPrType {
-  const cleaned = paths.map((p) => p.trim()).filter(Boolean);
+  const cleaned = paths.map((p) => normalizeReviewPath(p)).filter(Boolean);
   if (cleaned.length === 0) return 'application';
   const seen = new Set<Exclude<ReviewPrType, 'mixed'>>();
   for (const p of cleaned) seen.add(classifySingleReviewPath(p));
@@ -2369,27 +2392,38 @@ export function buildActiveReviewChecklist(input: {
   testDiffLines?: number;
   reviewMode?: ReviewExecutionMode;
 }): ActiveReviewChecklist {
-  const paths = input.changedPaths.map((p) => p.trim().replace(/^\.\//, '').replace(/\\/g, '/')).filter(Boolean);
+  const paths = input.changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
   const prType = classifyReviewPrType(paths);
   const triggers = new Set(input.highRiskTriggers ?? []);
   const items: ActiveChecklistItem[] = [];
   const notApplicable: string[] = [];
+  const ctx = {
+    paths,
+    prType,
+    triggers,
+    hasFrontend: input.hasFrontend === true,
+    testDiffLines: input.testDiffLines ?? 0,
+  };
 
   if (prType === 'application' || prType === 'mixed') {
     items.push(...APP_CORE_CHECKLIST);
-    const ctx = {
-      paths,
-      prType,
-      triggers,
-      hasFrontend: input.hasFrontend === true,
-      testDiffLines: input.testDiffLines ?? 0,
-    };
     for (const rule of APP_SURFACE_CHECKLIST_RULES) {
       if (rule.matches(ctx)) items.push(rule.item);
     }
   } else {
     items.push(...NON_APP_CHECKLIST);
-    notApplicable.push(...NON_APP_NOT_APPLICABLE_BASE);
+    const cleared = new Set<string>();
+    if (prType === 'CI/infra' || prType === 'scripts/tooling') {
+      for (const rule of APP_SURFACE_CHECKLIST_RULES) {
+        if (rule.allowNonApp && rule.matches(ctx)) {
+          items.push(rule.item);
+          for (const cat of rule.clearsNotApplicable ?? []) cleared.add(cat);
+        }
+      }
+    }
+    for (const cat of NON_APP_NOT_APPLICABLE_BASE) {
+      if (!cleared.has(cat)) notApplicable.push(cat);
+    }
   }
 
   if ((input.reviewMode ?? 'single-pass-inline') === 'single-pass-inline') {

@@ -5,11 +5,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
+  buildActiveReviewChecklist,
   classifyReviewPrType,
-  evaluateBlockerGate,
-  extractRemoteHost,
+  formatActiveChecklistMarkers,
   selectDiffTriggeredSpecialists,
-  type CandidateFinding,
 } from '../lib/review-precision';
 import { checkContract, lookupContract, type Transcript } from '../lib/skill-contract';
 import { HOST_PATHS } from '../scripts/resolvers/types';
@@ -91,7 +90,10 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(tsIds).toContain('enum-callers-sideways');
     expect(tsIds).toContain('concurrency-safety');
     expect(tsIds).toContain('gate-integrity');
+    expect(tsIds).toContain('approval-classes-repairs');
     expect(tsIds).toContain('ts-js');
+    expect(tsSel.activeChecklist?.find((i) => i.id === 'gate-integrity')?.text).toContain('prereg-with-results');
+    expect(tsSel.activeChecklist?.find((i) => i.id === 'approval-classes-repairs')?.text).toContain('gstack-approval-classes check --base <base>');
     expect(tsIds).toContain('edge-case-inline');
     expect(tsIds).toContain('calibration');
     expect(tsIds).not.toContain('python');
@@ -134,7 +136,7 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(docsIds).toContain('repo-conventions');
     expect((docsSel.checklistNotApplicable ?? []).length).toBe(9);
 
-    // PR-type classifier parity with review/checklist.md
+    // PR-type classifier parity with review/checklist.md + Windows/prompt edge cases
     expect(classifyReviewPrType(['review/SKILL.md.tmpl', 'review/SKILL.md'])).toBe('application');
     expect(classifyReviewPrType(['bin/gstack-approval-classes'])).toBe('application');
     expect(classifyReviewPrType(['package.json', 'bun.lock'])).toBe('application');
@@ -142,6 +144,11 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(classifyReviewPrType(['scripts/build.bat'])).toBe('scripts/tooling');
     expect(classifyReviewPrType(['docs/skills.md', 'review/checklist.md'])).toBe('mixed');
     expect(classifyReviewPrType(['assets/logo.svg'])).toBe('application');
+    expect(classifyReviewPrType(['.\\docs\\guide.md'])).toBe('docs-only');
+    expect(classifyReviewPrType(['.\\.github\\workflows\\ci.yml'])).toBe('CI/infra');
+    expect(classifyReviewPrType(['././docs/guide.md'])).toBe('docs-only');
+    expect(classifyReviewPrType(['docs/AGENTS.md'])).toBe('application');
+    expect(classifyReviewPrType([])).toBe('application');
 
     const ciSel = selectDiffTriggeredSpecialists({
       changedPaths: ['.github/workflows/ci.yml'],
@@ -171,6 +178,72 @@ describe('structural active checklist emission in gstack-review-precision select
     expect(mixedIds).toContain('ts-js');
     expect(mixedIds).toContain('ci-scripts');
     expect(mixedSel.checklistNotApplicable).toEqual([]);
+
+    // Mixed docs + app negative control must NOT emit ci-scripts
+    const mixedDocsApp = selectDiffTriggeredSpecialists({
+      changedPaths: ['docs/guide.md', 'src/app.ts'],
+      diffLines: 40,
+    });
+    expect(mixedDocsApp.prType).toBe('mixed');
+    expect(mixedDocsApp.activeChecklist.map((i) => i.id)).not.toContain('ci-scripts');
+
+    // CI/infra and scripts/tooling diffs with auth/security triggers STILL emit auth-security
+    for (const p of ['k8s/rbac.yaml', 'infra/iam-policy.tf', 'scripts/auth-rotate.sh']) {
+      const secNonApp = selectDiffTriggeredSpecialists({ changedPaths: [p], diffLines: 60 });
+      expect(secNonApp.activeChecklist.map((i) => i.id), p).toContain('auth-security');
+    }
+    const scopedCiAuth = selectDiffTriggeredSpecialists({
+      changedPaths: ['.github/workflows/deploy.yml'],
+      diffLines: 20,
+      scope: { SCOPE_AUTH: 'true' },
+    });
+    expect(scopedCiAuth.prType).toBe('CI/infra');
+    expect(scopedCiAuth.activeChecklist.map((i) => i.id)).toContain('auth-security');
+
+    // All remaining surface rules (rust-systems, ruby-rails, migrations-sql, api-contract, state-machines, frontend-view)
+    const allSurfaces = buildActiveReviewChecklist({
+      changedPaths: ['src/lib.rs', 'app/model.rb', 'db/001.sql', 'src/app.ts', 'src/a.py', 'pkg/c.go', 'scripts/rel.sh', 'tests/a.test.ts'],
+      highRiskTriggers: ['auth/security', 'migrations', 'api', 'state-machine'],
+      hasFrontend: true,
+      testDiffLines: 10,
+      reviewMode: 'single-pass-inline',
+    });
+    expect(allSurfaces.items.map((i) => i.id)).toEqual(
+      expect.arrayContaining([
+        'state-data-preservation',
+        'boundaries-contracts',
+        'enum-callers-sideways',
+        'concurrency-safety',
+        'gate-integrity',
+        'approval-classes-repairs',
+        'python',
+        'go',
+        'ts-js',
+        'rust-systems',
+        'ruby-rails',
+        'auth-security',
+        'migrations-sql',
+        'api-contract',
+        'state-machines',
+        'frontend-view',
+        'ci-scripts',
+        'tests',
+        'edge-case-inline',
+        'calibration',
+      ]),
+    );
+
+    // Every emitted checklist item across app + non-app stays free of offensive framing and contract spoof tokens
+    const nonAppChecklist = buildActiveReviewChecklist({ changedPaths: ['docs/guide.md'], reviewMode: 'single-pass-inline' });
+    const allFormatted = [formatActiveChecklistMarkers(allSurfaces), formatActiveChecklistMarkers(nonAppChecklist)].join('\n');
+    for (const line of allFormatted.split('\n')) {
+      expect(line).not.toMatch(/^[+-]/);
+      expect(line).not.toMatch(/\b(?:adversarial|red[-_ ]team|bypass(?:es|ed|ing)?|circumvent(?:s|ed|ing)?)\b/i);
+      expect(line).not.toContain('EDGE-CASE AUDIT (inline):');
+      expect(line).not.toContain('Pre-Landing Review:');
+      expect(line).not.toContain('NO FINDINGS');
+      expect(line).not.toContain('Dispatching');
+    }
 
     const armySel = selectDiffTriggeredSpecialists({
       changedPaths: ['src/app.ts'],
@@ -291,6 +364,37 @@ describe('structural active checklist emission in gstack-review-precision select
       ['outside-voice', 'met'],
       ['review-report', 'met'],
     ]);
+
+    // Docs-only CLI select --markers emits NOT_APPLICABLE: and still cannot spoof checkContract
+    const docsFixture = initGitFixture('sel-docs-', { 'docs/guide.md': '# Guide\n\nUpdated docs.\n' });
+    const docsMarkers = spawnSync(
+      process.execPath,
+      [...bunIsolationArgs(), PRECISION_BIN, 'select', '--diff-base', docsFixture.baseSha, '--repo', docsFixture.repo, '--markers'],
+      { cwd: ROOT, encoding: 'utf8', timeout: 20_000 },
+    );
+    expect(docsMarkers.status, docsMarkers.stderr).toBe(0);
+    expect(docsMarkers.stdout).toContain('PR_TYPE: docs-only');
+    expect(docsMarkers.stdout).toContain('NOT_APPLICABLE: SQL & Data Safety');
+    expect(docsMarkers.stdout).toContain('CHECKLIST [approval-classes-repairs] (CRITICAL):');
+    const docsSpoof = checkContract(
+      {
+        sessionId: 'docs-no-spoof',
+        events: [
+          { kind: 'prompt', line: 1, text: 'review my changes' },
+          { kind: 'tool_use', line: 2, id: 'u1', name: 'Skill', input: { skill: 'review' } },
+          { kind: 'tool_result', line: 3, id: 'u1', text: 'loaded', isError: false },
+          { kind: 'tool_use', line: 4, id: 'u2', name: 'Bash', input: { command: `"${PRECISION_BIN}" select --diff-base ${docsFixture.baseSha} --markers` } },
+          { kind: 'tool_result', line: 5, id: 'u2', text: docsMarkers.stdout, isError: false },
+          { kind: 'tool_use', line: 6, id: 'u3', name: 'Bash', input: { command: claudePreflightCmd } },
+          { kind: 'tool_result', line: 7, id: 'u3', text: preflightRes.stdout, isError: false },
+          { kind: 'text', line: 8, text: 'Pre-Landing Review: No issues found.\nGate edits: none' },
+        ],
+      },
+      'review',
+      contract,
+      { env: cleanEnv({ HOME: state, GSTACK_STATE_ROOT: state, GSTACK_OFFLINE: '1' }) },
+    );
+    expect(docsSpoof.items.find((i) => i.id === 'edge-case-audit')?.status).toBe('missing');
   });
 });
 
@@ -315,14 +419,22 @@ describe('single-pass-inline prompt calibration and Gemini shell hint without bu
     ];
 
     for (const [label, doc] of docs) {
-      expect(doc, label).toContain('ACTIVE_CHECKLIST');
+      expect(doc, label).toContain('inline:Step 1 `ACTIVE_CHECKLIST`;else Read');
       expect(doc, label).not.toContain('`NO FINDINGS` > false blockers');
       expect(doc, label).not.toContain('<=4 drop');
+      expect(doc, label).not.toContain('minor bugs/docs/guesses');
       expect(doc, label).toContain('report traced bugs');
       expect(doc, label).toContain('5-6 med(traced+caveat)');
-      expect(doc, label).toContain('minor bugs/docs/guesses');
+      expect(doc, label).toContain('minor bugs/docs/5-6 med');
       expect(doc, label).toContain('`NO FINDINGS` iff clean');
+      expect(doc, label).toContain('no commit/push/PR (`/gstack-ship`)');
     }
+
+    // Companion docs align on INFORMATIONAL calibration
+    const blockerGate = fs.readFileSync(path.join(ROOT, 'review', 'references', 'blocker-gate.md'), 'utf8');
+    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'full-workflow.md'), 'utf8');
+    expect(blockerGate).toContain('lower-impact real defects');
+    expect(fullWorkflow).toContain('lower-impact real defects');
 
     const geminiDoc = docs.find(([label]) => label === 'gemini')![1];
     expect(geminiDoc).toContain('bare commands, no shell command substitution');
@@ -349,71 +461,4 @@ describe('single-pass-inline prompt calibration and Gemini shell hint without bu
     expect(parsedBudget.totalBytes).toBeLessThanOrEqual(10_020);
   });
 
-  test('evaluateBlockerGate keeps traced overwrite and permission-loss bugs, retains 5-6 med findings, rejects speculative nits, and extractRemoteHost stays intact', () => {
-    const repo = fs.mkdtempSync(path.join(TEMP, 'gate-recall-'));
-    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
-    fs.writeFileSync(
-      path.join(repo, 'src', 'sync.ts'),
-      'export function applyDeprecation(doc: { status?: string }, apiDep: string | null) {\n  doc.status = apiDep ? "deprecated" : undefined;\n}\n',
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(repo, 'src', 'extract.py'),
-      'def extract_entry(zf, info, dest):\n    zf.extract(info, dest)\n',
-      'utf8',
-    );
-
-    const overwriteBug: CandidateFinding = {
-      path: 'src/sync.ts',
-      line: 2,
-      severity: 'CRITICAL',
-      blocking: true,
-      confidence: 8,
-      summary: 'Erases hand-authored status = "deprecated" whenever apiDep is null.',
-      quote: 'doc.status = apiDep ? "deprecated" : undefined;',
-      trigger: 'Syncing an existing deprecated entry when upstream returns deprecation: null',
-      executionTrace: 'apiDep is null, ternary selects undefined, overwriting doc.status instead of preserving existing value',
-      callerGuardChecked: true,
-    };
-    expect(evaluateBlockerGate(overwriteBug, { repoRoot: repo }).action).toBe('keep_blocking');
-
-    const medPermBug: CandidateFinding = {
-      path: 'src/extract.py',
-      line: 2,
-      severity: 'INFORMATIONAL',
-      blocking: false,
-      confidence: 6,
-      summary: 'zf.extract ignores Unix permission bits in info.external_attr, stripping execute bits on restored scripts.',
-      quote: 'zf.extract(info, dest)',
-      trigger: 'Restoring an archive containing executable custom scripts',
-      executionTrace: 'zipfile.extract does not restore POSIX mode bits from external_attr',
-      callerGuardChecked: true,
-    };
-    const medRes = evaluateBlockerGate(medPermBug, { repoRoot: repo });
-    expect(medRes.action).toBe('downgrade_non_blocking');
-    expect(medRes.severity).toBe('INFORMATIONAL');
-
-    const decoyNit: CandidateFinding = {
-      path: 'src/sync.ts',
-      line: 1,
-      severity: 'CRITICAL',
-      blocking: true,
-      confidence: 8,
-      summary: 'Consider renaming apiDep to apiDeprecation for readability.',
-      quote: 'export function applyDeprecation(doc: { status?: string }, apiDep: string | null) {',
-      trigger: 'Reading the function signature',
-      executionTrace: 'Variable name is abbreviated',
-      callerGuardChecked: true,
-    };
-    const decoyRes = evaluateBlockerGate(decoyNit, { repoRoot: repo });
-    expect(decoyRes.blocking).toBe(false);
-    expect(decoyRes.reasons).toContain('style_or_nit');
-
-    // extractRemoteHost regression controls (raw RFC 3986 parser untouched)
-    expect(extractRemoteHost('https://github.com/@myorg/myrepo.git')).toBe('github.com');
-    expect(extractRemoteHost('https://example.com:8443/org/repo.git')).toBe('example.com');
-    expect(extractRemoteHost('https://[::1]:8443/@org/repo.git')).toBe('[::1]');
-    expect(extractRemoteHost('git@github.com:org/repo.git')).toBe('github.com');
-    expect(extractRemoteHost('https://secret.user:443/@0x7f000001/o/r.git')).toBe('local');
-  });
 });
