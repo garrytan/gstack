@@ -21,6 +21,9 @@ import { gateKey, readGateDispositions, type GateDisposition } from './gate-disp
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { FULL_PASS_CAP } from './review-depth';
+import { evaluateBranchConvergencePilot, isConvergencePilotEnabled } from './review-convergence-pilot';
+import { recordShadowConvergenceTelemetry } from './review-convergence-shadow';
+import type { ConvergenceDecision, DecisionPointInput } from './review-convergence-types';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -77,9 +80,10 @@ export interface BranchRoundSummary {
 
 export interface DispatchGateResult {
   allowed: boolean;
-  mode: 'normal' | 'resume' | 'retry-incomplete' | 'non-round' | 'read-only-verify' | 'blocked';
+  mode: 'normal' | 'resume' | 'retry-incomplete' | 'non-round' | 'read-only-verify' | 'convergence-pilot' | 'blocked';
   summary: BranchRoundSummary;
   supersedes?: string;
+  convergence?: ConvergenceDecision;
   lines: string[];
   reason?: string;
 }
@@ -91,6 +95,7 @@ export interface DispatchGateOptions {
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
   blockingOpen?: boolean; branch?: string; base?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[];
   summary?: BranchRoundSummary;
+  prBody?: string; prNumber?: number | null; convergenceInput?: DecisionPointInput; skipShadow?: boolean;
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -1049,6 +1054,25 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
+  const result = evaluateDispatchGateCore(cwd, env, summary, ledger, opts);
+  if (!opts.skipShadow && (opts.kind === 'plan' || opts.kind === 'pass')) {
+    recordShadowConvergenceTelemetry(cwd, env, {
+      summary: result.summary,
+      ledger,
+      eventKind: opts.kind,
+      nextStep: opts.nextStep ?? null,
+      standingAllowed: result.allowed,
+      standingMode: result.mode,
+      prBody: opts.prBody,
+      prNumber: opts.prNumber,
+      convergenceInput: opts.convergenceInput,
+    });
+  }
+  return result;
+}
+
+function evaluateDispatchGateCore(cwd: string, env: Env, summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions): DispatchGateResult {
+  const rev = summary.revision;
   const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev);
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
@@ -1171,6 +1195,31 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         ],
       };
     }
+  }
+
+  if (
+    isConvergencePilotEnabled(env)
+    && (opts.kind === 'plan' || opts.kind === 'pass')
+    && !opts.voicesOnly
+    && (opts.nextStep === 'full' || opts.nextStep === 'stop' || opts.nextStep === undefined)
+    && summary.unconsumed_starts.length === 0
+  ) {
+    const pilot = evaluateBranchConvergencePilot(cwd, env, summary, ledger, {
+      prBody: opts.prBody,
+      convergenceInput: opts.convergenceInput,
+    });
+    if (pilot.allowContinue && pilot.decision) {
+      return { allowed: true, mode: 'convergence-pilot', summary, convergence: pilot.decision, lines: pilot.lines };
+    }
+    const lines = [...formatCapEscalation(summary), ...pilot.lines];
+    return {
+      allowed: false,
+      mode: 'blocked',
+      summary,
+      ...(pilot.decision ? { convergence: pilot.decision } : {}),
+      reason: lines[0],
+      lines,
+    };
   }
 
   const lines = formatCapEscalation(summary);
@@ -1543,7 +1592,16 @@ export function recordBranchStop(
       }
       ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop' });
       writeBranchRoundLedger(summary.file, ledger);
-      return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
+      const updated = readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary;
+      recordShadowConvergenceTelemetry(cwd, env, {
+        summary: updated,
+        ledger,
+        eventKind: 'stop',
+        nextStep: 'stop',
+        standingAllowed: false,
+        standingMode: 'blocked',
+      });
+      return { ok: true as const, summary: updated };
     });
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }

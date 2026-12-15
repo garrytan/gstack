@@ -1,0 +1,1 @@
+- Add a default-off convergence-based review continuation engine behind `GSTACK_REVIEW_CONVERGENCE_PILOT=1` (capped at 4 rounds with instant rollback, no retroactive unlock of prior stopped branches, and unconditional read-only shadow telemetry recording cost, findings, lineage, wall-clock age, and active execution time separately).

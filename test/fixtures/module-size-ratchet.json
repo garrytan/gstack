@@ -330,7 +330,11 @@
     { "file": "browse/src/run-code-runner.ts", "movedFrom": "browse/src/run-code.ts (isolated worker subprocess lifecycle, deadline/RSS watchdog, health probe, and outcome finalization)" },
     { "file": "browse/src/run-code-cli.ts", "movedFrom": "(new: CLI preflight, stdin/file resolution, and strict non-replay HTTP transport for $B run-code)" },
     { "file": "lib/codex-persistent.ts", "movedFrom": "(new: fail-closed rollout-authoritative detector and atomic claim tracker for Codex Persistent mode)" },
-    { "file": "bin/gstack-codex-persistent-check.ts", "movedFrom": "(new: thin CLI entrypoint over lib/codex-persistent.ts)" }
+    { "file": "bin/gstack-codex-persistent-check.ts", "movedFrom": "(new: thin CLI entrypoint over lib/codex-persistent.ts)" },
+    { "file": "lib/review-convergence-types.ts", "movedFrom": "(new: schema v1.0.0 contract types and policy defaults for bounded reversible review convergence)" },
+    { "file": "lib/review-convergence.ts", "movedFrom": "(new: deterministic anti-hindsight convergence evaluator and rollback trigger checker)" },
+    { "file": "lib/review-convergence-pilot.ts", "movedFrom": "(new: default-OFF decision-path bridge and non-retroactive stop lock for branch review rounds)" },
+    { "file": "lib/review-convergence-shadow.ts", "movedFrom": "(new: unconditional read-only shadow telemetry with separate wall-clock and active execution clocks)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },
