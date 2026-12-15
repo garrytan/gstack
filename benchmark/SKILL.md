@@ -132,7 +132,7 @@ Every `aside repl` script in this skill maps onto `$B` commands. State persists 
 | `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` (active tab + uncaught pageerrors since pass-start `$B console --clear`) |
 | `pg.screenshot()` + `saveArtifact` | `$B screenshot <path>` (already on disk) |
 | `annotatedScreenshot(pg)` | `$B snapshot -i -a -o <path>` |
-| the responsive loop (`Emulation.setDeviceMetricsOverride`) | `$B responsive <prefix>` |
+| the responsive loop (`pg.setViewportSize`) | `$B responsive <prefix>` |
 | the links script (`LINK <status> <url>`) | `$B links` (`text → href`, no status); for statuses run the HEAD-fetch loop via `$B js` |
 | `document.body.innerText` (`TEXT_START`/`TEXT_END`) | `$B text` |
 | `NAV=` / `RESOURCES=` | `$B perf` (+ `$B js "<expr>"` for resources) |

@@ -279,6 +279,23 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 }
 
+const ASIDE_API_UNAVAILABLE_RE = /\bopenTab is not defined\b|\b_sendToTarget\s+is not a function\b|\bsetViewportSize\s+is not a function\b|\bBrowser protocol methods are private\b/;
+const ASIDE_TIMEOUT_RE = /\bTimeoutError\b|timed out|\bTimeout\s+\d+\s*ms\s+exceeded\b/i;
+
+function stripDiagnosticUrls(text: string): string {
+  return text.replace(/https?:\/\/[^\s"'<>()\]]+/gi, '');
+}
+
+function isAsideTimeout(text: string): boolean {
+  return ASIDE_TIMEOUT_RE.test(stripDiagnosticUrls(text));
+}
+
+function matchesAsideApiUnavailable(text: string): boolean {
+  const stripped = stripDiagnosticUrls(text);
+  if (ASIDE_TIMEOUT_RE.test(stripped)) return false;
+  return ASIDE_API_UNAVAILABLE_RE.test(stripped);
+}
+
 function extractAsideDiagnostic(stdout: string, stderr: string): string {
   const combined = stripAnsi(stdout + '\n' + stderr);
   const redirect = combined.match(/^MEASURE_ORIGIN_REDIRECT ([A-Za-z0-9+/=]+)$/m);
@@ -286,7 +303,11 @@ function extractAsideDiagnostic(stdout: string, stderr: string): string {
     return 'Redirected across origins: ' + sanitizePageText(Buffer.from(redirect[1], 'base64').toString('utf8'), 160);
   }
   const lines = combined.split('\n').map((l) => l.trim()).filter(Boolean);
-  const errLine = lines.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:|openTab is not defined|_sendToTarget/.test(l));
+  const nonControl = lines.filter((l) => !/^MEASURE_/.test(l));
+  const hasTimeout = isAsideTimeout(nonControl.join('\n'));
+  const errLine = hasTimeout
+    ? (nonControl.find((l) => isAsideTimeout(l)) ?? nonControl.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:/.test(l)))
+    : (nonControl.find((l) => matchesAsideApiUnavailable(l)) ?? nonControl.find((l) => /^\[error\b|TypeError:|ReferenceError:|Error:/.test(l)));
   if (errLine) return sanitizePageText(redactUrlsInDiagnostic(errLine), 260);
   return 'Aside measurement script did not complete.';
 }
@@ -732,16 +753,32 @@ export async function measureSite(
     const res = await measureSiteWithAside(url, outDir, { ...opts, timeoutMs }, deps);
     const errText = res.error ?? '';
     const isOriginRedirect = errText.includes('Redirected across origins');
-    const isAsideUnavailable = /^aside repl failed: (?!timed out)|_sendToTarget|openTab is not defined/.test(errText);
-    if (!res.ok && pref === 'auto' && !isOriginRedirect && isAsideUnavailable) {
-      const fallbackBin = opts.browseBin
-        ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))
-        : (deps.resolveBrowseBin ?? (() => resolveBrowseBin(opts.env ?? process.env)))();
-      const remaining = deadline - Date.now();
-      if (fallbackBin && remaining > 0) {
-        const fb = await measureSiteWithBrowse(url, outDir, fallbackBin, { ...opts, timeoutMs: remaining }, deps);
-        fb.warnings.unshift('Aside unavailable (' + errText + '); fell back to gstack browse');
-        return fb;
+    const isAsideUnavailable = (/^aside repl failed: (?!timed out)/.test(errText) && !isAsideTimeout(errText))
+      || matchesAsideApiUnavailable(errText);
+    if (!res.ok && !isOriginRedirect && isAsideUnavailable) {
+      if (pref === 'auto') {
+        const fallbackBin = opts.browseBin
+          ? resolveExplicitBrowseBin(opts.browseBin, Boolean(deps.runBrowse))
+          : (deps.resolveBrowseBin ?? (() => resolveBrowseBin(opts.env ?? process.env)))();
+        const remaining = deadline - Date.now();
+        if (fallbackBin && remaining > 0) {
+          const fb = await measureSiteWithBrowse(url, outDir, fallbackBin, { ...opts, timeoutMs: remaining }, deps);
+          fb.warnings.unshift('Aside unavailable (' + errText + '); fell back to gstack browse');
+          return fb;
+        }
+        if (!fallbackBin) {
+          return {
+            ...res,
+            ok: false,
+            engine: undefined,
+            error: NO_BROWSER + ': ' + NO_BROWSER_HELP + ' (ASIDE_NOT_RUNNING: ' + errText + ')',
+          };
+        }
+      } else if (pref === 'aside' && matchesAsideApiUnavailable(errText)) {
+        return {
+          ...res,
+          error: errText + ' — retry with --engine browse --browse-bin "$B" (or --engine auto) to use gstack\'s headless browser.',
+        };
       }
     }
     return res;
