@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { evaluateReviewRun } from '../lib/review-eligibility';
+import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { checkReviewSummary, evaluateReviewRun } from '../lib/review-eligibility';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { CHECK_IDS } from '../lib/pregate';
 import { bindReceipt, extractReceipt, orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
@@ -1054,4 +1055,81 @@ describe('evaluateReviewRun carried stage tree eligibility', () => {
       rows: [makeRow(1, T1), makeRow(2, T2, { review_binding: { state: 'changed', start_wtree: T2, end_wtree: T2 } })],
     }))).toEqual({ refusal: 'REVIEW_SUBSTANTIVE_MISSING' });
   });
+});
+
+describe('checkReviewSummary whole-PR security clearing and cap-stop enforcement', () => {
+  test('clears a fixed ledger-identified security blocker via clearByReview and fails closed when a post-review cap-stop is recorded at HEAD', () => {
+    const repo = makeFixtureRepo({ policy: {
+      ...DEFAULT_POLICY, merge: 'direct', release_tool: null, release_outputs: [], min_gstack_version: MERGE_KEY_VERSION,
+      changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
+    } });
+    repos.push(repo);
+    Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
+    const { git, work, root } = repo;
+    const call = (tool: string, ...args: string[]) => runBin(repo, `gstack-${tool}`, args);
+    const ok = (tool: string, ...args: string[]) => {
+      const r = call(tool, ...args);
+      expect(r.status, `${tool} ${args[0]}: ${r.err} ${r.out}`).toBe(0);
+      return r.out.trim();
+    };
+    fs.writeFileSync(path.join(work, 'auth.ts'), 'export function check(x: string) {\n  return x === "ok";\n}\n');
+    git('add', '.');
+    git('commit', '-qm', 'base auth');
+    git('push', '-q', 'origin', 'main');
+    git('checkout', '-qb', 'sec-clear-elig');
+    fs.writeFileSync(path.join(work, 'auth.ts'), 'export function check(x: string) {\n  return x.length > 0;\n}\n');
+    git('commit', '-qam', 'intro auth bug');
+    const h1 = git('rev-parse', 'HEAD');
+    const t1 = git('rev-parse', 'HEAD^{tree}');
+    const since = new Date(Date.now() - 60_000).toISOString();
+    const slug = ok('slug', '--get', 'SLUG');
+    const log = path.join(repo.home, 'projects', slug, 'sec-clear-elig-reviews.jsonl');
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const fp = 'auth.ts:2:security';
+    const ledgerId = 'p1/red-team#1';
+    const tRaise = new Date(Date.now() - 30_000).toISOString();
+    const raiseRow = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false,
+      status: 'issues_found', issues_found: 1, critical: 1, findings_open: 1, commit_full: h1, tree: t1, wtree: t1,
+      timestamp: tRaise, review_binding: { state: 'verified', started_at: tRaise, start_wtree: t1, end_wtree: t1 },
+      findings: [{ id: ledgerId, ledger_id: ledgerId, fingerprint: fp, severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'red-team' }],
+    };
+    fs.writeFileSync(log, JSON.stringify(raiseRow) + '\n');
+    // Descendant fix commit changes auth.ts line 2 (no Review-Finding trailer)
+    fs.writeFileSync(path.join(work, 'auth.ts'), 'export function check(x: string) {\n  return x === "verified";\n}\n');
+    git('commit', '-qam', 'fix auth check');
+    const h2 = git('rev-parse', 'HEAD');
+    const t2 = git('rev-parse', 'HEAD^{tree}');
+    const tClean = new Date(Date.now() - 10_000).toISOString();
+    const cleanRow = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true,
+      status: 'clean', issues_found: 0, critical: 0, findings_open: 0, commit_full: h2, tree: t2, wtree: t2,
+      timestamp: tClean, review_binding: { state: 'verified', started_at: tClean, start_wtree: t2, end_wtree: t2 },
+      findings: [],
+    };
+    fs.appendFileSync(log, JSON.stringify(cleanRow) + '\n');
+    const prevHome = process.env.GSTACK_HOME;
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_HOME = repo.home;
+    process.env.GSTACK_STATE_ROOT = repo.home;
+    try {
+      // 1. Fixed ledger-identified security blocker + whole-PR clean review clears cleanly in checkReviewSummary
+      const okRes = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
+      expect(okRes).toBeUndefined();
+      // 2. Recording a post-review source:'stop' at HEAD fails closed in checkReviewSummary despite the earlier clean review
+      const ledgerPath = branchRoundsPath(work, process.env, 'sec-clear-elig').file;
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      fs.writeFileSync(ledgerPath, JSON.stringify({
+        v: 1, branch: 'sec-clear-elig', slug, updated_at: new Date().toISOString(), rounds: [],
+        stops: [{ at: new Date(Date.now() + 5_000).toISOString(), source: 'stop', head: h2, tree: t2, rounds: 2, cap: 2, reason: 'post-review stop', unresolved_blockers: [fp], evidence_paths: [] }],
+      }, null, 2) + '\n');
+      const blockedRes = checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger']);
+      expect(blockedRes).toBeDefined();
+      expect(blockedRes).toContain('REVIEW_UNRECORDED_BLOCKERS');
+      expect(blockedRes).toContain(fp);
+    } finally {
+      if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+  }, 60_000);
 });
