@@ -16,6 +16,7 @@ import {
 import {
   detectStateMachineInDiff,
   FOCUSED_SPECIALISTS,
+  formatActiveChecklistMarkers,
   formatCanonicalFinding,
   GATE_JSONL_SCHEMA_HINT,
   isDocOnlyPath,
@@ -562,6 +563,13 @@ function runSelect(args: string[]): void {
     process.stdout.write(`TEST_DIFF_LINES: ${res.testDiffLines}\n`);
     process.stdout.write(`CHANGED_PATHS: ${normalizedPaths.join(',')}\n`);
     process.stdout.write(`SCOPE_STATE_MACHINE=${smVal}\n`);
+    process.stdout.write(
+      formatActiveChecklistMarkers({
+        prType: res.prType,
+        items: res.activeChecklist,
+        notApplicable: res.checklistNotApplicable,
+      }),
+    );
   }
   process.stdout.write(JSON.stringify(res) + '\n');
 }

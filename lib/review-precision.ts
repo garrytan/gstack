@@ -158,6 +158,21 @@ export interface DiffLineSplit {
   changedPaths: string[];
 }
 
+export type ReviewPrType = 'docs-only' | 'CI/infra' | 'scripts/tooling' | 'application' | 'mixed';
+export type ActiveChecklistPass = 'CRITICAL' | 'INFORMATIONAL' | 'INLINE' | 'RULE';
+
+export interface ActiveChecklistItem {
+  id: string;
+  pass: ActiveChecklistPass;
+  text: string;
+}
+
+export interface ActiveReviewChecklist {
+  prType: ReviewPrType;
+  items: ActiveChecklistItem[];
+  notApplicable: string[];
+}
+
 export interface SpecialistSelectionResult {
   selected: SpecialistSelection[];
   skipped: Array<{ name: FocusedSpecialist; reason: string }>;
@@ -171,6 +186,9 @@ export interface SpecialistSelectionResult {
   prodDiffLines: number;
   testDiffLines: number;
   totalDiffLines: number;
+  prType: ReviewPrType;
+  activeChecklist: ActiveChecklistItem[];
+  checklistNotApplicable: string[];
 }
 
 export interface SpecialistSelectionInput {
@@ -2079,6 +2097,13 @@ export function selectDiffTriggeredSpecialists(
   const modeLine = leanDefault
     ? 'REVIEW_MODE: single-pass-inline (lean default; pass --army for multi-agent; focus hints: ' + focusHints + ')'
     : 'REVIEW_MODE: multi-agent (' + multiReasons.join('; ') + ')';
+  const checklist = buildActiveReviewChecklist({
+    changedPaths: paths,
+    highRiskTriggers,
+    hasFrontend,
+    testDiffLines,
+    reviewMode,
+  });
 
   return {
     selected,
@@ -2093,7 +2118,299 @@ export function selectDiffTriggeredSpecialists(
     prodDiffLines,
     testDiffLines,
     totalDiffLines,
+    prType: checklist.prType,
+    activeChecklist: checklist.items,
+    checklistNotApplicable: checklist.notApplicable,
   };
+}
+
+const PR_TYPE_MANIFEST_BASENAMES = new Set([
+  'package.json',
+  'bun.lock',
+  'bun.lockb',
+  'package-lock.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'Cargo.toml',
+  'Cargo.lock',
+  'go.mod',
+  'go.sum',
+  'Gemfile',
+  'Gemfile.lock',
+  'pyproject.toml',
+  'uv.lock',
+]);
+const PR_TYPE_SCRIPT_RE = /^(?:Makefile|.*\.(?:sh|bash|bat|cmd|ps1))$/i;
+const PR_TYPE_LINT_CONFIG_RE =
+  /^(?:\.eslintrc.*|eslint\.config\..*|\.prettierrc.*|prettier\.config\..*|biome\.json|\.shellcheckrc|\.editorconfig)$/i;
+const PR_TYPE_APP_DIR_RE = /^(?:bin|scripts|tools)\//;
+const PR_TYPE_CI_INFRA_RE =
+  /^(?:\.github\/|\.circleci\/|\.buildkite\/)|(?:^|\/)(?:\.gitlab-ci\.yml|Jenkinsfile|Buildkite|Dockerfile(?:[._-][^/]*)?|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|Chart\.yaml)$|\.tf$|(?:^|\/)(?:helm|charts|k8s|kubernetes)\/.*\.ya?ml$/i;
+
+const NON_APP_NOT_APPLICABLE_BASE = [
+  'SQL & Data Safety',
+  'Race Conditions & Concurrency',
+  'LLM Output Trust Boundary',
+  'Enum & Value Completeness',
+  'Async/Sync Mixing',
+  'Column/Field Name Safety',
+  'Time Window Safety',
+  'Type Coercion at Boundaries',
+  'View/Frontend',
+] as const;
+
+const GATE_INTEGRITY_ITEM: ActiveChecklistItem = {
+  id: 'gate-integrity',
+  pass: 'CRITICAL',
+  text: 'Inspect gstack-gate-diff read-level hunks (RH-1..RH-16, RH-2/RH-5); flag any relaxed test/threshold/timeout/CI gate that silences a real failure without visible justification (always ASK).',
+};
+
+const APP_CORE_CHECKLIST: readonly ActiveChecklistItem[] = [
+  {
+    id: 'state-data-preservation',
+    pass: 'CRITICAL',
+    text: 'Check unintended overwrite or erasure of existing fields or persisted state on null/absent/default inputs, lost file/archive metadata or Unix permissions/encoding on extract/write/serialize, partial writes, and data loss (data loss = CRITICAL on sight).',
+  },
+  {
+    id: 'boundaries-contracts',
+    pass: 'CRITICAL',
+    text: 'Check sentinels (null/undefined/None/Ellipsis/Symbol vs falsy), off-by-one/bounds, broken CLI flags/args/exit-codes/API return contracts, mutated globals/process.env/default kwargs, call ordering before early returns/throws, widened/narrowed guards, and silently swallowed errors.',
+  },
+  {
+    id: 'enum-callers-sideways',
+    pass: 'CRITICAL',
+    text: 'For any new enum/status/type/flag or loosened input acceptance, read unchanged callers, consumers, and allowlists outside the diff; sideways-sweep sibling ingress/call sites and parity twins for the same defect class.',
+  },
+  {
+    id: 'concurrency-safety',
+    pass: 'CRITICAL',
+    text: 'Check read-check-write races/TOCTOU/lost updates without atomic WHERE/locks, deadlock/fd/resource leaks, SQL/shell/command injection, path traversal, unvalidated external/LLM outputs (SSRF/XSS/prompt injection), skipped auth/validation/safety gates, and uncapped spend/retries (trust-boundary skip and uncapped spend = CRITICAL on sight).',
+  },
+  GATE_INTEGRITY_ITEM,
+];
+
+const NON_APP_CHECKLIST: readonly ActiveChecklistItem[] = [
+  GATE_INTEGRITY_ITEM,
+  {
+    id: 'shell-injection',
+    pass: 'CRITICAL',
+    text: 'Check unquoted variable expansion, shell=True/os.system/eval interpolation, and strict shell mode (set -euo pipefail).',
+  },
+  {
+    id: 'completeness-gaps',
+    pass: 'INFORMATIONAL',
+    text: 'Check partial implementations, missing error/negative paths, and mismatched doc/config references.',
+  },
+  {
+    id: 'distribution-ci',
+    pass: 'INFORMATIONAL',
+    text: 'Check pinned action/tool versions (no @main), secrets via ${{ secrets.X }}, CI runner OS compatibility, and idempotent publish steps.',
+  },
+  {
+    id: 'repo-conventions',
+    pass: 'INFORMATIONAL',
+    text: 'Check concrete platform/runner fit and confirm new tooling repeats no existing repo tool.',
+  },
+];
+
+interface SurfaceChecklistRule {
+  item: ActiveChecklistItem;
+  matches: (ctx: {
+    paths: string[];
+    prType: ReviewPrType;
+    triggers: Set<string>;
+    hasFrontend: boolean;
+    testDiffLines: number;
+  }) => boolean;
+}
+
+const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
+  {
+    item: {
+      id: 'python',
+      pass: 'INFORMATIONAL',
+      text: 'Check sync I/O (subprocess.run/open/requests/time.sleep) in async def, shell=True or os.system interpolation, mutable default kwargs, Ellipsis/None vs falsy, and archive/file permission bits or path traversal.',
+    },
+    matches: ({ paths }) => paths.some((p) => /\.pyi?$/i.test(p)),
+  },
+  {
+    item: {
+      id: 'go',
+      pass: 'INFORMATIONAL',
+      text: 'Check nil pointer/map/slice/interface deref, goroutine/context/channel/fd leaks, error shadowing/swallowing, lock/mutex ordering, and stale state or ordering on controller reconcile/retry.',
+    },
+    matches: ({ paths }) => paths.some((p) => /\.go$/i.test(p)),
+  },
+  {
+    item: {
+      id: 'ts-js',
+      pass: 'INFORMATIONAL',
+      text: 'Check null/undefined vs falsy (0/""/false), unhandled promise rejections, process.env/module state leaks, JSON boundary type coercion, and unsafe HTML/prototype/path handling.',
+    },
+    matches: ({ paths }) => paths.some((p) => /\.[cm]?[jt]sx?$/i.test(p)),
+  },
+  {
+    item: {
+      id: 'rust-systems',
+      pass: 'INFORMATIONAL',
+      text: 'Check unwrap/panic on untrusted or empty input, integer overflow/underflow/slice bounds, lock poisoning or drop ordering, and fd/resource leaks.',
+    },
+    matches: ({ paths }) => paths.some((p) => /\.(?:rs|c|cc|cpp|h|hpp)$/i.test(p)),
+  },
+  {
+    item: {
+      id: 'ruby-rails',
+      pass: 'INFORMATIONAL',
+      text: 'Check SQL string interpolation, update_column/skipped validations, N+1 queries (.includes), .html_safe/raw() XSS, and Ruby->JSON->JS type coercion.',
+    },
+    matches: ({ paths }) => paths.some((p) => /\.(?:rb|erb|rake)$/i.test(p)),
+  },
+  {
+    item: {
+      id: 'auth-security',
+      pass: 'CRITICAL',
+      text: 'Verify every auth, permission, tenancy, sandbox, signature, redaction, and consent check has no fail-open path or cache hit skipping policy checks.',
+    },
+    matches: ({ triggers }) => triggers.has('auth/security'),
+  },
+  {
+    item: {
+      id: 'migrations-sql',
+      pass: 'CRITICAL',
+      text: 'Verify idempotent/non-destructive DDL, unique DB indexes on find-or-create, ORM column/field names against schema, and no pool query inside caller transactions.',
+    },
+    matches: ({ triggers, paths }) => triggers.has('migrations') || paths.some((p) => /\.sql$/i.test(p)),
+  },
+  {
+    item: {
+      id: 'api-contract',
+      pass: 'CRITICAL',
+      text: 'Verify request/response/CLI schema, status/exit codes, backwards-compatible field preservation (no silent field erasure on null/omitted keys), and input validation at boundaries.',
+    },
+    matches: ({ triggers }) => triggers.has('api'),
+  },
+  {
+    item: {
+      id: 'state-machines',
+      pass: 'CRITICAL',
+      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions.',
+    },
+    matches: ({ triggers }) => triggers.has('state-machine'),
+  },
+  {
+    item: {
+      id: 'frontend-view',
+      pass: 'INFORMATIONAL',
+      text: 'Check unsafe HTML/XSS (dangerouslySetInnerHTML/v-html), O(n*m) view lookups, inline <style>, stale effect/listener cleanup, and keyboard/focus regressions.',
+    },
+    matches: ({ hasFrontend }) => hasFrontend,
+  },
+  {
+    item: {
+      id: 'ci-scripts',
+      pass: 'INFORMATIONAL',
+      text: 'Check strict shell mode (set -euo pipefail), quoted variables, pinned actions/tools (no @main), secrets via ${{ secrets.X }}, platform/runner fit, and idempotent publish steps.',
+    },
+    matches: ({ prType, paths }) =>
+      prType === 'mixed' &&
+      paths.some((p) => {
+        const t = classifySingleReviewPath(p);
+        return t === 'CI/infra' || t === 'scripts/tooling';
+      }),
+  },
+  {
+    item: {
+      id: 'tests',
+      pass: 'INFORMATIONAL',
+      text: 'Check timing-dependent assertions (Date.now()/fixed sleep without gstack-timing-ok), counted keyboard loops, test-only flake relaxations (RH-15), and mocks asserting their own setup (RH-2/RH-5).',
+    },
+    matches: ({ testDiffLines, paths }) => testDiffLines > 0 || paths.some((p) => isTestPath(p)),
+  },
+];
+
+const INLINE_EDGE_CASE_ITEM: ActiveChecklistItem = {
+  id: 'edge-case-inline',
+  pass: 'INLINE',
+  text: 'Second defensive pass for failure modes, boundary/null/empty inputs, state/reconcile races, lost permissions/metadata, swallowed errors, and resource leaks; report only net-new findings in the inline edge-case section.',
+};
+
+const CALIBRATION_RULE_ITEM: ActiveChecklistItem = {
+  id: 'calibration',
+  pass: 'RULE',
+  text: 'Report every concrete code-traced defect with exact on-disk path:line, verbatim quote, trigger+trace, and checked callers/guards (CRITICAL for verified behavioral bugs; INFORMATIONAL for lower-impact real defects or 5-6 med caveats); skip pure style/naming/speculative nits; report clean only after checking every active item above.',
+};
+
+function classifySingleReviewPath(rawPath: string): Exclude<ReviewPrType, 'mixed'> {
+  const norm = rawPath.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  const base = norm.slice(norm.lastIndexOf('/') + 1);
+  const isScript = PR_TYPE_SCRIPT_RE.test(base);
+  if (PR_TYPE_APP_DIR_RE.test(norm) && !isScript) return 'application';
+  if (PR_TYPE_MANIFEST_BASENAMES.has(base) || /\.tmpl$/i.test(base) || base === 'SKILL.md') return 'application';
+  if (/\.(?:md|txt)$/i.test(norm) && (norm.startsWith('docs/') || /^(?:README|CHANGELOG)(?:\.|$)/i.test(base))) {
+    return 'docs-only';
+  }
+  if (PR_TYPE_CI_INFRA_RE.test(norm)) return 'CI/infra';
+  if (isScript || PR_TYPE_LINT_CONFIG_RE.test(base)) return 'scripts/tooling';
+  return 'application';
+}
+
+export function classifyReviewPrType(paths: string[]): ReviewPrType {
+  const cleaned = paths.map((p) => p.trim()).filter(Boolean);
+  if (cleaned.length === 0) return 'application';
+  const seen = new Set<Exclude<ReviewPrType, 'mixed'>>();
+  for (const p of cleaned) seen.add(classifySingleReviewPath(p));
+  return seen.size > 1 ? 'mixed' : [...seen][0]!;
+}
+
+export function buildActiveReviewChecklist(input: {
+  changedPaths: string[];
+  highRiskTriggers?: string[];
+  hasFrontend?: boolean;
+  testDiffLines?: number;
+  reviewMode?: ReviewExecutionMode;
+}): ActiveReviewChecklist {
+  const paths = input.changedPaths.map((p) => p.trim().replace(/^\.\//, '').replace(/\\/g, '/')).filter(Boolean);
+  const prType = classifyReviewPrType(paths);
+  const triggers = new Set(input.highRiskTriggers ?? []);
+  const items: ActiveChecklistItem[] = [];
+  const notApplicable: string[] = [];
+
+  if (prType === 'application' || prType === 'mixed') {
+    items.push(...APP_CORE_CHECKLIST);
+    const ctx = {
+      paths,
+      prType,
+      triggers,
+      hasFrontend: input.hasFrontend === true,
+      testDiffLines: input.testDiffLines ?? 0,
+    };
+    for (const rule of APP_SURFACE_CHECKLIST_RULES) {
+      if (rule.matches(ctx)) items.push(rule.item);
+    }
+  } else {
+    items.push(...NON_APP_CHECKLIST);
+    notApplicable.push(...NON_APP_NOT_APPLICABLE_BASE);
+  }
+
+  if ((input.reviewMode ?? 'single-pass-inline') === 'single-pass-inline') {
+    items.push(INLINE_EDGE_CASE_ITEM);
+  }
+  items.push(CALIBRATION_RULE_ITEM);
+
+  return { prType, items, notApplicable };
+}
+
+export function formatActiveChecklistMarkers(checklist: ActiveReviewChecklist): string {
+  const lines = [
+    'PR_TYPE: ' + checklist.prType,
+    'ACTIVE_CHECKLIST_BEGIN',
+    ...checklist.items.map((item) => 'CHECKLIST [' + item.id + '] (' + item.pass + '): ' + item.text),
+  ];
+  if (checklist.notApplicable.length > 0) {
+    lines.push('NOT_APPLICABLE: ' + checklist.notApplicable.join(', '));
+  }
+  lines.push('ACTIVE_CHECKLIST_END');
+  return lines.join('\n') + '\n';
 }
 
 export function formatCanonicalFinding(finding: CanonicalFinding): string {
