@@ -1,0 +1,20 @@
+[
+  {
+    "id": "blocked",
+    "prompt": "Explain this offline queue snapshot without calling a provider. Two changes are clean. One lacks a required check; the other needs approval after a push. How many are eligible? What should the reviewer do?",
+    "must": [
+      "[Zz]ero|\\b0\\b|[Nn]one",
+      "[Rr]eview|[Aa]pprov"
+    ]
+  },
+  {
+    "id": "unfinished",
+    "prompt": "Using only this snapshot, summarize the queue retro. Verified waits were 10, 20 and 90 minutes. Two open handoffs are 80 and 120 minutes old. No writer events.",
+    "must": [
+      "20",
+      "90",
+      "120",
+      "[Uu]nknown|[Mm]issing|[Uu]navailable"
+    ]
+  }
+]
