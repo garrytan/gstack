@@ -9,7 +9,9 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { appMain, renderUnavailable } from '../lib/design-lint/app-cli';
 import { lint } from '../lib/design-lint/index';
+import { runKeptCheck } from '../lib/design-lint/redesign-kept';
 import { lintRender, lineOf } from '../lib/design-lint/render';
 import { installScript } from '../lib/design-lint/render-probe';
 import { decodePng, medianRgb } from '../lib/design-lint/render-png';
@@ -92,6 +94,45 @@ describe('design-lint render: the pure parts', () => {
     expect(r.findings).toEqual([]);
     expect(r.status).toBe(`skipped: ${NO_BROWSER}: open Aside or run ./setup (NEEDS_ASIDE: test)`);
     expect((await lintRender([])).status).toBe('skipped: no HTML page to render');
+  });
+
+  test('mid-run Aside NO_BROWSER propagates skipped status and RENDER_UNAVAILABLE across lintRender, runKeptCheck, and appMain', async () => {
+    const midRunErr = `${NO_BROWSER}: open Aside or run ./setup (ASIDE_NOT_RUNNING: render script did not finish: Error: Browser protocol methods are private.)`;
+    let lintCalls = 0;
+    const midRunRunner = async () => {
+      lintCalls++;
+      return { ok: false, outputs: [], evals: {}, stdout: '', error: midRunErr };
+    };
+
+    const r = await lintRender(['/nowhere/a.html', '/nowhere/b.html'], { run: midRunRunner });
+    expect(lintCalls).toBe(1);
+    expect(r.findings).toEqual([]);
+    expect(r.status).toBe(`skipped: ${midRunErr}`);
+    expect(renderUnavailable(['https://example.test'], r.status)).toContain('RENDER_UNAVAILABLE');
+
+    const { dir, file } = tmpPage('<!doctype html><main><button>Save</button></main>');
+    try {
+      const kept = await runKeptCheck({ before: file, afterPaths: [file], render: true, run: midRunRunner });
+      expect(kept.status).toBe('inconclusive');
+      expect(kept.exitCode).toBe(3);
+      expect(kept.findings).toEqual([]);
+      expect(kept.renderStatus).toBe(`skipped: ${midRunErr}`);
+      expect(renderUnavailable(['https://example.test'], kept.renderStatus)).toContain('RENDER_UNAVAILABLE');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    const stdoutLines: string[] = [];
+    const stderrLines: string[] = [];
+    const code = await appMain(
+      { paths: [], urls: ['https://example.test'], within: 'main', viewports: [], json: false, verbose: false, fullHouse: false },
+      { out: (s) => stdoutLines.push(s), err: (s) => stderrLines.push(s) },
+      { reach: async () => null, run: midRunRunner },
+    );
+    expect(code).toBe(4);
+    expect(stderrLines.join('\n')).toContain('RENDER_UNAVAILABLE');
+    expect(stdoutLines.join('\n')).toContain(`render=skipped: ${NO_BROWSER}`);
+    expect(stdoutLines.join('\n')).toContain('LINT_APP: verdict=incomplete code=NO_BROWSER');
   });
 });
 

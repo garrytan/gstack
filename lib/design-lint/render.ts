@@ -15,7 +15,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { pickEngine, render, renderWithBrowse, type EngineChoice, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
+import { NO_BROWSER, pickEngine, render, renderWithBrowse, type EngineChoice, type RenderResult as EngineResult, type RenderSpec, type RenderStep } from '../aside-render';
 import { contrastRatio } from './color';
 import { CONTRAST_SLACK, lineIndex } from './css';
 import { escapeRe, parseHtml, plainText } from './html';
@@ -48,6 +48,8 @@ const RENDER_TIMEOUT_MS = 120_000;
 
 export type Runner = (spec: RenderSpec) => Promise<EngineResult>;
 
+class MidRunNoBrowserError extends Error {}
+
 export async function lintRender(targets: string[], opts: RenderOptions = {}): Promise<RenderResult> {
   if (!targets.length) return { findings: [], status: 'skipped: no HTML page to render' };
   let run = opts.run;
@@ -59,6 +61,7 @@ export async function lintRender(targets: string[], opts: RenderOptions = {}): P
   const r = new Reporter(opts.scope ?? 'page', opts.cwd ?? process.cwd());
   for (const target of targets) {
     try { await lintPage(target, r, run); } catch (e) {
+      if (e instanceof MidRunNoBrowserError) return { findings: [], status: `skipped: ${e.message}` };
       r.report('render', isUrl(target) ? target : path.resolve(target), 1, `the page could not be measured: ${(e as Error).message}`, { source: 'render' });
     }
   }
@@ -161,7 +164,11 @@ async function lintPage(target: string, r: Reporter, run: Runner): Promise<void>
   const opening = openingSteps();
   const steps: RenderStep[] = [...opening, ...plan.map((m) => evalStep(m.call, m.width, m.height))];
   const res = await run({ file, steps, timeoutMs: RENDER_TIMEOUT_MS });
-  if (!res.ok) { report({ rule: 'render', grade: 'fail', evidence: `the page did not render: ${res.error ?? 'unknown error'}` }, null); return; }
+  if (!res.ok) {
+    if (!res.engine && res.error?.startsWith(NO_BROWSER)) throw new MidRunNoBrowserError(res.error);
+    report({ rule: 'render', grade: 'fail', evidence: `the page did not render: ${res.error ?? 'unknown error'}` }, null);
+    return;
+  }
 
   const setup = parsed<SetupReport>(res.evals[opening.length - 1]);
   if ('error' in setup || !Array.isArray(setup.value?.lost)) report({ rule: 'render', grade: 'fail', evidence: `the page could not be prepared for measurement: ${'error' in setup ? setup.error : 'the setup answer has no list of lost assets'}` }, null);

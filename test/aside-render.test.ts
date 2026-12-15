@@ -1362,9 +1362,8 @@ catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
     expect(fs.existsSync(browseLog)).toBe(false);
   }, 30_000);
 
-  test('bin/gstack-render.ts prints ASIDE_NOT_RUNNING (not stale ENGINE=aside) on mid-run NO_BROWSER for both render() and standalone .svg --verify', () => {
-    const execRoot = path.resolve(path.dirname(process.execPath), '../..');
-    if (resolveBrowseBin({ PATH: asideBin }, [execRoot])) return;
+  const uncontrollableExecRoot = !!resolveBrowseBin({ PATH: '' }, [path.resolve(path.dirname(process.execPath), '../..')]);
+  test.skipIf(uncontrollableExecRoot)('bin/gstack-render.ts prints ASIDE_NOT_RUNNING (not stale ENGINE=aside) on mid-run NO_BROWSER for both render() and standalone .svg --verify', () => {
     const ROOT = path.resolve(import.meta.dir, '..');
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-render-midrun-'));
     try {

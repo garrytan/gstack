@@ -209,12 +209,11 @@ describe('gstack-pr-shots CLI', () => {
     expect(cli(['--path', 'x.txt'], dir).status).toBe(2);
   });
 
-  test.skipIf(process.platform === 'win32')('mid-run Aside NO_BROWSER degrades to SHOT_PNG: unavailable with exit 0', () => {
-    const execRoot = path.resolve(path.dirname(process.execPath), '../..');
+  const uncontrollableExecRoot = !!resolveBrowseBin({ PATH: '' }, [path.resolve(path.dirname(process.execPath), '../..')]);
+  test.skipIf(process.platform === 'win32' || uncontrollableExecRoot)('mid-run Aside NO_BROWSER degrades to SHOT_PNG: unavailable with exit 0', () => {
     const stage = tmp('shots-midrun-');
     const fakeAsideDir = path.join(stage, 'aside-bin');
     fs.mkdirSync(fakeAsideDir, { recursive: true });
-    if (resolveBrowseBin({ PATH: fakeAsideDir }, [execRoot])) return;
     fs.mkdirSync(path.join(stage, 'bin'), { recursive: true });
     fs.mkdirSync(path.join(stage, 'lib'), { recursive: true });
     fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-pr-shots'), path.join(stage, 'bin', 'gstack-pr-shots'));
