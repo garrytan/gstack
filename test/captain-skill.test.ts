@@ -234,21 +234,77 @@ describe('/captain skill', () => {
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
 
-  test('teaches the pre-idle work check question and portable read-only invariants', () => {
-    const question = 'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
-    const extractBlock = (raw: string, startRe: RegExp, endRe: RegExp, label: string): string => {
-      const start = raw.search(startRe);
-      expect(start, label + ' block start found').toBeGreaterThanOrEqual(0);
-      const tail = raw.slice(start);
-      const end = tail.search(endRe);
-      return (end >= 0 ? tail.slice(0, end) : tail).trim();
-    };
+  const PRE_IDLE_QUESTION = 'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
 
-    const docBlock = extractBlock(read('crew/docs/captain.md'), /\*\*Before going idle\.\*\*/, /\n\n/, 'crew/docs/captain.md');
-    const crewBlock = extractBlock(read('captain/templates/CREW.md'), /^10\. \*\*Keep going\.\*\*/m, /\n\n11\. /, 'captain/templates/CREW.md');
-    const reportBlock = extractBlock(read('captain/templates/report.md'), /^Before going idle \(unfinished work\):/m, /\n\n## Needs/, 'captain/templates/report.md');
-    const tmplBlock = extractBlock(tmpl, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md.tmpl');
-    const generatedSkillBlock = extractBlock(skill, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md');
+  const extractPreIdleBlock = (raw: string, startRe: RegExp, endRe: RegExp, label: string): string => {
+    const start = raw.search(startRe);
+    expect(start, label + ' block start found').toBeGreaterThanOrEqual(0);
+    const tail = raw.slice(start);
+    const end = tail.search(endRe);
+    return (end >= 0 ? tail.slice(0, end) : tail).trim();
+  };
+
+  const findPreIdleContractViolations = (rawBlock: string): string[] => {
+    const violations: string[] = [];
+    const norm = rawBlock.replace(/\s+/g, ' ');
+    const idx = norm.indexOf(PRE_IDLE_QUESTION);
+    if (idx < 0 || norm.slice(idx, idx + PRE_IDLE_QUESTION.length) !== PRE_IDLE_QUESTION) {
+      violations.push('verbatim-question');
+    }
+    if (!norm.includes('`unknown`')) {
+      violations.push('requires-unknown');
+    }
+    if (!/(?:honest `none` is valid|`none` valid|honest `none`)/i.test(norm)) {
+      violations.push('honest-none');
+    }
+    // Prohibition: no invented busywork (full negative clause + reject affirmative busywork)
+    const noBusyworkRe = /\b(?:never invent|no invented) busywork\b/gi;
+    if (!noBusyworkRe.test(norm) || /\b(?:invent(?:ed|ing)?|require[sd]?|add(?:ing)?|create)\s+(?:extra\s+)?busywork\b/i.test(norm.replace(noBusyworkRe, ''))) {
+      violations.push('no-invented-busywork');
+    }
+    // Prohibition: no repeats unless relevant state changed (full negative clause + reject repeat-when-unchanged)
+    const noRepeatRe = /\bno repeats unless relevant state changed\b/gi;
+    if (!noRepeatRe.test(norm) || /\b(?:always\s+repeat|repeat(?:s|ing|ed)?\s+(?:even\s+)?(?:when|if)\s+(?:relevant\s+)?(?:state\s+(?:is\s+|has\s+not\s+)?)?unchanged)\b/i.test(norm.replace(noRepeatRe, ''))) {
+      violations.push('no-repeats-unchanged');
+    }
+    // Prohibition: STOP / foreign owner / unknown always override suggesting side work
+    const overrideRe = /\bstops?(?: \([^)]+\))?, (?:a )?foreign owners?, or (?:an )?`unknown`(?: live)?(?: state)? (?:always )?overrides? (?:suggesting )?side work\b/i;
+    const noSuggestOverStopRe = /\bnever (?:suggest|propose) side work over a stop\b/gi;
+    if (!overrideRe.test(norm) || /\b(?:suggest|propose)(?:s|ing)?\s+side\s+work\s+(?:even\s+)?over\s+(?:a\s+)?stops?\b/i.test(norm.replace(noSuggestOverStopRe, ''))) {
+      violations.push('stop-foreign-unknown-override');
+    }
+    // Prohibition: existing resumer only, never appoint/assign a new owner
+    const retainResumerRe = /\balways retain(?: the)? original existing resumer\b/i;
+    const neverAppointRe = /\bnever appoint(?: or assign)? (?:a new owner|one)\b/gi;
+    if (!retainResumerRe.test(norm) || !neverAppointRe.test(norm) || /\b(?:appoint|assign)(?:s|ing|ed)?\s+(?:a\s+)?(?:new\s+)?(?:owner|resumer|one)\b/i.test(norm.replace(neverAppointRe, ''))) {
+      violations.push('never-appoint-owner');
+    }
+    // Prohibition: no implicit permission and zero new authority (full negative clause + reject affirmative grants)
+    const noPermAuthRe = /\bno implicit permission\b(?:[^.;]*\b(?:no new authority|new authority)\b)/gi;
+    const noAuthResidual = norm
+      .replace(/\bno implicit permission, auto-wakes, or new authority\b/gi, '')
+      .replace(/\bno implicit permission, new authority, or auto-wakes\b/gi, '')
+      .replace(/\bno implicit permission, no new authority\b/gi, '');
+    if (!noPermAuthRe.test(norm) || /\b(?:implicit permission|new authority)\b/i.test(noAuthResidual)) {
+      violations.push('no-implicit-permission-or-authority');
+    }
+    // Prohibition: no automatic wakes / auto-wakes (full negative clause ONLY — never bare "auto-wakes")
+    const noAutoWakesRe = /\b(?:triggers no automatic wakes|no automatic wakes|no implicit permission, auto-wakes, or new authority|no implicit permission, new authority, or auto-wakes)\b/gi;
+    if (!noAutoWakesRe.test(norm) || /\b(?:automatic wakes|auto-wakes)\b/i.test(norm.replace(noAutoWakesRe, ''))) {
+      violations.push('no-auto-wakes');
+    }
+    if (/\b(?:GST|GSTA|GBRA|FOUN|PLAN)-\d+\b|\bR(?:39|17\d)\b|tools\.thread\.|tools\.issue\.|request_decision/.test(rawBlock)) {
+      violations.push('portable-no-private-traces');
+    }
+    return violations;
+  };
+
+  test('teaches the pre-idle work check question and portable read-only invariants', () => {
+    const docBlock = extractPreIdleBlock(read('crew/docs/captain.md'), /\*\*Before going idle\.\*\*/, /\n\n/, 'crew/docs/captain.md');
+    const crewBlock = extractPreIdleBlock(read('captain/templates/CREW.md'), /^10\. \*\*Keep going\.\*\*/m, /\n\n11\. /, 'captain/templates/CREW.md');
+    const reportBlock = extractPreIdleBlock(read('captain/templates/report.md'), /^Before going idle \(unfinished work\):/m, /\n\n## Needs/, 'captain/templates/report.md');
+    const tmplBlock = extractPreIdleBlock(tmpl, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md.tmpl');
+    const generatedSkillBlock = extractPreIdleBlock(skill, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md');
 
     expect(tmplBlock.split('\n').length, 'captain/SKILL.md.tmpl pointer stays <= 3 lines').toBeLessThanOrEqual(3);
     expect(generatedSkillBlock.split('\n').length, 'generated captain/SKILL.md pointer stays <= 3 lines').toBeLessThanOrEqual(3);
@@ -263,24 +319,15 @@ describe('/captain skill', () => {
     const codexCaptainPath = path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'SKILL.md');
     if (fs.existsSync(codexCaptainPath)) {
       const codexRaw = fs.readFileSync(codexCaptainPath, 'utf8');
-      blocks.push(['.agents/skills/gstack-captain/SKILL.md', extractBlock(codexRaw, /^Before going idle on unfinished work,/m, /\n\n## /, 'codex gstack-captain/SKILL.md')]);
+      blocks.push(['.agents/skills/gstack-captain/SKILL.md', extractPreIdleBlock(codexRaw, /^Before going idle on unfinished work,/m, /\n\n## /, 'codex gstack-captain/SKILL.md')]);
     }
 
     for (const [name, rawBlock] of blocks) {
       const norm = rawBlock.replace(/\s+/g, ' ');
-      const idx = norm.indexOf(question);
+      const idx = norm.indexOf(PRE_IDLE_QUESTION);
       expect(idx, name + ' contains verbatim pre-idle question').toBeGreaterThanOrEqual(0);
-      expect(norm.slice(idx, idx + question.length), name + ' matches literal question').toBe(question);
-      expect(norm, name + ' requires unknown for unobservable facts').toContain('`unknown`');
-      expect(norm, name + ' allows honest none').toContain('`none`');
-      expect(norm, name + ' forbids invented busywork').toMatch(/never invent busywork|no invented busywork/i);
-      expect(norm, name + ' enforces consistent no-repeat clause').toContain('no repeats unless relevant state changed');
-      expect(norm, name + ' overrides suggestions on stop/foreign owner/unknown').toMatch(/stops?(?: \([^)]+\))?, (?:a )?foreign owners?, or (?:an )?`unknown`(?: live)?(?: state)? (?:always )?overrides? (?:suggesting )?side work/i);
-      expect(norm, name + ' retains existing resumer without appointing one').toMatch(/always retain(?: the)? original existing resumer/i);
-      expect(norm, name + ' forbids appointing a new owner').toMatch(/never appoint(?: or assign)? (?:a new owner|one)/i);
-      expect(norm, name + ' grants no implicit permission or authority').toMatch(/no implicit permission/i);
-      expect(norm, name + ' triggers no automatic wakes').toMatch(/no automatic wakes|auto-wakes/i);
-      expect(rawBlock, name + ' stays free of private codes and platform APIs').not.toMatch(/\b(?:GST|GSTA|GBRA|FOUN|PLAN)-\d+\b|\bR(?:39|17\d)\b|tools\.thread\.|tools\.issue\.|request_decision/);
+      expect(norm.slice(idx, idx + PRE_IDLE_QUESTION.length), name + ' matches literal question').toBe(PRE_IDLE_QUESTION);
+      expect(findPreIdleContractViolations(rawBlock), name + ' satisfies all pre-idle prohibitions and invariants').toEqual([]);
     }
 
     // Both lane-facing docs/templates must require explicit authority, clear ownership, and no frozen branch for local tests while merge waits
@@ -299,5 +346,39 @@ describe('/captain skill', () => {
     expect(docNorm, 'explicit stop examples').toMatch(/PR_ROUND_CAP.*STOP_RECORD.*owner pause/);
     expect(docNorm, 'retains trigger event even with safe side task').toContain('Always retain the original existing resumer and trigger event even when a safe side task is identified');
     expect(docNorm, 'host-agnostic portability').toContain('no platform-specific APIs or private traces');
+  });
+
+  test('rejects positive-obligation mutations of pre-idle prohibitions (negative controls)', () => {
+    const skillBlock = extractPreIdleBlock(skill, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md');
+    const docBlock = extractPreIdleBlock(read('crew/docs/captain.md'), /\*\*Before going idle\.\*\*/, /\n\n/, 'crew/docs/captain.md');
+
+    expect(findPreIdleContractViolations(skillBlock)).toEqual([]);
+    expect(findPreIdleContractViolations(docBlock)).toEqual([]);
+
+    // 1. Mutating auto-wakes from prohibited to required (both replacement and appended affirmative clause) must FAIL
+    const requireAutoWakes = skillBlock.replace('no implicit permission, auto-wakes, or new authority', 'no implicit permission, require auto-wakes, and no new authority');
+    expect(findPreIdleContractViolations(requireAutoWakes)).toContain('no-auto-wakes');
+    const appendedAutoWakes = skillBlock + ' Always require auto-wakes on idle.';
+    expect(findPreIdleContractViolations(appendedAutoWakes)).toContain('no-auto-wakes');
+
+    // 2. Mutating implicit permission / new authority to affirmative grant must FAIL
+    const grantPerm = skillBlock.replace('no implicit permission, auto-wakes, or new authority', 'grants implicit permission and new authority, no automatic wakes');
+    expect(findPreIdleContractViolations(grantPerm)).toContain('no-implicit-permission-or-authority');
+
+    // 3. Mutating never appoint owner to affirmative appointment must FAIL
+    const appointOwner = skillBlock.replace('never appoint one', 'appoint a new owner');
+    expect(findPreIdleContractViolations(appointOwner)).toContain('never-appoint-owner');
+
+    // 4. Mutating no invented busywork to affirmative busywork must FAIL
+    const inventBusywork = skillBlock.replace('no invented busywork', 'invent busywork when idle');
+    expect(findPreIdleContractViolations(inventBusywork)).toContain('no-invented-busywork');
+
+    // 5. Mutating no repeats unless relevant state changed to repeat when unchanged must FAIL
+    const repeatUnchanged = skillBlock.replace('no repeats unless relevant state changed', 'repeat when state is unchanged');
+    expect(findPreIdleContractViolations(repeatUnchanged)).toContain('no-repeats-unchanged');
+
+    // 6. Mutating stop/foreign-owner/unknown override to suggesting side work over stops must FAIL
+    const overrideBroken = docBlock.replace('always\noverrides suggesting side work — never propose side work over a stop, foreign owner, or\n`unknown` state.', 'never overrides suggesting side work — suggest side work over a stop.');
+    expect(findPreIdleContractViolations(overrideBroken)).toContain('stop-foreign-unknown-override');
   });
 });
