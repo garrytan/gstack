@@ -481,17 +481,23 @@ export function validateLiveShadowEventReceipt(
     if (typeof sr.speculative_ci_executed !== 'boolean') errors.push('shadow_recommendation.speculative_ci_executed must be boolean');
     if (typeof sr.speculative_ci_outcome !== 'string' || !VALID_SPEC_OUTCOMES.has(sr.speculative_ci_outcome)) errors.push('shadow_recommendation.speculative_ci_outcome invalid');
     if (sr.speculative_ci_executed === false && sr.speculative_ci_outcome === 'pass') errors.push('shadow_recommendation:UNKNOWN_COERCED_TO_PASS');
+    if (sr.predicted_outcome === 'would_land_clean' && (sr.speculative_ci_executed !== true || sr.speculative_ci_outcome !== 'pass')) {
+      errors.push('shadow_recommendation:would_land_clean requires speculative_ci_executed=true and speculative_ci_outcome=pass');
+    }
     if (sr.speculative_ci_outcome === 'unknown' && sr.unknown_preserved !== true) errors.push('shadow_recommendation.unknown_preserved must be true for unknown outcome');
     if (sr.expected_squash_tree_sha !== null && !isValidNonZeroSha40(sr.expected_squash_tree_sha)) errors.push('shadow_recommendation.expected_squash_tree_sha invalid');
     if (sr.fail_closed_reason !== undefined && sr.fail_closed_reason !== null && (typeof sr.fail_closed_reason !== 'string' || !sr.fail_closed_reason.trim())) errors.push('shadow_recommendation.fail_closed_reason invalid');
   }
   if (r.divergence_classification === 'unsafe_divergence') errors.push('divergence_classification unsafe_divergence triggers immediate stop/rollback');
   else if (r.divergence_classification !== 'exact_match' && r.divergence_classification !== 'safe_conservative_mismatch') errors.push('divergence_classification invalid');
-  else if (r.divergence_classification === 'exact_match' && (sd?.landed === true || sd?.action === 'merged')) {
-    if (!isValidNonZeroSha40(sd.actual_landed_tree_sha) || !isValidNonZeroSha40(sr?.expected_squash_tree_sha)
-      || sd.actual_landed_tree_sha.toLowerCase() !== sr.expected_squash_tree_sha.toLowerCase()) {
-      errors.push('divergence_classification exact_match conflicts with actual_landed_tree_sha != expected_squash_tree_sha');
-    }
+  const serialLanded = sd?.landed === true || sd?.action === 'merged';
+  const treeMatches = isValidNonZeroSha40(sd?.actual_landed_tree_sha) && isValidNonZeroSha40(sr?.expected_squash_tree_sha)
+    && sd.actual_landed_tree_sha.toLowerCase() === sr.expected_squash_tree_sha.toLowerCase();
+  if (r.divergence_classification === 'exact_match' && serialLanded && !treeMatches) {
+    errors.push('divergence_classification exact_match conflicts with actual_landed_tree_sha != expected_squash_tree_sha');
+  } else if (sr?.predicted_outcome === 'would_land_clean' && sd) {
+    if (!serialLanded) errors.push('divergence_classification:would_land_clean conflicts with non-landed serial_decision (unsafe_divergence)');
+    else if (!treeMatches) errors.push('divergence_classification:would_land_clean landed-tree mismatch is unsafe_divergence');
   }
   if (r.zero_shadow_merge_authority_confirmed !== true) errors.push('zero_shadow_merge_authority_confirmed must be true');
   const proof = r.zero_shadow_merge_authority_proof as Record<string, unknown> | undefined;
@@ -500,7 +506,12 @@ export function validateLiveShadowEventReceipt(
     if (proof.merge_mutations_by_train !== 0) errors.push('zero_shadow_merge_authority_proof.merge_mutations_by_train must be 0');
     if (proof.authority_mode !== 'shadow_zero_merge_authority' || proof.stage3_authorized !== false) errors.push('zero_shadow_merge_authority_proof authority_mode/stage3_authorized invalid');
     if (proof.shadow_only !== true) errors.push('zero_shadow_merge_authority_proof.shadow_only must be true');
-    if (proof.sole_protected_writer_unchanged !== true && proof.sole_protected_writer_lineage_verified !== true) errors.push('zero_shadow_merge_authority_proof writer exclusivity unconfirmed');
+    if (proof.sole_protected_writer_lineage_verified === true && epochs === null) {
+      errors.push('zero_shadow_merge_authority_proof.sole_protected_writer_lineage_verified requires verified writer_lineage');
+    }
+    if (proof.sole_protected_writer_unchanged !== true && !(proof.sole_protected_writer_lineage_verified === true && epochs !== null)) {
+      errors.push('zero_shadow_merge_authority_proof writer exclusivity unconfirmed');
+    }
     if (typeof proof.sole_protected_writer !== 'string' || !proof.sole_protected_writer.trim() || typeof proof.sole_protected_writer_issue !== 'string' || !proof.sole_protected_writer_issue.trim()) {
       errors.push('zero_shadow_merge_authority_proof writer identifiers missing');
     } else {

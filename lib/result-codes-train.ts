@@ -132,46 +132,71 @@ const isWhitespace = (ch: string): boolean => ch === ' ' || ch === '\t' || ch ==
 const isUrlStop = (ch: string): boolean =>
   ch === '/' || isWhitespace(ch) || ch === "'" || ch === '"' || ch === '<' || ch === '>' || ch === '`' || ch === '{' || ch === '}';
 
-function isFlagLead(prev: string): boolean {
-  if (!prev) return true;
-  if (isWhitespace(prev) || prev === ';' || prev === '|' || prev === '&' || prev === '(') return true;
-  return isNonNlCtrl(prev.charCodeAt(0));
+const isAfterJsonEscapedWs = (s: string, i: number): boolean =>
+  i >= 2 && (s[i - 1] === 'n' || s[i - 1] === 'r' || s[i - 1] === 't') && s[i - 2] === '\\';
+
+function jsonEscapedWsEnd(s: string, pos: number, kind: 'tab' | 'nl' | 'any'): number {
+  const n = s.length;
+  if (pos >= n || s[pos] !== '\\') return -1;
+  let k = pos;
+  while (k < n && s[k] === '\\') k += 1;
+  const bs = k - pos;
+  if (bs < 1 || bs > 3 || k >= n) return -1;
+  const ch = s[k];
+  if (kind === 'tab') return ch === 't' ? k + 1 : -1;
+  if (kind === 'nl') return ch === 'n' || ch === 'r' ? k + 1 : -1;
+  return ch === 'n' || ch === 'r' || ch === 't' ? k + 1 : -1;
 }
 
-function skipAnsiEscape(s: string, start: number): number {
+function isFlagLead(s: string, i: number): boolean {
+  if (i <= 0 || isAfterJsonEscapedWs(s, i)) return true;
+  const c = s.charCodeAt(i - 1);
+  return !isWordCode(c) && c !== 45;
+}
+
+function stripAnsiEscapes(s: string, repl = ''): string {
+  if (!s.includes('\x1b') && !s.includes('\x9b') && !s.includes('\x9d')) return s;
   const n = s.length;
-  if (start >= n || s.charCodeAt(start) !== 0x1b) return start;
-  if (start + 1 >= n) return start + 1;
-  const next = s[start + 1];
-  if (next === '[') {
-    let j = start + 2;
-    while (j < n && s.charCodeAt(j) >= 0x30 && s.charCodeAt(j) <= 0x3f) j += 1;
-    while (j < n && s.charCodeAt(j) >= 0x21 && s.charCodeAt(j) <= 0x2f) j += 1;
-    if (j < n && s.charCodeAt(j) >= 0x40 && s.charCodeAt(j) <= 0x7e) return j + 1;
-    return start + 1;
-  }
-  if (next === ']') {
-    let j = start + 2;
-    while (j < n) {
-      if (s.charCodeAt(j) === 0x07) return j + 1;
-      if (s.charCodeAt(j) === 0x1b && j + 1 < n && s[j + 1] === '\\') return j + 2;
-      if (isNewline(s[j])) break;
-      j += 1;
+  const out: string[] = [];
+  let noOscTerm = -1;
+  for (let i = 0; i < n;) {
+    const code = s.charCodeAt(i);
+    if ((code === 0x1b && i + 1 < n && s[i + 1] === '[') || code === 0x9b) {
+      let j = code === 0x1b ? i + 2 : i + 1;
+      while (j < n && s.charCodeAt(j) >= 0x30 && s.charCodeAt(j) <= 0x3f) j += 1;
+      while (j < n && s.charCodeAt(j) >= 0x20 && s.charCodeAt(j) <= 0x2f) j += 1;
+      if (j < n && s.charCodeAt(j) >= 0x40 && s.charCodeAt(j) <= 0x7e) { if (repl) out.push(repl); i = j + 1; continue; }
+      if (repl) out.push(repl); i += 1; continue;
     }
-    return start + 1;
+    if ((code === 0x1b && i + 1 < n && s[i + 1] === ']') || code === 0x9d) {
+      const start = code === 0x1b ? i + 2 : i + 1;
+      if (i >= noOscTerm) {
+        let j = start, end = -1;
+        while (j < n && !isNewline(s[j])) {
+          const c = s.charCodeAt(j);
+          if (c === 0x07 || c === 0x9c) { end = j + 1; break; }
+          if (c === 0x1b && j + 1 < n && s[j + 1] === '\\') { end = j + 2; break; }
+          j += 1;
+        }
+        if (end !== -1) { if (repl) out.push(repl); i = end; continue; }
+        noOscTerm = j;
+      }
+      if (repl) out.push(repl); i += 1; continue;
+    }
+    if (code === 0x1b && i + 2 < n && '()*+'.includes(s[i + 1]) && isWordCode(s.charCodeAt(i + 2))
+      && (i + 3 >= n || !isAlphaCode(s.charCodeAt(i + 3)))) { if (repl) out.push(repl); i += 3; continue; }
+    out.push(s[i]); i += 1;
   }
-  return start + 1;
+  return out.join('');
 }
 
 function skipHorizSep(s: string, start: number): number {
   let i = start;
   const n = s.length;
   while (i < n) {
-    const ch = s[i];
-    if (isHorizSpace(ch)) { i += 1; continue; }
-    const code = s.charCodeAt(i);
-    if (code === 0x1b) { const end = skipAnsiEscape(s, i); i = end > i ? end : i + 1; continue; }
-    if (isNonNlCtrl(code)) { i += 1; continue; }
+    if (isHorizSpace(s[i]) || isNonNlCtrl(s.charCodeAt(i))) { i += 1; continue; }
+    const escTab = jsonEscapedWsEnd(s, i, 'tab');
+    if (escTab !== -1) { i = escTab; continue; }
     break;
   }
   return i;
@@ -179,15 +204,20 @@ function skipHorizSep(s: string, start: number): number {
 
 function skipSpacesAndNewlines(s: string, start: number): number {
   let i = start;
-  while (i < s.length && isWhitespace(s[i])) i += 1;
+  while (i < s.length) {
+    if (isWhitespace(s[i]) || isNonNlCtrl(s.charCodeAt(i))) { i += 1; continue; }
+    const escWs = jsonEscapedWsEnd(s, i, 'any');
+    if (escWs !== -1) { i = escWs; continue; }
+    break;
+  }
   return i;
 }
 
-function readQuotedString(s: string, start: number): { readonly end: number; readonly closed: boolean } {
-  const n = s.length;
+function readQuotedString(s: string, start: number, maxEnd = s.length): { readonly end: number; readonly closed: boolean } {
+  const n = Math.min(s.length, maxEnd);
   if (s[start] === "'") {
     const close = s.indexOf("'", start + 1);
-    return close === -1 ? { end: n, closed: false } : { end: close + 1, closed: true };
+    return close === -1 || close >= n ? { end: n, closed: false } : { end: close + 1, closed: true };
   }
   let j = start + 1;
   while (j < n) {
@@ -204,9 +234,9 @@ function readQuotedString(s: string, start: number): { readonly end: number; rea
  * from embedded escaped quotes (`bs % (2*(d+1)) === 2*d+1`) in linear time.
  */
 function readEscapedQuotedString(
-  s: string, start: number, d: 1 | 3,
+  s: string, start: number, d: 1 | 3, maxEnd = s.length,
 ): { readonly end: number; readonly contentEnd: number; readonly closed: boolean } {
-  const n = s.length;
+  const n = Math.min(s.length, maxEnd);
   const step = 2 * (d + 1);
   let j = start + d + 1;
   while (j < n) {
@@ -219,11 +249,9 @@ function readEscapedQuotedString(
         if (bs % step === d) return { end: k + 1, contentEnd: k - d, closed: true };
         if (bs % 2 === 0) return { end: k, contentEnd: k, closed: false };
         if (d === 3 && bs % 4 === 1) return { end: k - 1, contentEnd: k - 1, closed: false };
-        j = k + 1;
-        continue;
+        j = k + 1; continue;
       }
-      j = k;
-      continue;
+      j = k; continue;
     }
     j += 1;
   }
@@ -237,73 +265,79 @@ function readShellToken(s: string, start: number): number {
     const ch = s[j];
     if (isWhitespace(ch)) break;
     if (ch === '"' || ch === "'") { j = readQuotedString(s, j).end; continue; }
-    if (ch === '\\' && j + 1 < n) { j += 2; continue; }
+    if (ch === '\\') {
+      if (jsonEscapedWsEnd(s, j, 'any') !== -1) break;
+      let k = j;
+      while (k < n && s[k] === '\\') k += 1;
+      const bs = k - j;
+      if ((bs === 1 || bs === 3) && k < n && s[k] === '"') {
+        const span = readEscapedQuotedString(s, j, bs as 1 | 3);
+        if (span.closed) { j = span.end; continue; }
+        const after = k + 1 < n ? s[k + 1] : '';
+        if (j > start && (!after || isWhitespace(after) || after === ',' || after === '}' || after === ']')) break;
+        j = k + 1; continue;
+      }
+      j = k < n ? k + 1 : k; continue;
+    }
     j += 1;
   }
   return j;
 }
 
-const stripOuterQuotes = (tok: string): string =>
-  (tok.length >= 2 && ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'")))
-    ? tok.slice(1, -1)
-    : tok);
+function stripOuterQuotes(tok: string): string {
+  if (tok.length >= 8 && tok.startsWith('\\\\\\"') && tok.endsWith('\\\\\\"')) return tok.slice(4, -4);
+  if (tok.length >= 4 && tok.startsWith('\\"') && tok.endsWith('\\"')) return tok.slice(2, -2);
+  if (tok.length >= 2 && ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'")))) return tok.slice(1, -1);
+  return tok;
+}
 
-function looksLikeFlagOrUrl(tok: string): boolean {
-  if (!tok) return true;
-  if (tok === '-h' || tok === '--help' || /^--[A-Za-z]/.test(tok)) return true;
-  return /^[a-z][a-z0-9+.-]{0,31}:\/\//i.test(tok);
+const hasHeaderColonScheme = (tok: string): boolean => {
+  const colon = tok.indexOf(':');
+  return colon > 0 && AUTH_SCHEMES.has(tok.slice(colon + 1).trim().toLowerCase());
+};
+
+const looksLikeFlagOrUrl = (tok: string): boolean =>
+  !tok || tok === '-h' || tok === '--help' || /^--[A-Za-z]/.test(tok) || /^[a-z][a-z0-9+.-]{0,31}:\/\//i.test(tok);
+
+function readNextArgToken(s: string, curEnd: number): { readonly end: number; readonly tok: string } | null {
+  const sep = skipHorizSep(s, curEnd);
+  if (sep <= curEnd || sep >= s.length || isNewline(s[sep])) return null;
+  const end = readShellToken(s, sep);
+  const tok = s.slice(sep, end);
+  return tok && !looksLikeFlagOrUrl(tok) ? { end, tok } : null;
 }
 
 function consumeHeaderParamContinuation(s: string, end: number, prevTok: string): number {
-  const n = s.length;
   let curEnd = end;
   let lastTok = prevTok;
   while (lastTok.endsWith(',') || lastTok.endsWith(';')) {
-    const sep = skipHorizSep(s, curEnd);
-    if (sep <= curEnd || sep >= n || isNewline(s[sep])) break;
-    const nextEnd = readShellToken(s, sep);
-    const nextTok = s.slice(sep, nextEnd);
-    if (!nextTok || looksLikeFlagOrUrl(nextTok)) break;
-    curEnd = nextEnd;
-    lastTok = nextTok;
+    const next = readNextArgToken(s, curEnd);
+    if (!next) break;
+    curEnd = next.end; lastTok = next.tok;
   }
   return curEnd;
 }
 
 function readFlagValue(s: string, valStart: number): number {
-  const n = s.length;
   let end = readShellToken(s, valStart);
   if (end === valStart) return valStart;
   const tok1 = s.slice(valStart, end);
-  const tok1Stripped = stripOuterQuotes(tok1);
-  if (tok1.endsWith(':') || tok1Stripped.endsWith(':')) {
-    const sep2 = skipHorizSep(s, end);
-    if (sep2 > end && sep2 < n && !isNewline(s[sep2])) {
-      const end2 = readShellToken(s, sep2);
-      const tok2 = s.slice(sep2, end2);
-      if (tok2 && !looksLikeFlagOrUrl(tok2)) {
-        end = end2;
-        if (AUTH_SCHEMES.has(stripOuterQuotes(tok2).toLowerCase())) {
-          const sep3 = skipHorizSep(s, end);
-          if (sep3 > end && sep3 < n && !isNewline(s[sep3])) {
-            const end3 = readShellToken(s, sep3);
-            const tok3 = s.slice(sep3, end3);
-            if (tok3 && !looksLikeFlagOrUrl(tok3)) end = consumeHeaderParamContinuation(s, end3, tok3);
-          }
-        } else if (tok2.endsWith(',') || tok2.endsWith(';')) {
-          end = consumeHeaderParamContinuation(s, end, tok2);
-        }
-      }
+  const t1 = stripOuterQuotes(tok1);
+  if (tok1.endsWith(':') || t1.endsWith(':')) {
+    const next2 = readNextArgToken(s, end);
+    if (!next2) return end;
+    end = next2.end;
+    if (AUTH_SCHEMES.has(stripOuterQuotes(next2.tok).toLowerCase())) {
+      const next3 = readNextArgToken(s, end);
+      if (next3) end = consumeHeaderParamContinuation(s, next3.end, next3.tok);
+    } else if (next2.tok.endsWith(',') || next2.tok.endsWith(';')) {
+      end = consumeHeaderParamContinuation(s, end, next2.tok);
     }
     return end;
   }
-  if (AUTH_SCHEMES.has(tok1Stripped.toLowerCase())) {
-    const sep2 = skipHorizSep(s, end);
-    if (sep2 > end && sep2 < n && !isNewline(s[sep2])) {
-      const end2 = readShellToken(s, sep2);
-      const tok2 = s.slice(sep2, end2);
-      if (tok2 && !looksLikeFlagOrUrl(tok2)) end = consumeHeaderParamContinuation(s, end2, tok2);
-    }
+  if (AUTH_SCHEMES.has(t1.toLowerCase()) || hasHeaderColonScheme(t1)) {
+    const next2 = readNextArgToken(s, end);
+    if (next2) end = consumeHeaderParamContinuation(s, next2.end, next2.tok);
   }
   return end;
 }
@@ -317,18 +351,24 @@ function scanHeaderValueLines(s: string, start: number): number {
   }
   const scanOneLine = (from: number): number => {
     let j = from;
-    while (j < n && !isNewline(s[j])) {
+    while (j < n && !isNewline(s[j]) && jsonEscapedWsEnd(s, j, 'nl') === -1) {
       if (s[j] === '"' || (s[j] === "'" && (j === from || !isWordCode(s.charCodeAt(j - 1))))) {
         j = readQuotedString(s, j).end;
-      } else {
-        j += 1;
-      }
+      } else { j += 1; }
     }
     return j;
   };
   i = scanOneLine(i);
   while (i < n) {
     let nl = i;
+    const escR = jsonEscapedWsEnd(s, nl, 'nl');
+    if (escR !== -1) {
+      nl = escR;
+      const escN = jsonEscapedWsEnd(s, nl, 'nl');
+      if (escN !== -1) nl = escN;
+      if (nl < n && (isHorizSpace(s[nl]) || jsonEscapedWsEnd(s, nl, 'tab') !== -1)) { i = scanOneLine(nl); continue; }
+      break;
+    }
     if (s[nl] === '\r') nl += 1;
     if (nl < n && s[nl] === '\n') nl += 1;
     else break;
@@ -358,154 +398,156 @@ const isExactRedacted = (v: string): boolean => {
   return false;
 };
 
+function decodeJsonKey(raw: string): string {
+  if (!raw.includes('\\')) return raw;
+  let cur = raw;
+  for (let pass = 0; pass < 3 && cur.includes('\\'); pass++) {
+    cur = cur.replace(/\\(?:u([0-9a-fA-F]{4})|([\\/"bfnrt]))/g, (_, hex: string | undefined, esc: string | undefined) => {
+      if (hex) return String.fromCharCode(parseInt(hex, 16));
+      return esc === 'b' ? '\b' : esc === 'f' ? '\f' : esc === 'n' ? '\n' : esc === 'r' ? '\r' : esc === 't' ? '\t' : (esc ?? '');
+    });
+  }
+  return cur;
+}
+
 function tryScanUrlWithCreds(s: string, i: number): { readonly end: number; readonly replacement: string } | null {
   const n = s.length;
-  if (i > 0 && isSchemeCode(s.charCodeAt(i - 1))) return null;
+  if (i > 0 && !isAfterJsonEscapedWs(s, i) && (isAlphaCode(s.charCodeAt(i - 1)) || isDigitCode(s.charCodeAt(i - 1)))) return null;
   let j = i + 1;
   const limit = Math.min(n, i + 32);
   while (j < limit && isSchemeCode(s.charCodeAt(j))) j += 1;
   if (j + 2 >= n || s[j] !== ':' || s[j + 1] !== '/' || s[j + 2] !== '/') return null;
   const authStart = j + 3;
   const schemePrefix = s.slice(i, authStart);
-  if (s.startsWith('<REDACTED', authStart)) {
-    const gt = s.indexOf('>', authStart);
-    if (gt !== -1 && gt - authStart <= 40 && !/[\s]/.test(s.slice(authStart, gt))) {
-      let k = gt + 1;
-      let lastAt = -1;
-      while (k < n && !isUrlStop(s[k])) { if (s[k] === '@') lastAt = k; k += 1; }
-      if (lastAt !== -1) {
-        if (lastAt === gt + 1 && s[gt + 1] === '@') return { end: lastAt + 1, replacement: s.slice(i, lastAt + 1) };
-        return { end: lastAt + 1, replacement: `${schemePrefix}<REDACTED-CRED>@` };
-      }
-      return { end: authStart, replacement: schemePrefix };
-    }
-  }
   let k = authStart;
   let lastAt = -1;
-  while (k < n && !isUrlStop(s[k])) { if (s[k] === '@') lastAt = k; k += 1; }
-  if (lastAt > authStart) return { end: lastAt + 1, replacement: `${schemePrefix}<REDACTED-CRED>@` };
+  let firstRedacted = -1;
+  while (k < n) {
+    if (s[k] === '<' && s.startsWith('<REDACTED', k)) {
+      const gt = s.indexOf('>', k);
+      if (gt !== -1 && gt - k <= 64 && !/\s/.test(s.slice(k, gt))) {
+        if (firstRedacted === -1 && EXACT_REDACTED_RE.test(s.slice(k, gt + 1))) firstRedacted = k;
+        k = gt + 1; continue;
+      }
+    }
+    if (isUrlStop(s[k]) || jsonEscapedWsEnd(s, k, 'any') !== -1) break;
+    if (s[k] === '@') lastAt = k;
+    k += 1;
+  }
+  if (lastAt > authStart) {
+    const userinfo = s.slice(authStart, lastAt);
+    if (EXACT_REDACTED_RE.test(userinfo)) return { end: lastAt + 1, replacement: s.slice(i, lastAt + 1) };
+    return { end: lastAt + 1, replacement: `${schemePrefix}<REDACTED-CRED>@` };
+  }
+  if (firstRedacted > authStart) return { end: firstRedacted, replacement: `${schemePrefix}<REDACTED-CRED>` };
   return { end: authStart, replacement: schemePrefix };
 }
 
-function tryScanEscapedJson(
-  s: string, i: number, mode: 'full' | 'token', depth: number,
-): { readonly end: number; readonly replacement: string } {
+interface ScanMemo { noEsc1: number; noEsc3: number; }
+
+function tryScanEscapedJson(s: string, i: number, mode: 'full' | 'token', depth: number, memo: ScanMemo): { readonly end: number; readonly replacement: string } {
   const n = s.length;
   let bsEnd = i;
   while (bsEnd < n && s[bsEnd] === '\\') bsEnd += 1;
   const bs = bsEnd - i;
   if ((bs === 1 || bs === 3) && bsEnd < n && s[bsEnd] === '"') {
     const d = bs as 1 | 3;
-    const span = readEscapedQuotedString(s, i, d);
-    if (span.closed) {
-      const keyRaw = s.slice(i + d + 1, span.contentEnd);
-      const afterKey = skipSpacesAndNewlines(s, span.end);
-      if (afterKey < n && s[afterKey] === ':') {
-        const valStart = skipSpacesAndNewlines(s, afterKey + 1);
-        const delim = '\\'.repeat(d) + '"';
-        if (JSON_KEY_RE.test(keyRaw) && s.startsWith(delim, valStart)) {
-          const valSpan = readEscapedQuotedString(s, valStart, d);
-          const valRaw = s.slice(valStart + d + 1, valSpan.contentEnd);
-          const repl = isExactRedacted(valRaw)
-            ? s.slice(i, valSpan.end)
-            : `${s.slice(i, valStart)}${delim}<REDACTED-HEADER>${delim}`;
-          return { end: valSpan.end, replacement: repl };
+    if (i >= (d === 1 ? memo.noEsc1 : memo.noEsc3)) {
+      const span = readEscapedQuotedString(s, i, d, depth >= MAX_SCAN_DEPTH ? Math.min(n, i + 128) : n);
+      if (!span.closed && depth < MAX_SCAN_DEPTH) { if (d === 1) memo.noEsc1 = span.end; else memo.noEsc3 = span.end; }
+      if (span.closed) {
+        const keyRaw = s.slice(i + d + 1, span.contentEnd);
+        const afterKey = skipSpacesAndNewlines(s, span.end);
+        if (afterKey < n && s[afterKey] === ':') {
+          const valStart = skipSpacesAndNewlines(s, afterKey + 1);
+          const delim = '\\'.repeat(d) + '"';
+          if (JSON_KEY_RE.test(decodeJsonKey(keyRaw)) && s.startsWith(delim, valStart)) {
+            const valSpan = readEscapedQuotedString(s, valStart, d);
+            const valRaw = s.slice(valStart + d + 1, valSpan.contentEnd);
+            return { end: valSpan.end, replacement: isExactRedacted(valRaw) ? s.slice(i, valSpan.end) : `${s.slice(i, valStart)}${delim}<REDACTED-HEADER>${delim}` };
+          }
+          return depth < MAX_SCAN_DEPTH
+            ? { end: afterKey + 1, replacement: `${s.slice(i, i + d + 1)}${scanAndScrub(keyRaw, mode, depth + 1)}${s.slice(span.contentEnd, afterKey + 1)}` }
+            : { end: afterKey + 1, replacement: s.slice(i, afterKey + 1) };
         }
         if (depth < MAX_SCAN_DEPTH) {
-          const scrubbedKey = scanAndScrub(keyRaw, mode, depth + 1);
-          return { end: afterKey + 1, replacement: `${s.slice(i, i + d + 1)}${scrubbedKey}${s.slice(span.contentEnd, afterKey + 1)}` };
+          return { end: span.end, replacement: `${s.slice(i, i + d + 1)}${scanAndScrub(s.slice(i + d + 1, span.contentEnd), mode, depth + 1)}${s.slice(span.contentEnd, span.end)}` };
         }
-        return { end: afterKey + 1, replacement: s.slice(i, afterKey + 1) };
-      }
-      if (depth < MAX_SCAN_DEPTH) {
-        const inner = s.slice(i + d + 1, span.contentEnd);
-        const scrubbed = scanAndScrub(inner, mode, depth + 1);
-        return { end: span.end, replacement: `${s.slice(i, i + d + 1)}${scrubbed}${s.slice(span.contentEnd, span.end)}` };
       }
     }
+    return { end: bsEnd + 1, replacement: s.slice(i, bsEnd + 1) };
+  }
+  if (bs >= 1 && bsEnd < n && ((bs % 2 === 1 && s[bsEnd] === '"') || (bs <= 3 && (s[bsEnd] === 'n' || s[bsEnd] === 'r' || s[bsEnd] === 't')))) {
     return { end: bsEnd + 1, replacement: s.slice(i, bsEnd + 1) };
   }
   return { end: bsEnd, replacement: s.slice(i, bsEnd) };
 }
 
-function tryScanQuoted(
-  s: string, i: number, mode: 'full' | 'token', depth: number,
-): { readonly end: number; readonly replacement: string } {
+function tryScanQuoted(s: string, i: number, mode: 'full' | 'token', depth: number): { readonly end: number; readonly replacement: string } {
   const n = s.length;
   const q = s[i];
-  if (i > 0 && isWordCode(s.charCodeAt(i - 1))) return { end: i + 1, replacement: q };
-  const span = readQuotedString(s, i);
+  if (i > 0 && !isAfterJsonEscapedWs(s, i) && isWordCode(s.charCodeAt(i - 1))) return { end: i + 1, replacement: q };
+  const span = readQuotedString(s, i, depth >= MAX_SCAN_DEPTH ? Math.min(n, i + 128) : n);
   if (span.closed) {
     const afterKey = skipSpacesAndNewlines(s, span.end);
     if (afterKey < n && s[afterKey] === ':') {
       const keyRaw = s.slice(i + 1, span.end - 1);
       const valStart = skipSpacesAndNewlines(s, afterKey + 1);
-      if (JSON_KEY_RE.test(keyRaw) && valStart < n && (s[valStart] === '"' || s[valStart] === "'")) {
+      if (JSON_KEY_RE.test(decodeJsonKey(keyRaw)) && valStart < n && (s[valStart] === '"' || s[valStart] === "'")) {
         const vq = s[valStart];
         const valSpan = readQuotedString(s, valStart);
-        const valRaw = s.slice(valStart, valSpan.end);
-        const repl = isExactRedacted(valRaw)
-          ? s.slice(i, valSpan.end)
-          : `${s.slice(i, valStart)}${vq}<REDACTED-HEADER>${vq}`;
-        return { end: valSpan.end, replacement: repl };
+        return { end: valSpan.end, replacement: isExactRedacted(s.slice(valStart, valSpan.end)) ? s.slice(i, valSpan.end) : `${s.slice(i, valStart)}${vq}<REDACTED-HEADER>${vq}` };
       }
-      if (depth < MAX_SCAN_DEPTH) {
-        const scrubbedKey = scanAndScrub(keyRaw, mode, depth + 1);
-        return { end: afterKey + 1, replacement: `${q}${scrubbedKey}${q}${s.slice(span.end, afterKey + 1)}` };
-      }
-      return { end: afterKey + 1, replacement: s.slice(i, afterKey + 1) };
+      return depth < MAX_SCAN_DEPTH
+        ? { end: afterKey + 1, replacement: `${q}${scanAndScrub(keyRaw, mode, depth + 1)}${q}${s.slice(span.end, afterKey + 1)}` }
+        : { end: afterKey + 1, replacement: s.slice(i, afterKey + 1) };
     }
     if (span.end < n && isWordCode(s.charCodeAt(span.end))) return { end: i + 1, replacement: q };
   }
   if (depth < MAX_SCAN_DEPTH) {
     const innerEnd = span.closed ? span.end - 1 : span.end;
-    const scrubbed = scanAndScrub(s.slice(i + 1, innerEnd), mode, depth + 1);
-    return { end: span.end, replacement: `${q}${scrubbed}${span.closed ? q : ''}` };
+    return { end: span.end, replacement: `${q}${scanAndScrub(s.slice(i + 1, innerEnd), mode, depth + 1)}${span.closed ? q : ''}` };
   }
   return { end: i + 1, replacement: q };
 }
 
 function tryScanCliFlag(s: string, i: number): { readonly end: number; readonly replacement: string } | null {
   const n = s.length;
-  if (!isFlagLead(i > 0 ? s[i - 1] : '')) return null;
+  if (!isFlagLead(s, i)) return null;
+  let flagName: string, sepOut: string, valStart = -1;
   if (i + 1 < n && s[i + 1] === 'H') {
     const afterH = i + 2;
     if (afterH >= n || isNewline(s[afterH])) return null;
     const sep1 = skipHorizSep(s, afterH);
     const hasEq = sep1 < n && s[sep1] === '=';
-    const valStart = hasEq ? skipHorizSep(s, sep1 + 1) : sep1;
-    if (valStart >= n || isNewline(s[valStart])) return null;
-    const valEnd = readFlagValue(s, valStart);
-    if (valEnd <= valStart) return null;
-    const val = s.slice(valStart, valEnd);
-    const sepOut = hasEq ? '=' : sep1 > afterH ? ' ' : '';
-    return { end: valEnd, replacement: isExactRedacted(val) ? s.slice(i, valEnd) : `-H${sepOut}<REDACTED-ARG>` };
+    valStart = hasEq ? skipHorizSep(s, sep1 + 1) : sep1;
+    flagName = '-H';
+    sepOut = hasEq ? '=' : sep1 > afterH ? ' ' : '';
+  } else {
+    let nameEnd = i + 1 + (i + 1 < n && s[i + 1] === '-' ? 1 : 0);
+    const identStart = nameEnd;
+    while (nameEnd < n && isFlagCode(s.charCodeAt(nameEnd))) nameEnd += 1;
+    if (nameEnd === identStart) return null;
+    flagName = s.slice(i, nameEnd);
+    if (!SECRET_FLAG_NAME_RE.test(flagName)) return null;
+    const sep1 = skipHorizSep(s, nameEnd);
+    valStart = sep1 < n && s[sep1] === '=' ? skipHorizSep(s, sep1 + 1) : sep1 > nameEnd ? sep1 : -1;
+    sepOut = '=';
   }
-  let nameEnd = i + 1;
-  if (nameEnd < n && s[nameEnd] === '-') nameEnd += 1;
-  const identStart = nameEnd;
-  while (nameEnd < n && isFlagCode(s.charCodeAt(nameEnd))) nameEnd += 1;
-  if (nameEnd === identStart) return null;
-  const flagName = s.slice(i, nameEnd);
-  if (!SECRET_FLAG_NAME_RE.test(flagName)) return null;
-  const sep1 = skipHorizSep(s, nameEnd);
-  let valStart = -1;
-  if (sep1 < n && s[sep1] === '=') valStart = skipHorizSep(s, sep1 + 1);
-  else if (sep1 > nameEnd) valStart = sep1;
   if (valStart === -1 || valStart >= n || isNewline(s[valStart])) return null;
   const valEnd = readFlagValue(s, valStart);
   if (valEnd <= valStart) return null;
-  const val = s.slice(valStart, valEnd);
-  return { end: valEnd, replacement: isExactRedacted(val) ? s.slice(i, valEnd) : `${flagName}=<REDACTED-ARG>` };
+  return { end: valEnd, replacement: isExactRedacted(s.slice(valStart, valEnd)) ? s.slice(i, valEnd) : `${flagName}${sepOut}<REDACTED-ARG>` };
 }
 
 function tryScanWordConstruct(
   s: string, i: number, mode: 'full' | 'token',
 ): { readonly end: number; readonly replacement: string } {
   const n = s.length;
+  const afterEscWs = isAfterJsonEscapedWs(s, i);
   const prevCode = i > 0 ? s.charCodeAt(i - 1) : 0;
-  const prevIsWord = i > 0 && isWordCode(prevCode);
-  const prevIsDash = i > 0 && prevCode === 45;
+  const prevIsWord = i > 0 && !afterEscWs && isWordCode(prevCode);
+  const prevIsDash = i > 0 && !afterEscWs && prevCode === 45;
   if (mode === 'full' && !prevIsWord && !prevIsDash) {
     let hdrEnd = i;
     while (hdrEnd < n && (isAlphaCode(s.charCodeAt(hdrEnd)) || s[hdrEnd] === '-')) hdrEnd += 1;
@@ -555,53 +597,29 @@ function tryScanWordConstruct(
 function scanAndScrub(s: string, mode: 'full' | 'token', depth = 0): string {
   const n = s.length;
   const out: string[] = [];
-  let i = 0;
-  while (i < n) {
+  const memo: ScanMemo = { noEsc1: -1, noEsc3: -1 };
+  for (let i = 0; i < n;) {
     const ch = s[i];
-    if (ch === '\\') {
-      const res = tryScanEscapedJson(s, i, mode, depth);
-      out.push(res.replacement);
-      i = res.end;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const res = tryScanQuoted(s, i, mode, depth);
-      out.push(res.replacement);
-      i = res.end;
-      continue;
-    }
-    if (ch === '-') {
-      const res = tryScanCliFlag(s, i);
-      if (res) { out.push(res.replacement); i = res.end; continue; }
-      out.push(ch);
-      i += 1;
-      continue;
-    }
+    if (ch === '\\') { const r = tryScanEscapedJson(s, i, mode, depth, memo); out.push(r.replacement); i = r.end; continue; }
+    if (ch === '"' || ch === "'") { const r = tryScanQuoted(s, i, mode, depth); out.push(r.replacement); i = r.end; continue; }
+    if (ch === '-') { const r = tryScanCliFlag(s, i); if (r) { out.push(r.replacement); i = r.end; continue; } out.push(ch); i += 1; continue; }
     const code = s.charCodeAt(i);
     if (isAlphaCode(code)) {
-      const urlRes = tryScanUrlWithCreds(s, i);
-      if (urlRes) { out.push(urlRes.replacement); i = urlRes.end; continue; }
-      const wordRes = tryScanWordConstruct(s, i, mode);
-      out.push(wordRes.replacement);
-      i = wordRes.end;
-      continue;
+      const u = tryScanUrlWithCreds(s, i);
+      if (u) { out.push(u.replacement); i = u.end; continue; }
+      const w = tryScanWordConstruct(s, i, mode); out.push(w.replacement); i = w.end; continue;
     }
-    if (code === 95) {
-      const wordRes = tryScanWordConstruct(s, i, mode);
-      out.push(wordRes.replacement);
-      i = wordRes.end;
-      continue;
-    }
-    out.push(ch);
-    i += 1;
+    if (code === 95) { const w = tryScanWordConstruct(s, i, mode); out.push(w.replacement); i = w.end; continue; }
+    out.push(ch); i += 1;
   }
   return out.join('');
 }
 
 function redactFailClosed(text: string, emptyFallback: string, withheldFallback: string, limit: number, env?: NodeJS.ProcessEnv): string {
   if (!text || !text.trim()) return emptyFallback;
+  const clean = stripAnsiEscapes(text, '\x01');
   const opts = env ? { processEnv: env } : undefined;
-  const rawScan = redactFindingSpans(text, opts);
+  const rawScan = redactFindingSpans(clean, opts);
   if (rawScan === null) return withheldFallback;
   // Scrub BEFORE turning NON_NL_CTRL into spaces so ANSI/NUL bytes inside unquoted tokens cannot split them,
   // then normalize control bytes and run a second pass to catch boundaries revealed after normalization.
@@ -625,19 +643,28 @@ export const redactTrainCommand = (command: string, env?: NodeJS.ProcessEnv): st
 const shellQuoteArg = (arg: string): string =>
   (/^[A-Za-z0-9_./:=+-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`);
 
-function consumeSplitHeaderArgv(args: readonly string[], idx: number, headerToken: string): number {
+const normArgv = (a: string): string => stripAnsiEscapes(a).replace(CTRL_RE, ' ').trim();
+
+function consumeSecretArgvTail(args: readonly string[], idx: number, firstVal: string): number {
   let i = idx;
-  if (!stripOuterQuotes(headerToken.trim()).endsWith(':') || i + 1 >= args.length) return i;
-  const valArg = args[i + 1].replace(CTRL_RE, ' ').trim();
+  let cur = stripOuterQuotes(firstVal.trim());
+  if (!cur && i + 1 < args.length) {
+    const nextArg = normArgv(args[i + 1]);
+    if (nextArg && !looksLikeFlagOrUrl(nextArg)) { i += 1; cur = stripOuterQuotes(nextArg); }
+    else return i;
+  }
+  const needsNext = cur.endsWith(':') || AUTH_SCHEMES.has(cur.toLowerCase()) || hasHeaderColonScheme(cur);
+  if (!needsNext || i + 1 >= args.length) return i;
+  const valArg = normArgv(args[i + 1]);
   if (!valArg || looksLikeFlagOrUrl(valArg)) return i;
   i += 1;
   let last = valArg;
-  if (AUTH_SCHEMES.has(stripOuterQuotes(valArg).toLowerCase()) && i + 1 < args.length) {
-    const credArg = args[i + 1].replace(CTRL_RE, ' ').trim();
+  if (cur.endsWith(':') && AUTH_SCHEMES.has(stripOuterQuotes(valArg).toLowerCase()) && i + 1 < args.length) {
+    const credArg = normArgv(args[i + 1]);
     if (credArg && !looksLikeFlagOrUrl(credArg)) { i += 1; last = credArg; }
   }
   while ((last.endsWith(',') || last.endsWith(';')) && i + 1 < args.length) {
-    const nextArg = args[i + 1].replace(CTRL_RE, ' ').trim();
+    const nextArg = normArgv(args[i + 1]);
     if (!nextArg || looksLikeFlagOrUrl(nextArg)) break;
     i += 1;
     last = nextArg;
@@ -654,23 +681,19 @@ export function formatRepoCommandsFix(callerFlags: readonly string[], env?: Node
   const sanitized: string[] = [];
   const nonSecretRaw: string[] = [];
   for (let i = 0; i < rawFiltered.length; i++) {
-    const raw = rawFiltered[i];
+    const raw = stripAnsiEscapes(rawFiltered[i]);
     const norm = raw.replace(CTRL_RE, ' ').trim();
     if (norm === '-H' || SECRET_FLAG_NAME_RE.test(norm)) {
       sanitized.push(norm, '<REDACTED-ARG>');
-      if (i + 1 < rawFiltered.length) {
-        const nextNorm = rawFiltered[i + 1].replace(CTRL_RE, ' ').trim();
-        i += 1;
-        if (norm === '-H' || /^--header$/i.test(norm)) i = consumeSplitHeaderArgv(rawFiltered, i, nextNorm);
-      }
+      if (i + 1 < rawFiltered.length) { i += 1; i = consumeSecretArgvTail(rawFiltered, i, normArgv(rawFiltered[i])); }
       continue;
     }
-    if (/^-H\s*=/s.test(norm)) { sanitized.push('-H=<REDACTED-ARG>'); i = consumeSplitHeaderArgv(rawFiltered, i, norm.replace(/^-H\s*=/s, '')); continue; }
-    if (/^-H.+$/s.test(norm)) { sanitized.push('-H<REDACTED-ARG>'); i = consumeSplitHeaderArgv(rawFiltered, i, norm.slice(2)); continue; }
+    if (/^-H\s*=/s.test(norm)) { sanitized.push('-H=<REDACTED-ARG>'); i = consumeSecretArgvTail(rawFiltered, i, norm.replace(/^-H\s*=/s, '')); continue; }
+    if (/^-H.+$/s.test(norm)) { sanitized.push('-H<REDACTED-ARG>'); i = consumeSecretArgvTail(rawFiltered, i, norm.slice(2)); continue; }
     const flagAssign = norm.match(SECRET_FLAG_ASSIGN_RE);
     if (flagAssign) {
       sanitized.push(`${flagAssign[1]}=<REDACTED-ARG>`);
-      if (/^--header$/i.test(flagAssign[1])) i = consumeSplitHeaderArgv(rawFiltered, i, flagAssign[2]);
+      i = consumeSecretArgvTail(rawFiltered, i, flagAssign[2]);
       continue;
     }
     const envAssign = norm.match(INLINE_ENV_ASSIGN_RE);

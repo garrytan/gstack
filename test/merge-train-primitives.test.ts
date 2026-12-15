@@ -1358,3 +1358,166 @@ describe('Tokenizer scrubber & merge-train guard regressions (all 12 Pass-2 bloc
   });
 });
 
+describe('Pass 1 review & auto-review hardening regressions', () => {
+  test('redacts ANSI CSI/OSC/C1 prefixes, JSON-escaped whitespace & spaced quotes, delimited flags, split header-scheme argv, diff-prefixed & partial-env URLs, and \\uXXXX JSON keys in linear time', () => {
+    // specialist-batched#1: JSON-escaped quoted secrets containing spaces
+    const spacedJson = JSON.stringify({ cmd: 'cli --password "my secret pass" -H "Authorization: Bearer my tok"' });
+    const spacedOut = redactTrainCause(spacedJson, {});
+    expect(spacedOut).not.toContain('secret pass');
+    expect(spacedOut).not.toContain('my tok');
+    const dblSpaced = JSON.stringify(spacedJson);
+    expect(redactTrainCause(dblSpaced, {})).not.toContain('secret pass');
+
+    // red-team#1: ANSI CSI, OSC, and C1 escapes before every lexical family
+    const ansiUrl = ['\x1b[31mhttps://', 'patAnsi5', '@127.0.0.1/r\x1b[0m'].join('');
+    const ansiCases = [
+      '\x1b[31m--token\x1b[0m s1',
+      '\x1b[31mBearer s2\x1b[0m',
+      '\x1b[31mAPI_KEY=s3\x1b[0m',
+      '\x1b[33mX-Api-Key: s4\x1b[0m',
+      ansiUrl,
+      '{\x1b[32m"token"\x1b[0m:"s6"}',
+      '\x9b31mBearer s7\x9b0m',
+      '\x1b]0;title\x07--password s8',
+    ];
+    for (const c of ansiCases) {
+      expect(redactTrainCause(c, {})).not.toMatch(/s[1-8]|patAnsi5/);
+    }
+
+    // red-team#2: JSON-escaped \n, \r, \t boundaries inside JSON.stringify payloads
+    const jsonWsCases = [
+      { err: 'cmd failed\n--token s1' },
+      { raw: 'GET /\r\nCookie: sid=s2\r\nHost: ok' },
+      { err: 'http\nX-Api-Key: s3' },
+      { err: 'fail\nBearer s4' },
+      { cmd: 'cli --token\ts5' },
+    ];
+    for (const obj of jsonWsCases) {
+      const out = redactTrainCause(JSON.stringify(obj), {});
+      expect(out).not.toMatch(/s[1-5]/);
+    }
+    expect(redactTrainCause(JSON.stringify({ raw: 'GET /\r\nCookie: sid=s2\r\nHost: ok' }), {})).toContain('Host: ok');
+
+    // specialist-batched#3 & red-team#3: diff-prefixed URLs, fake <REDACTED...> userinfo, and partial env.value URL splicing
+    const diffUrls = [
+      ['+https://', 'patDiff99', '@127.0.0.1/r'].join(''),
+      ['-redis://:', 'pwDiff99', '@127.0.0.1:6379/0'].join(''),
+      ['https://', '<REDACTED', 'Pass>', '@example.com/r'].join(''),
+    ];
+    for (const u of diffUrls) {
+      expect(redactTrainCause(u, {})).not.toMatch(/patDiff99|pwDiff99|REDACTEDPass/);
+    }
+    const partialUrl = ['https://', 'pre_partSecret99999_post', '@127.0.0.1/r'].join('');
+    expect(redactTrainCause(partialUrl, { PART_SECRET: 'partSecret99999' })).not.toMatch(/pre_|_post|partSecret99999/);
+    const atConsumedUrl = ['https://', 'myUser99', ':', 'pw@example', '.com/r'].join('');
+    expect(redactTrainCause(atConsumedUrl, { PART_SECRET: 'pw@example' })).not.toMatch(/myUser99|pw@example/);
+
+    // specialist-batched#2 & red-team#4: delimited flags, split header-scheme strings, ANSI argv, and empty-RHS argv
+    expect(redactTrainCause('failed `--token s1` [--password s2] error:--api-key s3 -H "Authorization: Bearer" s4 https://example.com', {}))
+      .not.toMatch(/s[1-4]/);
+    expect(redactTrainCause('curl --header="Authorization: Basic" s5 https://example.com', {})).not.toContain('s5');
+    expect(redactTrainCause('curl -H "Authorization: Bearer" s4 https://example.com', {})).toContain('https://example.com');
+    const argvOut = formatRepoCommandsFix([
+      '-H', 'Authorization: Bearer', 's1',
+      '--auth-header', 'X-Api-Key:', 's2',
+      '--token', 'Bearer', 's3',
+      '--token\x1b[31m', 's4',
+      '--token=', 's5',
+      '-H=', 'X-Key: s6',
+      '--header=', 'Authorization: Bearer', 's7',
+    ], {});
+    expect(argvOut).not.toMatch(/s[1-7]/);
+
+    // Auto-Review #1: JSON \uXXXX escaped key names
+    expect(redactTrainCause('{"x-api-\\u006bey":"secEscKey1","pass\\u0077ord":"secEscKey2"}', {})).not.toMatch(/secEscKey[12]/);
+    expect(redactTrainCause(JSON.stringify('{"x-api-\\u006bey":"secEscKey3"}'), {})).not.toContain('secEscKey3');
+
+    // Auto-Review #2: strict linear time on interleaved backslash-quote & unclosed quote/OSC adversarial inputs
+    for (const payload of ['\\\\\\\\\\\\\\"x'.repeat(4000), '"'.repeat(20000), '\x1b]'.repeat(20000)]) {
+      const t0 = performance.now();
+      redactTrainCause(payload, {});
+      expect(performance.now() - t0).toBeLessThan(2000);
+    }
+  });
+
+  test('validateLiveShadowEventReceipt blocks unverified lineage_verified without epochs, unsafe divergence laundering, and unexecuted would_land_clean', () => {
+    const tA = deterministicGitSha('tree-a');
+    const tB = deterministicGitSha('tree-b');
+    const base = {
+      schema_version: '2.0.0',
+      epistemic_class: 'BOUNDED_LIVE_SHADOW',
+      repository: 'garrytan/gbrain',
+      pr_number: 99,
+      flake_regime: 'existing_flake',
+      observed_at_utc: '2026-12-15T10:00:00Z',
+      actual_speculative_depth: 2,
+      observed_runner_consumption: {
+        total_inclusive_runner_min: 50, pr_required_runner_min: 30, pr_retry_runner_min: 0,
+        speculative_useful_runner_min: 10, speculative_discarded_runner_min: 0, post_merge_master_runner_min: 10,
+        unique_job_ids: 2, job_id_deduped: true, ci_reuse_status: 'hit',
+      },
+      serial_decision: {
+        sole_protected_writer: 'GBRA-1585', writer_id: 'GST-6966', paired_serial_observation_present: true,
+        landed: true, action: 'merged', actual_outcome: 'merged',
+        decided_at_utc: '2026-12-15T10:00:00Z', actual_landed_tree_sha: tA,
+      },
+      shadow_recommendation: {
+        predicted_outcome: 'would_land_clean', speculative_ci_executed: true, speculative_ci_outcome: 'pass',
+        expected_squash_tree_sha: tA,
+      },
+      divergence_classification: 'exact_match',
+      zero_shadow_merge_authority_confirmed: true,
+      zero_shadow_merge_authority_proof: {
+        merge_mutations_by_train: 0, authority_mode: 'shadow_zero_merge_authority', stage3_authorized: false,
+        shadow_only: true, sole_protected_writer_unchanged: true, sole_protected_writer_lineage_verified: false,
+        sole_protected_writer: 'GBRA-1585', sole_protected_writer_issue: 'GST-6966',
+      },
+    };
+    expect(validateLiveShadowEventReceipt(base).ok).toBe(true);
+
+    // specialist-batched#4: sole_protected_writer_lineage_verified=true without trusted/inline epochs fails closed
+    const unverifiedLin = validateLiveShadowEventReceipt({
+      ...base,
+      zero_shadow_merge_authority_proof: {
+        ...base.zero_shadow_merge_authority_proof,
+        sole_protected_writer_unchanged: false,
+        sole_protected_writer_lineage_verified: true,
+      },
+    });
+    expect(unverifiedLin.ok).toBe(false);
+    expect(unverifiedLin.errors.join(' ')).toContain('requires verified writer_lineage');
+
+    // red-team#5a: landed-tree mismatch cannot be laundered as safe_conservative_mismatch
+    const launderedTree = validateLiveShadowEventReceipt({
+      ...base,
+      shadow_recommendation: { ...base.shadow_recommendation, expected_squash_tree_sha: tB },
+      divergence_classification: 'safe_conservative_mismatch',
+    });
+    expect(launderedTree.ok).toBe(false);
+    expect(launderedTree.errors.join(' ')).toContain('unsafe_divergence');
+
+    // red-team#5b: optimistic would_land_clean cannot be laundered as safe_conservative_mismatch when serial did not land
+    const launderedNonLand = validateLiveShadowEventReceipt({
+      ...base,
+      serial_decision: { ...base.serial_decision, landed: false, action: 'held', actual_outcome: 'held', actual_landed_tree_sha: null },
+      divergence_classification: 'safe_conservative_mismatch',
+    });
+    expect(launderedNonLand.ok).toBe(false);
+    expect(launderedNonLand.errors.join(' ')).toContain('unsafe_divergence');
+
+    // red-team#5c: unexecuted or non-passing speculative CI cannot promote predicted_outcome to would_land_clean
+    const unexecClean = validateLiveShadowEventReceipt({
+      ...base,
+      shadow_recommendation: { ...base.shadow_recommendation, speculative_ci_executed: false, speculative_ci_outcome: 'unknown', unknown_preserved: true },
+    });
+    expect(unexecClean.ok).toBe(false);
+    expect(unexecClean.errors.join(' ')).toContain('would_land_clean requires speculative_ci_executed=true');
+    const failedCiClean = validateLiveShadowEventReceipt({
+      ...base,
+      shadow_recommendation: { ...base.shadow_recommendation, speculative_ci_executed: true, speculative_ci_outcome: 'fail' },
+    });
+    expect(failedCiClean.ok).toBe(false);
+    expect(failedCiClean.errors.join(' ')).toContain('speculative_ci_outcome=pass');
+  });
+});
+
