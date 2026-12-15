@@ -212,7 +212,14 @@ function handleEnqueuePr(state: TrainState, event: Extract<TrainEvent, { type: '
 function handleSpecResult(state: TrainState, event: Extract<TrainEvent, { type: 'SPEC_RESULT' }>): ReduceOutput {
   const idx = state.activeSlots.findIndex((s) => s.pr === event.pr && s.headSha === event.headSha);
   if (idx === -1) return { state: appendAuditEntry(state, event.atMs, event.eventId, 'spec_result_stale_ignored', 'slot_not_active', event.pr) };
-  if (isProtectedPendingSlot(state, state.activeSlots[idx])) {
+  const slot = state.activeSlots[idx];
+  if (slot.workerPidGroupId !== event.workerPidGroupId) {
+    return { state: appendAuditEntry(state, event.atMs, event.eventId, 'spec_result_stale_worker_ignored', `worker=${event.workerPidGroupId}!=${slot.workerPidGroupId}`, event.pr) };
+  }
+  if (event.expectedLandedTreeSha !== undefined && slot.binding.expectedLandedTreeSha !== event.expectedLandedTreeSha) {
+    return { state: appendAuditEntry(state, event.atMs, event.eventId, 'spec_result_stale_tree_ignored', `tree=${event.expectedLandedTreeSha}!=${slot.binding.expectedLandedTreeSha}`, event.pr) };
+  }
+  if (isProtectedPendingSlot(state, slot)) {
     return { state: appendAuditEntry(state, event.atMs, event.eventId, 'spec_result_landing_ignored', 'slot_owned_by_pending_op', event.pr) };
   }
   if (event.outcome === 'pass') {
@@ -225,7 +232,8 @@ function handleSpecResult(state: TrainState, event: Extract<TrainEvent, { type: 
   const rebuiltSuffix: TrainSlot[] = [];
   let runningAncestors: AncestorBinding[] = prefix.map((p) => ({ pr: p.pr, headSha: p.headSha, expectedLandedTreeSha: p.binding.expectedLandedTreeSha, mergeMethod: p.mergeMethod }));
   for (const s of suffix) {
-    const newExpected = computeExpectedLandedTreeSha(state.currentBaseTreeSha, runningAncestors, s.headSha, s.mergeMethod);
+    const newExpected = event.observedRebuildTreeByPr?.[s.pr]
+      ?? computeExpectedLandedTreeSha(state.currentBaseTreeSha, runningAncestors, s.headSha, s.mergeMethod);
     const { observedExpectedLandedTreeSha: _stale, ...cleanCandidate } = s.candidate;
     const rebuilt: TrainSlot = {
       ...s, candidate: cleanCandidate, slotIndex: (prefix.length + rebuiltSuffix.length) as 0 | 1 | 2,

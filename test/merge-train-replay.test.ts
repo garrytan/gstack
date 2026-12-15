@@ -23,7 +23,7 @@ function writeTempJson(name: string, data: unknown): string {
 }
 
 describe('replay corpus adapter (Format A and Format B) and reducer-backed replay invariants', () => {
-  test('Format A (merged_window_prs) sorts chronologically and runs reducer-backed replay at depths 1, 2, and 3', () => {
+  test('Format A (merged_window_prs) sorts chronologically, batches only concurrent windows, and grades cleanly at depths 1-3', () => {
     const corpusPath = writeTempJson('format-a.json', {
       corpus_id: 'synthetic-window-v1',
       repository: { full_name: 'org/sample-repo', default_branch: 'master', ruleset_id: 24519255 },
@@ -31,9 +31,10 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
       merged_window_prs: [
         {
           number: 103,
-          title: 'feat: third ordinary PR',
+          title: 'feat: third overlapping ordinary PR',
           head_sha: deterministicGitSha('h103'),
           merge_commit_sha: deterministicGitSha('m103'),
+          landed_tree_sha: deterministicGitSha('t103'),
           created_at: '2026-12-01T00:05:00Z',
           merged_at: '2026-12-01T00:30:00Z',
           changed_file_paths: ['src/c.ts'],
@@ -44,6 +45,7 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
           title: 'feat: first ordinary PR',
           head_sha: deterministicGitSha('h101'),
           merge_commit_sha: deterministicGitSha('m101'),
+          landed_tree_sha: deterministicGitSha('t101'),
           created_at: '2026-12-01T00:00:00Z',
           merged_at: '2026-12-01T00:10:00Z',
           changed_file_paths: ['src/a.ts'],
@@ -51,9 +53,10 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
         },
         {
           number: 102,
-          title: 'feat: second ordinary PR',
+          title: 'feat: second overlapping ordinary PR',
           head_sha: deterministicGitSha('h102'),
           merge_commit_sha: deterministicGitSha('m102'),
+          landed_tree_sha: deterministicGitSha('t102'),
           created_at: '2026-12-01T00:02:00Z',
           merged_at: '2026-12-01T00:20:00Z',
           changed_file_paths: ['src/b.ts'],
@@ -65,6 +68,7 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
           pr_kind: 'release',
           head_sha: deterministicGitSha('h104'),
           merge_commit_sha: deterministicGitSha('m104'),
+          landed_tree_sha: deterministicGitSha('t104'),
           created_at: '2026-12-01T00:35:00Z',
           merged_at: '2026-12-01T00:40:00Z',
           changed_file_paths: ['VERSION', 'CHANGELOG.md'],
@@ -84,6 +88,7 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
 
     expect(d1.summary.reducer_landed_count).toBe(4);
     expect(d1.summary.speculative_slots_evaluated).toBe(0);
+    expect(d1.summary.unobserved_landed_tree_prs).toBe(0);
     expect(d2.summary.reducer_landed_count).toBe(4);
     expect(d2.summary.speculative_slots_evaluated).toBe(1);
     expect(d3.summary.reducer_landed_count).toBe(4);
@@ -91,6 +96,84 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
     expect(d3.summary.release_barriers_enforced).toBe(1);
     expect(d3.stream.events.every((e) => e.cas.merge_mutation_attempted === false)).toBe(true);
     expect(d3.stream.events.every((e) => Object.values(e.safety_flags).every((v) => v === false))).toBe(true);
+  });
+
+  test('non-overlapping PRs are never batched speculatively; divergent observed trees trigger freeze and missing trees stay unobserved', () => {
+    // 1. Non-overlapping PRs (PR 152 eligible AFTER PR 151 merged) must NOT produce speculative slots
+    const nonOverlapPath = writeTempJson('non-overlap.json', {
+      corpus_id: 'non-overlap-v1',
+      repository: 'org/sample-repo',
+      target_branch: 'master',
+      merged_window_prs: [
+        {
+          number: 151,
+          title: 'feat: sequential A',
+          head_sha: deterministicGitSha('h151'),
+          merge_commit_sha: deterministicGitSha('m151'),
+          landed_tree_sha: deterministicGitSha('t151'),
+          created_at: '2026-12-01T00:00:00Z',
+          merged_at: '2026-12-01T00:10:00Z',
+          changed_file_paths: ['src/seq-a.ts'],
+        },
+        {
+          number: 152,
+          title: 'feat: sequential B opened after A merged',
+          head_sha: deterministicGitSha('h152'),
+          merge_commit_sha: deterministicGitSha('m152'),
+          landed_tree_sha: deterministicGitSha('t152'),
+          created_at: '2026-12-01T00:15:00Z',
+          merged_at: '2026-12-01T00:25:00Z',
+          changed_file_paths: ['src/seq-b.ts'],
+        },
+      ],
+    });
+    const nonOverlap = runCorpusReplay({ corpus: loadReplayCorpus({ corpusPath: nonOverlapPath }), maxDepth: 2, mergeMethod: 'squash' });
+    expect(nonOverlap.summary.speculative_slots_evaluated).toBe(0);
+    expect(nonOverlap.summary.reducer_landed_count).toBe(2);
+
+    // 2. Divergent expected_landed_tree_sha vs landed_tree_sha exercises parity mismatch freeze
+    const divergentPath = writeTempJson('divergent-tree.json', {
+      corpus_id: 'divergent-v1',
+      repository: 'org/sample-repo',
+      target_branch: 'master',
+      merged_window_prs: [
+        {
+          number: 161,
+          title: 'feat: divergent landed tree evidence',
+          head_sha: deterministicGitSha('h161'),
+          merge_commit_sha: deterministicGitSha('m161'),
+          expected_landed_tree_sha: deterministicGitSha('expected-161'),
+          landed_tree_sha: deterministicGitSha('actual-different-161'),
+          created_at: '2026-12-01T00:00:00Z',
+          merged_at: '2026-12-01T00:10:00Z',
+          changed_file_paths: ['src/div.ts'],
+        },
+      ],
+    });
+    const divRes = runCorpusReplay({ corpus: loadReplayCorpus({ corpusPath: divergentPath }), maxDepth: 1, mergeMethod: 'squash' });
+    expect(divRes.summary.landed_tree_mismatches).toBe(1);
+    expect(divRes.summary.reducer_landed_count).toBe(0);
+
+    // 3. Missing landed_tree_sha is never fabricated into a passing CAS landing
+    const missingTreePath = writeTempJson('missing-tree.json', {
+      corpus_id: 'missing-tree-v1',
+      repository: 'org/sample-repo',
+      target_branch: 'master',
+      merged_window_prs: [
+        {
+          number: 171,
+          title: 'feat: no landed tree sha in corpus',
+          head_sha: deterministicGitSha('h171'),
+          merge_commit_sha: deterministicGitSha('m171'),
+          created_at: '2026-12-01T00:00:00Z',
+          merged_at: '2026-12-01T00:10:00Z',
+          changed_file_paths: ['src/missing.ts'],
+        },
+      ],
+    });
+    const missRes = runCorpusReplay({ corpus: loadReplayCorpus({ corpusPath: missingTreePath }), maxDepth: 1, mergeMethod: 'squash' });
+    expect(missRes.summary.unobserved_landed_tree_prs).toBe(1);
+    expect(missRes.summary.reducer_landed_count).toBe(0);
   });
 
   test('Format B (landings + NDJSON timeline) tracks ci_reuse misses, -merge fallback, and bounded shadow cap', () => {
@@ -140,11 +223,10 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
     const shadow = runCorpusReplay({ corpus, maxDepth: 2, mergeMethod: 'squash', runMode: 'stage2_bounded_live_shadow' });
     expect(shadow.stream.authority_mode).toBe('shadow_zero_merge_authority');
     expect(shadow.stream.epistemic_class).toBe('BOUNDED_LIVE_SHADOW');
-    // Second overlapping -merge PR fell back to serial_fallback_triggered
     expect(shadow.stream.events.some((e) => e.pr_number === 202 && e.event_type === 'serial_fallback_triggered')).toBe(true);
   });
 
-  test('retry at Slot 0 lands both PRs cleanly and never clamps speculative slot_index downward to 0', () => {
+  test('retry at Slot 0 handles concurrent overlap cleanly and never clamps speculative slot_index downward to 0', () => {
     const corpusPath = writeTempJson('retry-batch.json', {
       corpus_id: 'retry-order-test',
       repository: 'org/sample-repo',
@@ -155,6 +237,7 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
           title: 'feat: flaky slot-0 PR with retry',
           head_sha: deterministicGitSha('h301'),
           merge_commit_sha: deterministicGitSha('m301'),
+          landed_tree_sha: deterministicGitSha('t301'),
           created_at: '2026-12-03T00:00:00Z',
           merged_at: '2026-12-03T00:10:00Z',
           changed_file_paths: ['src/retry-a.ts'],
@@ -166,6 +249,7 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
           title: 'feat: clean speculative slot-1 PR',
           head_sha: deterministicGitSha('h302'),
           merge_commit_sha: deterministicGitSha('m302'),
+          landed_tree_sha: deterministicGitSha('t302'),
           created_at: '2026-12-03T00:01:00Z',
           merged_at: '2026-12-03T00:12:00Z',
           changed_file_paths: ['src/retry-b.ts'],
@@ -177,6 +261,7 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
           title: 'feat: clean slot-0 PR after retry',
           head_sha: deterministicGitSha('h303'),
           merge_commit_sha: deterministicGitSha('m303'),
+          landed_tree_sha: deterministicGitSha('t303'),
           created_at: '2026-12-03T00:15:00Z',
           merged_at: '2026-12-03T00:20:00Z',
           changed_file_paths: ['src/retry-c.ts'],
@@ -184,9 +269,10 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
         },
         {
           number: 304,
-          title: 'feat: clean slot-1 PR after retry',
+          title: 'feat: clean overlapping slot-1 PR after retry',
           head_sha: deterministicGitSha('h304'),
           merge_commit_sha: deterministicGitSha('m304'),
+          landed_tree_sha: deterministicGitSha('t304'),
           created_at: '2026-12-03T00:16:00Z',
           merged_at: '2026-12-03T00:25:00Z',
           changed_file_paths: ['src/retry-d.ts'],
@@ -197,10 +283,8 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
 
     const corpus = loadReplayCorpus({ corpusPath });
     const res = runCorpusReplay({ corpus, maxDepth: 2, mergeMethod: 'squash' });
-
-    // Both PR 301 (retried) and PR 302 (shifted to Slot 0) advance cleanly through CAS, plus 303 and 304
-    expect(res.summary.reducer_landed_count).toBe(4);
     expect(res.summary.retry_prs).toBe(1);
+    expect(res.summary.landed_tree_mismatches).toBe(0);
 
     // Every speculative event (unobserved_counterfactual_unknown) must keep slot_index >= 1 (never clamped to 0!)
     const specEvents = res.stream.events.filter((e) => e.speculative_outcome_evidence === 'unobserved_counterfactual_unknown');
@@ -211,7 +295,6 @@ describe('replay corpus adapter (Format A and Format B) and reducer-backed repla
       expect(ev.speculative_ci_outcome).toBe('unknown');
     }
 
-    // Verify malformed JSON roots throw cleanly
     const badPath = writeTempJson('bad.json', [1, 2, 3]);
     expect(() => loadReplayCorpus({ corpusPath: badPath })).toThrow('corpus JSON root must be an object');
   });

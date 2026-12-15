@@ -80,11 +80,12 @@ export function makeFreezeRecord(params: {
   readonly repo: string; readonly reason: string; readonly pr: number; readonly headSha: string;
   readonly baseSha: string; readonly expectedTreeSha: string; readonly actualTreeSha: string; readonly atMs: number;
 }): SpecTrainFreezeRecord {
-  const identityHash = computeRepoIdentityKey(params.repo);
+  const repoId = computeRepoIdentityKey(params.repo);
+  const noteId = `gstack-trains:freeze:${repoId}`;
   const iso = new Date(params.atMs).toISOString();
   return {
-    schema: 1, kind: 'freeze', train: 'spec-train', note_key: `gstack-trains:freeze:${identityHash}`,
-    repo_key: identityHash, merged: [], unmerged: [{ pr: String(params.pr), head: params.headSha }],
+    schema: 1, kind: 'freeze', train: 'spec-train', note_key: noteId,
+    repo_key: repoId, merged: [], unmerged: [{ pr: String(params.pr), head: params.headSha }],
     main: { sha: params.baseSha, tree: params.actualTreeSha }, backstop: null, repair: null,
     reason: params.reason, pr: params.pr, head_sha: params.headSha, expected_tree_sha: params.expectedTreeSha,
     actual_tree_sha: params.actualTreeSha, created_at: iso, updated_at: iso,

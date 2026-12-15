@@ -253,7 +253,7 @@ export interface TrainState {
 
 export type TrainEvent =
   | { readonly type: 'ENQUEUE_PR'; readonly eventId: string; readonly atMs: number; readonly candidate: PullRequestCandidate }
-  | { readonly type: 'SPEC_RESULT'; readonly eventId: string; readonly atMs: number; readonly pr: number; readonly headSha: string; readonly outcome: SpeculativeOutcome; readonly mergedChecksMinutes: number; readonly cause?: 'churn' | 'author' | 'conflict' | 'test_failure' | 'unknown'; readonly retryableFlake?: boolean; readonly downstreamWastedMinutes?: number }
+  | { readonly type: 'SPEC_RESULT'; readonly eventId: string; readonly atMs: number; readonly pr: number; readonly headSha: string; readonly workerPidGroupId: string; readonly expectedLandedTreeSha?: string; readonly observedRebuildTreeByPr?: Readonly<Record<number, string>>; readonly outcome: SpeculativeOutcome; readonly mergedChecksMinutes: number; readonly cause?: 'churn' | 'author' | 'conflict' | 'test_failure' | 'unknown'; readonly retryableFlake?: boolean; readonly downstreamWastedMinutes?: number }
   | { readonly type: 'HEAD_MOVED'; readonly eventId: string; readonly atMs: number; readonly pr: number; readonly newHeadSha: string }
   | { readonly type: 'BASE_MOVED_EXTERNAL'; readonly eventId: string; readonly atMs: number; readonly newBaseSha: string; readonly newBaseTreeSha: string; readonly newWorkflowEnvDigest?: string }
   | { readonly type: 'PRIORITY_REORDER'; readonly eventId: string; readonly atMs: number; readonly orderedWaitingPrs: readonly number[] }

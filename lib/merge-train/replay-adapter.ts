@@ -11,7 +11,8 @@ export type CorpusFormat = 'historical_window' | 'landing_adapter';
 
 export interface NormalizedReplayPr {
   readonly prNumber: number; readonly title: string; readonly prKind: 'ordinary' | 'release' | 'revert';
-  readonly headSha: string; readonly mergeCommitSha: string; readonly landedTreeSha: string; readonly mergeBaseSha: string;
+  readonly headSha: string; readonly mergeCommitSha: string; readonly landedTreeSha: string;
+  readonly observedLandedTreeSha: string | null; readonly observedExpectedTreeSha: string | null; readonly mergeBaseSha: string;
   readonly createdAtUtc: string; readonly mergedAtUtc: string; readonly eligibleAtUtc: string;
   readonly retryCount: number; readonly wastedObservedRunnerMin: number; readonly hadReleaseInterposition: boolean;
   readonly serialOnlyReason: string | null; readonly isSerialOnly: boolean;
@@ -37,8 +38,9 @@ const asIso = (v: unknown, fallback: string): string => {
   const parsed = Date.parse(v);
   return Number.isNaN(parsed) ? fallback : new Date(parsed).toISOString().replace(/\.000Z$/, 'Z');
 };
-const asSha40 = (v: unknown, seed: string): string =>
-  typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v.trim()) ? v.trim().toLowerCase() : deterministicGitSha(seed);
+const asOptionalSha40 = (v: unknown): string | null =>
+  typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v.trim()) ? v.trim().toLowerCase() : null;
+const asSha40 = (v: unknown, seed: string): string => asOptionalSha40(v) ?? deterministicGitSha(seed);
 
 function inferProgramId(raw: Record<string, unknown>, explicit?: string): string {
   if (explicit?.trim()) return explicit.trim();
@@ -118,11 +120,15 @@ function normalizeEntry(raw: Record<string, unknown>, idx: number, prevMergeSha:
   const ciReuseHit = typeof ciRunsObj.ci_reuse_hit_on_master_push === 'boolean' ? ciRunsObj.ci_reuse_hit_on_master_push : typeof raw.ci_reuse_hit_on_master_push === 'boolean' ? raw.ci_reuse_hit_on_master_push : null;
   const rawLabels = Array.isArray(raw.labels) ? raw.labels.map((l) => (typeof l === 'string' ? l : String(asRec(l).name ?? ''))).filter(Boolean) : [];
 
+  const observedLandedTreeSha = asOptionalSha40(raw.landed_tree_sha ?? gitObj.landed_tree_sha);
+  const observedExpectedTreeSha = asOptionalSha40(raw.expected_landed_tree_sha ?? raw.expected_squash_tree_sha ?? gitObj.expected_squash_tree_sha);
   return {
     prNumber, title, prKind,
     headSha: asSha40(raw.head_sha ?? gitObj.pr_head_sha ?? raw.headRefOid, `head:${prNumber}:${idx}`),
     mergeCommitSha: asSha40(raw.merge_commit_sha ?? gitObj.landed_sha ?? raw.mergeCommitOid, `merge:${prNumber}:${idx}`),
-    landedTreeSha: asSha40(raw.landed_tree_sha ?? gitObj.landed_tree_sha, `tree:${prNumber}:${idx}`),
+    landedTreeSha: observedLandedTreeSha ?? deterministicGitSha(`tree:${prNumber}:${idx}`),
+    observedLandedTreeSha,
+    observedExpectedTreeSha,
     mergeBaseSha: asSha40(raw.landed_parent_sha ?? gitObj.base_master_sha ?? raw.base_sha_pr_object ?? raw.base_sha, prevMergeSha),
     createdAtUtc, mergedAtUtc, eligibleAtUtc, retryCount,
     wastedObservedRunnerMin: Number(Math.max(0, wastedObservedRunnerMin).toFixed(2)),

@@ -6,6 +6,7 @@ import {
   buildLiveShadowEventReceipt,
   computeRollingMetrics,
   evaluateCostAndFactorialAttribution,
+  evaluateDepthController,
   validateLiveShadowEventReceipt,
 } from '../lib/merge-train/metrics';
 import {
@@ -297,8 +298,9 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     const c2 = makeCandidate({ pr: 102 });
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'e1', atMs: 1000, candidate: c1 }).state;
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'e2', atMs: 1001, candidate: c2 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e3', atMs: 1002, pr: 101, headSha: c1.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e4', atMs: 1003, pr: 102, headSha: c2.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e3', atMs: 1002, pr: 101, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    const cancelledSlot1Worker = st.activeSlots[1].workerPidGroupId;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e4', atMs: 1003, pr: 102, headSha: c2.headSha, workerPidGroupId: cancelledSlot1Worker, outcome: 'pass', mergedChecksMinutes: 10 }).state;
     st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'e5', atMs: 1004, pr: 101, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
 
     const op1 = st.writerLock.pendingOp!;
@@ -325,8 +327,13 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     expect(st.activeSlots[0].binding.expectedLandedTreeSha).toBe(observedNextTree);
     expect(st.cancellations.some((c) => c.pr === 102 && c.reason === 'reroot_tree_mismatch')).toBe(true);
 
-    // After fresh speculative validation passes on observedNextTree, Slot 0 CAS lands cleanly!
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e7', atMs: 1006, pr: 102, headSha: c2.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    // Late SPEC_RESULT from the cancelled pre-reroot worker MUST be rejected (cannot validate replacement slot)
+    const lateStale = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e6b', atMs: 1005.5, pr: 102, headSha: c2.headSha, workerPidGroupId: cancelledSlot1Worker, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    expect(lateStale.activeSlots[0].status).toBe('validating');
+    expect(lateStale.activeSlots[0].speculativeOutcome).toBeUndefined();
+
+    // After fresh speculative validation from the NEW worker passes on observedNextTree, Slot 0 CAS lands cleanly!
+    st = reduceTrainEvent(lateStale, { type: 'SPEC_RESULT', eventId: 'e7', atMs: 1006, pr: 102, headSha: c2.headSha, workerPidGroupId: lateStale.activeSlots[0].workerPidGroupId, expectedLandedTreeSha: observedNextTree, outcome: 'pass', mergedChecksMinutes: 10 }).state;
     const cas2 = reduceTrainEvent(st, {
       type: 'START_LANDING_CAS',
       eventId: 'e8',
@@ -347,7 +354,7 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
       let st = makeState({ configuredMaxDepth: 2 });
       const c1 = makeCandidate({ pr: 201 });
       st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'e1', atMs: 1000, candidate: c1 }).state;
-      st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e2', atMs: 1001, pr: 201, headSha: c1.headSha, outcome: 'pass', mergedChecksMinutes: 8 }).state;
+      st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e2', atMs: 1001, pr: 201, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 8 }).state;
       st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'e3', atMs: 1002, pr: 201, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
       const dup = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'e4', atMs: 1003, pr: 201, writerId: 'rogue-writer', liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 });
       expect(dup.errorCode).toBe('TRAIN_DUPLICATE_WRITER_DETECTED');
@@ -413,7 +420,7 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     let st = makeState({ configuredMaxDepth: 2 });
     const c1 = makeCandidate({ pr: 210 });
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'e1', atMs: 1000, candidate: c1 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e2', atMs: 1001, pr: 210, headSha: c1.headSha, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e2', atMs: 1001, pr: 210, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
     st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'e3', atMs: 1002, pr: 210, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
     const res = reduceTrainEvent(st, { type: 'COMPLETE_LANDING_CAS', eventId: 'e4', atMs: 1003, opId: st.writerLock.pendingOp!.opId, status: 'merged' });
     expect(res.errorCode).toBe('TRAIN_MERGE_OUTCOME_UNKNOWN');
@@ -431,7 +438,7 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     const c3 = makeCandidate({ pr: 303 });
 
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'e1', atMs: 1000, candidate: c1 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e2', atMs: 1001, pr: 301, headSha: c1.headSha, outcome: 'pass', mergedChecksMinutes: 5 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'e2', atMs: 1001, pr: 301, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 5 }).state;
     st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'e3', atMs: 1002, pr: 301, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
     // Queue ordinary c2, then Release PR 310, then ordinary c3 while PR 301 is landing
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'e4', atMs: 1003, candidate: c2 }).state;
@@ -465,7 +472,7 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     let st = makeState({ configuredMaxDepth: 2, coldStartWasteSafetyCapMin: 50, sustainedComputeBreachLimit: 5 });
     const c1 = makeCandidate({ pr: 401 });
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'k1', atMs: 1000, candidate: c1 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'k2', atMs: 1001, pr: 401, headSha: c1.headSha, outcome: 'fail', cause: 'churn', mergedChecksMinutes: 60 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'k2', atMs: 1001, pr: 401, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'fail', cause: 'churn', mergedChecksMinutes: 60 }).state;
     expect(st.effectiveDepth).toBe(1);
     st = reduceTrainEvent(st, { type: 'KILL_SWITCH', eventId: 'k3', atMs: 1002, enabled: false }).state;
     st = reduceTrainEvent(st, { type: 'KILL_SWITCH', eventId: 'k4', atMs: 1003, enabled: true }).state;
@@ -475,7 +482,7 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     let st2 = makeState({ configuredMaxDepth: 2 });
     const c2 = makeCandidate({ pr: 402 });
     st2 = reduceTrainEvent(st2, { type: 'ENQUEUE_PR', eventId: 's1', atMs: 1000, candidate: c2 }).state;
-    st2 = reduceTrainEvent(st2, { type: 'SPEC_RESULT', eventId: 's2', atMs: 1001, pr: 402, headSha: c2.headSha, outcome: 'pass', mergedChecksMinutes: 10 }).state;
+    st2 = reduceTrainEvent(st2, { type: 'SPEC_RESULT', eventId: 's2', atMs: 1001, pr: 402, headSha: c2.headSha, workerPidGroupId: st2.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 10 }).state;
     st2 = reduceTrainEvent(st2, { type: 'START_LANDING_CAS', eventId: 's3', atMs: 1002, pr: 402, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c2 }).state;
     const newBase = deterministicGitSha('ext-base-1');
     const newTree = deterministicGitSha('ext-tree-1');
@@ -492,13 +499,13 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     const c1 = makeCandidate({ pr: 501 });
     const c2 = makeCandidate({ pr: 502 });
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'b1', atMs: 1000, candidate: c1 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'b2', atMs: 1001, pr: 501, headSha: c1.headSha, outcome: 'pass', mergedChecksMinutes: 25 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'b2', atMs: 1001, pr: 501, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 25 }).state;
     st = reduceTrainEvent(st, { type: 'HEAD_MOVED', eventId: 'b3', atMs: 1002, pr: 501, newHeadSha: deterministicGitSha('h501-v2') }).state;
     expect(st.sustainedComputeBreachSlots).toBe(1);
     expect(st.halted).toBe(false);
 
     st = reduceTrainEvent(st, { type: 'ENQUEUE_PR', eventId: 'b4', atMs: 1003, candidate: c2 }).state;
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'b5', atMs: 1004, pr: 502, headSha: c2.headSha, outcome: 'pass', mergedChecksMinutes: 25 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'b5', atMs: 1004, pr: 502, headSha: c2.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 25 }).state;
     st = reduceTrainEvent(st, { type: 'BASE_MOVED_EXTERNAL', eventId: 'b6', atMs: 1005, newBaseSha: deterministicGitSha('b2'), newBaseTreeSha: deterministicGitSha('t2') }).state;
     expect(st.sustainedComputeBreachSlots).toBe(2);
     expect(st.halted).toBe(true);
@@ -518,12 +525,12 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     expect(st.heldDependencies.map((h) => h.pr)).toEqual([604]);
 
     // Slot 1 fails -> Slot 0 preserved, Slot 2 rebuilt directly on Slot 0
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f5', atMs: 1004, pr: 602, headSha: c2.headSha, outcome: 'fail', mergedChecksMinutes: 5 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f5', atMs: 1004, pr: 602, headSha: c2.headSha, workerPidGroupId: st.activeSlots[1].workerPidGroupId, outcome: 'fail', mergedChecksMinutes: 5 }).state;
     expect(st.activeSlots.map((s) => s.pr)).toEqual([601, 603]);
     expect(st.activeSlots[1].binding.orderedAncestors.map((a) => a.pr)).toEqual([601]);
 
     // Land PR 601 -> wakes dependent PR 604 exactly once
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f6', atMs: 1005, pr: 601, headSha: c1.headSha, outcome: 'pass', mergedChecksMinutes: 8 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f6', atMs: 1005, pr: 601, headSha: c1.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 8 }).state;
     st = reduceTrainEvent(st, { type: 'START_LANDING_CAS', eventId: 'f7', atMs: 1006, pr: 601, writerId: WRITER, liveBaseSha: BASE_SHA, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c1 }).state;
     const op = st.writerLock.pendingOp!;
     st = reduceTrainEvent(st, {
@@ -535,11 +542,11 @@ describe('deterministic reducer: CAS, reroot, freeze/duplicate-writer, release s
     expect(st.activeSlots.map((s) => s.pr)).toEqual([603, 604]);
 
     // Duplicate eventId ignored idempotently
-    const dup = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f6', atMs: 1008, pr: 603, headSha: c3.headSha, outcome: 'fail', mergedChecksMinutes: 99 });
+    const dup = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f6', atMs: 1008, pr: 603, headSha: c3.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'fail', mergedChecksMinutes: 99 });
     expect(dup.state.activeSlots.map((s) => s.pr)).toEqual([603, 604]);
 
     // Landed tree mismatch immediately freezes train
-    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f9', atMs: 1009, pr: 603, headSha: c3.headSha, outcome: 'pass', mergedChecksMinutes: 8 }).state;
+    st = reduceTrainEvent(st, { type: 'SPEC_RESULT', eventId: 'f9', atMs: 1009, pr: 603, headSha: c3.headSha, workerPidGroupId: st.activeSlots[0].workerPidGroupId, outcome: 'pass', mergedChecksMinutes: 8 }).state;
     st = reduceTrainEvent(st, {
       type: 'START_LANDING_CAS', eventId: 'f10', atMs: 1010, pr: 603, writerId: WRITER,
       liveBaseSha: st.currentBaseSha, liveWorkflowEnvDigest: WF_DIGEST, liveCandidate: c3,
@@ -566,6 +573,22 @@ describe('2x2 factorial attribution, 6-field live shadow receipt, and fail-close
     expect(m1.wastedComputeRatio).toBeNull();
     expect(m1.coldStartWasteCapBreached).toBe(true);
     expect(m1.effectiveCapBreached).toBe(true);
+
+    // 35%-50% churn band must clamp depth downward only, never increase depth 1 -> 2 before cleanLandingsToRecover=3
+    const throttledState: TrainState = {
+      ...makeState({ configuredMaxDepth: 3, cleanLandingsToRecover: 3 }),
+      effectiveDepth: 1,
+      consecutiveCleanLandings: 2,
+      rollingWindow: [
+        { seq: 1, pr: 1, kind: 'evicted_failed', mergedChecksMinutes: 5, speculativeDepth: 2 },
+        { seq: 2, pr: 2, kind: 'evicted_failed', mergedChecksMinutes: 5, speculativeDepth: 2 },
+        { seq: 3, pr: 3, kind: 'landed', mergedChecksMinutes: 50, speculativeDepth: 1 },
+        { seq: 4, pr: 4, kind: 'landed', mergedChecksMinutes: 50, speculativeDepth: 1 },
+      ],
+    };
+    const ctrl = evaluateDepthController(throttledState);
+    expect(ctrl.metrics.churnRate).toBe(0.5);
+    expect(ctrl.nextDepth).toBe(1);
   });
 
   test('2x2 factorial attribution preserves unrelaxed 1.05x ceiling and labels empty strata explicitly', () => {
@@ -616,7 +639,7 @@ describe('2x2 factorial attribution, 6-field live shadow receipt, and fail-close
   test('result-codes-train redacts secrets across command, cause, fix, env vars, stderr, and 0600 trace files', () => {
     const fakePat = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
     const customSecret = 'super-secret-custom-runtime-val-987654';
-    const urlCred = 'https://alice:hunter2secret@example.com/repo.git';
+    const urlCred = ['https://', 'alice', ':', 'hunter2secret', '@example.com/repo.git'].join('');
     const testEnv: NodeJS.ProcessEnv = { ...process.env, CUSTOM_API_TOKEN: customSecret };
 
     const cmd = `gstack-merge-train shadow --token=${fakePat} --repo ${urlCred} -H 'Authorization: Bearer mybearertoken999' MY_TOKEN=${customSecret}\r\nINJECTED`;

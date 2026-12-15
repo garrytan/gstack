@@ -66,7 +66,7 @@ export function evaluateDepthController(state: TrainState): {
     return { nextDepth: Math.max(1, current - 1) as TrainDepth, reason: 'consecutive_churn_invalidations', metrics, shouldHaltSustained: false };
   }
   if (metrics.churnRate > state.config.churnThrottleDepth2Rate && metrics.totalEvents >= 2) {
-    const capped = Math.min(2, maxD) as TrainDepth;
+    const capped = Math.min(current, 2, maxD) as TrainDepth;
     return { nextDepth: capped, reason: capped < current ? 'churn_rate_above_35pct' : null, metrics, shouldHaltSustained: false };
   }
   if (current < maxD && state.consecutiveCleanLandings >= state.config.cleanLandingsToRecover) {
