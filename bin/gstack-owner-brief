@@ -24,6 +24,7 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import {
   formatApprovalCard,
+  scanCardSecrets,
   validateWireCard,
   type ApprovalCardOutput,
   type ApprovalCardSurface,
@@ -73,22 +74,30 @@ function parseFlags(args: string[], valueFlags: readonly string[], boolFlags: re
   return { values, bools };
 }
 
-function readStdinBounded(maxBytes: number): { ok: true; text: string } | { ok: false; message: string } {
+const EAGAIN_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+function readFdBounded(fd: number, maxBytes: number, label: string): { ok: true; text: string } | { ok: false; message: string } {
   const chunks: Buffer[] = [];
   const buf = Buffer.allocUnsafe(64 * 1024);
   let total = 0;
+  let eagainRetries = 0;
   for (;;) {
     let n = 0;
     try {
-      n = fs.readSync(0, buf, 0, buf.length, null);
+      n = fs.readSync(fd, buf, 0, buf.length, null);
+      eagainRetries = 0;
     } catch (e: any) {
-      if (e?.code === 'EAGAIN') continue;
+      if (e?.code === 'EAGAIN') {
+        if (++eagainRetries > 2000) return { ok: false, message: `timed out reading ${label}` };
+        Atomics.wait(EAGAIN_WAIT, 0, 0, 5);
+        continue;
+      }
       if (e?.code === 'EOF') break;
-      return { ok: false, message: `failed to read stdin: ${e?.code ?? e?.message}` };
+      return { ok: false, message: `failed to read ${label}: ${e?.code ?? e?.message}` };
     }
     if (n === 0) break;
     total += n;
-    if (total > maxBytes) return { ok: false, message: `stdin input exceeds ${maxBytes} bytes limit` };
+    if (total > maxBytes) return { ok: false, message: `${label} exceeds ${maxBytes} bytes limit` };
     chunks.push(Buffer.from(buf.subarray(0, n)));
   }
   return { ok: true, text: Buffer.concat(chunks, total).toString('utf8') };
@@ -97,18 +106,25 @@ function readStdinBounded(maxBytes: number): { ok: true; text: string } | { ok: 
 function readCardInput(inPath: string): { ok: true; raw: unknown } | { ok: false; message: string } {
   let text: string;
   if (inPath === '-') {
-    const s = readStdinBounded(MAX_INPUT_BYTES);
+    const s = readFdBounded(0, MAX_INPUT_BYTES, 'stdin input');
     if (!s.ok) return s;
     text = s.text;
   } else {
     const resolved = path.resolve(inPath);
     if (!fs.existsSync(resolved)) return { ok: false, message: `input file not found: ${inPath}` };
+    let fd: number | undefined;
     try {
-      const st = fs.statSync(resolved);
-      if (st.size > MAX_INPUT_BYTES) return { ok: false, message: `input file exceeds ${MAX_INPUT_BYTES} bytes limit` };
-      text = fs.readFileSync(resolved, 'utf8');
+      fd = fs.openSync(resolved, 'r');
+      const st = fs.fstatSync(fd);
+      if (st.isDirectory()) return { ok: false, message: `input path is a directory: ${inPath}` };
+      if (st.isFile() && st.size > MAX_INPUT_BYTES) return { ok: false, message: `input file exceeds ${MAX_INPUT_BYTES} bytes limit` };
+      const s = readFdBounded(fd, MAX_INPUT_BYTES, 'input file');
+      if (!s.ok) return s;
+      text = s.text;
     } catch (e: any) {
       return { ok: false, message: `failed to read input file: ${e?.code ?? e?.message}` };
+    } finally {
+      if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
     }
   }
   try {
@@ -155,6 +171,15 @@ function runCard(rest: string[]): number {
   if (!loaded.ok) { process.stderr.write(`gstack-owner-brief card: ${loaded.message}\n`); return EXIT.usage; }
 
   if (wireMode) {
+    if (loaded.raw && typeof loaded.raw === 'object' && !Array.isArray(loaded.raw)) {
+      const wireSurface = (loaded.raw as Record<string, unknown>).surface;
+      if (wireSurface !== undefined && wireSurface !== surface) {
+        const msg = `wire payload surface "${String(wireSurface)}" does not match --surface "${surface}"`;
+        if (json) process.stdout.write(JSON.stringify({ ok: false, mode: 'wire', code: 'APPROVAL_CARD_INVALID', message: msg, issues: [msg], warnings: [] }) + '\n');
+        process.stderr.write(resultLine('gstack-owner-brief card', 'APPROVAL_CARD_INVALID', msg) + '\n');
+        return EXIT.fail;
+      }
+    }
     const res = validateWireCard(loaded.raw, { surface });
     if (!res.ok) {
       if (json) process.stdout.write(JSON.stringify({ ok: false, mode: 'wire', code: res.code, message: res.message, issues: res.issues, warnings: res.warnings }) + '\n');
@@ -184,6 +209,7 @@ function runCard(rest: string[]): number {
   const res = formatApprovalCard(input, {
     write: !validateOnly,
     overflowDir: parsed.values['--overflow-dir'],
+    materializeHint: '--overflow-dir <dir> (without --validate)',
   });
   if (!res.ok) {
     if (json) process.stdout.write(JSON.stringify({ ok: false, code: res.code, message: res.message, issues: res.issues }) + '\n');
@@ -252,14 +278,22 @@ function main(argv: string[]): number {
     const brief = renderCaptainBrief(loaded.inputs, { outDir: path.resolve(out), captainName: parsed.values['--captain-name'] });
     const reopens = brief.pending && brief.willReopen.length > 0;
     const held = reopens && !parsed.bools.has('--allow-reopen');
-    if (hasWrite && !held) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
 
     let code: number = EXIT.ok;
     let cards: ApprovalCardOutput[] = [];
     let overflowFiles: string[] = [];
     let cardRefused: string | undefined;
 
-    if (json && brief.pending && brief.missing.length === 0 && !held) {
+    if (json && !held) {
+      const briefSec = scanCardSecrets([['brief', brief.text]]);
+      if (!briefSec.ok) {
+        cardRefused = briefSec.code;
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', briefSec.code, briefSec.message) + '\n');
+        code = EXIT.fail;
+      }
+    }
+
+    if (json && !cardRefused && brief.pending && brief.missing.length === 0 && !held) {
       const cardRes = projectCaptainBriefCard(loaded.inputs, brief, {
         outDir: path.resolve(out),
         surface: (surfaceArg as ApprovalCardSurface | undefined) ?? 'captain',
@@ -275,6 +309,9 @@ function main(argv: string[]): number {
       }
     }
 
+    const secretBlocked = cardRefused === 'APPROVAL_CARD_SECRET';
+    if (hasWrite && !held && !secretBlocked) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
+
     if (json) {
       process.stdout.write(JSON.stringify({
         run: loaded.inputs.gate.run,
@@ -285,11 +322,11 @@ function main(argv: string[]): number {
         missing: brief.missing,
         will_reopen: brief.willReopen,
         ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : cardRefused ? { refused: cardRefused } : {}),
-        brief: held ? null : brief.text,
+        brief: held || secretBlocked ? null : brief.text,
         cards,
         overflow_files: overflowFiles,
       }) + '\n');
-    } else if (!held) process.stdout.write(brief.text);
+    } else if (!held && !secretBlocked) process.stdout.write(brief.text);
 
     if (reopens) {
       process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');

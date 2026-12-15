@@ -1116,7 +1116,7 @@ verbatim and writes the former long report to `review-record.md`.
 On Capy, `gstack-owner-brief render --captain --out <dir> --json` stays read-only
 (writing overflow files only with `--write`) and returns `cards[]` alongside the
 Markdown brief: one single-tap ELI10 `p1` card whose buttons emit whole-gate
-replies (`rec`, `as-is`, `as-is except p1d`, `as-is except p1e`) and whose
+replies (`rec`, `as-is`, `p1d`, `p1e`) and whose
 `cards[]` array is empty on held, answered, or incomplete gates. For freeform
 Captain, `/review`, or `/gstack-ship` cards — and for read-only fleet sweeps of
 rendered wire payloads — run `gstack-owner-brief card --in <json|-> --surface captain|crew [--overflow-dir <dir>] [--validate] [--wire] [--json]`:

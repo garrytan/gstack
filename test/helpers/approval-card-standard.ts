@@ -28,6 +28,7 @@ import {
 } from '../../lib/approval-card';
 import { buildRow } from '../../lib/approval-record';
 import { parseReply, type GateEli5, type GateList } from '../../lib/gate-list';
+import { gateChoiceId, resolveGateReply } from '../../lib/owner-brief-choice';
 import { generateAskUserFormat } from '../../scripts/resolvers/preamble/generate-ask-user-format';
 import { HOST_PATHS, type TemplateContext } from '../../scripts/resolvers/types';
 
@@ -530,22 +531,29 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
     expect(res.card.options.map(o => [o.label, o.token])).toEqual([
       ['Approve + fixes', 'rec'],
       ['Approve as-is', 'as-is'],
-      ['Rerun review', 'as-is except p1d'],
-      ['Reject plan', 'as-is except p1e'],
+      ['Rerun review', 'p1d'],
+      ['Reject plan', 'p1e'],
     ]);
     expect(res.card.context).toContain('Includes 20 gate items');
     expect(res.card.context).toContain('cards-7f2a: A2');
     expect(res.card.context).not.toContain('gate_rev');
     expect(res.card.context).not.toContain(gate.run);
-    expect(validateWireCard(res.card, { surface: 'captain' }).ok).toBe(true);
+    // 20 gate items overflow in read-only mode (needs_write: true, unmaterialized preview)
+    expect(res.card.overflowed).toBe(true);
+    expect(res.card.needs_write).toBe(true);
+    expect(res.card.context).not.toContain('Supporting detail attached (');
+    expect(validateWireCard(res.card, { surface: 'captain' }).ok).toBe(false);
 
     for (const opt of res.card.options) {
       const parsed = parseReply(opt.token!, gate);
       expect(parsed.valid, `token ${opt.token}`).toBe(true);
       expect(parsed.pending, `pending for ${opt.token}`).toEqual([]);
     }
-    expect(parseReply('as-is except p1d', gate).choices.find(c => c.id === 'p1')?.chosen).toBe('d');
-    expect(parseReply('as-is except p1e', gate).choices.find(c => c.id === 'p1')?.chosen).toBe('e');
+    // Standalone p1d/p1e resolve ONLY p1 without fabricating decisions for unanswered items
+    const p1d = parseReply('p1d', gate);
+    expect(p1d.choices).toEqual([{ id: 'p1', chosen: 'd', kind: 'approval', how: 'override' }]);
+    const p1e = parseReply('p1e', gate);
+    expect(p1e.choices).toEqual([{ id: 'p1', chosen: 'e', kind: 'approval', how: 'override' }]);
   });
 
   test('clips >80-char plan title at word boundary and emits 3 buttons when p1 recommends as-is', () => {
@@ -565,10 +573,208 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
     expect(res.card.title.endsWith('…')).toBe(true);
     expect(res.card.options.map(o => [o.label, o.token])).toEqual([
       ['Approve plan', 'rec'],
-      ['Rerun review', 'as-is except p1d'],
-      ['Reject plan', 'as-is except p1e'],
+      ['Rerun review', 'p1d'],
+      ['Reject plan', 'p1e'],
     ]);
     expect(validateWireCard(res.card, { surface: 'crew' }).ok).toBe(true);
+  });
+
+  test('includes kind=auto Critical findings + carried choices with exact letteredItems alignment for resolveGateReply', () => {
+    const gate: GateList = {
+      schema_version: 1,
+      run: 'my-feature-abcdef-20261215190000',
+      gate_rev: 2,
+      rec_hash_v: 2,
+      items: [
+        {
+          id: 'd1',
+          title: 'Fix SQL injection in export query [f1]',
+          kind: 'auto',
+          recommended: 'a',
+          options: [
+            { key: 'a', text: 'apply the Critical fix', changes_plan: true },
+            { key: 'b', text: 'defer Critical fix to backlog', changes_plan: false },
+          ],
+        },
+        {
+          id: 'uc1',
+          title: 'Keep retry cap at 3 attempts [c1]',
+          kind: 'approval',
+          recommended: 'a',
+          carried: { chosen: 'b', from: 'my-feature-abcdef-20261215190000', gate_rev: 1 },
+          options: [
+            { key: 'a', text: 'keep retry cap at 3', changes_plan: false },
+            { key: 'b', text: 'raise retry cap to 5', changes_plan: true },
+          ],
+        },
+        {
+          id: 'p1',
+          title: 'Plan approval',
+          kind: 'approval',
+          recommended: 'b',
+          options: [
+            { key: 'a', text: 'approve as-is', changes_plan: false },
+            { key: 'b', text: 'approve with the recommended changes', changes_plan: true },
+            { key: 'c', text: 'ask questions' },
+            { key: 'd', text: 'rerun review' },
+            { key: 'e', text: 'reject plan' },
+          ],
+        },
+      ],
+    };
+    const cid = gateChoiceId(gate);
+    const res = projectGateToSingleCard({
+      gate,
+      title: 'Export query hardening',
+      costSentence: 'Cost so far: spent 0.12, worst case 0.48 (cap 10.00, headroom 9.52, 2 host attempt(s) unknown and counted at reservation; 4 reviewer attempt(s)). Taking every recommendation reopens up to ceo, eng: at most +0.36 more.',
+      urgent: '## URGENT (outside this plan)\n\n- Critical token leak in legacy webhook endpoint.',
+      choiceId: cid,
+      surface: 'captain',
+      write: false,
+    });
+    expect(res.ok, !res.ok ? res.message : '').toBe(true);
+    if (!res.ok) return;
+    expect(res.card.context).toContain('URGENT (outside this plan):');
+    expect(res.card.context).toContain('Critical token leak in legacy webhook endpoint');
+    expect(res.card.context).toContain('A) Fix SQL injection in export query');
+    expect(res.card.context).toContain('B) Keep retry cap at 3 attempts');
+    // Carried choice b is listed first as B1 (not raw recommended a)
+    expect(res.card.context).toContain('1) raise retry cap to 5; 2) keep retry cap at 3 (B1 = carried forward');
+    // Full gateCostSentence added-spend estimate is NOT truncated
+    expect(res.card.context).toContain('at most +0.36 more');
+    expect(res.card.context).toContain('Approving as-is adds no extra review reopen spend');
+    // Typing "<choiceId>: A2" overrides d1 to d1b — matching A in the card
+    const resolvedA = resolveGateReply(`${cid}: A2`, gate, {}, cid);
+    expect(resolvedA.ok && resolvedA.reply).toBe('rec except d1b');
+    const resolvedB = resolveGateReply(`${cid}: B2`, gate, {}, cid);
+    expect(resolvedB.ok && resolvedB.reply).toBe('rec except uc1a');
+    expect(validateWireCard(res.card, { surface: 'captain' }).ok).toBe(true);
+  });
+
+  test('handles short/custom runId embedded in choiceId and generic English runId without false positives', () => {
+    for (const runId of ['ui-craft', 'plan']) {
+      const gate: GateList = {
+        schema_version: 1,
+        run: runId,
+        gate_rev: 1,
+        rec_hash_v: 2,
+        items: [
+          {
+            id: 'p1',
+            title: 'Plan approval',
+            kind: 'approval',
+            recommended: 'a',
+            options: [
+              { key: 'a', text: 'approve as-is', changes_plan: false },
+              { key: 'c', text: 'ask questions' },
+              { key: 'd', text: 'rerun review' },
+              { key: 'e', text: 'reject plan' },
+            ],
+          },
+        ],
+      };
+      const cid = gateChoiceId(gate);
+      const res = projectGateToSingleCard({ gate, title: 'Polish settings flow', choiceId: cid, surface: 'captain', write: false });
+      expect(res.ok, `runId=${runId}: ${!res.ok ? res.message : ''}`).toBe(true);
+    }
+    // Still catches an explicit bare runId leak outside choiceId
+    const leaked = detectInternalShorthand('Internal run ui-craft leaked outside choice id ui-craft-db10', { runId: 'ui-craft', choiceId: 'ui-craft-db10' });
+    expect(leaked.errors.some(e => e.includes('ui-craft'))).toBe(true);
+    const clean = detectInternalShorthand('Reply with ui-craft-db10: A2 to override.', { runId: 'ui-craft', choiceId: 'ui-craft-db10' });
+    expect(clean.errors).toEqual([]);
+  });
+
+  test('security, non-string types, Markdown fixpoint, shorthand-before-overflow, and wire invariants hold', () => {
+    const fakeKey = 'sk_' + 'live_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4';
+
+    // Non-string fields return APPROVAL_CARD_INVALID instead of throwing TypeError
+    const badWire = validateWireCard({ title: 123, key: 456, context: 789, options: [{ label: 1, does: 2 }], recommended: 0 } as unknown);
+    expect(badWire.ok).toBe(false);
+    if (!badWire.ok) expect(badWire.code).toBe('APPROVAL_CARD_INVALID');
+
+    const badDetail = formatApprovalCard({ ...sampleInput(), supporting_detail: 123 as unknown as string });
+    expect(badDetail.ok).toBe(false);
+    if (!badDetail.ok) expect(badDetail.code).toBe('APPROVAL_CARD_INVALID');
+
+    // Secret scanning covers options[].token (format & wire) and files[] (wire)
+    const tokenSecret = formatApprovalCard(sampleInput({
+      options: [sampleOption({ label: 'Ship lean', token: fakeKey }), sampleOption({ label: 'Hold work' })],
+    }));
+    expect(tokenSecret.ok).toBe(false);
+    if (!tokenSecret.ok) expect(tokenSecret.code).toBe('APPROVAL_CARD_SECRET');
+
+    const validCard = formatApprovalCard(sampleInput());
+    expect(validCard.ok).toBe(true);
+    if (!validCard.ok) return;
+    const wireTokenSecret = validateWireCard({
+      ...validCard.card,
+      options: validCard.card.options.map((o, i) => (i === 0 ? { ...o, token: fakeKey } : o)),
+    }, { surface: 'captain' });
+    expect(wireTokenSecret.ok).toBe(false);
+    if (!wireTokenSecret.ok) expect(wireTokenSecret.code).toBe('APPROVAL_CARD_SECRET');
+
+    const wireFileSecret = validateWireCard({ ...validCard.card, files: [`/tmp/${fakeKey}.md`] }, { surface: 'captain' });
+    expect(wireFileSecret.ok).toBe(false);
+    if (!wireFileSecret.ok) expect(wireFileSecret.code).toBe('APPROVAL_CARD_SECRET');
+
+    // Markdown gate-token bypass, post-strip duplicates, empty-after-strip labels, and fake ✅ con are rejected
+    for (const badOpts of [
+      [sampleOption({ label: '**do it**' }), sampleOption({ label: 'Hold work' })],
+      [sampleOption({ label: '**Hold**' }), sampleOption({ label: 'Hold' })],
+      [sampleOption({ label: '![](/x.png)' }), sampleOption({ label: 'Hold work' })],
+      [sampleOption({ label: 'Ship lean', con: '✅ None' }), sampleOption({ label: 'Hold work' })],
+    ]) {
+      const r = formatApprovalCard(sampleInput({ options: badOpts }));
+      expect(r.ok).toBe(false);
+    }
+
+    // Fixpoint stripMarkdownPlain handles nested emphasis and double-backtick code spans so roundtrip passes validateWireCard
+    const nestedMd = formatApprovalCard(sampleInput({
+      options: [
+        sampleOption({ label: 'Ship lean', accomplishes: 'Ship ``v1`` and **a *b* c** cleanly' }),
+        sampleOption({ label: 'Hold work' }),
+      ],
+    }));
+    expect(nestedMd.ok, !nestedMd.ok ? nestedMd.message : '').toBe(true);
+    if (nestedMd.ok) {
+      expect(nestedMd.card.options[0]!.does).not.toContain('**');
+      expect(nestedMd.card.options[0]!.does).not.toContain('`');
+      expect(validateWireCard(nestedMd.card, { surface: 'captain' }).ok).toBe(true);
+    }
+
+    // validateWireCard rejects gate-reply labels, Markdown labels, and dangling attachment pointer with files: []
+    const wireGateLbl = validateWireCard({
+      ...validCard.card,
+      options: validCard.card.options.map((o, i) => (i === 0 ? { ...o, label: 'do it' } : o)),
+    }, { surface: 'captain' });
+    expect(wireGateLbl.ok).toBe(false);
+
+    const wireDangling = validateWireCard({
+      ...validCard.card,
+      context: `${validCard.card.context}\n\n_Supporting detail attached (foo-abcdefgh-details.md); all option costs, risks, reversibility, and consequences stay inline above._`,
+      files: [],
+    }, { surface: 'captain' });
+    expect(wireDangling.ok).toBe(false);
+
+    // No orphan overflow file written when overflowed supporting_detail leaks gate_rev; clean overflow uses alphaHash8 (no hex warning)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-card-orphan-'));
+    try {
+      const bigLeak = 'Context paragraph explaining migration invariants. '.repeat(90) + ' leaked gate_rev here';
+      const refused = formatApprovalCard(sampleInput({ supporting_detail: bigLeak }), { write: true, overflowDir: tmpDir });
+      expect(refused.ok).toBe(false);
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+
+      const bigClean = 'Context paragraph explaining migration invariants. '.repeat(90);
+      const written = formatApprovalCard(sampleInput({ supporting_detail: bigClean }), { write: true, overflowDir: tmpDir });
+      expect(written.ok, !written.ok ? written.message : '').toBe(true);
+      if (written.ok) {
+        expect(written.card.files).toHaveLength(1);
+        expect(written.card.warnings.some(w => w.includes('possible raw commit/hash token'))).toBe(false);
+        expect(validateWireCard(written.card, { surface: 'captain' }).ok).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 }

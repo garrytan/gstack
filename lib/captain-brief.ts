@@ -177,12 +177,14 @@ export function projectCaptainBriefCard(
     gate: inputs.gate,
     title: brief.title,
     costSentence: brief.cost || undefined,
+    urgent: brief.urgent || undefined,
     eli5: brief.eli5,
     choiceId: brief.choiceId,
     surface: o.surface ?? 'captain',
     prior,
     write: o.write,
     overflowDir: o.write ? path.resolve(o.outDir) : undefined,
+    materializeHint: '--write',
     processEnv: o.processEnv,
   });
 }

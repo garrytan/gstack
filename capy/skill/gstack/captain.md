@@ -156,7 +156,7 @@ gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain nam
 
 With `--json`, `render --captain` stays read-only (writes overflow detail files only with `--write`) and returns both
 the Markdown brief and `cards[]`: **one single-tap ELI10 `p1` card** whose buttons emit whole-gate replies
-(`rec`, `as-is`, `as-is except p1d`, `as-is except p1e`) bound to `gate_rev`, `rec_hash`, and `choice_id` (typing a
+(`rec`, `as-is`, `p1d`, `p1e`) bound to `gate_rev`, `rec_hash`, and `choice_id` (typing a
 custom answer handles questions or per-item overrides like `<choice_id>: A2`). Without `--json`, it prints the
 phone-readable brief: header, `### Day one`, `### What it won't do yet`, `### ELI5`, the four plan sections,
 `### What we need from you` (multi-line ELI10 choice blocks closed by "do it"), `### Cost`, and the relaying-agent

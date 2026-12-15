@@ -287,7 +287,7 @@ describe('gstack-owner-brief card CLI', () => {
     expect(noDir.status).toBe(1);
     expect(noDir.stderr).toContain('APPROVAL_CARD_INVALID');
 
-    // --validate never writes to disk even when --overflow-dir is provided
+    // --validate never writes to disk even when --overflow-dir is provided, and names the valid card CLI remediation flag
     const ovfDir = path.join(base, 'overflow');
     const val = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', ovfDir, '--validate', '--json'], {
       env,
@@ -298,6 +298,8 @@ describe('gstack-owner-brief card CLI', () => {
     expect(valJson.overflowed).toBe(true);
     expect(valJson.needs_write).toBe(true);
     expect(valJson.files).toEqual([]);
+    expect(valJson.warnings.some((w: string) => w.includes('--overflow-dir <dir>'))).toBe(true);
+    expect(valJson.warnings.some((w: string) => w.includes('--write --overflow-dir'))).toBe(false);
     expect(fs.existsSync(ovfDir)).toBe(false);
 
     // Formatting with explicit --overflow-dir writes the 0o600 file in 0o700 dir and keeps all option tradeoffs inline
@@ -313,15 +315,19 @@ describe('gstack-owner-brief card CLI', () => {
     if (process.platform !== 'win32') {
       expect(fs.statSync(ovfDir).mode & 0o777).toBe(0o700);
       expect(fs.statSync(wrJson.files[0]).mode & 0o777).toBe(0o600);
-      // Symlinked --overflow-dir must be refused
+      // Symlinked --overflow-dir AND <symlink>/existing-subdir must both be refused
+      const subTarget = path.join(ovfDir, 'existing-sub');
+      fs.mkdirSync(subTarget, { recursive: true });
       const linkDir = path.join(base, 'sym-overflow');
       fs.symlinkSync(ovfDir, linkDir);
-      const symRes = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', linkDir, '--json'], {
-        env,
-        input: JSON.stringify(ovfCard),
-      });
-      expect(symRes.status).toBe(1);
-      expect(symRes.stderr).toContain('APPROVAL_CARD_INVALID');
+      for (const candidate of [linkDir, path.join(linkDir, 'existing-sub')]) {
+        const symRes = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--overflow-dir', candidate, '--json'], {
+          env,
+          input: JSON.stringify(ovfCard),
+        });
+        expect(symRes.status, candidate).toBe(1);
+        expect(symRes.stderr, candidate).toContain('APPROVAL_CARD_INVALID');
+      }
     }
 
     // Secret in supporting_detail refuses with APPROVAL_CARD_SECRET and writes zero files
@@ -357,27 +363,31 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     const roJson = JSON.parse(ro.stdout);
     expect(roJson.cards).toHaveLength(1);
     const card = roJson.cards[0];
-    expect(validateWireCard(card, { surface: 'captain' }).ok).toBe(true);
+    // Read-only overflow is explicitly unmaterialized (fails wire audit until --write runs, and recommends valid --write flag)
+    expect(validateWireCard(card, { surface: 'captain' }).ok).toBe(false);
     expect(card.overflowed).toBe(true);
     expect(card.files).toEqual([]);
     expect(card.needs_write).toBe(true);
+    expect(card.warnings.some((w: string) => w.includes('rerun with --write to materialize'))).toBe(true);
     expect(card.overflow_content).toContain('Decision note 20');
     expect(card.overflow_content).toContain('Approval choice 35');
 
-    // 2. With --write, overflow file and captain-brief.md are written inside out
+    // 2. With --write, overflow file and captain-brief.md are written inside out, and materialized card passes wire audit cleanly
     const wr = runBun(OWNER_BRIEF, ['render', '--captain', '--out', out, '--json', '--write'], { cwd: base, env });
     expect(wr.status, wr.stderr).toBe(0);
     const wrJson = JSON.parse(wr.stdout);
     expect(wrJson.overflow_files).toHaveLength(1);
     expect(wrJson.cards[0].needs_write).toBe(false);
+    expect(wrJson.cards[0].warnings.some((w: string) => w.includes('possible raw commit/hash token'))).toBe(false);
+    expect(validateWireCard(wrJson.cards[0], { surface: 'captain' }).ok).toBe(true);
     expect(fs.existsSync(wrJson.overflow_files[0])).toBe(true);
 
-    // 3. Every single-tap button token resolves ALL 7 approval items cleanly via gstack-autoplan answer (never GATE_PENDING!)
+    // 3. Every single-tap button token resolves cleanly via gstack-autoplan answer (never GATE_PENDING!)
     const expectedOutcomes: Record<string, RegExp> = {
       'rec': /^AMEND_PENDING: 35 accepted change\(s\)/m,
       'as-is': /^APPROVED: gate_rev=1/m,
-      'as-is except p1d': /^REOPENED:/m,
-      'as-is except p1e': /^REJECTED:/m,
+      'p1d': /^REOPENED:/m,
+      'p1e': /^REJECTED:/m,
     };
     for (const opt of card.options) {
       const copy = path.join(base, `run-${opt.token.replace(/\s+/g, '_')}`);
@@ -448,6 +458,124 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     const ans = runBun(OWNER_BRIEF, ['render', '--captain', '--out', ansDir, '--json'], { env });
     expect(ans.status, ans.stderr).toBe(0);
     expect(JSON.parse(ans.stdout).cards).toEqual([]);
+  });
+
+  test('render --captain --json --write leaks nothing on APPROVAL_CARD_SECRET and surfaces urgent findings + crew surface', () => {
+    const base = mkTmp('gstack-card-sec-urgent-');
+    const env = isoEnv(base);
+    const syntheticKey = ['sk', 'live', '99ZyXwVuTsRqPoNmLkJiHgFeDcBa0987654321'].join('_');
+    const secPlan = FULL_PLAN.replace('Every large account export currently fails and forces manual CSV pulls.', `Every large account export fails; token ${syntheticKey}.`);
+    const secDir = makeAutoplanGateDir(path.join(base, 'sec'), { planText: secPlan });
+    const secRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', secDir, '--json', '--write'], { env });
+    expect(secRes.status).toBe(1);
+    expect(secRes.stderr).toContain('APPROVAL_CARD_SECRET');
+    const secJson = JSON.parse(secRes.stdout);
+    expect(secJson.refused).toBe('APPROVAL_CARD_SECRET');
+    expect(secJson.brief).toBeNull();
+    expect(secJson.cards).toEqual([]);
+    expect(secRes.stdout).not.toContain(syntheticKey);
+    expect(fs.existsSync(path.join(secDir, 'captain-brief.md'))).toBe(false);
+
+    // Urgent finding surfaces inline on cards[0], --surface crew omits key, invalid --surface exits 2
+    const urgDir = makeAutoplanGateDir(path.join(base, 'urg'));
+    fs.writeFileSync(path.join(urgDir, 'findings.jsonl'), JSON.stringify({
+      schema_version: 1, id: 'f-urg-1', phase: 'ceo', voice: 'native', round: 1, severity: 'Critical',
+      title: 'Unauthenticated admin reset endpoint exposed', urgent: true, outside_plan: true,
+    }) + '\n');
+    const crewRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', urgDir, '--surface', 'crew', '--json'], { env });
+    expect(crewRes.status, crewRes.stderr).toBe(0);
+    const crewJson = JSON.parse(crewRes.stdout);
+    expect(crewJson.cards).toHaveLength(1);
+    expect(crewJson.cards[0].key).toBeUndefined();
+    expect(crewJson.cards[0].context).toContain('URGENT (outside this plan):');
+    expect(crewJson.cards[0].context).toContain('Unauthenticated admin reset endpoint exposed');
+
+    const badSurf = runBun(OWNER_BRIEF, ['render', '--captain', '--out', urgDir, '--surface', 'bogus', '--json'], { env });
+    expect(badSurf.status).toBe(2);
+  });
+
+  test('standalone p1d/p1e tokens do not poison decisions.jsonl or trigger amend_pending on prior changes', () => {
+    const base = mkTmp('gstack-card-p1de-');
+    const env = isoEnv(base);
+    initGitFixture(base, env);
+    const out = makeAutoplanGateDir(base, { extraApprovals: 2 });
+
+    // Record a prior plan-changing override on uc1 before tapping Rerun review (p1d)
+    const p1dCopy = path.join(base, 'p1d-run');
+    fs.cpSync(out, p1dCopy, { recursive: true });
+    const partial = runBun(AUTOPLAN, [
+      'answer', '--out', p1dCopy, '--gate-rev', '1', '--reply', 'uc1b',
+      '--by', 'agent:fixture', '--owner-reply', 'uc1b',
+    ], { cwd: base, env });
+    expect(partial.status, partial.stderr).toBe(0);
+    expect(partial.stdout).toContain('GATE_PENDING:');
+
+    const rerun = runBun(AUTOPLAN, [
+      'answer', '--out', p1dCopy, '--gate-rev', '1', '--reply', 'p1d',
+      '--by', 'agent:fixture', '--owner-reply', 'Rerun review',
+    ], { cwd: base, env });
+    expect(rerun.status, rerun.stderr).toBe(0);
+    expect(rerun.stdout).toMatch(/^REOPENED:/m);
+    expect(rerun.stdout).not.toContain('AMEND_PENDING');
+    const runState = JSON.parse(fs.readFileSync(path.join(p1dCopy, 'run.json'), 'utf8'));
+    expect(runState.status).not.toBe('amend_pending');
+    const decRows = fs.readFileSync(path.join(p1dCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    // uc2 was NEVER answered and must stay pending (never falsely settled for gate_rev 2 carry-forward)
+    expect(decRows.find((r: any) => r.label === 'UC2')?.status).toBe('pending');
+
+    // Reject plan (p1e) records ONLY p1 and leaves uc1/uc2 pending
+    const p1eCopy = path.join(base, 'p1e-run');
+    fs.cpSync(out, p1eCopy, { recursive: true });
+    const rej = runBun(AUTOPLAN, [
+      'answer', '--out', p1eCopy, '--gate-rev', '1', '--reply', 'p1e',
+      '--by', 'agent:fixture', '--owner-reply', 'Reject plan',
+    ], { cwd: base, env });
+    expect(rej.status, rej.stderr).toBe(0);
+    expect(rej.stdout).toMatch(/^REJECTED:/m);
+    const rejRows = fs.readFileSync(path.join(p1eCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(rejRows.find((r: any) => r.label === 'UC1')?.status).toBe('pending');
+    expect(rejRows.find((r: any) => r.label === 'UC2')?.status).toBe('pending');
+    expect(rejRows.find((r: any) => r.label === 'P1')?.chosen).toBe('e');
+  });
+
+  test('card CLI --wire rejects surface mismatch, prints text modes, and bounds >1 MiB FIFO input', () => {
+    const base = mkTmp('gstack-card-cli-modes-');
+    const env = isoEnv(base);
+    const cardPath = path.join(base, 'card.json');
+    fs.writeFileSync(cardPath, JSON.stringify(sampleCard()));
+
+    // Non-JSON text format & --validate outputs
+    const textFmt = runBun(OWNER_BRIEF, ['card', '--in', cardPath, '--surface', 'captain'], { env });
+    expect(textFmt.status, textFmt.stderr).toBe(0);
+    expect(textFmt.stdout).toContain('CARD_ID:');
+    expect(textFmt.stdout).toContain('OPTIONS:');
+
+    const textVal = runBun(OWNER_BRIEF, ['card', '--in', cardPath, '--surface', 'captain', '--validate'], { env });
+    expect(textVal.status, textVal.stderr).toBe(0);
+    expect(textVal.stdout).toContain('CARD_VALID: card_id=');
+
+    // Format to wire JSON, verify text --wire ok, and reject mismatched payload.surface vs --surface
+    const fmt = runBun(OWNER_BRIEF, ['card', '--in', cardPath, '--surface', 'captain', '--json'], { env });
+    expect(fmt.status, fmt.stderr).toBe(0);
+    const wireText = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--wire'], { env, input: fmt.stdout });
+    expect(wireText.status, wireText.stderr).toBe(0);
+    expect(wireText.stdout).toContain('CARD_VALID: mode=wire surface=captain');
+
+    const wireMismatch = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'crew', '--wire', '--json'], { env, input: fmt.stdout });
+    expect(wireMismatch.status).toBe(1);
+    expect(wireMismatch.stderr).toContain('does not match --surface "crew"');
+
+    // Non-regular FIFO input >1 MiB is rejected cleanly by readFdBounded without OOM
+    if (process.platform !== 'win32') {
+      const fifo = path.join(base, 'big.fifo');
+      const mk = spawnSync('mkfifo', [fifo], { encoding: 'utf8', timeout: 5_000 });
+      expect(mk.status).toBe(0);
+      const writer = Bun.spawn(['bash', '-c', `head -c 1150000 /dev/zero | tr '\\0' 'a' > "$1"`, '--', fifo], { stdout: 'ignore', stderr: 'ignore' });
+      const fifoRes = runBun(OWNER_BRIEF, ['card', '--in', fifo, '--surface', 'captain', '--json'], { env });
+      try { writer.kill(); } catch { /* ignore */ }
+      expect(fifoRes.status).toBe(2);
+      expect(fifoRes.stderr).toContain('exceeds 1048576 bytes limit');
+    }
   });
 
   test('runtime bin/gstack-skill-start capy-asks emits ELI10 card guidance under GSTACK_CAPY=1', () => {
