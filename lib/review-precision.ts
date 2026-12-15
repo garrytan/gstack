@@ -1272,10 +1272,16 @@ function isUnambiguousRevExpr(rev: string): boolean {
 }
 
 const VALID_REMOTE_HOST_RE = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)$/;
+const AT_HOST_TAIL_RE = /(?:^|\/)@(?:localhost(?=$|[/:?#\\])|\[[0-9a-fA-F:]+\]|[^/]*[.:])/i;
+
+function isBareSingleLabelHost(rawHost: string): boolean {
+  const lower = rawHost.toLowerCase();
+  return !lower.includes('.') && !lower.startsWith('[') && lower !== 'localhost';
+}
 
 export function extractRemoteHost(remoteUrl: string): string {
   let trimmed = remoteUrl.trim();
-  if (!trimmed) return 'local';
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return 'local';
   while (/^[a-z0-9+.-]+::/i.test(trimmed)) {
     if (/^(?:ext|fd)::/i.test(trimmed)) return 'local';
     trimmed = trimmed.replace(/^[a-z0-9+.-]+::/i, '');
@@ -1287,6 +1293,17 @@ export function extractRemoteHost(remoteUrl: string): string {
     const delimIdx = afterScheme.search(/[/?#\\]/);
     const rawAuthority = delimIdx >= 0 ? afterScheme.slice(0, delimIdx) : afterScheme;
     const rawRemainder = delimIdx >= 0 ? afterScheme.slice(delimIdx) : '';
+    if (!rawAuthority) return 'local';
+    const atInAuth = rawAuthority.lastIndexOf('@');
+    const rawHostPort = atInAuth >= 0 ? rawAuthority.slice(atInAuth + 1) : rawAuthority;
+    if (!rawHostPort || rawHostPort.endsWith(':')) return 'local';
+    const rawHost = rawHostPort.startsWith('[')
+      ? (() => {
+          const close = rawHostPort.indexOf(']');
+          return close > 0 ? rawHostPort.slice(0, close + 1) : '';
+        })()
+      : rawHostPort.split(':', 1)[0] ?? '';
+    if (!rawHost) return 'local';
     try {
       const parsed = new URL(trimmed);
       const host = parsed.hostname;
@@ -1296,15 +1313,12 @@ export function extractRemoteHost(remoteUrl: string): string {
         if (rawRemainder.includes('\\') && rawRemainder.lastIndexOf('@') > rawRemainder.indexOf('\\')) {
           return 'local';
         }
-        const atInAuth = rawAuthority.lastIndexOf('@');
         if (parsed.password || (atInAuth >= 0 && rawAuthority.slice(0, atInAuth).includes(':'))) {
           return 'local';
         }
-        if (rawAuthority.endsWith(':')) return 'local';
-        if (/[^/]@/.test(parsed.pathname)) return 'local';
-        if ((atInAuth >= 0 || parsed.port) && /\/@[^/]*[.:]/.test(parsed.pathname)) return 'local';
-        const isSingleLabel = !host.includes('.') && !host.startsWith('[') && host !== 'localhost';
-        if (isSingleLabel) return 'local';
+        if (/[^/]@/.test(parsed.pathname) || AT_HOST_TAIL_RE.test(parsed.pathname)) return 'local';
+        if (isBareSingleLabelHost(rawHost)) return 'local';
+        if (!rawHost.startsWith('[') && rawHost.toLowerCase() !== host) return 'local';
       }
       return host;
     } catch {
@@ -1316,7 +1330,11 @@ export function extractRemoteHost(remoteUrl: string): string {
     if (scp) {
       const host = scp[2]!;
       const rest = scp[3]!;
-      if (!/@[^/]*:/.test(rest) && !/[^/]@/.test(rest)) return host;
+      if (rest.includes('@')) {
+        if (/@[^/]*:/.test(rest) || /[^/]@/.test(rest) || AT_HOST_TAIL_RE.test(rest)) return 'local';
+        if (isBareSingleLabelHost(host)) return 'local';
+      }
+      return host;
     }
   }
   return 'local';
