@@ -40,7 +40,7 @@ import { treeMismatch } from './checks/lanes';
 /** What `clear` records when a remote_gate receipt from a stamp-only predecessor tree is accepted for the head (the pregate.json shape, lib/headless-artifacts.ts). */
 export type StampOnlySubstitution = PregateReceiptSubstitution;
 
-export type SubstitutionResult = { substitution: StampOnlySubstitution } | { problem: string; fix: string };
+export type SubstitutionResult = { substitution: StampOnlySubstitution } | { problem: string; fix: string; refused?: 'ISOLATION_UNSUPPORTED' };
 
 /** A git object id as the remote gate and bin/gstack-wtree print it: nothing symbolic (`HEAD^{tree}`) or option-shaped reaches git. */
 const OBJECT_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
@@ -76,7 +76,7 @@ export function baseMismatchFix(repoRoot: string, base: string, recorded: string
  * problem (opening with the same tree-mismatch clause `remoteReportProblem`
  * prints) with the fix.
  */
-export function substituteStampOnlyTree(repoRoot: string, base: string, gatedTree: string, headTree: string, opts: { allowRepoCommands?: boolean; head?: string } = {}): SubstitutionResult {
+export function substituteStampOnlyTree(repoRoot: string, base: string, gatedTree: string, headTree: string, opts: { allowRepoCommands?: boolean; head?: string; isolated?: boolean } = {}): SubstitutionResult {
   const short = (t: string) => t.slice(0, 12);
   const mismatch = treeMismatch(gatedTree, headTree);
   const rerun = `rerun the remote gate on tree ${short(headTree)} and pass its output with --receipt, or run gstack-pregate --stage tests --remote --spend-cap <usd> --allow-repo-commands`;
@@ -106,7 +106,14 @@ export function substituteStampOnlyTree(repoRoot: string, base: string, gatedTre
   if (inventory === null) return { problem: `${mismatch}; git diff-tree ${short(gatedTree)} ${short(headTree)} failed`, fix: rerun };
   // release_tool reruns on a commit (it stages a worktree), so only on pregate.json's head and only when that commit is the recorded tree.
   const headCommit = opts.head && OBJECT_ID.test(opts.head) && git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${opts.head}^{tree}`]) === headTree ? opts.head : null;
-  const regen = regenerateReleaseOutputs({ repoRoot, files: classifyFiles(repoRoot, parseUnifiedDiff(diff), gatedTree, headTree, loaded.policy, versionRel, oldV, newV), head: headCommit ?? '', policy: loaded.policy, version: newV, run: !!opts.allowRepoCommands && !!headCommit });
+  const regen = regenerateReleaseOutputs({ repoRoot, files: classifyFiles(repoRoot, parseUnifiedDiff(diff), gatedTree, headTree, loaded.policy, versionRel, oldV, newV), head: headCommit ?? '', policy: loaded.policy, version: newV, run: !opts.isolated && !!opts.allowRepoCommands && !!headCommit });
+  if (opts.isolated && opts.allowRepoCommands && regen.pending.length) {
+    return {
+      refused: 'ISOLATION_UNSUPPORTED',
+      problem: `${mismatch}; stamp-only substitution would run release_tool (${loaded.policy.release_tool}) for ${regen.pending.join(', ')}, which cannot run inside the read-only isolated sandbox`,
+      fix: `rerun without --isolate-tests to run release_tool, or ${rerun}`,
+    };
+  }
   const notRerun = !opts.allowRepoCommands ? 'release_tool reruns only under --allow-repo-commands: rerun this clear with it to accept the output release_tool regenerates byte for byte' : `release_tool not rerun: pregate.json's head ${(opts.head ?? 'none').slice(0, 12)} is not a commit at tree ${short(headTree)}`;
   const files = regen.files.map(f => regen.pending.includes(f.path) ? { ...f, residual: `${f.residual}; ${notRerun}` } : f);
   if (!files.length) return { problem: `${mismatch}; the trees differ but git diff produced no file entry to classify`, fix: rerun };

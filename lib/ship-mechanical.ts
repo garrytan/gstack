@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isGatePath } from './review-depth';
+import type { IsolationConfig } from './pregate/isolation';
 import { isRegistryUnavailable, loadRegistryFromBase, runRegen } from './regen';
 import { comparePath, type PatchSides } from './ship-patch';
 import { matchesAny } from './ship-policy';
@@ -24,7 +25,7 @@ import { sidecarLine } from './ship-sidecar';
 import { gitPath } from './git-path';
 
 export interface MechanicalRefusal { path: string; reason: string }
-export interface MechanicalInput { sides?: PatchSides; base: string; candidates: readonly string[]; declared: readonly MechanicalConstant[] }
+export interface MechanicalInput { sides?: PatchSides; base: string; candidates: readonly string[]; declared: readonly MechanicalConstant[]; isolation?: IsolationConfig }
 const SIDES = ['reviewedBase', 'reviewed', 'currentBase', 'current'] as const;
 type Side = typeof SIDES[number];
 
@@ -119,7 +120,7 @@ export function mechanicalPaths(cwd: string, i: MechanicalInput): { proven: Reco
   const named = (p: string, cs: readonly MechanicalConstant[]) => entries.filter(e => cs.some(c => c.regen.includes(e.id)) && matchesAny(e.outputs, p));
   const claimed = goldens.filter(p => named(p, i.declared).length);
   const ids = [...new Set(claimed.flatMap(p => named(p, [...retaken.keys()]).map(e => e.id)))];
-  const results = ids.length && claimed.some(p => !gate(p)) ? runRegen({ repoRoot: cwd, registry, mode: 'check', only: ids, prove: claimed }).results : [];
+  const results = ids.length && claimed.some(p => !gate(p)) ? runRegen({ repoRoot: cwd, registry, mode: 'check', only: ids, prove: claimed, ...(i.isolation ? { isolation: i.isolation } : {}) }).results : [];
   for (const p of claimed) {
     const by = named(p, [...retaken.keys()]);
     if (!by.length) { refuse(p, 'its constant is not a proven retake'); continue; }

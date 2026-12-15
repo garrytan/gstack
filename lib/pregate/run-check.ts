@@ -20,6 +20,7 @@ import { normalizeRemoteUrl } from '../../crew/lib/ship-queue-train-record';
 import { REMOTE_GATE_LANE } from './checks/lanes';
 import { canDispatch } from './workflows';
 import { PREGATE_CONFIG_PATH, isConfigUnavailable, loadConfigFromBase, loadConfigFromHead } from './config';
+import { isolatedTmpParent, resolveIsolationMode, type IsolationConfig } from './isolation';
 import type { RunCheck } from './index';
 
 /**
@@ -92,7 +93,7 @@ export function onlyBaseMoved(root: string, o: { merge: string; head: string; ba
  * recorded unverified only once the base shows it has none. `policy: 'head'` reads the branch's profiles instead, only
  * for gstack-ship-preflight --simulate, a dry run that records and clears nothing.
  */
-export function buildRunCheck(root: string, lane: string | null, allowRepoCommands: boolean, base = resolveBaseBranch(root), policy: 'base' | 'head' = 'base'): RunCheck | { error: string; profiled?: boolean } {
+export function buildRunCheck(root: string, lane: string | null, allowRepoCommands: boolean, base = resolveBaseBranch(root), policy: 'base' | 'head' = 'base', isolation?: IsolationConfig): RunCheck | { error: string; profiled?: boolean } {
   const loaded = policy === 'head' ? loadConfigFromHead(root) : loadConfigFromBase(root, base);
   if (isConfigUnavailable(loaded)) return { error: `the base branch's ${PREGATE_CONFIG_PATH} is unreadable (${loaded.detail}); run profiles come only from the base`, profiled: true };
   if (loaded.errors.length) return { error: `the base branch's ${PREGATE_CONFIG_PATH} is invalid: ${loaded.errors.map(e => `${e.path}: ${e.message}`).join('; ')}`, profiled: true };
@@ -112,10 +113,16 @@ export function buildRunCheck(root: string, lane: string | null, allowRepoComman
       if (!allowRepoCommands) return { error: 'the inventory command is a pin-file command; pass --allow-repo-commands' };
       const at = () => { const fp = wtreeFingerprint({ cwd: root }); return 'tree' in fp ? fp.tree : null; };
       if (at() !== tree) return { error: `the working tree is not pregate.json's tree ${tree.slice(0, 12)}; the inventory must list that tree's gate files` };
-      const dir = selected && fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pregate-skipped-'));
+      const isoMode = isolation?.enabled ? { ok: true as const, enabled: true as const } : resolveIsolationMode(false, process.env);
+      if (!isoMode.ok) return { error: `${isoMode.code}: ${isoMode.detail}` };
+      const dir = selected && fs.mkdtempSync(path.join(isoMode.enabled ? isolatedTmpParent() : os.tmpdir(), 'gstack-pregate-skipped-'));
       try {
-        if (dir) fs.writeFileSync(path.join(dir, 'selected.txt'), selected!.map(f => `${f}\n`).join(''));
-        const listed = runInventory(command, root, dir ? { PREGATE_FILES_FILE: path.join(dir, 'selected.txt') } : undefined);
+        if (dir) {
+          const selectedFile = path.join(dir, 'selected.txt');
+          fs.writeFileSync(selectedFile, selected!.map(f => `${f}\n`).join(''));
+          if (isoMode.enabled) { fs.chmodSync(dir, 0o755); fs.chmodSync(selectedFile, 0o644); }
+        }
+        const listed = runInventory(command, root, dir ? { PREGATE_FILES_FILE: path.join(dir, 'selected.txt') } : undefined, isolation);
         if (at() !== tree) return { error: `the working tree changed while ${command} ran` };
         return listed;
       } finally {

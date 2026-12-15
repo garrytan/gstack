@@ -35,13 +35,14 @@ import { lanesOnlyHeadPolicy } from './pregate/head-policy';
 import { finishPlan, recordFinishPlan } from './plan-record';
 import { PREPUSH_CHECK_IDS } from './pregate/index';
 import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-title';
+import { ISOLATION_ENV_VAR, ISOLATION_LABEL, IsolationAbortError, resolveAndPreflightIsolation, resolveIsolationMode, type IsolationConfig } from './pregate/isolation';
 import { buildRunCheck } from './pregate/run-check';
 import { parseGitHost, readHostFlag } from './git-host';
 import { gitPath } from './git-path';
 import { receiptReviewAtHead } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
 import { isWtreeCachePath } from './wtree-cache';
-import { bin, binAsync, carryLane, carryNoneLines, evidenceExempt, firstLine, flagReader, fragmentPath, git, laneLine, lanes, mappedLanes, openReadyReviewNumber, openReviewBody, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
+import { bin, binAsync, carryLane, carryNoneLines, classifyPregateVerdict, evidenceExempt, firstLine, flagReader, fragmentPath, git, laneLine, lanes, mappedLanes, openReadyReviewNumber, openReviewBody, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, sh, shipPolicy, short, stampedFiles, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid } from './ship-bin-common';
 
 export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (ship/SKILL.md)
 
@@ -56,8 +57,10 @@ export const RELEASE_HELP = `gstack-ship-release — /ship Steps 12 and 15-17 (s
   push --branch <branch-name> [--gate-open <n>] [--gate-open-approved] [--host github|gitlab] [--early [--base <base>]] [--step-timeout <s>]
       Step 17: branch, gate, sealed and pre-push guards, idempotency check, git push -u;
       --early (the Phase 2 push before review, so CI runs beside it) also runs pregate's secrets scan on the commits first
-  accept --base <base> --lane <label>=<command>... [--wait <s>] [--step-timeout <s>]
+  accept --base <base> --lane <label>=<command>... [--wait <s>] [--step-timeout <s>] [--isolate-tests]
       Wait for final-tree CI (default 170 seconds), carry mapped lanes, check freshness and rerun pregate.
+
+--isolate-tests (finish, accept, push): opt-in Linux unshare/setpriv sandbox (or GSTACK_PREGATE_ISOLATE=1); fails closed if unavailable (refuses finish --build with ISOLATION_UNSUPPORTED)
 
 --step-timeout <s> (finish, accept, push): the whole gstack-pregate run's budget, 1 to 86400; unset, the base .gstack/pregate.json
   step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out
@@ -248,7 +251,7 @@ function harnessRepin(cwd: string, from: string, to: string, p: string): boolean
  */
 type Routed = Record<'behavior' | 'docs' | 'metadata' | 'tests' | 'base' | 'context' | 'bounded' | 'mechanical' | 'sidecar' | 'ruled' | 'excluded', string[]>;
 type ReviewedBase = { commit: string; parent: boolean };
-type RouteOpts = { docsRechecked: boolean; contextReviewed?: string; audited: Record<string, string | null> | null; bookkeeping: readonly string[]; mechanical: readonly MechanicalConstant[]; testCode: readonly string[]; excluded: readonly string[]; reviewExclude: boolean; riskPaths: readonly string[]; baseRelease?: string[] };
+type RouteOpts = { docsRechecked: boolean; contextReviewed?: string; audited: Record<string, string | null> | null; bookkeeping: readonly string[]; mechanical: readonly MechanicalConstant[]; testCode: readonly string[]; excluded: readonly string[]; reviewExclude: boolean; riskPaths: readonly string[]; baseRelease?: string[]; isolation?: IsolationConfig };
 
 /**
  * The --reviewed-base commit: one on the base, or a landed stack parent (GST-1399). A child reviewed against its parent
@@ -349,7 +352,13 @@ function route(cwd: string, base: string, reviewed: string, reviewedBase: Review
   const gated = new Set([...(gateEditedPaths(cwd, reviewed, now, by.tests.filter(p => !onlyShipped.has(p) && !baseSide.has(p))) ?? by.tests), ...(gateEditedPaths(cwd, sides?.currentBase ?? reviewed, now, shippedTests) ?? shippedTests)]);
   by.behavior.push(...by.tests.filter(p => gated.has(p)));
   by.tests = by.tests.filter(p => !gated.has(p));
-  const mech = mechanicalPaths(cwd, { sides, base, candidates: parent ? [] : [...by.behavior, ...by.tests, ...by.docs], declared: opts.mechanical });
+  let mech: ReturnType<typeof mechanicalPaths>;
+  try {
+    mech = mechanicalPaths(cwd, { sides, base, candidates: parent ? [] : [...by.behavior, ...by.tests, ...by.docs], declared: opts.mechanical, ...(opts.isolation ? { isolation: opts.isolation } : {}) });
+  } catch (e: unknown) {
+    if (e instanceof IsolationAbortError) { r.stop(`${e.code}: ${e.detail}`); return null; }
+    throw e;
+  }
   by.mechanical = Object.keys(mech.proven).sort();
   for (const k of ['behavior', 'tests', 'docs'] as const) by[k] = by[k].filter(p => !Object.hasOwn(mech.proven, p));
   const bounded = boundedPaths(cwd, { sides, reviewed, now, base: baseRef, candidates: parent ? [] : by.behavior, audited: opts.audited, bookkeeping: opts.bookkeeping });
@@ -532,6 +541,15 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   const r = new Report();
   const list = lanes(argv) as { label: string; command: string }[];
   if (flag('--review-loop-exception') !== undefined) return r.stop('--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an edit after the review bound is behavior, so keep it and run /gstack-ship again, or the lane\'s Captain rules it a note (docs/ship-policy.md#ruled-edits)');
+  const isoMode = resolveIsolationMode(has('--isolate-tests'), process.env);
+  if (!isoMode.ok) return r.stop(`${isoMode.code}: ${isoMode.detail}; fix: ${isoMode.fix}`);
+  if (isoMode.enabled && all('--build').length) {
+    return r.stop('ISOLATION_UNSUPPORTED: finish --build runs in-place mutating repo commands that cannot run inside the read-only isolated sandbox; rerun without --build or without --isolate-tests');
+  }
+  const iso = isoMode.enabled ? resolveAndPreflightIsolation(true, process.env, { repoRoot: cwd }) : isoMode;
+  if (!iso.ok) return r.stop(`${iso.code}: ${iso.detail}; fix: ${iso.fix}`);
+  const isoConfig = iso.enabled && 'config' in iso ? iso.config : undefined;
+  const isoEnv = iso.enabled ? { ...process.env, [ISOLATION_ENV_VAR]: '1' } : undefined;
   const policy = shipPolicy(cwd, base);
   if (!commitRelease(cwd, releasePaths(policy, cwd, 'HEAD', base), flag('--trailer'), r)) return r;
   for (const cmd of all('--build')) {
@@ -552,19 +570,19 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   const reviewedBase = reviewedBaseArg === undefined ? undefined : reviewedBaseCommit(cwd, `origin/${base.replace(/^origin\//, '')}`, reviewedBaseArg, [...releasePaths(policy, cwd, flag('--reviewed-tree')!, base, true).map(p => `:(top,exclude,literal)${p}`), ...fragments], r);
   if (reviewedBase === null) return r;
   const baseRelease = reviewedBase?.parent ? releasePaths(policy, cwd, git(cwd, ['merge-base', `origin/${base.replace(/^origin\//, '')}`, 'HEAD']).stdout.trim(), base, true) : undefined;
-  const routed = route(cwd, base, flag('--reviewed-tree')!, reviewedBase, release, { docsRechecked: has('--docs-rechecked'), contextReviewed: flag('--context-reviewed'), audited, bookkeeping, mechanical, testCode: globs('test_code'), excluded: [...globs('review_exclude_paths'), ...forbidden], reviewExclude: globs('review_exclude_paths').length > 0, riskPaths: Array.isArray(policy?.review?.risk_paths) ? policy!.review.risk_paths.filter((g: unknown): g is string => typeof g === 'string') : [], baseRelease }, r);
+  const routed = route(cwd, base, flag('--reviewed-tree')!, reviewedBase, release, { docsRechecked: has('--docs-rechecked'), contextReviewed: flag('--context-reviewed'), audited, bookkeeping, mechanical, testCode: globs('test_code'), excluded: [...globs('review_exclude_paths'), ...forbidden], reviewExclude: globs('review_exclude_paths').length > 0, riskPaths: Array.isArray(policy?.review?.risk_paths) ? policy!.review.risk_paths.filter((g: unknown): g is string => typeof g === 'string') : [], baseRelease, ...(isoConfig ? { isolation: isoConfig } : {}) }, r);
   if (!routed) return r;
   if (!docsFresh(cwd, base, flag('--docs-post')!, [...routed.base, ...routed.context, ...routed.mechanical, ...routed.excluded, ...stampedFiles(policy, cwd, flag('--reviewed-tree')!, base)], routed.ruled, all('--docs-requested'), flag('--docs-result'), reviewedBase?.parent ? reviewedBase.commit : undefined, globs('test_code'), r)) return r;
   if (!list.length && !has('--no-lanes-approved')) return r.stop('no test lanes: require Step 5\'s explicit untested-scope approval (rerun with --no-lanes-approved) or run Steps 5-15');
   const allow = evidenceExempt(release).join(',');
-  const check = (l: { label: string; command: string }) => bin(cwd, 'gstack-evidence', ['check', '--label', l.label, '--expect-cmd', l.command, '--max-age', '24', '--allow-paths', allow], 60_000).stdout;
+  const check = (l: { label: string; command: string }) => bin(cwd, 'gstack-evidence', ['check', ...(iso.enabled ? ['--isolate-tests'] : []), '--label', l.label, '--expect-cmd', l.command, '--max-age', '24', '--allow-paths', allow], 60_000).stdout;
   const mapped = mappedLanes(cwd, base, list);
   const deferred: string[] = [];
   for (const l of list) {
     let e = check(l);
     if (!/EVIDENCE: FRESH/.test(e)) {
       const m = mapped.get(l.label);
-      const res = m ? await carryLane(cwd, base, l) : (await runLanes(cwd, [l], Infinity, { base }))[0]!;
+      const res = m ? await carryLane(cwd, base, l, undefined, { isolateTests: iso.enabled }) : (await runLanes(cwd, [l], Infinity, { base, isolateTests: iso.enabled }))[0]!;
       if (m && !res.carried && !res.remoteGate) {
         r.add(`EVIDENCE: DEFERRED label=${l.label} (${short([res.carryNone ?? 'not carried'], 1).slice(0, 160)}): CI at the pushed head carries it in accept`);
         deferred.push(l.label);
@@ -587,25 +605,25 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     const out = where.path;
     const stepTimeout = flag('--step-timeout');
     const step = stepBudget(cwd, base, stepTimeout);
-    const pg = await binAsync(cwd, 'gstack-pregate', ['--allow-repo-commands', '--base', base, '--stage', 'preflight', '--out', out, ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024 });
+    const pg = await binAsync(cwd, 'gstack-pregate', ['--allow-repo-commands', ...(iso.enabled ? ['--isolate-tests'] : []), '--base', base, '--stage', 'preflight', '--out', out, ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024, ...(isoEnv ? { env: isoEnv } : {}) });
     if (pg.timedOut) { const t = pregateTimeLimit("finish's pregate preflight on the stamped tree", step, pg, base, 'rerun finish', false); r.add(t.line); return r.stop(t.stop); }
-    const verdict = /^PREGATE: (.+?) tree=/m.exec(pg.stdout + pg.stderr)?.[1] ?? `unreadable (exit ${pg.status})`;
+    const { verdict, blocking } = classifyPregateVerdict(pg, { isolated: iso.enabled });
     r.add(`PREGATE: preflight ${verdict} on the stamped tree (the tests stage runs in accept, carried from CI)`);
-    if (!/^(pass|warn)/.test(verdict)) return r.stop(`pregate preflight ${verdict} on the stamped tree: fix it, then rerun finish`);
-    return r.next(`Step 16 stage 5, then Step 17's guard block and gstack-ship-release push; then gstack-ship-release accept --base ${base} ${laneArgs} carries ${deferred.join(', ')} from CI at the pushed head`);
+    if (blocking || !/^(pass|warn)/.test(verdict)) return r.stop(`pregate preflight ${verdict} on the stamped tree: fix it, then rerun finish`);
+    return r.next(`Step 16 stage 5, then Step 17's guard block and gstack-ship-release push; then gstack-ship-release accept --base ${base}${iso.enabled ? ' --isolate-tests' : ''} ${laneArgs} carries ${deferred.join(', ')} from CI at the pushed head`);
   }
-  const v = bin(cwd, 'gstack-pregate', ['verify', '--base', base], 60_000);
+  const v = bin(cwd, 'gstack-pregate', ['verify', ...(iso.enabled ? ['--isolate-tests'] : []), '--base', base], 60_000);
   if (v.status === 0) r.add('PREGATE: verify ok on the stamped tree');
   else {
     const policy = lanesOnlyHeadPolicy(cwd, base);
     if (policy.line) r.add(policy.line);
     const stepTimeout = flag('--step-timeout');
     const step = stepBudget(cwd, base, stepTimeout);
-    const pg = await binAsync(cwd, 'gstack-pregate', ['--allow-repo-commands', '--base', base, ...(policy.head ? ['--policy-from', 'head'] : []), ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024 });
+    const pg = await binAsync(cwd, 'gstack-pregate', ['--allow-repo-commands', ...(iso.enabled ? ['--isolate-tests'] : []), '--base', base, ...(policy.head ? ['--policy-from', 'head'] : []), ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024, ...(isoEnv ? { env: isoEnv } : {}) });
     if (pg.timedOut) { const t = pregateTimeLimit("finish's pregate on the stamped tree", step, pg, base, 'rerun finish'); r.add(t.line); return r.stop(t.stop); }
-    const verdict = /^PREGATE: (.+?) tree=/m.exec(pg.stdout + pg.stderr)?.[1] ?? `unreadable (exit ${pg.status})`;
+    const { verdict, blocking } = classifyPregateVerdict(pg, { isolated: iso.enabled });
     r.add(`PREGATE: ${verdict} (rerun on the stamped tree)`);
-    if (!/^(pass|warn|requires-remote cleared)/.test(verdict)) return r.stop(`pregate ${verdict} on the stamped tree: fix it${/uncleared/.test(verdict) ? ', or gstack-pregate clear with the remote run URL' : ''}, then rerun finish`);
+    if (blocking || !/^(pass|warn|requires-remote cleared)/.test(verdict)) return r.stop(`pregate ${verdict} on the stamped tree: fix it${/uncleared/.test(verdict) ? ', or gstack-pregate clear with the remote run URL' : ''}, then rerun finish`);
   }
   return r.next(`Step 16 stage 5: paste these results and the two-line honesty inventory, then run Step 17's guard block and gstack-ship-release push`);
 }
@@ -625,9 +643,12 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   const remote = git(cwd, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], 120_000);
   if (remote.status !== 0) return r.stop(`cannot read origin/${branch} (${firstLine(remote.stderr)}): restore access, then rerun accept`);
   if (remote.stdout.split(/\s/)[0] !== head) return r.stop(`HEAD ${head.slice(0, 12)} is not origin/${branch}: run gstack-ship-release push first; accept carries only a run at the pushed head`);
+  const acceptIso = resolveAndPreflightIsolation(argv.includes('--isolate-tests'), process.env, { repoRoot: cwd });
+  if (!acceptIso.ok) return r.stop(`${acceptIso.code}: ${acceptIso.detail}; fix: ${acceptIso.fix}`);
+  const acceptIsoConfig = acceptIso.enabled ? acceptIso.config : undefined;
   const mapped = mappedLanes(cwd, base, list);
   if (!mapped.size) return r.stop(`no --lane command is a key of origin/${base}'s .gstack/pregate.json ship_lanes_from: nothing comes from CI, so finish runs every lane here`);
-  const runCheck = buildRunCheck(cwd, null, true, base);
+  const runCheck = buildRunCheck(cwd, null, true, base, 'base', acceptIsoConfig);
   if ('error' in runCheck) return r.stop(`run profiles unavailable (${runCheck.error}): carry needs them; fix it, or run the lanes here with gstack-ship-preflight --tests-only`);
   const waitS = Number(flag('--wait') ?? '170');
   if (!Number.isFinite(waitS) || waitS < 0 || waitS > 3600) return r.stop(`--wait ${flag('--wait')} is not 0-3600 seconds`);
@@ -645,14 +666,14 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   const exceptions: string[] = [];
   for (const l of list) {
     const m = mapped.get(l.label);
-    const res = m ? await carryLane(cwd, base, l, recordCi.seconds) : (await runLanes(cwd, [l], Infinity, { base }))[0]!;
+    const res = m ? await carryLane(cwd, base, l, recordCi.seconds, { isolateTests: acceptIso.enabled }) : (await runLanes(cwd, [l], Infinity, { base, isolateTests: acceptIso.enabled }))[0]!;
     for (const line of carryNoneLines(res)) r.add(line);
     if (m && !res.carried && !res.remoteGate) return r.stop(`lane ${l.label} was not carried from the green run (${short([res.carryNone ?? ''], 1).slice(0, 120)}): fix the cause, or run it here with gstack-ship-preflight --tests-only`);
     const ran = laneLine(res);
     r.add(ran.line);
     if (res.exception) { r.add(`TEST_LANE_EXCEPTION: ${res.exception}`); exceptions.push(res.exception); }
     if (!ran.ok) return r.stop(`lane ${l.label} failed or ran zero tests: Step 5 triage, then push and accept again`);
-    const e = bin(cwd, 'gstack-evidence', ['check', '--label', l.label, '--expect-cmd', l.command, '--max-age', '24'], 60_000).stdout;
+    const e = bin(cwd, 'gstack-evidence', ['check', ...(acceptIso.enabled ? ['--isolate-tests'] : []), '--label', l.label, '--expect-cmd', l.command, '--max-age', '24'], 60_000).stdout;
     const line = /^EVIDENCE: .*$/m.exec(e)?.[0] ?? `EVIDENCE: unreadable label=${l.label}`;
     r.add(line.replace(/ log=\S+/, ''));
     if (!/EVIDENCE: FRESH/.test(line)) return r.stop(`lane ${l.label} is not FRESH at the pushed head: Step 16 stage 4 recovery`);
@@ -661,10 +682,10 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   if (policy.line) r.add(policy.line);
   const stepTimeout = flag('--step-timeout');
   const step = stepBudget(cwd, base, stepTimeout);
-  const pg = await binAsync(cwd, 'gstack-pregate', ['--allow-repo-commands', '--base', base, ...(policy.head ? ['--policy-from', 'head'] : []), ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024 });
+  const pg = await binAsync(cwd, 'gstack-pregate', ['--allow-repo-commands', ...(acceptIso.enabled ? ['--isolate-tests'] : []), '--base', base, ...(policy.head ? ['--policy-from', 'head'] : []), ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024, ...(acceptIso.enabled ? { env: { ...process.env, [ISOLATION_ENV_VAR]: '1' } } : {}) });
   if (pg.timedOut) { const t = pregateTimeLimit("accept's pregate on the final tree", step, pg, base, 'rerun accept'); r.add(t.line); return r.stop(t.stop); }
   const out = pg.stdout + pg.stderr;
-  const verdict = /^PREGATE: (.+?) tree=/m.exec(out)?.[1] ?? `unreadable (exit ${pg.status})`;
+  const { verdict, blocking } = classifyPregateVerdict(pg, { isolated: acceptIso.enabled });
   const clip = (line: string, n: number) => (line.length > n ? `${line.slice(0, n)}…` : line);
   const carried = /^CI_CARRY: (?:accepted |none \().*$/m.exec(out)?.[0];
   const tests = /^PREGATE: tests (.+?) in ([\d.]+)s/m.exec(out);
@@ -672,7 +693,7 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
   else if (tests) r.add(`${carried ? clip(carried, 200) : 'CI_CARRY: none (the pregate policy declares no run_profiles)'}; the final pregate's tests stage ran here instead: tests ${tests[1]} in ${tests[2]}s (docs/pregate.md#accept-local-tests)`);
   for (const line of out.match(/^PREGATE_CLEAR_KEPT: .*$/gm) ?? []) r.add(clip(line, 240));
   r.add(`PREGATE: ${verdict} (final tree)`);
-  if (!/^(pass|warn|requires-remote cleared)/.test(verdict)) return r.stop(`pregate ${verdict} on the final tree: fix it, then rerun accept`);
+  if (blocking || !/^(pass|warn|requires-remote cleared)/.test(verdict)) return r.stop(`pregate ${verdict} on the final tree: fix it, then rerun accept`);
   return r.next(`Step 18: the receipt records ci_carried from the ledger${exceptions.length ? `; the PR body carries ${exceptions.map(e => JSON.stringify(`Test-lane exception: ${e}`)).join(' and ')} verbatim, one line each, or the receipt write refuses` : ''}`);
 }
 
@@ -681,21 +702,24 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
  * final, so a stale golden, a size ratchet or a type error fails here instead of a CI round. A pass recorded at HEAD's
  * exact tree by this step or by finish's preflight (both under .git, which no commit can carry) is reused, never rerun.
  */
-async function prepushGuards(cwd: string, branch: string, base: string | undefined, stepTimeout: string | undefined): Promise<{ line: string; stop?: string; code?: PushFailure }> {
+async function prepushGuards(cwd: string, branch: string, base: string | undefined, stepTimeout: string | undefined, isolateTests = false): Promise<{ line: string; stop?: string; code?: PushFailure }> {
+  const isoMode = resolveIsolationMode(isolateTests, process.env);
+  if (!isoMode.ok) return { line: `GUARDS: refused ${isoMode.code}`, stop: `${isoMode.code}: ${isoMode.detail}; fix: ${isoMode.fix}` };
   const [guards, preflight] = ['pregate-guards.json', 'pregate-finish-preflight.json'].map(n => gitPath(cwd, `gstack/${n}`));
   if (!guards!.ok || !preflight!.ok) return { line: 'GUARDS: not run (no git directory path for their record)', stop: `${[guards, preflight].map(g => (g!.ok ? '' : g!.error)).find(Boolean)}: rerun push` };
   const tree = git(cwd, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
   const out = guards!.path;
   for (const file of [out, preflight!.path]) {
-    let rec: { tree?: string; checks?: { id: string; status: string; detail?: string }[] };
+    let rec: { tree?: string; checks?: { id: string; status: string; detail?: string; inputs?: Record<string, string> }[] };
     try { rec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
     const rows = PREPUSH_CHECK_IDS.map(id => rec.checks?.find(c => c.id === id));
-    if (tree && rec.tree === tree && rows.every(row => row?.status === 'pass')) return { line: `GUARDS: pass (reused from ${path.basename(file)} at tree ${tree.slice(0, 12)}: ${rows.map(row => `${row!.id} ${row!.detail ?? 'pass'}`).join('; ')})` };
+    const isoOk = !isoMode.enabled || rows.every(row => row?.inputs?.isolation === ISOLATION_LABEL);
+    if (tree && rec.tree === tree && isoOk && rows.every(row => row?.status === 'pass')) return { line: `GUARDS: pass (reused from ${path.basename(file)} at tree ${tree.slice(0, 12)}: ${rows.map(row => `${row!.id} ${row!.detail ?? 'pass'}`).join('; ')})` };
   }
   fs.rmSync(out, { force: true });
   const policyBase = resolveBaseBranch(cwd, base);
   const step = stepBudget(cwd, policyBase, stepTimeout);
-  const pg = await binAsync(cwd, 'gstack-pregate', ['--stage', 'guards', '--allow-repo-commands', '--json', '--out', out, ...(base ? ['--base', base] : []), ...pregateStepTimeoutArgs(cwd, policyBase, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024 });
+  const pg = await binAsync(cwd, 'gstack-pregate', ['--stage', 'guards', '--allow-repo-commands', ...(isoMode.enabled ? ['--isolate-tests'] : []), '--json', '--out', out, ...(base ? ['--base', base] : []), ...pregateStepTimeoutArgs(cwd, policyBase, step, stepTimeout)], step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024, ...(isoMode.enabled ? { env: { ...process.env, [ISOLATION_ENV_VAR]: '1' } } : {}) });
   if (pg.timedOut) { const t = pregateTimeLimit("the pre-push guards' pregate", step, pg, policyBase, 'rerun push', false); return { line: t.line, stop: t.stop }; }
   let res: { status?: string; verdict?: string; tree?: string; code?: string; detail?: string; fix?: string; checks?: { id: string; status: string; detail?: string; fix?: string }[] } = {};
   try { res = JSON.parse(pg.stdout.trim().split('\n').pop() ?? ''); } catch { /* unreadable: stops below */ }
@@ -757,7 +781,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
     r.add(`SECRETS: ${verdict} (early push)`);
     if (scan.status !== 0 || !/^(pass|warn)/.test(verdict)) return refuse(`the secrets scan did not pass before the early push (${firstLine(scan.stderr) || verdict}): remove the finding from the commits, then rerun push --early`);
   }
-  const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'));
+  const guards = await prepushGuards(cwd, branch, flag('--base'), flag('--step-timeout'), has('--isolate-tests'));
   r.add(guards.line);
   if (guards.stop) return refuse(guards.stop, guards.code);
   const local = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();

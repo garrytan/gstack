@@ -18,6 +18,7 @@ import { gitToplevel, timeStop } from './ship-clock';
 import { withFileLock } from './spend-ledger';
 import { git } from './ship-bin-common';
 import { parsePregateJson, PREGATE_OUT_REL, verifyPregate } from './pregate';
+import { ISOLATION_ENV_VAR, resolveIsolationMode } from './pregate/isolation';
 
 export interface PhaseEntry { sha: string; cmd: string; state: 'running' | 'done' | 'failed'; pid?: number; started: string; ended?: string; exit?: number; log: string; lines?: string[]; pregate?: string }
 export interface Journal { schema_version: 1; phase: string; entries: PhaseEntry[]; failures?: PhaseEntry[] }
@@ -58,7 +59,11 @@ function writeJournal(file: string, j: Journal): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-function stepFivePin(cwd: string): string | undefined {
+function stepFivePin(cwd: string, env: NodeJS.ProcessEnv = process.env, cmd = ''): string | undefined {
+  const cmdEnvMatch = new RegExp(`(?:^|\\s)${ISOLATION_ENV_VAR}=(\\S+)`).exec(cmd);
+  const effectiveEnv = cmdEnvMatch ? { ...env, [ISOLATION_ENV_VAR]: cmdEnvMatch[1]!.replace(/^['"]|['"]$/g, '') } : env;
+  const isoMode = resolveIsolationMode(/(?:^|\s)--isolate-tests(?=\s|$)/.test(cmd), effectiveEnv);
+  if (!isoMode.ok) return;
   const root = gitToplevel(cwd);
   if (!root) return;
   const source = path.join(root, PREGATE_OUT_REL);
@@ -70,9 +75,9 @@ function stepFivePin(cwd: string): string | undefined {
   const refs = git(root, ['rev-parse', 'HEAD', `refs/remotes/origin/${match[1]}`]);
   const [head, base] = refs.stdout.trim().split('\n');
   if (refs.status !== 0 || head !== file.head || !base?.startsWith(match[2]!)) return;
-  const verified = verifyPregate(root, file);
+  const verified = verifyPregate(root, file, undefined, undefined, { requireIsolated: isoMode.enabled });
   if (!verified.ok && verified.code !== 'PREGATE_REMOTE_UNCLEARED') return;
-  return sha256(`${head}\n${base}\n${file.tree}\n${file.generated_at}`);
+  return sha256(`${head}\n${base}\n${file.tree}\n${file.generated_at}\n${isoMode.enabled ? 'isolated' : 'standard'}`);
 }
 
 function settle(e: PhaseEntry) {
@@ -162,7 +167,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     const k = `${i + 1}/${n}`;
     let e = j.entries[i];
     if (e?.state === 'done') {
-      if (phaseTwo && hasStepFive(e.lines) && (!e.pregate || e.pregate !== stepFivePin(o.cwd))) return stale();
+      if (phaseTwo && hasStepFive(e.lines) && (!e.pregate || e.pregate !== stepFivePin(o.cwd, o.env, cmd))) return stale();
       out.push(`RAN: ${k} exit=0 (done earlier)`, ...replayLines(e.lines ?? [])); continue;
     }
     if (!e || e.state === 'failed' || (e.state === 'running' && !alive(e.pid) && !fs.existsSync(`${e.log}.exit`))) {
@@ -183,7 +188,7 @@ export async function runPhase(o: RunOpts): Promise<PhaseOut> {
     }
     const { text, lines, code } = settle(e);
     const tested = phaseTwo && code === 0 && hasStepFive(lines);
-    if (tested) e.pregate = stepFivePin(o.cwd);
+    if (tested) e.pregate = stepFivePin(o.cwd, o.env, cmd);
     save();
     if (tested && !e.pregate) return stale();
     out.push(`RAN: ${k} exit=${code < 0 ? 'lost' : code}${code === 0 ? '' : ` log=${e.log}`}`, ...lines);

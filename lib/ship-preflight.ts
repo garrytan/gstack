@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { findCarry, laneMapping, mappingCoverage } from './ci-carry';
 import { defaultBaseBranch } from './default-base';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromHead } from './pregate/config';
+import { ISOLATION_ENV_VAR, resolveAndPreflightIsolation, resolveIsolationMode } from './pregate/isolation';
 import { canDispatch } from './pregate/workflows';
 import { buildRunCheck } from './pregate/run-check';
 import { reviewPlanTimeoutMs } from './review-collect';
@@ -22,7 +23,7 @@ import { parsePlanHistoryArgs } from './branch-review-starts';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
-import { bin, binAsync, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
+import { bin, binAsync, carryNoneLines, classifyPregateVerdict, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
 import { isWtreeCachePath } from './wtree-cache';
 
 export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Step 5's pregate and lanes in one call (ship/SKILL.md)
@@ -42,6 +43,7 @@ export const PREFLIGHT_HELP = `gstack-ship-preflight — /ship Steps 1-3 and Ste
                            timeout_s applies, else 600 s, and a longer lane is PREGATE_INCOMPLETE
       --step-timeout <s>   the whole Step 5 pregate's budget (every check and lane together), 1 to 86400; unset, the base
                            .gstack/pregate.json step_timeout_s applies, else 3600 s; at the limit it is stopped and prints PREGATE: time limit hit with the way out (push and let CI's full run carry it)
+      --isolate-tests      opt-in Linux unshare/setpriv sandbox for Step 5 pregate and lanes (or GSTACK_PREGATE_ISOLATE=1); fails closed if unavailable
   gstack-ship-preflight --tests-only --base <base> --policy-from head --simulate [--allow-repo-commands] --lane <label>=<command>...
       a dry run that proves a new ship_lanes_from mapping: which lanes the branch's own map would carry from a verified
       CI run at this tree. Every line starts SIMULATION:; no lane runs, no evidence or ledger row is written and no
@@ -347,33 +349,33 @@ export function formatPregateDetail(line: string, maxLen = 300): string {
   return `${cutWordEnd(line, headBudget)} … ${cutWordStart(line, tailBudget)}`;
 }
 
-async function tests(cwd: string, base: string, list: { label: string; command: string }[], policyFrom: string, timeout: string | undefined, stepTimeout: string | undefined, step: StepBudget, run: { concurrency: number; line: string; hold: boolean; testsOnly: boolean }, r: Report): Promise<void> {
+async function tests(cwd: string, base: string, list: { label: string; command: string }[], policyFrom: string, timeout: string | undefined, stepTimeout: string | undefined, step: StepBudget, run: { concurrency: number; line: string; hold: boolean; testsOnly: boolean; isolateTests?: boolean }, r: Report, runBinAsync: typeof binAsync = binAsync): Promise<void> {
   const root = git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim() || cwd;
   const install = depsInstall(root);
   if (install) {
     r.stop(`DEPS_MISSING: ${root}/package.json declares packages but there is no node_modules (a fresh worktree), so Step 5's pregate and lanes cannot run: cd '${root.replace(/'/g, `'\\''`)}' && ${install}, then ${run.testsOnly ? 'rerun this command' : `rerun with --tests-only --base ${base} and the same --lane flags`}`);
     return;
   }
-  const pgArgs = ['--allow-repo-commands', '--base', base, '--policy-from', policyFrom, ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout, timeout)];
-  const pg = await binAsync(cwd, 'gstack-pregate', pgArgs, step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024 });
+  const pgArgs = ['--allow-repo-commands', ...(run.isolateTests ? ['--isolate-tests'] : []), '--base', base, '--policy-from', policyFrom, ...pregateStepTimeoutArgs(cwd, base, step, stepTimeout, timeout)];
+  const pgEnv = run.isolateTests ? { ...process.env, [ISOLATION_ENV_VAR]: '1' } : undefined;
+  const pg = await runBinAsync(cwd, 'gstack-pregate', pgArgs, step.seconds * 1000, { parentGuard: true, maxBytes: 64 * 1024 * 1024, ...(pgEnv ? { env: pgEnv } : {}) });
   if (pg.timedOut) {
     r.add(pregateTimeLimit("Step 5's whole pregate", step, pg, base, 'rerun --tests-only').line);
     r.stop(`the tests are longer than this step's ${step.seconds} s budget on this machine: push, let CI's full run at this tree carry them (gstack-ci-carry wait --base ${base}, then rerun --tests-only; gbrain docs/ci-event-parity.md#ship-lanes), or rerun --tests-only with --step-timeout <s> above ${step.seconds}`);
     return;
   }
-  const refusal = pg.status === 3 ? /\((PREGATE_[A-Z_]+|POLICY_[A-Z_]+)[;)]/.exec(pg.stderr)?.[1] : undefined;
-  const verdict = refusal ? `refused (${refusal})` : /^PREGATE: (.+?) tree=/m.exec(pg.stdout + pg.stderr)?.[1] ?? `unreadable (exit ${pg.status})`;
+  const { verdict, blocking } = classifyPregateVerdict(pg, { isolated: run.isolateTests });
   r.add(`PREGATE: ${verdict}`);
-  if (/^(fail|incomplete|unreadable|refused)/.test(verdict)) {
+  if (blocking) {
     for (const line of pg.stderr.split('\n').filter(l => l.startsWith('gstack-pregate: ')).slice(0, 3)) r.add(`PREGATE_DETAIL: ${formatPregateDetail(line)}`);
-    r.stop(`pregate ${verdict}: fix what PREGATE_DETAIL names (gstack-pregate --allow-repo-commands${policyFrom === 'head' ? ' --policy-from head' : ''}), then rerun --tests-only`);
+    r.stop(`pregate ${verdict}: fix what PREGATE_DETAIL names (gstack-pregate --allow-repo-commands${run.isolateTests ? ' --isolate-tests' : ''}${policyFrom === 'head' ? ' --policy-from head' : ''}), then rerun --tests-only`);
     return;
   }
   if (/uncleared/.test(verdict)) r.next('pregate requires-remote: gstack-pregate clear, or --remote --spend-cap <usd> under a user cap, before Step 18');
   r.add(run.line);
   const recordCi = mappedLanes(cwd, base, list).size ? recordCiTimeout(shipPolicy(cwd, base), base) : undefined;
   if (recordCi) r.add(recordCi.line);
-  const ran = await runLanes(cwd, list, run.concurrency, { base, hold: run.hold, recordCiTimeoutS: recordCi?.seconds, timeoutMs: Math.max(3_600_000, step.seconds * 1000) });
+  const ran = await runLanes(cwd, list, run.concurrency, { base, hold: run.hold, recordCiTimeoutS: recordCi?.seconds, timeoutMs: Math.max(3_600_000, step.seconds * 1000), isolateTests: run.isolateTests });
   const results = ran.map(laneLine);
   for (const [i, l] of results.entries()) { for (const none of carryNoneLines(ran[i]!)) r.add(none); r.add(l.line); }
   const refused = ran.filter(l => l.held && l.carryNone);
@@ -405,14 +407,17 @@ async function tests(cwd: string, base: string, list: { label: string; command: 
  * CI that would satisfy it, so head policy never carries. The branch's inventory commands run only with `allow`
  * (--allow-repo-commands), as gstack-ci-carry find --simulate requires.
  */
-function simulate(cwd: string, base: string, list: { label: string; command: string }[], allow: boolean): { text: string; exit: number } {
+function simulate(cwd: string, base: string, list: { label: string; command: string }[], allow: boolean, isolateTests = false): { text: string; exit: number } {
   const lines: string[] = [];
   const say = (s: string) => lines.push(`SIMULATION: ${s}`);
   const done = (exit: number) => ({ text: lines.join('\n') + '\n', exit });
+  const iso = resolveAndPreflightIsolation(isolateTests, process.env, { repoRoot: cwd });
+  if (!iso.ok) { say(`refused: ${iso.code}: ${iso.detail}`); return done(3); }
+  const isoConfig = iso.enabled ? iso.config : undefined;
   const loaded = loadConfigFromHead(cwd);
   say(`policy ${isConfigUnavailable(loaded) ? 'unavailable' : loaded.label}; a dry run: only the branch's inventory commands run, and only with --allow-repo-commands; no evidence or ledger row is written, nothing clears (a carry reads origin/${base}'s map only)`);
   if (isConfigUnavailable(loaded) || loaded.errors.length) { say(`refused: ${isConfigUnavailable(loaded) ? loaded.detail : loaded.errors.map(e => `${e.path}: ${e.message}`).join('; ')}`); return done(1); }
-  const check = buildRunCheck(cwd, null, allow, base, 'head');
+  const check = buildRunCheck(cwd, null, allow, base, 'head', isoConfig);
   if ('error' in check) { say(`refused: ${check.error}`); return done(1); }
   const head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const tree = git(cwd, ['rev-parse', 'HEAD^{tree}']).stdout.trim();
@@ -424,7 +429,7 @@ function simulate(cwd: string, base: string, list: { label: string; command: str
     if (!m) { say(`LANE: ${l.label} not mapped by the branch's ship_lanes_from; /ship would run it`); continue; }
     mapped++;
     if (m.inventory && !allow) { say(`CI_CARRY: none label=${l.label} (inventory_not_allowed: the branch's inventory command is a pin-file command; pass --allow-repo-commands)`); continue; }
-    const v = findCarry(check, { profiles: m.profiles, head, tree, wtree, ...mappingCoverage(m, cwd) });
+    const v = findCarry(check, { profiles: m.profiles, head, tree, wtree, ...mappingCoverage(m, cwd, isoConfig) });
     if (!v.ok) { say(`CI_CARRY: none label=${l.label} (${v.reason}: ${v.detail})`); continue; }
     carried++;
     say(`LANE: ${l.label} would carry run=${v.runs.map(e => `${e.run_id}/${e.run_attempt}`).join(',')} tests_ran=${v.tests}${v.unit ? ` unit=${v.unit}` : ''}${v.runs.some(e => e.tree_source === 'job-log') ? ' tree_source=job-log' : ''}${v.remainder ? ` and would run ${v.remainder.length} skipped file(s) here with per_file` : ''}`);
@@ -433,7 +438,7 @@ function simulate(cwd: string, base: string, list: { label: string; command: str
   return done(mapped > 0 && carried === mapped ? 0 : 1);
 }
 
-export async function preflight(argv: readonly string[], cwd: string): Promise<{ text: string; exit: number }> {
+export async function preflight(argv: readonly string[], cwd: string, deps?: { runBinAsync?: typeof binAsync }): Promise<{ text: string; exit: number }> {
   const { flag, has } = flagReader(argv);
   const base = flag('--base');
   const list = lanes(argv);
@@ -454,13 +459,15 @@ export async function preflight(argv: readonly string[], cwd: string): Promise<{
   const run = flag('--run');
   if (has('--run') && !(run && RUN_ID.test(run))) return { text: 'gstack-ship-preflight: --run needs a run id: letters, digits, dot, underscore or dash, at most 128\n', exit: 2 };
   if (has('--tests-only') && !list.length) return { text: 'gstack-ship-preflight: --tests-only needs at least one --lane <label>=<command>\n', exit: 2 };
-  if (has('--simulate')) return has('--tests-only') && policyFrom === 'head' && list.length ? simulate(cwd, base, list, has('--allow-repo-commands')) : { text: 'gstack-ship-preflight: --simulate needs --tests-only --policy-from head and at least one --lane <label>=<command>\n', exit: 2 };
+  const isoMode = resolveIsolationMode(has('--isolate-tests'), process.env);
+  if (!isoMode.ok) { const r = new Report(); r.stop(`${isoMode.code}: ${isoMode.detail}; fix: ${isoMode.fix}`); return { text: r.render(), exit: r.exit }; }
+  if (has('--simulate')) return has('--tests-only') && policyFrom === 'head' && list.length ? simulate(cwd, base, list, has('--allow-repo-commands'), isoMode.enabled) : { text: 'gstack-ship-preflight: --simulate needs --tests-only --policy-from head and at least one --lane <label>=<command>\n', exit: 2 };
   const mode = flag('--lanes');
   const concurrency = has('--lanes') && mode === undefined ? '--lanes needs serial or parallel' : laneConcurrency(mode);
   if (typeof concurrency === 'string') return { text: `gstack-ship-preflight: ${concurrency}\n`, exit: 2 };
   const r = new Report();
   if (has('--tests-only') || integrate(cwd, base, run, r)) {
-    if (list.length) await tests(cwd, base, list, policyFrom, timeout, stepTimeout, stepBudget(cwd, base, stepTimeout), { concurrency, line: `LANES: ${concurrency === 1 ? 'serial' : 'parallel'} (${mode ? '--lanes' : `${os.availableParallelism()} cores`})`, hold: !has('--run-uncarried-here'), testsOnly: has('--tests-only') }, r);
+    if (list.length) await tests(cwd, base, list, policyFrom, timeout, stepTimeout, stepBudget(cwd, base, stepTimeout), { concurrency, line: `LANES: ${concurrency === 1 ? 'serial' : 'parallel'} (${mode ? '--lanes' : `${os.availableParallelism()} cores`})`, hold: !has('--run-uncarried-here'), testsOnly: has('--tests-only'), isolateTests: isoMode.enabled }, r, deps?.runBinAsync);
     else if (r.exit === 0) r.next('Step 4: confirm the test framework, then rerun with --tests-only --lane <label>=<command> per suite (Step 5)');
   }
   return { text: r.render(), exit: r.exit };

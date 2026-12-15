@@ -12,6 +12,7 @@ import { bunIsolationArgs } from '../bun-isolation';
 import { addedLines, brokenLinks } from '../doc-links';
 import { classifyDocsOnly } from '../docs-only';
 import { explicitPath } from '../test-paths';
+import { runIsolatedCommandSync } from './isolation';
 import type { CheckResult, PregateContext } from './types';
 
 /** The lanes result for a docs-only change, or null when the change is not docs-only (or cannot be classified). */
@@ -35,7 +36,11 @@ export function docsOnlyLane(ctx: PregateContext, base: CheckResult): CheckResul
   const done = (detail: string): CheckResult => ({ ...base, lines, status: 'pass', remote: [], detail });
   if (!tests.length) return done(`docs-only: ${r.files.length} file(s); links on added lines resolve; no docs reader tests; the test suites are not owed`);
   if (!ctx.allowRepoCommands) return { ...base, lines, status: 'incomplete', code: 'REPO_COMMANDS_NOT_ALLOWED', detail: `docs-only: ${tests.length} docs reader test file(s) selected but not run (pass --allow-repo-commands)`, fix: 'rerun with --allow-repo-commands (what /ship passes)' };
-  const run = spawnSync(process.execPath, [...bunIsolationArgs(), 'test', '--timeout=30000', ...tests.map(explicitPath)], { cwd: ctx.repoRoot, encoding: 'utf8', timeout: ctx.timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  const bunArgs = [...bunIsolationArgs(), 'test', '--timeout=30000', ...tests.map(explicitPath)];
+  const run = ctx.isolation?.enabled
+    ? runIsolatedCommandSync(process.execPath, bunArgs, { cwd: ctx.repoRoot, env: ctx.env, timeoutMs: ctx.timeoutMs, maxBuffer: 64 * 1024 * 1024, isolation: ctx.isolation })
+    : spawnSync(process.execPath, bunArgs, { cwd: ctx.repoRoot, encoding: 'utf8', timeout: ctx.timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  if ('isolationError' in run && run.isolationError) return { ...base, lines, status: 'incomplete', code: run.isolationError.code, detail: run.isolationError.detail, fix: run.isolationError.fix };
   const tail = `${run.stdout ?? ''}${run.stderr ?? ''}`.trim().split('\n').slice(-3).join(' | ');
   if (run.status === null) return { ...base, lines: [...lines, tail], status: 'incomplete', code: 'PREGATE_INCOMPLETE', detail: `docs-only: docs reader tests did not finish (${run.error ? run.error.message : `signal ${run.signal ?? 'unknown'}`})`, fix: 'raise --timeout or --step-timeout and rerun gstack-pregate' };
   if (run.status !== 0) return { ...base, lines: [...lines, tail], status: 'fail', cause: 'diff', code: 'PREGATE_LANE_FAILED', detail: `docs-only: docs reader tests failed (${run.error ? run.error.message : `exit ${run.status}`})`, fix: `bun test ${tests.map(explicitPath).join(' ')}` };

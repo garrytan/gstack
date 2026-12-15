@@ -22,6 +22,7 @@ import {
   GENERATED_PATH, exampleRegistryJson, isRegistryUnavailable, loadRegistryFromBase, loadRegistryFromHead, renderEntry, runRegen,
   type RegistryLoad,
 } from '../lib/regen';
+import { IsolationAbortError, resolveAndPreflightIsolation, resolveIsolationMode } from '../lib/pregate/isolation';
 import { RESULT_CODES, resultLine } from '../lib/result-codes';
 import { policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 
@@ -109,6 +110,17 @@ function main(argv: string[]): number {
     process.stdout.write(formatResult('regen', 'refused', loaded.source.label) + '\n');
     return EXIT.refused;
   }
+  const isoMode = resolveIsolationMode(rest.includes('--isolate-tests'), process.env);
+  if (!isoMode.ok) {
+    process.stderr.write(resultLine(`gstack-regen ${cmd}`, isoMode.code, isoMode.detail) + '\n');
+    process.stdout.write(formatResult('regen', 'refused', loaded.source.label) + '\n');
+    return EXIT.refused;
+  }
+  if (isoMode.enabled && cmd === 'write') {
+    process.stderr.write(resultLine('gstack-regen write', 'ISOLATION_UNSUPPORTED', 'isolated regen applies only to check mode in scratch worktrees') + '\n');
+    process.stdout.write(formatResult('regen', 'refused', loaded.source.label) + '\n');
+    return EXIT.refused;
+  }
   const commands = loaded.registry.entries.filter(e => e.command);
   if (commands.length && !rest.includes('--allow-repo-commands')) {
     process.stderr.write(`gstack-regen ${cmd}: ${RESULT_CODES.REPO_COMMANDS_NOT_ALLOWED.summary.replace('the policy declares commands', `${GENERATED_PATH} declares ${commands.length} command(s)`)}; fix: pass --allow-repo-commands (what /ship does) (REPO_COMMANDS_NOT_ALLOWED)\n`);
@@ -116,9 +128,24 @@ function main(argv: string[]): number {
     process.stdout.write(formatResult('regen', 'refused', loaded.source.label) + '\n');
     return EXIT.refused;
   }
+  const iso = isoMode.enabled ? resolveAndPreflightIsolation(true, process.env, { repoRoot: root }) : isoMode;
+  if (!iso.ok) {
+    process.stderr.write(resultLine(`gstack-regen ${cmd}`, iso.code, iso.detail) + '\n');
+    process.stdout.write(formatResult('regen', 'refused', loaded.source.label) + '\n');
+    return EXIT.refused;
+  }
   let outcome;
-  try { outcome = runRegen({ repoRoot: root, registry: loaded.registry, mode: cmd, only: list(flag(rest, '--only')), touched: list(flag(rest, '--touched')) }); }
-  catch (e: any) { process.stderr.write(resultLine(`gstack-regen ${cmd}`, 'PREGATE_INCOMPLETE', e.message) + '\n'); process.stdout.write(formatResult('regen', 'incomplete', loaded.source.label) + '\n'); return EXIT.fail; }
+  try { outcome = runRegen({ repoRoot: root, registry: loaded.registry, mode: cmd, only: list(flag(rest, '--only')), touched: list(flag(rest, '--touched')), ...(iso.enabled ? { isolation: iso.config } : {}) }); }
+  catch (e: any) {
+    if (e instanceof IsolationAbortError) {
+      process.stderr.write(resultLine(`gstack-regen ${cmd}`, e.code, e.detail) + '\n');
+      process.stdout.write(formatResult('regen', 'refused', loaded.source.label) + '\n');
+      return EXIT.refused;
+    }
+    process.stderr.write(resultLine(`gstack-regen ${cmd}`, 'PREGATE_INCOMPLETE', e.message) + '\n');
+    process.stdout.write(formatResult('regen', 'incomplete', loaded.source.label) + '\n');
+    return EXIT.fail;
+  }
   const bad = outcome.results.filter(r => r.status === 'stale' || r.status === 'failed' || r.status === 'deps-missing');
   const status = outcome.results.some(r => r.status === 'failed' || r.status === 'deps-missing') ? 'incomplete' : 'complete';
   if (json) { process.stdout.write(JSON.stringify({ mode: cmd, registry: loaded.source.label, wtree: outcome.wtree, results: outcome.results, ok: bad.length === 0 }) + '\n'); return bad.length ? EXIT.fail : EXIT.ok; }

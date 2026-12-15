@@ -47,6 +47,7 @@ import { EXIT, exitTableHelp, NO_STOP_CLASSES, type PregateFile, type ShipReceip
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { activeBlockedFromLedger, DEFAULT_BLOCKED_NEXT_ACTION, formatReviewBlockedLine, hasMatchedEpisodeAtTree, matchedEpisodeTrees, readLedger, verify as verifyReviewLedger } from '../lib/review-ledger';
 import { verifySlices } from '../lib/review-slices';
+import { resolveIsolationMode } from '../lib/pregate/isolation';
 import { checkReviewWrite, receiptReviewProblem } from '../lib/review-eligibility';
 import { citationClearance } from '../lib/review-citation';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
@@ -1184,7 +1185,9 @@ function gitVersionBelow(repoRoot: string, minimum: string): string | null {
 
 type PregateField = { pregate: string; requires_remote?: string[]; flaky_exception?: ShipReceipt['flaky_exception'] };
 function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: string, base?: string): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
-  const v = verifyPregate(repoRoot, file, undefined, base);
+  const isoMode = resolveIsolationMode(false, process.env);
+  if (!isoMode.ok) return { ok: false, errors: [{ code: isoMode.code, message: isoMode.detail }] };
+  const v = verifyPregate(repoRoot, file, undefined, base, { requireIsolated: isoMode.enabled });
   if (!v.ok) return { ok: false, errors: [{ code: v.code!, message: v.message ?? 'pregate is not current' }] };
   const foreign = exceptionConsumerProblem(file, head);
   if (foreign) return { ok: false, errors: [{ code: 'PREGATE_REMOTE_UNCLEARED', message: foreign }] };

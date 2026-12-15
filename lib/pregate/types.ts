@@ -6,6 +6,7 @@ import type { PregateCheck } from '../headless-artifacts';
 import type { Registry } from '../regen';
 import type { RunSource } from '../run-evidence';
 import type { PregateConfig } from './config';
+import type { IsolationConfig } from './isolation';
 import type { Lane } from './workflows';
 
 export type CheckStatus = PregateCheck['status'];
@@ -70,6 +71,8 @@ export interface PregateContext {
   ciCarry?: boolean;
   /** `--remote`: run the declared remote gate now, under this spend cap. */
   remote: { spendCapUsd: number } | null;
+  /** Opt-in Linux unshare/setpriv test isolation config (undefined when disabled). */
+  isolation?: IsolationConfig;
   env: NodeJS.ProcessEnv;
   /** `--explain`: checks append provenance lines here. */
   explain: string[];
