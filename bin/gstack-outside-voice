@@ -207,7 +207,9 @@ async function main(argv: string[]): Promise<number> {
   const promptFile = flag(rest, '--prompt');
   const show = rest.includes('--show');
   if (!isRunner(requested)) return usage(`--runner must be one of ${RUNNER_IDS.join(', ')}`);
+  const hasOutFlag = rest.some((a) => a === '--out' || a.startsWith('--out='));
   const rawOut = flag(rest, '--out');
+  if (hasOutFlag && (!rawOut || !rawOut.trim() || rawOut.startsWith('-'))) return usage('--out needs a file path');
   if (!rawOut && json) return usage('--json needs --out <file>');
   if (!promptFile || (!rawOut && !show)) return usage('run needs --prompt <file> --out <file> (or --show)');
   if (!fs.existsSync(promptFile)) return usage(`prompt file not found: ${promptFile}`);

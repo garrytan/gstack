@@ -319,7 +319,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
   if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) {
-    rec.timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    rec.timestamp = new Date().toISOString();
   }
   if (env.GSTACK_STAMP_COMMIT_FULL) {
     rec.commit_full = env.GSTACK_STAMP_COMMIT_FULL;

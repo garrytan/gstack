@@ -1271,6 +1271,34 @@ function isUnambiguousRevExpr(rev: string): boolean {
   );
 }
 
+function extractRemoteHost(remoteUrl: string): string {
+  const trimmed = remoteUrl.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    if (/^file:\/\//i.test(trimmed)) return 'local';
+    try {
+      return new URL(trimmed).host || 'local';
+    } catch {
+      const afterScheme = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+      const authority = afterScheme.split(/[/?#]/, 1)[0] ?? '';
+      const atIdx = authority.lastIndexOf('@');
+      const host = (atIdx >= 0 ? authority.slice(atIdx + 1) : authority).trim();
+      return host && !/[\s@]/.test(host) ? host : 'local';
+    }
+  }
+  if (!/^(?:\/|\.|[a-z]:[\\/])/i.test(trimmed)) {
+    const slashIdx = trimmed.indexOf('/');
+    const bracketEnd = trimmed.indexOf(']:');
+    const colonIdx = bracketEnd > 0 ? bracketEnd + 1 : trimmed.indexOf(':');
+    if (colonIdx > 0 && (slashIdx === -1 || colonIdx < slashIdx)) {
+      const userHost = trimmed.slice(0, colonIdx);
+      const atIdx = userHost.lastIndexOf('@');
+      const host = (atIdx >= 0 ? userHost.slice(atIdx + 1) : userHost).trim();
+      if (host && !/[\s@]/.test(host)) return host;
+    }
+  }
+  return 'local';
+}
+
 function configuredOtherRemotes(topLevel: string, env: NodeJS.ProcessEnv): string[] {
   const r = spawnSync('git', ['remote'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
   if (r.error || r.status !== 0) return [];
@@ -1386,9 +1414,7 @@ export function refreshBaseBranch(
         ? spawnSync('git', ['check-ref-format', `refs/heads/${fetchBranch}`], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env })
         : null;
       if (validRef && !validRef.error && validRef.status === 0) {
-        const remoteUrl = remote.stdout.trim();
-        const hostMatch = /^(?:[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s]+@)?([^:/\s]+(?::\d+)?)|[^@/\s]+@([^:/\s]+):)/i.exec(remoteUrl);
-        const remoteHost = hostMatch ? (hostMatch[1] || hostMatch[2] || 'local') : 'local';
+        const remoteHost = extractRemoteHost(remote.stdout.trim());
         try {
           writeReceipt({
             sink: 'review-base-refresh',
