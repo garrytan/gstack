@@ -508,14 +508,91 @@ function gh(args: string[], timeoutMs = 60_000, encoding: 'utf8' | 'latin1' = 'u
 /** One `gh api` read on this repository's own data, receipted like every read here. */
 export function ghApiJson<T>(apiPath: string): T { return JSON.parse(gh(['api', apiPath])) as T; }
 
+/** How many newest pages of a workflow's unfiltered run list the late-index fallback walks at most (each RUNS_FALLBACK_PER_PAGE runs). */
+export const RUNS_FALLBACK_PAGES = 5;
+export const RUNS_FALLBACK_PER_PAGE = 100;
+
+/**
+ * The head_sha filter can return total_count 0 while the unfiltered list shows the runs (GitHub Actions late indexing).
+ * When the filtered read yields no matching runs, walk at most RUNS_FALLBACK_PAGES newest unfiltered pages client-side,
+ * verifying exact head_sha (and workflow path / repository when present), deduplicating across offset-page drift, and
+ * stopping early on partial pages (< pageSize). Any API or parse error propagates (fail closed) so partial pages never
+ * bypass newer-run veto checks.
+ */
+export function runsForHeadWithFallback(
+  filtered: () => ApiRun[],
+  recentPage: (page: number) => ApiRun[],
+  sha: string,
+  opts?: { repo?: string; workflow?: string; maxPages?: number; pageSize?: number; onTruncated?: (info: { pages: number; pageSize: number }) => void },
+): ApiRun[] {
+  if (!SHA.test(sha)) return [];
+  const wantPath = opts?.workflow && WORKFLOW_FILE.test(opts.workflow) ? `.github/workflows/${opts.workflow}` : null;
+  const wantRepo = opts?.repo ? opts.repo.toLowerCase() : null;
+  const matches = (r: ApiRun | null | undefined): r is ApiRun =>
+    !!r && typeof r === 'object'
+    && r.head_sha === sha
+    && (!wantPath || r.path === undefined || r.path === wantPath)
+    && (!wantRepo || r.repository === undefined || (r.repository?.full_name ?? '').toLowerCase() === wantRepo);
+  const isQuiet = (r: ApiRun): boolean => r.status === 'completed' && QUIET.includes(r.conclusion ?? '');
+  const collect = (items: ApiRun[], seen: Map<number, number>, out: ApiRun[]): void => {
+    for (const r of items) {
+      if (!matches(r)) continue;
+      if (Number.isSafeInteger(r.id)) {
+        const prevIdx = seen.get(r.id);
+        if (prevIdx !== undefined) {
+          const prev = out[prevIdx]!;
+          const newerAttempt = (r.run_attempt ?? 0) > (prev.run_attempt ?? 0);
+          const sameAttemptEscalated = (r.run_attempt ?? 0) === (prev.run_attempt ?? 0) && isQuiet(prev) && !isQuiet(r);
+          if (newerAttempt || sameAttemptEscalated) out[prevIdx] = r;
+          continue;
+        }
+        seen.set(r.id, out.length);
+      }
+      out.push(r);
+    }
+  };
+  const filteredRuns = filtered();
+  if (!Array.isArray(filteredRuns)) throw new Error('filtered workflow runs is not a list');
+  const direct: ApiRun[] = [];
+  collect(filteredRuns, new Map<number, number>(), direct);
+  if (direct.length) return direct;
+
+  const rawMax = opts?.maxPages ?? RUNS_FALLBACK_PAGES;
+  const maxPages = Number.isInteger(rawMax) ? Math.max(0, Math.min(rawMax, RUNS_FALLBACK_PAGES)) : RUNS_FALLBACK_PAGES;
+  const rawSize = opts?.pageSize ?? RUNS_FALLBACK_PER_PAGE;
+  const pageSize = Number.isInteger(rawSize) && rawSize > 0 ? rawSize : RUNS_FALLBACK_PER_PAGE;
+  const seen = new Map<number, number>();
+  const hits: ApiRun[] = [];
+  let truncated = false;
+  for (let page = 1; page <= maxPages; page++) {
+    const batch = recentPage(page);
+    if (!Array.isArray(batch)) throw new Error(`workflow runs page ${page} is not a list`);
+    collect(batch, seen, hits);
+    if (batch.length < pageSize) break;
+    if (page === maxPages) truncated = true;
+  }
+  if (truncated) opts?.onTruncated?.({ pages: maxPages, pageSize });
+  return hits;
+}
+
 /** The gh- and git-backed dependencies for `repo`, reading trees in `repoRoot` (fetching a missing head from origin once). */
 export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const json = <T>(p: string): T => JSON.parse(gh(['api', p]));
   // Every page, one JSON value per line: a veto or a required job past the first 100 entries must still be seen.
-  const all = <T>(p: string, key: string): T[] => gh(['api', '--paginate', p, '--jq', `.${key}[]`]).split('\n').filter(Boolean).map(l => JSON.parse(l) as T);
+  const parseLines = <T>(raw: string): T[] => raw.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as T);
+  const all = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', '--paginate', p, '--jq', `.${key}[]`]));
+  const onePage = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', p, '--jq', `.${key}[]`]));
   return {
     run: id => json<ApiRun>(`repos/${repo}/actions/runs/${id}`),
-    runsForHead: (workflow, sha) => all<ApiRun>(`repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=100`, 'workflow_runs'),
+    runsForHead: (workflow, sha) => {
+      const wf = encodeURIComponent(workflow);
+      return runsForHeadWithFallback(
+        () => all<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?head_sha=${encodeURIComponent(sha)}&per_page=${RUNS_FALLBACK_PER_PAGE}`, 'workflow_runs'),
+        page => onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs'),
+        sha,
+        { repo, workflow },
+      );
+    },
     // A long rerun attempt's 100-job page can outlast a proxy's ~10 s cutoff (GST-2215): read 50 per page, and after a 5xx read the whole list once more at 25. A failed page throws, so a partial list never counts.
     jobs: (id, attempt) => {
       const read = (n: number) => all<ApiJob>(`repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=${n}`, 'jobs');

@@ -23,16 +23,17 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { awaitNonceRun, listDispatchRuns, makeNonce, runForNonce } from '../../scripts/eval-bg';
+import { awaitNonceRun, makeNonce } from '../../scripts/eval-bg';
 import { scriptInvocation } from '../../lib/script-invocation';
 import type { ShipReceipt } from '../../lib/headless-artifacts';
 import { extractReceipt, placeReceipt } from '../../lib/ship-receipt';
 import { bindShippedReceipt } from '../../lib/ship-receipt-depth';
 import type { CommandGate, TrainGate, WorkflowsGate } from '../../lib/ship-policy';
+import type { QueueContext } from '../../lib/ship-queue';
 import { git, type QueueFailure } from './ship-queue-gate';
 import { execFor, repoSlug } from './ship-queue-train-github';
 import {
-  attemptsOf, listTrains, loadTrain, nowIso, queueRoot, trainDir, trainFile,
+  TERMINAL_STATES, attemptsOf, listTrains, loadTrain, nowIso, queueRoot, trainDir, trainFile,
   type AttemptRecord, type GateOutcome, type GatedPrefix, type GenericVerdict, type TrainPrefix, type TrainRecord, type TrainSlot,
 } from './ship-queue-train-record';
 import { effect, outFailed, outOk, outPending, outRefused, prsArgs, save, type TrainEnv, type TrainOut } from './ship-queue-train';
@@ -301,8 +302,8 @@ function commandLive(a: AttemptRecord, g: TrainGate | undefined): boolean {
   return pidAlive(a.owner.pid);
 }
 
-/** One build or verdict at a time writes a generic train's attempts: a lock file naming its owner, taken over once that owner is gone (another host's after six hours). */
-function trainLease(t: TrainRecord): { release: () => void } | QueueFailure {
+/** One build, verdict, or status reconciliation at a time writes a generic train's attempts: a lock file naming its owner, taken over once that owner is gone (another host's after six hours). */
+export function trainLease(t: TrainRecord): { release: () => void } | QueueFailure {
   const file = path.join(trainDir(t.nonce), 'gate.lock');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   for (let i = 0; i < 2; i++) {
@@ -417,7 +418,8 @@ export async function advanceGeneric(env: TrainEnv, t: TrainRecord, lines: strin
     if (t.verdict) return outOk([...lines, ...describe(t), `VERDICT: ${t.verdict.kind.toUpperCase()} (settled; nothing dispatched)`], genericNext(t), run);
     const live = attemptsOf(t).find(a => commandLive(a, env.train.gates![a.gate ?? -1]));
     if (live) return outPending({ code: 'QUEUE_TRAIN_PENDING', message: `command run ${live.id} is still running under process ${live.owner!.pid} on ${live.owner!.host}` }, lines, `${Q} train verdict --train ${t.nonce} (once that run finishes)`, run);
-    reconcile(env, slug, t);
+    const listErr = reconcile(env, slug, t);
+    if (listErr) return outPending(listErr, [...lines, ...describe(t)], `${Q} train build --train ${t.nonce}`, run);
     const unsent = await dispatchWorkflows(env, slug, t, units, lines);
     const capped = unsent ? null : await runCommands(env, t, units, lines);
     t.state = 'gate-pending';
@@ -428,22 +430,135 @@ export async function advanceGeneric(env: TrainEnv, t: TrainRecord, lines: strin
   } finally { lease.release(); }
 }
 
-/** Settle unconfirmed workflow dispatches by nonce (found, or absent so the next build re-sends the same nonce); an interrupted command run is absent. */
-function reconcile(env: TrainEnv, slug: string, t: TrainRecord): void {
-  for (const a of attemptsOf(t)) {
-    if (a.state !== 'dispatching' && a.state !== 'unknown') continue;
+const DISPATCH_RUN_FIELDS = 'databaseId,displayTitle,status,conclusion,url,event,headSha,headBranch';
+export const DISPATCH_RUN_LIMIT = 100;
+const SHA_HEX = /^[0-9a-f]{40,64}$/;
+
+/** One workflow_dispatch run read from `gh run list` with commit and branch binding fields. */
+export interface VerifiedDispatchRun {
+  databaseId: number;
+  displayTitle: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+  event: string;
+  headSha: string;
+  headBranch: string;
+}
+
+/** Recent workflow_dispatch runs of one workflow with headSha and headBranch; null on API or parse failure (fail closed). */
+export function listWorkflowDispatchRuns(ctx: QueueContext, slug: string, workflow: string, limit = DISPATCH_RUN_LIMIT): VerifiedDispatchRun[] | null {
+  const r = ctx.gh(['run', 'list', '--repo', slug, '--workflow', workflow, '--event', 'workflow_dispatch', '--limit', String(limit), '--json', DISPATCH_RUN_FIELDS]);
+  if (!r.ok) return null;
+  try {
+    const parsed = JSON.parse(r.out);
+    return Array.isArray(parsed) ? parsed as VerifiedDispatchRun[] : null;
+  } catch { return null; }
+}
+
+/** Expected head commit SHA for an attempt on `t`: the prefix commit for generic trains, or `t.head` otherwise. */
+export function expectedAttemptHead(t: Pick<TrainRecord, 'head' | 'gated'>, a: Pick<AttemptRecord, 'prefixes'>): string | null {
+  if (t.gated) {
+    const idx = a.prefixes[0];
+    if (typeof idx !== 'number') return null;
+    return t.gated.find(p => p.index === idx)?.commit ?? null;
+  }
+  return t.head || null;
+}
+
+/** Whether `a` is the newest attempt for its dispatch unit on `t` (prevents re-adopting older superseded absent attempts). */
+export function isCurrentAttempt(t: Pick<TrainRecord, 'gated'>, all: readonly AttemptRecord[], a: AttemptRecord): boolean {
+  if (t.gated) {
+    return all.filter(x => x.gate === a.gate && x.workflow === a.workflow && x.prefixes[0] === a.prefixes[0]).at(-1)?.id === a.id;
+  }
+  if (a.purpose === 'bisect') {
+    const bisects = all.filter(x => x.purpose === 'bisect');
+    const pos = bisects.findIndex(x => x.id === a.id);
+    if (pos < 0) return false;
+    if (!a.prefixes.length) return pos === bisects.length - 1;
+    return !bisects.slice(pos + 1).some(x => x.prefixes.some(p => a.prefixes.includes(p)));
+  }
+  return all.filter(x => x.purpose !== 'bisect').at(-1)?.id === a.id;
+}
+
+function validRunUrl(url: unknown, slug: string, id: number): url is string {
+  if (typeof url !== 'string' || !url) return false;
+  let u: URL;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (host === 'github.com') {
+    const m = /^\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)(?:\/|$)/.exec(u.pathname);
+    return !!m && m[1]!.toLowerCase() === slug.toLowerCase() && Number(m[2]) === id;
+  }
+  const m = /\/runs\/(\d+)(?:\/|$)/.exec(u.pathname);
+  return !!m && Number(m[1]) === id;
+}
+
+/**
+ * Strict nonce + commit + branch + event + repo URL matching for adopting a dispatch run.
+ * Prefers the newest non-cancelled matching run so a cancelled duplicate send does not shadow a green run,
+ * while a newer failure or in-progress run still takes precedence over an older pass.
+ */
+export function matchAttemptRun(
+  runs: readonly Partial<VerifiedDispatchRun>[],
+  t: Pick<TrainRecord, 'head' | 'gated'>,
+  a: Pick<AttemptRecord, 'nonce' | 'ref' | 'prefixes'>,
+  slug: string,
+  claimedIds: ReadonlySet<number> = new Set(),
+): VerifiedDispatchRun | null {
+  const expectedHead = expectedAttemptHead(t, a);
+  if (!expectedHead || !SHA_HEX.test(expectedHead) || !a.nonce || !a.ref) return null;
+  const needle = `[eval-bg ${a.nonce}]`;
+  const matching = runs.filter((r): r is VerifiedDispatchRun =>
+    !!r && typeof r === 'object'
+    && Number.isSafeInteger(r.databaseId) && (r.databaseId as number) > 0
+    && !claimedIds.has(r.databaseId as number)
+    && validRunUrl(r.url, slug, r.databaseId as number)
+    && r.event === 'workflow_dispatch'
+    && typeof r.displayTitle === 'string' && r.displayTitle.includes(needle)
+    && r.headSha === expectedHead
+    && r.headBranch === a.ref,
+  );
+  if (!matching.length) return null;
+  const sorted = [...matching].sort((x, y) => y.databaseId - x.databaseId);
+  return sorted.find(r => !(r.status === 'completed' && r.conclusion === 'cancelled')) ?? sorted[0]!;
+}
+
+/**
+ * Settle unconfirmed workflow dispatches by nonce (found, or absent so the next build re-sends the same nonce);
+ * an interrupted command run is absent. The latest absent workflow attempt per unit is also re-checked so a
+ * dispatch GitHub indexed late is adopted before the two-sends-per-prefix limit refuses a third send.
+ * Returns a fail-closed failure if `gh run list` errored while checking an absent workflow attempt.
+ */
+function reconcile(env: TrainEnv, slug: string, t: TrainRecord): QueueFailure | null {
+  const all = attemptsOf(t);
+  const claimed = new Set(all.filter(x => x.run).map(x => x.run!.id));
+  const cache = new Map<string, VerifiedDispatchRun[] | null>();
+  let listFailure: QueueFailure | null = null;
+  for (const a of all) {
     if (a.workflow === 'command') {
+      if (a.state !== 'dispatching' && a.state !== 'unknown') continue;
       if (commandLive(a, env.train.gates?.[a.gate ?? -1])) continue;
       a.state = 'absent'; effect(t, `command run ${a.id} was interrupted; it runs again`); save(env, t, a); continue;
     }
-    const runs = listDispatchRuns(a.workflow, execFor(env.ctx), slug, 100);
-    if (!runs) continue;
-    const hit = runForNonce(runs, a.nonce);
+    const wasAbsent = a.state === 'absent';
+    if (a.state !== 'dispatching' && a.state !== 'unknown' && !(wasAbsent && !TERMINAL_STATES.includes(t.state) && !t.verdict && isCurrentAttempt(t, all, a))) continue;
+    if (!cache.has(a.workflow)) cache.set(a.workflow, listWorkflowDispatchRuns(env.ctx, slug, a.workflow, DISPATCH_RUN_LIMIT));
+    const runs = cache.get(a.workflow) ?? null;
+    if (!runs) {
+      if (wasAbsent && !listFailure) listFailure = { code: 'QUEUE_TRAIN_DISPATCH_UNKNOWN', message: `cannot list ${a.workflow} runs to check whether absent dispatch ${a.id} (nonce ${a.nonce}) appeared late` };
+      continue;
+    }
+    const hit = matchAttemptRun(runs, t, a, slug, claimed);
+    if (!hit && wasAbsent) continue;
     a.state = hit ? 'dispatched' : 'absent';
     a.run = hit ? { id: hit.databaseId, url: hit.url } : null;
+    if (hit) claimed.add(hit.databaseId);
     effect(t, `reconciled ${a.id} (nonce ${a.nonce}): ${hit ? `run ${hit.databaseId}` : 'absent'}`);
     save(env, t, a);
   }
+  return listFailure;
 }
 
 /** Read one workflow attempt's run; a first red asks for one rerun of the failed jobs and waits for it. */
