@@ -35,6 +35,7 @@ import { PREGATE_CONFIG_PATH } from '../config';
 import { classifyCommandEnvironment, classifyEnvironment, environmentLine, environmentResult, launchCause } from '../environment';
 import { checkScratch } from '../run-scratch';
 import { starterPolicy } from '../starter';
+import { isClassicEmberScope, packageDeps, readPackageJson } from '../ember';
 import { isDeviceDart, listRepoFiles, readRepoFile } from '../import-graph';
 import { docsOnlyLane } from '../docs-only-lane';
 import { selectLanes, type Selection } from '../lane-selection';
@@ -52,19 +53,23 @@ import type { CheckDef, CheckResult, PregateContext, RemoteObligation } from '..
 /** The runner a `.py`-only selection gets; it needs the pytest module importable by python3 (`pytestMissing`). */
 const PYTEST = 'python3 -m pytest {files}';
 
-/** The test command with `{files}`; detected from the repo when the config does not name one. The repo's bun, vitest or jest claims JS/TS files only; JS files that all load `node:test` get `node --test` ahead of vitest and jest, which find no suite in them, while bun runs them itself. */
+/** The test command with `{files}`; detected from the repo when the config does not name one. The repo's bun, vitest or jest claims JS/TS files only; JS files that all load `node:test` get `node --test` ahead of vitest and jest, which find no suite in them, while bun runs them itself. Classic Ember packages (`ember-qunit` / `ember-cli` / `ember-mocha` without vitest/jest) return null so Ember tests are never misrouted to `node --test` or `bun test`. */
 export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'>, files: readonly string[]): string | null {
   if (ctx.config.runner) return ctx.config.runner;
   const has = (f: string) => fs.existsSync(path.join(ctx.repoRoot, f));
-  let pkg: { devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> } = {};
-  try { pkg = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'package.json'), 'utf8')); } catch { /* no package.json */ }
-  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const pkg = readPackageJson(ctx.repoRoot, '') ?? {};
+  const deps = packageDeps(pkg);
   const jsts = files.every(f => /\.[cm]?[jt]sx?$/.test(f));
-  if (jsts && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
+  const seenEmber = new Map<string, boolean>();
+  const classicEmber = jsts && (files.length
+    ? files.some(f => isClassicEmberScope(ctx.repoRoot, path.posix.dirname(f), seenEmber))
+    : isClassicEmberScope(ctx.repoRoot, '', seenEmber));
+  if (jsts && !classicEmber && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
   if (files.length && files.every(f => /\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? ''))) return 'node --test {files}';
-  if (jsts && deps.vitest) return 'npx vitest run {files}';
-  if (jsts && deps.jest) return 'npx jest {files}';
+  if (jsts && !classicEmber && deps.vitest) return 'npx vitest run {files}';
+  if (jsts && !classicEmber && deps.jest) return 'npx jest {files}';
   if (files.every(f => /\.py$/.test(f)) && files.length) return PYTEST;
+  if (classicEmber) return null;
   if (files.every(f => /\.[cm]?js$/.test(f)) && files.length) return 'node --test {files}';
   if (files.every(f => /\.[cm]?[jt]sx?$/.test(f)) && files.length && Bun.which('bun')) return 'bun test {files}';
   return null;
@@ -146,10 +151,7 @@ function cargoRunner(name: string, env: NodeJS.ProcessEnv): { runner: string } |
   return onPath('cargo', env) ? { runner: `cargo test -p ${quote(name)}` } : { missing: 'cargo' };
 }
 
-type PackageJson = { packageManager?: string; devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> };
-function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
-  try { return JSON.parse(readRepoFile(repoRoot, path.posix.join(dir, 'package.json')) ?? 'null'); } catch { return null; }
-}
+// PackageJson and readPackageJson are shared via ../ember with lib/checks.ts.
 
 const LOCKFILES: Array<[string, string]> = [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun'], ['package-lock.json', 'npm'], ['npm-shrinkwrap.json', 'npm']];
 const PM_EXEC: Record<string, string> = { pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bun x', npm: 'npx' };
@@ -176,8 +178,8 @@ function packageManager(repoRoot: string, dir: string): string {
 function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv): { runner: string } | { missing: string } | null {
   const pkg = readPackageJson(repoRoot, dir);
   if (!pkg) return null;
-  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-  const script = pkg.scripts?.test ?? '';
+  const deps = packageDeps(pkg);
+  const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
   const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : deps.jest || /\bjest\b/.test(script) ? 'jest' : null;
   if (!tool) return null;
   const pm = packageManager(repoRoot, dir);
@@ -233,6 +235,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
   const playwright = new Map<string, string[]>();
   const seen = new Map<string, string | null>();
   const seenPackage = new Map<string, string | null>();
+  const seenEmber = new Map<string, boolean>();
   let model: CargoModel | null = null;
   const pkgRunners = new Map<string, ReturnType<typeof packageRunner>>();
   const rest: string[] = [];
@@ -261,6 +264,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
       const r = pkgRunners.get(pkg);
       if (r && 'missing' in r) { missing.add(r.missing); unclaimed.push(f); continue; }
       if (r) { add(packages, pkg, under(pkg, f)); continue; }
+      if (isClassicEmberScope(ctx.repoRoot, pkg, seenEmber)) { unclaimed.push(f); continue; }
     }
     if (!f.endsWith('.dart')) { rest.push(f); continue; }
     const root = dartRoot(ctx.repoRoot, f, seen);

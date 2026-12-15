@@ -37,7 +37,8 @@ import { djangoEdges } from './django';
 import { rustEdges } from './rust';
 
 export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|sh|bash|go|rs|dart)$/;
-export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$/;
+/** Filename-only test patterns; callers should use `isTestFile()` for directory-scoped Dart and Ember `*-test.*` rules and exclusions. */
+export const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|\.bats$/;
 
 export interface Edge { from: string; via: 'import' | 'literal' | 'convention' | 'declared' | 'generated' | 'framework' }
 export interface Graph {
@@ -72,10 +73,31 @@ const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '
 const PY_IMPORT = /(?:^|[;:])[ \t\f]*(?:from[ \t]+(\.+(?:\w[\w.]*)?|\w[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))/gm;
 const PY_DOTTED = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/;
 
+const DART_TEST_DIR = /(?:^|\/)test\//;
 /** Flutter's device-only directories: their Dart files need a device, so they are never tests here (a touched one has no lane until declared `[]`). */
 const DEVICE_TEST_DIR = /(?:^|\/)(?:integration_test|test_driver)\//;
 export function isDeviceDart(rel: string): boolean { return rel.endsWith('.dart') && DEVICE_TEST_DIR.test(rel); }
-export function isTestFile(rel: string): boolean { return TEST_FILE_RE.test(rel) && !isDeviceDart(rel); }
+/** Ember-style `*-test.{js,ts,jsx,tsx,mjs,cjs,mts,cts}` under `test/` or `tests/`, excluding fixtures, mocks, snapshots, addon dummy apps, and top-level test-helper dirs (while keeping Ember `tests/unit/helpers/*-test.*` and `tests/integration/helpers/*-test.*`). */
+const EMBER_TEST_DIR = /(?:^|\/)tests?\//;
+const EMBER_TEST_EXCLUDED = /(?:^|\/)(?:fixtures|__fixtures__|__mocks__|testdata|golden|__snapshots__|dummy\/app)\//;
+const EMBER_TEST_HELPER_DIR = /(?:^|\/)tests?\/(?:helpers?|__helpers__|test[-_]?helpers?|test[-_]?utils?|support)\//i;
+const EMBER_TEST_BASE = /^[^/]+-test\.(?:[cm]?[jt]s|[jt]sx)$/;
+export function isEmberTestFile(rel: string): boolean {
+  const p = rel.includes('\\') ? rel.replace(/\\/g, '/') : rel;
+  const slash = p.lastIndexOf('/');
+  if (slash < 0 || !EMBER_TEST_BASE.test(p.slice(slash + 1))) return false;
+  const dir = p.slice(0, slash + 1);
+  return EMBER_TEST_DIR.test(dir) && !EMBER_TEST_EXCLUDED.test(dir) && !EMBER_TEST_HELPER_DIR.test(dir);
+}
+export function isTestFile(rel: string): boolean {
+  const p = rel.includes('\\') ? rel.replace(/\\/g, '/') : rel;
+  const slash = p.lastIndexOf('/');
+  const base = slash < 0 ? p : p.slice(slash + 1);
+  if (TEST_FILE_RE.test(base)) return true;
+  if (slash < 0) return false;
+  if (base.endsWith('_test.dart')) return DART_TEST_DIR.test(p.slice(0, slash + 1)) && !isDeviceDart(p);
+  return isEmberTestFile(p);
+}
 
 /**
  * A repo file's text, or null when it is not a regular file, is a symlink
