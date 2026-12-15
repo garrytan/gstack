@@ -28,7 +28,7 @@ import { spawnSync } from '../../spawn-sync';
 import type { DiffGuardConfig } from '../config';
 import { baseInputs, sha256 } from '../context';
 import { lanesOnlyHeadPolicy } from '../head-policy';
-import { isTestFile } from '../import-graph';
+import { findGlimmerTemplateEnd, isTestFile } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
 import { hasJsTsShebang, isExtensionlessScriptCandidate, isSubprocessLoopExcludedPath, isSubprocessLoopScannableFile, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
 
@@ -42,14 +42,15 @@ export interface DiffGuardTrailers { diffGuardReason?: string; guardrailChangeRe
 export interface DiffGuardInput { touched: readonly TouchedFile[]; diffs: ReadonlyMap<string, ParsedFileDiff>; afterFiles: ReadonlyMap<string, string>; baseFiles: ReadonlyMap<string, string>; trailers: DiffGuardTrailers; config: DiffGuardConfig; verifiedAdditivePregatePolicy?: boolean }
 export interface DiffGuardAnalysis { findings: DiffGuardFinding[]; waived: DiffGuardFinding[]; explain: string[] }
 
-const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|exs?|php|cs)$/;
-const JS_EXT = /\.[cm]?[jt]sx?$/;
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|g[jt]s|py|rb|go|rs|java|kt|swift|exs?|php|cs)$/;
+const JS_EXT = /\.(?:[cm]?[jt]sx?|g[jt]s)$/;
 const JSX_EXT = /\.[jt]sx$/;
+const GLIMMER_EXT = /\.g[jt]s$/;
 const PY_EXT = /\.py$/;
 const HASH_EXT = /\.(?:py|rb|exs?|sh|bash|bats)$/;
 const RUST_EXT = /\.rs$/;
 const FIXTURE_DIR = /(?:^|\/)(?:fixtures|__fixtures__|testdata|golden|__snapshots__)\//;
-const EXTRA_TEST_RE = /(?:^|\/)__tests__\/.+\.[cm]?[jt]sx?$|(?:^|\/)tests\/.*\.rs$|(?:Test|Tests)\.(?:java|kt|swift|php|cs)$/;
+const EXTRA_TEST_RE = /(?:^|\/)__tests__\/.+\.(?:[cm]?[jt]sx?|g[jt]s)$|(?:^|\/)tests\/.*\.rs$|(?:Test|Tests)\.(?:java|kt|swift|php|cs)$/;
 const HELPER_FILE_RE = /(?:^|\/)(?:helpers?|test[-_]?utils?|test[-_]?helpers?|assertions?|matchers?)(?:\/|\.|$)/i;
 const MIN_REASON_NON_WS = 10;
 const MAX_BLOB_BYTES = 1024 * 1024;
@@ -189,14 +190,14 @@ function regexAllowed(code: string[], at: number, isJsx = false): boolean {
 
 /** Line-aligned split into code-only (strings/regexes/comments masked) and comments-only (code/strings masked). */
 export function splitCodeAndComments(source: string, file: string): { code: string[]; comments: string[] } {
-  const isRust = RUST_EXT.test(file), isHash = HASH_EXT.test(file), isPy = PY_EXT.test(file), isJs = JS_EXT.test(file), isJsx = JSX_EXT.test(file);
+  const isRust = RUST_EXT.test(file), isHash = HASH_EXT.test(file), isPy = PY_EXT.test(file), isJs = JS_EXT.test(file), isJsx = JSX_EXT.test(file), isGlimmer = GLIMMER_EXT.test(file);
   const code = source.split('');
   const comments: string[] = code.map(c => (c === '\n' ? '\n' : ' '));
   const blank = (a: number, b: number) => { for (let k = a; k < b && k < code.length; k++) if (code[k] !== '\n') code[k] = ' '; };
   const literal = (a: number, b: number) => { blank(a, b); const e = Math.min(b, code.length); if (e > a && code[e - 1] !== '\n') code[e - 1] = '0'; };
   const comment = (a: number, b: number) => { for (let k = a; k < b && k < code.length; k++) if (code[k] !== '\n') { comments[k] = source[k]!; code[k] = ' '; } };
   const tmpl: number[] = [];
-  let i = 0;
+  let i = 0, noCloseTemplate = false;
   while (i < source.length) {
     if (isJs && tmpl.length > 0 && tmpl[tmpl.length - 1]! < 0) {
       const start = i;
@@ -277,6 +278,11 @@ export function splitCodeAndComments(source: string, file: string): { code: stri
       i++; while (/[a-z]/i.test(source[i] ?? '')) i++;
       literal(start, i);
       continue;
+    }
+    if (isGlimmer && !noCloseTemplate && ch === '<') {
+      const stop = findGlimmerTemplateEnd(source, i);
+      if (stop === -1) noCloseTemplate = true;
+      else if (stop !== undefined) { literal(i, stop); i = stop; continue; }
     }
     if (isJs && tmpl.length > 0) {
       if (ch === '{') tmpl[tmpl.length - 1]! += 1;
@@ -425,7 +431,7 @@ function extractTestNames(rawLines: string[], codeLines: string[], file: string)
 function testStem(file: string): { dir: string; stem: string } {
   const p = normPath(file), slash = p.lastIndexOf('/');
   const dir = slash < 0 ? '' : p.slice(0, slash), base = slash < 0 ? p : p.slice(slash + 1);
-  return { dir, stem: base.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/, '').replace(/_(?:test|spec)\.(?:py|go|rb|dart)$/, '').replace(/^test_/, '').replace(/\.[^.]+$/, '') };
+  return { dir, stem: base.replace(/(?:\.(?:test|spec)|-test)\.(?:[cm]?[jt]sx?|g[jt]s)$/, '').replace(/_(?:test|spec)\.(?:py|go|rb|dart)$/, '').replace(/^test_/, '').replace(/\.[^.]+$/, '') };
 }
 
 function isBareTsExpectError(commentLine: string): boolean {

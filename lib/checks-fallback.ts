@@ -159,7 +159,7 @@ function describeExtraRunners(ctx: PregateContext, runner: LocalTestRunner, file
     if (/\.py$/.test(f)) out.add('python3 -m pytest {files}');
     else if (/\.rs$/.test(f)) out.add('cargo test');
     else if (/\.dart$/.test(f)) out.add('dart/flutter test {files}');
-    else if (/\.[cm]?[jt]sx?$/.test(f)) {
+    else if (/\.(?:[cm]?[jt]sx?|g[jt]s)$/.test(f)) {
       if (playwrightSpec(ctx.repoRoot, f)) out.add('playwright test {files}');
       else {
         const nested = describeNestedJsRunner(ctx.repoRoot, f);

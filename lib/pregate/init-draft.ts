@@ -23,7 +23,7 @@ import { matchesAny } from '../ship-policy';
 import { discoverLanes } from './workflows';
 
 const LANGUAGES: Array<[string, RegExp]> = [
-  ['typescript', /\.[cm]?tsx?$/], ['javascript', /\.[cm]?jsx?$/], ['python', /\.py$/], ['dart', /\.dart$/],
+  ['typescript', /\.(?:[cm]?tsx?|gts)$/], ['javascript', /\.(?:[cm]?jsx?|gjs)$/], ['python', /\.py$/], ['dart', /\.dart$/],
   ['go', /\.go$/], ['ruby', /\.rb$/], ['rust', /\.rs$/], ['shell', /\.(?:sh|bash|bats)$/],
 ];
 /** Above this many tests a directory's tests are no longer a useful suggestion. */
@@ -72,7 +72,7 @@ export function draftConfig(repoRoot: string): InitDraft {
   }
 
   const groups = new Map<string, string[]>();
-  for (const t of tests) { const lang = t.endsWith('.dart') ? 'dart' : t.endsWith('.rs') ? 'rust' : t.endsWith('.py') ? 'python' : /\.[cm]?[jt]sx?$/.test(t) ? 'javascript' : 'other'; groups.set(lang, [...(groups.get(lang) ?? []), t]); }
+  for (const t of tests) { const lang = t.endsWith('.dart') ? 'dart' : t.endsWith('.rs') ? 'rust' : t.endsWith('.py') ? 'python' : /\.(?:[cm]?[jt]sx?|g[jt]s)$/.test(t) ? 'javascript' : 'other'; groups.set(lang, [...(groups.get(lang) ?? []), t]); }
   const notes = [...groups].map(([lang, list]) => {
     if (lang === 'dart') return `${list.length} Dart test file(s) run per package with flutter test or dart test`;
     if (lang === 'rust') return `${list.length} Rust test file(s) run per crate with cargo test -p`;

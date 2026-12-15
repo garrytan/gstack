@@ -60,13 +60,14 @@ export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'>, f
   try { pkg = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'package.json'), 'utf8')); } catch { /* no package.json */ }
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   const jsts = files.every(f => /\.[cm]?[jt]sx?$/.test(f));
+  const jsOrGlimmer = files.length > 0 && files.every(f => /\.(?:[cm]?[jt]sx?|g[jt]s)$/.test(f));
   if (jsts && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
   if (files.length && files.every(f => /\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? ''))) return 'node --test {files}';
-  if (jsts && deps.vitest) return 'npx vitest run {files}';
-  if (jsts && deps.jest) return 'npx jest {files}';
+  if ((jsts || jsOrGlimmer) && deps.vitest) return 'npx vitest run {files}';
+  if ((jsts || jsOrGlimmer) && deps.jest) return 'npx jest {files}';
   if (files.every(f => /\.py$/.test(f)) && files.length) return PYTEST;
   if (files.every(f => /\.[cm]?js$/.test(f)) && files.length) return 'node --test {files}';
-  if (files.every(f => /\.[cm]?[jt]sx?$/.test(f)) && files.length && Bun.which('bun')) return 'bun test {files}';
+  if (jsts && files.length && Bun.which('bun')) return 'bun test {files}';
   return null;
 }
 
@@ -202,7 +203,7 @@ export interface RunPlan { groups: RunGroup[]; unclaimed: string[]; missing: str
 function declaredRunnerFiles(runner: string): RegExp | null {
   const js = /(?:^|[\s;&|(])(?:\S*\/)?(?:vitest|jest|mocha|ava|playwright|bun\s+test|node\s+--test|deno\s+test)(?=$|[\s;&|)])/.test(runner);
   const py = /(?:^|[\s;&|(])(?:\S*\/)?pytest(?=$|[\s;&|)])/.test(runner);
-  return js === py ? null : js ? /\.[cm]?[jt]sx?$/ : /\.py$/;
+  return js === py ? null : js ? /\.(?:[cm]?[jt]sx?|g[jt]s)$/ : /\.py$/;
 }
 
 /**
@@ -253,7 +254,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
       cargo.get(key)!.files.push(under(cwd, f));
       continue;
     }
-    const pkg = /\.[cm]?[jt]sx?$/.test(f) ? nearestRoot(ctx.repoRoot, f, 'package.json', seenPackage) : null;
+    const pkg = /\.(?:[cm]?[jt]sx?|g[jt]s)$/.test(f) ? nearestRoot(ctx.repoRoot, f, 'package.json', seenPackage) : null;
     if (pkg !== null && playwrightSpec(ctx.repoRoot, f)) { add(playwright, pkg, under(pkg, f)); continue; }
     if (/\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? '')) { nodeTests.push(f); continue; }
     if (pkg) {
@@ -277,7 +278,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     if (r) missing.add(r.missing);
     unclaimed.push(...c.files.map(f => (c.cwd ? `${c.cwd}/${f}` : f)));
   }
-  const language = (f: string) => (/\.py$/.test(f) ? 'py' : /\.[cm]?js$/.test(f) ? 'js' : /\.[cm]?[jt]sx?$/.test(f) ? 'ts' : f);
+  const language = (f: string) => (/\.py$/.test(f) ? 'py' : /\.[cm]?js$/.test(f) ? 'js' : /\.[cm]?[jt]sx?$/.test(f) ? 'ts' : /\.g[jt]s$/.test(f) ? 'glimmer' : f);
   const parts = [...(!rest.length ? [] : detectRunner(ctx, rest) ? [rest] : Map.groupBy(rest, language).values()), ...(nodeTests.length ? [nodeTests] : [])];
   const byRunner = new Map<string, string[]>();
   for (const part of parts) {

@@ -445,55 +445,72 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
-const GLIMMER_IMPORT_FROM = /(?:^|[;}\n])[ \t]*import(?:\s+type)?(?:\s*\*\s*as\s+[\w$]+\s+|\s*\{[^};]*\}\s*|\s+[\w$]+(?:\s*,\s*(?:\*\s*as\s+[\w$]+\s+|\{[^};]*\}\s*)|\s+))from\s*'(\d+)'/g;
-const GLIMMER_EXPORT_FROM = /(?:^|[;}\n])[ \t]*export(?:\s+type)?(?:\s*\*(?:\s*as\s+[\w$]+\s+|\s*)|\s*\{[^};]*\}\s*)from\s*'(\d+)'/g;
+const GLIMMER_IMPORT_FROM = /(?:^|[;}\n])[ \t]*import(?:\s+type)?(?:\s*\*\s*as\s+[\w$]+\s+|\s*\{[^};{}]*\}\s*|\s+[\w$]+(?:\s*,\s*(?:\*\s*as\s+[\w$]+\s+|\{[^};{}]*\}\s*)|\s+))from\s*'(\d+)'/g;
+const GLIMMER_EXPORT_FROM = /(?:^|[;}\n])[ \t]*export(?:\s+type)?(?:\s*\*(?:\s*as\s+[\w$]+\s+|\s*)|\s*\{[^};{}]*\}\s*)from\s*'(\d+)'/g;
 const GLIMMER_IMPORT_SIDE = /(?:^|[;}\n])[ \t]*import\s*'(\d+)'/g;
 const GLIMMER_DYNAMIC = /(?<![.\w$])(?:import|require)\s*\(\s*'(\d+)'\s*(?:,|\))/g;
 
-const GLIMMER_REGEX_PUNCT = '(,=:[!&|?{};+-*/%<>~^';
-const GLIMMER_REGEX_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
+const GLIMMER_REGEX_PUNCT = ',=:[&|?;+-*%<>~^';
+const GLIMMER_REGEX_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'default']);
+const GLIMMER_CONTROL_WORD = new Set(['if', 'while', 'for', 'with']);
+const GLIMMER_TEMPLATE_OPEN = /<template\s*>/y;
+const GLIMMER_TEMPLATE_TAG = /<(?:(\/)template\s*|template(?:\s[^>]*)?)>/g;
 
-function glimmerRegexAllowed(code: string): boolean {
-  let j = code.length - 1;
-  while (j >= 0 && /\s/.test(code[j]!)) j--;
-  if (j < 0) return true;
-  if (/[\w$]/.test(code[j]!)) {
-    let k = j;
-    while (k >= 0 && /[\w$]/.test(code[k]!)) k--;
-    return GLIMMER_REGEX_WORD.has(code.slice(k + 1, j + 1));
+/** End offset of a balanced Glimmer `<template>...</template>` block starting at `start`, `-1` if unclosed, or `undefined` if `src[start]` is not an opening tag. */
+export function findGlimmerTemplateEnd(src: string, start: number): number | undefined {
+  GLIMMER_TEMPLATE_OPEN.lastIndex = start;
+  const open = GLIMMER_TEMPLATE_OPEN.exec(src);
+  if (!open) return undefined;
+  GLIMMER_TEMPLATE_TAG.lastIndex = start + open[0].length;
+  let depth = 1;
+  for (let m = GLIMMER_TEMPLATE_TAG.exec(src); m; m = GLIMMER_TEMPLATE_TAG.exec(src)) {
+    if (m[1] === '/') { if (--depth === 0) return m.index + m[0].length; }
+    else if (!m[0].endsWith('/>')) depth++;
   }
-  return GLIMMER_REGEX_PUNCT.includes(code[j]!);
+  return -1;
 }
 
-/** Module specifiers in Glimmer .gjs/.gts sources: blanks comments, regexes, template literals, and <template> blocks, substitutes strings with numeric tokens, then reads ES import/export and dynamic import/require specifiers. */
+/** Module specifiers in Glimmer .gjs/.gts sources: blanks comments, regexes, template literals, and nested <template> blocks in O(N), substitutes strings with numeric tokens, then reads ES import/export and dynamic import/require specifiers. */
 function glimmerImports(source: string): string[] {
   const src = source.replace(/^\uFEFF/, '');
   const strings: string[] = [];
+  const parts: string[] = [];
   const tplBraces: number[] = [];
-  let code = '';
+  const parenControl: boolean[] = [];
+  let exprStart = true, prevDot = false, lastControl = false;
+  let noCloseBracketBefore = -1, noCloseTemplate = false;
   for (let i = 0; i < src.length;) {
     const c = src[i]!;
-    if (src.startsWith('//', i)) { const e = src.indexOf('\n', i); i = e < 0 ? src.length : e; continue; }
-    if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); const stop = e < 0 ? src.length : e + 2; code += src.slice(i, stop).includes('\n') ? '\n' : ' '; i = stop; continue; }
-    if (c === '/' && glimmerRegexAllowed(code)) {
-      let j = i + 1, inClass = false;
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '\f' || c === '\v') { parts.push(c); i++; continue; }
+    if (c === '/' && src[i + 1] === '/') { const e = src.indexOf('\n', i); i = e < 0 ? src.length : e; continue; }
+    if (c === '/' && src[i + 1] === '*') {
+      const e = src.indexOf('*/', i + 2), stop = e < 0 ? src.length : e + 2, nl = src.indexOf('\n', i);
+      parts.push(nl >= 0 && nl < stop ? '\n' : ' '); i = stop; continue;
+    }
+    if (c === '/' && exprStart) {
+      let j = i + 1, inClass = false, aborted = false;
       while (j < src.length && src[j] !== '\n' && src[j] !== '\r' && (inClass || src[j] !== '/')) {
         if (src[j] === '\\' && j + 1 < src.length && src[j + 1] !== '\n' && src[j + 1] !== '\r') j++;
-        else if (src[j] === '[') inClass = true;
+        else if (src[j] === '[') { if (j < noCloseBracketBefore) { aborted = true; break; } inClass = true; }
         else if (src[j] === ']') inClass = false;
         j++;
       }
-      if (j < src.length && src[j] === '/') { j++; while (/[a-z]/i.test(src[j] ?? '')) j++; code += '0'; i = j; continue; }
+      if (!aborted && inClass && j > noCloseBracketBefore) noCloseBracketBefore = j;
+      if (!aborted && j < src.length && src[j] === '/') {
+        j++; while (j < src.length && /[a-z]/i.test(src[j]!)) j++;
+        parts.push('0'); exprStart = false; prevDot = false; lastControl = false; i = j; continue;
+      }
+      parts.push('/'); exprStart = true; prevDot = false; lastControl = false; i++; continue;
     }
     if (c === "'" || c === '"') {
       let j = i + 1;
       while (j < src.length && src[j] !== c && src[j] !== '\n' && src[j] !== '\r') j += src[j] === '\\' ? 2 : 1;
-      code += `'${strings.push(src.slice(i + 1, j)) - 1}'`;
-      i = j < src.length && src[j] === c ? j + 1 : j;
-      continue;
+      parts.push(`'${strings.push(src.slice(i + 1, j)) - 1}'`);
+      exprStart = false; prevDot = false; lastControl = false; i = j < src.length && src[j] === c ? j + 1 : j; continue;
     }
     if (c === '`' || (c === '}' && tplBraces.length > 0 && tplBraces[tplBraces.length - 1] === 0)) {
-      if (c === '}') tplBraces.pop();
+      const fromResume = c === '}';
+      if (fromResume) tplBraces.pop();
       let j = i + 1, hasNl = false, enteredExpr = false;
       while (j < src.length && src[j] !== '`') {
         if (src[j] === '\\') { j += 2; continue; }
@@ -501,25 +518,49 @@ function glimmerImports(source: string): string[] {
         if (src[j] === '\n') hasNl = true;
         j++;
       }
-      code += hasNl ? '\n' : ' ';
-      i = enteredExpr ? j : (j < src.length ? j + 1 : j);
+      prevDot = false; lastControl = false;
+      if (enteredExpr) { parts.push(fromResume ? ')(' : '('); exprStart = true; i = j; }
+      else if (!fromResume && j < src.length && src[j] === '`') { parts.push(`'${strings.push(src.slice(i + 1, j)) - 1}'`); exprStart = false; i = j + 1; }
+      else { parts.push(fromResume ? (hasNl ? ')\n0' : ')0') : (hasNl ? '\n0' : '0')); exprStart = false; i = j < src.length ? j + 1 : j; }
       continue;
     }
-    if (tplBraces.length > 0) { if (c === '{') tplBraces[tplBraces.length - 1]!++; else if (c === '}') tplBraces[tplBraces.length - 1]!--; }
-    if (c === '<' && src[i - 1] !== '/') {
-      const open = /<template\s*>/y;
-      open.lastIndex = i;
-      const m = open.exec(src);
-      if (m) {
-        const close = /<\/template\s*>/g;
-        close.lastIndex = i + m[0].length;
-        const end = close.exec(src);
-        if (end) { const stop = end.index + end[0].length; code += src.slice(i, stop).includes('\n') ? '\n' : ' '; i = stop; continue; }
+    if (c === '<' && !noCloseTemplate) {
+      const stop = findGlimmerTemplateEnd(src, i);
+      if (stop === -1) noCloseTemplate = true;
+      else if (stop !== undefined) {
+        const nl = src.indexOf('\n', i);
+        parts.push(nl >= 0 && nl < stop ? '\n0' : '0'); exprStart = false; prevDot = false; lastControl = false; i = stop; continue;
       }
     }
-    code += c;
-    i++;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_' || c === '$') {
+      let j = i + 1; while (j < src.length && /[\w$]/.test(src[j]!)) j++;
+      const word = src.slice(i, j); parts.push(word);
+      exprStart = !prevDot && GLIMMER_REGEX_WORD.has(word);
+      lastControl = (!prevDot && GLIMMER_CONTROL_WORD.has(word)) || (lastControl && word === 'await');
+      prevDot = false; i = j; continue;
+    }
+    if (c >= '0' && c <= '9') {
+      let j = i + 1; while (j < src.length && /[\w.]/.test(src[j]!)) j++;
+      parts.push(src.slice(i, j)); exprStart = false; prevDot = false; lastControl = false; i = j; continue;
+    }
+    if ((c === '+' && src[i + 1] === '+') || (c === '-' && src[i + 1] === '-')) { parts.push(c + c); exprStart = false; prevDot = false; lastControl = false; i += 2; continue; }
+    if (c === '!') {
+      if (src[i + 1] === '=') { const len = src[i + 2] === '=' ? 3 : 2; parts.push(src.slice(i, i + len)); exprStart = true; i += len; }
+      else { parts.push('!'); i++; }
+      prevDot = false; lastControl = false; continue;
+    }
+    if (c === '(') { parenControl.push(lastControl); parts.push('('); exprStart = true; prevDot = false; lastControl = false; i++; continue; }
+    if (c === ')') { parts.push(')'); exprStart = parenControl.pop() ?? false; prevDot = false; lastControl = false; i++; continue; }
+    if (c === '{' || c === '}') {
+      if (tplBraces.length > 0) tplBraces[tplBraces.length - 1]! += c === '{' ? 1 : -1;
+      parts.push(c); exprStart = true; prevDot = false; lastControl = false; i++; continue;
+    }
+    if (c === '.' && src[i + 1] === '.' && src[i + 2] === '.') { parts.push('...'); exprStart = true; prevDot = false; lastControl = false; i += 3; continue; }
+    if (c === '?' && src[i + 1] === '.' && !(src[i + 2] && src[i + 2]! >= '0' && src[i + 2]! <= '9')) { parts.push('?.'); exprStart = false; prevDot = true; lastControl = false; i += 2; continue; }
+    if (c === '.') { parts.push('.'); exprStart = false; prevDot = true; lastControl = false; i++; continue; }
+    parts.push(c); exprStart = c === '/' || GLIMMER_REGEX_PUNCT.includes(c); prevDot = false; lastControl = false; i++;
   }
+  const code = parts.join('');
   const out: string[] = [];
   for (const re of [GLIMMER_IMPORT_FROM, GLIMMER_EXPORT_FROM, GLIMMER_IMPORT_SIDE, GLIMMER_DYNAMIC]) {
     for (const m of code.matchAll(re)) { const s = strings[Number(m[1])]; if (s !== undefined) out.push(s); }
