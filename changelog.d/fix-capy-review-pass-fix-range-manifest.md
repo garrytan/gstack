@@ -1,0 +1,1 @@
+- **Keep review start tokens clean when `--fix-range` prints `FIX_BASE`**: The review pass runner now parses the UUID from two-line `gstack-review-log --start` output before writing `pass-manifest.json`, prints `FIX_BASE=<sha>` on the same status line, and stops before recording or dispatching if start output is malformed.
