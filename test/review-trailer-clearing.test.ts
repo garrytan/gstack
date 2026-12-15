@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { checkReviewSummary } from '../lib/review-eligibility';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 import { readRuledNotes, shiftedFinding, traceFinding } from '../lib/ruled-notes';
 import { securityFingerprints } from '../lib/security-findings';
@@ -285,7 +286,50 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
       : r);
     expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...bareRows, pass2], open: [secFp] })).toEqual([]);
 
-    // (f) Editing a different line in the same file + clean whole-PR review still fails closed for security blockers.
+    // (e2) Bare category:'security' finding lacking a :security suffix (no ledger_id) also stays blocked.
+    const sqliFp = 'src/x.ts:1:sqli';
+    const sqliRows = baseRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ ...secBlocker, fingerprint: sqliFp, category: 'security', ledger_id: undefined }] }
+      : r);
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...sqliRows, pass2], open: [sqliFp] })).toEqual([]);
+
+    // (c2) Sibling voice fail-closed controls: empty-findings issues_found without findings_open, unclassified open finding,
+    // empty-string tree fallback to end_wtree, legacy numeric codex-review findings > findings_fixed, and later open review row.
+    const emptyIssuesVoice = {
+      skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: headOf(g.f),
+      tree: '', review_binding: { end_wtree: pass2.tree }, findings: [], timestamp: new Date(Date.now() + 1000).toISOString(),
+    };
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...baseRows, pass2, emptyIssuesVoice], open })).toEqual([]);
+    const unclassifiedVoice = {
+      skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: headOf(g.f),
+      tree: pass2.tree, findings: [{ fingerprint: 'src/x.ts:2:edge', action: 'open' }], timestamp: new Date(Date.now() + 1000).toISOString(),
+    };
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...baseRows, pass2, unclassifiedVoice], open })).toEqual([]);
+    const legacyCodexOpen = {
+      skill: 'codex-review', via: 'ship', status: 'completed', commit_full: headOf(g.f),
+      tree: pass2.tree, findings: 2, findings_fixed: 1, timestamp: new Date(Date.now() + 1000).toISOString(),
+    };
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...baseRows, pass2, legacyCodexOpen], open })).toEqual([]);
+    const laterOpenReview = {
+      ...pass2, status: 'issues_found', converged: false, findings_open: 1,
+      findings: [{ fingerprint: 'src/x.ts:2:bug', severity: 'CRITICAL', action: 'open' }],
+      timestamp: new Date(Date.now() + 2000).toISOString(),
+    };
+    expect(clearByReview(g.f.work, { head: headOf(g.f), baseRef: 'origin/main', rows: [...baseRows, pass2, laterOpenReview], open })).toEqual([]);
+
+    // (g) checkReviewSummary (Steps 16-17 finish/push gate) also clears the fixed security blocker after clean whole-PR re-review,
+    // while keeping an unfixed security blocker refused with REVIEW_UNRECORDED_BLOCKERS.
+    const savedEnv = { GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT, GSTACK_HOME: process.env.GSTACK_HOME };
+    try {
+      process.env.GSTACK_STATE_ROOT = g.f.state;
+      process.env.GSTACK_HOME = g.f.state;
+      expect(checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger'])).toBeUndefined();
+    } finally {
+      if (savedEnv.GSTACK_STATE_ROOT === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = savedEnv.GSTACK_STATE_ROOT;
+      if (savedEnv.GSTACK_HOME === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = savedEnv.GSTACK_HOME;
+    }
+
+    // (f) Editing a different line in the same file + clean whole-PR review still fails closed for security blockers (and checkReviewSummary).
     const gOther = raised({ 'src/x.ts': lines(30) }, { ...secBlocker, fingerprint: 'src/x.ts:5:security' });
     gOther.f.write({ 'src/x.ts': lines(30).replace('export const v20 = 20;', 'export const v20 = 2000;') });
     gOther.f.git('add', '-A');
@@ -295,6 +339,15 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
       head: headOf(gOther.f), baseRef: 'origin/main', rows: rowsOf(gOther),
       open: [{ id: secId, fingerprint: 'src/x.ts:5:security' }],
     })).toEqual([]);
+    const savedEnv2 = { GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT, GSTACK_HOME: process.env.GSTACK_HOME };
+    try {
+      process.env.GSTACK_STATE_ROOT = gOther.f.state;
+      process.env.GSTACK_HOME = gOther.f.state;
+      expect(checkReviewSummary(gOther.f.work, ['--base', 'main', '--since', gOther.since, '--no-ledger'])).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    } finally {
+      if (savedEnv2.GSTACK_STATE_ROOT === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = savedEnv2.GSTACK_STATE_ROOT;
+      if (savedEnv2.GSTACK_HOME === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = savedEnv2.GSTACK_HOME;
+    }
   });
 });
 

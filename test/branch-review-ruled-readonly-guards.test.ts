@@ -1169,8 +1169,26 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
 
     // Negative 7e: second read-only pass at H3 and any edit to H4 both refuse PR_ROUND_CAP
     expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-h3-dup'), '--pass', 'p4-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
-    f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Number.isFinite(cents) ? Math.max(0, Math.round(cents * 100)) + 1 : 0; }\n', 'feat: post-ro edit');
+    const rev4 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Number.isFinite(cents) ? Math.max(0, Math.round(cents * 100)) + 1 : 0; }\n', 'feat: post-ro edit');
     expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-h4'), '--pass', 'p5-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
+
+    // Negative 7f: novel non-prior-head blocker or --findings-derived issues_open row at H4 refuses authorized read_only_review fail-closed
+    expect(runBin(f, 'gstack-approvals', ['add', '--ask', 'ro-h4', '--words', 'approved read_only_review ' + rev4.head, '--by', 'Captain Fixture (FX-1)', '--scope', 'read_only_review ' + rev4.head]).status).toBe(EXIT.ok);
+    const fLoc = readBranchRoundSummary(f.dir, f.env)!;
+    const rawL = JSON.parse(fs.readFileSync(fLoc.file, 'utf8'));
+    rawL.stops.push({ at: new Date().toISOString(), head: rev4.head, tree: rev4.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/billing.ts:2:novel-h4-blocker'], evidence_paths: [fLoc.review_log], source: 'cap-refusal' });
+    fs.writeFileSync(fLoc.file, JSON.stringify(rawL, null, 2) + '\n');
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-h4-novel'), '--pass', 'p5-novel', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
+    // Remove novel stop and instead log a --findings-derived issues_open row on H4 -> still fails closed (unlocated blocker)!
+    rawL.stops.pop();
+    fs.writeFileSync(fLoc.file, JSON.stringify(rawL, null, 2) + '\n');
+    fs.appendFileSync(fLoc.review_log, JSON.stringify({ skill: 'adversarial-review', via: 'ship', commit_full: rev4.head, tree: rev4.tree, status: 'issues_open', findings_open: 1, timestamp: new Date().toISOString() }) + '\n');
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-h4-derived'), '--pass', 'p5-derived', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
+    // Empty commit H5 sharing H4's failing tree also stays blocked fail-closed!
+    f.git('commit', '--allow-empty', '-qm', 'empty commit on failing H4 tree');
+    const h5 = f.head();
+    expect(runBin(f, 'gstack-approvals', ['add', '--ask', 'ro-h5', '--words', 'approved read_only_review ' + h5, '--by', 'Captain Fixture (FX-1)', '--scope', 'read_only_review ' + h5]).status).toBe(EXIT.ok);
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-h5-same-tree'), '--pass', 'p5-same-tree', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
   }, 120_000);
 
   test('8. Under-cap AMBIGUOUS_REVIEW_START never writes a permanent cap-refusal lock carrying prior blockers and self-heals historical pre-fix locked ledgers (while 2/2 cap-refusals stay fail-closed)', () => {
@@ -1232,13 +1250,62 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     logReviewRow(f, 'adversarial-review', { pass: 2, status: 'clean', findings: [] });
     expect(unresolvedCapStopAt(f.dir, f.env, { head: rev2.head }).blocked).toBe(false);
 
-    // Negative control: at rounds=2/2 cap with a new edit H3 + unconsumed start, refusal STILL records a real 2/2 cap-refusal stop and blocks fail-closed
+    // Regression (specialist-batched#1): appending --skip-record after a timestamp-less clean review + later security stop NEVER clears unresolvedCapStopAt
+    const stopTs = new Date(Date.now() + 5_000).toISOString();
+    const curL = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    curL.stops.push({ at: stopTs, head: rev2.head, tree: rev2.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:late-security'], evidence_paths: [loc.reviewLog], source: 'stop' });
+    fs.writeFileSync(loc.file, JSON.stringify(curL, null, 2) + '\n');
+    expect(runBin(f, 'gstack-review-log', ['--skip-record', '--skill', 'codex-review', '--reason', 'test-skip']).status).toBe(EXIT.ok);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev2.head }).blocked).toBe(true);
+    curL.stops.pop();
+    fs.writeFileSync(loc.file, JSON.stringify(curL, null, 2) + '\n');
+
+    // Regression (red-team#3): legacy under-cap AMBIGUOUS_REVIEW_START stop at (H3, T3) NEVER deduplicates/drops a genuine at-cap 2/2 PR_ROUND_CAP stop with the same blockers
     const rev3 = f.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 20; }\n', 'feat: edit at cap');
-    expect(runBin(f, 'gstack-review-log', ['--start', 'review']).status).toBe(EXIT.ok);
-    const capAmb = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p3-cap-amb'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(capAmb.status).toBe(EXIT.refused);
-    expect(capAmb.out + capAmb.err).toContain('PR_ROUND_CAP');
+    const dedupL = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    dedupL.stops.push({
+      at: new Date().toISOString(), head: rev3.head, tree: rev3.tree, rounds: 1, cap: 2,
+      reason: 'AMBIGUOUS_REVIEW_START: legacy under-cap stop',
+      unresolved_blockers: [], evidence_paths: [loc.reviewLog], source: 'cap-refusal',
+    });
+    fs.writeFileSync(loc.file, JSON.stringify(dedupL, null, 2) + '\n');
+    const capReal = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p3-cap-real'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(capReal.status).toBe(EXIT.refused);
+    expect(capReal.out + capReal.err).toContain('PR_ROUND_CAP');
     expect(readBranchRoundSummary(f.dir, f.env)!.stops.some(s => s.source === 'cap-refusal' && s.head === rev3.head && s.rounds >= 2)).toBe(true);
+
+    // Regression (specialist-batched#2 & #3): legacy under-cap AMBIGUOUS_REVIEW_START stop at H2 does NOT block retry-incomplete or evaluateRuledEditsAt
+    const fRetry = makeFixture({ branch: 'feat/legacy-amb-retry-ruled', kind: 'code' });
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fRetry.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fRetry, 'review', { pass: 1, status: 'issues_found', converged: false, findings: [{ fingerprint: 'src/app.ts:1:r1-bug', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    const r2Rev = fRetry.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 99; }\n', 'fix: r2');
+    const rLoc = readBranchRoundSummary(fRetry.dir, fRetry.env)!;
+    const rRaw = JSON.parse(fs.readFileSync(rLoc.file, 'utf8'));
+    rRaw.stops.push({
+      at: new Date().toISOString(), head: r2Rev.head, tree: r2Rev.tree, rounds: 1, cap: 2,
+      reason: 'AMBIGUOUS_REVIEW_START: legacy under-cap stop',
+      unresolved_blockers: ['src/app.ts:1:r1-bug'], evidence_paths: [rLoc.review_log], source: 'cap-refusal',
+    });
+    fs.writeFileSync(rLoc.file, JSON.stringify(rRaw, null, 2) + '\n');
+    const p2FailOut = path.join(fRetry.workDir, 'p2-fail');
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2FailOut, '--pass', 'p2-a', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    // Mark first reader failed -> retry-incomplete must supersede without burning a duplicate round
+    const p2FailMf = path.join(p2FailOut, 'pass-manifest.json');
+    const firstReader = readManifest(p2FailMf).readers.find((x: any) => x.stage === 'specialists')!;
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['mark', '--manifest', p2FailMf, '--reader', firstReader.reader, '--state', 'failed', '--error', 'transient']).status).toBe(EXIT.ok);
+    const retryGate = evaluateDispatchGate(fRetry.dir, fRetry.env, { kind: 'pass', out: path.join(fRetry.workDir, 'p2-retry'), passId: 'p2-b', nextStep: 'full', base: 'main' });
+    expect(retryGate?.allowed).toBe(true);
+    expect(retryGate?.mode).toBe('retry-incomplete');
+
+    // Complete Round 2 as ruled-dispositioned at H2, then make an owner-ruled edit at H3 -> legacy under-cap stop at H2 must NOT block targeted carry
+    const p2bOut = path.join(fRetry.workDir, 'p2-retry');
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p2bOut, '--pass', 'p2-b', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fRetry, 'review', { pass: 2, status: 'issues_found', converged: false, findings: [{ fingerprint: 'src/app.ts:1:r2-ruled', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    expect(runBin(fRetry, 'gstack-approvals', ['rule', '--finding', 'src/app.ts:1:r2-ruled', '--head', r2Rev.head, '--reason', 'ruled note', '--words', 'approved ruled note', '--by', 'Captain Fixture (FX-1)']).status).toBe(EXIT.ok);
+    const r3Rev = fRetry.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 100; }\n', 'fix: ruled edit');
+    expect(runBin(fRetry, 'gstack-approvals', ['rule', '--finding', 'src/app.ts', '--head', r3Rev.head, '--reason', 'ruled edit', '--words', 'approved ruled edit', '--by', 'Captain Fixture (FX-1)']).status).toBe(EXIT.ok);
+    const targetedGate = evaluateDispatchGate(fRetry.dir, fRetry.env, { kind: 'plan', nextStep: 'targeted', base: 'main' });
+    expect(targetedGate?.allowed).toBe(true);
   }, 120_000);
 
   test('9. Fresh unstarted Round-2 review start token created before gstack-review-dispatch pass binds cleanly without false AMBIGUOUS_REVIEW_START while stale/drifted/duplicate/voice/render controls fail closed', () => {
@@ -1319,8 +1386,10 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
     expect(readBranchRoundSummary(f.dir, f.env)!.unconsumed_starts).toEqual([]);
 
-    // Subsequent stages succeed without manual mark --log-start, while an unrelated pass at 2/2 still refuses PR_ROUND_CAP
+    // Propagated into pass-manifest.json log_starts['pass:review'] so capy-review-pass.js reuses r2Token without minting a second token
     const p2Mf = path.join(p2Out, 'pass-manifest.json');
+    expect(readManifest(p2Mf).log_starts?.['pass:review']).toBe(r2Token);
+    // Subsequent stages succeed without manual mark --log-start, while an unrelated pass at 2/2 still refuses PR_ROUND_CAP
     completeReadersInStage(f, p2Mf, new Set(['first', 'specialists']), t2);
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'red-team']).status).toBe(EXIT.ok);
     completeReadersInStage(f, p2Mf, new Set(['red-team']), t2);

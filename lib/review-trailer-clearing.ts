@@ -36,29 +36,59 @@ const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
  */
 const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit']);
 
-/** True when a sibling Step-11 voice row on the same commit or tree left any open blocking finding. */
+const rowTreeOf = (r: Row): string => {
+  if (typeof r.tree === 'string' && r.tree.trim()) return r.tree.trim().toLowerCase();
+  if (typeof r.review_binding?.end_wtree === 'string' && r.review_binding.end_wtree.trim()) return r.review_binding.end_wtree.trim().toLowerCase();
+  return '';
+};
+
+const hasAnyOpenAction = (rows: readonly Row[]): boolean => rows.some(f => {
+  const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+  return !act || act === 'open';
+});
+
+/** True when a sibling Step-11 voice row on the same commit or tree left any open finding. */
 function hasOpenVoiceBlockerAt(rows: readonly Row[], review: Row): boolean {
   const commit = String(review.commit_full ?? '').toLowerCase();
-  const tree = typeof review.tree === 'string' ? review.tree.toLowerCase() : '';
+  const tree = rowTreeOf(review);
   return rows.some(v => {
     if (!v || v.via !== 'ship' || !VOICE_SKILLS.has(String(v.skill ?? ''))) return false;
-    const vCommit = typeof v.commit_full === 'string' ? v.commit_full.toLowerCase() : '';
-    const vTree = (typeof v.tree === 'string' ? v.tree : typeof v.review_binding?.end_wtree === 'string' ? v.review_binding.end_wtree : '').toLowerCase();
+    const vCommit = typeof v.commit_full === 'string' && SHA.test(v.commit_full) ? v.commit_full.toLowerCase() : '';
+    const vTree = rowTreeOf(v);
     if (vCommit !== commit && (!tree || vTree !== tree)) return false;
     const findings = findingsOf(v);
-    if (rowHasOpenBlockingFinding(v) || Number(v.findings_open ?? 0) > 0) return true;
+    if (rowHasOpenBlockingFinding(v) || Number(v.findings_open ?? 0) > 0 || hasAnyOpenAction(findings)) return true;
+    if (typeof v.findings === 'number' && Number.isFinite(v.findings) && v.findings > Number(v.findings_fixed ?? 0)) return true;
     const st = typeof v.status === 'string' ? v.status.trim().toLowerCase() : '';
-    return (st === 'issues_found' || st === 'issues_open') && findings.length === 0;
+    return st === 'issues_found' || st === 'issues_open';
+  });
+}
+
+/** True when a later via:ship review row on the same commit or tree reports open issues. */
+function hasLaterOpenReviewAt(rows: readonly Row[], review: Row, reviewIdx: number): boolean {
+  const commit = String(review.commit_full ?? '').toLowerCase();
+  const tree = rowTreeOf(review);
+  const t = rowTime(review);
+  return rows.some((later, idx) => {
+    if (later === review || !later || later.via !== 'ship' || later.skill !== 'review') return false;
+    const lt = rowTime(later);
+    const isLater = Number.isFinite(lt) && Number.isFinite(t) ? (lt > t || (lt === t && idx > reviewIdx)) : idx > reviewIdx;
+    if (!isLater) return false;
+    const lCommit = typeof later.commit_full === 'string' && SHA.test(later.commit_full) ? later.commit_full.toLowerCase() : '';
+    const lTree = rowTreeOf(later);
+    if (lCommit !== commit && (!tree || lTree !== tree)) return false;
+    const st = typeof later.status === 'string' ? later.status.trim().toLowerCase() : '';
+    return st === 'issues_found' || st === 'issues_open' || Number(later.findings_open ?? 0) > 0 || hasAnyOpenAction(findingsOf(later));
   });
 }
 
 function cleanReviewOf(cwd: string, rows: readonly Row[], after: number, fix: string, head: string, whole = false): Row | undefined {
   const inRange = (from: unknown) => from == null || (typeof from === 'string' && (b => !!b && !ancestor(cwd, fix, b))(git(cwd, ['rev-parse', '--verify', '--quiet', `${from}^{commit}`])?.trim()));
-  return rows.find(r => r?.skill === 'review' && r.via === 'ship' && r.completed === true && r.scope !== 'fix-range' && r.scope !== 'scoped' && rowTime(r) > after && (!whole || r.range_base == null)
+  return rows.find((r, idx) => r?.skill === 'review' && r.via === 'ship' && r.completed === true && r.scope !== 'fix-range' && r.scope !== 'scoped' && rowTime(r) > after && (!whole || r.range_base == null)
     && r.converged === true && r.review_binding?.state === 'verified' && inRange(r.range_base) && typeof r.tree === 'string' && r.review_binding.start_wtree === r.tree && r.review_binding.end_wtree === r.tree
     && SHA.test(String(r.commit_full)) && treeOf(cwd, r.commit_full) === r.tree && ancestor(cwd, fix, r.commit_full) && ancestor(cwd, r.commit_full, head)
-    && r.status !== 'issues_found' && r.status !== 'issues_open' && Number(r.findings_open ?? 0) === 0 && !findingsOf(r).some(f => f.action === 'open')
-    && !hasOpenVoiceBlockerAt(rows, r));
+    && r.status !== 'issues_found' && r.status !== 'issues_open' && Number(r.findings_open ?? 0) === 0 && !hasAnyOpenAction(findingsOf(r))
+    && !hasOpenVoiceBlockerAt(rows, r) && !hasLaterOpenReviewAt(rows, r, idx));
 }
 
 /** The rows that hold blocker `b` open, each with its finding. */

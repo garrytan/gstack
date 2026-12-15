@@ -719,6 +719,9 @@ function pass(): number {
       m.bound_head = admitted.round.head;
       m.bound_tree = admitted.round.tree;
       if (admitted.round.read_only) m.read_only = true;
+      if (admitted.round.bound_start_token) {
+        m.log_starts = { ...(m.log_starts ?? {}), 'pass:review': admitted.round.bound_start_token };
+      }
     }
   }
   if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
