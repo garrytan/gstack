@@ -12,11 +12,10 @@
    `review_binding.end_wtree`; after a planned skip, the last two with
    `review_freshness` `CURRENT`. A mismatch or missing record/field blocks release:
    report **Review records missing or mismatched** and insert `9 → 10 → 11 → 11.5`
-   before Step 12. When repeating Step 9 for a non-converged Step 9 row, plan pass 2
-   into a fresh `<run>/p2` with `gstack-review-plan --step-11-5-rebind` (leave
-   `<run>/p1` untouched; pass `--adversarial-ran` only when Step 11 already holds a
-   `CURRENT` record on the same unchanged tree; at the 2-round cap it returns
-   `NEXT: stop` for the lane's Captain). Bind new records at 11.5. Never attach new
+   before Step 12. For a non-converged Step 9 row, commit fixes and plan pass 2 into a fresh `<run>/p2`
+   with `gstack-review-plan --step-11-5-rebind` before Step 11 runs on a moved tree (leave
+   `<run>/p1` untouched; pass `--adversarial-ran` only when Step 11 is `CURRENT` on that
+   unchanged tree; a moved-tree Step 11 or round-2 cap returns `NEXT: stop` for Captain). Bind new records at 11.5. Never attach new
    tokens to old work.
 3. **Preserve any QA exception.** A named probe-risk exception may leave Step 9.4's
    root `wtree` absent; item 2 still compares its start/end snapshots. Matching content

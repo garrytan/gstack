@@ -1321,15 +1321,15 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: Step 11.5 non-con
     expect(unknownRuled.status).toBe(3);
     expect(unknownRuled.stderr).toContain('could not fingerprint the current working tree');
 
-    // Negative control (fresh fixture with 1 round): a genuinely changed (start_wtree !== end_wtree) row still rebinds even when currentWtree === 'unknown'.
+    // Negative control (fresh fixture with 1 round): a genuinely changed (start_wtree !== end_wtree) test-only row still rebinds even when currentWtree === 'unknown'.
     const fChanged = fx(
-      { 'src/app.ts': 'export const a = 1;\n' },
-      { 'src/app.ts': 'export const a = 2;\n' },
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
     );
     const sChanged = fChanged.run(LOG, ['--start', 'review'], CHECKOUT);
     expect(sChanged.status, sChanged.stderr).toBe(0);
-    fChanged.write({ 'src/app.ts': 'export const a = 3;\n' });
-    fChanged.commit('fix: mid-pass change');
+    fChanged.write({ 'test/app.test.ts': 'export const t = 2;\n' });
+    fChanged.commit('test: mid-pass change');
     expect(fChanged.run(LOG, [
       '--finish', sChanged.stdout.trim(),
       JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(Date.now() + 1000).toISOString(), completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
@@ -1374,6 +1374,214 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: Step 11.5 non-con
     expect(refused.status).toBe(3);
     expect(refused.stderr).toContain('unresolved findings on an unchanged tree');
     expect(refused.stderr).toContain('owner ruling');
+  });
+
+  test('Pass 1 fix 1: --step-11-5-rebind preserves standard depth and keepReader when Pass 1 fixed a CRITICAL finding or edited runtime code', () => {
+    // 1) Pass 1 logged a fixed CRITICAL blocking finding and edited src/app.ts; explicit --step-11-5-rebind without --fixed-blocking/--critical-found/--range-base MUST raise light -> standard with red-team and outside-voice.
+    const fCrit = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'docs/guide.md': 'hello\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'docs/guide.md': 'hello world\n' },
+    );
+    const s1 = fCrit.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(s1.status, s1.stderr).toBe(0);
+    fCrit.write({ 'src/app.ts': 'export const a = 3;\n' });
+    fCrit.commit('fix: resolved critical bug in runtime code');
+    expect(fCrit.run(LOG, [
+      '--finish', s1.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:correctness', severity: 'CRITICAL', action: 'fixed', blocking: true }],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const critPlan = fCrit.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light', '--step-11-5-rebind', '--json',
+    ], CHECKOUT);
+    expect(critPlan.status, critPlan.stdout + critPlan.stderr).toBe(0);
+    const parsedCrit = JSON.parse(critPlan.stdout);
+    expect(parsedCrit.step_depth).toBe('standard');
+    expect(parsedCrit.dispatches.some((d: any) => d.role === 'red-team')).toBe(true);
+    expect(parsedCrit.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
+
+    // 2) Pass 1 edited runtime code (src/app.ts) with no CRITICAL findings; explicit --step-11-5-rebind without --range-base MUST detect runtime lines > 0 and set keepReader: true (never pure light rebind).
+    const fRun = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    const s2 = fRun.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(s2.status, s2.stderr).toBe(0);
+    fRun.write({ 'src/app.ts': 'export const a = 4;\n' });
+    fRun.commit('fix: below-floor runtime tweak');
+    expect(fRun.run(LOG, [
+      '--finish', s2.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:style', severity: 'INFORMATIONAL', action: 'fixed', blocking: false }],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const runPlan = fRun.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light', '--step-11-5-rebind', '--json',
+    ], CHECKOUT);
+    expect(runPlan.status, runPlan.stdout + runPlan.stderr).toBe(0);
+    const parsedRun = JSON.parse(runPlan.stdout);
+    expect(parsedRun.next.step).toBe('full');
+    expect(parsedRun.next.keepReader).toBe(true);
+  });
+
+  test('Pass 1 fix 2: --step-11-5-rebind --adversarial-ran verifies Step 11 native freshness fail-closed (refuses missing or STALE Step 11)', () => {
+    const f = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    const head1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const s1 = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    const sAdv = f.run(LOG, ['--start', 'adversarial-review'], CHECKOUT);
+    expect(s1.status, s1.stderr).toBe(0);
+    expect(sAdv.status, sAdv.stderr).toBe(0);
+    // Log Step 11 on C1 BEFORE committing test edit C2 (so Step 11 becomes STALE on C2).
+    expect(f.run(LOG, [
+      '--finish', sAdv.stdout.trim(),
+      JSON.stringify({ skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: new Date().toISOString(), status: 'clean', source: 'in-host', phase: 'adversarial', tier: 'always', gate: 'informational', commit: head1.slice(0, 7), completed: true, converged: true, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    f.write({ 'test/app.test.ts': 'export const t = 2;\n' });
+    f.commit('test: edit after Step 11');
+    expect(f.run(LOG, [
+      '--finish', s1.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(), completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+
+    // Explicit --step-11-5-rebind --adversarial-ran MUST refuse when Step 11 is STALE on HEAD.
+    const staleRefused = f.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light', '--step-11-5-rebind', '--adversarial-ran',
+    ], CHECKOUT);
+    expect(staleRefused.status).toBe(3);
+    expect(staleRefused.stderr).toContain('--adversarial-ran refused');
+    expect(staleRefused.stderr).toContain('STALE');
+
+    // Auto-rebind with stale Step 11 (verified Pass 1 + Step 11 on C1, then test-only commit C2 -> rounds=1/2, Step 11 STALE) MUST fail closed and still dispatch adversarial-native.
+    const fStale = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    const staleHead1 = fStale.git('rev-parse', 'HEAD').stdout.trim();
+    const ss1 = fStale.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(fStale.run(LOG, [
+      '--finish', ss1.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    const ssAdv = fStale.run(LOG, ['--start', 'adversarial-review'], CHECKOUT);
+    expect(fStale.run(LOG, [
+      '--finish', ssAdv.stdout.trim(),
+      JSON.stringify({ skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: new Date().toISOString(), status: 'clean', source: 'in-host', phase: 'adversarial', tier: 'always', gate: 'informational', commit: staleHead1.slice(0, 7), completed: true, converged: true, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    fStale.write({ 'test/app.test.ts': 'export const t = 2;\n' });
+    fStale.commit('test: post-log edit making Step 9 and Step 11 STALE');
+    const autoPlan = fStale.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light',
+      '--range-base', staleHead1, '--fixed-below', '--adversarial-ran', '--json',
+    ], CHECKOUT);
+    expect(autoPlan.status, autoPlan.stdout + autoPlan.stderr).toBe(0);
+    const parsedAuto = JSON.parse(autoPlan.stdout);
+    expect(parsedAuto.dispatches.some((d: any) => d.role === 'adversarial-native')).toBe(true);
+
+    // Missing Step 11 entirely with explicit --step-11-5-rebind --adversarial-ran MUST also refuse.
+    const fMissing = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    const sm = fMissing.run(LOG, ['--start', 'review'], CHECKOUT);
+    fMissing.write({ 'test/app.test.ts': 'export const t = 2;\n' });
+    fMissing.commit('test: edit without Step 11');
+    expect(fMissing.run(LOG, [
+      '--finish', sm.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(), completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    const missingRefused = fMissing.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light', '--step-11-5-rebind', '--adversarial-ran',
+    ], CHECKOUT);
+    expect(missingRefused.status).toBe(3);
+    expect(missingRefused.stderr).toContain('--adversarial-ran refused');
+    expect(missingRefused.stderr).toContain('MISSING');
+  });
+
+  test('Pass 1 fix 3: gstack-review-plan never emits REVIEW_EVIDENCE: valid when rebind proves Step 9 is STALE on HEAD', () => {
+    const f = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    const s1 = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(s1.status, s1.stderr).toBe(0);
+    f.write({ 'test/app.test.ts': 'export const t = 2;\n' });
+    f.commit('test: moved-tree edit during Pass 1');
+    const head2 = f.git('rev-parse', 'HEAD').stdout.trim();
+    expect(f.run(LOG, [
+      '--finish', s1.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(), completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    // Standalone CURRENT Step 11 row logged on moved post-fix tree C2/T2 (review-log-only path).
+    const sAdv = f.run(LOG, ['--start', 'adversarial-review'], CHECKOUT);
+    expect(sAdv.status, sAdv.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sAdv.stdout.trim(),
+      JSON.stringify({ skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: new Date().toISOString(), status: 'clean', source: 'in-host', phase: 'adversarial', tier: 'always', gate: 'informational', commit: head2.slice(0, 7), completed: true, converged: true, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+
+    const textPlan = f.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light', '--step-11-5-rebind', '--adversarial-ran',
+    ], CHECKOUT);
+    expect(textPlan.status, textPlan.stdout + textPlan.stderr).toBe(0);
+    expect(textPlan.stdout).not.toContain('REVIEW_EVIDENCE: valid');
+    expect(textPlan.stdout).toContain('REVIEW_EVIDENCE: none');
+    expect(textPlan.stdout).toContain('Step 9 pass 1 is STALE (changed) on HEAD');
+
+    const jsonPlan = f.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light', '--step-11-5-rebind', '--adversarial-ran', '--json',
+    ], CHECKOUT);
+    expect(jsonPlan.status, jsonPlan.stdout + jsonPlan.stderr).toBe(0);
+    const parsed = JSON.parse(jsonPlan.stdout);
+    expect(parsed.review_evidence?.valid).toBe(false);
+    expect(parsed.review_evidence?.reason).toContain('Step 9 pass 1 is STALE (changed) on HEAD');
+  });
+
+  test('Pass 1 fix 4: unchanged-tree incomplete refusal catches completed=false rows with mixed fixed+open blockers or unresolved deferred/noted CRITICAL', () => {
+    const f = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+
+    // 1) completed: false + open CRITICAL + fixed finding on unchanged tree MUST refuse.
+    const sMix = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(sMix.status, sMix.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sMix.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: false, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+        findings: [
+          { fingerprint: 'src/app.ts:1:open-bug', severity: 'CRITICAL', action: 'open', blocking: true },
+          { fingerprint: 'src/app.ts:1:fixed-nit', severity: 'INFORMATIONAL', action: 'fixed', blocking: false },
+        ],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const mixRefused = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(mixRefused.status).toBe(3);
+    expect(mixRefused.stderr).toContain('unresolved findings on an unchanged tree');
+
+    // 2) completed: false + unresolved deferred in-diff CRITICAL with issues_found: 0 on unchanged tree MUST refuse.
+    const sDef = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(sDef.status, sDef.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sDef.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(Date.now() + 1000).toISOString(),
+        completed: false, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:deferred-crit', severity: 'CRITICAL', action: 'deferred', blocking: true }],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const defRefused = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(defRefused.status).toBe(3);
+    expect(defRefused.stderr).toContain('unresolved findings on an unchanged tree');
   });
 
   test('generated ship templates and docs consistently describe --step-11-5-rebind', () => {

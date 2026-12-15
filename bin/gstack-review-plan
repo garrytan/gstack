@@ -45,7 +45,7 @@ import { ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn } from '../lib/gate-dispositions';
-import { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
+import { prOutsideDiffChecker, reviewFreshness, rulingGap, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
@@ -137,6 +137,10 @@ interface Step9Rebind {
   wtree: string | null;
   current_wtree: string;
   reason: string;
+  fixedBlocking: boolean;
+  criticalFound: boolean;
+  fixedBelow: boolean;
+  step11: { current: boolean; status: string; reason: string };
 }
 type Step9Check =
   | Step9Rebind
@@ -221,6 +225,10 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
   const cloned = runRows.map(r => structuredClone(r));
   withCollectedFindings(cloned);
   const rec = cloned.filter(r => r.skill === 'review').at(-1)!;
+  const STEP11_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
+  const step11Rec = cloned.filter(r =>
+    STEP11_SKILLS.has(r.skill) && r.source !== 'codex' && r.source !== 'host-subagent' && r.outside_only !== true
+    && (logged || branch.detached || (!!branch.id && r.review_binding?.branch_id === branch.id))).at(-1);
   const wtreeRun = runScriptSync(path.join(binDir, 'gstack-wtree'), ['--review'], { encoding: 'utf8', timeout: 60_000 });
   const currentWtree = wtreeRun.status === 0 && (wtreeRun.stdout ?? '').trim() ? wtreeRun.stdout.trim() : 'unknown';
   if (rec.review_binding?.state === 'verified' && currentWtree === 'unknown') {
@@ -230,14 +238,9 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
   try { dispositions = readGateDispositions(root); } catch { /* none applied */ }
   let rulings: ReturnType<typeof readRuledNotes> = [];
   try { rulings = readRuledNotes(root); } catch { /* none applied */ }
-  let closed: ReturnType<typeof dispositionedOn> = [];
-  try { closed = dispositionedOn(root, rec, dispositions); } catch { /* none applied */ }
-  let ruled: ReturnType<typeof ruledOn> = [];
-  try { ruled = ruledOn(root, rec, rulings); } catch { /* none applied */ }
-  const ruledSet = new Set(ruled.map(n => n.finding));
-  const gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
   let baseMerged: ((row: Record<string, any>, wtree: string) => { ok: true; note: string } | { ok: false; why: string }) | undefined;
-  if (currentWtree !== 'unknown' && [rec.wtree, rec.review_binding?.end_wtree].some(w => typeof w === 'string' && w !== currentWtree)) {
+  const wtreesToCheck = [rec.wtree, rec.review_binding?.end_wtree, step11Rec?.wtree, step11Rec?.review_binding?.end_wtree];
+  if (currentWtree !== 'unknown' && wtreesToCheck.some(w => typeof w === 'string' && w !== currentWtree)) {
     const merges = new Map<string, ReturnType<typeof baseMergeOnly>>();
     baseMerged = (row, wtree) => {
       const key = `${row.commit_full} ${wtree}`;
@@ -248,13 +251,22 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
       return merges.get(key)!;
     };
   }
-  const needsOutside = Array.isArray(rec.findings) && rec.findings.some((f: any) => f && f.action === 'deferred' && f.locus === 'outside' && !f.gate && !f.gate_id);
-  let hasEmptyPrDiff: ((p: string) => boolean) | undefined;
-  if (needsOutside) {
-    try { hasEmptyPrDiff = prOutsideDiffChecker(root, ref, typeof rec.commit_full === 'string' ? rec.commit_full : undefined); }
-    catch { /* unavailable: deferred outside findings stay UNVERIFIED */ }
-  }
-  const freshness = reviewFreshness(rec, currentWtree, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff);
+  const evaluateRow = (row: Record<string, any>) => {
+    let closed: ReturnType<typeof dispositionedOn> = [];
+    try { closed = dispositionedOn(root, row, dispositions); } catch { /* none applied */ }
+    let ruled: ReturnType<typeof ruledOn> = [];
+    try { ruled = ruledOn(root, row, rulings); } catch { /* none applied */ }
+    const ruledSet = new Set(ruled.map(n => n.finding));
+    const gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
+    const needsOutside = Array.isArray(row.findings) && row.findings.some((f: any) => f && f.action === 'deferred' && f.locus === 'outside' && !f.gate && !f.gate_id);
+    let hasEmptyPrDiff: ((p: string) => boolean) | undefined;
+    if (needsOutside) {
+      try { hasEmptyPrDiff = prOutsideDiffChecker(root, ref, typeof row.commit_full === 'string' ? row.commit_full : undefined); }
+      catch { /* unavailable: deferred outside findings stay UNVERIFIED */ }
+    }
+    return { ruledSet, gatedSet, hasEmptyPrDiff, freshness: reviewFreshness(row, currentWtree, ruledSet, gatedSet, baseMerged, hasEmptyPrDiff) };
+  };
+  const { ruledSet, gatedSet, hasEmptyPrDiff, freshness } = evaluateRow(rec);
   if (!freshness || freshness.status === 'CURRENT') {
     return { state: 'converged', pass: rowPass, freshness: 'CURRENT', reason: freshness?.reason ?? 'CURRENT' };
   }
@@ -270,10 +282,12 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
   if (rec.review_binding?.state === 'incomplete' && typeof rec.review_binding.start_wtree === 'string' &&
       rec.review_binding.start_wtree === rec.review_binding.end_wtree && unchangedTree) {
     const gap = rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff);
+    const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
     const findings = Array.isArray(rec.findings) ? rec.findings : [];
-    const hasFixes = findings.some((f: any) => f && (f.action === 'fixed' || f.action === 'auto-fixed'));
-    const hasOpen = findings.some((f: any) => f && f.action === 'open') || Number(rec.issues_found ?? 0) > 0 || Number(rec.critical ?? 0) > 0;
-    if (gap || (hasOpen && !hasFixes)) {
+    const hasUnresolved = findings.some((f: any) => f && unresolvedFinding(f, rowOutsideDiff))
+      || rec.status === 'issues_found' || rec.status === 'issues_open'
+      || Number(rec.issues_found ?? 0) > 0 || Number(rec.critical ?? 0) > 0;
+    if (gap || hasUnresolved) {
       return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) stopped with unresolved findings on an unchanged tree${gap ? ` (${gap})` : ' (not a tree/fix convergence mismatch)'}` };
     }
   }
@@ -281,6 +295,23 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
     : rec.scope === 'fix-range' ? 'fix-range'
     : freshness.status === 'STALE' ? 'stale-tree'
     : typeof rec.review_binding?.state === 'string' ? rec.review_binding.state : 'nonconverged';
+  const recFindings = Array.isArray(rec.findings) ? rec.findings : [];
+  const fixedBlocking = recFindings.some((f: any) =>
+    f && (f.action === 'fixed' || f.action === 'auto-fixed') && (f.blocking === true || f.severity === 'CRITICAL'));
+  const criticalFound = fixedBlocking
+    || Number(rec.critical ?? 0) > 0
+    || recFindings.some((f: any) => f && (f.severity === 'CRITICAL' || f.blocking === true));
+  const fixedBelow = !fixedBlocking
+    && recFindings.some((f: any) => f && (f.action === 'fixed' || f.action === 'auto-fixed'));
+  let step11: Step9Rebind['step11'] = { current: false, status: 'MISSING', reason: "no native Step 11 review row found in this branch's review log" };
+  if (step11Rec) {
+    const s11 = evaluateRow(step11Rec);
+    step11 = {
+      current: s11.freshness?.status === 'CURRENT',
+      status: s11.freshness?.status ?? 'UNVERIFIED',
+      reason: s11.freshness?.reason ?? 'Step 11 review freshness unavailable',
+    };
+  }
   return {
     state: 'rebind',
     pass: rowPass,
@@ -291,6 +322,10 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
     wtree: typeof rec.wtree === 'string' ? rec.wtree : null,
     current_wtree: currentWtree,
     reason: freshness.reason,
+    fixedBlocking,
+    criticalFound,
+    fixedBelow,
+    step11,
   };
 }
 
@@ -440,13 +475,53 @@ function main(): number {
     return EXIT.refused;
   }
   const rebind = step9?.state === 'rebind' && (!ruledAll || step115Rebind) ? step9 : null;
+  let effectiveAdversarialRan = has('--adversarial-ran');
+  const rebindAtCapOrBlocked = pass >= 2 || priorFull + pass >= 2 || has('--blocking-open');
+  if (rebind && effectiveAdversarialRan && !rebind.step11.current) {
+    if (step115Rebind && !rebindAtCapOrBlocked) {
+      process.stderr.write(`gstack-review-plan: --step-11-5-rebind --adversarial-ran refused: latest Step 11 native review is ${rebind.step11.status} on HEAD (${rebind.step11.reason}); omit --adversarial-ran so Pass 2 includes Step 11's native voice (docs/troubleshooting.md#review-content-changed)\n`);
+      return EXIT.refused;
+    }
+    effectiveAdversarialRan = false;
+  }
+  let inferredRebindRange: { changed: boolean; runtime_lines: number | null; touched_gate: boolean } | null = null;
+  if (rebind && !fixRange && rebind.start_wtree !== null && rebind.start_wtree !== rebind.current_wtree) {
+    const workdirDirty = git(['diff', '--quiet', 'HEAD', '--']) === null || collected.untracked.length > 0;
+    if (workdirDirty) {
+      inferredRebindRange = { changed: true, runtime_lines: null, touched_gate: false };
+    } else {
+      const logOut = git(['log', '-n', '100', '--format=%H %T', 'HEAD']) ?? '';
+      const matchedLine = logOut.split('\n').find(l => l.trim().endsWith(` ${rebind.start_wtree}`));
+      const startCommit = matchedLine ? matchedLine.trim().split(' ')[0] : null;
+      if (startCommit && startCommit !== head) {
+        const ownStart = ownChangeSince(root, ref, startCommit, 'HEAD');
+        if (!ownStart) {
+          inferredRebindRange = { changed: true, runtime_lines: null, touched_gate: false };
+        } else {
+          const commit = collectCommit(root, startCommit, ownStart);
+          const range = classifyDiff({ ...commit, registry, scope: scopeOf([startCommit, '--head', ownStart]), gateTagged: gateTagsOf(['--commit', ownStart]), ...riskPaths, ...(active ? { excluded: active.excluded } : {}) });
+          inferredRebindRange = range.errors.length
+            ? { changed: true, runtime_lines: null, touched_gate: false }
+            : { changed: commit.paths.length > 0, runtime_lines: commit.paths.length ? range.runtimeLines : 0, touched_gate: range.class === 'gate' };
+        }
+      } else if (!startCommit) {
+        inferredRebindRange = { changed: true, runtime_lines: null, touched_gate: false };
+      }
+    }
+  }
+  const effectiveFixedBlocking = (!ruledAll && has('--fixed-blocking')) || !!rebind?.fixedBlocking;
+  const effectiveCriticalFound = has('--critical-found') || !!rebind?.criticalFound;
+  const effectiveTouchedGate = (!ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost)) || !!inferredRebindRange?.touched_gate;
+  const effectiveFixedBelow = (!ruledAll && (has('--fixed-below') || fixedPost))
+    || (!effectiveFixedBlocking && (!!rebind?.fixedBelow || !!inferredRebindRange?.changed || (!!rebind && !ruledAll && !!fixRange && (fixRange.runtime_lines === null || fixRange.runtime_lines > 0))));
+  const effectiveRangeRuntimeLines = fixRange ? fixRange.runtime_lines : inferredRebindRange ? inferredRebindRange.runtime_lines : undefined;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
+    criticalFound: effectiveCriticalFound, adversarialRan: effectiveAdversarialRan, reviewedNumbers: flag('--reviewed-numbers'),
   };
   let plan = planReview({
     ...planBaseInput,
-    history: { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, unconverged: !!rebind },
+    history: { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: effectiveFixedBlocking, fixedBelow: effectiveFixedBelow, blockingOpen: has('--blocking-open'), touchedGate: effectiveTouchedGate, pass1Depth, rangeRuntimeLines: effectiveRangeRuntimeLines, postReview, unconverged: !!rebind },
   });
   if (ruledAll && !rebind) plan.next.reason = `every edit since --range-base is ruled a note (RULED_EDIT), so the range plans as no fix (docs/ship-policy.md#ruled-edits): ${plan.next.reason}`;
   if (fixedPost) plan.next.reason = `edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: ${plan.next.reason}`;
@@ -509,6 +584,20 @@ function main(): number {
     }
   }
   const gateScan = { tagged: gateTagged, head };
+  const rebindInvalidatesEvidence = !!rebind && !!branchSummary?.evidence?.valid;
+  const rebindEvidenceReason = rebind
+    ? `Step 9 pass ${rebind.pass} is ${rebind.freshness} (${rebind.binding}) on HEAD; Step 9 evidence cannot be valid until rebound`
+    : '';
+  const effectiveReviewEvidence = rebindInvalidatesEvidence && branchSummary
+    ? { ...branchSummary.evidence, valid: false, reason: rebindEvidenceReason }
+    : branchSummary?.evidence;
+  const effectiveBranchLines = branchGate
+    ? branchGate.lines.map(l =>
+        rebindInvalidatesEvidence && l.startsWith('REVIEW_EVIDENCE: valid')
+          ? `REVIEW_EVIDENCE: none head=${branchSummary.revision.head} tree=${branchSummary.revision.tree} wtree=${branchSummary.revision.wtree} dirty=${branchSummary.revision.dirty} rounds=${branchSummary.rounds}/${branchSummary.cap} (${rebindEvidenceReason})`
+          : l,
+      )
+    : [];
   const branchCapJson = branchGate && hasBranchState ? {
     branch_round_cap: {
       branch: branchSummary.branch,
@@ -525,9 +614,9 @@ function main(): number {
       preserved_evidence: branchSummary.preserved_evidence,
       unresolved_blockers: branchSummary.unresolved_blockers,
       unconsumed_starts: branchSummary.unconsumed_starts,
-      lines: branchGate.lines,
+      lines: effectiveBranchLines,
     },
-    review_evidence: branchSummary.evidence,
+    review_evidence: effectiveReviewEvidence,
   } : {};
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
@@ -569,7 +658,7 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  if (branchGate?.lines.length) out.push(...branchGate.lines);
+  if (effectiveBranchLines.length) out.push(...effectiveBranchLines);
   if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
   out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
   for (const e of plan.errors) out.push(`DEPTH_ERROR: ${e.code} input=${e.input} detail=${e.detail}; fix: ${e.repair}${e.result ? ` (${e.result})` : ''}`);

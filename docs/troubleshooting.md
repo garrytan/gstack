@@ -2680,9 +2680,12 @@ repeat, never a fix-check: after round 1 it plans a full round 2 into a fresh `<
 (leaving `<run>/p1` untouched and preserving `REVIEW_DEPTH: light` even when a test-only
 fix gives `FIX_RANGE: runtime_lines=0`); past two rounds the branch dispatch gate and
 planner both stop (`NEXT: stop`, `PR_ROUND_CAP`) for Captain/owner disposition instead of
-deadlocking at `done`. Step 11.5 binds the converged pass's record; run Step 11's native
-pass on the same frozen tree (pass `--adversarial-ran` to skip rerunning Step 11 only when
-its record is already `CURRENT` on that same unchanged tree).
+deadlocking at `done`. Step 11.5 binds the converged pass's record; commit Pass 1 fixes and plan pass 2 before
+running Step 11 on a moved tree, then run Step 11's native pass on the converged frozen tree
+(pass `--adversarial-ran` with `--step-11-5-rebind` only when Step 11 is already verified
+`CURRENT` on that same unchanged tree — if Step 11 already ran standalone on a moved
+post-fix tree, the branch round ledger counts it as round 2 and stops with `PR_ROUND_CAP`
+for Captain disposition).
 
 **Expected result.** `gstack-review-read` shows both records at one tree with
 `review_freshness` `CURRENT`, and Step 11.5 continues to Step 12.
