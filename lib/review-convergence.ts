@@ -228,10 +228,11 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
     const isOpen = OPEN_STATUSES.has(f.status);
     const isReg = Boolean(f.is_regression) || f.status === "new_regression";
     const rank = SEVERITY_RANK[f.severity];
-    const existing = byRootCause.get(f.root_cause_id);
+    const rcId = f.root_cause_id.trim();
+    const existing = byRootCause.get(rcId);
     if (!existing) {
-      byRootCause.set(f.root_cause_id, {
-        root_cause_id: f.root_cause_id,
+      byRootCause.set(rcId, {
+        root_cause_id: rcId,
         is_open: isOpen,
         verified_closed: f.status === "verified_closed" && !isOpen,
         reopened: f.status === "reopened",
@@ -357,8 +358,9 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
     const invalidClosedRcs = new Set<string>();
     for (const f of round.findings ?? []) {
       if (!f || f.classification === "cosmetic_advisory" || f.status !== "verified_closed") continue;
-      if (!hasValidEvidence(f.evidence)) { missingEvidence = true; invalidClosedRcs.add(f.root_cause_id); }
-      else if (f.evidence!.revision_sha !== round.evaluated_head_sha) { staleEvidenceSha = true; invalidClosedRcs.add(f.root_cause_id); }
+      const trimmedRc = f.root_cause_id.trim();
+      if (!hasValidEvidence(f.evidence)) { missingEvidence = true; invalidClosedRcs.add(trimmedRc); }
+      else if (f.evidence!.revision_sha !== round.evaluated_head_sha) { staleEvidenceSha = true; invalidClosedRcs.add(trimmedRc); }
     }
     for (const id of [...priorOpen]) {
       const rc = rd.byRootCause.get(id);

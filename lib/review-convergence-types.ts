@@ -4,6 +4,8 @@
  */
 
 export const CONVERGENCE_SCHEMA_VERSION = "1.0.0" as const;
+export const SHADOW_SCHEMA_VERSION = 2 as const;
+export const TELEMETRY_CUTOVER = "pr-b-v2" as const;
 export const CONVERGENCE_TOGGLE_ENV = "GSTACK_REVIEW_CONVERGENCE_PILOT" as const;
 export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as const;
 export const DEFAULT_MAX_ROUNDS = 4 as const;
@@ -264,6 +266,8 @@ export interface ShadowBranchRound {
   blocking_open: string[];
   unlocated_blocking?: true;
   read_only?: true;
+  convergence_mode?: true;
+  convergence_round?: 3 | 4;
 }
 
 export interface ShadowBranchStop {
@@ -369,13 +373,16 @@ export type ShadowReviewLogStatus = "ok" | "missing" | "no_ship_rows" | "malform
 
 export interface ShadowConvergenceTelemetry {
   schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
+  shadow_schema_version?: number;
+  telemetry_cutover?: string;
+  cap_mode?: "convergence" | "fixed2";
   recorded_at_utc: string;
   observation_status: ShadowObservationStatus;
   missing_fields: string[];
-  pilot_enabled: false;
+  pilot_enabled: boolean;
   pilot_env_requested: boolean;
-  shadow_only: true;
-  non_mutating: true;
+  shadow_only: boolean;
+  non_mutating: boolean;
   event_kind: "plan" | "pass" | "stop" | "dispatch";
   next_step: string | null;
   standing_allowed: boolean;
@@ -418,9 +425,12 @@ const isFinitePositive = (v: unknown): v is number => typeof v === "number" && N
 export const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 export const nonEmpty = (value: string | null | undefined): boolean => typeof value === "string" && value.trim().length > 0;
 export const sortedUnique = (items: Iterable<string>): string[] => Array.from(new Set(items)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+const ISO_UTC_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 export const parseIsoUtcMs = (ts: string | null | undefined): number | null => {
-  if (typeof ts !== "string" || ts.trim().length === 0) return null;
-  const ms = Date.parse(ts);
+  if (typeof ts !== "string") return null;
+  const trimmed = ts.trim();
+  if (!ISO_UTC_TZ_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
   return Number.isFinite(ms) ? ms : null;
 };
 

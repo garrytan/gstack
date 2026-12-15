@@ -13,8 +13,9 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { parseRemoteUrl } from './git-host';
+import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
-import { extractReceipt, receiptRuns, runId, sameRun } from './ship-receipt';
+import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -100,7 +101,7 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number }>(
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true }>(
   file: string,
   branch: string,
   slug: string,
@@ -123,6 +124,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     ...(Array.isArray(parsed.voice_slots) && parsed.voice_slots.length > 0 ? { voice_slots: parsed.voice_slots } : {}),
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
+    ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
   } as unknown as T;
 }
 
@@ -486,6 +488,7 @@ export interface ManifestReaderMeta {
 
 export interface ManifestStartMeta {
   round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean; retired_zero_readers?: boolean;
+  convergence_mode?: boolean; convergence_round?: number; convergence_r4_approval?: string;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
@@ -828,6 +831,62 @@ export function formatAmbiguousStartLines(params: {
   ];
 }
 
+const RECEIPT_BLOCK_RE = /```gstack-ship-receipt[ \t]*\r?\n([\s\S]*?)\r?\n```/;
+const RECEIPT_RUNS_BLOCK_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/g;
+const LEGACY_TOP_RECEIPT_RE = /^(\s*```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))(?:\s*```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$))?/;
+
+export function combineHostedPrBodies(bodies: readonly string[]): string {
+  const nonEmpty = bodies.filter(b => typeof b === 'string' && b.trim().length > 0);
+  if (nonEmpty.length === 0) return '';
+  const primary = nonEmpty[0]!;
+  if (nonEmpty.length === 1) return primary;
+
+  const seen = new Set<string>();
+  const mergedRuns: ReceiptRun[] = [];
+  const pushRun = (run: ReceiptRun): void => {
+    const key = JSON.stringify(run);
+    if (seen.has(key)) return;
+    seen.add(key);
+    mergedRuns.push(run);
+  };
+  for (const r of receiptRuns(primary)) pushRun(r);
+  const primaryCount = mergedRuns.length;
+  for (const body of nonEmpty.slice(1)) {
+    for (const r of receiptRuns(body)) pushRun(r);
+    const ex = extractReceipt(body);
+    if (ex.found && ex.receipt) pushRun(receiptRun(ex.receipt));
+  }
+  if (mergedRuns.length === primaryCount) return primary;
+
+  const runsBlock = '```gstack-receipt-runs\n' + mergedRuns.map(r => JSON.stringify(r)).join('\n') + '\n```';
+  const { notes } = splitAgentNotes(primary);
+  if (notes !== null && (RECEIPT_BLOCK_RE.test(notes) || !LEGACY_TOP_RECEIPT_RE.test(primary))) {
+    const strippedNotes = notes.replace(RECEIPT_RUNS_BLOCK_RE, '').trim();
+    const nextNotes = strippedNotes ? `${strippedNotes}\n\n${runsBlock}` : runsBlock;
+    return withAgentNotes(primary, nextNotes);
+  }
+  const legacyTop = LEGACY_TOP_RECEIPT_RE.exec(primary);
+  if (legacyTop) {
+    const rest = primary.slice(legacyTop[0].length);
+    return `${legacyTop[1]!.replace(/\s+$/, '')}\n\n${runsBlock}\n${rest ? `\n${rest.replace(/^\s+/, '')}` : ''}`;
+  }
+  const stripped = primary.replace(RECEIPT_RUNS_BLOCK_RE, '').trimEnd();
+  return withAgentNotes(stripped, runsBlock);
+}
+
+export interface DiscoveredHostedPrHistory {
+  priorRounds: number;
+  priorFull: number;
+  unmatchedRounds: number;
+  unmatchedFull: number;
+  authoritative?: boolean;
+  selfStubDeducted?: boolean;
+  prNumber: number | null;
+  prBody?: string;
+  hasStopLock: boolean;
+  hostedError?: string;
+}
+
 export function discoverOpenPrHistory(
   cwd: string,
   base: string,
@@ -837,7 +896,7 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
   } = {},
-): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean; selfStubDeducted?: boolean } | null {
+): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
@@ -845,24 +904,98 @@ export function discoverOpenPrHistory(
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
-  const pr = ghSpawnSync(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty'], { cwd, encoding: 'utf8', timeout: 15_000, env: gitEnv });
-  const prNum = String(pr.stdout ?? '').trim();
-  if (pr.status !== 0 || !/^\d+$/.test(prNum)) return null;
-  const view = ghSpawnSync(['pr', 'view', prNum, '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
-  if (view.status !== 0) return null;
-  let body = '';
-  try { body = String(JSON.parse(view.stdout ?? '').body ?? ''); } catch { return null; }
+
+  const pr = ghSpawnSync(
+    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body'],
+    { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
+  );
+  if (pr.status !== 0) {
+    const errText = String(pr.stderr ?? '').trim() || `gh pr list exited ${pr.status}`;
+    return {
+      priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
+      prNumber: null, hasStopLock: false, hostedError: errText,
+    };
+  }
+  const rawOut = String(pr.stdout ?? '').trim();
+  if (!rawOut) return null;
+
+  interface PrEntry { number: number; state: string; body?: string }
+  const entries: PrEntry[] = [];
+  if (rawOut.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(rawOut) as unknown;
+      if (!Array.isArray(parsed)) {
+        return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: 'malformed gh pr list JSON' };
+      }
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const num = typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0 ? rec.number : null;
+        if (num === null) continue;
+        const st = typeof rec.state === 'string' ? rec.state.trim().toUpperCase() : 'OPEN';
+        const b = typeof rec.body === 'string' ? rec.body : undefined;
+        entries.push({ number: num, state: st, body: b });
+      }
+    } catch {
+      return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: 'unparseable gh pr list JSON' };
+    }
+  } else {
+    // Compatibility fallback for stubbed gh pr list returning bare PR number(s)
+    for (const line of rawOut.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+      if (/^\d+$/.test(line)) entries.push({ number: Number(line), state: 'OPEN' });
+    }
+  }
+  if (entries.length === 0) return null;
+
+  // Prefer OPEN PRs over CLOSED/MERGED, highest PR number first within each bucket
+  entries.sort((a, b) => {
+    const aOpen = a.state === 'OPEN' ? 0 : 1;
+    const bOpen = b.state === 'OPEN' ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    return b.number - a.number;
+  });
+
+  const bodies: string[] = [];
+  for (const e of entries) {
+    if (e.body !== undefined) {
+      if (e.body.trim()) bodies.push(e.body);
+      continue;
+    }
+    const view = ghSpawnSync(['pr', 'view', String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
+    if (view.status !== 0) {
+      return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `gh pr view ${e.number} failed` };
+    }
+    try {
+      const b = String(JSON.parse(view.stdout ?? '').body ?? '');
+      if (b.trim()) bodies.push(b);
+    } catch {
+      return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `malformed gh pr view ${e.number} JSON` };
+    }
+  }
+
+  const primaryPrNum = entries[0]!.number;
+  const combinedBody = combineHostedPrBodies(bodies);
+  const runs = receiptRuns(combinedBody);
+  const hasStopLock = runs.some(r => r.mark === 'stop');
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;
     if (!/^[0-9a-f]{40,64}$/.test(al) || !/^[0-9a-f]{40,64}$/.test(dl)) return false;
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
-  const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
-  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
-  return hasPrHistory || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
-    : null;
+  const ext = combinedBody ? prExternalPriorRounds(combinedBody, { ...opts, isAncestor: isAnc }) : { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0, selfStubDeducted: false };
+  const hasPrHistory = runs.length > 0 || Boolean(combinedBody && extractReceipt(combinedBody).receipt);
+  return {
+    priorRounds: ext.rounds,
+    priorFull: ext.full,
+    unmatchedRounds: ext.unmatchedRounds,
+    unmatchedFull: ext.unmatchedFull,
+    authoritative: hasPrHistory,
+    selfStubDeducted: ext.selfStubDeducted,
+    prNumber: primaryPrNum,
+    prBody: combinedBody || undefined,
+    hasStopLock,
+  };
 }
 
 export interface PersistedRoundLike {

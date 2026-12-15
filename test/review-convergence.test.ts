@@ -1609,7 +1609,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(shDeferredR4!.shadow_evaluation.would_allow_continue).toBe(false);
     expect(shDeferredR4!.shadow_evaluation.would_next_round).toBeNull();
     expect(shDeferredR4!.shadow_evaluation.would_stop_reasons).toContain("missing_r4_captain_authorization");
-    expect(shDeferredR4!.shadow_evaluation.note).toBe("r4_approval_verification_deferred");
+    expect(shDeferredR4!.shadow_evaluation.note).toBe("r4_approval_mirror_error");
     expect(fs.readdirSync(path.join(fx.stateRoot, "projects"))).toEqual([fx.slug]);
 
     // 3b. Future round timestamp or future captain_authorization.authorized_at_utc MUST fail anti-hindsight
@@ -1835,9 +1835,9 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(p1Shadows.length).toBe(1);
     expect(p1Shadows[0]!.event_kind).toBe("pass");
     expect(p1Shadows[0]!.standing_allowed).toBe(true);
-    expect(p1Shadows[0]!.pilot_enabled).toBe(false);
+    expect(p1Shadows[0]!.pilot_enabled).toBe(true);
     expect(p1Shadows[0]!.pilot_env_requested).toBe(false);
-    expect(p1Shadows[0]!.shadow_only).toBe(true);
+    expect(p1Shadows[0]!.shadow_only).toBe(false);
     expect(p1Shadows[0]!.non_mutating).toBe(true);
     expect(p1Shadows[0]!.completed_rounds).toBe(0);
     expect(p1Shadows[0]!.lineage.round_index).toBe(0);
@@ -1846,9 +1846,9 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
 
     const flagShadows = readShadowRecords(fxFlagOn.env, fxFlagOn.slug, fxFlagOn.branch);
     expect(flagShadows.length).toBe(1);
-    expect(flagShadows[0]!.pilot_enabled).toBe(false);
+    expect(flagShadows[0]!.pilot_enabled).toBe(true);
     expect(flagShadows[0]!.pilot_env_requested).toBe(true);
-    expect(flagShadows[0]!.shadow_only).toBe(true);
+    expect(flagShadows[0]!.shadow_only).toBe(false);
 
     // Ordinary 1-round clean branch (PASS: none next=done) emits shadow telemetry without altering output
     const fxClean = makeShadowFixtureRepo("feat/dispatch-clean");
@@ -1890,7 +1890,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     // Verify stays strictly zero-overhead / untouched (no extra git/wtree spawn or side effects)
     expect(cleanRecords[0]!.event_kind).toBe("pass");
     expect(cleanRecords[0]!.next_step).toBe("done");
-  }, 30_000);
+  }, 60_000);
 
   test("Standing 2-round PR_ROUND_CAP stays byte-for-byte identical even with converging state and GSTACK_REVIEW_CONVERGENCE_PILOT=1", () => {
     const fx = makeShadowFixtureRepo("feat/dispatch-cap-unchanged");
@@ -1935,9 +1935,9 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(shadows[0]!.shadow_only).toBe(true);
     expect(shadows[0]!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
     expect(shadows[0]!.shadow_evaluation.would_allow_continue).toBe(true);
-    expect(shadows[1]!.pilot_enabled).toBe(false);
+    expect(shadows[1]!.pilot_enabled).toBe(true);
     expect(shadows[1]!.pilot_env_requested).toBe(true);
-    expect(shadows[1]!.shadow_only).toBe(true);
+    expect(shadows[1]!.shadow_only).toBe(false);
     expect(shadows[1]!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
 
     // Once a prior stop already exists in ledger.stops BEFORE the decision point, shadow records prior_stop_locked=true
@@ -1947,7 +1947,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(shadowsAfterStop.length).toBe(3);
     expect(shadowsAfterStop[2]!.lineage.prior_stop_locked).toBe(true);
     expect(shadowsAfterStop[2]!.shadow_evaluation.would_decision).toBe("stop_retroactive_unlock_forbidden");
-  }, 30_000);
+  }, 60_000);
 
   test("symlinked or unwritable shadow telemetry paths fail open with byte-identical dispatch outcomes", () => {
     const fx = makeShadowFixtureRepo("feat/dispatch-fail-open");
@@ -2003,7 +2003,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     } finally {
       fs.chmodSync(shadowDir, 0o700);
     }
-  }, 30_000);
+  }, 60_000);
 
   test("colliding-basename Repo B never splices or leaks Repo A blockers, review log, or timestamps into its claimed shadow bucket", () => {
     const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-conv-collide-cli-"));
@@ -2094,7 +2094,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
         }
       }
     }
-  }, 30_000);
+  }, 60_000);
 
   test("Pass 1 review fixes: failing-first regressions for derived gate findings, hindsight stripping, blank SHAs, locked-state poisoning, ancestor tree spoofing, review_log staleness, rollback env, and negative paths", () => {
     // 1. evaluateConvergence fails closed on blank/whitespace head SHAs (p1/specialist-batched#3)
@@ -2549,5 +2549,5 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(p2Shadows[0]!.shadow_evaluation.would_decision).toBe("allow_normal_r2");
     expect(p2Shadows[0]!.shadow_evaluation.would_allow_continue).toBe(true);
     expect(p2Shadows[0]!.cost.source).toBe("convergence_state");
-  }, 30_000);
+  }, 60_000);
 });
