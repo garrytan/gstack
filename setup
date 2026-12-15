@@ -160,7 +160,12 @@ _status_install_checks() {
   echo "Install checks:"
   while IFS='	' read -r host scope project dest root src rest; do
     case "$host" in ''|'#'*) continue ;; esac
-    fix="Fix: cd $src && ./setup --host $host"
+    if _fix_cmd="$(gstack_install_setup_command "$src" "$host" "$scope" "$dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$root" "$project")"; then
+      fix="Fix: $_fix_cmd"
+    else
+      _proj_label="$project"; [ -n "$_proj_label" ] && [ "$_proj_label" != "-" ] || _proj_label="<project>"
+      fix="Fix: restore $_proj_label/.claude/skills/gstack and run ./setup --host $host from it"
+    fi
     _move="$(gstack_install_move_hint "$src" "$host" "$root")" && fix="Fix: the checkout lives in this host's runtime root, so move it first: $_move"
     router="$root/SKILL.md"
     if [ -L "$router" ]; then router="router is a symlink, which Codex skips. $fix"
@@ -1394,10 +1399,7 @@ claude	"*) ;;
       if [ "$(wc -l < "$_RF_SUMMARY" | tr -d ' ')" = "$_rf_before" ]; then
         _rf_fail_dest="$_rf_dest"
         [ -n "$_rf_fail_dest" ] && [ "$_rf_fail_dest" != "-" ] || _rf_fail_dest="${_rf_root:--}"
-        _rf_retry="$(printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$_rf_host")"
-        if [ -n "$_rf_codex_home" ] && { [ "$_rf_codex_home" != "$HOME/.codex" ] || { [ -n "${CODEX_HOME:-}" ] && [ "$CODEX_HOME" != "$HOME/.codex" ]; }; }; then
-          _rf_retry="$(printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$_rf_codex_home" "$_rf_host")"
-        fi
+        _rf_retry="$(gstack_install_setup_command "$(dirname "$_rf_setup")" "$_rf_host" "$_rf_scope" "$_rf_dest" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "$_rf_root" || printf 'restore project checkout entry and re-run ./setup --host %s' "$_rf_host")"
         printf '%s	%s	%s	%s	-	%s	failed	setup exited non-zero before installing; its previous install was left in place. Retry: %s
 ' \
           "$_rf_host" "$_rf_scope" "$SOURCE_GSTACK_DIR" "$_rf_fail_dest" "$SETUP_VERSION" "$_rf_retry" >> "$_RF_SUMMARY"
@@ -2098,23 +2100,25 @@ _setup_row() {
 "
 }
 _setup_retry_command() {
-  local host="$1" scope="${2:-}" dest="${3:-}" codex_home="" caller_codex_home="${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}"
-  if [ "$host" = codex ] && [ "$scope" = global ] && [ -n "$dest" ] && [ "$dest" != "-" ] && [ "$(basename -- "$dest")" = "skills" ]; then
-    codex_home="$(dirname -- "$dest")"
-    if [ "$codex_home" != "$HOME/.codex" ] || { [ -n "$caller_codex_home" ] && [ "$caller_codex_home" != "$HOME/.codex" ]; }; then
-      printf 'cd %q && CODEX_HOME=%q ./setup --host %s --global' "$SOURCE_GSTACK_DIR" "$codex_home" "$host"
-      return 0
-    fi
+  local _src="$SOURCE_GSTACK_DIR"
+  if [ "${2:-}" = "project" ] && [ -n "${INSTALL_GSTACK_DIR:-}" ]; then
+    _src="$INSTALL_GSTACK_DIR"
   fi
-  printf 'cd %q && ./setup --host %s' "$SOURCE_GSTACK_DIR" "$host"
+  # Guarded for standalone helper extraction in test/setup-runtime-root-guard.test.ts.
+  if command -v gstack_install_setup_command >/dev/null 2>&1; then
+    gstack_install_setup_command "$_src" "$1" "${2:-}" "${3:-}" "${GSTACK_SETUP_CALLER_CODEX_HOME-${CODEX_HOME:-}}" "${4:-}" "${5:-}" \
+      || printf 'cd %q && ./setup --host %s' "$_src" "$1"
+  else
+    printf 'cd %q && ./setup --host %s' "$_src" "$1"
+  fi
 }
 _setup_arm_begin() { _SETUP_ARM="$1	$2	$3"; _SETUP_ARM_ROOT=""; }
 _setup_arm_publish() {
   local host="$1" scope="$2" project="$3" dest="$4" root="$5" prefix="$6" render="${7:-committed}" old
-  old="$(gstack_install_registry_rows | awk -F '\t' -v h="$host" -v d="$dest" '$1 == h && $4 == d { v = $7 } END { print v }')"
+  old="$(gstack_install_registry_rows | _GSTACK_AWK_H="$host" _GSTACK_AWK_D="$dest" awk -F '\t' '$1 == ENVIRON["_GSTACK_AWK_H"] && $4 == ENVIRON["_GSTACK_AWK_D"] { v = $7 } END { print v }')"
   _SETUP_ARM=""
   if ! gstack_install_registry_upsert "$host" "$scope" "$project" "$dest" "$root" "$SOURCE_GSTACK_DIR" "$SETUP_VERSION" "$prefix" "$render"; then
-    _setup_row "$host" "$scope" "$dest" "${old:--}" "$SETUP_VERSION" failed "installed, but the registry write failed, so upgrades will not refresh it; retry: $(_setup_retry_command "$host" "$scope" "$dest")"
+    _setup_row "$host" "$scope" "$dest" "${old:--}" "$SETUP_VERSION" failed "installed, but the registry write failed, so upgrades will not refresh it; retry: $(_setup_retry_command "$host" "$scope" "$dest" "$root" "$project")"
     return 0
   fi
   if [ -z "$old" ]; then
@@ -2170,7 +2174,7 @@ EOF
       _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "$_SETUP_REFUSED"
     elif [ -f "$SOURCE_GSTACK_DIR/setup" ] && [ -d "$dest" ] \
       && { [ -z "${_SETUP_ARM_ROOT:-}" ] || [ -e "$_SETUP_ARM_ROOT" ] || [ -L "$_SETUP_ARM_ROOT" ]; }; then
-      _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host; its previous install was left in place. Retry: $(_setup_retry_command "$host" "$scope" "$dest")"
+      _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host; its previous install was left in place. Retry: $(_setup_retry_command "$host" "$scope" "$dest" "${_SETUP_ARM_ROOT:-}")"
     else
       _setup_row "$host" "$scope" "$dest" - "$SETUP_VERSION" failed "setup stopped (exit $rc) while installing $host, and its install could not be verified (checkout $SOURCE_GSTACK_DIR, runtime root ${_SETUP_ARM_ROOT:-unknown}). Reinstall from a fresh clone: git clone --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host $host"
     fi
@@ -2289,14 +2293,42 @@ _PLAN_MODE_ARG=""
 [ "$("$GSTACK_CONFIG" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
 _OP_LEARN_ARG=""
 [ "$("$GSTACK_CONFIG" get operational_learnings 2>/dev/null || true)" != off ] || _OP_LEARN_ARG="--operational-learnings=off"
-# _remove_disabled_host_entry ENTRY — drop a non-Claude host's gstack-owned
-# entry for a disabled skill (a link, or a generated copy); anything else stays.
+# _remove_disabled_host_entry ENTRY [GSTACK_DIR [SRC_SKILL_MD]] — drop a
+# non-Claude host's gstack-owned entry for a disabled skill (a link, or a
+# generated copy); mixed real directories keep user files via _cleanup_weak_dir.
 _remove_disabled_host_entry() {
-  { [ -e "$1" ] || [ -L "$1" ]; } || return 0
-  if [ -L "$1" ] || { [ -d "$1" ] && _owned_for_windows_refresh "$1"; }; then
-    rm -rf "$1"
+  local entry="$1" gstack_dir="${2:-${SOURCE_GSTACK_DIR:-}}" src_md="${3:-}" dest gen_dir gen_real name label
+  { [ -e "$entry" ] || [ -L "$entry" ]; } || return 0
+  if [ -L "$entry" ]; then
+    dest="$(_gstack_link_target_abs "$entry")" || return 0
+    if [ -n "$src_md" ]; then
+      gen_dir="${src_md%/*/*}"
+      if [ -n "$gen_dir" ] && [ "$gen_dir" != "$src_md" ]; then
+        gen_real="$(cd "$gen_dir" 2>/dev/null && pwd -P || printf '%s' "$gen_dir")"
+        case "$dest" in
+          "$gen_dir"/*|"$gen_real"/*) rm -f "$entry"; return 0 ;;
+        esac
+      fi
+    fi
+    case "$dest" in
+      */.gstack/render/*) rm -f "$entry"; return 0 ;;
+    esac
+    if [ -n "$gstack_dir" ] && _gstack_target_is_ours "$dest" "$gstack_dir"; then
+      rm -f "$entry"
+    elif [ -z "$gstack_dir" ] && [ -z "$src_md" ]; then
+      rm -f "$entry"
+    else
+      echo "  kept $entry: disabled in gstack config, but not gstack-managed" >&2
+    fi
+  elif [ -d "$entry" ] && _owned_for_windows_refresh "$entry"; then
+    if [ -n "$src_md" ] && [ -d "${src_md%/*}" ] && gstack_path_same "$entry" "${src_md%/*}"; then
+      return 0
+    fi
+    name="${entry##*/}"
+    label="${entry%/*}"; label="${label#"$HOME"/}"; label="${label#/}"
+    _cleanup_weak_dir "$entry" "$gstack_dir" "$src_md" "$name" "${label//\//_}/$name"
   else
-    echo "  kept $1: disabled in gstack config, but not gstack-managed" >&2
+    echo "  kept $entry: disabled in gstack config, but not gstack-managed" >&2
   fi
 }
 # _prune_host_skill_entry ENTRY GSTACK_DIR SRC_SKILL_MD — safely prune a
@@ -3810,7 +3842,7 @@ link_codex_skill_dirs() {
   for skill_dir in "$agents_dir"/gstack*/; do
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name=${skill_dir%/}; skill_name=${skill_name##*/}
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       # Skip the sidecar directory — it contains runtime asset symlinks (bin/,
       # browse/), not a skill. Linking it would overwrite the root gstack
@@ -4126,7 +4158,7 @@ link_factory_skill_dirs() {
   for skill_dir in "$factory_dir"/gstack*/; do
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
@@ -4170,7 +4202,7 @@ link_opencode_skill_dirs() {
   for skill_dir in "$opencode_dir"/gstack*/; do
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
@@ -4328,7 +4360,7 @@ link_cursor_skill_dirs() {
   for skill_dir in "$cursor_dir"/gstack*/; do
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       [ "$skill_name" = "gstack" ] && continue
       target="$skills_dir/$skill_name"
@@ -4443,7 +4475,7 @@ link_copilot_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
@@ -4519,7 +4551,7 @@ link_agy_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
@@ -4597,7 +4629,7 @@ link_gemini_skill_dirs() {
     if [ -f "$skill_dir/SKILL.md" ]; then
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$skills_dir/$skill_name" "$gstack_dir" "$skill_dir/SKILL.md"; continue; fi
       target="$skills_dir/$skill_name"
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
@@ -4875,7 +4907,7 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
       skill_name="$(basename "$skill_dir")"
       [ "$skill_name" = "gstack" ] && continue
       target_dir="$KIRO_SKILLS/$skill_name"
-      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$target_dir"; continue ;; esac
+      case "${_DISABLED_SKILLS:- }" in *" ${skill_name#gstack-} "*) _remove_disabled_host_entry "$target_dir" "$SOURCE_GSTACK_DIR" "$skill_dir/SKILL.md"; continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$skill_name"; then _prune_host_skill_entry "$target_dir" "$SOURCE_GSTACK_DIR" "$skill_dir/SKILL.md"; continue; fi
       if { [ -e "$target_dir" ] || [ -L "$target_dir" ]; } && ! _claude_entry_is_ours "$target_dir" "$skill_dir/SKILL.md" "$SOURCE_GSTACK_DIR"; then
         echo "  skipped $skill_name: existing entry is not gstack-managed — left untouched" >&2
