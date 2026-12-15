@@ -25,10 +25,7 @@ import {
 import {
   convergenceShadowPath,
   convergenceStatePath,
-  estimateCurrentPrWallSeconds,
   isStructurallyValidInput,
-  parseReviewLogMeta,
-  readPriorShadowSummary,
   recordShadowConvergenceTelemetry,
   type ShadowConvergenceTelemetry,
 } from "../lib/review-convergence-shadow.ts";
@@ -775,6 +772,76 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     });
     expect(nanRollback.rollback_triggered).toBe(true);
     expect(nanRollback.triggered_reasons).toContain("invalid_rollback_metric");
+
+    // 6. Multi-round silent omission: blocker open in R1 omitted from R2 and absent in R3 fails closed
+    const mh1 = "1".repeat(40);
+    const mh2 = "2".repeat(40);
+    const mh3 = "3".repeat(40);
+    const mt1 = "a".repeat(40);
+    const mt2 = "b".repeat(40);
+    const mt3 = "c".repeat(40);
+    const multiRoundOmit = mkBaseInput({
+      current_head_sha: mh3,
+      current_tree_sha: mt3,
+      ship_gates: {
+        mandatory_reviews_complete: true,
+        exact_final_code_verified: true,
+        required_ci_green: true,
+        hard_holds_clear: true,
+        native_decisions_clear: true,
+      },
+      rounds: [
+        { round_number: 1, pr_ref: "demo/repo#1", evaluated_head_sha: mh1, evaluated_tree_sha: mt1, evaluated_at_utc: "2026-12-10T10:00:00Z", scope_drift_detected: false, round_review_cost_usd: 1, round_implementation_cost_usd: 1, findings: [mkFinding("f1", "rc_lost", "high", "open", mh1)] },
+        { round_number: 2, pr_ref: "demo/repo#1", evaluated_head_sha: mh2, evaluated_tree_sha: mt2, evaluated_at_utc: "2026-12-10T10:10:00Z", scope_drift_detected: false, round_review_cost_usd: 1, round_implementation_cost_usd: 1, findings: [] },
+        { round_number: 3, pr_ref: "demo/repo#1", evaluated_head_sha: mh3, evaluated_tree_sha: mt3, evaluated_at_utc: "2026-12-10T10:20:00Z", scope_drift_detected: false, round_review_cost_usd: 1, round_implementation_cost_usd: 1, findings: [] },
+      ],
+    });
+    const omitRes = evaluateConvergence(multiRoundOmit);
+    expect(omitRes.decision).toBe("stop_evidence_incomplete");
+    expect(omitRes.can_ship).toBe(false);
+    expect(omitRes.stop_reasons).toContain("unaccounted_prior_blocker");
+
+    // 7. Negative lineage cost/elapsed/rounds fail closed rather than offsetting $150/24h ceilings
+    const negCost = mkBaseInput({
+      current_head_sha: mh2,
+      current_tree_sha: mt2,
+      rounds: [
+        { round_number: 1, pr_ref: "demo/repo#2", evaluated_head_sha: mh1, evaluated_tree_sha: mt1, evaluated_at_utc: "2026-12-10T10:00:00Z", scope_drift_detected: false, round_review_cost_usd: 1, round_implementation_cost_usd: 1, findings: [mkFinding("f1", "rc_1", "high", "open", mh1), mkFinding("f2", "rc_2", "high", "open", mh1)] },
+        { round_number: 2, pr_ref: "demo/repo#2", evaluated_head_sha: mh2, evaluated_tree_sha: mt2, evaluated_at_utc: "2026-12-10T10:10:00Z", scope_drift_detected: false, round_review_cost_usd: 1, round_implementation_cost_usd: 1, findings: [mkFinding("f3", "rc_1", "high", "verified_closed", mh2), mkFinding("f4", "rc_2", "medium", "open", mh2)] },
+      ],
+    });
+    negCost.lineage.current_pr_review_cost_usd = -100;
+    negCost.lineage.predecessor_attempts = [{ pr_ref: "demo/repo#1", head_sha: mh1, disposition: "implementation_rejected", rounds_used: 1, elapsed_wall_seconds: 600, review_cost_usd: 120, implementation_cost_usd: 80, stopped_at_utc: "2026-12-10T09:50:00Z", preserved_reproducers: ["test/a.ts"] }];
+    negCost.lineage.supersedes_ref = "demo/repo#1";
+    negCost.lineage.material_redesign_declared = true;
+    negCost.lineage.material_redesign_rationale = "redesign";
+    negCost.lineage.architectural_delta_summary = "delta";
+    negCost.lineage.inherited_reproducers = ["test/a.ts"];
+    const negRes = evaluateConvergence(negCost);
+    expect(negRes.decision).toBe("stop_lineage_violation");
+    expect(negRes.allow_continue).toBe(false);
+    expect(negRes.stop_reasons).toContain("invalid_lineage_metrics");
+
+    // 8. R1 decisions: allow_normal_r2 and R1 cost/elapsed ceilings
+    const r1Base = mkBaseInput({
+      current_head_sha: mh1,
+      current_tree_sha: mt1,
+      rounds: [
+        { round_number: 1, pr_ref: "demo/repo#3", evaluated_head_sha: mh1, evaluated_tree_sha: mt1, evaluated_at_utc: "2026-12-10T10:00:00Z", scope_drift_detected: false, round_review_cost_usd: 5, round_implementation_cost_usd: 5, findings: [mkFinding("f1", "rc_1", "medium", "open", mh1)] },
+      ],
+    });
+    const r1Allow = evaluateConvergence(r1Base);
+    expect(r1Allow.decision).toBe("allow_normal_r2");
+    expect(r1Allow.allow_continue).toBe(true);
+    expect(r1Allow.next_allowed_round).toBe(2);
+
+    const r1CostOver = structuredClone(r1Base);
+    r1CostOver.lineage.current_pr_review_cost_usd = 160;
+    expect(evaluateConvergence(r1CostOver).decision).toBe("stop_objective_cost_ceiling");
+
+    const r1WallOver = structuredClone(r1Base);
+    r1WallOver.lineage.current_pr_elapsed_wall_seconds = 25 * 3600;
+    expect(evaluateConvergence(r1WallOver).decision).toBe("stop_objective_elapsed_ceiling");
   });
 });
 
@@ -798,7 +865,7 @@ function gitRun(cwd: string, args: string[], env: Record<string, string | undefi
   return (r.stdout ?? "").trim();
 }
 
-function makeShadowFixtureRepo(branchName: string, slug = "demo-repo") {
+function makeShadowFixtureRepo(branchName: string, slug = "demo-repo", commitDate = "2026-12-15T00:00:00Z") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-conv-shadow-"));
   shadowTempDirs.push(root);
   const repoDir = path.join(root, "repo");
@@ -807,6 +874,8 @@ function makeShadowFixtureRepo(branchName: string, slug = "demo-repo") {
   fs.mkdirSync(path.join(stateRoot, "projects", slug), { recursive: true });
   const env: Record<string, string | undefined> = {
     ...process.env,
+    GIT_AUTHOR_DATE: commitDate,
+    GIT_COMMITTER_DATE: commitDate,
     GSTACK_STATE_ROOT: stateRoot,
     GSTACK_PROJECT_SLUG: slug,
     GSTACK_CAPY: undefined,
@@ -1033,14 +1102,27 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(parseErrEntry!.missing_fields).toContain("findings.review_log_malformed");
     expect(parseErrEntry!.missing_fields).toContain("shadow_evaluation.invalid_convergence_state");
 
-    // 3. Clean review log (0 findings observed) distinguishes observed-zero from unavailable-null
+    // 3. Review log skips auto-fixed/restored/fixed (case-insensitive) and counts remaining severities accurately
     fs.rmSync(stateFile, { force: true });
     fs.writeFileSync(
       emptySummary.review_log,
-      JSON.stringify({ skill: "review", via: "ship", status: "clean", timestamp: "2026-12-10T10:00:00.000Z", findings: [] }) + "\n",
+      JSON.stringify({
+        skill: "review",
+        via: "ship",
+        status: "clean",
+        timestamp: "2026-12-10T10:00:00.000Z",
+        findings: [
+          { severity: "CRITICAL", action: "auto-fixed" },
+          { severity: "CRITICAL", action: "restored" },
+          { severity: "HIGH", action: "FIXED" },
+          { severity: "HIGH", action: "open" },
+          { severity: "MEDIUM", action: "deferred" },
+          { severity: "LOW", action: "noted" },
+          { severity: "INFORMATIONAL", action: "noted" },
+          { severity: "weird-sev", action: "open" },
+        ],
+      }) + "\n",
     );
-    const cleanLogMeta = parseReviewLogMeta(emptySummary.review_log);
-    expect(cleanLogMeta.status).toBe("ok");
     const cleanLogEntry = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
       summary: emptySummary,
       ledger: emptyLedger,
@@ -1053,7 +1135,12 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(cleanLogEntry!.findings.observed).toBe(true);
     expect(cleanLogEntry!.findings.source).toBe("review_log");
     expect(cleanLogEntry!.findings.open_critical).toBe(0);
-    expect(cleanLogEntry!.findings.open_high).toBe(0);
+    expect(cleanLogEntry!.findings.open_high).toBe(1);
+    expect(cleanLogEntry!.findings.open_medium).toBe(1);
+    expect(cleanLogEntry!.findings.open_low).toBe(1);
+    expect(cleanLogEntry!.findings.cosmetic_only_findings).toBe(1);
+    expect(cleanLogEntry!.findings.unknown_severity).toBe(1);
+    expect(cleanLogEntry!.missing_fields).toContain("findings.unknown_severity");
     // Structured convergence deltas unavailable from review_log alone -> null, never fake 0/false
     expect(cleanLogEntry!.findings.closures_since_prev).toBeNull();
     expect(cleanLogEntry!.findings.scope_drift_detected).toBeNull();
@@ -1158,7 +1245,36 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(t2!.cost.decision_point_cumulative_charged_usd).toBe(0.42);
     expect(t2!.lineage.thread_id).toBe("thread-abc");
 
-    // Force >2 MiB rotation and prove .meta.json sidecar preserves earliestStartMs/maxWallMs/maxActiveMs
+    // Abandoned ledger.rounds entries excluded from summary.records MUST NOT poison active_execution_ms
+    const l2WithAbandoned: BranchRoundLedger = {
+      ...l2,
+      rounds: [
+        ...l2.rounds,
+        {
+          id: "r-cancelled-abandoned",
+          round_kind: "full",
+          source: "dispatch",
+          head: fx.head,
+          tree: fx.tree,
+          started_at: "2026-12-10T10:06:00.000Z",
+          status: "in_progress",
+          blocking_open: [],
+          evidence_paths: [],
+        },
+      ],
+    };
+    const t2CleanActive = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: s2,
+      ledger: l2WithAbandoned,
+      eventKind: "pass",
+      nextStep: "stop",
+      standingAllowed: false,
+      standingMode: "blocked",
+      nowMs: Date.parse("2026-12-10T13:11:00.000Z"),
+    });
+    expect(t2CleanActive!.timing.active_execution_ms).toBe(660_000);
+
+    // Force >2 MiB rotation and prove .meta.json sidecar preserves earliestStartMs/maxWallMs/maxActiveMs AND enforces 24h ceiling in shadow_evaluation
     const shadowFile = convergenceShadowPath(fx.env, fx.slug, fx.branch);
     fs.appendFileSync(shadowFile, "x".repeat(2 * 1024 * 1024) + "\n");
     const t3 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
@@ -1172,10 +1288,28 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     });
     expect(t3).not.toBeNull();
     expect(fs.existsSync(`${shadowFile}.1`)).toBe(true);
-    const postRot = readPriorShadowSummary(shadowFile, fx.stateRoot);
-    expect(postRot.earliestStartMs).toBe(Date.parse("2026-12-10T10:00:00.000Z"));
-    expect(postRot.maxWallMs).toBe(11_760_000);
-    expect(postRot.maxActiveMs).toBe(660_000);
+    expect(t3!.timing.objective_started_at_utc).toBe("2026-12-10T10:00:00.000Z");
+    expect(t3!.timing.wall_clock_elapsed_ms).toBe(11_760_000);
+    expect(t3!.timing.active_execution_ms).toBe(660_000);
+
+    // 25h after original start with under-reported state JSON: monotonic sidecar forces stop_objective_elapsed_ceiling
+    const lateMs = Date.parse("2026-12-11T11:30:00.000Z");
+    const underReportedState = mkLiveConvergingState(fx.head, fx.tree, 2, lateMs);
+    underReportedState.lineage.current_pr_elapsed_wall_seconds = 60;
+    const t4 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: s2,
+      ledger: l2,
+      eventKind: "stop",
+      nextStep: "stop",
+      standingAllowed: false,
+      standingMode: "blocked",
+      convergenceInput: underReportedState,
+      nowMs: lateMs,
+    });
+    expect(t4!.timing.objective_started_at_utc).toBe("2026-12-10T10:00:00.000Z");
+    expect(t4!.timing.cumulative_wall_clock_hours).toBeGreaterThan(24);
+    expect(t4!.shadow_evaluation.would_decision).toBe("stop_objective_elapsed_ceiling");
+    expect(t4!.shadow_evaluation.would_allow_continue).toBe(false);
   });
 
   test("hardens shadow evaluation: ancestor head alignment, R4 future-timestamp rejection, cost clamping, rollback env, and bucket isolation", () => {
@@ -1247,7 +1381,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(shRollback!.shadow_evaluation.would_decision).toBe("stop_rollback_active");
     expect(shRollback!.shadow_evaluation.would_allow_continue).toBe(false);
 
-    // 3. Future-dated R4 approval (+60s) sorted after a genuine revocation MUST NOT authorize R4
+    // 3. Valid schema_version:1 R4 approval authorizes R4 without mutating stateRoot, while invalid/revoked/future/dirty/future-round fail closed
     writeBranchRoundsFixture(fx.env, fx.branch, fx.slug, [
       { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(nowMs - 12 * 60_000).toISOString(), completed_at: new Date(nowMs - 10 * 60_000).toISOString(), status: "issues_found", blocking_open: ["a"], evidence_paths: [] },
       { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(nowMs - 8 * 60_000).toISOString(), completed_at: new Date(nowMs - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["b"], evidence_paths: [] },
@@ -1255,14 +1389,21 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     ]);
     const approvalsFile = path.join(fx.stateRoot, "projects", fx.slug, "approvals", `${branchKey(fx.branch)}.jsonl`);
     fs.mkdirSync(path.dirname(approvalsFile), { recursive: true });
-    fs.writeFileSync(
-      approvalsFile,
-      [
-        JSON.stringify({ id: "a1", branch: fx.branch, scope: `convergence_r4 ${h3}`, outcome: "approved", by: "captain-alpha", words: "ok", pending: "none", recorded_at: new Date(nowMs - 60_000).toISOString() }),
-        JSON.stringify({ id: "a2", branch: fx.branch, scope: `convergence_r4 ${h3}`, outcome: "revoked", by: "captain-alpha", words: "revoked", pending: "none", recorded_at: new Date(nowMs - 30_000).toISOString() }),
-        JSON.stringify({ id: "a3", branch: fx.branch, scope: `convergence_r4 ${h3}`, outcome: "approved", by: "captain-alpha", words: "future forged", pending: "none", recorded_at: new Date(nowMs + 60_000).toISOString() }),
-      ].join("\n") + "\n",
-    );
+    const mkAppRow = (overrides: Record<string, unknown>) => JSON.stringify({
+      schema_version: 1,
+      id: "a1",
+      date: "2026-12-15",
+      ask: "Authorize R4",
+      branch: fx.branch,
+      scope: `convergence_r4 ${h3}`,
+      outcome: "approved",
+      by: "captain-alpha",
+      words: "converging 4->2->1 on exact head",
+      pending: "none",
+      source: "captain",
+      recorded_at: new Date(nowMs - 15_000).toISOString(),
+      ...overrides,
+    });
     const r3State = mkLiveConvergingState(h3, t3, 3, nowMs);
     r3State.rounds[0]!.evaluated_head_sha = h1;
     r3State.rounds[0]!.evaluated_tree_sha = t1;
@@ -1272,53 +1413,124 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     for (const f of r3State.rounds[1]!.findings) if (f.evidence) f.evidence.revision_sha = h2;
     const sR3 = readBranchRoundSummary(fx.repoDir, fx.env)!;
     const lR3 = readBranchRoundLedger(sR3.file, sR3.branch, sR3.slug);
-    const shFutureR4 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
-      summary: sR3,
-      ledger: lR3,
-      eventKind: "stop",
-      nextStep: "stop",
-      standingAllowed: false,
-      standingMode: "blocked",
-      convergenceInput: r3State,
-      nowMs,
-    });
-    expect(shFutureR4!.shadow_evaluation.would_allow_continue).toBe(false);
-    expect(shFutureR4!.shadow_evaluation.would_stop_reasons).toContain("missing_r4_captain_authorization");
 
-    // 4. Unclaimed projects/<slug> bucket is NEVER created by read-only shadow telemetry
+    // 3a. Valid schema_version:1 R4 approval succeeds without creating stray sibling project directories
+    fs.writeFileSync(approvalsFile, mkAppRow({}) + "\n");
+    const shValidR4 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sR3, ledger: lR3, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: r3State, nowMs,
+    });
+    expect(shValidR4!.shadow_evaluation.would_decision).toBe("allow_captain_r4");
+    expect(shValidR4!.shadow_evaluation.would_allow_continue).toBe(true);
+    expect(shValidR4!.shadow_evaluation.would_next_round).toBe(4);
+    expect(fs.readdirSync(path.join(fx.stateRoot, "projects"))).toEqual([fx.slug]);
+
+    // 3b. Future round timestamp > raw.decision_timestamp_utc MUST fail anti-hindsight even when R4 approval is later
+    fs.writeFileSync(approvalsFile, mkAppRow({ recorded_at: new Date(nowMs - 2_000).toISOString() }) + "\n");
+    const r3FutureRound = structuredClone(r3State);
+    r3FutureRound.decision_timestamp_utc = new Date(nowMs - 20_000).toISOString();
+    r3FutureRound.rounds[2]!.evaluated_at_utc = new Date(nowMs - 5_000).toISOString();
+    const shFutureRound = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sR3, ledger: lR3, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: r3FutureRound, nowMs,
+    });
+    expect(shFutureRound!.shadow_evaluation.would_decision).toBe("stop_anti_hindsight_violation");
+    expect(shFutureRound!.shadow_evaluation.would_allow_continue).toBe(false);
+
+    // 3c. Dirty working tree rejects both R4 authorization and live-head shadow evaluation
+    const sR3Dirty = { ...sR3, revision: { ...sR3.revision, dirty: true, wtree: "f".repeat(40) } };
+    const shDirtyR4 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sR3Dirty, ledger: lR3, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: r3State, nowMs,
+    });
+    expect(shDirtyR4!.shadow_evaluation.would_decision).toBe("stop_stale_revision");
+    expect(shDirtyR4!.shadow_evaluation.would_stop_reasons).toContain("stale_tree_sha");
+
+    // 3d. Bogus current_tree_sha on ancestor head fails closed with stale_tree_sha
+    const bogusAnc = structuredClone(postFix);
+    bogusAnc.current_tree_sha = "d".repeat(40);
+    const shBogusAnc = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sPost, ledger: lPost, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: bogusAnc, nowMs,
+    });
+    expect(shBogusAnc!.shadow_evaluation.would_decision).toBe("stop_stale_revision");
+    expect(shBogusAnc!.shadow_evaluation.would_stop_reasons).toContain("stale_tree_sha");
+
+    // 3e. Revoked + future (+60s), gstack actor, words_by, and pending!=="none" all reject R4
+    for (const rows of [
+      [mkAppRow({ id: "a1", recorded_at: new Date(nowMs - 60_000).toISOString() }), mkAppRow({ id: "a2", outcome: "rejected", words: "revoked", recorded_at: new Date(nowMs - 30_000).toISOString() }), mkAppRow({ id: "a3", words: "future forged", recorded_at: new Date(nowMs + 60_000).toISOString() })],
+      [mkAppRow({ id: "a-bot", by: "gstack" })],
+      [mkAppRow({ id: "a-proxy", words_by: "agent:bot" })],
+      [mkAppRow({ id: "a-pending", pending: "still waiting" })],
+    ]) {
+      fs.writeFileSync(approvalsFile, rows.join("\n") + "\n");
+      const shBad = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+        summary: sR3, ledger: lR3, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: r3State, nowMs,
+      });
+      expect(shBad!.shadow_evaluation.would_allow_continue).toBe(false);
+      expect(shBad!.shadow_evaluation.would_stop_reasons).toContain("missing_r4_captain_authorization");
+    }
+
+    // 3f. Zero-round bypass, stopped round, and in_progress round fail closed in evaluateShadowOnly
+    const sZero = { ...sPost, rounds: 0, records: [] };
+    const shZero = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sZero, ledger: { ...lPost, rounds: [] }, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: postFix, nowMs,
+    });
+    expect(shZero!.shadow_evaluation.would_decision).toBe("stop_lineage_violation");
+    expect(shZero!.shadow_evaluation.would_stop_reasons).toContain("counter_reset_detected");
+
+    const sInProg = { ...sPost, records: sPost.records.map((r, i) => (i === 1 ? { ...r, status: "in_progress" as const } : r)) };
+    const shInProg = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sInProg, ledger: lPost, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: postFix, nowMs,
+    });
+    expect(shInProg!.shadow_evaluation.would_decision).toBe("stop_evidence_incomplete");
+    expect(shInProg!.shadow_evaluation.would_stop_reasons).toContain("non_verified_in_progress_round");
+
+    const sStopped = { ...sPost, records: sPost.records.map((r, i) => (i === 1 ? { ...r, status: "stopped" as const } : r)) };
+    const shStopped = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sStopped, ledger: lPost, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: postFix, nowMs,
+    });
+    expect(shStopped!.shadow_evaluation.would_decision).toBe("stop_evidence_incomplete");
+    expect(shStopped!.shadow_evaluation.would_stop_reasons).toContain("non_verified_stopped_round");
+
+    // 4. Unclaimed & colliding-basename cross-repo buckets are NEVER read or contaminated by shadow telemetry
     const emptyStateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-conv-unclaimed-"));
     shadowTempDirs.push(emptyStateRoot);
     const envUnclaimed = { ...fx.env, GSTACK_STATE_ROOT: emptyStateRoot, GSTACK_PROJECT_SLUG: undefined };
     const sUnclaimed = readBranchRoundSummary(fx.repoDir, envUnclaimed)!;
     const lUnclaimed = readBranchRoundLedger(sUnclaimed.file, sUnclaimed.branch, sUnclaimed.slug);
-    const resUnclaimed = recordShadowConvergenceTelemetry(fx.repoDir, envUnclaimed, {
-      summary: sUnclaimed,
-      ledger: lUnclaimed,
-      eventKind: "pass",
-      nextStep: "full",
-      standingAllowed: true,
-      standingMode: "normal",
-      nowMs,
-    });
-    expect(resUnclaimed).not.toBeNull();
+    expect(recordShadowConvergenceTelemetry(fx.repoDir, envUnclaimed, {
+      summary: sUnclaimed, ledger: lUnclaimed, eventKind: "pass", nextStep: "full", standingAllowed: true, standingMode: "normal", nowMs,
+    })).toBeNull();
     expect(fs.existsSync(path.join(emptyStateRoot, "projects", sUnclaimed.slug))).toBe(false);
 
-    // 5. Structural validation & wall-seconds estimator invariants
+    // Colliding repo B sharing basename with Repo A (which owns projects/repo/) must NOT read or write Repo A's bucket
+    const repoAOwnedDir = path.join(emptyStateRoot, "projects", "repo");
+    fs.mkdirSync(path.join(repoAOwnedDir, "convergence-shadow"), { recursive: true });
+    fs.writeFileSync(path.join(repoAOwnedDir, ".repo-identity"), "remote:github.com/other/repo-a\n");
+    const repoAShadowFile = convergenceShadowPath(envUnclaimed, "repo", fx.branch);
+    fs.writeFileSync(repoAShadowFile, "{\"repoA\":true}\n");
+    const resCollide = recordShadowConvergenceTelemetry(fx.repoDir, envUnclaimed, {
+      summary: { ...sUnclaimed, slug: "repo" }, ledger: { ...lUnclaimed, slug: "repo" }, eventKind: "pass", nextStep: "full", standingAllowed: true, standingMode: "normal", nowMs,
+    });
+    expect(resCollide).toBeNull();
+    expect(fs.readFileSync(repoAShadowFile, "utf8")).toBe("{\"repoA\":true}\n");
+
+    // 5. Structural validation & 25h elapsed ceiling via boundary API
     const badStart = mkLiveConvergingState(h2, t2, 2, nowMs);
     badStart.lineage.objective_started_at_utc = "invalid-date";
     expect(isStructurallyValidInput(badStart)).toBe(false);
-    const oldRound = mkLiveConvergingState(h2, t2, 2, nowMs);
+    const oldRound = structuredClone(postFix);
     oldRound.lineage.current_pr_elapsed_wall_seconds = 30;
     oldRound.rounds[0]!.evaluated_at_utc = new Date(nowMs - 25 * 3600 * 1000).toISOString();
-    expect(estimateCurrentPrWallSeconds(sPost, lPost, oldRound, nowMs)).toBeGreaterThanOrEqual(25 * 3600 - 5);
+    const shOld = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+      summary: sPost, ledger: lPost, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: oldRound, nowMs,
+    });
+    expect(shOld!.shadow_evaluation.would_decision).toBe("stop_objective_elapsed_ceiling");
   });
 });
 
 describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-open shadow telemetry & unchanged standing outcomes", () => {
   test("Pass 1 and 1-round clean done emit shadow telemetry with byte-identical standing dispatch outcomes", () => {
-    const fxBase = makeShadowFixtureRepo("feat/dispatch-p1");
-    const fxShadow = makeShadowFixtureRepo("feat/dispatch-p1");
-    const fxFlagOn = makeShadowFixtureRepo("feat/dispatch-p1");
+    const fxBase = makeShadowFixtureRepo("feat/dispatch-p1", "demo-repo", "2026-12-15T00:00:00Z");
+    const fxShadow = makeShadowFixtureRepo("feat/dispatch-p1", "demo-repo", "2026-12-15T00:00:01Z");
+    const fxFlagOn = makeShadowFixtureRepo("feat/dispatch-p1", "demo-repo", "2026-12-15T00:00:05Z");
     const outBase = path.join(fxBase.root, "out-p1");
     const outShadow = path.join(fxShadow.root, "out-p1");
     const outFlagOn = path.join(fxFlagOn.root, "out-p1");
@@ -1341,9 +1553,16 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(rShadow.stderr).toBe(rBase.stderr);
     expect(rFlagOn.stderr).toBe(rBase.stderr);
 
-    // Normalize per-fixture temp root/commit hashes and confirm identical stdout contract
+    // Normalize per-fixture temp root/commit hashes (including REVIEW_BASE across differing commit seconds)
     const normalize = (s: string, fx: ReturnType<typeof makeShadowFixtureRepo>) =>
-      s.replaceAll(fx.root, "<ROOT>").replaceAll(fx.head, "<HEAD>").replaceAll(fx.head.slice(0, 12), "<H12>").replaceAll(fx.tree, "<TREE>").replace(/sha256=[0-9a-f]+/g, "sha256=<SHA>").replace(/bytes=\d+/g, "bytes=<N>");
+      s
+        .replaceAll(fx.root, "<ROOT>")
+        .replaceAll(fx.head, "<HEAD>")
+        .replaceAll(fx.head.slice(0, 12), "<H12>")
+        .replaceAll(fx.tree, "<TREE>")
+        .replace(/REVIEW_BASE: main [0-9a-f]+/g, "REVIEW_BASE: main <BASE>")
+        .replace(/sha256=[0-9a-f]+/g, "sha256=<SHA>")
+        .replace(/bytes=\d+/g, "bytes=<N>");
     expect(normalize(rShadow.stdout, fxShadow)).toBe(normalize(rBase.stdout, fxBase));
     expect(normalize(rFlagOn.stdout, fxFlagOn)).toBe(normalize(rBase.stdout, fxBase));
 

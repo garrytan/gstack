@@ -314,6 +314,17 @@ function hasValidEvidence(e: Evidence | null | undefined): boolean {
 function checkLineageViolations(input: DecisionPointInput, totals: ObjectiveTotals): string[] {
   const reasons: string[] = [];
   const rounds = input.rounds ?? [];
+  const lineageNums: unknown[] = [
+    input.lineage.current_pr_review_cost_usd,
+    input.lineage.current_pr_implementation_cost_usd,
+    input.lineage.current_pr_elapsed_wall_seconds,
+  ];
+  for (const p of input.lineage.predecessor_attempts ?? []) {
+    lineageNums.push(p.rounds_used, p.elapsed_wall_seconds, p.review_cost_usd, p.implementation_cost_usd);
+  }
+  if (lineageNums.some((n) => typeof n !== "number" || !Number.isFinite(n) || n < 0)) {
+    reasons.push("invalid_lineage_metrics");
+  }
   if (rounds.length === 0 || !rounds.every((r, idx) => r.round_number === idx + 1)) {
     reasons.push("counter_reset_detected");
   }
@@ -358,19 +369,25 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
   const prevDedup = prevRound ? dedupRoundSubstantive(prevRound) : null;
 
   let invalidFindingEnum = curDedup.invalidEnum || Boolean(prevDedup?.invalidEnum);
+  let unaccountedPriorBlocker = false;
   const previouslyClosed = new Set<string>();
+  const priorOpen = new Set<string>();
   for (let i = 0; i < rounds.length - 1; i += 1) {
     const rd = dedupRoundSubstantive(rounds[i]!);
     if (rd.invalidEnum) invalidFindingEnum = true;
+    for (const id of priorOpen) {
+      if (!rd.byRootCause.has(id)) unaccountedPriorBlocker = true;
+    }
+    priorOpen.clear();
     for (const rc of rd.byRootCause.values()) {
       if (rc.verified_closed) previouslyClosed.add(rc.root_cause_id);
+      if (rc.is_open) priorOpen.add(rc.root_cause_id);
     }
   }
 
   let verifiedClosures = 0;
   let newSubstantive = 0;
   let recurringClosed = 0;
-  let unaccountedPriorBlocker = false;
 
   if (prevDedup) {
     for (const [rcId, prevRc] of prevDedup.byRootCause.entries()) {

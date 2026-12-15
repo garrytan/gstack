@@ -13,8 +13,9 @@
  *   via a locked monotonic meta sidecar so rotation never resets objective start age.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { branchKey, locate, readRecord, type Env } from "./approval-record";
+import { branchKey, type ApprovalRow, type Env } from "./approval-record";
 import { readVersionedSlugCache, sanitizeSlug } from "./bin-context";
 import {
   buildPilotPolicyConfig,
@@ -40,10 +41,9 @@ import {
   type ShadowBranchStop,
   type ShadowBranchSummary,
   type ShadowConvergenceTelemetry,
-  type ShadowFindingsTelemetry,
-  type ShadowReviewLogStatus,
   type ShadowTimingTelemetry,
 } from "./review-convergence";
+import { buildShadowFindings, type ShadowReviewLogMeta } from "./review-convergence-types";
 import { isGstackActor } from "./ruled-notes";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
@@ -95,15 +95,24 @@ type R4AuthBinding =
   | { kind: "stale_head"; targetHeadSha: string }
   | { kind: "verified"; approval: VerifiedR4Approval; withinExistingAuthority: boolean };
 
-interface ReviewLogMeta {
-  status: ShadowReviewLogStatus;
-  earliestTsMs: number | null;
-  counts: { critical: number; high: number; medium: number; low: number; cosmetic: number; unknown: number };
-  malformedLines: number;
-}
+
 
 const isSafeSlug = (slug: string): boolean =>
   Boolean(slug && slug !== "." && slug !== ".." && !slug.includes("/") && !slug.includes("\\") && !slug.includes("\0"));
+
+function isOwnedProjectBucket(
+  stateRoot: string,
+  cwd: string,
+  slug: string,
+  env: Env,
+  allowCreateProjectDir?: boolean,
+): boolean {
+  if (allowCreateProjectDir === true) return true;
+  if (!fs.existsSync(path.join(stateRoot, "projects", slug))) return false;
+  const explicit = sanitizeSlug((env.GSTACK_PROJECT_SLUG ?? "").trim());
+  if (explicit && explicit === slug) return true;
+  return readVersionedSlugCache(stateRoot, cwd, { scope: "repository" }) === slug;
+}
 
 export function isSafePathUnderProjects(stateRoot: string, targetPath: string): boolean {
   const base = path.resolve(stateRoot, "projects");
@@ -219,34 +228,56 @@ function verifyHeadAlignment(
   if (rawHead !== liveHead && rawHead !== lastHead) return { ok: false, reason: "stale_revision_sha" };
   const lastTree = latest.evaluated_tree_sha?.trim().toLowerCase();
   const rawTree = raw.current_tree_sha?.trim().toLowerCase();
+  const cleanTree = !rev.dirty && rev.wtree.trim().toLowerCase() === liveTree;
   if (lastHead === liveHead) {
-    if ((lastTree && lastTree !== liveTree) || (rawTree && rawTree !== liveTree)) return { ok: false, reason: "stale_tree_sha" };
+    if (!cleanTree || (lastTree && lastTree !== liveTree) || (rawTree && rawTree !== liveTree)) return { ok: false, reason: "stale_tree_sha" };
     return { ok: true, boundHead: liveHead, boundTree: liveTree };
+  }
+  if (rawHead === liveHead) {
+    if (!cleanTree || (rawTree && rawTree !== liveTree)) return { ok: false, reason: "stale_tree_sha" };
+  } else if (rawTree && lastTree && rawTree !== lastTree) {
+    return { ok: false, reason: "stale_tree_sha" };
   }
   return { ok: true, boundHead: lastHead, boundTree: lastTree || undefined };
 }
 
-function hasApprovalsSourceLocal(cwd: string, stateRoot: string, slug: string, branch: string, env: Env): boolean {
-  const slugs = new Set<string>();
-  const add = (candidate: string | undefined) => {
-    const clean = sanitizeSlug((candidate ?? "").trim());
-    if (isSafeSlug(clean)) slugs.add(clean);
-  };
-  add(slug);
-  add(env.GSTACK_PROJECT_SLUG);
-  add(readVersionedSlugCache(stateRoot, cwd, { scope: "repository" }));
-  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000 });
-  add(top.status === 0 && (top.stdout ?? "").trim() ? path.basename((top.stdout ?? "").trim()) : path.basename(cwd));
+function parseApprovalFileReadOnly(file: string): ApprovalRow[] {
+  let st: fs.Stats;
+  try { st = fs.lstatSync(file); } catch { return []; }
+  if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_STATE_BYTES) return [];
+  const rows: ApprovalRow[] = [];
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const r = JSON.parse(line);
+        if (r && r.schema_version === 1 && typeof r.id === "string") rows.push(r as ApprovalRow);
+      } catch { /* Skip malformed approval line. */ }
+    }
+  } catch { return []; }
+  return rows;
+}
+
+function readApprovalRowsReadOnly(stateRoot: string, env: Env, slug: string, branch: string): ApprovalRow[] {
+  if (!isSafeSlug(slug)) return [];
   const fileName = `${branchKey(branch)}.jsonl`;
-  for (const cand of slugs) {
-    if (fs.existsSync(path.join(stateRoot, "projects", cand, "approvals", fileName))) return true;
-    if (env.GSTACK_APPROVALS_DIR && fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, cand, fileName))) return true;
+  const sources: string[] = [];
+  if (env.GSTACK_CAPY === "1" && env.GSTACK_APPROVALS_MIRROR !== "0" && !env.GSTACK_APPROVALS_DIR) {
+    const drive = path.join(env.HOME || os.homedir(), ".capy", "drive");
+    try {
+      const caps = fs.readdirSync(drive).filter((d) => d.startsWith("captain-")).map((d) => path.join(drive, d));
+      if (caps.length === 1) sources.push(path.join(caps[0]!, "approvals", slug, fileName));
+    } catch { /* No drive mirror. */ }
   }
-  return env.GSTACK_CAPY === "1" && env.GSTACK_APPROVALS_MIRROR !== "0";
+  if (env.GSTACK_APPROVALS_DIR) sources.push(path.join(env.GSTACK_APPROVALS_DIR, slug, fileName));
+  const localFile = path.join(stateRoot, "projects", slug, "approvals", fileName);
+  if (isSafePathUnderProjects(stateRoot, localFile)) sources.push(localFile);
+  const byId = new Map<string, ApprovalRow>();
+  for (const src of sources) for (const row of parseApprovalFileReadOnly(src)) byId.set(row.id, row);
+  return [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
 }
 
 function readAuthorizedConvergenceR4(
-  cwd: string,
   env: Env,
   slug: string,
   branch: string,
@@ -256,10 +287,7 @@ function readAuthorizedConvergenceR4(
   const trimmed = targetHead.trim();
   if (!SHA40_RE.test(trimmed)) return null;
   const target = trimmed.toLowerCase();
-  if (!hasApprovalsSourceLocal(cwd, resolveStateRoot(env), slug, branch, env)) return null;
-  const loc = locate({ cwd, branch, env });
-  if ("code" in loc) return null;
-  const indexed = readRecord(loc).rows
+  const indexed = readApprovalRowsReadOnly(resolveStateRoot(env), env, slug, branch)
     .map((row, idx) => ({ row, idx, ms: Date.parse(row.recorded_at) }))
     .filter(({ row, ms }) => {
       const m = CONVERGENCE_R4_SCOPE.exec((row.scope ?? "").trim());
@@ -281,7 +309,6 @@ function readAuthorizedConvergenceR4(
 }
 
 function resolveVerifiedR4Authorization(
-  cwd: string,
   env: Env,
   raw: DecisionPointInput,
   summary: ShadowBranchSummary,
@@ -294,10 +321,12 @@ function resolveVerifiedR4Authorization(
   if (jsonAuth.authorized_for_round >= 5) return { kind: "unchanged" };
   if (jsonAuth.authorized_for_round !== 4 || isGstackActor(jsonAuth.captain_id)) return { kind: "clear" };
   const liveHead = summary.revision.head.trim().toLowerCase();
+  const liveTree = summary.revision.tree.trim().toLowerCase();
+  if (summary.revision.dirty || summary.revision.wtree.trim().toLowerCase() !== liveTree) return { kind: "clear" };
   const normalizedBound = boundHead.trim().toLowerCase();
   const jsonTarget = jsonAuth.target_head_sha.trim().toLowerCase();
   if (jsonTarget !== liveHead) return { kind: "stale_head", targetHeadSha: normalizedBound !== liveHead ? liveHead : jsonTarget };
-  const approval = readAuthorizedConvergenceR4(cwd, env, summary.slug, summary.branch, liveHead, nowMs);
+  const approval = readAuthorizedConvergenceR4(env, summary.slug, summary.branch, liveHead, nowMs);
   return approval ? { kind: "verified", approval, withinExistingAuthority: jsonAuth.within_existing_authority } : { kind: "clear" };
 }
 
@@ -316,28 +345,30 @@ function applyR4AuthBinding(
   return { captain_id: approval.by, authorized_for_round: 4, rationale: approval.words, authorized_at_utc: effectiveAuthAt, within_existing_authority: binding.withinExistingAuthority, target_head_sha: boundHead };
 }
 
-export function estimateCurrentPrWallSeconds(
+function estimateCurrentPrWallSeconds(
   summary: ShadowBranchSummary,
   ledger: ShadowBranchLedger,
   raw: DecisionPointInput,
+  priorShadow: ShadowClockSummary,
+  reviewLogEarliestMs: number | null,
   nowMs: number,
 ): number {
+  const predWall = raw.lineage.predecessor_attempts.reduce((acc, p) => acc + Math.max(0, p.elapsed_wall_seconds), 0);
   const branchCandidates: number[] = [];
   for (const r of [...summary.records, ...ledger.rounds]) {
-    if (!r.read_only) {
-      const ms = Date.parse(r.started_at);
-      if (Number.isFinite(ms)) branchCandidates.push(ms);
-    }
+    if (!r.read_only) { const ms = Date.parse(r.started_at); if (Number.isFinite(ms)) branchCandidates.push(ms); }
   }
-  for (const r of raw.rounds) {
-    const ms = Date.parse(r.evaluated_at_utc);
-    if (Number.isFinite(ms)) branchCandidates.push(ms);
-  }
+  for (const r of raw.rounds) { const ms = Date.parse(r.evaluated_at_utc); if (Number.isFinite(ms)) branchCandidates.push(ms); }
   const branchWall = branchCandidates.length > 0 ? Math.max(0, Math.round((nowMs - Math.min(...branchCandidates, nowMs)) / 1000)) : 0;
-  const predWall = raw.lineage.predecessor_attempts.reduce((acc, p) => acc + Math.max(0, p.elapsed_wall_seconds), 0);
+  const objCandidates: number[] = [];
+  if (priorShadow.earliestStartMs !== null) objCandidates.push(priorShadow.earliestStartMs);
+  if (reviewLogEarliestMs !== null) objCandidates.push(reviewLogEarliestMs);
+  for (const s of [...summary.stops, ...ledger.stops]) { const ms = Date.parse(s.at); if (Number.isFinite(ms)) objCandidates.push(ms); }
   const startMs = Date.parse(raw.lineage.objective_started_at_utc);
-  const residualWall = Number.isFinite(startMs) && startMs <= nowMs ? Math.max(0, Math.round((nowMs - startMs) / 1000) - predWall) : 0;
-  return Math.max(raw.lineage.current_pr_elapsed_wall_seconds, branchWall, residualWall);
+  if (Number.isFinite(startMs) && startMs <= nowMs) objCandidates.push(startMs);
+  const residualWall = objCandidates.length > 0 ? Math.max(0, Math.round((nowMs - Math.min(...objCandidates, nowMs)) / 1000) - predWall) : 0;
+  const priorWall = priorShadow.maxWallMs !== null ? Math.max(0, Math.round(priorShadow.maxWallMs / 1000) - predWall) : 0;
+  return Math.max(raw.lineage.current_pr_elapsed_wall_seconds, branchWall, residualWall, priorWall);
 }
 
 function bindShadowDecisionInput(
@@ -349,6 +380,16 @@ function bindShadowDecisionInput(
 ): { ok: true; input: DecisionPointInput } | { ok: false; reason: string } {
   const decisionMs = Date.parse(raw.decision_timestamp_utc);
   if (!Number.isFinite(decisionMs) || decisionMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "anti_hindsight_violation" };
+  const objStartMs = Date.parse(raw.lineage.objective_started_at_utc);
+  if (!Number.isFinite(objStartMs) || objStartMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+  for (const p of raw.lineage.predecessor_attempts ?? []) {
+    const pMs = Date.parse(p.stopped_at_utc);
+    if (!Number.isFinite(pMs) || pMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+  }
+  for (const r of raw.rounds) {
+    const rMs = Date.parse(r.evaluated_at_utc);
+    if (!Number.isFinite(rMs) || rMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+  }
   let effectiveDecisionUtc = raw.decision_timestamp_utc;
   if (opts.r4AuthBinding.kind === "verified") {
     const appMs = Date.parse(opts.r4AuthBinding.approval.recorded_at);
@@ -412,7 +453,7 @@ function readShadowMetaSidecar(shadowFile: string, stateRoot: string): ShadowClo
   }
 }
 
-export function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowClockSummary {
+function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowClockSummary {
   const meta = readShadowMetaSidecar(shadowFile, stateRoot);
   let earliestStartMs: number | null = meta?.earliestStartMs ?? null;
   let maxWallMs: number | null = meta?.maxWallMs ?? null;
@@ -440,7 +481,7 @@ export function readPriorShadowSummary(shadowFile: string, stateRoot: string): S
   return { earliestStartMs, maxWallMs, maxActiveMs };
 }
 
-export function parseReviewLogMeta(reviewLogPath: string): ReviewLogMeta {
+function parseReviewLogMeta(reviewLogPath: string): ShadowReviewLogMeta {
   const counts = { critical: 0, high: 0, medium: 0, low: 0, cosmetic: 0, unknown: 0 };
   if (!reviewLogPath) return { status: "missing", earliestTsMs: null, counts, malformedLines: 0 };
   let st: fs.Stats;
@@ -471,7 +512,9 @@ export function parseReviewLogMeta(reviewLogPath: string): ReviewLogMeta {
   const lastRow = shipRows.at(-1)!;
   if (lastRow.findings !== undefined && !Array.isArray(lastRow.findings)) return { status: "malformed", earliestTsMs, counts, malformedLines: malformedLines + 1 };
   for (const f of (lastRow.findings ?? []) as Array<Record<string, unknown>>) {
-    if (!f || typeof f !== "object" || f.action === "fixed" || f.action === "resolved" || f.action === "dismissed") continue;
+    if (!f || typeof f !== "object") continue;
+    const action = typeof f.action === "string" ? f.action.trim().toLowerCase() : "";
+    if (action === "fixed" || action === "auto-fixed" || action === "resolved" || action === "dismissed" || action === "restored") continue;
     const sev = typeof f.severity === "string" ? f.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
     if (sev === "critical" || sev === "p0") counts.critical += 1;
     else if (sev === "high" || sev === "p1") counts.high += 1;
@@ -499,13 +542,12 @@ export function computeObjectiveTiming(
   if (state?.lineage?.objective_started_at_utc) { const ms = Date.parse(state.lineage.objective_started_at_utc); if (Number.isFinite(ms)) candidates.push(ms); }
 
   const intervals: Array<[number, number]> = [];
-  const seen = new Set<string>();
-  for (const r of [...summary.records, ...ledger.rounds]) {
-    if (seen.has(r.id)) continue;
-    seen.add(r.id);
+  for (let i = 0; i < summary.records.length; i += 1) {
+    const r = summary.records[i]!;
     const sMs = Date.parse(r.started_at);
-    const eMs = r.completed_at ? Date.parse(r.completed_at) : nowMs;
-    if (Number.isFinite(sMs) && Number.isFinite(eMs)) intervals.push([sMs, Math.max(sMs, eMs)]);
+    if (!Number.isFinite(sMs)) continue;
+    const eMs = r.completed_at ? Date.parse(r.completed_at) : (r.status === "in_progress" && i === summary.records.length - 1 ? nowMs : NaN);
+    if (Number.isFinite(eMs)) intervals.push([sMs, Math.max(sMs, eMs)]);
   }
   const activeCandidates = [intervals.length > 0 ? mergeActiveIntervalsMs(intervals) : null, priorShadow.maxActiveMs].filter(isFiniteNonNegative);
   const activeMs = activeCandidates.length > 0 ? Math.max(...activeCandidates) : null;
@@ -519,53 +561,7 @@ export function computeObjectiveTiming(
   return { observed: true, objective_started_at_utc: new Date(startMs).toISOString(), cumulative_wall_clock_hours: round6(wallMs / 3_600_000), cumulative_active_execution_hours: activeMs !== null ? round6(activeMs / 3_600_000) : null, wall_clock_elapsed_ms: Math.round(wallMs), active_execution_ms: activeMs !== null ? Math.round(activeMs) : null };
 }
 
-function buildShadowFindings(
-  summary: ShadowBranchSummary,
-  logMeta: ReviewLogMeta,
-  raw: DecisionPointInput | null,
-  shadowDecision: ConvergenceDecision | null,
-): ShadowFindingsTelemetry {
-  let staleRevision = summary.revision.dirty || summary.revision.wtree !== summary.revision.tree;
-  const perRoundCounts = summary.records.map((r, idx) => ({ round: idx + 1, head: r.head.slice(0, 12), status: r.status, blocking_open: r.blocking_open.length }));
-  if (raw && raw.rounds.length > 0) {
-    const latest = raw.rounds[raw.rounds.length - 1]!;
-    if (latest.evaluated_head_sha.trim().toLowerCase() !== summary.revision.head.trim().toLowerCase()) staleRevision = true;
-    if (latest.evaluated_tree_sha && latest.evaluated_tree_sha.trim().toLowerCase() !== summary.revision.tree.trim().toLowerCase()) staleRevision = true;
-    const open = (latest.findings ?? []).filter((f) => f.status === "open" || f.status === "reopened" || f.status === "new_regression");
-    const missingEv = (latest.findings ?? []).filter((f) => f.classification === "substantive_blocker" && (!f.evidence || f.evidence.reproducer_type === "none" || !f.evidence.reproducer_ref?.trim() || !f.evidence.verification_receipt?.trim())).length;
-    return {
-      observed: true, source: "convergence_state",
-      open_critical: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "critical").length,
-      open_high: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "high").length,
-      open_medium: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "medium").length,
-      open_low: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "low").length,
-      cosmetic_only_findings: open.filter((f) => f.classification === "cosmetic_advisory").length,
-      unknown_severity: 0,
-      closures_since_prev: shadowDecision ? shadowDecision.dedup_summary.verified_closures_count : null,
-      new_substantive_since_prev: shadowDecision ? shadowDecision.dedup_summary.new_substantive_count : null,
-      reopened_closed_count: shadowDecision ? shadowDecision.dedup_summary.recurring_closed_count : null,
-      severe_regression_count: shadowDecision ? shadowDecision.dedup_summary.serious_regression_count : null,
-      scope_drift_detected: Boolean(latest.scope_drift_detected),
-      missing_evidence_blockers: missingEv,
-      stale_revision: staleRevision, open_blockers_count: summary.unresolved_blockers.length, open_blocker_ids: [...summary.unresolved_blockers], per_round_counts: perRoundCounts,
-    };
-  }
-  if (logMeta.status === "ok") {
-    return {
-      observed: true, source: "review_log",
-      open_critical: logMeta.counts.critical, open_high: logMeta.counts.high, open_medium: logMeta.counts.medium, open_low: logMeta.counts.low,
-      cosmetic_only_findings: logMeta.counts.cosmetic, unknown_severity: logMeta.counts.unknown,
-      closures_since_prev: null, new_substantive_since_prev: null, reopened_closed_count: null, severe_regression_count: null, scope_drift_detected: null, missing_evidence_blockers: null,
-      stale_revision: staleRevision, open_blockers_count: summary.unresolved_blockers.length, open_blocker_ids: [...summary.unresolved_blockers], per_round_counts: perRoundCounts,
-    };
-  }
-  return {
-    observed: false, source: "unavailable",
-    open_critical: null, open_high: null, open_medium: null, open_low: null, cosmetic_only_findings: null, unknown_severity: null,
-    closures_since_prev: null, new_substantive_since_prev: null, reopened_closed_count: null, severe_regression_count: null, scope_drift_detected: null, missing_evidence_blockers: null,
-    stale_revision: staleRevision, open_blockers_count: summary.unresolved_blockers.length, open_blocker_ids: [...summary.unresolved_blockers], per_round_counts: perRoundCounts,
-  };
-}
+
 
 function evaluateShadowOnly(
   cwd: string,
@@ -575,16 +571,18 @@ function evaluateShadowOnly(
   summary: ShadowBranchSummary,
   ledger: ShadowBranchLedger,
   priorLocked: boolean,
-  opts: { prBody?: string; nowMs: number; isSupersededStop: (s: ShadowBranchStop) => boolean; isAncestor?: (ancestor: string, descendant: string) => boolean },
+  opts: { prBody?: string; nowMs: number; priorShadow: ShadowClockSummary; reviewLogEarliestMs: number | null; isSupersededStop: (s: ShadowBranchStop) => boolean; isAncestor?: (ancestor: string, descendant: string) => boolean },
 ): { decision: ConvergenceDecision | null; summary: ShadowConvergenceTelemetry["shadow_evaluation"] } {
   if (!raw) {
     return { decision: null, summary: { evaluated: false, would_decision: null, would_allow_continue: null, would_next_round: null, would_stop_reasons: priorLocked ? ["prior_r171_stop_locked"] : [], note: stateStatus === "invalid" ? "invalid_or_unreadable_convergence_state" : "no_structured_convergence_state" } };
   }
   try {
-    if (summary.records.some((r) => !r.read_only && r.status === "stopped")) {
-      return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["non_verified_stopped_round"] } };
+    const nonVerified = summary.records.find((r) => !r.read_only && r.status !== "clean" && r.status !== "issues_found");
+    if (nonVerified) {
+      const reason = nonVerified.status === "stopped" ? "non_verified_stopped_round" : "non_verified_in_progress_round";
+      return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: [reason] } };
     }
-    if (summary.rounds > 0 && raw.rounds.length !== summary.rounds) {
+    if (summary.rounds <= 0 || raw.rounds.length !== summary.rounds) {
       return { decision: null, summary: { evaluated: true, would_decision: "stop_lineage_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["counter_reset_detected"] } };
     }
     const alignment = verifyHeadAlignment(cwd, raw, summary, opts.isAncestor);
@@ -593,10 +591,10 @@ function evaluateShadowOnly(
     }
     const bound = bindShadowDecisionInput(raw, env, summary, ledger, {
       prBody: opts.prBody, nowMs: opts.nowMs,
-      liveWallSeconds: estimateCurrentPrWallSeconds(summary, ledger, raw, opts.nowMs),
+      liveWallSeconds: estimateCurrentPrWallSeconds(summary, ledger, raw, opts.priorShadow, opts.reviewLogEarliestMs, opts.nowMs),
       boundHeadSha: alignment.boundHead, boundTreeSha: alignment.boundTree,
       isSupersededStop: opts.isSupersededStop,
-      r4AuthBinding: resolveVerifiedR4Authorization(cwd, env, raw, summary, alignment.boundHead, opts.nowMs),
+      r4AuthBinding: resolveVerifiedR4Authorization(env, raw, summary, alignment.boundHead, opts.nowMs),
     });
     if (!bound.ok) {
       return { decision: null, summary: { evaluated: true, would_decision: "stop_anti_hindsight_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: [bound.reason] } };
@@ -695,9 +693,9 @@ export function recordShadowConvergenceTelemetry(
     const { summary, ledger } = args;
     if (!isSafeSlug(summary.slug)) return null;
     const stateRoot = resolveStateRoot(env);
-    const projectDir = path.join(stateRoot, "projects", summary.slug);
     const shadowFile = convergenceShadowPath(env, summary.slug, summary.branch);
     if (!isSafePathUnderProjects(stateRoot, shadowFile)) return null;
+    if (!isOwnedProjectBucket(stateRoot, cwd, summary.slug, env, args.allowCreateProjectDir)) return null;
 
     const loaded = args.convergenceInput !== undefined
       ? (isStructurallyValidInput(args.convergenceInput) ? { status: "valid" as const, state: args.convergenceInput } : { status: "invalid" as const, state: null })
@@ -709,7 +707,7 @@ export function recordShadowConvergenceTelemetry(
     const cost = computeShadowCost(env, raw);
     const stopCheck = args.isSupersededStop ?? ((s: ShadowBranchStop) => isSupersededStopForR171Lock(s, summary));
     const priorLocked = Boolean(raw?.lineage?.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck });
-    const shadowEval = evaluateShadowOnly(cwd, raw, loaded.status, env, summary, ledger, priorLocked, { prBody: args.prBody, nowMs, isSupersededStop: stopCheck, isAncestor: args.isAncestor });
+    const shadowEval = evaluateShadowOnly(cwd, raw, loaded.status, env, summary, ledger, priorLocked, { prBody: args.prBody, nowMs, priorShadow, reviewLogEarliestMs: logMeta.earliestTsMs, isSupersededStop: stopCheck, isAncestor: args.isAncestor });
 
     const predCount = raw?.lineage?.predecessor_attempts?.length ?? 0;
     const predRounds = (raw?.lineage?.predecessor_attempts ?? []).reduce((acc, p) => acc + p.rounds_used, 0);
@@ -758,9 +756,7 @@ export function recordShadowConvergenceTelemetry(
       shadow_evaluation: shadowEval.summary,
     };
 
-    if (args.allowCreateProjectDir === true || fs.existsSync(projectDir)) {
-      if (!persistShadowLocked(shadowFile, stateRoot, entry, nowMs)) return null;
-    }
+    if (!persistShadowLocked(shadowFile, stateRoot, entry, nowMs)) return null;
     return entry;
   } catch {
     return null;

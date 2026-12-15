@@ -50,8 +50,10 @@ import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rer
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { readVersionedSlugCache } from '../lib/bin-context';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
+import { resolveStateRoot } from '../lib/state-root';
 
 function snapshotShadowSafe(summary?: BranchRoundSummary | null): { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null {
   try {
@@ -62,11 +64,13 @@ function snapshotShadowSafe(summary?: BranchRoundSummary | null): { summary: Bra
 function emitShadowTelemetrySafe(
   root: string,
   eventKind: 'pass' | 'stop',
-  opts: { nextStep?: string | null; standingAllowed: boolean; standingMode: string; snap?: { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null },
+  opts: { nextStep?: string | null; standingAllowed: boolean; standingMode: string; snap?: { summary: BranchRoundSummary; ledger: BranchRoundLedger } | null; claimedSlug?: string | null; refreshClaimedSlug?: boolean },
 ): void {
   try {
     if (!opts.snap) return;
-    recordShadowConvergenceTelemetry(root, process.env, { summary: opts.snap.summary, ledger: opts.snap.ledger, eventKind, nextStep: opts.nextStep ?? null, standingAllowed: opts.standingAllowed, standingMode: opts.standingMode });
+    const claimed = opts.claimedSlug || (opts.refreshClaimedSlug ? readVersionedSlugCache(resolveStateRoot(process.env), root, { scope: 'repository' }) : undefined);
+    const summary = claimed && claimed !== opts.snap.summary.slug ? { ...opts.snap.summary, slug: claimed } : opts.snap.summary;
+    recordShadowConvergenceTelemetry(root, process.env, { summary, ledger: opts.snap.ledger, eventKind, nextStep: opts.nextStep ?? null, standingAllowed: opts.standingAllowed, standingMode: opts.standingMode });
   } catch { /* Strictly read-only fail-open telemetry: never alters dispatch outcomes or exit codes. */ }
 }
 
@@ -676,7 +680,7 @@ function pass(): number {
     if (!planValidEvidence) {
       recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
     }
-    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap });
+    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap, refreshClaimedSlug: true });
     process.stdout.write(planLines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -694,7 +698,7 @@ function pass(): number {
     if (!shouldSkipCapRefusalRecord(preGate)) {
       recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, ...planHistory });
     }
-    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap });
+    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap, refreshClaimedSlug: true });
     process.stdout.write(preGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -733,7 +737,7 @@ function pass(): number {
       run: activeRunId(root), voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
     });
     if (!admitted.ok) {
-      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: preAdmitSnap ?? snapshotShadowSafe(admitted.gate.summary) });
+      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: preAdmitSnap ?? snapshotShadowSafe(admitted.gate.summary), claimedSlug: admitted.gate.summary.slug });
       process.stdout.write(admitted.gate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;

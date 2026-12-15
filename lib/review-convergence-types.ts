@@ -582,6 +582,61 @@ export function parsePrNumber(ref: string | null | undefined, explicit?: number 
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+export interface ShadowReviewLogMeta {
+  status: ShadowReviewLogStatus;
+  earliestTsMs: number | null;
+  counts: { critical: number; high: number; medium: number; low: number; cosmetic: number; unknown: number };
+  malformedLines: number;
+}
+
+export function buildShadowFindings(
+  summary: ShadowBranchSummary,
+  logMeta: ShadowReviewLogMeta,
+  raw: DecisionPointInput | null,
+  shadowDecision: ConvergenceDecision | null,
+): ShadowFindingsTelemetry {
+  let staleRevision = summary.revision.dirty || summary.revision.wtree !== summary.revision.tree;
+  const perRoundCounts = summary.records.map((r, idx) => ({ round: idx + 1, head: r.head.slice(0, 12), status: r.status, blocking_open: r.blocking_open.length }));
+  if (raw && raw.rounds.length > 0) {
+    const latest = raw.rounds[raw.rounds.length - 1]!;
+    if (latest.evaluated_head_sha.trim().toLowerCase() !== summary.revision.head.trim().toLowerCase()) staleRevision = true;
+    if (latest.evaluated_tree_sha && latest.evaluated_tree_sha.trim().toLowerCase() !== summary.revision.tree.trim().toLowerCase()) staleRevision = true;
+    const open = (latest.findings ?? []).filter((f) => f.status === "open" || f.status === "reopened" || f.status === "new_regression");
+    const missingEv = (latest.findings ?? []).filter((f) => f.classification === "substantive_blocker" && (!f.evidence || f.evidence.reproducer_type === "none" || !f.evidence.reproducer_ref?.trim() || !f.evidence.verification_receipt?.trim())).length;
+    return {
+      observed: true, source: "convergence_state",
+      open_critical: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "critical").length,
+      open_high: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "high").length,
+      open_medium: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "medium").length,
+      open_low: open.filter((f) => f.classification === "substantive_blocker" && f.severity === "low").length,
+      cosmetic_only_findings: open.filter((f) => f.classification === "cosmetic_advisory").length,
+      unknown_severity: 0,
+      closures_since_prev: shadowDecision ? shadowDecision.dedup_summary.verified_closures_count : null,
+      new_substantive_since_prev: shadowDecision ? shadowDecision.dedup_summary.new_substantive_count : null,
+      reopened_closed_count: shadowDecision ? shadowDecision.dedup_summary.recurring_closed_count : null,
+      severe_regression_count: shadowDecision ? shadowDecision.dedup_summary.serious_regression_count : null,
+      scope_drift_detected: Boolean(latest.scope_drift_detected),
+      missing_evidence_blockers: missingEv,
+      stale_revision: staleRevision, open_blockers_count: summary.unresolved_blockers.length, open_blocker_ids: [...summary.unresolved_blockers], per_round_counts: perRoundCounts,
+    };
+  }
+  if (logMeta.status === "ok") {
+    return {
+      observed: true, source: "review_log",
+      open_critical: logMeta.counts.critical, open_high: logMeta.counts.high, open_medium: logMeta.counts.medium, open_low: logMeta.counts.low,
+      cosmetic_only_findings: logMeta.counts.cosmetic, unknown_severity: logMeta.counts.unknown,
+      closures_since_prev: null, new_substantive_since_prev: null, reopened_closed_count: null, severe_regression_count: null, scope_drift_detected: null, missing_evidence_blockers: null,
+      stale_revision: staleRevision, open_blockers_count: summary.unresolved_blockers.length, open_blocker_ids: [...summary.unresolved_blockers], per_round_counts: perRoundCounts,
+    };
+  }
+  return {
+    observed: false, source: "unavailable",
+    open_critical: null, open_high: null, open_medium: null, open_low: null, cosmetic_only_findings: null, unknown_severity: null,
+    closures_since_prev: null, new_substantive_since_prev: null, reopened_closed_count: null, severe_regression_count: null, scope_drift_detected: null, missing_evidence_blockers: null,
+    stale_revision: staleRevision, open_blockers_count: summary.unresolved_blockers.length, open_blocker_ids: [...summary.unresolved_blockers], per_round_counts: perRoundCounts,
+  };
+}
+
 export function collectShadowMissingFields(
   timing: ShadowTimingTelemetry,
   cost: ShadowCostTelemetry,
