@@ -92,9 +92,9 @@ supply. Slop is caught at the task that makes it, not at review.
    checklist is in `references/preflight.md`.
 3. **Decompose to a canonical task list.** Each task: id, description, acceptance
    criteria, dependencies, status.
-4. **Set up run state.** Resolve the root with
-   `GSTACK_STATE_ROOT=$("$GSTACK_ROOT/bin/gstack-paths" --get GSTACK_STATE_ROOT)` and
-   create `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/` holding
+4. **Set up run state.** Resolve the root with the shared resolver and guard it:
+   `GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"`
+   then create `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/` holding
    `tasks.json`, `receipts/` and `run-log.md`. The schema is in `references/state.md`.
 
 ## The per-task cycle (the invariant)
