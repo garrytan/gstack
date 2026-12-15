@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { toMsysPath } from '../lib/bin-context';
+import { initContextSkillsSlug, seedContextSave } from './helpers/context-restore-fragment';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-context-checkpoint');
@@ -2577,4 +2578,107 @@ describe('bin/gstack-context-checkpoint save + restore', () => {
     expect(pcNextText).toContain('POST_CLEAR_SAME_SECOND_DECISION');
     expect(pcNextText).not.toContain('PRE_CLEAR_DECISION_MUST_STAY_GONE');
   }, 25_000);
+});
+
+describe('seeded E2E fixture ownership via initContextSkillsSlug (#4194)', () => {
+  const SLUG_BIN = path.join(ROOT, 'bin', 'gstack-slug');
+
+  test('initializing .repo-identity via initContextSkillsSlug lets restore and list find seeded checkpoints without LEGACY_BUCKET hash drift', () => {
+    const repo = initRepo('skill-e2e-ctx-fragment');
+    const fixtureHome = path.join(repo, '.gstack-home');
+    const slug = initContextSkillsSlug(repo, fixtureHome, SLUG_BIN);
+
+    // Ownership file exists, while checkpoints/ stays absent until seeded (required by context-restore-empty-state).
+    expect(fs.existsSync(path.join(fixtureHome, 'projects', slug, '.repo-identity'))).toBe(true);
+    expect(fs.existsSync(path.join(fixtureHome, 'projects', slug, 'checkpoints'))).toBe(false);
+
+    seedContextSave(
+      fixtureHome,
+      slug,
+      '20260101-120000-alpha-feature.md',
+      { status: 'in-progress', branch: 'feat/alpha', timestamp: '2026-01-01T12:00:00Z' },
+      '## Working on: alpha feature\n\n### Summary\nAlpha content FRAGMATCH_ALPHA_BUILD\n',
+    );
+    seedContextSave(
+      fixtureHome,
+      slug,
+      '20260202-120000-middle-payments.md',
+      { status: 'in-progress', branch: 'feat/payments', timestamp: '2026-02-02T12:00:00Z' },
+      '## Working on: middle payments\n\n### Summary\nPayments content FRAGMATCH_PAYMENTS_BUILD\n',
+    );
+    seedContextSave(
+      fixtureHome,
+      slug,
+      '20260303-120000-omega-release.md',
+      { status: 'in-progress', branch: 'main', timestamp: '2026-03-03T12:00:00Z' },
+      '## Working on: omega release\n\n### Summary\nOmega content FRAGMATCH_OMEGA_BUILD\n',
+    );
+
+    const restored = runHelper(['restore', 'payments'], repo, {
+      env: { GSTACK_HOME: fixtureHome, GSTACK_STATE_ROOT: fixtureHome },
+    });
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain('20260202-120000-middle-payments.md');
+    expect(restored.stdout).toContain('FRAGMATCH_PAYMENTS_BUILD');
+    expect(restored.stdout).not.toContain('LEGACY_BUCKET');
+    expect(restored.stdout).not.toContain('NO_CHECKPOINTS');
+    expect(restored.stdout).not.toContain('FRAGMENT_NOT_FOUND');
+    expect(restored.stdout).not.toContain('FRAGMATCH_ALPHA_BUILD');
+    expect(restored.stdout).not.toContain('FRAGMATCH_OMEGA_BUILD');
+
+    const listCurrent = runHelper(['list'], repo, {
+      env: { GSTACK_HOME: fixtureHome, GSTACK_STATE_ROOT: fixtureHome },
+    });
+    expect(listCurrent.status, listCurrent.stderr).toBe(0);
+    expect(listCurrent.stdout).toContain('20260303-120000-omega-release.md');
+    expect(listCurrent.stdout).not.toContain('20260202-120000-middle-payments.md');
+
+    const listAll = runHelper(['list', '--all'], repo, {
+      env: { GSTACK_HOME: fixtureHome, GSTACK_STATE_ROOT: fixtureHome },
+    });
+    expect(listAll.status, listAll.stderr).toBe(0);
+    expect(listAll.stdout).toContain('20260101-120000-alpha-feature.md');
+    expect(listAll.stdout).toContain('20260202-120000-middle-payments.md');
+    expect(listAll.stdout).toContain('20260303-120000-omega-release.md');
+  });
+
+  test('negative control: seeding projects/<basename>/checkpoints/ without initContextSkillsSlug triggers LEGACY_BUCKET isolation', () => {
+    const repo = initRepo('skill-e2e-ctx-unowned');
+    const fixtureHome = path.join(repo, '.gstack-home');
+    const unownedSlug = path.basename(repo).replace(/[^a-zA-Z0-9._-]/g, '');
+
+    seedContextSave(
+      fixtureHome,
+      unownedSlug,
+      '20260202-120000-middle-payments.md',
+      { status: 'in-progress', branch: 'feat/payments', timestamp: '2026-02-02T12:00:00Z' },
+      '## Working on: middle payments\n\n### Summary\nPayments content FRAGMATCH_PAYMENTS_BUILD\n',
+    );
+
+    const restored = runHelper(['restore', 'payments'], repo, {
+      env: { GSTACK_HOME: fixtureHome, GSTACK_STATE_ROOT: fixtureHome },
+    });
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain(`LEGACY_BUCKET: projects/${unownedSlug}`);
+    expect(restored.stdout).toContain('NO_CHECKPOINTS');
+    expect(restored.stdout).toContain('FRAGMENT_NOT_FOUND: payments');
+  });
+
+  test('initContextSkillsSlug throws explicit errors on spawn failure, non-zero exit, and missing SLUG= output', () => {
+    const repo = initRepo('skill-e2e-ctx-slug-errors');
+    const fixtureHome = path.join(repo, '.gstack-home');
+    const missingDir = path.join(repo, 'does-not-exist');
+    expect(() => initContextSkillsSlug(missingDir, fixtureHome, SLUG_BIN))
+      .toThrow(/initContextSkillsSlug: failed to run/);
+
+    const badExitBin = path.join(repo, 'bad-exit-slug.sh');
+    fs.writeFileSync(badExitBin, '#!/usr/bin/env bash\necho "slug boom" >&2\nexit 7\n', { mode: 0o755 });
+    expect(() => initContextSkillsSlug(repo, fixtureHome, badExitBin))
+      .toThrow(/exited 7:.*slug boom/);
+
+    const missingSlugBin = path.join(repo, 'no-slug-output.sh');
+    fs.writeFileSync(missingSlugBin, '#!/usr/bin/env bash\necho "BRANCH=main"\n', { mode: 0o755 });
+    expect(() => initContextSkillsSlug(repo, fixtureHome, missingSlugBin))
+      .toThrow(/missing SLUG= line/);
+  });
 });

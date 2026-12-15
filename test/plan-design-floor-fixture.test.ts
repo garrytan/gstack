@@ -159,3 +159,42 @@ describe('pickDesignFocusAll: a menu that asks whether to cover all seven dimens
     const x = q(); mutate(x); expect(pickDesignFocusAll(x)).toBeNull();
   });
 });
+
+describe('pickDesignFocusAll: inline PLAN.md opening and description-narrowed subset option (census 49225447415)', () => {
+  const captured = require('./fixtures/design-floor-focus-49225447415.json');
+  const q = () => structuredClone(captured.question);
+  test('census 49225447415 pending Step 0D focus menu selects the all-seven option', () => {
+    expect(captured.question.header).toBe('Focus');
+    expect(captured.provenance.floorAssessment.kind).toBe('setup');
+    expect(pickDesignFocusAll(q())).toBe(1);
+  });
+  test.each([
+    ['Focused on description prefix', 'Focused on Pass 1 (IA/CTA/proof) and Pass 4 (slop).'],
+    ['Limit the review to description prefix', 'Limit the review to Pass 1 and Pass 4.'],
+    ['Limit review to description prefix', 'Limit review to Pass 1 and Pass 4.'],
+  ])('isolated narrowing description (%s) selects the all-seven option', (_name, description) => {
+    const x = q();
+    x.options[2].description = description;
+    expect(pickDesignFocusAll(x)).toBe(1);
+  });
+  test.each([
+    ['a foreign plan in the opening sentence', (x: any) => { x.question = x.question.replace('landing-page plan (PLAN.md)', 'pricing-page plan (OTHER.md)'); }],
+    ['an extra foreign markdown file mentioned later', (x: any) => { x.question += '\nAlso check OTHER.md.'; }],
+    ['a quoted opening reference to PLAN.md', (x: any) => { x.question = x.question.replace('landing-page plan (PLAN.md)', '"landing-page plan (PLAN.md)"'); }],
+    ['historical framing in the opening sentence', (x: any) => { x.question = x.question.replace('the landing-page plan (PLAN.md)', 'the previous landing-page plan (PLAN.md)'); }],
+    ['an ordering alternative instead of narrowing', (x: any) => { x.options[2].label = 'Persuasion + hierarchy first'; }],
+    ['a non-narrowing skip-mockups alternative', (x: any) => { x.options[2] = { label: 'Skip mockups, all 7', description: 'Run all 7 design passes without generating visual mockups.' }; }],
+    ['a subset label whose description does not narrow', (x: any) => { x.options[2].description = 'Review persuasion and hierarchy first, then remaining passes.'; }],
+    ['a subset label with ordering description after Focus on', (x: any) => { x.options[2].description = 'Focus on Pass 1 first, then cover the remaining passes.'; }],
+    ['a subset label with skip-mockups description after Focus on', (x: any) => { x.options[2].description = 'Focus on Pass 1 and skip visual mockups.'; }],
+    ['a subset label with all-passes description after Focus on', (x: any) => { x.options[2].description = 'Focus on all passes.'; }],
+    ['a subset label with all-7 description after Focus on', (x: any) => { x.options[2].description = 'Focus on all 7 dimensions.'; }],
+    ['a subset label with every-dimension description after Focus on', (x: any) => { x.options[2].description = 'Focus on every dimension.'; }],
+    ['a subset label with missing description', (x: any) => { delete x.options[2].description; }],
+    ['a bundled product approval', (x: any) => { x.question += '\nAlso approve the CTA redesign.'; }],
+    ['a second question', (x: any) => { x.question += '\nReady?'; }],
+    ['multi select', (x: any) => { x.multiSelect = true; }],
+  ])('%s is not answered', (_name, mutate) => {
+    const x = q(); mutate(x); expect(pickDesignFocusAll(x)).toBeNull();
+  });
+});

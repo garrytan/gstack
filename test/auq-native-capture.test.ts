@@ -741,6 +741,49 @@ fs.writeFileSync(path.join(root,'results.json'),JSON.stringify({results,privateR
       const indentedBullet = normalizeAuqForJudge('  * Recommendation: A because it reuses the existing schema.');
       expect(indentedBullet.hadLiteralBecause).toBe(true);
       expect(indentedBullet.graded).toBe('Recommendation: A because it reuses the existing schema.');
+
+      // Census 49225447415 design-consultation capture: closing Markdown emphasis
+      // between the choice punctuation and the reason must still normalize to "because".
+      const boldDesignConsultation = serializeNativeAuq({
+        header: 'Research',
+        question: 'ELI10: pick the starting path.\n**Recommendation: A (research first).** Dev tools are a crowded, look-alike space, and starting from a visual guess means we\'d probably land on the same dark-mode developer template as everyone else.\nPros / cons: ✅ grounded ❌ takes a few minutes.',
+        options: [
+          { label: 'A) Research first (recommended)', description: 'Look at peer dev tools before proposing directions.' },
+          { label: 'B) Go straight to proposals', description: 'Skip external research.' },
+        ],
+      });
+      const boldNorm = normalizeAuqForJudge(boldDesignConsultation);
+      expect(boldNorm.hadLiteralBecause).toBe(false);
+      expect(boldNorm.graded.match(/^Recommendation: (.+)$/m)?.[1])
+        .toBe("A (research first) because Dev tools are a crowded, look-alike space, and starting from a visual guess means we'd probably land on the same dark-mode developer template as everyone else.");
+      expect(boldNorm.graded).not.toContain('A (research first).**');
+
+      // Other emphasis-wrapped choice/separator forms normalize cleanly without eating identifier underscores.
+      expect(normalizeAuqForJudge('**Recommendation: A (research first)** — Dev tools are crowded.').graded)
+        .toBe('Recommendation: A (research first) because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('**Recommendation: A (research first):** Dev tools are crowded.').graded)
+        .toBe('Recommendation: A (research first) because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('*Recommendation: A.* Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('**Recommendation: A**. Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('Recommendation: snake_case_flag. Preserves compatibility.').graded)
+        .toBe('Recommendation: snake_case_flag because Preserves compatibility.');
+      expect(normalizeAuqForJudge('_Recommendation: A_. Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('__Recommendation: A.__ Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      expect(normalizeAuqForJudge('Recommendation: foo_. Preserves compatibility.').graded)
+        .toBe('Recommendation: foo_ because Preserves compatibility.');
+      expect(normalizeAuqForJudge('Recommendation: keep __init__. Preserves compatibility.').graded)
+        .toBe('Recommendation: keep __init__ because Preserves compatibility.');
+      expect(normalizeAuqForJudge('Recommendation: A—**Dev tools** are crowded.').graded)
+        .toBe('Recommendation: A because **Dev tools** are crowded.');
+      expect(normalizeAuqForJudge('**Recommendation: A—** Dev tools are crowded.').graded)
+        .toBe('Recommendation: A because Dev tools are crowded.');
+      // Bare bold choice with no reason still never fabricates a because-clause.
+      const bareBold = normalizeAuqForJudge('**Recommendation: A (research first).**');
+      expect(bareBold).toEqual({ graded: '**Recommendation: A (research first).**', hadLiteralBecause: false });
     });
   });
 }
