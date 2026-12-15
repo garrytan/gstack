@@ -268,6 +268,41 @@ export function protectedDocsEdits(paths: readonly string[]): string[] {
 
 const SESSION_KIND_STANDALONE_RE = /^(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\1$/;
 
+function leadingCols(s: string, startCol = 0): number {
+  let col = startCol;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === ' ') col += 1;
+    else if (s[i] === '\t') col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+
+function parseFenceOpen(rawLine: string): { char: '`' | '~'; len: number; baseCol: number } | null {
+  let pos = 0;
+  let col = 0;
+  while (pos < rawLine.length) {
+    const indentCols = leadingCols(rawLine.slice(pos), col);
+    if (indentCols - col >= 4) return null;
+    let nonSpace = pos;
+    while (nonSpace < rawLine.length && (rawLine[nonSpace] === ' ' || rawLine[nonSpace] === '\t')) nonSpace++;
+    const rest = rawLine.slice(nonSpace);
+    const open = /^(`{3,})[^`]*$|^(~{3,}).*$/.exec(rest.trimEnd());
+    if (open) {
+      const fence = (open[1] ?? open[2])!;
+      return { char: fence[0] as '`' | '~', len: fence.length, baseCol: col };
+    }
+    const list = /^(?:[-*+]|\d{1,9}[.)])([ \t]+)/.exec(rest);
+    if (!list) return null;
+    const markerCols = indentCols + list[0].length - list[1]!.length;
+    const wsCols = leadingCols(list[1]!, markerCols) - markerCols;
+    if (wsCols >= 5) return null;
+    col = markerCols + wsCols;
+    pos = nonSpace + list[0].length;
+  }
+  return null;
+}
+
 /**
  * Return a concrete reason why a parsed broad-audit output did NOT complete a valid spawned broad audit
  * (missing/non-spawned/conflicting standalone SESSION_KIND marker when rawOutput is supplied, or blocked
@@ -276,23 +311,24 @@ const SESSION_KIND_STANDALONE_RE = /^(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?:
 export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
   if (rawOutput !== null) {
     const markers: string[] = [];
-    let fenceChar: '`' | '~' | null = null;
-    let fenceLen = 0;
+    let fence: { char: '`' | '~'; len: number; baseCol: number } | null = null;
     for (const rawLine of rawOutput.replace(/\r\n/g, '\n').split('\n')) {
       const line = rawLine.trim();
-      if (fenceChar !== null) {
-        if (line.length >= fenceLen && (fenceChar === '`' ? /^`+$/.test(line) : /^~+$/.test(line))) {
-          fenceChar = null;
-          fenceLen = 0;
+      if (fence !== null) {
+        if (!line) continue;
+        const col = leadingCols(rawLine);
+        if (col >= fence.baseCol) {
+          if (col - fence.baseCol < 4 && line.length >= fence.len && (fence.char === '`' ? /^`+$/.test(line) : /^~+$/.test(line))) {
+            fence = null;
+          }
+          continue;
         }
-        continue;
+        fence = null;
       }
-      if (!line || /^(?: {4}|\t)/.test(rawLine) || line.startsWith('>') || line.startsWith('{') || line.startsWith('[')) continue;
-      const openFence = /^(`{3,})[^`]*$|^(~{3,}).*$/.exec(line);
-      if (openFence) {
-        const fence = (openFence[1] ?? openFence[2])!;
-        fenceChar = fence[0] as '`' | '~';
-        fenceLen = fence.length;
+      if (!line || leadingCols(rawLine) >= 4 || line.startsWith('>') || line.startsWith('{') || line.startsWith('[')) continue;
+      const opened = parseFenceOpen(rawLine);
+      if (opened) {
+        fence = opened;
         continue;
       }
       const match = SESSION_KIND_STANDALONE_RE.exec(line);

@@ -667,6 +667,9 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['standalone spawned after closed fenced block containing interactive', '```\nSESSION_KIND: interactive\n```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['standalone spawned after blockquote quoting prompt and fence', '> ```\n> SESSION_KIND: interactive\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['standalone spawned alongside single-line triple-backtick code span', '```SESSION_KIND: interactive```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after fenced diff containing 4-space-indented fence', '```diff\n    ```\n```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after unordered list-item fenced block', '- ```bash\n  git status\n  ```\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['standalone spawned after ordered list-item fenced block', '1. ```bash\n   git status\n   ```\n\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
     ];
     for (const [label, raw] of accepted) {
       expect(broadCompletionBlockReason(raw, okResult), label).toBeNull();
@@ -685,6 +688,11 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['unclosed fence before marker', '```\nSESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['4-space indented code block', '    SESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['tab-indented code block', '\tSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['space+tab indented code block', ' \tSESSION_KIND: spawned\n' + jsonTail + '\n'],
+      ['4-space indented closing fence inside fenced block does not close fence', '```markdown\n    ```\nSESSION_KIND: spawned\n```\n' + jsonTail + '\n'],
+      ['space+tab indented closing fence inside fenced block does not close fence', '```markdown\n \t```\nSESSION_KIND: spawned\n```\n' + jsonTail + '\n'],
+      ['list-item fenced block containing spawned marker', '- ```\n  SESSION_KIND: spawned\n  ```\n' + jsonTail + '\n'],
+      ['ordered list-item tilde fenced block containing spawned marker', '1. ~~~\n   SESSION_KIND: spawned\n   ~~~\n' + jsonTail + '\n'],
       ['blockquoted bare marker', '> SESSION_KIND: spawned\n' + jsonTail + '\n'],
       ['blockquoted backticked marker', '> `SESSION_KIND: spawned`\n' + jsonTail + '\n'],
       ['quoted Step 14.5 prompt (#5434 case 5)', '> Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Echo its actual `SESSION_KIND: spawned` on a bare standalone line.\n' + jsonTail + '\n'],
@@ -720,6 +728,8 @@ describe('Part 1: Step 14.5 broad documentation audit 1-pass cap and bounded dir
       ['interactive backticked with unknown-kind spawned decoy (#5434 case 7)', "`SESSION_KIND: interactive (unknown kind 'spawned')`\n" + jsonTail + '\n', 'echoed SESSION_KIND: interactive'],
       ['wrong case SPAWNED', 'SESSION_KIND: SPAWNED\n' + jsonTail + '\n', 'echoed SESSION_KIND: SPAWNED'],
       ['trailing period on spawned', 'SESSION_KIND: spawned.\n' + jsonTail + '\n', 'echoed SESSION_KIND: spawned.'],
+      ['list-item fenced spawned followed by trailing interactive', '- ```\n  SESSION_KIND: spawned\n  ```\n\nSESSION_KIND: interactive\n' + jsonTail + '\n', 'echoed SESSION_KIND: interactive'],
+      ['unclosed list-item fenced spawned followed by dedented interactive', '- ```\n  SESSION_KIND: spawned\nSESSION_KIND: interactive\n' + jsonTail + '\n', 'echoed SESSION_KIND: interactive'],
     ];
     for (const [label, raw, expected] of rejectedNonSpawned) {
       const reason = broadCompletionBlockReason(raw, okResult);
