@@ -114,7 +114,7 @@ Collects unbiased GitHub Actions history with adaptive UTC bisection down to 1 s
 Key options:
 - `--repo <owner/name>` — Target GitHub repository (repeatable for multi-repo fleet rollups; fleet rollups keep per-repo speed sections isolated under `speed.per_repo`).
 - `--days <N>` / `--since <YYYY-MM-DD>` / `--until <YYYY-MM-DD>` — Audit date window (default: 7 completed UTC days; auto-aligns to CSV dates when `--billing-csv` is passed without explicit bounds).
-- `--billing-csv <path>` — Reconcile GitHub Actions Usage CSV, Ubicloud Invoice/Usage CSV, or documented generic CSV (`date,provider,repo,runner_label,minutes,billed_usd`; repeatable). Evaluates each row against the effective-date rate schedule in `lib/ci-audit/rates.json` (or `.gstack/ci-audit.json` `rates` overrides) so prior-period invoices match the rates active on each row's date. Add `--offline` for 0 API calls.
+- `--billing-csv <path>` — Reconcile GitHub Actions Usage CSV, Ubicloud Invoice/Usage CSV, or documented generic CSV (`date,provider,repo,runner_label,minutes,billed_usd`; repeatable). Add `--offline` for 0 API calls.
 - `--prior-snapshots <path>` / `--snapshot-out <path>` — Read prior rolling weekly snapshots for `CI-00` and persist updated history.
 - `--vms-json <path>` / `--check-ubicloud-vms` / `--keep-file <path>` — Opt-in live ephemeral VM inspection (`CI-09b`).
 - `--max-list-calls <N>` / `--max-job-calls <N>` / `--deadline-s <N>` / `--cache-max-mb <N>` / `--no-cache` / `--remote`.
@@ -160,7 +160,7 @@ CI_AUDIT: status=<pass|findings|incomplete> critical=<N> high=<N> medium=<N> unv
 | Check | Mode | What it catches | Honesty & safety guard |
 |---|---|---|---|
 | **CI-00** | Runtime | Weekly runner-minute or spend jump (`>=+25%` vs median of last 4 persisted snapshots) | Labeled `estimated_minutes_only` without billing CSV; guarded by 95% CI half-width |
-| **CI-01** | Static + CSV | Explicit premium/`>=32 vCPU` labels and billed effective `$/min` divergence (`>=1.15x`) | Compares each CSV row strictly against `rates.json` effective-date schedules (current and historical) or config `rates` overrides; `unverified` without CSV |
+| **CI-01** | Static + CSV | Explicit premium/`>=32 vCPU` labels and billed effective `$/min` divergence (`>=1.15x`) | Compares strictly against `rates.json`/config; `unverified` without CSV |
 | **CI-02** | Runtime | Redundant same-workflow full CI dispatches per merged PR (`>1.5x`, floor `>=5` PRs) | Same-workflow duplicates only; joins via PR number, head repo+branch, `merge_commit_sha` |
 | **CI-03a/b/c** | Static + Runtime | Low CI-reuse hit rate (`<70%`), 10 GB cache churn, and volatile cache write keys | Configurable `reuse_jobs`; `not_applicable` when repo has no reuse jobs |
 | **CI-04** | Static + Runtime | Sleeps/soaks/unbounded polls on paid `>=8 vCPU` runners (`high`) and standard PR runners (`medium`) | Dynamic `runs-on` marked `unverified_dynamic` offline, resolved via runtime `job.labels` |
