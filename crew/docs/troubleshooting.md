@@ -5633,6 +5633,26 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 
 **Meaning.** One or more mandatory review stages (such as security, red-team, targeted, or voices) are incomplete on the current tree. Bound functional or correctness stages stay valid for that exact tree, but the overall review remains explicitly `INCOMPLETE` and `gstack-ship-receipt write` refuses to emit a substitute receipt. **Fix.** Inspect unresolved stages with `gstack-review-dispatch stage-status --ledger <ledger> --manifest <manifest>`, resume only each unresolved stage on the exact unchanged tree with `gstack-review-dispatch resume --manifest <manifest> --reader <reader>`, collect and judge its output, verify clean, then rerun `gstack-ship-receipt write`.
 
+<a id="isolation-unsupported"></a>
+### `ISOLATION_UNSUPPORTED`
+
+**Meaning.** Opt-in isolated test execution (`--isolate-tests` or `GSTACK_PREGATE_ISOLATE=1`) was requested on a non-Linux platform, `GSTACK_PREGATE_ISOLATE` held a value other than `1`, `0`, or empty, or `--isolate-tests` was combined with `--remote` (which requires outbound network and cloud credentials). Pregate and evidence commands fail closed without executing any repository command. **Fix.** Run isolated tests on Linux with `--isolate-tests` or `GSTACK_PREGATE_ISOLATE=1` (without `--remote`), or omit `--isolate-tests` and unset `GSTACK_PREGATE_ISOLATE` for default execution.
+
+<a id="isolation-unavailable"></a>
+### `ISOLATION_UNAVAILABLE`
+
+**Meaning.** Opt-in isolated test execution could not start on this Linux host because one or more required binaries (`sudo`, `unshare`, `setpriv`, `ip`, `timeout`, `kill`, `chown`, `rm`, `env`) are missing, non-interactive `sudo -n` could not launch `unshare -n --pid --fork --mount-proc`, or uid `65534` (`nobody`) cannot traverse and read the repository path. Zero repository commands were executed. **Fix.** Verify non-interactive `sudo -n` permits `unshare` and `setpriv`, keep the repository checkout readable and traversable (`0755`) outside `0700`/`0750` home directories, or run without `--isolate-tests`.
+
+<a id="isolation-proof"></a>
+### `ISOLATION_PROOF`
+
+**Meaning.** The preflight self-proof executed inside the isolated child failed one or more kernel or secret-boundary invariants: real/effective/saved uid and gid `65534`, empty supplementary groups, `CapEff=0000000000000000`, `NoNewPrivs=1`, `/` and `/tmp` owned `0:0` (guarding against user-namespace uid remapping), loopback-only networking (`lo` UP with no external interface), writable private `0700` `65534:65534` `HOME`/`TMPDIR`, absent host sentinel env var, or host `GSTACK_STATE_ROOT` / `~/.capy/drive` unreadable to uid `65534`. Zero repository commands were executed. **Fix.** Verify host `sudo`/`unshare`/`setpriv` configuration and ensure host state and drive directories remain `0700`/`0750`.
+
+<a id="isolation-exit"></a>
+### `ISOLATION_EXIT`
+
+**Meaning.** An isolated sandbox invocation failed setup, detected scratch `.git` metadata tampering during isolated regen checking, or `gstack-pregate` exited non-zero under `--isolate-tests` even if output contained a pass line. Ship preflight and release commands fail closed rather than trusting the printed line. **Fix.** Inspect the pregate stderr and sandbox failure details, fix the underlying host or test failure, and rerun.
+
 <a id="stage-resume-stale-tree"></a>
 ### `STAGE_RESUME_STALE_TREE`
 
