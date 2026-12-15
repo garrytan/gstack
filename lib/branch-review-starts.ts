@@ -10,7 +10,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Env } from './approval-record';
+import { branchKey, type Env } from './approval-record';
+import { sanitizeSlug } from './bin-context';
 import { ghSpawnSync } from './gh-poll';
 import { parseRemoteUrl } from './git-host';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -18,8 +19,10 @@ import { extractReceipt, receiptRuns, runId, sameRun } from './ship-receipt';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
-export const START_UUID = /^[0-9a-f-]{36}$/i;
+export const START_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FIX_BASE_LINE_RE = /^FIX_BASE=[0-9a-f]{40,64}$/i;
 const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'ship']);
+const STEP9_START_SKILLS = new Set(['review', 'review-fix-check']);
 const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
@@ -490,7 +493,7 @@ export interface ManifestStartMeta {
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
   readers?: ManifestReaderMeta[];
-  sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;
+  sweeps?: Record<string, { attempt?: number; start?: unknown; end?: unknown; history?: unknown[] }>;
 }
 
 /** Normalize non-canonical pass IDs like "1", "pass-1", "pass_2", "pass1", or "run-pass-1" to canonical "p<N>". */
@@ -627,14 +630,27 @@ export function readLedgerEvents(file: string): Array<Record<string, unknown>> {
   return events;
 }
 
+export function parseManifestStartToken(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const lines = value.trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (lines.length === 0 || lines.length > 2) return null;
+  const token = lines[0]!;
+  if (!START_UUID.test(token)) return null;
+  if (lines.length === 2 && !FIX_BASE_LINE_RE.test(lines[1]!)) return null;
+  return token;
+}
+
 function manifestLogStartTokens(manifestFile?: string): string[] {
   if (!manifestFile || !fs.existsSync(manifestFile)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as { log_starts?: Record<string, unknown> };
     if (!parsed?.log_starts || typeof parsed.log_starts !== 'object') return [];
-    return Object.values(parsed.log_starts)
-      .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
-      .map(v => v.trim());
+    const tokens: string[] = [];
+    for (const v of Object.values(parsed.log_starts)) {
+      const tok = parseManifestStartToken(v);
+      if (tok) tokens.push(tok);
+    }
+    return tokens;
   } catch { return []; }
 }
 
@@ -709,6 +725,184 @@ export function isInFlightPass1Start(
   return s.skill === 'review' && s.wtree === currentWtree;
 }
 
+interface LedgerRoundStub {
+  id?: string;
+  source?: string;
+  pass_id?: string;
+  out?: string;
+  ledger?: string;
+  voices_only?: boolean;
+  read_only?: boolean;
+  head?: string;
+  tree?: string;
+  wtree?: string;
+  started_at?: string;
+  completed_at?: string;
+  status?: string;
+}
+
+interface LedgerStopStub {
+  at?: string;
+  head?: string;
+  tree?: string;
+  reason?: string;
+  unresolved_blockers?: unknown[];
+  source?: string;
+}
+
+function isFinalizedInReviewLog(
+  reviewLogPath: string,
+  round: { head: string; tree: string; wtree?: string; started_at?: string },
+): boolean {
+  const startMs = Date.parse(round.started_at ?? '');
+  const rHead = round.head.toLowerCase();
+  const rTree = round.tree.toLowerCase();
+  const rWtree = round.wtree?.toLowerCase();
+  for (const row of readShipReviewRows(reviewLogPath)) {
+    if (row.skill !== 'review') continue;
+    const commit = rowCommitKey(row);
+    if (!commit) continue;
+    const rowTree = rowTreeKey(row);
+    const rawStartWtree = typeof row.review_binding?.start_wtree === 'string'
+      ? row.review_binding.start_wtree
+      : (typeof row.review_binding?.range_start_wtree === 'string' ? row.review_binding.range_start_wtree : '');
+    const rowStartWtree = SHA40_RE.test(rawStartWtree) ? rawStartWtree.toLowerCase() : '';
+    const sameCommitAndTree = (commit === rHead || rHead.startsWith(commit))
+      && (!rowTree || rowTree === rTree || rowStartWtree === rTree || (Boolean(rWtree) && rowStartWtree === rWtree));
+    const sameStartTree = Boolean(rowStartWtree) && (rowStartWtree === rTree || (Boolean(rWtree) && rowStartWtree === rWtree));
+    if (!sameCommitAndTree && !sameStartTree) continue;
+    if (Number.isFinite(startMs)) {
+      const bindingStartMs = Date.parse(typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : '');
+      if (Number.isFinite(bindingStartMs)) {
+        if (bindingStartMs < startMs) continue;
+      } else {
+        const rowTsRaw = typeof row.timestamp === 'string' ? row.timestamp.trim() : '';
+        const rowAtMs = Date.parse(rowTsRaw);
+        if (Number.isFinite(rowAtMs)) {
+          const thresholdMs = /\.\d+/.test(rowTsRaw) ? startMs : Math.floor(startMs / 1000) * 1000;
+          if (rowAtMs < thresholdMs) continue;
+        }
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+function isAdmittedInProgressRoundManifest(
+  cwd: string,
+  manifestPath: string,
+  meta: ManifestStartMeta,
+  unconsumedStarts: readonly UnconsumedReviewStart[],
+  events: readonly Record<string, unknown>[],
+): boolean {
+  if (path.basename(manifestPath) !== 'pass-manifest.json') return false;
+  if (meta.voices_only || meta.retired_zero_readers || meta.read_only) return false;
+  if (!unconsumedStarts.every(s => STEP9_START_SKILLS.has(s.skill))) return false;
+  const firstStart = unconsumedStarts[0];
+  if (!firstStart?.file || !firstStart.branch) return false;
+  const startsDir = path.dirname(firstStart.file);
+  if (path.basename(startsDir) !== '.review-starts') return false;
+  const projectDir = path.dirname(startsDir);
+  const projectCanon = canonicalPath(projectDir);
+  const branch = firstStart.branch;
+  if (!unconsumedStarts.every(s =>
+    s.branch === branch
+    && path.basename(path.dirname(s.file)) === '.review-starts'
+    && canonicalPath(path.dirname(path.dirname(s.file))) === projectCanon,
+  )) return false;
+
+  const revRes = spawnSync('git', ['rev-parse', 'HEAD', 'HEAD^{tree}'], { cwd, encoding: 'utf8', timeout: 15_000 });
+  if (revRes.status !== 0) return false;
+  const revLines = String(revRes.stdout ?? '').trim().split(/\r?\n/);
+  if (revLines.length !== 2) return false;
+  const [rawHead, rawTree] = revLines;
+  const head = (rawHead ?? '').trim().toLowerCase();
+  const tree = (rawTree ?? '').trim().toLowerCase();
+  if (!SHA40_RE.test(head) || !SHA40_RE.test(tree)) return false;
+  if (meta.bound_head && meta.bound_head.toLowerCase() !== head) return false;
+  if (meta.bound_tree && meta.bound_tree.toLowerCase() !== tree) return false;
+
+  const ledgerFile = path.join(projectDir, 'review-rounds', `${branchKey(branch)}.json`);
+  if (!fs.existsSync(ledgerFile)) return false;
+  let ledger: { rounds: LedgerRoundStub[]; stops: LedgerStopStub[]; external_prior_rounds?: number };
+  try {
+    ledger = readLedgerFileJson<{ v: 1; branch: string; slug: string; updated_at: string; rounds: LedgerRoundStub[]; stops: LedgerStopStub[]; external_prior_rounds?: number }>(
+      ledgerFile, branch, path.basename(projectDir),
+    );
+  } catch { return false; }
+
+  const mfDir = path.dirname(manifestPath);
+  const matched = ledger.rounds.findLast(r =>
+    r.source === 'dispatch'
+    && !r.voices_only
+    && !r.read_only
+    && r.status === 'in_progress'
+    && !r.completed_at
+    && typeof r.head === 'string' && r.head.toLowerCase() === head
+    && typeof r.tree === 'string' && r.tree.toLowerCase() === tree
+    && typeof r.out === 'string' && matchesAdmittedOut(mfDir, r.out)
+    && (!meta.out || matchesAdmittedOut(meta.out, r.out))
+    && (!r.ledger || !meta.ledger || matchesAdmittedOut(meta.ledger, r.ledger))
+    && ((meta.round_id && r.id === meta.round_id)
+      || (!meta.round_id && (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass)))),
+  );
+  if (!matched || !matched.head || !matched.tree) return false;
+
+  const expectedWtree = (matched.wtree || matched.tree).toLowerCase();
+  if (!unconsumedStarts.every(s => s.wtree === expectedWtree)) return false;
+
+  const matchedStartMs = Date.parse(matched.started_at ?? '');
+  for (const stop of ledger.stops) {
+    const sHead = typeof stop.head === 'string' ? stop.head.toLowerCase() : '';
+    const sTree = typeof stop.tree === 'string' ? stop.tree.toLowerCase() : '';
+    if (sHead !== head || sTree !== tree) continue;
+    if (stop.source === 'stop') return false;
+    const realBlockers = Array.isArray(stop.unresolved_blockers)
+      ? stop.unresolved_blockers.filter((b): b is string => typeof b === 'string' && b.length > 0 && b !== '?::')
+      : [];
+    if (realBlockers.length > 0) return false;
+    const stopMs = Date.parse(stop.at ?? '');
+    if (!Number.isFinite(matchedStartMs) || !Number.isFinite(stopMs) || stopMs >= matchedStartMs) {
+      const reason = typeof stop.reason === 'string' ? stop.reason : '';
+      if (!/does not match the unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START/.test(reason)) return false;
+    }
+  }
+
+  const reviewLogPath = path.join(projectDir, `${sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`);
+  if (isFinalizedInReviewLog(
+    reviewLogPath,
+    { head: matched.head, tree: matched.tree, wtree: matched.wtree, started_at: matched.started_at },
+  )) return false;
+
+  if (Array.isArray(meta.readers)) {
+    const activeNonVoice = meta.readers.filter(r => !r.quarantined && !r.superseded_by && r.stage !== 'voices');
+    if (activeNonVoice.some(r => r.state === 'failed')) return false;
+    const hasSweepViolation = Boolean(meta.sweeps && Object.entries(meta.sweeps).some(([st, sw]) => {
+      if (st === 'voices' || !sw || typeof sw !== 'object') return false;
+      const attempt = (sw as { attempt?: number }).attempt ?? 0;
+      const end = sw.end && typeof sw.end === 'object' ? (sw.end as { verdict?: string }) : null;
+      return attempt > 1 && end?.verdict === 'violation';
+    }));
+    if (hasSweepViolation) return false;
+    const hasOpenNonVoiceSweep = Boolean(meta.sweeps && Object.entries(meta.sweeps).some(([st, sw]) => st !== 'voices' && Boolean(sw?.start && !sw?.end)));
+    if (activeNonVoice.length > 0 && activeNonVoice.every(r => r.state === 'collected') && !hasOpenNonVoiceSweep) return false;
+  }
+
+  const renderedReaders = new Set<string>();
+  const latestByReader = new Map<string, string>();
+  for (const e of events) {
+    if (typeof e.reader === 'string') {
+      const ev = String(e.event ?? '');
+      if (ev === 'rendered') renderedReaders.add(e.reader);
+      latestByReader.set(e.reader, ev);
+    }
+  }
+  if (renderedReaders.size > 0 && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled')) return false;
+
+  return true;
+}
+
 export function matchesOriginalInterruptedManifest(
   cwd: string,
   manifestPath: string,
@@ -719,26 +913,29 @@ export function matchesOriginalInterruptedManifest(
   opts: { admittedVoiceOut?: string } = {},
 ): boolean {
   const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (admittedVoice ? rounds > cap : rounds >= cap)) return false;
+  if (unconsumedStarts.length === 0 || rounds > cap) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
   if (!commitOk) return false;
   if (meta.voices_only) {
+    if (!admittedVoice && rounds >= cap) return false;
     if (!unconsumedStarts.every(s => VOICE_START_SKILLS.has(s.skill))) return false;
     if (meta.ledger && fs.existsSync(meta.ledger)) {
       if (readLedgerEvents(meta.ledger).some(e => e.event === 'judge' && e.ok === true)) return false;
     }
   } else {
+    if (meta.retired_zero_readers) return false;
     if (!meta.ledger || !fs.existsSync(meta.ledger)) return false;
     const events = readLedgerEvents(meta.ledger);
     if (!events.some(e => e.event === 'rendered') || events.some(e => e.event === 'judge' && e.ok === true)) return false;
+    if (rounds === cap && !isAdmittedInProgressRoundManifest(cwd, manifestPath, meta, unconsumedStarts, events)) return false;
   }
-  const manifestTokens = new Set(
-    Object.values(meta.log_starts ?? {})
-      .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
-      .map(v => v.trim()),
-  );
+  const manifestTokens = new Set<string>();
+  for (const v of Object.values(meta.log_starts ?? {})) {
+    const tok = parseManifestStartToken(v);
+    if (tok) manifestTokens.add(tok);
+  }
   return unconsumedStarts.every(s => manifestTokens.has(s.token));
 }
 
@@ -828,6 +1025,39 @@ export function formatAmbiguousStartLines(params: {
   ];
 }
 
+const SAFE_RUN_SEGMENT_RE = /^[a-zA-Z0-9._:-]{1,120}$/;
+
+function isLocalBudgetRunForCheckout(
+  cwd: string,
+  branch: string,
+  rawStubRun: string,
+  localRun: string,
+  activeRun: string,
+  env: Env,
+): boolean {
+  const seg = rawStubRun.trim();
+  if (!seg || seg === '.' || seg === '..' || !SAFE_RUN_SEGMENT_RE.test(seg)) return false;
+  const budgetFile = path.join(resolveStateRoot(env), 'ship-runs', seg, 'budget.json');
+  if (!fs.existsSync(budgetFile)) return false;
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(fs.readFileSync(budgetFile, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    parsed = raw as Record<string, unknown>;
+  } catch { return false; }
+  if (parsed.kind !== 'gstack-ship-budget') return false;
+  if (typeof parsed.run !== 'string' || !sameRun(parsed.run, seg)) return false;
+  if (typeof parsed.checkout !== 'string' || !parsed.checkout.trim()) return false;
+  if (canonicalPath(parsed.checkout) !== canonicalPath(cwd)) return false;
+  if (typeof parsed.review_log !== 'string' || !parsed.review_log.trim()) return false;
+  const expectedLog = `${sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown'}-reviews.jsonl`;
+  if (path.basename(parsed.review_log.trim()) !== expectedLog) return false;
+  const budgetShipRun = typeof parsed.ship_run === 'string' && parsed.ship_run.trim() ? runId(parsed.ship_run) : '';
+  if (localRun) return Boolean(budgetShipRun && sameRun(budgetShipRun, localRun));
+  if (activeRun) return !budgetShipRun || sameRun(budgetShipRun, activeRun);
+  return !budgetShipRun;
+}
+
 export function discoverOpenPrHistory(
   cwd: string,
   base: string,
@@ -859,9 +1089,48 @@ export function discoverOpenPrHistory(
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
-  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
-  return hasPrHistory || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
+  const runs = receiptRuns(body);
+  const hasPrHistory = runs.length > 0 || Boolean(extractReceipt(body).receipt);
+  let selfStubOwned = false;
+  if (ext.selfStubDeducted) {
+    const startedByRun = new Map<string, (typeof runs)[number]>();
+    for (const r of runs) {
+      if (!r.mark && r.status === 'started' && typeof r.run === 'string' && r.run.trim()) {
+        startedByRun.set(runId(r.run), r);
+      }
+    }
+    const soleStub = startedByRun.size === 1 ? [...startedByRun.values()][0] : undefined;
+    const soleLocal = opts.localRecords?.length === 1 ? opts.localRecords[0] : undefined;
+    const rawStubRun = typeof soleStub?.run === 'string' ? soleStub.run.trim() : '';
+    const stubRun = rawStubRun ? runId(rawStubRun) : '';
+    const localRun = typeof soleLocal?.run === 'string' && soleLocal.run.trim() ? runId(soleLocal.run) : '';
+    const activeRun = typeof opts.activeRun === 'string' && opts.activeRun.trim() ? runId(opts.activeRun) : '';
+    const isStrictDescendantStub = Boolean(
+      soleStub?.head && soleLocal?.head
+      && soleStub.head.toLowerCase() !== soleLocal.head.toLowerCase()
+      && isAnc(soleLocal.head, soleStub.head),
+    );
+    const isBudgetRunFormat = /^ship-\d{8}T\d{6}-[0-9a-f]{6,}$/i.test(stubRun);
+    selfStubOwned = Boolean(
+      soleStub
+      && soleLocal
+      && (
+        (stubRun !== '' && ((localRun !== '' && sameRun(stubRun, localRun)) || (localRun === '' && activeRun !== '' && sameRun(stubRun, activeRun))))
+        || isLocalBudgetRunForCheckout(cwd, branch, rawStubRun, localRun, activeRun, env)
+        || (isBudgetRunFormat && isStrictDescendantStub && activeRun !== '' && localRun !== '' && sameRun(activeRun, localRun) && (opts.passedInRun ?? 0) > 0)
+      ),
+    );
+  }
+  if (ext.selfStubDeducted && !selfStubOwned) {
+    const rawExt = prExternalPriorRounds(body, { isAncestor: isAnc });
+    return hasPrHistory || rawExt.rounds > 0 || rawExt.full > 0
+      ? { priorRounds: rawExt.rounds, priorFull: rawExt.full, unmatchedRounds: rawExt.rounds, unmatchedFull: rawExt.full, authoritative: hasPrHistory, selfStubDeducted: false }
+      : null;
+  }
+  const priorRounds = selfStubOwned ? ext.unmatchedRounds : ext.rounds;
+  const priorFull = selfStubOwned ? ext.unmatchedFull : ext.full;
+  return hasPrHistory || priorRounds > 0 || priorFull > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
+    ? { priorRounds, priorFull, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: selfStubOwned ? true : ext.selfStubDeducted }
     : null;
 }
 
