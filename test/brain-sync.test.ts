@@ -1809,6 +1809,78 @@ describe('gstack-brain-sync per-file hold', () => {
       }
     });
 
+    test('stranded staged entries for newly embedded-git queued artifacts are unstaged before verification while unrelated staging still refuses (#5474)', () => {
+      init();
+      // Case 1: interrupted drain staged projects/was-clean/learnings.jsonl and its
+      // .repo-identity companion before projects/was-clean/.git was created; next
+      // drain has a healthy sibling queued and must recover without deadlocking.
+      const wasCleanRel = 'projects/was-clean/learnings.jsonl';
+      const wasCleanIdRel = 'projects/was-clean/.repo-identity';
+      write(wasCleanRel, '{"insight":"before-git-init"}\n');
+      write(wasCleanIdRel, 'remote:example.invalid/acme/was-clean\n', false);
+      expect(git(['add', '-f', '--', wasCleanRel, wasCleanIdRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/was-clean'));
+
+      const healthyRel = 'projects/healthy-after/learnings.jsonl';
+      write(healthyRel, '{"insight":"healthy-sibling"}\n');
+
+      const r1 = drain();
+      expect(r1.status).toBe(0);
+      expect(statusJson().status).toBe('ok');
+      expect(remoteFiles()).toContain(healthyRel);
+      expect(remoteFiles()).not.toContain(wasCleanRel);
+      expect(remoteFiles()).not.toContain(wasCleanIdRel);
+      expect(staged()).toBe('');
+      expect(spoolFiles()).toEqual([]);
+
+      // Case 2: ONLY the newly embedded-git artifact is queued while stranded in
+      // the index (empty stageable set); it must be unstaged so a later healthy
+      // drain does not trip on unrelated staged.
+      const onlyRel = 'projects/only-staged/learnings.jsonl';
+      write(onlyRel, '{"insight":"only-staged"}\n');
+      expect(git(['add', '-f', '--', onlyRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/only-staged'));
+
+      const r2 = drain();
+      expect(r2.status).toBe(0);
+      expect(statusJson().status).toBe('idle');
+      expect(staged()).toBe('');
+      expect(spoolFiles()).toEqual([]);
+
+      const laterHealthy = 'projects/later-healthy/learnings.jsonl';
+      write(laterHealthy, '{"insight":"after-empty-drop"}\n');
+      const r2Next = drain();
+      expect(r2Next.status).toBe(0);
+      expect(statusJson().status).toBe('ok');
+      expect(remoteFiles()).toContain(laterHealthy);
+      expect(staged()).toBe('');
+
+      // Case 3 (negative control): genuinely unrelated manually staged file must
+      // STILL be preserved and refused by verification even while an excluded
+      // embedded-git artifact is reconciled.
+      const ctrlEmbRel = 'projects/was-clean-ctrl/learnings.jsonl';
+      write(ctrlEmbRel, '{"insight":"ctrl-emb"}\n');
+      expect(git(['add', '-f', '--', ctrlEmbRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/was-clean-ctrl'));
+
+      const manualExtra = 'projects/stray-manual/ceo-plans/extra.md';
+      write(manualExtra, '# manually staged\n', false);
+      expect(git(['add', '-f', '--', manualExtra]).status).toBe(0);
+
+      const ctrlHealthy = 'projects/healthy-ctrl/learnings.jsonl';
+      write(ctrlHealthy, '{"insight":"ctrl-healthy"}\n');
+
+      const r3 = drain();
+      expect(r3.status).toBe(0);
+      expect(r3.stderr).toContain('unrelated staged');
+      expect(r3.stderr).toContain(manualExtra);
+      expect(statusJson().status).toBe('error');
+      expect(staged()).toContain(manualExtra);
+      expect(staged()).not.toContain(ctrlEmbRel);
+      expect(remoteFiles()).not.toContain(manualExtra);
+      expect(remoteFiles()).not.toContain(ctrlHealthy);
+    });
+
     test('leaf symlink pointing into an external git repo drains cleanly without following outside root (#5474)', () => {
       init();
       const extBase = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-ext-'));

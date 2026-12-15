@@ -610,6 +610,7 @@ def is_embedded_git_path(home, rel):
 
 final = []
 groups = {}
+emb_candidates = []
 classified = {"retained": [], "dropped": {"skipped": [], "invalid": [], "unmatched": [], "missing": [], "embedded_git": []}}
 if privacy_corrupt:
     # Fail-safe: with an untrustworthy privacy map, stage NOTHING and drop
@@ -643,6 +644,16 @@ for p in sorted(queue_paths):
     # entire cross-project batch. Drop them so healthy records still drain.
     if is_embedded_git_path(gstack_home, p):
         classified["dropped"]["embedded_git"].append(p)
+        if p not in emb_candidates:
+            emb_candidates.append(p)
+        for m in members:
+            if m not in emb_candidates and is_embedded_git_path(gstack_home, m):
+                emb_candidates.append(m)
+        parts = p.split("/")
+        if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] != ".repo-identity":
+            id_rel = f"projects/{parts[1]}/.repo-identity"
+            if id_rel not in emb_candidates and is_embedded_git_path(gstack_home, id_rel):
+                emb_candidates.append(id_rel)
         continue
     # Staged transcript pages need transcript consent; without it they stay
     # queued (retained) and on disk, and push once the user consents.
@@ -705,6 +716,9 @@ if groups_file:
         for g in groups.values():
             for m in g["members"]:
                 f.write(":" + m + "\n")
+    with open(groups_file + ".emb", "wb") as f:
+        if emb_candidates:
+            f.write("\0".join(emb_candidates).encode("utf-8") + b"\0")
 
 for p in final:
     print(p)
@@ -1410,6 +1424,55 @@ stage_paths() {
   rm -f "$paths_file.lf"
 }
 
+# Unstage any index entries stranded by an earlier interrupted drain (or refused
+# egress receipt) whose queued artifacts now live inside an embedded git repo.
+# Only reconciles paths belonging to this drain's excluded embedded-git records
+# (and their coupled/companion paths); genuinely unrelated staged entries stay
+# intact so staged-index validation still refuses them.
+reconcile_staged_embedded_git_drops() {
+  local emb_file="$1" paths_file="$2"
+  [ -s "$emb_file" ] || return 0
+  if git -C "$GSTACK_HOME" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! git -C "$GSTACK_HOME" diff --cached --no-renames -z --name-only > "$paths_file.staged" 2>/dev/null; then
+    write_status "error" "git could not inspect staged entries while reconciling excluded embedded-git paths; queue kept, the next sync retries"
+    return 1
+  fi
+  [ -s "$paths_file.staged" ] || return 0
+  if ! python3 - "$emb_file" "$paths_file.staged" "$paths_file.unstage_emb" <<'PYEOF'
+import sys
+emb = {p for p in open(sys.argv[1], "rb").read().split(b"\0") if p}
+staged = {p for p in open(sys.argv[2], "rb").read().split(b"\0") if p}
+hit = sorted(emb & staged)
+with open(sys.argv[3], "wb") as f:
+    if hit:
+        f.write(b"\0".join(hit) + b"\0")
+PYEOF
+  then
+    write_status "error" "could not reconcile staged entries for excluded embedded-git paths; queue kept, the next sync retries"
+    return 1
+  fi
+  [ -s "$paths_file.unstage_emb" ] || return 0
+  if ! clear_stale_index_lock; then
+    write_status "error" "a git index lock ($GSTACK_HOME/.git/index.lock) younger than 10 minutes shows another git process running in the artifacts repo; queue kept, the next sync retries"
+    echo "BRAIN_SYNC: error: git index lock present; another git process is running in $GSTACK_HOME" >&2
+    return 1
+  fi
+  if git -C "$GSTACK_HOME" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    git --literal-pathspecs -C "$GSTACK_HOME" reset -q HEAD --pathspec-from-file=- --pathspec-file-nul < "$paths_file.unstage_emb" >/dev/null 2>&1 || {
+      write_status "error" "git could not unstage excluded embedded-git artifacts; queue kept, the next sync retries"
+      return 1
+    }
+  else
+    git --literal-pathspecs -C "$GSTACK_HOME" rm -q --cached --ignore-unmatch --pathspec-from-file=- --pathspec-file-nul < "$paths_file.unstage_emb" >/dev/null 2>&1 || {
+      write_status "error" "git could not unstage excluded embedded-git artifacts; queue kept, the next sync retries"
+      return 1
+    }
+  fi
+  return 0
+}
+
 # Check outgoing trees too: a retry merge can combine two individually safe
 # spellings, and a retained local commit can be pushed with an empty queue.
 # Also records the tree's case-colliding names for skill start. Without
@@ -1973,6 +2036,9 @@ subcmd_once() {
   fi
   if [ -s "$paths_file" ] && ! hold_case_collisions "$paths_file"; then
     write_status "error" "could not check queued paths for letter-case collisions; queue preserved (next run retries)"
+    exit 0
+  fi
+  if ! reconcile_staged_embedded_git_drops "$groups_file.emb" "$paths_file"; then
     exit 0
   fi
   if [ ! -s "$paths_file" ]; then
