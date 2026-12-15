@@ -195,7 +195,7 @@ this task, and what event will trigger it?*
   unclear ownership, or `unknown` live state override suggesting side work.
 - Always keep the existing resumer and trigger event even when a safe side task exists
   (never appoint a new owner; write `unknown` if unclear). Allow valid waits (active CI,
-  merge queue, open owner gates) and active successors; run local tests while a merge is
+  merge queue, open owner gates) and respect active successors; run local tests while a merge is
   blocked only with explicit authority, clear ownership, and no frozen branch touched.
 - Strictly advisory and portable: no implicit permission, no new authority, no automatic
   wakes, no extra AI call, and no platform-specific APIs or private traces.
