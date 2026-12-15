@@ -279,11 +279,59 @@ function isJsonObjectLine(line: string): boolean {
   }
 }
 
+const INLINE_HTML_OPEN_RE = /^<([A-Za-z][A-Za-z0-9-]*)(?:\s.*)?>$/;
+const INLINE_HTML_CLOSE_RE = /^<\/([A-Za-z][A-Za-z0-9-]*)[ \t]*>$/;
+const UNCLOSED_HTML_INLINE_TAGS = new Set(['code', 'pre', 'kbd', 'samp', 'script', 'style']);
+
+function extractParagraphBareMarkers(
+  paragraph: string,
+  bareCandidates: ReadonlyMap<string, string>,
+  tok: string,
+): string {
+  const tagPrefix = `\x02${tok}`;
+  if (!paragraph.includes(tagPrefix)) {
+    return paragraph.split('\n').filter(l => bareCandidates.has(l)).join('\n');
+  }
+  const tagRe = new RegExp(`\\x02${tok}([OC]):([a-z0-9-]+)\\x03`, 'g');
+  const closesLeft = new Map<string, number>();
+  for (const m of paragraph.matchAll(tagRe)) {
+    if (m[1] === 'C') closesLeft.set(m[2]!, (closesLeft.get(m[2]!) ?? 0) + 1);
+  }
+  const openCount = new Map<string, number>();
+  let depth = 0;
+  const kept: string[] = [];
+  for (const line of paragraph.split('\n')) {
+    if (depth === 0 && bareCandidates.has(line)) {
+      kept.push(line);
+      continue;
+    }
+    if (!line.includes(tagPrefix)) continue;
+    for (const m of line.matchAll(tagRe)) {
+      const tag = m[2]!;
+      if (m[1] === 'O') {
+        const cur = openCount.get(tag) ?? 0;
+        if (UNCLOSED_HTML_INLINE_TAGS.has(tag) || (closesLeft.get(tag) ?? 0) > cur) {
+          openCount.set(tag, cur + 1);
+          depth++;
+        }
+      } else {
+        closesLeft.set(tag, Math.max(0, (closesLeft.get(tag) ?? 0) - 1));
+        const cur = openCount.get(tag) ?? 0;
+        if (cur > 0) {
+          openCount.set(tag, cur - 1);
+          depth--;
+        }
+      }
+    }
+  }
+  return kept.join('\n');
+}
+
 /**
  * Extract unique standalone `SESSION_KIND: <kind>` markers (bare or single-backticked, with optional
  * `gstack-skill-start` unknown-kind note) via Bun's built-in CommonMark engine (`Bun.markdown.render`),
- * skipping the trailing JSON result line, fenced/indented code blocks, blockquotes, HTML blocks,
- * headings, multiline code spans, and inline prose.
+ * skipping the trailing JSON result line, fenced/indented code blocks, blockquotes, lists, HTML blocks
+ * and inline HTML wrappers, links/images, headings, multiline code spans, and inline prose.
  */
 function extractStandaloneSessionKinds(rawOutput: string): string[] {
   const normalized = rawOutput.replace(/\r\n?/g, '\n');
@@ -300,31 +348,44 @@ function extractStandaloneSessionKinds(rawOutput: string): string[] {
   }
   if (rawMatches.length === 0) return [];
   const tok = `GSTACKSESSIONKIND${crypto.randomUUID().replace(/-/g, '')}`;
-  const candidates = new Map<string, string>();
+  const soleCandidates = new Map<string, string>();
+  const bareCandidates = new Map<string, string>();
   for (const { idx, indent, tick, kind } of rawMatches) {
     const expected = tick ? `\x01${tok}: L${idx}Z\x01` : `${tok}: L${idx}Z`;
-    candidates.set(expected, kind);
+    soleCandidates.set(expected, kind);
+    if (!tick && !indent) bareCandidates.set(expected, kind);
     lines[idx] = `${indent}${tick}${tok}: L${idx}Z${tick}`;
   }
   const rendered = Bun.markdown.render(
     lines.join('\n'),
     {
-      paragraph: c => `\n${c}\n`,
-      list: c => `\n${c}\n`,
-      listItem: c => `\n${c}\n`,
-      codespan: c => `\x01${c}\x01`,
-      text: c => (c.includes('\n') ? '\x00' : c),
+      paragraph: c => (c.split('\n').every(l => soleCandidates.has(l)) ? `\n${c}\n` : `\n${extractParagraphBareMarkers(c, bareCandidates, tok)}\n`),
+      list: () => '',
+      listItem: () => '',
+      codespan: c => (soleCandidates.has(`\x01${c}\x01`) ? `\x01${c}\x01` : '\x00'),
+      text: c => {
+        if (c.includes('\n')) return '\x00';
+        if (c.startsWith('<') && c.endsWith('>') && !c.endsWith('/>')) {
+          const open = INLINE_HTML_OPEN_RE.exec(c);
+          if (open) return `\x02${tok}O:${open[1]!.toLowerCase()}\x03`;
+          const close = INLINE_HTML_CLOSE_RE.exec(c);
+          if (close) return `\x02${tok}C:${close[1]!.toLowerCase()}\x03`;
+        }
+        return c;
+      },
       code: () => '',
       blockquote: () => '',
       html: () => '\x00',
       heading: () => '',
       hr: () => '',
+      link: () => '\x00',
+      image: () => '\x00',
     },
     { tables: false, strikethrough: false },
   );
   const markers: string[] = [];
   for (const line of rendered.split('\n')) {
-    const kind = candidates.get(line);
+    const kind = soleCandidates.get(line);
     if (kind !== undefined) markers.push(kind);
   }
   return [...new Set(markers)];
