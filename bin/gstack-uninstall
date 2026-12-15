@@ -1296,7 +1296,7 @@ _collect_symlink_chain() {
 # and symlink targets in _INST_*.
 _collect_install_dep_targets() {
   local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}"
-  local _sp _l _entry _epid _root_pid
+  local _sp _l _entry _epid _root_pid _root_dir
   local -a _entries=()
   _INST_ROOT_REAL=""
   _INST_ROOT_LOGICAL="$(_logical_norm "$_root")"
@@ -1308,10 +1308,12 @@ _collect_install_dep_targets() {
 
   if [ -L "$_root" ]; then
     _collect_symlink_chain "$_root"
-  elif [ -d "$_root" ]; then
+  fi
+  if [ -d "$_root" ]; then
     _INST_ROOT_REAL="$(_real "$_root")"
-    if [ -f "$_root/.source-path" ] && [ ! -L "$_root/.source-path" ]; then
-      IFS= read -r _sp < "$_root/.source-path" 2>/dev/null || _sp=""
+    _root_dir="${_INST_ROOT_REAL:-$_root}"
+    if [ -f "$_root_dir/.source-path" ] && [ ! -L "$_root_dir/.source-path" ]; then
+      IFS= read -r _sp < "$_root_dir/.source-path" 2>/dev/null || _sp=""
       _sp="${_sp%$'\r'}"
       if [ -n "$_sp" ]; then
         command -v gstack_path_shell >/dev/null 2>&1 && _sp="$(gstack_path_shell "$_sp")"
@@ -1323,7 +1325,7 @@ _collect_install_dep_targets() {
     fi
     while IFS= read -r -d '' _l; do
       _collect_symlink_chain "$_l"
-    done < <(find "$_root" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null)
+    done < <(find "$_root_dir" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null)
   fi
 
   if [ -n "$_dest" ] && [ "$_dest" != "-" ] && [ -d "$_dest" ]; then
@@ -1415,9 +1417,20 @@ _collect_registered_installs() {
   _SURV_SRCPATH_REAL=(); _SURV_SRCPATH_ID=(); _SURV_SRCPATH_RAW=()
   _SURV_LINK_START=(); _SURV_LINK_END=(); _SURV_LINKS=()
   _REG_READ_ERRORS=""
-  [ "$_REGISTRY_LOADED" -eq 1 ] || return 0
   _collect_registry_roots
+  if [ "$_REGISTRY_LOADED" -eq 0 ]; then
+    for _reg_root in "${_REG_ROOTS[@]}"; do
+      if { [ -d "$_reg_root" ] && { [ ! -r "$_reg_root" ] || [ ! -x "$_reg_root" ]; }; } || [ -e "$_reg_root/installs.tsv" ] || [ -L "$_reg_root/installs.tsv" ]; then
+        _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot load gstack-install-registry.sh to verify $_reg_root/installs.tsv"$'\n'
+      fi
+    done
+    return 0
+  fi
   for _reg_root in "${_REG_ROOTS[@]}"; do
+    if [ -d "$_reg_root" ] && { [ ! -r "$_reg_root" ] || [ ! -x "$_reg_root" ]; }; then
+      _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot read install registry under $_reg_root"$'\n'
+      continue
+    fi
     _reg_file="$_reg_root/installs.tsv"
     [ -f "$_reg_file" ] || continue
     if ! _rows="$(GSTACK_STATE_ROOT="$_reg_root"; gstack_install_registry_rows 2>/dev/null)"; then
@@ -1482,9 +1495,16 @@ _pick_move_dest() {
 _shared_dep_fix_line() {
   local _i=0 _only_state_dir=1 _has_state_dir=0 _checkout_target="" _checkout_real="" _checkout_is_link=0 _multi_targets=0
   local -a _unique_keys=() _u_hosts=() _u_scopes=() _u_dests=() _u_roots=()
-  local _all_global=1 _key _clean_dest _codex_home="" _rerun _move_dest _setup_cmd _all_setup_cmds=""
-  local _other_codex_dep=0 _j _rhost _rscope _rdest _rroot _keep_flag="" _ui _t_is_link _t_key
+  local -a _c_keys=() _c_hosts=() _c_scopes=() _c_dests=()
+  local _c_all_global=1 _key _clean_dest _codex_home="" _rerun _move_dest _setup_cmd _all_setup_cmds=""
+  local _other_codex_dep=0 _j _rhost _rscope _rdest _rroot _keep_flag="" _ui _t_is_link _t_key _skipped_note=""
   while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
+    _key="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	${_DEP_REF_DEST[$_i]}	${_DEP_REF_ROOT[$_i]}"
+    if ! _in_list "$_key" ${_unique_keys[@]+"${_unique_keys[@]}"}; then
+      _unique_keys+=("$_key")
+      _u_hosts+=("${_DEP_REF_HOST[$_i]}"); _u_scopes+=("${_DEP_REF_SCOPE[$_i]}")
+      _u_dests+=("${_DEP_REF_DEST[$_i]}"); _u_roots+=("${_DEP_REF_ROOT[$_i]}")
+    fi
     if [ "${_DEP_REF_KIND[$_i]}" = "state_dir" ]; then
       _has_state_dir=1
     else
@@ -1496,13 +1516,12 @@ _shared_dep_fix_line() {
       elif [ "${_DEP_REF_TARGET[$_i]}" != "$_checkout_target" ]; then
         _multi_targets=1
       fi
-    fi
-    _key="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	${_DEP_REF_DEST[$_i]}	${_DEP_REF_ROOT[$_i]}"
-    if ! _in_list "$_key" ${_unique_keys[@]+"${_unique_keys[@]}"}; then
-      _unique_keys+=("$_key")
-      _u_hosts+=("${_DEP_REF_HOST[$_i]}"); _u_scopes+=("${_DEP_REF_SCOPE[$_i]}")
-      _u_dests+=("${_DEP_REF_DEST[$_i]}"); _u_roots+=("${_DEP_REF_ROOT[$_i]}")
-      [ "${_DEP_REF_SCOPE[$_i]}" = "global" ] || _all_global=0
+      if ! _in_list "$_key" ${_c_keys[@]+"${_c_keys[@]}"}; then
+        _c_keys+=("$_key")
+        _c_hosts+=("${_DEP_REF_HOST[$_i]}"); _c_scopes+=("${_DEP_REF_SCOPE[$_i]}")
+        _c_dests+=("${_DEP_REF_DEST[$_i]}")
+        [ "${_DEP_REF_SCOPE[$_i]}" = "global" ] || _c_all_global=0
+      fi
     fi
     _i=$(( _i + 1 ))
   done
@@ -1512,6 +1531,15 @@ _shared_dep_fix_line() {
     _clean_dest="${_u_dests[0]}"
     while [ "$_clean_dest" != "/" ] && [ "${_clean_dest%/}" != "$_clean_dest" ]; do _clean_dest="${_clean_dest%/}"; done
     [ "$(basename -- "$_clean_dest")" = "skills" ] && _codex_home="$(dirname -- "$_clean_dest")"
+  fi
+  # Never suggest switching CODEX_HOME to the already-active profile or to an install root skipped for non-gstack files.
+  if [ -n "$_codex_home" ]; then
+    if _in_list "$(_path_id "${_u_roots[0]}")" ${_PLAN_SKIPPED_SEEN[@]+"${_PLAN_SKIPPED_SEEN[@]}"}; then
+      _skipped_note="${_u_roots[0]} was left in place because it contains non-gstack files (move or remove those files first); or "
+      _codex_home=""
+    elif [ "$(_path_id "$_codex_home")" = "$(_path_id "$CODEX_ROOT")" ]; then
+      _codex_home=""
+    fi
   fi
 
   # Avoid printing a CODEX_HOME switch when another registered global Codex profile also depends on the same target.
@@ -1539,35 +1567,35 @@ _shared_dep_fix_line() {
     if [ -n "$_codex_home" ] && [ "$_other_codex_dep" -eq 0 ]; then
       printf 're-run with --keep-state to keep the surviving %s install, or uninstall that profile too: CODEX_HOME=%q %s' "${_u_hosts[0]}" "$_codex_home" "$_rerun"
     else
-      printf "re-run with --keep-state to keep surviving registered installs' rendered skills, or remove those installs first"
+      printf '%sre-run with --keep-state to keep surviving registered installs'"'"' rendered skills, or remove those installs first' "$_skipped_note"
     fi
     return 0
   fi
 
   [ "$_has_state_dir" -eq 1 ] && _keep_flag=" --keep-state"
   if [ "$_multi_targets" -eq 1 ]; then
-    printf 'move each shared checkout out first and re-register each surviving install, or remove the surviving registered installs first, then re-run gstack-uninstall%s' "$_keep_flag"
+    printf '%smove each shared checkout out first and re-register each surviving install, or remove the surviving registered installs first, then re-run gstack-uninstall%s' "$_skipped_note" "$_keep_flag"
     return 0
   fi
   if [ "$_checkout_is_link" -eq 1 ]; then
-    if [ "$_all_global" -eq 1 ] && [ -n "$_checkout_real" ]; then
+    if [ "$_c_all_global" -eq 1 ] && [ -n "$_checkout_real" ]; then
       _ui=0
-      while [ "$_ui" -lt "${#_u_hosts[@]}" ]; do
-        _setup_cmd="$(gstack_install_setup_command "$_checkout_real" "${_u_hosts[$_ui]}" "${_u_scopes[$_ui]}" "${_u_dests[$_ui]}")"
+      while [ "$_ui" -lt "${#_c_hosts[@]}" ]; do
+        _setup_cmd="$(gstack_install_setup_command "$_checkout_real" "${_c_hosts[$_ui]}" "${_c_scopes[$_ui]}" "${_c_dests[$_ui]}")"
         _all_setup_cmds="${_all_setup_cmds:+$_all_setup_cmds && }$_setup_cmd"
         _ui=$(( _ui + 1 ))
       done
-      printf 're-register surviving installs against the real checkout (%s) first, or remove them first, then re-run gstack-uninstall%s' "$_all_setup_cmds" "$_keep_flag"
+      printf '%sre-register surviving installs against the real checkout (%s) first, or remove them first, then re-run gstack-uninstall%s' "$_skipped_note" "$_all_setup_cmds" "$_keep_flag"
     else
-      printf 're-register each surviving install against the real checkout instead of the symlink %q, or remove those installs first, then re-run gstack-uninstall%s' "$_checkout_target" "$_keep_flag"
+      printf '%sre-register each surviving install against the real checkout instead of the symlink %q, or remove those installs first, then re-run gstack-uninstall%s' "$_skipped_note" "$_checkout_target" "$_keep_flag"
     fi
     return 0
   fi
   _move_dest="$(_pick_move_dest "$_checkout_real")"
-  if [ "$_all_global" -eq 1 ]; then
+  if [ "$_c_all_global" -eq 1 ]; then
     _ui=0
-    while [ "$_ui" -lt "${#_u_hosts[@]}" ]; do
-      _setup_cmd="$(gstack_install_setup_command "$_move_dest" "${_u_hosts[$_ui]}" "${_u_scopes[$_ui]}" "${_u_dests[$_ui]}")"
+    while [ "$_ui" -lt "${#_c_hosts[@]}" ]; do
+      _setup_cmd="$(gstack_install_setup_command "$_move_dest" "${_c_hosts[$_ui]}" "${_c_scopes[$_ui]}" "${_c_dests[$_ui]}")"
       _all_setup_cmds="${_all_setup_cmds:+$_all_setup_cmds && }$_setup_cmd"
       _ui=$(( _ui + 1 ))
     done
@@ -1575,23 +1603,24 @@ _shared_dep_fix_line() {
       printf 'to uninstall that Codex profile too, run: CODEX_HOME=%q %s; or to keep it, move the shared checkout out first: mv %q %q && %s, then re-run gstack-uninstall%s' \
         "$_codex_home" "$_rerun" "$_checkout_target" "$_move_dest" "$_all_setup_cmds" "$_keep_flag"
     else
-      printf 'move the shared checkout out first (for example: mv %q %q && %s), or remove the surviving registered installs first, then re-run gstack-uninstall%s' \
-        "$_checkout_target" "$_move_dest" "$_all_setup_cmds" "$_keep_flag"
+      printf '%smove the shared checkout out first (for example: mv %q %q && %s), or remove the surviving registered installs first, then re-run gstack-uninstall%s' \
+        "$_skipped_note" "$_checkout_target" "$_move_dest" "$_all_setup_cmds" "$_keep_flag"
     fi
   else
-    printf 'move the shared checkout out of %q first and re-register each surviving install, or remove the surviving registered installs first, then re-run gstack-uninstall%s' \
-      "$_checkout_target" "$_keep_flag"
+    printf '%smove the shared checkout out of %q first and re-register each surviving install, or remove the surviving registered installs first, then re-run gstack-uninstall%s' \
+      "$_skipped_note" "$_checkout_target" "$_keep_flag"
   fi
 }
 
 _check_target_against_survivors() {
-  local _ckind="$1" _ctarget="$2" _cis_link="${3:-0}" _ckey=""
+  local _ckind="$1" _ctarget="$2" _cis_link="${3:-0}" _skip_from="${4:--1}" _ckey=""
   local _si=0 _idx _lstart _lcount _slabel _dep_dedup _matched
   [ "$_REGISTRY_LOADED" -eq 1 ] && [ "${#_SURV_ROOT[@]}" -gt 0 ] || return 0
   if [ "$_cis_link" -eq 1 ]; then _ckey="$(_path_id "$_ctarget")"; else _ckey="$(_real "$_ctarget")"; fi
   while [ "$_si" -lt "${#_SURV_ROOT[@]}" ]; do
     _idx="$_si"
     _si=$(( _si + 1 ))
+    if [ "$_skip_from" -ge 0 ] && [ "${#_DEP_REF_ROOT[@]}" -gt "$_skip_from" ] && _in_list "${_SURV_ROOT[$_idx]}" "${_DEP_REF_ROOT[@]:_skip_from}"; then continue; fi
     _lstart="${_SURV_LINK_START[$_idx]}"
     _lcount=$(( ${_SURV_LINK_END[$_idx]} - _lstart ))
     _matched=0
@@ -1628,7 +1657,7 @@ _check_target_against_survivors() {
 # _check_project_keep for git status/branch checks, which honors --force-worktrees.
 # $1, when set, is printed before the fix line.
 _check_deletion_targets() {
-  local _i=0 _kind _target _treal _kept _kidx _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals="" _wt
+  local _i=0 _kind _target _treal _kept _kidx _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals="" _wt _wt_start
   local _parent _parent_real _enc_repo _enc_real _target_in_enc _rel _enc_status _enc_tracked
   local _last_parent="" _last_enc_repo="" _last_enc_real=""
   local _has_kept_refusal=0 _has_dep_refusal=0 _has_reg_err=0 _has_other_refusal=0
@@ -1687,10 +1716,11 @@ _check_deletion_targets() {
         if [ -L "$_target" ]; then
           _check_target_against_survivors "$_kind" "$_target" 1
         elif [ -d "$_target" ]; then
+          _wt_start="${#_DEP_REF_ROOT[@]}"
           while IFS= read -r -d '' _wt; do
             [ -n "$_wt" ] && _check_target_against_survivors "$_kind" "$_wt" 0
           done < <(_project_worktrees)
-          _check_target_against_survivors "$_kind" "$_target" 0
+          _check_target_against_survivors "$_kind" "$_target" 0 "$_wt_start"
         fi
         ;;
     esac
@@ -1766,9 +1796,10 @@ _LOCKED_REG_PATHS=()
 _GSTACK_REGISTRY_HELD_PID=""
 _GSTACK_REGISTRY_HELD_LOCKS=""
 _release_registry_locks() {
-  local _lp
+  local _lp _owner
   for _lp in ${_LOCKED_REG_PATHS[@]+"${_LOCKED_REG_PATHS[@]}"}; do
-    rm -rf "$_lp" 2>/dev/null || true
+    _owner="$(cat "$_lp/pid" 2>/dev/null || true)"
+    [ "$_owner" = "$$" ] && rm -rf "$_lp" 2>/dev/null || true
   done
   _LOCKED_REG_PATHS=()
   _GSTACK_REGISTRY_HELD_PID=""
@@ -1785,6 +1816,12 @@ _acquire_registry_locks() {
   done < <(printf '%s\n' "${_REG_ROOTS[@]}" | LC_ALL=C sort -u)
   for _r in ${_sorted[@]+"${_sorted[@]}"}; do
     [ -d "$_r" ] || continue
+    if [ ! -r "$_r" ] || [ ! -x "$_r" ]; then
+      _release_registry_locks
+      echo "gstack-uninstall: refusing to continue: cannot access state root $_r" >&2
+      echo "fix: fix permissions on $_r so gstack-uninstall can verify surviving registered installs, then re-run gstack-uninstall" >&2
+      exit 2
+    fi
     [ -f "$_r/installs.tsv" ] || [ -w "$_r" ] || continue
     _rreal="$(_real "$_r")"
     _lp="${_rreal:-$_r}/installs.tsv.lock"
@@ -1980,12 +2017,16 @@ fi
 # Each ledger names exactly the files gstack-harness wrote into a harness's own
 # skills folder; read before the checkout and the state root go. A QM org pack
 # is left alone: `gstack-harness unregister qm --remote` archives it.
-if [ -d "$RESOLVED_ROOT/harness" ] && [ -f "$_SELF_DIR/gstack-harness-ledger.sh" ]; then
-  while IFS= read -r _HARNESS_LINE; do
-    case "$_HARNESS_LINE" in harness:*) REMOVED+=("$_HARNESS_LINE") ;; ?*) echo "$_HARNESS_LINE" ;; esac
-  done <<EOF
-$(GSTACK_STATE_ROOT="$RESOLVED_ROOT"; . "$_SELF_DIR/gstack-harness-ledger.sh" && gstack_harness_unregister_all)
+if [ -f "$_SELF_DIR/gstack-harness-ledger.sh" ]; then
+  _collect_registry_roots
+  for _HARNESS_ROOT in "${_REG_ROOTS[@]}"; do
+    [ -d "$_HARNESS_ROOT/harness" ] || continue
+    while IFS= read -r _HARNESS_LINE; do
+      case "$_HARNESS_LINE" in harness:*) REMOVED+=("$_HARNESS_LINE") ;; ?*) echo "$_HARNESS_LINE" ;; esac
+    done <<EOF
+$(GSTACK_STATE_ROOT="$_HARNESS_ROOT"; . "$_SELF_DIR/gstack-harness-ledger.sh" && gstack_harness_unregister_all)
 EOF
+  done
 fi
 
 # ─── Execute unified deletion plan ──────────────────────────

@@ -114,12 +114,23 @@ _gstack_registry_publish() {
   chmod 600 "$1" && mv -f "$1" "$file"
 }
 
+_gstack_registry_dir_accessible() {
+  local dir
+  dir="$(dirname "$1")"
+  if [ -d "$dir" ] && { [ ! -r "$dir" ] || [ ! -x "$dir" ]; }; then
+    echo "gstack-install-registry: cannot access $dir" >&2
+    return 1
+  fi
+  return 0
+}
+
 # gstack_install_registry_rows — print every row (comments skipped).
-# Fails non-zero when an existing registry file cannot be read so callers never
-# mistake a read error for an empty registry.
+# Fails non-zero when an existing registry dir/file cannot be read so callers
+# never mistake a read error for an empty registry.
 gstack_install_registry_rows() {
   local file rc=0
   file="$(gstack_install_registry_file)" || return 1
+  _gstack_registry_dir_accessible "$file" || return 1
   [ -f "$file" ] || return 0
   [ -r "$file" ] || { echo "gstack-install-registry: cannot read $file" >&2; return 1; }
   grep -Ev '^(#|[[:space:]]*$)' "$file" || rc=$?
@@ -140,6 +151,7 @@ gstack_install_registry_upsert() {
   done
   [ "$#" -eq 9 ] || { echo "gstack-install-registry: upsert needs 9 fields, got $#" >&2; return 1; }
   file="$(gstack_install_registry_file)" || return 1
+  _gstack_registry_dir_accessible "$file" || return 1
   _gstack_registry_lock || return 1
   tmp="$file.tmp.$$"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -164,6 +176,7 @@ gstack_install_registry_upsert() {
 gstack_install_registry_remove() {
   local file tmp rc=0 existing held=0
   file="$(gstack_install_registry_file)" || return 1
+  _gstack_registry_dir_accessible "$file" || return 1
   [ -f "$file" ] || return 0
   if _gstack_registry_lock_held_by_me "$file.lock"; then
     held=1
@@ -192,6 +205,7 @@ gstack_install_registry_remove() {
 gstack_install_registry_reconcile() {
   local file tmp rc=0 existing held=0 host scope project dest root rest
   file="$(gstack_install_registry_file)" || return 1
+  _gstack_registry_dir_accessible "$file" || return 1
   [ -f "$file" ] || return 0
   if _gstack_registry_lock_held_by_me "$file.lock"; then
     held=1
@@ -318,17 +332,19 @@ gstack_install_setup_command() {
     while [ "$clean_dest" != "/" ] && [ "${clean_dest%/}" != "$clean_dest" ]; do clean_dest="${clean_dest%/}"; done
   fi
   if [ "$scope" = project ]; then
-    if _gstack_vendored_source "$src"; then
+    [ "$install_root" = "-" ] && install_root=""
+    [ "$project" = "-" ] && project=""
+    if [ -z "$install_root" ] && [ -z "$project" ]; then
+      _gstack_vendored_source "$src" || return 1
       entry="$src"
     else
       src_real="$(cd -P -- "$src" 2>/dev/null && pwd -P)" || src_real="$src"
-      [ -n "$install_root" ] && [ "$install_root" != "-" ] && derived_proj="$(dirname "$(dirname "$(dirname "$install_root")")")"
-      [ "$project" = "-" ] && project=""
+      [ -n "$install_root" ] && derived_proj="$(dirname "$(dirname "$(dirname "$install_root")")")"
       for try in \
         "$install_root" \
         "${project:+$project/.claude/skills/gstack}" \
         "${derived_proj:+$derived_proj/.claude/skills/gstack}"; do
-        [ -n "$try" ] && [ "$try" != "-" ] && _gstack_vendored_source "$try" && [ -f "$try/setup" ] || continue
+        [ -n "$try" ] && _gstack_vendored_source "$try" && [ -f "$try/setup" ] || continue
         try_real="$(cd -P -- "$try" 2>/dev/null && pwd -P)" || continue
         if [ "$try_real" = "$src_real" ]; then
           entry="$try"

@@ -616,7 +616,26 @@ gstack_install_registry_rows | wc -l`;
     );
   });
 
-  test.skipIf(!canRevokeReads())('gstack_install_registry_rows and reconcile fail closed on an unreadable installs.tsv without overwriting it', () => {
+  test('gstack_install_setup_command resolves Project B symlinked to Project A vendored checkout and fails closed when gone', () => {
+    const f = makeFixture();
+    const projA = join(f.dir, 'projA');
+    const projB = join(f.dir, 'projB');
+    const vendoredA = join(projA, '.claude/skills/gstack');
+    mkdirSync(vendoredA, { recursive: true });
+    writeFileSync(join(vendoredA, 'setup'), '#!/usr/bin/env bash\n');
+    mkdirSync(join(projB, '.claude/skills'), { recursive: true });
+    const linkB = join(projB, '.claude/skills/gstack');
+    symlinkSync(vendoredA, linkB, 'dir');
+    const rootB = join(projB, '.agents/skills/gstack');
+    const run = () => bash(`. "${helper}"; gstack_install_setup_command '${vendoredA}' codex project '${join(projB, '.agents/skills')}' '' '${rootB}' '${projB}'`, { HOME: f.home });
+    const ok = run();
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toBe(`cd ${linkB} && ./setup --host codex`);
+    rmSync(linkB);
+    expect(run().status).not.toBe(0);
+  });
+
+  test.skipIf(!canRevokeReads())('gstack_install_registry rows, upsert, remove, and reconcile fail closed on unreadable installs.tsv or 0400 state dir', () => {
     const f = makeFixture();
     const state = join(f.dir, 'state');
     const reg = join(state, 'installs.tsv');
@@ -625,12 +644,20 @@ gstack_install_registry_rows | wc -l`;
     writeFileSync(reg, content, { mode: 0o600 });
     chmodSync(reg, 0o000);
     try {
-      const rRows = bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_rows`);
-      expect(rRows.status).not.toBe(0);
-      const rRec = bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_reconcile`);
-      expect(rRec.status).not.toBe(0);
+      expect(bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_rows`).status).not.toBe(0);
+      expect(bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_upsert claude global - /d /r /s 1.0 - committed`).status).not.toBe(0);
+      expect(bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_remove codex "${f.dir}/c/skills"`).status).not.toBe(0);
+      expect(bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_reconcile`).status).not.toBe(0);
     } finally {
       chmodSync(reg, 0o600);
+    }
+    expect(readFileSync(reg, 'utf8')).toBe(content);
+    chmodSync(state, 0o400);
+    try {
+      expect(bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_rows`).status).not.toBe(0);
+      expect(bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_reconcile`).status).not.toBe(0);
+    } finally {
+      chmodSync(state, 0o700);
     }
     expect(readFileSync(reg, 'utf8')).toBe(content);
   });
@@ -701,6 +728,7 @@ describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall saf
     expect(existsSync(join(customCodex, 'skills/gstack/SKILL.md'))).toBe(true);
     expect(countBrokenSymlinks(join(customCodex, 'skills'))).toBe(0);
 
+    expect(registryRows(f, state).length).toBe(2);
     const cleaned = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--force', '--keep-state'], {
       cwd: f.home,
       env: { ...baseEnv, CODEX_HOME: customCodex },
@@ -710,7 +738,7 @@ describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall saf
     expect(cleaned.status, cleaned.stderr).toBe(0);
     expect(existsSync(src)).toBe(false);
     expect(existsSync(join(customCodex, 'skills/gstack'))).toBe(false);
-    expect(registryRows({ ...f, home: f.home }, join(state, 'installs.tsv'))).toEqual([]);
+    expect(registryRows(f, state)).toEqual([]);
   }, 120_000);
 
   test('gstack-config set skill_includes prints a profile-scoped command that updates only the named custom CODEX_HOME under unset or different ambient CODEX_HOME', () => {
