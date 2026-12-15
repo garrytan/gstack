@@ -673,4 +673,88 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resFuture.anti_hindsight_verified).toBe(false);
     expect(resFuture.stop_reasons).toEqual(["anti_hindsight_violation"]);
   });
+
+  test("Hardening: strict enum validation, undefined reproducer_type, lineage/predecessor timestamps, max_rounds clamp, and NaN rollback fail closed", () => {
+    // 1. Invalid finding classification/severity/status fails closed
+    const badEnum = mkBaseInput();
+    (badEnum.rounds[1].findings[3] as unknown as Record<string, unknown>).severity = "p0_invalid";
+    const resEnum = evaluateConvergence(badEnum);
+    expect(resEnum.decision).toBe("stop_evidence_incomplete");
+    expect(resEnum.allow_continue).toBe(false);
+    expect(resEnum.stop_reasons).toContain("invalid_finding_enum");
+
+    // 2. Undefined reproducer_type fails closed (never treated as valid evidence)
+    const undefRepro = mkBaseInput();
+    (undefRepro.rounds[1].findings[3].evidence as unknown as Record<string, unknown>).reproducer_type = undefined;
+    const resUndef = evaluateConvergence(undefRepro);
+    expect(resUndef.decision).toBe("stop_evidence_incomplete");
+    expect(resUndef.stop_reasons).toContain("missing_evidence_or_reproducer");
+
+    // 3. Future objective_started_at_utc or predecessor.stopped_at_utc fails anti-hindsight
+    const futureObjStart = mkBaseInput();
+    futureObjStart.lineage.objective_started_at_utc = "2026-12-15T00:00:00Z";
+    expect(evaluateConvergence(futureObjStart).decision).toBe("stop_anti_hindsight_violation");
+
+    const futurePred = mkBaseInput();
+    futurePred.lineage.predecessor_attempts = [
+      {
+        pr_ref: "synthetic/demo#90",
+        head_sha: "0000000000000000000000000000000000000090",
+        rounds_used: 1,
+        elapsed_wall_seconds: 600,
+        review_cost_usd: 5,
+        implementation_cost_usd: 5,
+        disposition: "implementation_rejected",
+        preserved_reproducers: [],
+        stopped_at_utc: "2026-12-15T00:00:00Z",
+      },
+    ];
+    expect(evaluateConvergence(futurePred).decision).toBe("stop_anti_hindsight_violation");
+
+    // 4. Direct caller inflating max_rounds=10 is clamped to 4 (zero R5 bypass)
+    const h3 = "3333333333333333333333333333333333333333";
+    const h4 = "4444444444444444444444444444444444444444";
+    const inflatedCap = mkBaseInput({
+      current_head_sha: h4,
+      current_tree_sha: null,
+      pilot_config: buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 10 }),
+    });
+    inflatedCap.rounds.push(
+      {
+        round_number: 3,
+        pr_ref: "synthetic/demo#101",
+        evaluated_head_sha: h3,
+        evaluated_tree_sha: null,
+        evaluated_at_utc: "2026-12-14T20:10:00Z",
+        scope_drift_detected: false,
+        findings: [mkFinding("f3_o", "rc_04", "low", "open", h3)],
+      },
+      {
+        round_number: 4,
+        pr_ref: "synthetic/demo#101",
+        evaluated_head_sha: h4,
+        evaluated_tree_sha: null,
+        evaluated_at_utc: "2026-12-14T20:20:00Z",
+        scope_drift_detected: false,
+        findings: [mkFinding("f4_o", "rc_04", "low", "open", h4)],
+      },
+    );
+    expect(evaluateConvergence(inflatedCap).decision).toBe("hard_stop_after_r4");
+
+    // 5. NaN or negative rollback metric fails closed by triggering rollback
+    const nanRollback = evaluateRollback({
+      r3_r4_post_merge_escapes: 0,
+      r3_r4_post_merge_reverts: 0,
+      merges_with_unresolved_verified_blockers: 0,
+      counter_reset_bypasses: 0,
+      pilot_cost_per_correct_shipment_usd: Number.NaN,
+      baseline_cost_per_correct_shipment_usd: 20,
+      pilot_median_elapsed_hours_to_safe_land: 1,
+      baseline_median_elapsed_hours_to_safe_land: 1,
+      pilot_safe_completion_rate: 0.9,
+      baseline_safe_completion_rate: 0.8,
+    });
+    expect(nanRollback.rollback_triggered).toBe(true);
+    expect(nanRollback.triggered_reasons).toContain("invalid_rollback_metric");
+  });
 });

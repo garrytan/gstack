@@ -25,11 +25,13 @@ import {
   type DecisionPointInput,
   type DedupSummary,
   type Evidence,
+  type FindingClassification,
   type FindingSeverity,
   type FindingStatus,
   type GateResults,
   type ObjectiveTotals,
   type PilotPolicyConfig,
+  type ReproducerType,
   type RollbackDecision,
   type RollbackEvaluationInput,
   type RoundSnapshot,
@@ -46,6 +48,32 @@ const SEVERITY_RANK: Record<FindingSeverity, number> = {
   high: 3,
   critical: 4,
 };
+
+const VALID_CLASSIFICATIONS: ReadonlySet<FindingClassification> = new Set([
+  "substantive_blocker",
+  "cosmetic_advisory",
+]);
+
+const VALID_SEVERITIES: ReadonlySet<FindingSeverity> = new Set([
+  "critical",
+  "high",
+  "medium",
+  "low",
+  "advisory",
+]);
+
+const VALID_STATUSES: ReadonlySet<FindingStatus> = new Set([
+  "open",
+  "verified_closed",
+  "reopened",
+  "new_regression",
+]);
+
+const VALID_REPRODUCER_TYPES: ReadonlySet<ReproducerType> = new Set([
+  "failing_regression_test",
+  "deterministic_command",
+  "trace_or_diff_proof",
+]);
 
 const OPEN_STATUSES: ReadonlySet<FindingStatus> = new Set([
   "open",
@@ -120,8 +148,16 @@ function checkAntiHindsight(input: DecisionPointInput): boolean {
   if (hasForbiddenHindsightKey(input)) return false;
   const decisionMs = parseIsoUtcMs(input.decision_timestamp_utc);
   if (decisionMs === null) return false;
+  if (input.lineage?.objective_started_at_utc !== undefined) {
+    const startMs = parseIsoUtcMs(input.lineage.objective_started_at_utc);
+    if (startMs === null || startMs > decisionMs) return false;
+  }
+  for (const p of input.lineage?.predecessor_attempts ?? []) {
+    const stopMs = parseIsoUtcMs(p?.stopped_at_utc);
+    if (stopMs === null || stopMs > decisionMs) return false;
+  }
   for (const round of input.rounds ?? []) {
-    const evalMs = parseIsoUtcMs(round.evaluated_at_utc);
+    const evalMs = parseIsoUtcMs(round?.evaluated_at_utc);
     if (evalMs === null || evalMs > decisionMs) return false;
   }
   if (input.captain_authorization) {
@@ -182,14 +218,27 @@ interface RoundDedup {
   weightedSeverity: number;
   unresolvedCritical: number;
   seriousRegression: number;
+  invalidEnum: boolean;
 }
 
 function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
   const byRootCause = new Map<string, DedupedRootCause>();
   let rawSubstantive = 0;
   let cosmeticAdvisory = 0;
+  let invalidEnum = false;
 
   for (const f of round.findings ?? []) {
+    if (
+      !f ||
+      !nonEmpty(f.finding_id) ||
+      !nonEmpty(f.root_cause_id) ||
+      !VALID_CLASSIFICATIONS.has(f.classification) ||
+      !VALID_SEVERITIES.has(f.severity) ||
+      !VALID_STATUSES.has(f.status)
+    ) {
+      invalidEnum = true;
+      continue;
+    }
     if (f.classification === "cosmetic_advisory") {
       if (OPEN_STATUSES.has(f.status)) cosmeticAdvisory += 1;
       continue;
@@ -197,7 +246,7 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
     rawSubstantive += 1;
     const isOpen = OPEN_STATUSES.has(f.status);
     const isReg = Boolean(f.is_regression) || f.status === "new_regression";
-    const rank = SEVERITY_RANK[f.severity] ?? 0;
+    const rank = SEVERITY_RANK[f.severity];
     const existing = byRootCause.get(f.root_cause_id);
     if (!existing) {
       byRootCause.set(f.root_cause_id, {
@@ -248,6 +297,7 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
     weightedSeverity,
     unresolvedCritical,
     seriousRegression,
+    invalidEnum,
   };
 }
 
@@ -255,7 +305,7 @@ function hasValidEvidence(e: Evidence | null | undefined): boolean {
   return Boolean(
     e &&
       nonEmpty(e.revision_sha) &&
-      e.reproducer_type !== "none" &&
+      VALID_REPRODUCER_TYPES.has(e.reproducer_type) &&
       nonEmpty(e.reproducer_ref) &&
       nonEmpty(e.verification_receipt),
   );
@@ -298,6 +348,7 @@ interface RoundAnalysis {
   missingEvidence: boolean;
   staleEvidenceSha: boolean;
   unaccountedPriorBlocker: boolean;
+  invalidFindingEnum: boolean;
 }
 
 function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
@@ -306,9 +357,12 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
   const curDedup = dedupRoundSubstantive(currentRound);
   const prevDedup = prevRound ? dedupRoundSubstantive(prevRound) : null;
 
+  let invalidFindingEnum = curDedup.invalidEnum || Boolean(prevDedup?.invalidEnum);
   const previouslyClosed = new Set<string>();
   for (let i = 0; i < rounds.length - 1; i += 1) {
-    for (const rc of dedupRoundSubstantive(rounds[i]!).byRootCause.values()) {
+    const rd = dedupRoundSubstantive(rounds[i]!);
+    if (rd.invalidEnum) invalidFindingEnum = true;
+    for (const rc of rd.byRootCause.values()) {
       if (rc.verified_closed) previouslyClosed.add(rc.root_cause_id);
     }
   }
@@ -343,7 +397,7 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
   let missingEvidence = false;
   let staleEvidenceSha = false;
   for (const f of currentRound.findings ?? []) {
-    if (f.classification !== "substantive_blocker") continue;
+    if (!f || f.classification === "cosmetic_advisory") continue;
     evidenceChecked += 1;
     if (!hasValidEvidence(f.evidence)) {
       missingEvidence = true;
@@ -359,6 +413,7 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
     missingEvidence,
     staleEvidenceSha,
     unaccountedPriorBlocker,
+    invalidFindingEnum,
     dedupSummary: {
       raw_substantive_count: curDedup.rawSubstantive,
       deduped_open_substantive_count: curDedup.openCount,
@@ -537,6 +592,9 @@ function evaluateRoundTwoPlus(
       dedup: dedupSummary,
     });
   }
+  if (currentRound.round_number !== 3) {
+    return make("hard_stop_after_r4", "architecturally_blocked", ["hard_stop_after_r4_no_r5_loop"], { gates, dedup: dedupSummary });
+  }
 
   const authErrors = checkCaptainR4Auth(input);
   if (authErrors.length > 0) {
@@ -554,13 +612,16 @@ function evaluateRoundTwoPlus(
 export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecision {
   const totals = computeObjectiveTotals(input);
   const pilotCfg = input.pilot_config;
-  const maxRounds = pilotCfg?.max_rounds ?? DEFAULT_MAX_ROUNDS;
-  const maxCost = pilotCfg?.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD;
-  const maxElapsed = pilotCfg?.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
+  const rawMaxRounds = pilotCfg?.max_rounds ?? DEFAULT_MAX_ROUNDS;
+  const maxRounds = Number.isFinite(rawMaxRounds) && rawMaxRounds > 0 ? Math.min(rawMaxRounds, DEFAULT_MAX_ROUNDS) : 0;
+  const rawMaxCost = pilotCfg?.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD;
+  const maxCost = Number.isFinite(rawMaxCost) && rawMaxCost > 0 ? rawMaxCost : 0;
+  const rawMaxElapsed = pilotCfg?.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
+  const maxElapsed = Number.isFinite(rawMaxElapsed) && rawMaxElapsed > 0 ? rawMaxElapsed : 0;
   const rollbackActive = Boolean(pilotCfg?.rollback_state?.active);
   const pilotActive = Boolean(pilotCfg?.pilot_enabled) && !rollbackActive;
-  const withinCost = totals.objective_total_cost_usd < maxCost;
-  const withinElapsed = totals.objective_elapsed_hours < maxElapsed;
+  const withinCost = Number.isFinite(totals.objective_total_cost_usd) && totals.objective_total_cost_usd < maxCost;
+  const withinElapsed = Number.isFinite(totals.objective_elapsed_hours) && totals.objective_elapsed_hours < maxElapsed;
   const make = buildDecisionFactory(totals, pilotActive, withinCost, withinElapsed);
 
   if (!checkAntiHindsight(input)) {
@@ -609,6 +670,7 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
   }
 
   const evidenceReasons: string[] = [];
+  if (analysis.invalidFindingEnum) evidenceReasons.push("invalid_finding_enum");
   if (analysis.missingEvidence) evidenceReasons.push("missing_evidence_or_reproducer");
   if (analysis.unaccountedPriorBlocker) evidenceReasons.push("unaccounted_prior_blocker");
   if (evidenceReasons.length > 0) {
@@ -666,6 +728,21 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
 
 export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecision {
   const reasons: string[] = [];
+  const metrics = [
+    input.r3_r4_post_merge_escapes,
+    input.r3_r4_post_merge_reverts,
+    input.merges_with_unresolved_verified_blockers,
+    input.counter_reset_bypasses,
+    input.pilot_cost_per_correct_shipment_usd,
+    input.baseline_cost_per_correct_shipment_usd,
+    input.pilot_median_elapsed_hours_to_safe_land,
+    input.baseline_median_elapsed_hours_to_safe_land,
+    input.pilot_safe_completion_rate,
+    input.baseline_safe_completion_rate,
+  ];
+  if (metrics.some((m) => typeof m !== "number" || !Number.isFinite(m) || m < 0)) {
+    reasons.push("invalid_rollback_metric");
+  }
   if (input.r3_r4_post_merge_escapes > 0 || input.r3_r4_post_merge_reverts > 0) {
     reasons.push("r3_r4_post_merge_escape_or_revert");
   }
@@ -677,6 +754,9 @@ export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecisi
   }
   const maxCost = input.max_cost_ratio_without_completion_gain ?? DEFAULT_MAX_COST_RATIO_WITHOUT_COMPLETION_GAIN;
   const maxLatency = input.max_latency_ratio_without_completion_gain ?? DEFAULT_MAX_LATENCY_RATIO_WITHOUT_COMPLETION_GAIN;
+  if (!Number.isFinite(maxCost) || maxCost <= 0 || !Number.isFinite(maxLatency) || maxLatency <= 0) {
+    reasons.push("invalid_rollback_metric");
+  }
   const costRatio =
     input.baseline_cost_per_correct_shipment_usd > 0
       ? input.pilot_cost_per_correct_shipment_usd / input.baseline_cost_per_correct_shipment_usd

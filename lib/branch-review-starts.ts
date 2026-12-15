@@ -100,7 +100,7 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number }>(
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true }>(
   file: string,
   branch: string,
   slug: string,
@@ -123,6 +123,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     ...(Array.isArray(parsed.voice_slots) && parsed.voice_slots.length > 0 ? { voice_slots: parsed.voice_slots } : {}),
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
+    ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
   } as unknown as T;
 }
 
@@ -716,10 +717,12 @@ export function matchesOriginalInterruptedManifest(
   rounds: number,
   cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
-  opts: { admittedVoiceOut?: string } = {},
+  opts: { admittedVoiceOut?: string; effectiveCap?: number; admittedRound?: boolean } = {},
 ): boolean {
+  const effCap = opts.effectiveCap ?? cap;
   const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (admittedVoice ? rounds > cap : rounds >= cap)) return false;
+  const allowAtCap = admittedVoice || Boolean(opts.admittedRound);
+  if (unconsumedStarts.length === 0 || (allowAtCap ? rounds > effCap : rounds >= effCap)) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -837,7 +840,7 @@ export function discoverOpenPrHistory(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
   } = {},
-): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean; selfStubDeducted?: boolean } | null {
+): { priorRounds: number; priorFull: number; unmatchedRounds: number; unmatchedFull: number; authoritative?: boolean; selfStubDeducted?: boolean; hasStopMark?: boolean } | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
@@ -859,9 +862,11 @@ export function discoverOpenPrHistory(
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
-  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
+  const runs = receiptRuns(body);
+  const hasPrHistory = runs.length > 0 || Boolean(extractReceipt(body).receipt);
+  const hasStopMark = runs.some(r => r.mark === 'stop');
   return hasPrHistory || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
-    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted }
+    ? { priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted, ...(hasStopMark ? { hasStopMark: true } : {}) }
     : null;
 }
 

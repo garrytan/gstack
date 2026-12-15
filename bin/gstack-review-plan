@@ -309,9 +309,10 @@ function main(): number {
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory);
   if (hasBranchState) {
-    const pilotProbeVoices = isConvergencePilotEnabled(process.env) && plan.next.step === 'voices' && !plan.next.thenDone && has('--blocking-open') && branchSummary.rounds >= branchSummary.cap;
+    const hasStep9AtHead = branchSummary.records.some(r => r.head === branchSummary.revision.head && r.tree === branchSummary.revision.tree && !r.voices_only && r.pass_id !== 'codex-review');
+    const pilotProbeVoices = isConvergencePilotEnabled(process.env) && plan.next.step === 'voices' && !plan.next.thenDone && !hasStep9AtHead && branchSummary.rounds >= branchSummary.cap;
     const probed = pilotProbeVoices
-      ? evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: 'stop', readOnly: false, pass, last, priorRounds, priorFull, blockingOpen: true, base, excluded: active?.excluded, summary: branchSummary, prNumber, skipShadow: true })
+      ? evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: 'stop', readOnly: false, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, prNumber, skipShadow: true })
       : null;
     if (probed?.mode === 'convergence-pilot' && probed.allowed) {
       branchGate = probed;
@@ -328,13 +329,16 @@ function main(): number {
       branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, prNumber });
     }
     if (branchGate?.mode === 'convergence-pilot' && branchGate.allowed && branchGate.convergence && isConvergencePilotEnabled(process.env)) {
-      if (plan.next.step === 'stop' || plan.next.readOnly === true || (plan.next.step === 'voices' && !plan.next.thenDone && has('--blocking-open'))) {
+      if (plan.next.step === 'stop' || plan.next.readOnly === true || pilotProbeVoices) {
         const pilotPlan = planReview({
           ...planBaseInput,
           history: { priorRounds: 0, priorFull: 0, fullPasses: 1, last: 'full', fixedBlocking: true, fixedBelow: false, blockingOpen: false, touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview: false },
         });
         plan.next = { step: 'full', reason: `convergence pilot (${branchGate.convergence.decision}): round ${branchGate.convergence.next_allowed_round} authorized on ${head.slice(0, 12)}` };
         plan.dispatches = pilotPlan.dispatches;
+        plan.stepDepth = pilotPlan.stepDepth;
+        plan.depthReasons = pilotPlan.depthReasons;
+        plan.skipped = pilotPlan.skipped;
       }
     } else if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
@@ -380,6 +384,7 @@ function main(): number {
       cap: branchSummary.cap,
       blocked: !branchGate.allowed,
       mode: branchGate.mode,
+      ...(branchGate.recoverablePilotRefusal ? { recoverable_pilot_refusal: true } : {}),
       reason: branchGate.reason ?? null,
       head: branchSummary.revision.head,
       tree: branchSummary.revision.tree,

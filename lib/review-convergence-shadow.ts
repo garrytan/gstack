@@ -4,8 +4,9 @@
  *
  * Strict invariants:
  * - Never mutates BranchRoundLedger, review plans, dispatch gates, or exit codes.
+ * - Never creates unclaimed projects/<slug>/ buckets before slug identity is claimed.
  * - Preserves cumulative wall-clock hours and active execution hours separately
- *   without ever resetting objective start age.
+ *   via a locked monotonic meta sidecar so rotation never resets objective start age.
  * - Captures honest timestamped decision-point cost (null when unobserved, never
  *   fabricated), structured findings, lineage, and anti-hindsight soak accounting.
  */
@@ -21,21 +22,26 @@ import {
 } from "./review-convergence";
 import {
   bindLiveDecisionInput,
+  estimateCurrentPrWallSeconds,
   hasPriorLockedStop,
   isSafePathUnderProjects,
   isStructurallyValidInput,
   readConvergenceStateFile,
   type PilotBranchLedger,
+  type PilotBranchStop,
   type PilotBranchSummary,
 } from "./review-convergence-pilot";
+import { withFileLock } from "./spend-ledger";
 import { resolveStateRoot } from "./state-root";
 
 const MAX_SHADOW_READ_BYTES = 4 * 1024 * 1024;
+const MAX_SHADOW_ROTATE_BYTES = 2 * 1024 * 1024;
 const OBJECTIVE_COST_ENV = "GSTACK_OBJECTIVE_COST_USD";
 const OBJECTIVE_LIST_COST_ENV = "GSTACK_OBJECTIVE_LIST_COST_USD";
 const OBJECTIVE_CHARGED_COST_ENV = "GSTACK_OBJECTIVE_CHARGED_COST_USD";
 const THREAD_ID_ENV = "GSTACK_THREAD_ID";
 const MULTI_PR_SHARED_THREAD_ENV = "GSTACK_MULTI_PR_SHARED_THREAD";
+const SKIP_SHADOW_ENV = "GSTACK_SKIP_SHADOW_TELEMETRY";
 
 export interface ShadowTimingTelemetry {
   objective_started_at_utc: string;
@@ -124,8 +130,18 @@ export interface ShadowConvergenceTelemetry {
   };
 }
 
+interface ShadowClockSummary {
+  earliestStartMs: number | null;
+  maxWallMs: number;
+  maxActiveMs: number;
+}
+
 export function convergenceShadowPath(env: Env, slug: string, branch: string): string {
   return path.join(resolveStateRoot(env), "projects", slug, "convergence-shadow", `${branchKey(branch)}.jsonl`);
+}
+
+function convergenceShadowMetaPath(shadowFile: string): string {
+  return shadowFile.replace(/\.jsonl$/, ".meta.json");
 }
 
 function finiteNonNegative(v: unknown): v is number {
@@ -141,29 +157,44 @@ function parsePrNumber(ref: string | null | undefined, explicit?: number | null)
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-export function readPriorShadowSummary(shadowFile: string, stateRoot: string): {
-  earliestStartMs: number | null;
-  maxWallMs: number;
-  maxActiveMs: number;
-} {
-  const empty = { earliestStartMs: null, maxWallMs: 0, maxActiveMs: 0 };
-  if (!isSafePathUnderProjects(stateRoot, shadowFile)) return empty;
+function readShadowMetaSidecar(shadowFile: string, stateRoot: string): ShadowClockSummary | null {
+  const metaFile = convergenceShadowMetaPath(shadowFile);
+  if (!isSafePathUnderProjects(stateRoot, metaFile)) return null;
+  try {
+    const st = fs.lstatSync(metaFile);
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 65_536) return null;
+    const parsed = JSON.parse(fs.readFileSync(metaFile, "utf8")) as Partial<ShadowClockSummary>;
+    return {
+      earliestStartMs: typeof parsed.earliestStartMs === "number" && Number.isFinite(parsed.earliestStartMs) ? parsed.earliestStartMs : null,
+      maxWallMs: finiteNonNegative(parsed.maxWallMs) ? parsed.maxWallMs : 0,
+      maxActiveMs: finiteNonNegative(parsed.maxActiveMs) ? parsed.maxActiveMs : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowClockSummary {
+  const meta = readShadowMetaSidecar(shadowFile, stateRoot);
+  let earliestStartMs: number | null = meta?.earliestStartMs ?? null;
+  let maxWallMs = meta?.maxWallMs ?? 0;
+  let maxActiveMs = meta?.maxActiveMs ?? 0;
+  if (!isSafePathUnderProjects(stateRoot, shadowFile)) return { earliestStartMs, maxWallMs, maxActiveMs };
   let st: fs.Stats;
   try {
     st = fs.lstatSync(shadowFile);
   } catch {
-    return empty;
+    return { earliestStartMs, maxWallMs, maxActiveMs };
   }
-  if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_SHADOW_READ_BYTES) return empty;
+  if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_SHADOW_READ_BYTES) {
+    return { earliestStartMs, maxWallMs, maxActiveMs };
+  }
   let text = "";
   try {
     text = fs.readFileSync(shadowFile, "utf8");
   } catch {
-    return empty;
+    return { earliestStartMs, maxWallMs, maxActiveMs };
   }
-  let earliestStartMs: number | null = null;
-  let maxWallMs = 0;
-  let maxActiveMs = 0;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
@@ -223,9 +254,11 @@ export function parseReviewLogMeta(reviewLogPath: string): {
     try {
       const row = JSON.parse(line) as Record<string, unknown>;
       if (!row || typeof row !== "object") continue;
-      const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
-      if (Number.isFinite(ts) && (earliestTsMs === null || ts < earliestTsMs)) earliestTsMs = ts;
-      if (row.skill === "review" && row.via === "ship") shipRows.push(row);
+      if (row.skill === "review" && row.via === "ship") {
+        shipRows.push(row);
+        const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
+        if (Number.isFinite(ts) && (earliestTsMs === null || ts < earliestTsMs)) earliestTsMs = ts;
+      }
     } catch {
       // Skip malformed log row.
     }
@@ -251,7 +284,7 @@ export function computeObjectiveTiming(
   summary: PilotBranchSummary,
   ledger: PilotBranchLedger,
   state: DecisionPointInput | null,
-  priorShadow: { earliestStartMs: number | null; maxWallMs: number; maxActiveMs: number },
+  priorShadow: ShadowClockSummary,
   reviewLogEarliestMs: number | null,
   nowMs: number,
 ): ShadowTimingTelemetry {
@@ -408,7 +441,7 @@ function evaluateShadowOnly(
   summary: PilotBranchSummary,
   ledger: PilotBranchLedger,
   priorLocked: boolean,
-  opts: { prBody?: string; nowMs: number; liveWallSeconds: number },
+  opts: { prBody?: string; nowMs: number; isSupersededStop?: (s: PilotBranchStop) => boolean },
 ): { decision: ConvergenceDecision | null; summary: ShadowConvergenceTelemetry["shadow_evaluation"] } {
   if (!raw) {
     return {
@@ -423,47 +456,101 @@ function evaluateShadowOnly(
       },
     };
   }
-  if (summary.rounds > 0 && raw.rounds.length !== summary.rounds) {
+  try {
+    if (summary.rounds > 0 && raw.rounds.length !== summary.rounds) {
+      return {
+        decision: null,
+        summary: {
+          evaluated: true,
+          would_decision: "stop_lineage_violation",
+          would_allow_continue: false,
+          would_next_round: null,
+          would_stop_reasons: ["counter_reset_detected"],
+        },
+      };
+    }
+    const liveWallSeconds = estimateCurrentPrWallSeconds(summary, ledger, raw, opts.nowMs);
+    const bound = bindLiveDecisionInput(raw, env, summary, ledger, {
+      prBody: opts.prBody,
+      nowMs: opts.nowMs,
+      forcePilotEnabled: true,
+      liveWallSeconds,
+      isSupersededStop: opts.isSupersededStop,
+    });
+    if (!bound.ok) {
+      return {
+        decision: null,
+        summary: {
+          evaluated: true,
+          would_decision: "stop_anti_hindsight_violation",
+          would_allow_continue: false,
+          would_next_round: null,
+          would_stop_reasons: [bound.reason],
+        },
+      };
+    }
+    const decision = evaluateConvergence(bound.input);
+    return {
+      decision,
+      summary: {
+        evaluated: true,
+        would_decision: decision.decision,
+        would_allow_continue: decision.allow_continue,
+        would_next_round: decision.next_allowed_round,
+        would_stop_reasons: [...decision.stop_reasons],
+      },
+    };
+  } catch {
     return {
       decision: null,
       summary: {
-        evaluated: true,
-        would_decision: "stop_lineage_violation",
-        would_allow_continue: false,
+        evaluated: false,
+        would_decision: null,
+        would_allow_continue: null,
         would_next_round: null,
-        would_stop_reasons: ["counter_reset_detected"],
+        would_stop_reasons: [],
+        note: "eval_error",
       },
     };
   }
-  const bound = bindLiveDecisionInput(raw, env, summary, ledger, {
-    prBody: opts.prBody,
-    nowMs: opts.nowMs,
-    forcePilotEnabled: true,
-    liveWallSeconds: opts.liveWallSeconds,
+}
+
+function persistShadowLocked(shadowFile: string, stateRoot: string, entry: ShadowConvergenceTelemetry): void {
+  fs.mkdirSync(path.dirname(shadowFile), { recursive: true, mode: 0o700 });
+  if (!isSafePathUnderProjects(stateRoot, shadowFile)) return;
+  withFileLock(shadowFile, () => {
+    const prev = readPriorShadowSummary(shadowFile, stateRoot);
+    const entryStartMs = Date.parse(entry.timing.objective_started_at_utc);
+    const earliestStartMs =
+      prev.earliestStartMs !== null && Number.isFinite(entryStartMs)
+        ? Math.min(prev.earliestStartMs, entryStartMs)
+        : prev.earliestStartMs ?? (Number.isFinite(entryStartMs) ? entryStartMs : null);
+    const maxWallMs = Math.max(prev.maxWallMs, entry.timing.wall_clock_elapsed_ms);
+    const maxActiveMs = Math.max(prev.maxActiveMs, entry.timing.active_execution_ms);
+    if (earliestStartMs !== null) entry.timing.objective_started_at_utc = new Date(earliestStartMs).toISOString();
+    entry.timing.wall_clock_elapsed_ms = maxWallMs;
+    entry.timing.active_execution_ms = maxActiveMs;
+    entry.timing.cumulative_wall_clock_hours = Math.round((maxWallMs / 3_600_000) * 1e6) / 1e6;
+    entry.timing.cumulative_active_execution_hours = Math.round((maxActiveMs / 3_600_000) * 1e6) / 1e6;
+
+    try {
+      const st = fs.lstatSync(shadowFile);
+      if (st.isFile() && !st.isSymbolicLink() && st.size >= MAX_SHADOW_ROTATE_BYTES) {
+        const rotated = `${shadowFile}.1`;
+        if (isSafePathUnderProjects(stateRoot, rotated)) fs.renameSync(shadowFile, rotated);
+      }
+    } catch {
+      // File may not exist yet.
+    }
+
+    fs.appendFileSync(shadowFile, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+    const metaFile = convergenceShadowMetaPath(shadowFile);
+    if (isSafePathUnderProjects(stateRoot, metaFile)) {
+      const tmp = `${metaFile}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ earliestStartMs, maxWallMs, maxActiveMs }) + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, metaFile);
+    }
   });
-  if (!bound.ok) {
-    return {
-      decision: null,
-      summary: {
-        evaluated: true,
-        would_decision: "stop_anti_hindsight_violation",
-        would_allow_continue: false,
-        would_next_round: null,
-        would_stop_reasons: [bound.reason],
-      },
-    };
-  }
-  const decision = evaluateConvergence(bound.input);
-  return {
-    decision,
-    summary: {
-      evaluated: true,
-      would_decision: decision.decision,
-      would_allow_continue: decision.allow_continue,
-      would_next_round: decision.next_allowed_round,
-      would_stop_reasons: [...decision.stop_reasons],
-    },
-  };
 }
 
 export function recordShadowConvergenceTelemetry(
@@ -480,28 +567,36 @@ export function recordShadowConvergenceTelemetry(
     prNumber?: number | null;
     convergenceInput?: DecisionPointInput;
     nowMs?: number;
+    allowCreateProjectDir?: boolean;
+    isSupersededStop?: (s: PilotBranchStop) => boolean;
   },
 ): ShadowConvergenceTelemetry | null {
+  if (env[SKIP_SHADOW_ENV] === "1") return null;
   try {
     const nowMs = args.nowMs ?? Date.now();
     const { summary, ledger } = args;
     const stateRoot = resolveStateRoot(env);
+    const projectDir = path.join(stateRoot, "projects", summary.slug);
     const shadowFile = convergenceShadowPath(env, summary.slug, summary.branch);
     if (!isSafePathUnderProjects(stateRoot, shadowFile)) return null;
 
     const raw = args.convergenceInput
-      ? (isStructurallyValidInput(args.convergenceInput) ? args.convergenceInput : null)
+      ? isStructurallyValidInput(args.convergenceInput)
+        ? args.convergenceInput
+        : null
       : readConvergenceStateFile(env, summary.slug, summary.branch);
     const priorShadow = readPriorShadowSummary(shadowFile, stateRoot);
     const logMeta = parseReviewLogMeta(summary.review_log);
     const timing = computeObjectiveTiming(summary, ledger, raw, priorShadow, logMeta.earliestTsMs, nowMs);
     const cost = computeShadowCost(env, raw);
-    const priorLocked = Boolean(raw?.lineage?.prior_r171_stop_locked) || hasPriorLockedStop(ledger, args.prBody);
+    const priorLocked =
+      Boolean(raw?.lineage?.prior_r171_stop_locked) ||
+      hasPriorLockedStop(ledger, args.prBody, { isSupersededStop: args.isSupersededStop });
     const pilotEnabled = isConvergencePilotEnabled(env);
     const shadowEval = evaluateShadowOnly(raw, env, summary, ledger, priorLocked, {
       prBody: args.prBody,
       nowMs,
-      liveWallSeconds: Math.round(timing.wall_clock_elapsed_ms / 1000),
+      isSupersededStop: args.isSupersededStop,
     });
 
     const predCount = raw?.lineage?.predecessor_attempts?.length ?? 0;
@@ -549,9 +644,9 @@ export function recordShadowConvergenceTelemetry(
       shadow_evaluation: shadowEval.summary,
     };
 
-    fs.mkdirSync(path.dirname(shadowFile), { recursive: true, mode: 0o700 });
-    if (!isSafePathUnderProjects(stateRoot, shadowFile)) return entry;
-    fs.appendFileSync(shadowFile, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+    if (args.allowCreateProjectDir === true || fs.existsSync(projectDir)) {
+      persistShadowLocked(shadowFile, stateRoot, entry);
+    }
     return entry;
   } catch {
     return null;
