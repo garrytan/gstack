@@ -188,24 +188,17 @@ or a tool's result line alone is not an ask.
 call. *What useful work can still be done safely while you wait? If none, who will resume
 this task, and what event will trigger it?*
 
-- **Current evidence or `unknown`:** Ground the answer in available current evidence;
-  write `unknown` for anything you cannot verify instead of guessing or inventing facts.
-- **Hard stops override side work:** A hard stop (such as a review limit reached, a
-  recorded stop, or an owner pause), foreign-owned work, unclear ownership, or an
-  `unknown` live state always overrides suggesting side work — never propose side work
-  over them.
-- **Keep the existing resumer and trigger:** Always keep the existing resumer and trigger
-  event even when a safe side task exists. Name only who already owns resuming the task
-  (never appoint a new owner; write `unknown` if unclear).
-- **Honest `none`, no busywork, no repeats:** An honest `none` is valid — never invent
-  busywork or require a fixed quota of alternatives — and do not repeat the question
-  unless relevant state changed.
-- **Valid waits and safe local tests:** Allow valid waits (active CI, merge queue or train
-  waits, open owner gates) and respect active successors. Run local tests while a merge is
+- Use current evidence or write `unknown` — never guess or invent facts. Honest `none` is
+  valid (no busywork, no fixed quota of alternatives, no repeats unless relevant state
+  changed).
+- Hard stops (review limit reached, recorded stop, owner pause), foreign-owned work,
+  unclear ownership, or `unknown` live state override suggesting side work.
+- Always keep the existing resumer and trigger event even when a safe side task exists
+  (never appoint a new owner; write `unknown` if unclear). Allow valid waits (active CI,
+  merge queue, open owner gates) and active successors; run local tests while a merge is
   blocked only with explicit authority, clear ownership, and no frozen branch touched.
-- **Advisory and portable:** Answering this question is strictly advisory: it grants no
-  implicit permission, no new authority, triggers no automatic wakes, adds no extra AI
-  call, and stays portable with no platform-specific APIs or private traces.
+- Strictly advisory and portable: no implicit permission, no new authority, no automatic
+  wakes, no extra AI call, and no platform-specific APIs or private traces.
 
 When a mid-build finding invalidates an approved plan's premise (for example, a setting
 the plan turns on was deliberately disabled to prevent another failure, or the goal is
