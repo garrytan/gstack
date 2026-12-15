@@ -395,6 +395,7 @@ function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowCl
 }
 
 const CLOSED_ACTIONS = new Set(["fixed", "auto-fixed", "resolved", "dismissed", "restored", "closed", "wontfix"]);
+const CLOSED_DISPOSITIONS = new Set(["accepted", "partially_accepted", "rejected", "deferred", "fixed"]);
 const DERIVED_CHECK_KEYS = ["status", "unresolved", "issues_found", "critical_gaps", "findings_total", "findings_open"] as const;
 
 function isClosedReviewFinding(f: Record<string, unknown>): boolean {
@@ -402,7 +403,7 @@ function isClosedReviewFinding(f: Record<string, unknown>): boolean {
   if (action === "open") return false;
   if (CLOSED_ACTIONS.has(action)) return true;
   const disp = typeof f.disposition === "string" ? f.disposition.trim().toLowerCase() : "";
-  if (CLOSED_ACTIONS.has(disp)) return true;
+  if (CLOSED_DISPOSITIONS.has(disp)) return true;
   const st = typeof f.status === "string" ? f.status.trim().toLowerCase() : "";
   return st === "resolved" || st === "fixed" || st === "closed";
 }

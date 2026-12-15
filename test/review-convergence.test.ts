@@ -1272,8 +1272,12 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       findingsFile,
       [
         JSON.stringify({ severity: "CRITICAL", action: "open" }),
-        JSON.stringify({ severity: "HIGH", action: "open" }),
-        JSON.stringify({ severity: "MEDIUM", action: "fixed" }),
+        JSON.stringify({ severity: "HIGH", disposition: "open" }),
+        JSON.stringify({ severity: "CRITICAL", disposition: "accepted" }),
+        JSON.stringify({ severity: "HIGH", disposition: "partially_accepted" }),
+        JSON.stringify({ severity: "MEDIUM", disposition: "rejected" }),
+        JSON.stringify({ severity: "LOW", disposition: "deferred" }),
+        JSON.stringify({ severity: "MEDIUM", disposition: "fixed" }),
       ].join("\n") + "\n",
     );
     fs.writeFileSync(
@@ -1285,11 +1289,11 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
         status_source: "derived",
         findings_file: findingsFile,
         unresolved: 2,
-        issues_found: 3,
+        issues_found: 7,
         critical_gaps: 1,
-        findings_total: 3,
+        findings_total: 7,
         findings_open: 2,
-        findings_resolved: 1,
+        findings_resolved: 5,
         timestamp: "2026-12-10T10:00:00.000Z",
       }) + "\n",
     );
