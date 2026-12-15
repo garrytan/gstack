@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { canRevokeReads } from './helpers/fs-caps';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const UNINSTALL = path.join(ROOT, 'bin', 'gstack-uninstall');
@@ -2618,6 +2619,385 @@ describe('relocated state roots nested inside project .gstack/ or .gstack-worktr
     expect(fs.lstatSync(reviewLink).isSymbolicLink()).toBe(true);
     expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
     assertCheckpointIntact(filePath, savedBytes, env);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('gstack-uninstall — surviving registered profile protection & registry lock safety', () => {
+  let tmp: string;
+  let home: string;
+  let state: string;
+  let sharedCheckout: string;
+
+  const writeRegistry = (rows: string[][], dir = state) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'installs.tsv'), rows.map(r => r.join('\t')).join('\n') + (rows.length ? '\n' : ''), { mode: 0o600 });
+  };
+
+  const readRegistry = (dir = state): string[][] => {
+    const file = path.join(dir, 'installs.tsv');
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8').split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t'));
+  };
+
+  const makeMockCheckout = (dest: string) => {
+    fs.mkdirSync(path.join(dest, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(dest, 'browse', 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(dest, 'review'), { recursive: true });
+    fs.writeFileSync(path.join(dest, 'VERSION'), '1.0.0\n');
+    fs.writeFileSync(path.join(dest, 'setup'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(dest, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n');
+    fs.writeFileSync(path.join(dest, 'review', 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n');
+    for (const f of ['gstack-uninstall', 'gstack-state-root.sh', 'gstack-skill-name.sh', 'gstack-install-registry.sh', 'gstack-path-spelling.sh', 'gstack-lock.sh', 'gstack-relink', 'gstack-harness-ledger.sh']) {
+      fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(dest, 'bin', f));
+      fs.chmodSync(path.join(dest, 'bin', f), 0o755);
+    }
+  };
+
+  const makeCodexProfile = (profileDir: string, checkout: string, opts: { copied?: boolean; renderDir?: string } = {}) => {
+    const skills = path.join(profileDir, 'skills');
+    const root = path.join(skills, 'gstack');
+    const review = path.join(skills, 'gstack-review');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(review, { recursive: true });
+    fs.writeFileSync(path.join(root, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n');
+    fs.writeFileSync(path.join(root, '.source-path'), checkout + '\n');
+    if (opts.copied) {
+      fs.writeFileSync(path.join(review, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n<!-- Regenerate: bun run gen:skill-docs -->\n');
+    } else {
+      fs.symlinkSync(path.join(checkout, 'bin'), path.join(root, 'bin'));
+      fs.symlinkSync(path.join(opts.renderDir ?? path.join(checkout, 'review'), 'SKILL.md'), path.join(review, 'SKILL.md'));
+    }
+    return { skills, root };
+  };
+
+  const runUninst = (scriptPath: string, args: string[], opts: { env?: Record<string, string | undefined>; cwd?: string; input?: string } = {}) => {
+    const env: Record<string, string> = { ...process.env as Record<string, string>, HOME: home, GSTACK_STATE_ROOT: state };
+    delete env.GSTACK_HOME;
+    delete env.GSTACK_STATE_DIR;
+    delete env.CLAUDE_PLUGIN_DATA;
+    delete env.CODEX_HOME;
+    for (const [k, v] of Object.entries(opts.env ?? {})) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+    return spawnSync('bash', [scriptPath, ...args], {
+      cwd: opts.cwd ?? home,
+      env,
+      input: opts.input,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+  };
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninst-surv-')));
+    home = path.join(tmp, 'home');
+    state = path.join(home, '.gstack');
+    sharedCheckout = path.join(home, '.claude', 'skills', 'gstack');
+    fs.mkdirSync(home, { recursive: true });
+    makeMockCheckout(sharedCheckout);
+    fs.symlinkSync('gstack/review', path.join(home, '.claude', 'skills', 'review'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  for (const mode of ['--force', 'interactive'] as const) {
+    test(`shared checkout with surviving custom Codex profile refuses (exit 2) before mutating anything (${mode})`, () => {
+      const custom = path.join(tmp, 'custom-codex');
+      const { skills, root } = makeCodexProfile(custom, sharedCheckout);
+      writeRegistry([
+        ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+        ['codex', 'global', '-', skills, root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ]);
+      const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), mode === '--force' ? ['--force', '--keep-state'] : ['--keep-state'], {
+        input: mode === 'interactive' ? 'y\n' : undefined,
+      });
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain(`refusing to delete ${sharedCheckout}`);
+      expect(r.stderr).toContain(skills);
+      expect(r.stderr).toContain(`CODEX_HOME=${custom}`);
+      expect(fs.existsSync(path.join(sharedCheckout, 'SKILL.md'))).toBe(true);
+      expect(fs.lstatSync(path.join(home, '.claude/skills/review')).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(root, 'bin', 'gstack-uninstall'))).toBe(true);
+    });
+  }
+
+  test('copied surviving profile (.source-path only, no symlinks) still refuses (exit 2)', () => {
+    const custom = path.join(tmp, 'copied-codex');
+    const { skills, root } = makeCodexProfile(custom, sharedCheckout, { copied: true });
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', skills, root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain('.source-path points into');
+    expect(fs.existsSync(sharedCheckout)).toBe(true);
+  });
+
+  test('selecting the custom CODEX_HOME profile uninstalls cleanly and reconciles installs.tsv even after deleting its own checkout', () => {
+    const custom = path.join(tmp, 'custom-codex');
+    const { skills, root } = makeCodexProfile(custom, sharedCheckout);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', skills, root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state'], {
+      env: { CODEX_HOME: custom },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(sharedCheckout)).toBe(false);
+    expect(fs.existsSync(root)).toBe(false);
+    expect(readRegistry()).toEqual([]);
+  });
+
+  test('dual default + custom profiles refuse without deadlocking CODEX_HOME switch, multi-survivor move lists all profiles, and _pick_move_dest skips existing ~/gstack', () => {
+    const defProfile = path.join(home, '.codex');
+    const custom1 = path.join(tmp, 'custom-1');
+    const custom2 = path.join(tmp, 'custom-2');
+    const d = makeCodexProfile(defProfile, sharedCheckout);
+    const c1 = makeCodexProfile(custom1, sharedCheckout);
+    const c2 = makeCodexProfile(custom2, sharedCheckout);
+    fs.mkdirSync(path.join(home, 'gstack'), { recursive: true });
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', d.skills, d.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', c1.skills, c1.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', c2.skills, c2.root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).not.toContain('to uninstall that Codex profile too');
+    expect(r.stderr).toContain(`mv ${sharedCheckout} ${path.join(home, 'gstack-src')}`);
+    expect(r.stderr).toContain(`CODEX_HOME=${custom1}`);
+    expect(r.stderr).toContain(`CODEX_HOME=${custom2}`);
+    expect(fs.existsSync(sharedCheckout)).toBe(true);
+  });
+
+  test('positive control: an independent surviving Codex profile backed by a different checkout does not block uninstall and stays registered', () => {
+    const otherCheckout = path.join(tmp, 'other-gstack');
+    makeMockCheckout(otherCheckout);
+    const custom = path.join(tmp, 'indep-codex');
+    const { skills, root } = makeCodexProfile(custom, otherCheckout);
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', skills, root, otherCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(sharedCheckout)).toBe(false);
+    expect(fs.existsSync(root)).toBe(true);
+    expect(readRegistry().map(row => row[3])).toEqual([skills]);
+  });
+
+  test('surviving profile depending on ~/.gstack render (or symlinked ~/.gstack) refuses plain uninstall and succeeds with --keep-state', () => {
+    const extCheckout = path.join(tmp, 'ext-gstack');
+    makeMockCheckout(extCheckout);
+    const volState = path.join(tmp, 'vol-state');
+    const renderDir = path.join(volState, 'render/installs/codex-123');
+    fs.mkdirSync(renderDir, { recursive: true });
+    fs.writeFileSync(path.join(renderDir, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n');
+    fs.symlinkSync(volState, state);
+
+    const custom = path.join(tmp, 'state-dep-codex');
+    const { skills, root } = makeCodexProfile(custom, extCheckout, { renderDir: path.join(state, 'render/installs/codex-123') });
+    writeRegistry([
+      ['codex', 'global', '-', skills, root, extCheckout, '1.0.0', 'true', path.join(state, 'render/installs/codex-123'), '2026-01-01T00:00:00Z'],
+    ], volState);
+
+    const refused = runUninst(path.join(extCheckout, 'bin/gstack-uninstall'), ['--force'], { env: { GSTACK_STATE_ROOT: undefined } });
+    expect(refused.status, refused.stderr).toBe(2);
+    expect(refused.stderr).toContain(`refusing to delete ${state}`);
+    expect(refused.stderr).toContain('--keep-state');
+    expect(fs.lstatSync(state).isSymbolicLink()).toBe(true);
+
+    const kept = runUninst(path.join(extCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state'], { env: { GSTACK_STATE_ROOT: undefined } });
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(fs.lstatSync(state).isSymbolicLink()).toBe(true);
+  });
+
+  test('checks default ~/.gstack/installs.tsv even when GSTACK_HOME points elsewhere, and refuses deleting a clean worktree a survivor depends on', () => {
+    const altState = path.join(tmp, 'alt-state');
+    fs.mkdirSync(altState, { recursive: true });
+    const repo = path.join(tmp, 'proj-repo');
+    fs.mkdirSync(repo, { recursive: true });
+    const gitEnv = {
+      ...process.env as Record<string, string>,
+      HOME: home,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const git = (args: string[], cwd = repo) => spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', timeout: 30_000 });
+    expect(git(['init', '-q', '-b', 'main']).status).toBe(0);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'hi\n');
+    expect(git(['add', 'README.md']).status).toBe(0);
+    expect(git(['commit', '-q', '-m', 'init']).status).toBe(0);
+    const wtDir = path.join(repo, '.gstack-worktrees', 'lane-1');
+    fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+    expect(git(['worktree', 'add', '-q', '-b', 'lane-1', wtDir]).status).toBe(0);
+    makeMockCheckout(wtDir);
+    expect(git(['add', '.'], wtDir).status).toBe(0);
+    expect(git(['commit', '-q', '-m', 'gstack'], wtDir).status).toBe(0);
+
+    const custom = path.join(tmp, 'wt-codex');
+    const { skills, root } = makeCodexProfile(custom, wtDir);
+    // Registered in default ~/.gstack/installs.tsv while GSTACK_HOME points to altState.
+    writeRegistry([
+      ['codex', 'global', '-', skills, root, wtDir, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ], state);
+
+    const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force'], {
+      cwd: repo,
+      env: { GSTACK_STATE_ROOT: undefined, GSTACK_HOME: altState },
+    });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${wtDir}`);
+    expect(fs.existsSync(wtDir)).toBe(true);
+  });
+
+  test('glob metacharacters in a surviving profile path are not expanded against cwd during lexical dependency check', () => {
+    const extCheckout = path.join(tmp, 'ext-gstack');
+    makeMockCheckout(extCheckout);
+    const cwdDir = path.join(tmp, 'cwd');
+    fs.mkdirSync(path.join(cwdDir, 'gstack1'), { recursive: true });
+    // Symlink ~/.gstack -> volState so only lexical _logical_norm (not _real) catches ~/.gstack/gstack[1].
+    const volState = path.join(tmp, 'vol-state');
+    fs.mkdirSync(path.join(volState, 'gstack[1]'), { recursive: true });
+    fs.symlinkSync(volState, state);
+    const stateSub = path.join(state, 'gstack[1]');
+    writeRegistry([
+      ['codex', 'global', '-', path.join(tmp, 'c', 'skills'), stateSub, extCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ], volState);
+
+    const r = runUninst(path.join(extCheckout, 'bin/gstack-uninstall'), ['--force'], { cwd: cwdDir, env: { GSTACK_STATE_ROOT: undefined } });
+    expect(r.status, r.stderr).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${state}`);
+    expect(fs.lstatSync(state).isSymbolicLink()).toBe(true);
+  });
+
+  test.skipIf(!canRevokeReads())('unreadable installs.tsv refuses before mutation and preserves installs.tsv', () => {
+    const custom = path.join(tmp, 'unreadable-codex');
+    const { skills, root } = makeCodexProfile(custom, sharedCheckout);
+    writeRegistry([
+      ['codex', 'global', '-', skills, root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const regFile = path.join(state, 'installs.tsv');
+    const before = fs.readFileSync(regFile, 'utf8');
+    fs.chmodSync(regFile, 0o000);
+    try {
+      const r = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain('cannot read install registry');
+      expect(fs.existsSync(sharedCheckout)).toBe(true);
+    } finally {
+      fs.chmodSync(regFile, 0o600);
+    }
+    expect(fs.readFileSync(regFile, 'utf8')).toBe(before);
+  });
+
+  test('surviving Codex profile registered while interactive prompt waits refuses before deleting anything', async () => {
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    const env: Record<string, string> = { ...process.env as Record<string, string>, HOME: home, GSTACK_STATE_ROOT: state };
+    delete env.GSTACK_HOME; delete env.GSTACK_STATE_DIR; delete env.CLAUDE_PLUGIN_DATA; delete env.CODEX_HOME;
+
+    const child = spawn('bash', [path.join(sharedCheckout, 'bin/gstack-uninstall'), '--keep-state'], { cwd: home, env });
+    let stdout = '';
+    let stderr = '';
+    let answered = false;
+    child.stderr.on('data', d => { stderr += d.toString(); });
+    child.stdout.on('data', d => {
+      stdout += d.toString();
+      if (!answered && stdout.includes('Continue?')) {
+        answered = true;
+        const late = path.join(tmp, 'late-codex');
+        const { skills, root } = makeCodexProfile(late, sharedCheckout);
+        writeRegistry([
+          ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+          ['codex', 'global', '-', skills, root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+        ]);
+        child.stdin.end('y\n');
+      }
+    });
+    const code = await new Promise<number | null>(res => child.on('close', res));
+    expect(code, stderr).toBe(2);
+    expect(stderr).toContain('nothing was removed');
+    expect(fs.existsSync(path.join(sharedCheckout, 'SKILL.md'))).toBe(true);
+  });
+
+  test('serializes --force removal with the registry lock so a concurrent setup registration causes refusal before deletion', async () => {
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+    // Hold the registry lock briefly from a live child process, write a new surviving Codex row, then release.
+    const late = path.join(tmp, 'concurrent-codex');
+    const { skills, root } = makeCodexProfile(late, sharedCheckout);
+    const lockDir = path.join(state, 'installs.tsv.lock');
+    fs.mkdirSync(lockDir, { recursive: true });
+    const holder = spawn('bash', ['-c', `echo $$ > "${lockDir}/pid"; sleep 0.6`]);
+    await new Promise(r => setTimeout(r, 150));
+
+    const env: Record<string, string> = { ...process.env as Record<string, string>, HOME: home, GSTACK_STATE_ROOT: state };
+    delete env.GSTACK_HOME; delete env.GSTACK_STATE_DIR; delete env.CLAUDE_PLUGIN_DATA; delete env.CODEX_HOME;
+    const uninst = spawn('bash', [path.join(sharedCheckout, 'bin/gstack-uninstall'), '--force', '--keep-state'], { cwd: home, env });
+    const uninstDone = new Promise<number | null>(res => uninst.on('close', res));
+    let stderr = '';
+    uninst.stderr.on('data', d => { stderr += d.toString(); });
+
+    await new Promise<void>(res => holder.on('close', () => {
+      writeRegistry([
+        ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+        ['codex', 'global', '-', skills, root, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ]);
+      fs.rmSync(lockDir, { recursive: true, force: true });
+      res();
+    }));
+
+    const code = await uninstDone;
+    expect(code, stderr).toBe(2);
+    expect(stderr).toContain(`refusing to delete ${sharedCheckout}`);
+    expect(fs.existsSync(path.join(sharedCheckout, 'SKILL.md'))).toBe(true);
+  });
+
+  test('openclaw harness unregister inside the registry lock window completes immediately and removes its registry row', () => {
+    const extCheckout = path.join(tmp, 'ext-gstack');
+    makeMockCheckout(extCheckout);
+    const ocDest = path.join(tmp, 'openclaw', 'skills');
+    const ocFile = path.join(ocDest, 'gstack', 'SKILL.md');
+    fs.mkdirSync(path.dirname(ocFile), { recursive: true });
+    const body = 'hello openclaw\n';
+    fs.writeFileSync(ocFile, body);
+    const sha = spawnSync('sha256sum', [ocFile], { encoding: 'utf8', timeout: 10_000 }).stdout.trim().split(/\s+/)[0];
+
+    fs.mkdirSync(path.join(state, 'harness'), { recursive: true });
+    fs.writeFileSync(
+      path.join(state, 'harness', 'openclaw.ledger'),
+      [
+        'meta\ttarget\topenclaw',
+        `meta\tdest\t${ocDest}`,
+        `file\t${sha}\t${ocFile}`,
+        `dir\t-\t${path.join(ocDest, 'gstack')}`,
+      ].join('\n') + '\n',
+    );
+    writeRegistry([
+      ['openclaw', 'global', '-', ocDest, extCheckout, extCheckout, '1.0.0', '-', '-', '2026-01-01T00:00:00Z'],
+    ]);
+
+    const t0 = Date.now();
+    const r = runUninst(path.join(extCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    const elapsedMs = Date.now() - t0;
+    expect(r.status, r.stderr).toBe(0);
+    expect(elapsedMs).toBeLessThan(8_000);
+    expect(r.stderr).not.toContain('locked by another setup');
+    expect(fs.existsSync(ocFile)).toBe(false);
+    expect(fs.existsSync(path.join(state, 'harness', 'openclaw.ledger'))).toBe(false);
+    expect(readRegistry()).toEqual([]);
   });
 });
 

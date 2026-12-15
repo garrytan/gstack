@@ -5,9 +5,9 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canRevokeWrites } from './helpers/fs-caps';
+import { canRevokeReads, canRevokeWrites } from './helpers/fs-caps';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, registryRows, ROOT, runSetup, setVersion, tree } from './helpers/install-fixture';
 
 afterEach(cleanupFixtures);
@@ -576,4 +576,244 @@ gstack_install_registry_rows | wc -l`;
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('contains a tab or newline');
   });
+
+  test('gstack_install_setup_command formats vendored, project-local, custom, trailing-slash, and non-skills rows cleanly', () => {
+    const f = makeFixture();
+    const home = f.home;
+    const projSrc = join(f.dir, 'my proj/.claude/skills/gstack');
+    const globalSrc = join(home, '.claude/skills/gstack');
+    const customProfile = join(f.dir, 'custom $profile');
+    const runFmt = (args: string[], codexHome?: string) => {
+      const env: Record<string, string> = { HOME: home };
+      if (codexHome !== undefined) env.CODEX_HOME = codexHome;
+      const quoted = args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ');
+      const script = `${codexHome === undefined ? 'unset CODEX_HOME; ' : ''}. "${helper}"; gstack_install_setup_command ${quoted}`;
+      const r = bash(script, env);
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+
+    expect(runFmt([projSrc, 'codex', 'global', join(home, '.codex/skills')])).toBe(
+      `cd ${f.dir}/my\\ proj/.claude/skills/gstack && ./setup --host codex --global`,
+    );
+    expect(runFmt([projSrc, 'codex', 'project', join(f.dir, 'my proj/.agents/skills')], customProfile)).toBe(
+      `cd ${f.dir}/my\\ proj/.claude/skills/gstack && ./setup --host codex`,
+    );
+    expect(runFmt([globalSrc, 'codex', 'global', `${customProfile}/skills/`])).toBe(
+      `cd ${globalSrc} && CODEX_HOME=${f.dir}/custom\\ \\$profile ./setup --host codex --global`,
+    );
+    expect(runFmt([globalSrc, 'codex', 'global', join(home, '.codex/skills')])).toBe(
+      `cd ${globalSrc} && ./setup --host codex`,
+    );
+    expect(runFmt([globalSrc, 'codex', 'global', join(home, '.codex/skills')], customProfile)).toBe(
+      `cd ${globalSrc} && CODEX_HOME=${join(home, '.codex')} ./setup --host codex --global`,
+    );
+    expect(runFmt([globalSrc, 'codex', 'global', join(f.dir, 'weird/custom')])).toBe(
+      `cd ${globalSrc} && ./setup --host codex`,
+    );
+    expect(runFmt([projSrc, 'factory', 'global', join(home, '.factory/skills')])).toBe(
+      `cd ${f.dir}/my\\ proj/.claude/skills/gstack && ./setup --host factory`,
+    );
+  });
+
+  test.skipIf(!canRevokeReads())('gstack_install_registry_rows and reconcile fail closed on an unreadable installs.tsv without overwriting it', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const reg = join(state, 'installs.tsv');
+    mkdirSync(state, { recursive: true });
+    const content = `codex\tglobal\t-\t${f.dir}/c/skills\t${f.dir}/c/skills/gstack\t${f.dir}/src\t1.0\ttrue\tcommitted\t2026-01-01T00:00:00Z\n`;
+    writeFileSync(reg, content, { mode: 0o600 });
+    chmodSync(reg, 0o000);
+    try {
+      const rRows = bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_rows`);
+      expect(rRows.status).not.toBe(0);
+      const rRec = bash(`. "${helper}"; GSTACK_STATE_ROOT="${state}"; gstack_install_registry_reconcile`);
+      expect(rRec.status).not.toBe(0);
+    } finally {
+      chmodSync(reg, 0o600);
+    }
+    expect(readFileSync(reg, 'utf8')).toBe(content);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall safety and gstack-config apply hints', () => {
+  const countBrokenSymlinks = (dir: string): number => {
+    let broken = 0;
+    const walk = (cur: string) => {
+      for (const entry of readdirSync(cur)) {
+        const full = join(cur, entry);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) {
+          if (!existsSync(full)) broken += 1;
+        } else if (st.isDirectory()) {
+          walk(full);
+        }
+      }
+    };
+    if (existsSync(dir)) walk(dir);
+    return broken;
+  };
+
+  const makeCleanPushedGitCheckout = (src: string, f: { dir: string; env: Record<string, string> }) => {
+    const origin = join(f.dir, 'origin.git');
+    const gitEnv = {
+      ...f.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    expect(spawnSync('git', ['init', '-q', '--bare', origin], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['init', '-q', '-b', 'main', src], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'add', '.'], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'commit', '-q', '-m', 'seed'], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'remote', 'add', 'origin', origin], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['-C', src, 'push', '-q', '-u', 'origin', 'main'], { env: gitEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+  };
+
+  test('shared checkout under ~/.claude/skills/gstack refuses uninstall when a custom Codex profile survives, and reconciles installs.tsv once uninstalled with CODEX_HOME', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const customCodex = join(f.dir, 'custom-codex');
+    const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    makeCleanPushedGitCheckout(src, f);
+
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'claude'], { env: stateEnv }).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { ...stateEnv, CODEX_HOME: customCodex } }).status).toBe(0);
+
+    const baseEnv: Record<string, string> = { ...f.env, ...stateEnv };
+    delete baseEnv.CODEX_HOME;
+
+    const refused = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--keep-state'], {
+      cwd: f.home,
+      env: baseEnv,
+      input: 'y\n',
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(refused.status, refused.stderr).toBe(2);
+    expect(refused.stderr).toContain(`refusing to delete ${src}`);
+    expect(refused.stderr).toContain(join(customCodex, 'skills'));
+    expect(refused.stderr).toContain(`CODEX_HOME=${customCodex}`);
+    expect(existsSync(join(src, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(customCodex, 'skills/gstack/SKILL.md'))).toBe(true);
+    expect(countBrokenSymlinks(join(customCodex, 'skills'))).toBe(0);
+
+    const cleaned = spawnSync('bash', [join(src, 'bin/gstack-uninstall'), '--force', '--keep-state'], {
+      cwd: f.home,
+      env: { ...baseEnv, CODEX_HOME: customCodex },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cleaned.status, cleaned.stderr).toBe(0);
+    expect(existsSync(src)).toBe(false);
+    expect(existsSync(join(customCodex, 'skills/gstack'))).toBe(false);
+    expect(registryRows({ ...f, home: f.home }, join(state, 'installs.tsv'))).toEqual([]);
+  }, 120_000);
+
+  test('gstack-config set skill_includes prints a profile-scoped command that updates only the named custom CODEX_HOME under unset or different ambient CODEX_HOME', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const customCodex = join(f.dir, 'custom $profile');
+    const otherCodex = join(f.dir, 'other-codex');
+    const src = makeSource(f, join(f.dir, 'gstack src'));
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { ...stateEnv, CODEX_HOME: customCodex } }).status).toBe(0);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro'))).toBe(false);
+
+    const runCfgAndApply = (ambientCodex?: string) => {
+      const env: Record<string, string> = { ...f.env, ...stateEnv };
+      if (ambientCodex === undefined) delete env.CODEX_HOME;
+      else env.CODEX_HOME = ambientCodex;
+      const cfg = spawnSync('bash', [join(src, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+        cwd: f.home,
+        env,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(cfg.status, cfg.stderr).toBe(0);
+      const prefix = `  apply to codex (${join(customCodex, 'skills')}): `;
+      const applyLine = cfg.stdout.split('\n').find(line => line.startsWith(prefix));
+      expect(applyLine, cfg.stdout).toBeDefined();
+      const applyCmd = applyLine!.slice(prefix.length);
+      expect(applyCmd).toContain('CODEX_HOME=');
+      expect(applyCmd).toContain('--global');
+      const applied = spawnSync('bash', ['-c', applyCmd], {
+        cwd: f.home,
+        env,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    };
+
+    runCfgAndApply(undefined);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(f.home, '.codex/skills'))).toBe(false);
+
+    runCfgAndApply(otherCodex);
+    expect(existsSync(join(customCodex, 'skills/gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(otherCodex, 'skills'))).toBe(false);
+    expect(existsSync(join(f.home, '.codex/skills'))).toBe(false);
+  }, 180_000);
+
+  test('gstack-config preserves project-local Codex scope, pins default ~/.codex when ambient CODEX_HOME differs, and handles symlinked project entries safely', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    const otherCodex = join(f.dir, 'other-codex');
+    const sharedSrc = makeSource(f, join(f.dir, 'shared-src'));
+    const proj = join(f.dir, 'my-proj');
+    mkdirSync(join(proj, '.claude/skills'), { recursive: true });
+    symlinkSync(sharedSrc, join(proj, '.claude/skills/gstack'), 'dir');
+
+    const stateEnv = { GSTACK_STATE_ROOT: state };
+    expect(runSetup(f, join(sharedSrc, 'setup'), ['--host', 'codex'], { env: stateEnv }).status).toBe(0);
+    expect(runSetup(f, join(proj, '.claude/skills/gstack/setup'), ['--host', 'codex'], { env: stateEnv }).status).toBe(0);
+
+    const cfgEnv: Record<string, string> = { ...f.env, ...stateEnv, CODEX_HOME: otherCodex };
+    const cfg = spawnSync('bash', [join(sharedSrc, 'bin/gstack-config'), 'set', 'skill_includes', 'retro'], {
+      cwd: f.home,
+      env: cfgEnv,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfg.status, cfg.stderr).toBe(0);
+
+    const projPrefix = `  apply to codex (${join(proj, '.agents/skills')}): `;
+    const defPrefix = `  apply to codex (${join(f.home, '.codex/skills')}): `;
+    const projLine = cfg.stdout.split('\n').find(l => l.startsWith(projPrefix));
+    const defLine = cfg.stdout.split('\n').find(l => l.startsWith(defPrefix));
+    expect(projLine, cfg.stdout).toBeDefined();
+    expect(defLine, cfg.stdout).toBeDefined();
+
+    const projCmd = projLine!.slice(projPrefix.length);
+    const defCmd = defLine!.slice(defPrefix.length);
+    expect(projCmd).toContain(join(proj, '.claude/skills/gstack'));
+    expect(projCmd).not.toContain('--global');
+    expect(projCmd).not.toContain('CODEX_HOME=');
+    expect(defCmd).toContain(`CODEX_HOME=${join(f.home, '.codex')}`);
+    expect(defCmd).toContain('--global');
+
+    expect(spawnSync('bash', ['-c', projCmd], { cwd: f.home, env: cfgEnv, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    expect(spawnSync('bash', ['-c', defCmd], { cwd: f.home, env: cfgEnv, encoding: 'utf8', timeout: 60_000 }).status).toBe(0);
+    expect(existsSync(join(proj, '.agents/skills/gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(f.home, '.codex/skills/gstack-retro/SKILL.md'))).toBe(true);
+    expect(existsSync(join(otherCodex, 'skills'))).toBe(false);
+
+    // Removing the symlinked project checkout entry must decline to emit a global command.
+    rmSync(join(proj, '.claude/skills/gstack'));
+    const cfgMissing = spawnSync('bash', [join(sharedSrc, 'bin/gstack-config'), 'set', 'skill_includes', 'qa'], {
+      cwd: f.home,
+      env: cfgEnv,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cfgMissing.status, cfgMissing.stderr).toBe(0);
+    const missingLine = cfgMissing.stdout.split('\n').find(l => l.startsWith(projPrefix));
+    expect(missingLine, cfgMissing.stdout).toContain('project checkout entry is missing');
+    expect(missingLine!).not.toContain(`cd ${sharedSrc}`);
+  }, 180_000);
 });
