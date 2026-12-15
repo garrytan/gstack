@@ -378,7 +378,7 @@ export function buildAsideMeasureScript(url: string, opts: AsideMeasureScriptOpt
       '        console.log("MEASURE_HOVER_ERR " + Buffer.from("hover #" + ord + ": " + String(e && e.message || e), "utf8").toString("base64"));',
       '      }',
       '    }',
-      '    await pg.mouse.move(2, 2).catch(() => {});',
+      '    if (pg.mouse && typeof pg.mouse.move === "function") await pg.mouse.move(2, 2).catch(() => {});',
       '    await pg.evaluate(' + asEvaluateFn(buildCleanupHoverTagsScript()) + ');',
       '    console.log("MEASURE_HOVER_META " + Buffer.from(JSON.stringify(hoverMeta), "utf8").toString("base64"));',
       '  }',

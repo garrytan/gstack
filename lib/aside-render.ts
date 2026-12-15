@@ -413,9 +413,10 @@ async function asideRender(spec: RenderSpec): Promise<RenderResult> {
     if (!stdout.split('\n').some((l) => l.trim() === RENDER_SENTINEL)) {
       const lines = stdout.split('\n').map((l) => l.trim()).filter(Boolean);
       const isControl = (l: string) => /^(?:ARTIFACT \d+ |EVAL \d+ |PAGE_ERRORS=)/.test(l);
-      const errLine = lines.find((l) => !isControl(l) && /_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(l))
-        ?? lines.find((l) => /^(\[error|Error:|\w*Error:)/.test(l))
-        ?? stdout.trim().split('\n').slice(-3).join(' | ');
+      const nonControl = lines.filter((l) => !isControl(l));
+      const errLine = nonControl.find((l) => /_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(l))
+        ?? nonControl.find((l) => /^(\[error|Error:|\w*Error:)/.test(l))
+        ?? nonControl.slice(-3).join(' | ');
       return { ok: false, outputs: [], evals, stdout, error: `render script did not finish: ${errLine || 'no output'} (GSTACK_SKIP_ASIDE=1 forces gstack's own browser)` };
     }
     // Control lines are ours alone (every artifact and eval is one base64 token,
@@ -774,7 +775,7 @@ export function pickEngine(fresh = false, deps: { probe?: () => AsideProbe; reso
  * gstack's own browser when that is built, and the choice sticks for the rest
  * of the process. A script-level failure (the page itself) is NOT retried.
  */
-export async function render(spec: RenderSpec): Promise<RenderResult> {
+export async function render(spec: RenderSpec, deps: { resolveBin?: () => string | null } = {}): Promise<RenderResult> {
   const c = pickEngine();
   if (c.engine === 'aside') {
     const r = await renderWithAside(spec);
@@ -784,12 +785,16 @@ export async function render(spec: RenderSpec): Promise<RenderResult> {
     // blocked raw CDP with "Browser protocol methods are private"). A page
     // failure is the page's, on either engine.
     if (!r.ok && /^aside repl did not run: (?!timed out)|_sendToTarget|Browser protocol methods are private|openTab is not defined/.test(r.error ?? '')) {
-      const bin = resolveBrowseBin();
+      const bin = (deps.resolveBin ?? resolveBrowseBin)();
       if (bin) {
         chosen = { engine: 'browse', bin };
         const fb = await renderWithBrowse(spec, bin);
         return { ...fb, stdout: `[aside unavailable mid-run: ${r.error}] retried on gstack's own browser\n${fb.stdout}` };
       }
+      const detail = r.error ?? 'Aside unavailable mid-run';
+      const error = `${NO_BROWSER}: ${NO_BROWSER_HELP} (ASIDE_NOT_RUNNING: ${detail})`;
+      chosen = { engine: null, probe: { ok: false, reason: 'ASIDE_NOT_RUNNING', detail }, error };
+      return { ok: false, outputs: [], evals: r.evals, stdout: r.stdout, error };
     }
     return r;
   }

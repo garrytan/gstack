@@ -233,7 +233,7 @@ console.log("GSTACK_STEP_OK");
 '
 ```
 
-A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`. Note: `pg.console.logs()` spans navigations, while `window.__gstackErrs` captures uncaught JS exceptions only on the hooked document (a full-page navigation clears it; use the fallback browser for first-parse or cross-navigation uncaught-exception capture).
+A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`. Note: `pg.console.logs()` captures `console.error` on the current document and `window.__gstackErrs` captures post-commit uncaught exceptions on the hooked document (a full-page navigation clears prior logs and listeners; use the fallback browser for first-parse or cross-navigation error capture).
 
 **Annotated screenshot (ref labels drawn on the page):**
 

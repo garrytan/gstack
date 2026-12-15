@@ -422,7 +422,8 @@ else if (job.fn === 'renderWithAside') out = await M.renderWithAside(job.spec);
 else if (job.fn === 'render') {
   if (job.primeAside) M.pickEngine(true, { probe: () => ({ ok: true, version: 'fake-aside' }) });
   const results = [];
-  for (let i = 0; i < (job.repeat ?? 1); i++) results.push(await M.render(job.spec));
+  const renderDeps = job.noBrowse ? { resolveBin: () => null } : {};
+  for (let i = 0; i < (job.repeat ?? 1); i++) results.push(await M.render(job.spec, renderDeps));
   out = { results, chosenAfter: M.pickEngine() };
 }
 // Exit explicitly: runProc leaves its giveUp/exit-code timers armed after a render, which keeps this process alive for up to timeoutMs + 20s.
@@ -1109,11 +1110,11 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
   type Out = { results: RenderResult[]; chosenAfter: EngineChoice };
   const spec: RenderSpec = { file: doc, steps: [{ kind: 'pdf', out: pdfOut }], timeoutMs: 20_000 };
   /** Prime the engine cache to Aside inside the driver, then render with the given fake `aside` (null = none on PATH) and the fake browse reachable via GSTACK_BROWSE_BIN. */
-  const run = (asideRepl: string | null, s: RenderSpec = spec, repeat = 1, env: Record<string, string> = {}): Out => {
+  const run = (asideRepl: string | null, s: RenderSpec = spec, repeat = 1, env: Record<string, string> = {}, noBrowse = false): Out => {
     fs.rmSync(browseLog, { force: true }); fs.rmSync(`${browseLog}.payloads`, { force: true });
     fs.rmSync(path.join(tmp, 'out'), { recursive: true, force: true });
     if (asideRepl === null) fs.rmSync(path.join(asideBin, 'aside'), { force: true }); else writeFakeAside(asideBin, { repl: asideRepl });
-    return runDriver<Out>(driver, { fn: 'render', primeAside: true, repeat, spec: s }, { binDir: asideBin, env: { GSTACK_BROWSE_BIN: fakeBrowse, ...env } });
+    return runDriver<Out>(driver, { fn: 'render', primeAside: true, repeat, spec: s, noBrowse }, { binDir: asideBin, env: { GSTACK_BROWSE_BIN: fakeBrowse, ...env } });
   };
 
   test('Aside chosen but its CLI cannot start → retried once on gstack\'s own browser, and browse stays chosen afterwards', () => {
@@ -1175,16 +1176,25 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
       expect(benign.stdout, label).toContain(expected);
       expect(benignChosen.engine, label).toBe('browse');
     }
-    // Control lines (EVAL / PAGE_ERRORS) mentioning private-CDP text never spoof fallback on a real page error.
+    // Control lines (EVAL / PAGE_ERRORS) mentioning private-CDP text never spoof fallback, with or without an [error prefix.
     for (const spoofCmd of [
       `echo 'PAGE_ERRORS=["Browser protocol methods are private."]'; echo '[error boom]'`,
       `echo 'EVAL 0 Browser protocol methods are private.'; echo '[error boom]'`,
+      `echo 'PAGE_ERRORS=["Browser protocol methods are private."]'; echo 'unexpected exit'`,
+      `echo 'EVAL 0 Browser protocol methods are private.'; echo 'unexpected exit'`,
     ]) {
       const { results: [spoof], chosenAfter: spoofChosen } = run(spoofCmd);
       expect(spoof.ok).toBe(false);
       expect(spoof.engine).toBe('aside');
       expect(spoofChosen.engine).toBe('aside');
     }
+    // When Aside hits private-CDP and no browse binary is available, render() returns NO_BROWSER and updates chosen to engine: null.
+    const { results: [noBin], chosenAfter: noBinChosen } = run(`echo 'Error: Browser protocol methods are private.'`, spec, 1, {}, true);
+    expect(noBin.ok).toBe(false);
+    expect(noBin.engine).toBeUndefined();
+    expect(noBin.error?.startsWith(`${NO_BROWSER}:`)).toBe(true);
+    expect(noBin.error).toContain('Browser protocol methods are private.');
+    expect(noBinChosen.engine).toBeNull();
   });
 
   test('an Aside script that times out was already navigating → NOT retried (the page\'s failure), Aside stays chosen', () => {

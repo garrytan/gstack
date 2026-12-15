@@ -912,6 +912,107 @@ describe('site measurement URL safety, engine selection, and mocked browser runs
     expect(asideExplicitPriv.error).toContain('Browser protocol methods are private');
     expect(asideExplicitPriv.error).toContain('--engine browse --browse-bin "$B"');
 
+    // 7e. buildAsideMeasureScript executes end-to-end against Playwright-only pg stubs (no _sendToTarget), and degrades cleanly when pg.mouse is absent
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const runGeneratedScript = async (withMouse: boolean) => {
+      const generated = buildAsideMeasureScript('https://example.com/', { settleMs: 0 });
+      const events: string[] = [];
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...args: unknown[]) => { logs.push(args.map(String).join(' ')); };
+      try {
+        const pg: Record<string, unknown> = {
+          setViewportSize: async (s: { width: number; height: number }) => { events.push(`vp:${s.width}x${s.height}`); },
+          goto: async () => { events.push('goto'); },
+          url: () => 'https://example.com/',
+          evaluate: async (fn: Function) => {
+            const src = fn.toString();
+            if (src.includes('data-gstack-measure-hover="') && src.includes('getComputedStyle')) {
+              return JSON.stringify({ color: 'rgb(255,255,255)', backgroundColor: 'rgb(0,0,0)', borderColor: '', boxShadow: 'none', transform: 'none', opacity: '1', outlineColor: '', textDecoration: 'none' });
+            }
+            if (src.includes('removeAttribute')) return '';
+            if (src.includes('data-gstack-measure-hover')) {
+              return JSON.stringify([{ index: 1, tag: 'button', label: 'Go', transition: 'all 0.1s', rect: { x: 20, y: 20, w: 80, h: 30 } }]);
+            }
+            if (src.includes('(fallback)')) return 900;
+            if (src.includes('window.scrollTo') || src.includes('document.fonts.ready') || src.includes('consent')) return '';
+            return JSON.stringify({ title: 'Stub Page', url: 'https://example.com/' });
+          },
+          screenshot: async () => viewportPng,
+        };
+        if (withMouse) {
+          pg.mouse = { move: async (x: number, y: number) => { events.push(`move:${x},${y}`); } };
+        }
+        await new AsyncFunction('openTab', 'closeTab', generated)(
+          async () => pg,
+          async () => { events.push('close'); },
+        );
+      } finally {
+        console.log = origLog;
+      }
+      return { events, stdout: logs.join('\n') };
+    };
+    const stubFull = await runGeneratedScript(true);
+    expect(stubFull.events).toContain('vp:1440x900');
+    expect(stubFull.events).toContain('vp:390x844');
+    expect(stubFull.events).toContain('move:2,2');
+    expect(stubFull.events).toContain('move:60,35');
+    expect(stubFull.events.at(-1)).toBe('close');
+    const parsedStubFull = parseAsideMeasureOutput(stubFull.stdout);
+    expect(parsedStubFull.ok).toBe(true);
+    expect(parsedStubFull.hoverMeta).toHaveLength(1);
+
+    const stubNoMouse = await runGeneratedScript(false);
+    expect(stubNoMouse.events.at(-1)).toBe('close');
+    const parsedStubNoMouse = parseAsideMeasureOutput(stubNoMouse.stdout);
+    expect(parsedStubNoMouse.ok).toBe(true);
+    expect(parsedStubNoMouse.hoverWarnings.length).toBeGreaterThan(0);
+
+    // 7f. Older Aside lacking pg.setViewportSize triggers browse fallback under --engine auto and retry hint under --engine aside
+    const oldAsideErr = '[error] TypeError: pg.setViewportSize is not a function\n';
+    const oldAsideAuto = await measureSite('https://example.com', path.join(tmpRoot, 'old-aside-auto'), { settleMs: 0, mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.25.0' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 0, stdout: oldAsideErr, stderr: '' }),
+      runBrowse: async (_bin, args) => {
+        if (args[0] === 'newtab') return { code: 0, stdout: '{"tabId":14}\n', stderr: '' };
+        if (args[0] === 'js' && args[1] === 'location.href') return { code: 0, stdout: 'https://example.com/\n', stderr: '' };
+        if (args[0] === 'js' && args[1].includes('scrollHeight')) return { code: 0, stdout: '900\n', stderr: '' };
+        if (args[0] === 'screenshot') { fs.writeFileSync(args[1], viewportPng); return { code: 0, stdout: 'ok', stderr: '' }; }
+        if (args[0] === 'eval' && args.includes('--out')) {
+          fs.writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify({ title: 'Fallback OK', url: 'https://example.com/' }), 'utf8');
+          return { code: 0, stdout: 'written', stderr: '' };
+        }
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+    });
+    expect(oldAsideAuto.ok).toBe(true);
+    expect(oldAsideAuto.engine).toBe('browse');
+    const oldAsideExplicit = await measureSite('https://example.com', path.join(tmpRoot, 'old-aside-explicit'), { settleMs: 0, engine: 'aside', mobile: false, hover: false }, {
+      probeAside: () => ({ ok: true, version: '1.25.0' }),
+      resolveBrowseBin: () => '/fake/browse',
+      runAside: async () => ({ code: 0, stdout: oldAsideErr, stderr: '' }),
+    });
+    expect(oldAsideExplicit.ok).toBe(false);
+    expect(oldAsideExplicit.error).toContain('--engine browse --browse-bin "$B"');
+
+    // 7g. TimeoutError mentioning a URL path containing _sendToTarget never triggers browse fallback or private-CDP retry hint
+    let timeoutBrowseCalled = false;
+    const timeoutStdout = '[error] TimeoutError: page.goto: Timeout 30000ms exceeded. Call log: navigating to "https://example.com/docs/_sendToTarget"\n';
+    for (const engine of ['auto', 'aside'] as const) {
+      const tRes = await measureSite('https://example.com/docs/_sendToTarget', path.join(tmpRoot, 'timeout-url-' + engine), { settleMs: 0, engine, mobile: false, hover: false }, {
+        probeAside: () => ({ ok: true, version: '1.26.1107.24' }),
+        resolveBrowseBin: () => '/fake/browse',
+        runAside: async () => ({ code: 0, stdout: timeoutStdout, stderr: '' }),
+        runBrowse: async () => { timeoutBrowseCalled = true; return { code: 0, stdout: '', stderr: '' }; },
+      });
+      expect(tRes.ok).toBe(false);
+      expect(tRes.engine).toBe('aside');
+      expect(tRes.error).toContain('TimeoutError');
+      expect(tRes.error).not.toContain('--engine browse --browse-bin "$B"');
+    }
+    expect(timeoutBrowseCalled).toBe(false);
+
     // 8. image refuses overwriting its own input grid.png
     const selfDir = path.join(tmpRoot, 'self-grid');
     fs.mkdirSync(selfDir, { recursive: true });
