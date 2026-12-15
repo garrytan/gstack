@@ -340,7 +340,7 @@ describe('generated /review docs, checklist, and Gemini overlay carry pre-clean 
       expect(doc, label).toContain('widened guards');
       expect(doc, label).toContain('concrete bugs only');
       expect(doc, label).toContain('1 shell call before reading diff/code');
-      expect(doc, label).toContain('skip `STOP` reads; run Step 2(checklist),Step 3(diff),Step 4(review,focus hints)');
+      expect(doc, label).toContain('skip `STOP` reads;use Step 1 `ACTIVE_CHECKLIST`,Step 3(diff),Step 4(review,focus hints)');
       expect(doc, label).toContain('gstack-review-precision gate --repo . [--read-only] --format text');
       expect(doc, label).toContain(`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>`);
       expect(doc, label).toContain('--findings');
@@ -349,7 +349,7 @@ describe('generated /review docs, checklist, and Gemini overlay carry pre-clean 
       // Unconditional contributor-mode detection precedes the default inline branch
       expect(doc.indexOf('gstack-contributor-mode detect'), label).toBeLessThan(doc.indexOf('**Default inline**'));
       // Read-only vs Interactive split and complete confidence rubric stay explicit
-      expect(doc, label).toContain('Read-only: report/stop. Interactive: 4.7–4.8');
+      expect(doc, label).toContain('Read-only: report/stop. Interactive: Step 4.7/Step 4.8');
       expect(doc, label).toContain('5-6 med');
       expect(doc, label).toContain('path:line - bug');
     }
@@ -635,7 +635,7 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
     const geminiAudit = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8');
 
     for (const [label, doc] of [['claude', claudeSkill], ['gemini', geminiSkill]] as const) {
-      expect(doc, label).toContain('skip `STOP` reads; run Step 2(checklist),Step 3(diff),Step 4(review,focus hints)');
+      expect(doc, label).toContain('skip `STOP` reads;use Step 1 `ACTIVE_CHECKLIST`,Step 3(diff),Step 4(review,focus hints)');
       expect(doc, label).toContain('`EDGE-CASE AUDIT (inline):`(net-new)');
       expect(doc, label).toContain('inline:skip unless ready/unverified/fail');
       expect(doc, label).toContain('> **STOP.** Before 4.8 non-inline, Read');
