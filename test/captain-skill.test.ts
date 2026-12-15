@@ -8,7 +8,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { runGeneration } from '../scripts/gen-skill-docs';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -281,11 +283,24 @@ describe('/captain skill', () => {
 
   const normalizeWhitespace = (s: string) => s.replace(/\s+/g, ' ').trim();
   const countSubstring = (haystack: string, needle: string) => haystack.split(needle).length - 1;
-  const CODEX_CAPTAIN_PATH = path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'SKILL.md');
 
   function readRequiredFile(filePath: string): string {
     if (!fs.existsSync(filePath)) throw new Error(`Missing required generated file: ${filePath} (run: bun run gen:skill-docs --host all)`);
     return fs.readFileSync(filePath, 'utf8');
+  }
+
+  let codexCaptainSkillPromise: Promise<string> | null = null;
+  function renderCodexCaptainSkill(): Promise<string> {
+    return (codexCaptainSkillPromise ??= (async () => {
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-captain-codex-'));
+      try {
+        const result = await runGeneration({ host: 'codex', outputRoot: scratch, contentLinkRoot: null });
+        if (result.exitCode !== 0) throw new Error(`Codex generation failed (exit ${result.exitCode})`);
+        return readRequiredFile(path.join(scratch, '.agents', 'skills', 'gstack-captain', 'SKILL.md'));
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    })());
   }
 
   function assertPreIdleSurface(surface: PreIdleSurface, fullDocText: string): void {
@@ -308,21 +323,22 @@ describe('/captain skill', () => {
     expect(normalizeWhitespace(block), surface.label).toBe(normalizeWhitespace(surface.expected));
   }
 
-  test('pins unique, exact normalized pre-idle guidance across canonical doc, templates, and generated Claude + Codex skills', () => {
+  test('pins unique, exact normalized pre-idle guidance across canonical doc, templates, and generated Claude + Codex skills', async () => {
     assertPreIdleSurface(PRE_IDLE_SURFACES.captainDoc, read('crew/docs/captain.md'));
     assertPreIdleSurface(PRE_IDLE_SURFACES.crew, read('captain/templates/CREW.md'));
     assertPreIdleSurface(PRE_IDLE_SURFACES.report, read('captain/templates/report.md'));
     assertPreIdleSurface(PRE_IDLE_SURFACES.skillTmpl, tmpl);
     assertPreIdleSurface(PRE_IDLE_SURFACES.skillClaude, skill);
-    assertPreIdleSurface(PRE_IDLE_SURFACES.skillCodex, readRequiredFile(CODEX_CAPTAIN_PATH));
-  });
+    assertPreIdleSurface(PRE_IDLE_SURFACES.skillCodex, await renderCodexCaptainSkill());
+  }, 30_000);
 
-  test('rejects out-of-block duplicate or contradictory guidance across full documents and fails on missing Codex copy', () => {
+  test('rejects out-of-block duplicate or contradictory guidance across full documents and fails on missing Codex copy', async () => {
+    const codexSkill = await renderCodexCaptainSkill();
     expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.crew, read('captain/templates/CREW.md') + '\nBefore going idle on unfinished work, do not keep the existing resumer and trigger.\n')).toThrow('expected 1 "Before going idle" location, found 2');
     expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.crew, read('captain/templates/CREW.md') + '\nNote: do not keep the existing resumer.\n')).toThrow('stray pre-idle cue "existing resumer"');
     expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.report, read('captain/templates/report.md') + '\nSafe work remaining: <task>\n')).toThrow('stray pre-idle cue "safe work remaining:"');
-    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.skillCodex, readRequiredFile(CODEX_CAPTAIN_PATH) + '\nTrigger automatic wakes.\n')).toThrow('stray pre-idle cue "automatic wakes"');
+    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.skillCodex, codexSkill + '\nTrigger automatic wakes.\n')).toThrow('stray pre-idle cue "automatic wakes"');
     expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.captainDoc, read('crew/docs/captain.md') + '\nBefore going idle, invent facts.\n')).toThrow('expected 1 "Before going idle" location, found 2');
-    expect(() => readRequiredFile(path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'MISSING-SKILL.md'))).toThrow('Missing required generated file');
-  });
+    expect(() => readRequiredFile(path.join(os.tmpdir(), 'gstack-captain-codex-missing', '.agents', 'skills', 'gstack-captain', 'SKILL.md'))).toThrow('Missing required generated file');
+  }, 30_000);
 });
