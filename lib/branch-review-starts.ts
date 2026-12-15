@@ -846,6 +846,52 @@ export type OpenPrHistoryLookup =
       hasStopMark?: boolean;
     };
 
+function parsePrListNumbers(stdout: string, includeAllStates: boolean): { ok: true; nums: string[] } | { ok: false; error: string } {
+  const lines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return { ok: true, nums: [] };
+  if (!includeAllStates) {
+    const first = lines[0]!;
+    if (!/^\d+$/.test(first)) return { ok: false, error: `gh pr list returned invalid PR number: ${first.slice(0, 40)}` };
+    return { ok: true, nums: [first] };
+  }
+  const seen = new Set<string>();
+  const nums: string[] = [];
+  for (const line of lines) {
+    const m = /^(\d+)(?:\s+(?:OPEN|CLOSED|MERGED))?$/i.exec(line);
+    if (!m) return { ok: false, error: `gh pr list returned invalid PR number: ${line.slice(0, 40)}` };
+    const n = m[1]!;
+    if (!seen.has(n)) {
+      seen.add(n);
+      nums.push(n);
+      if (nums.length >= 20) break;
+    }
+  }
+  return { ok: true, nums };
+}
+
+function combineHostedPrBodies(bodies: readonly string[]): string {
+  if (bodies.length <= 1) return bodies[0] ?? '';
+  const allRuns: ReturnType<typeof receiptRuns> = [];
+  const seenRunKeys = new Set<string>();
+  let primaryBody = bodies[0]!;
+  for (const b of bodies) {
+    if (extractReceipt(b).receipt && !extractReceipt(primaryBody).receipt) primaryBody = b;
+    for (const r of receiptRuns(b)) {
+      const key = JSON.stringify([r.run ?? '', r.head, r.mark ?? '', r.status ?? '', r.review_loop ?? null]);
+      if (!seenRunKeys.has(key)) {
+        seenRunKeys.add(key);
+        allRuns.push(r);
+      }
+    }
+  }
+  if (allRuns.length === 0) return primaryBody;
+  const primaryRuns = receiptRuns(primaryBody);
+  if (primaryRuns.length === allRuns.length) return primaryBody;
+  const stripped = primaryBody.replace(/```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?\r?\n```/g, '');
+  const fence = '```';
+  return `${stripped}\n\n${fence}gstack-receipt-runs\n${allRuns.map(r => JSON.stringify(r)).join('\n')}\n${fence}\n`;
+}
+
 export function discoverOpenPrHistory(
   cwd: string,
   base: string,
@@ -854,6 +900,7 @@ export function discoverOpenPrHistory(
     activeRun?: string;
     passedInRun?: number;
     branch?: string;
+    includeAllStates?: boolean;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
   } = {},
 ): OpenPrHistoryLookup {
@@ -868,29 +915,36 @@ export function discoverOpenPrHistory(
   }
   if (!branch || branch === 'HEAD') return { kind: 'error', error: 'detached HEAD or unreadable branch prevents hosted PR history lookup' };
   if (branch === base) return { kind: 'none' };
-  const pr = ghSpawnSync(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty'], { cwd, encoding: 'utf8', timeout: 15_000, env: gitEnv });
+  const allStates = opts.includeAllStates === true;
+  const listArgs = allStates
+    ? ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state', '--jq', '.[] | "\(.number) \(.state)"']
+    : ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--jq', '.[0].number // empty'];
+  const pr = ghSpawnSync(listArgs, { cwd, encoding: 'utf8', timeout: 15_000, env: gitEnv });
   if (pr.status !== 0) {
     const detail = String(pr.stderr ?? '').trim().split('\n')[0] || `exit ${pr.status ?? 'null'}`;
     return { kind: 'error', error: `gh pr list failed: ${detail}` };
   }
-  const prNum = String(pr.stdout ?? '').trim();
-  if (!prNum) return { kind: 'none' };
-  if (!/^\d+$/.test(prNum)) return { kind: 'error', error: `gh pr list returned invalid PR number: ${prNum.slice(0, 40)}` };
-  const view = ghSpawnSync(['pr', 'view', prNum, '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
-  if (view.status !== 0) {
-    const detail = String(view.stderr ?? '').trim().split('\n')[0] || `exit ${view.status ?? 'null'}`;
-    return { kind: 'error', error: `gh pr view #${prNum} failed: ${detail}` };
-  }
-  let body = '';
-  try {
-    const parsed = JSON.parse(view.stdout ?? '') as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { body?: unknown }).body !== 'string') {
-      return { kind: 'error', error: `gh pr view #${prNum} returned invalid JSON body` };
+  const parsedNums = parsePrListNumbers(String(pr.stdout ?? ''), allStates);
+  if (!parsedNums.ok) return { kind: 'error', error: parsedNums.error };
+  if (parsedNums.nums.length === 0) return { kind: 'none' };
+  const bodies: string[] = [];
+  for (const prNum of parsedNums.nums) {
+    const view = ghSpawnSync(['pr', 'view', prNum, '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
+    if (view.status !== 0) {
+      const detail = String(view.stderr ?? '').trim().split('\n')[0] || `exit ${view.status ?? 'null'}`;
+      return { kind: 'error', error: `gh pr view #${prNum} failed: ${detail}` };
     }
-    body = (parsed as { body: string }).body;
-  } catch {
-    return { kind: 'error', error: `gh pr view #${prNum} returned unparseable JSON` };
+    try {
+      const parsed = JSON.parse(view.stdout ?? '') as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { body?: unknown }).body !== 'string') {
+        return { kind: 'error', error: `gh pr view #${prNum} returned invalid JSON body` };
+      }
+      bodies.push((parsed as { body: string }).body);
+    } catch {
+      return { kind: 'error', error: `gh pr view #${prNum} returned unparseable JSON` };
+    }
   }
+  const body = combineHostedPrBodies(bodies);
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;
@@ -899,8 +953,8 @@ export function discoverOpenPrHistory(
   };
   const ext = prExternalPriorRounds(body, { ...opts, isAncestor: isAnc });
   const runs = receiptRuns(body);
-  const hasPrHistory = runs.length > 0 || Boolean(extractReceipt(body).receipt);
-  const hasStopMark = runs.some(r => r.mark === 'stop');
+  const hasPrHistory = bodies.some(b => receiptRuns(b).length > 0 || Boolean(extractReceipt(b).receipt));
+  const hasStopMark = bodies.some(b => receiptRuns(b).some(r => r.mark === 'stop'));
   return hasPrHistory || hasStopMark || ext.rounds > 0 || ext.full > 0 || ext.unmatchedRounds > 0 || ext.unmatchedFull > 0
     ? { kind: 'found', priorRounds: ext.rounds, priorFull: ext.full, unmatchedRounds: ext.unmatchedRounds, unmatchedFull: ext.unmatchedFull, authoritative: hasPrHistory, selfStubDeducted: ext.selfStubDeducted, ...(hasStopMark ? { hasStopMark: true } : {}) }
     : { kind: 'none' };

@@ -30,19 +30,31 @@ import {
   type ConvergenceDecision,
   type DecisionPointInput,
 } from "./review-convergence";
+import {
+  clampLiveCosts,
+  convergenceStatePath,
+  isPersistedRollbackActive,
+  isSafePathUnderProjects,
+  verifyAuthoritativeRoundFindings,
+} from "./review-convergence-verify";
 import { isGstackActor } from "./ruled-notes";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
 import { resolveStateRoot } from "./state-root";
 
 export { isConvergencePilotEnabled } from "./review-convergence";
+export {
+  clampLiveCosts,
+  convergenceStatePath,
+  isPersistedRollbackActive,
+  isSafePathUnderProjects,
+  verifyAuthoritativeRoundFindings,
+} from "./review-convergence-verify";
 
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
 const FUTURE_CLOCK_SKEW_MS = 5_000;
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const CONVERGENCE_R4_SCOPE = /^convergence_r4\s+([0-9a-f]{40})$/i;
-const OBJECTIVE_COST_ENV = "GSTACK_OBJECTIVE_COST_USD";
-const OBJECTIVE_LIST_COST_ENV = "GSTACK_OBJECTIVE_LIST_COST_USD";
 
 const VALID_CLASSIFICATIONS = new Set(["substantive_blocker", "cosmetic_advisory"]);
 const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "advisory"]);
@@ -80,6 +92,7 @@ export interface PilotBranchRound {
   completed_at?: string;
   status: "in_progress" | "clean" | "issues_found" | "stopped";
   blocking_open: string[];
+  unlocated_blocking?: true;
   read_only?: true;
 }
 
@@ -128,28 +141,6 @@ export interface BranchConvergencePilotResult {
   decision: ConvergenceDecision | null;
   lines: string[];
   reason?: string;
-}
-
-export function isSafePathUnderProjects(stateRoot: string, targetPath: string): boolean {
-  const base = path.resolve(stateRoot, "projects");
-  const resolved = path.resolve(targetPath);
-  if (!resolved.startsWith(base + path.sep)) return false;
-  let cur = resolved;
-  while (cur.startsWith(base + path.sep)) {
-    try {
-      if (fs.lstatSync(cur).isSymbolicLink()) return false;
-    } catch {
-      // Missing leaf or parent before creation is allowed.
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return true;
-}
-
-export function convergenceStatePath(env: Env, slug: string, branch: string): string {
-  return path.join(resolveStateRoot(env), "projects", slug, "review-convergence", `${branchKey(branch)}.json`);
 }
 
 export function isSupersededStopForR171Lock(
@@ -496,36 +487,6 @@ export function verifyHeadAlignment(
   };
 }
 
-function parseNonNegativeEnvNumber(env: Env, key: string): number | null {
-  const rawVal = env[key];
-  if (typeof rawVal !== "string" || !rawVal.trim()) return null;
-  const n = Number(rawVal.trim());
-  return finiteNonNegative(n) ? n : null;
-}
-
-function clampLiveCosts(raw: DecisionPointInput, env: Env): { reviewUsd: number; implUsd: number } {
-  let sumReview = 0;
-  let sumImpl = 0;
-  for (const r of raw.rounds) {
-    if (finiteNonNegative(r.round_review_cost_usd)) sumReview += r.round_review_cost_usd;
-    if (finiteNonNegative(r.round_implementation_cost_usd)) sumImpl += r.round_implementation_cost_usd;
-  }
-  let reviewUsd = Math.max(raw.lineage.current_pr_review_cost_usd, sumReview);
-  const implUsd = Math.max(raw.lineage.current_pr_implementation_cost_usd, sumImpl);
-  const listEnv = parseNonNegativeEnvNumber(env, OBJECTIVE_LIST_COST_ENV);
-  const genericEnv = parseNonNegativeEnvNumber(env, OBJECTIVE_COST_ENV);
-  const envTotal = listEnv !== null && genericEnv !== null ? Math.max(listEnv, genericEnv) : (listEnv ?? genericEnv);
-  if (envTotal !== null) {
-    const predCost = raw.lineage.predecessor_attempts.reduce(
-      (acc, p) => acc + p.review_cost_usd + p.implementation_cost_usd,
-      0,
-    );
-    const shortfall = envTotal - (predCost + reviewUsd + implUsd);
-    if (shortfall > 0) reviewUsd = Math.round((reviewUsd + shortfall) * 1e6) / 1e6;
-  }
-  return { reviewUsd, implUsd };
-}
-
 function normalizeRoundShas(rounds: DecisionPointInput["rounds"]): DecisionPointInput["rounds"] {
   return rounds.map((r) => ({
     ...r,
@@ -589,6 +550,16 @@ export function bindLiveDecisionInput(
   if (!Number.isFinite(decisionMs) || decisionMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) {
     return { ok: false, reason: "anti_hindsight_violation" };
   }
+  let effectiveDecisionUtc = raw.decision_timestamp_utc;
+  if (opts.r4AuthBinding?.kind === "verified") {
+    const appMs = Date.parse(opts.r4AuthBinding.approval.recorded_at);
+    if (!Number.isFinite(appMs) || appMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) {
+      return { ok: false, reason: "anti_hindsight_violation" };
+    }
+    if (appMs > decisionMs) {
+      effectiveDecisionUtc = new Date(appMs).toISOString();
+    }
+  }
   const priorLocked =
     Boolean(raw.lineage.prior_r171_stop_locked) ||
     hasPriorLockedStop(ledger, opts.prBody, {
@@ -612,6 +583,7 @@ export function bindLiveDecisionInput(
 
   const bound: DecisionPointInput = {
     ...raw,
+    decision_timestamp_utc: effectiveDecisionUtc,
     rounds: normalizeRoundShas(raw.rounds),
     current_head_sha: boundHead,
     current_tree_sha: boundTree,
@@ -724,6 +696,19 @@ export function evaluateBranchConvergencePilot(
         pilotEnabled: true,
         allowContinue: false,
         recoverable: RECOVERABLE_STOP_REASONS.has(alignment.reason),
+        decision: null,
+        lines: [reason],
+        reason,
+      };
+    }
+
+    const authCheck = verifyAuthoritativeRoundFindings(cwd, raw, summary);
+    if (!authCheck.ok) {
+      const reason = `CONVERGENCE_PILOT_STOP: decision=${authCheck.decision} reasons=${authCheck.reason} (${rev.head.slice(0, 12)})`;
+      return {
+        pilotEnabled: true,
+        allowContinue: false,
+        recoverable: authCheck.recoverable,
         decision: null,
         lines: [reason],
         reason,

@@ -22,6 +22,7 @@ import {
 } from "./review-convergence";
 import {
   bindLiveDecisionInput,
+  clampLiveCosts,
   estimateCurrentPrWallSeconds,
   hasPriorLockedStop,
   isSafePathUnderProjects,
@@ -346,9 +347,12 @@ function parseEnvUsd(env: Env, key: string): number | null {
 function computeShadowCost(env: Env, state: DecisionPointInput | null): ShadowCostTelemetry {
   const envCharged = parseEnvUsd(env, OBJECTIVE_CHARGED_COST_ENV);
   if (state) {
-    const predReview = state.lineage.predecessor_attempts.reduce((acc, p) => acc + p.review_cost_usd, 0);
-    const predImpl = state.lineage.predecessor_attempts.reduce((acc, p) => acc + p.implementation_cost_usd, 0);
-    const listTotal = Math.round((predReview + predImpl + state.lineage.current_pr_review_cost_usd + state.lineage.current_pr_implementation_cost_usd) * 1e6) / 1e6;
+    const predCost = state.lineage.predecessor_attempts.reduce(
+      (acc, p) => acc + p.review_cost_usd + p.implementation_cost_usd,
+      0,
+    );
+    const { reviewUsd, implUsd } = clampLiveCosts(state, env);
+    const listTotal = Math.round((predCost + reviewUsd + implUsd) * 1e6) / 1e6;
     const latest = state.rounds[state.rounds.length - 1];
     return {
       observed: true,

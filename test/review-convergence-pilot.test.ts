@@ -42,6 +42,15 @@ import { spawnSync } from "../lib/spawn-sync";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const REVIEW_PLAN_BIN = path.join(REPO_ROOT, "bin", "gstack-review-plan");
+const REVIEW_DISPATCH_BIN = path.join(REPO_ROOT, "bin", "gstack-review-dispatch");
+
+function makeFakeGhBin(scriptBody: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-fake-gh-"));
+  tempDirs.push(dir);
+  const bin = path.join(dir, "gh");
+  fs.writeFileSync(bin, `#!/bin/sh\n${scriptBody}\n`, { mode: 0o755 });
+  return dir;
+}
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -187,10 +196,10 @@ function mkConvergingInput(
       round_review_cost_usd: 5,
       round_implementation_cost_usd: 8,
       findings: [
-        mkFinding("f1_1", "rc_01", "high", "open", h1),
-        mkFinding("f1_2", "rc_02", "high", "open", h1),
-        mkFinding("f1_3", "rc_03", "medium", "open", h1),
-        mkFinding("f1_4", "rc_04", "medium", "open", h1),
+        mkFinding("app.ts:1:bug", "rc_01", "high", "open", h1),
+        mkFinding("app.ts:2:bug", "rc_02", "high", "open", h1),
+        mkFinding("app.ts:3:bug", "rc_03", "medium", "open", h1),
+        mkFinding("app.ts:4:bug", "rc_04", "medium", "open", h1),
       ],
     },
     {
@@ -203,10 +212,10 @@ function mkConvergingInput(
       round_review_cost_usd: 4,
       round_implementation_cost_usd: 6,
       findings: [
-        mkFinding("f2_c1", "rc_01", "high", "verified_closed", head),
-        mkFinding("f2_c2", "rc_02", "high", "verified_closed", head),
-        mkFinding("f2_o3", "rc_03", "medium", "open", head),
-        mkFinding("f2_o4", "rc_04", "medium", "open", head),
+        mkFinding("app.ts:1:bug", "rc_01", "high", "verified_closed", head),
+        mkFinding("app.ts:2:bug", "rc_02", "high", "verified_closed", head),
+        mkFinding("app.ts:3:bug", "rc_03", "medium", "open", head),
+        mkFinding("app.ts:4:bug", "rc_04", "medium", "open", head),
       ],
     },
   ];
@@ -221,8 +230,8 @@ function mkConvergingInput(
       round_review_cost_usd: 3,
       round_implementation_cost_usd: 4,
       findings: [
-        mkFinding("f3_c3", "rc_03", "medium", "verified_closed", head),
-        mkFinding("f3_o4", "rc_04", "low", "open", head),
+        mkFinding("app.ts:3:bug", "rc_03", "medium", "verified_closed", head),
+        mkFinding("app.ts:4:bug", "rc_04", "low", "open", head),
       ],
     });
   }
@@ -236,7 +245,7 @@ function mkConvergingInput(
       scope_drift_detected: false,
       round_review_cost_usd: 2,
       round_implementation_cost_usd: 3,
-      findings: [mkFinding("f4_o4", "rc_04", "low", "open", head)],
+      findings: [mkFinding("app.ts:4:bug", "rc_04", "low", "open", head)],
     });
   }
 
@@ -911,8 +920,8 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-plan real decis
     const t3 = git(fx.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
 
     const r1r2: BranchRoundLedger["rounds"] = [
-      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 10 * 60_000).toISOString(), completed_at: new Date(Date.now() - 8 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug"], evidence_paths: [] },
-      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 5 * 60_000).toISOString(), completed_at: new Date(Date.now() - 3 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:2:bug"], evidence_paths: [] },
+      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 10 * 60_000).toISOString(), completed_at: new Date(Date.now() - 8 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:2:bug", "app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 5 * 60_000).toISOString(), completed_at: new Date(Date.now() - 3 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
     ];
     writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, r1r2);
 
@@ -1074,8 +1083,8 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-plan real decis
     const gh2 = git(fxGate.repoDir, ["rev-parse", "HEAD"]).toLowerCase();
     const gt2 = git(fxGate.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
     writeLedgerRounds(fxGate.repoDir, envGateOn, fxGate.branch, fxGate.slug, [
-      { id: "gr1", round_kind: "full", source: "dispatch", head: fxGate.head, tree: fxGate.tree, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["lib/ship-policy.ts:1:bug"], evidence_paths: [] },
-      { id: "gr2", round_kind: "full", source: "dispatch", head: gh2, tree: gt2, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["lib/ship-policy.ts:1:bug"], evidence_paths: [] },
+      { id: "gr1", round_kind: "full", source: "dispatch", head: fxGate.head, tree: fxGate.tree, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:3:bug"], evidence_paths: [] },
+      { id: "gr2", round_kind: "full", source: "dispatch", head: gh2, tree: gt2, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug"], evidence_paths: [] },
     ]);
     const gateConv = mkConvergingInput(gh2, gt2, 2);
     gateConv.rounds[0]!.evaluated_head_sha = fxGate.head;
@@ -1200,7 +1209,7 @@ describe("review-convergence-pilot redesign regressions (R4 integrity, retry/res
     expect(gRevoked!.allowed).toBe(false);
     expect(gRevoked!.convergence?.stop_reasons).toContain("missing_r4_captain_authorization");
 
-    // 3. Approval recorded_at AFTER decision_timestamp_utc MUST fail anti-hindsight even when JSON authorized_at_utc is backdated
+    // 3. Future-dated approval recorded_at (> nowMs) MUST fail anti-hindsight even when JSON authorized_at_utc is backdated
     const fxAh = makeFixtureRepo("feat/r4-antihindsight");
     const envAh = { ...fxAh.env, [CONVERGENCE_TOGGLE_ENV]: "1", GSTACK_CAPY: undefined, GSTACK_APPROVALS_MIRROR: "0" };
     const r3Ah: BranchRoundLedger["rounds"] = [
@@ -1241,14 +1250,14 @@ describe("review-convergence-pilot redesign regressions (R4 integrity, retry/res
         outcome: "approved",
       },
       fxAh.branch,
-      new Date(Date.now() - 10_000),
+      new Date(Date.now() + 60_000),
     );
     if ("code" in laterApprove) throw new Error(laterApprove.message);
     appendRows(locAh, [laterApprove]);
 
     const gBackdated = evaluateDispatchGate(fxAh.repoDir, envAh, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" });
     expect(gBackdated!.allowed).toBe(false);
-    expect(gBackdated!.convergence?.decision).toBe("stop_anti_hindsight_violation");
+    expect(gBackdated!.lines.some((l) => l.includes("anti_hindsight_violation"))).toBe(true);
   });
 
   test("R4 ancestor-head approval MUST NOT authorize a newer unreviewed head commit", () => {
@@ -1274,9 +1283,9 @@ describe("review-convergence-pilot redesign regressions (R4 integrity, retry/res
     const t4 = git(fx.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
 
     writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
-      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 12 * 60_000).toISOString(), completed_at: new Date(Date.now() - 10 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug"], evidence_paths: [] },
-      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:2:bug"], evidence_paths: [] },
-      { id: "r3", round_kind: "full", source: "dispatch", head: h3, tree: t3, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug"], evidence_paths: [] },
+      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 12 * 60_000).toISOString(), completed_at: new Date(Date.now() - 10 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:2:bug", "app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r3", round_kind: "full", source: "dispatch", head: h3, tree: t3, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:4:bug"], evidence_paths: [] },
     ]);
 
     const stateR3 = mkConvergingInput(h3, t3, 3);
@@ -1692,9 +1701,9 @@ describe("review-convergence-pilot redesign regressions (R4 integrity, retry/res
 
     // Shadow R3 with forged JSON captain_authorization (no gstack-approvals row) MUST NOT claim would_allow_continue=true
     writeLedgerRounds(fx.repoDir, envOff, fx.branch, fx.slug, [
-      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 12 * 60_000).toISOString(), completed_at: new Date(Date.now() - 10 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug"], evidence_paths: [] },
-      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:2:bug"], evidence_paths: [] },
-      { id: "r3", round_kind: "full", source: "dispatch", head: h3, tree: t3, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug"], evidence_paths: [] },
+      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 12 * 60_000).toISOString(), completed_at: new Date(Date.now() - 10 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:2:bug", "app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r3", round_kind: "full", source: "dispatch", head: h3, tree: t3, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:4:bug"], evidence_paths: [] },
     ]);
     const r3Forged = mkConvergingInput(h3, t3, 3);
     r3Forged.rounds[0]!.evaluated_head_sha = h1;
@@ -1796,14 +1805,6 @@ describe("review-convergence-pilot redesign regressions (R4 integrity, retry/res
 });
 
 describe.skipIf(process.platform === "win32")("CLI & cross-host redesign regressions (single-authority voices routing, pilot retry upgrade, fail-closed hosted gh)", () => {
-  function makeFakeGhBin(scriptBody: string): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-fake-gh-"));
-    tempDirs.push(dir);
-    const bin = path.join(dir, "gh");
-    fs.writeFileSync(bin, `#!/bin/sh\n${scriptBody}\n`, { mode: 0o755 });
-    return dir;
-  }
-
   test("Single-authority gate-class routing preserves recoverable_pilot_refusal, handles completed Step 11 voices at HEAD, and upgrades plan for pilot retry-incomplete", () => {
     const fx = makeFixtureRepo("feat/gate-single-auth");
     const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1" };
@@ -1816,8 +1817,8 @@ describe.skipIf(process.platform === "win32")("CLI & cross-host redesign regress
 
     // 1. Gate-class at H2 with BOTH Step 9 and Step 11 voices already completed at H2 (without --adversarial-ran) -> upgrades to full R3
     writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
-      { id: "gr1", round_kind: "full", source: "dispatch", head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["lib/ship-policy.ts:1:bug"], evidence_paths: [] },
-      { id: "gr2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["lib/ship-policy.ts:1:bug"], evidence_paths: [] },
+      { id: "gr1", round_kind: "full", source: "dispatch", head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:3:bug"], evidence_paths: [] },
+      { id: "gr2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug"], evidence_paths: [] },
     ]);
     const gateLoc = branchRoundsPath(fx.repoDir, envOn, fx.branch);
     fs.mkdirSync(path.dirname(gateLoc.reviewLog), { recursive: true });
@@ -1870,8 +1871,8 @@ describe.skipIf(process.platform === "win32")("CLI & cross-host redesign regress
     fs.writeFileSync(path.join(r3RetryOut, "pass-manifest.json"), JSON.stringify({ pass: "p3", out: r3RetryOut, ledger: path.join(r3RetryOut, "review-ledger.jsonl"), diff_base: "main", readers: [{ reader: "specialist", stage: "specialists", state: "failed" }] }));
     fs.writeFileSync(path.join(r3RetryOut, "review-ledger.jsonl"), JSON.stringify({ event: "rendered", reader: "specialist" }) + "\n");
     writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
-      { id: "gr1", round_kind: "full", source: "dispatch", head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["lib/ship-policy.ts:1:bug"], evidence_paths: [] },
-      { id: "gr2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["lib/ship-policy.ts:1:bug"], evidence_paths: [] },
+      { id: "gr1", round_kind: "full", source: "dispatch", head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 8 * 60_000).toISOString(), completed_at: new Date(Date.now() - 6 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:3:bug"], evidence_paths: [] },
+      { id: "gr2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 4 * 60_000).toISOString(), completed_at: new Date(Date.now() - 2 * 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug"], evidence_paths: [] },
       { id: "gr3-inc", round_kind: "full", source: "dispatch", head: h3, tree: t3, wtree: t3, out: r3RetryOut, ledger: path.join(r3RetryOut, "review-ledger.jsonl"), started_at: new Date(Date.now() - 30_000).toISOString(), status: "in_progress", blocking_open: [], evidence_paths: [] },
     ]);
 
@@ -1901,8 +1902,9 @@ describe.skipIf(process.platform === "win32")("CLI & cross-host redesign regress
     const hydFail = hydrateExternalPrHistory(fx.repoDir, "main", envFailGh);
     expect(hydFail.persistError).toBeTruthy();
 
+    // recordExternalPrHistory stays best-effort on hosted lookup so gstack-ship-receipt stop can still persist local stops offline
     const recFail = recordExternalPrHistory(fx.repoDir, envFailGh, { priorRounds: 2, priorFull: 2 });
-    expect(recFail.ok).toBe(false);
+    expect(recFail.ok).toBe(true);
 
     const planFail = spawnSync(
       REVIEW_PLAN_BIN,
@@ -1954,4 +1956,565 @@ describe.skipIf(process.platform === "win32")("CLI & cross-host redesign regress
     expect(readBranchRoundLedger(loc.file, fx.branch, fx.slug).external_prior_stop_locked).toBe(true);
   }, 45_000);
 });
+
+describe("Pass 1 review & Capy R1 regressions (unified pilot guard, hosted history, plan dispatch, authoritative cross-check, R4 clock, shadow cost)", () => {
+  test("State matrix: convergence_r4 x pending, standing, words_by, and conditional pending!=='none' all revoke prior R4 approval", () => {
+    const fx = makeFixtureRepo("feat/r4-matrix-cells");
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", GSTACK_CAPY: undefined, GSTACK_APPROVALS_MIRROR: "0" };
+    const r3Rounds: BranchRoundLedger["rounds"] = [
+      ...makeTwoCompletedRounds(fx.head, fx.tree),
+      {
+        id: "r3",
+        round_kind: "full",
+        source: "dispatch",
+        head: fx.head,
+        tree: fx.tree,
+        started_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+        completed_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+        status: "issues_found",
+        blocking_open: ["app.ts:4:bug"],
+        evidence_paths: [],
+      },
+    ];
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, r3Rounds);
+    writeConvergenceState(envOn, fx.slug, fx.branch, mkConvergingInput(fx.head, fx.tree, 3));
+    const loc = locate({ cwd: fx.repoDir, branch: fx.branch, env: envOn });
+    if ("code" in loc) throw new Error(loc.message);
+
+    let seq = 0;
+    const mkApproval = (overrides: Record<string, unknown>, offsetMs: number, wordsBy?: string) => {
+      seq += 1;
+      const row = buildRow(
+        {
+          ask: `Authorize round 4 #${seq}`,
+          words: `Approved bounded round 4 #${seq}`,
+          by: "maintainer-alpha",
+          scope: `convergence_r4 ${fx.head}`,
+          pending: "none",
+          outcome: "approved",
+          ...overrides,
+        } as Parameters<typeof buildRow>[0],
+        fx.branch,
+        new Date(Date.now() - offsetMs),
+      );
+      if ("code" in row) throw new Error(row.message);
+      return wordsBy ? { ...row, words_by: wordsBy } : row;
+    };
+
+    // Cell 1: approved -> pending revokes prior approval
+    appendRows(loc, [mkApproval({}, 50_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(true);
+    appendRows(loc, [mkApproval({ outcome: "pending", words: "Hold pending review" }, 45_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(false);
+
+    // Cell 2: approved -> standing revokes prior approval and never grants R4
+    appendRows(loc, [mkApproval({}, 40_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(true);
+    appendRows(loc, [mkApproval({ outcome: "standing", words: "Standing note only" }, 35_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(false);
+
+    // Cell 3: approved -> agent-paraphrased words_by revokes prior approval
+    appendRows(loc, [mkApproval({}, 30_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(true);
+    appendRows(loc, [mkApproval({}, 25_000, "agent-summary")]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(false);
+
+    // Cell 4: approved -> conditional pending !== 'none' revokes prior approval
+    appendRows(loc, [mkApproval({}, 20_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(true);
+    appendRows(loc, [mkApproval({ pending: "needs security signoff" }, 15_000)]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" })!.allowed).toBe(false);
+  });
+
+  test("Unified active pilot guard: enforces R4 revocation, dirty tree, persisted rollback_state.active, standalone/shared voices, corrupt-manifest render, and recoverable gh refusals", () => {
+    const fx = makeFixtureRepo("feat/active-pilot-guard");
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", GSTACK_CAPY: undefined, GSTACK_APPROVALS_MIRROR: "0" };
+    const mainSha = git(fx.repoDir, ["rev-parse", "main"]);
+
+    // 1. Active R4 pilot round: revoking R4 approval or dirtying tree MUST block stage with recoverablePilotRefusal=true
+    const r4Out = path.join(fx.stateRoot, "r4-stage");
+    fs.mkdirSync(r4Out, { recursive: true });
+    const r4MfPath = path.join(r4Out, "pass-manifest.json");
+    fs.writeFileSync(r4MfPath, JSON.stringify({
+      pass: "p4",
+      out: r4Out,
+      ledger: path.join(r4Out, "review-ledger.jsonl"),
+      diff_base: mainSha,
+      bound_head: fx.head,
+      bound_tree: fx.tree,
+      readers: [
+        { reader: "specialist-batched", stage: "specialists", state: "collected" },
+        { reader: "red-team", stage: "red-team", state: "pending" },
+        { reader: "adversarial-native", stage: "voices", state: "pending" },
+      ],
+    }));
+    fs.writeFileSync(path.join(r4Out, "review-ledger.jsonl"), JSON.stringify({ event: "rendered", reader: "specialist-batched" }) + "\n");
+
+    const r4ActiveRounds: BranchRoundLedger["rounds"] = [
+      ...makeTwoCompletedRounds(fx.head, fx.tree),
+      { id: "r3", round_kind: "full", source: "dispatch", convergence_pilot: true, head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 120_000).toISOString(), completed_at: new Date(Date.now() - 90_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:4:bug"], evidence_paths: [] },
+      { id: "r4", round_kind: "full", source: "dispatch", convergence_pilot: true, pass_id: "p4", out: r4Out, ledger: path.join(r4Out, "review-ledger.jsonl"), head: fx.head, tree: fx.tree, wtree: fx.tree, started_at: new Date(Date.now() - 30_000).toISOString(), status: "in_progress", blocking_open: [], evidence_paths: [] },
+    ];
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, r4ActiveRounds);
+    writeConvergenceState(envOn, fx.slug, fx.branch, mkConvergingInput(fx.head, fx.tree, 3));
+
+    // No R4 approval -> stage red-team MUST be blocked (recoverable)
+    const r4NoAuth = evaluateDispatchGate(fx.repoDir, envOn, { kind: "stage", stage: "red-team", manifestPath: r4MfPath, base: "main" });
+    expect(r4NoAuth!.allowed).toBe(false);
+    expect(r4NoAuth!.recoverablePilotRefusal).toBe(true);
+
+    // Grant R4 approval -> stage succeeds; then dirty tree -> stage blocked (recoverable)
+    const loc = locate({ cwd: fx.repoDir, branch: fx.branch, env: envOn });
+    if ("code" in loc) throw new Error(loc.message);
+    const appRow = buildRow({ ask: "R4", words: "Approved R4", by: "maintainer-alpha", scope: `convergence_r4 ${fx.head}`, pending: "none", outcome: "approved" }, fx.branch, new Date(Date.now() - 10_000));
+    if ("code" in appRow) throw new Error(appRow.message);
+    appendRows(loc, [appRow]);
+    expect(evaluateDispatchGate(fx.repoDir, envOn, { kind: "stage", stage: "red-team", manifestPath: r4MfPath, base: "main" })!.allowed).toBe(true);
+
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const dirtyStage = 1;\n");
+    const r4Dirty = evaluateDispatchGate(fx.repoDir, envOn, { kind: "stage", stage: "red-team", manifestPath: r4MfPath, base: "main" });
+    expect(r4Dirty!.allowed).toBe(false);
+    expect(r4Dirty!.recoverablePilotRefusal).toBe(true);
+    git(fx.repoDir, ["checkout", "--", "app.ts"]);
+
+    // 2. Persisted pilot_config.rollback_state.active=true MUST block stage even when env rollback is unset
+    const rolledState = mkConvergingInput(fx.head, fx.tree, 3);
+    rolledState.pilot_config.rollback_state = { active: true, triggered_at_utc: new Date().toISOString(), triggered_reasons: ["manual_rollback"], reverted_to_policy: "hard_two_round_cap" };
+    writeConvergenceState(envOn, fx.slug, fx.branch, rolledState);
+    const r4StateRollback = evaluateDispatchGate(fx.repoDir, envOn, { kind: "stage", stage: "red-team", manifestPath: r4MfPath, base: "main" });
+    expect(r4StateRollback!.allowed).toBe(false);
+    expect(r4StateRollback!.recoverablePilotRefusal).toBe(true);
+    writeConvergenceState(envOn, fx.slug, fx.branch, mkConvergingInput(fx.head, fx.tree, 3));
+
+    // 3. Corrupt manifest render on active pilot round under PILOT=0+ROLLBACK=1 MUST be blocked
+    fs.writeFileSync(r4MfPath, "{not-valid-json");
+    const envOffRollback = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "0", [CONVERGENCE_ROLLBACK_ENV]: "1" };
+    const corruptRender = evaluateDispatchGate(fx.repoDir, envOffRollback, { kind: "render", out: r4Out, manifestPath: r4MfPath, role: "red-team", base: "main" });
+    expect(corruptRender!.allowed).toBe(false);
+
+    // 4. Standalone pass --voices & sharedVoicesContinue on completed pilot R3 under PILOT=0+ROLLBACK=1 MUST be blocked
+    const r3DoneOut = path.join(fx.stateRoot, "r3-voices");
+    fs.mkdirSync(r3DoneOut, { recursive: true });
+    const r3DoneMf = path.join(r3DoneOut, "pass-manifest.json");
+    fs.writeFileSync(r3DoneMf, JSON.stringify({
+      pass: "p3",
+      out: r3DoneOut,
+      ledger: path.join(r3DoneOut, "review-ledger.jsonl"),
+      diff_base: mainSha,
+      bound_head: fx.head,
+      bound_tree: fx.tree,
+      readers: [
+        { reader: "specialist-batched", stage: "specialists", state: "collected" },
+        { reader: "adversarial-native", stage: "voices", state: "pending" },
+      ],
+    }));
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
+      ...makeTwoCompletedRounds("2222222222222222222222222222222222222222", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+      { id: "r3-done", round_kind: "full", source: "dispatch", convergence_pilot: true, pass_id: "p3", out: r3DoneOut, ledger: path.join(r3DoneOut, "review-ledger.jsonl"), head: fx.head, tree: fx.tree, wtree: fx.tree, started_at: new Date(Date.now() - 60_000).toISOString(), completed_at: new Date(Date.now() - 20_000).toISOString(), status: "clean", blocking_open: [], evidence_paths: [] },
+    ]);
+    const standaloneVoicesBlocked = evaluateDispatchGate(fx.repoDir, envOffRollback, { kind: "pass", voicesOnly: true, nextStep: "voices", base: "main" });
+    expect(standaloneVoicesBlocked!.allowed).toBe(false);
+    const sharedVoicesBlocked = evaluateDispatchGate(fx.repoDir, envOffRollback, { kind: "stage", stage: "voices", manifestPath: r3DoneMf, base: "main" });
+    expect(sharedVoicesBlocked!.allowed).toBe(false);
+
+    // 5. Transient gh error in checkManifestGate stage returns recoverablePilotRefusal=true (never poisons ledger.stops)
+    git(fx.repoDir, ["remote", "add", "origin", "https://github.com/demo/active-guard.git"]);
+    const failGh = makeFakeGhBin("echo 'gh transient 502' >&2; exit 1");
+    const envGhFail = { ...envOn, PATH: `${failGh}:${process.env.PATH ?? ""}` };
+    fs.writeFileSync(r4MfPath, JSON.stringify({
+      pass: "p4", out: r4Out, ledger: path.join(r4Out, "review-ledger.jsonl"), diff_base: mainSha, bound_head: fx.head, bound_tree: fx.tree,
+      readers: [{ reader: "specialist-batched", stage: "specialists", state: "collected" }, { reader: "red-team", stage: "red-team", state: "pending" }],
+    }));
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, r4ActiveRounds);
+    const ghStageFail = evaluateDispatchGate(fx.repoDir, envGhFail, { kind: "stage", stage: "red-team", manifestPath: r4MfPath, base: "main" });
+    expect(ghStageFail!.allowed).toBe(false);
+    expect(ghStageFail!.recoverablePilotRefusal).toBe(true);
+  });
+
+  test("Pilot retries enforce objective ceilings ($150 cost, 24h wall clock) and persisted rollback_state.active", () => {
+    const fx = makeFixtureRepo("feat/retry-ceilings");
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1" };
+    const h1 = fx.head;
+    const t1 = fx.tree;
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const v = 3;\n");
+    git(fx.repoDir, ["add", "."]);
+    git(fx.repoDir, ["commit", "-m", "r2"]);
+    const h2 = git(fx.repoDir, ["rev-parse", "HEAD"]).toLowerCase();
+    const t2 = git(fx.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const v = 4;\n");
+    git(fx.repoDir, ["add", "."]);
+    git(fx.repoDir, ["commit", "-m", "r3 fix"]);
+    const h3 = git(fx.repoDir, ["rev-parse", "HEAD"]).toLowerCase();
+    const t3 = git(fx.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
+
+    const r3Out = path.join(fx.stateRoot, "r3-retry-lim");
+    fs.mkdirSync(r3Out, { recursive: true });
+    fs.writeFileSync(path.join(r3Out, "pass-manifest.json"), JSON.stringify({ pass: "p3", out: r3Out, ledger: path.join(r3Out, "review-ledger.jsonl"), diff_base: "main", readers: [{ reader: "specialist", stage: "specialists", state: "failed" }] }));
+    fs.writeFileSync(path.join(r3Out, "review-ledger.jsonl"), JSON.stringify({ event: "rendered", reader: "specialist" }) + "\n");
+
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
+      { id: "r1", round_kind: "full", source: "dispatch", head: h1, tree: t1, started_at: new Date(Date.now() - 600_000).toISOString(), completed_at: new Date(Date.now() - 480_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:2:bug", "app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: h2, tree: t2, started_at: new Date(Date.now() - 300_000).toISOString(), completed_at: new Date(Date.now() - 180_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r3-inc", round_kind: "full", source: "dispatch", convergence_pilot: true, head: h3, tree: t3, wtree: t3, out: r3Out, ledger: path.join(r3Out, "review-ledger.jsonl"), started_at: new Date(Date.now() - 30_000).toISOString(), status: "in_progress", blocking_open: [], evidence_paths: [] },
+    ]);
+    const st = mkConvergingInput(h2, t2, 2);
+    st.rounds[0]!.evaluated_head_sha = h1;
+    st.rounds[0]!.evaluated_tree_sha = t1;
+    for (const f of st.rounds[0]!.findings) if (f.evidence) f.evidence.revision_sha = h1;
+    writeConvergenceState(envOn, fx.slug, fx.branch, st);
+
+    // 1. Over cost ceiling ($200 > $150) MUST refuse retry-incomplete
+    const overCost = evaluateDispatchGate(fx.repoDir, { ...envOn, GSTACK_OBJECTIVE_COST_USD: "200" }, { kind: "pass", nextStep: "full", pass: 2, last: "full", base: "main" });
+    expect(overCost!.allowed).toBe(false);
+    expect(overCost!.mode).toBe("blocked");
+
+    // 2. Persisted rollback_state.active=true MUST refuse retry-incomplete
+    const rolled = structuredClone(st);
+    rolled.pilot_config.rollback_state = { active: true, triggered_at_utc: new Date().toISOString(), triggered_reasons: ["manual"], reverted_to_policy: "hard_two_round_cap" };
+    writeConvergenceState(envOn, fx.slug, fx.branch, rolled);
+    const overRollback = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", base: "main" });
+    expect(overRollback!.allowed).toBe(false);
+    expect(overRollback!.mode).toBe("blocked");
+
+    // 3. Objective age > 24h MUST refuse retry-incomplete
+    const expired = structuredClone(st);
+    expired.lineage.objective_started_at_utc = new Date(Date.now() - 26 * 3_600_000).toISOString();
+    writeConvergenceState(envOn, fx.slug, fx.branch, expired);
+    const overAge = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", base: "main" });
+    expect(overAge!.allowed).toBe(false);
+    expect(overAge!.mode).toBe("blocked");
+
+    // 4. Within limits -> retry-incomplete still succeeds!
+    writeConvergenceState(envOn, fx.slug, fx.branch, st);
+    const validRetry = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", base: "main" });
+    expect(validRetry!.allowed).toBe(true);
+    expect(validRetry!.mode).toBe("retry-incomplete");
+  });
+
+  test("Shadow cost reconciles newer env and per-round cost observations with live clamping", () => {
+    const fx = makeFixtureRepo("feat/shadow-cost-clamp");
+    writeLedgerRounds(fx.repoDir, fx.env, fx.branch, fx.slug, makeTwoCompletedRounds(fx.head, fx.tree));
+    const st = mkConvergingInput(fx.head, fx.tree, 2);
+    writeConvergenceState(fx.env, fx.slug, fx.branch, st);
+    const summary = readBranchRoundSummary(fx.repoDir, fx.env)!;
+    const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
+
+    const entry = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, {
+      summary, ledger, eventKind: "plan", nextStep: "stop", standingAllowed: false, standingMode: "blocked",
+    });
+    expect(entry).not.toBeNull();
+    expect(entry!.cost.observed).toBe(true);
+    expect(entry!.cost.decision_point_cumulative_list_usd).toBe(200);
+    expect(entry!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
+  });
+
+  test("Rollback=1, Pass 1, and offline recordExternalPrHistory do not fail closed on offline gh", () => {
+    const fx = makeFixtureRepo("feat/offline-rollback");
+    git(fx.repoDir, ["remote", "add", "origin", "https://github.com/demo/offline.git"]);
+    const failGh = makeFakeGhBin("echo 'gh offline' >&2; exit 1");
+
+    // 1. Pass 1 (rounds=0 < cap) with PILOT=1 and offline gh -> hydrate & recordExternalPrHistory succeed
+    const envPilotOffline = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", PATH: `${failGh}:${process.env.PATH ?? ""}` };
+    expect(hydrateExternalPrHistory(fx.repoDir, "main", envPilotOffline).persistError).toBeUndefined();
+    expect(recordExternalPrHistory(fx.repoDir, envPilotOffline, { priorRounds: 1, priorFull: 1 }).ok).toBe(true);
+
+    // 2. At rounds=2 with PILOT=1 + ROLLBACK=1 and offline gh -> instant rollback restores standing offline behavior
+    writeLedgerRounds(fx.repoDir, fx.env, fx.branch, fx.slug, makeTwoCompletedRounds(fx.head, fx.tree));
+    const envRollbackOffline = { ...envPilotOffline, [CONVERGENCE_ROLLBACK_ENV]: "1" };
+    expect(hydrateExternalPrHistory(fx.repoDir, "main", envRollbackOffline).persistError).toBeUndefined();
+    expect(recordExternalPrHistory(fx.repoDir, envRollbackOffline, { priorRounds: 2, priorFull: 2 }).ok).toBe(true);
+
+    // 3. At rounds=2 with PILOT=1 (no rollback) and offline gh -> recordExternalPrHistory still succeeds (so ship-receipt stop can write local stop lock), while hydrateExternalPrHistory fails closed
+    expect(recordExternalPrHistory(fx.repoDir, envPilotOffline, { priorRounds: 2, priorFull: 2 }).ok).toBe(true);
+    expect(hydrateExternalPrHistory(fx.repoDir, "main", envPilotOffline).persistError).toBeTruthy();
+  }, 20_000);
+
+  test("hydrateExternalPrHistory under PILOT=1 does not double-count local rounds already in open PR runs block", () => {
+    const fx = makeFixtureRepo("feat/no-double-count");
+    git(fx.repoDir, ["remote", "add", "origin", "https://github.com/demo/nodup.git"]);
+    const h1 = fx.head;
+    const t1 = fx.tree;
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const v = 3;\n");
+    git(fx.repoDir, ["add", "."]);
+    git(fx.repoDir, ["commit", "-m", "r2"]);
+    const h2 = git(fx.repoDir, ["rev-parse", "HEAD"]).toLowerCase();
+    const t2 = git(fx.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
+
+    writeLedgerRounds(fx.repoDir, fx.env, fx.branch, fx.slug, [
+      { id: "r1", round_kind: "full", source: "dispatch", run: "run-local-1", head: h1, tree: t1, started_at: new Date(Date.now() - 300_000).toISOString(), completed_at: new Date(Date.now() - 240_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug", "app.ts:2:bug", "app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", run: "run-local-1", head: h2, tree: t2, started_at: new Date(Date.now() - 120_000).toISOString(), completed_at: new Date(Date.now() - 60_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:3:bug", "app.ts:4:bug"], evidence_paths: [] },
+    ]);
+    const st = mkConvergingInput(h2, t2, 2);
+    st.rounds[0]!.evaluated_head_sha = h1;
+    st.rounds[0]!.evaluated_tree_sha = t1;
+    for (const f of st.rounds[0]!.findings) if (f.evidence) f.evidence.revision_sha = h1;
+    writeConvergenceState(fx.env, fx.slug, fx.branch, st);
+
+    const prBodyFile = path.join(fx.stateRoot, "pr-matching-local.json");
+    fs.writeFileSync(prBodyFile, JSON.stringify({
+      body: [
+        "Summary.",
+        "```gstack-receipt-runs",
+        JSON.stringify({ run: "run-local-1", head: h2, status: "started", review_loop: { passes: 2, rounds: 2 } }),
+        "```",
+      ].join("\n"),
+    }));
+    const ghDir = makeFakeGhBin(`if [ "$1" = "pr" ] && [ "$2" = "list" ]; then echo "55 OPEN"; exit 0; fi; cat "${prBodyFile}"`);
+    const envOnGh = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", PATH: `${ghDir}:${process.env.PATH ?? ""}` };
+
+    const hyd = hydrateExternalPrHistory(fx.repoDir, "main", envOnGh, { pass: 2, last: "full" });
+    expect(hyd.persistError).toBeUndefined();
+    expect(hyd.priorRounds).toBe(0);
+    expect(hyd.summary!.rounds).toBe(2);
+    const loc = branchRoundsPath(fx.repoDir, envOnGh, fx.branch);
+    expect(readBranchRoundLedger(loc.file, fx.branch, fx.slug).external_prior_rounds).toBeUndefined();
+
+    // Full CLI dispatch pass --pass p3 MUST admit R3 (NOT inflate to 4 and cap-lock!)
+    const outDir = path.join(fx.stateRoot, "p3-out");
+    const disp = spawnSync(
+      REVIEW_DISPATCH_BIN,
+      ["pass", "--base", "main", "--out", outDir, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 45_000, env: envOnGh },
+    );
+    expect(disp.status, disp.stdout + disp.stderr).toBe(0);
+    const ledgerAfter = readBranchRoundLedger(loc.file, fx.branch, fx.slug);
+    expect(ledgerAfter.rounds.length).toBe(3);
+    expect(ledgerAfter.rounds[2]!.convergence_pilot).toBe(true);
+    expect(ledgerAfter.stops.length).toBe(0);
+  }, 60_000);
+
+  test("Convergence pilot plan on docs-class PR with numeric claims dispatches reviewers (including outside-voice) instead of empty dispatches[]", () => {
+    const fx = makeFixtureRepo("feat/docs-numbers-pilot");
+    // Reset branch so ONLY a docs file with numeric claims changed vs main
+    git(fx.repoDir, ["reset", "--hard", "main"]);
+    fs.writeFileSync(path.join(fx.repoDir, "README.md"), "# Benchmarks\n\nLatency dropped 42.5% from 120ms to 69ms across 1,000 requests.\n");
+    git(fx.repoDir, ["add", "."]);
+    git(fx.repoDir, ["commit", "-m", "docs with benchmark numbers"]);
+    const h2 = git(fx.repoDir, ["rev-parse", "HEAD"]).toLowerCase();
+    const t2 = git(fx.repoDir, ["rev-parse", "HEAD^{tree}"]).toLowerCase();
+
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1" };
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, makeTwoCompletedRounds(h2, t2));
+    writeConvergenceState(envOn, fx.slug, fx.branch, mkConvergingInput(h2, t2, 2));
+
+    const planRes = spawnSync(
+      REVIEW_PLAN_BIN,
+      ["--base", "main", "--pass", "2", "--last", "full", "--blocking-open", "--json"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000, env: envOn },
+    );
+    expect(planRes.status, planRes.stderr).toBe(0);
+    const pj = JSON.parse(planRes.stdout ?? "{}") as { class: string; next: { step: string }; dispatches: Array<{ role: string }>; branch_round_cap: { mode: string; blocked: boolean } };
+    expect(pj.class).toBe("docs");
+    expect(pj.next.step).toBe("full");
+    expect(pj.branch_round_cap.mode).toBe("convergence-pilot");
+    expect(pj.branch_round_cap.blocked).toBe(false);
+    expect(pj.dispatches.length).toBeGreaterThan(0);
+    expect(pj.dispatches.some((d) => d.role === "outside-voice")).toBe(true);
+  }, 45_000);
+
+  test("Authoritative cross-check: fails closed on review-log CRITICAL, unlocated_blocking, omitted/downgraded blocker, or clean latest round", () => {
+    const fx = makeFixtureRepo("feat/authoritative-crosscheck");
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1" };
+
+    // 1. Clean latest round with zero unresolved blockers -> MUST fail closed even if state claims open blockers
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
+      { id: "r1", round_kind: "full", source: "dispatch", head: "1111111111111111111111111111111111111111", tree: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", started_at: new Date(Date.now() - 300_000).toISOString(), completed_at: new Date(Date.now() - 240_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:1:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 120_000).toISOString(), completed_at: new Date(Date.now() - 60_000).toISOString(), status: "clean", blocking_open: [], evidence_paths: [] },
+    ]);
+    writeConvergenceState(envOn, fx.slug, fx.branch, mkConvergingInput(fx.head, fx.tree, 2));
+    const gClean = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", base: "main" });
+    expect(gClean!.allowed).toBe(false);
+
+    // 2. Authoritative CRITICAL codex-review finding in review-log omitted from convergence-state.json -> MUST fail closed
+    const rounds = makeTwoCompletedRounds(fx.head, fx.tree);
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, rounds);
+    const loc = branchRoundsPath(fx.repoDir, envOn, fx.branch);
+    fs.writeFileSync(loc.reviewLog, JSON.stringify({
+      skill: "codex-review",
+      via: "ship",
+      status: "issues_found",
+      timestamp: new Date(Date.now() - 30_000).toISOString(),
+      commit: fx.head.slice(0, 8),
+      commit_full: fx.head,
+      review_binding: { head: fx.head, tree: fx.tree, wtree: fx.tree, dirty: false },
+      findings: [{ fingerprint: "auth.ts:1:security-rce", severity: "CRITICAL", blocking: true, action: "open" }],
+    }) + "\n");
+    const gCrit = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", blockingOpen: true, base: "main" });
+    expect(gCrit!.allowed).toBe(false);
+    expect(gCrit!.summary.unresolved_blockers).toContain("auth.ts:1:security-rce");
+
+    // 3. unlocated_blocking on round 2 -> MUST fail closed
+    fs.rmSync(loc.reviewLog, { force: true });
+    const roundsUnloc = makeTwoCompletedRounds(fx.head, fx.tree);
+    roundsUnloc[1]!.unlocated_blocking = true;
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, roundsUnloc);
+    const gUnloc = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", blockingOpen: true, base: "main" });
+    expect(gUnloc!.allowed).toBe(false);
+
+    // 4. Authoritative open blocker in summary.unresolved_blockers omitted or downgraded to cosmetic in convergence-state.json -> MUST fail closed
+    const roundsOmit = makeTwoCompletedRounds(fx.head, fx.tree);
+    roundsOmit[1]!.blocking_open = ["app.ts:3:bug", "app.ts:4:bug", "security.ts:9:missing-check"];
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, roundsOmit);
+    const gOmit = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 2, last: "full", blockingOpen: true, base: "main" });
+    expect(gOmit!.allowed).toBe(false);
+  });
+
+  test("Live R4 Captain approval recorded after state timestamp (including ms skew) succeeds; future-dated approval fails anti-hindsight", () => {
+    const fx = makeFixtureRepo("feat/r4-live-clock");
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", GSTACK_CAPY: undefined, GSTACK_APPROVALS_MIRROR: "0" };
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, [
+      ...makeTwoCompletedRounds(fx.head, fx.tree),
+      { id: "r3", round_kind: "full", source: "dispatch", head: fx.head, tree: fx.tree, started_at: new Date(Date.now() - 180_000).toISOString(), completed_at: new Date(Date.now() - 120_000).toISOString(), status: "issues_found", blocking_open: ["app.ts:4:bug"], evidence_paths: [] },
+    ]);
+    // State decision_timestamp_utc truncated to whole second 10s ago; approval recorded 512ms later (still 9.5s before now)
+    const baseSec = Math.floor((Date.now() - 10_000) / 1000) * 1000;
+    const state = mkConvergingInput(fx.head, fx.tree, 3, {
+      decision_timestamp_utc: new Date(baseSec).toISOString().replace(".000Z", "Z"),
+    });
+    state.rounds[0]!.evaluated_at_utc = new Date(baseSec - 120_000).toISOString();
+    state.rounds[1]!.evaluated_at_utc = new Date(baseSec - 60_000).toISOString();
+    state.rounds[2]!.evaluated_at_utc = new Date(baseSec - 30_000).toISOString();
+    state.captain_authorization!.authorized_at_utc = new Date(baseSec - 1_000).toISOString();
+    writeConvergenceState(envOn, fx.slug, fx.branch, state);
+
+    const loc = locate({ cwd: fx.repoDir, branch: fx.branch, env: envOn });
+    if ("code" in loc) throw new Error(loc.message);
+    const liveApproval = buildRow(
+      { ask: "Authorize R4", words: "Approved R4 after state write", by: "maintainer-alpha", scope: `convergence_r4 ${fx.head}`, pending: "none", outcome: "approved" },
+      fx.branch,
+      new Date(baseSec + 512),
+    );
+    if ("code" in liveApproval) throw new Error(liveApproval.message);
+    appendRows(loc, [liveApproval]);
+
+    const gOk = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" });
+    expect(gOk!.allowed).toBe(true);
+    expect(gOk!.convergence?.decision).toBe("allow_captain_r4");
+
+    // Future-dated approval (> now + 5s) MUST still fail closed with stop_anti_hindsight_violation
+    const futureApproval = buildRow(
+      { ask: "Authorize R4 future", words: "Future timestamp", by: "maintainer-alpha", scope: `convergence_r4 ${fx.head}`, pending: "none", outcome: "approved" },
+      fx.branch,
+      new Date(Date.now() + 60_000),
+    );
+    if ("code" in futureApproval) throw new Error(futureApproval.message);
+    appendRows(loc, [futureApproval]);
+    const gFuture = evaluateDispatchGate(fx.repoDir, envOn, { kind: "pass", nextStep: "full", pass: 3, last: "full", blockingOpen: true, base: "main" });
+    expect(gFuture!.allowed).toBe(false);
+    expect(gFuture!.lines.some((l) => l.includes("anti_hindsight_violation"))).toBe(true);
+  });
+
+  test("gstack-review-plan counts hosted PR prior rounds and closed-PR stop marks before authorizing pilot R3", () => {
+    const fx = makeFixtureRepo("feat/hosted-prior-and-closed-stop");
+    git(fx.repoDir, ["remote", "add", "origin", "https://github.com/demo/hosted-counts.git"]);
+    writeLedgerRounds(fx.repoDir, fx.env, fx.branch, fx.slug, makeTwoCompletedRounds(fx.head, fx.tree));
+    writeConvergenceState(fx.env, fx.slug, fx.branch, mkConvergingInput(fx.head, fx.tree, 2));
+
+    // Part A: 2 local rounds + 2 earlier unmatched hosted PR rounds (= 4 cumulative) -> MUST block with hard_stop_after_r4
+    const priorPrFile = path.join(fx.stateRoot, "pr-2-prior.json");
+    fs.writeFileSync(priorPrFile, JSON.stringify({
+      body: [
+        "Prior ship run.",
+        "```gstack-receipt-runs",
+        JSON.stringify({ run: "older-ship-1", head: "3333333333333333333333333333333333333333", review_loop: { passes: 2, rounds: 2 } }),
+        "```",
+      ].join("\n"),
+    }));
+    const ghPrior = makeFakeGhBin(`if [ "$1" = "pr" ] && [ "$2" = "list" ]; then echo "77 OPEN"; exit 0; fi; cat "${priorPrFile}"`);
+    const envPrior = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", PATH: `${ghPrior}:${process.env.PATH ?? ""}` };
+
+    const planPrior = spawnSync(
+      REVIEW_PLAN_BIN,
+      ["--base", "main", "--pass", "2", "--last", "full", "--blocking-open", "--json"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000, env: envPrior },
+    );
+    expect(planPrior.status, planPrior.stderr).toBe(0);
+    const pjPrior = JSON.parse(planPrior.stdout ?? "{}") as { next: { step: string }; branch_round_cap: { blocked: boolean; rounds: number; lines: string[] } };
+    expect(pjPrior.next.step).toBe("stop");
+    expect(pjPrior.branch_round_cap.blocked).toBe(true);
+    expect(pjPrior.branch_round_cap.rounds).toBe(4);
+    expect(pjPrior.branch_round_cap.lines.some((l) => l.includes("hard_stop_after_r4"))).toBe(true);
+
+    // Part B: Closed PR #70 carries mark:"stop" while new open PR #78 has no stop -> MUST lock prior_r171_stop_locked
+    const openCleanFile = path.join(fx.stateRoot, "pr-78-open.json");
+    const closedStopFile = path.join(fx.stateRoot, "pr-70-closed.json");
+    fs.writeFileSync(openCleanFile, JSON.stringify({ body: "Fresh open PR with no stop mark." }));
+    fs.writeFileSync(closedStopFile, JSON.stringify({
+      body: [
+        "Stopped earlier PR.",
+        "```gstack-receipt-runs",
+        JSON.stringify({ run: "old-stopped-run", mark: "stop", head: fx.head, tree: fx.tree, passes: 2 }),
+        "```",
+      ].join("\n"),
+    }));
+    const ghClosedStop = makeFakeGhBin(`if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  if echo "$*" | grep -q -- "--state all"; then
+    printf "78 OPEN\n70 CLOSED\n"
+  else
+    echo "78"
+  fi
+  exit 0
+fi
+if [ "$3" = "70" ]; then cat "${closedStopFile}"; else cat "${openCleanFile}"; fi`);
+    const envClosedStop = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1", PATH: `${ghClosedStop}:${process.env.PATH ?? ""}` };
+
+    const planClosed = spawnSync(
+      REVIEW_PLAN_BIN,
+      ["--base", "main", "--pass", "2", "--last", "full", "--blocking-open", "--json"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000, env: envClosedStop },
+    );
+    expect(planClosed.status, planClosed.stderr).toBe(0);
+    const pjClosed = JSON.parse(planClosed.stdout ?? "{}") as { next: { step: string }; branch_round_cap: { blocked: boolean; lines: string[] } };
+    expect(pjClosed.next.step).toBe("stop");
+    expect(pjClosed.branch_round_cap.blocked).toBe(true);
+    expect(pjClosed.branch_round_cap.lines.some((l) => l.includes("prior_r171_stop_locked"))).toBe(true);
+  }, 45_000);
+
+  test("gstack-review-dispatch CLI: recoverable dirty refusal skips cap-refusal & deduplicates shadow, then clean tree admits R3; render transient refusal skips cap-refusal", () => {
+    const fx = makeFixtureRepo("feat/dispatch-cli-pilot");
+    const envOn = { ...fx.env, [CONVERGENCE_TOGGLE_ENV]: "1" };
+    writeLedgerRounds(fx.repoDir, envOn, fx.branch, fx.slug, makeTwoCompletedRounds(fx.head, fx.tree));
+    writeConvergenceState(envOn, fx.slug, fx.branch, mkConvergingInput(fx.head, fx.tree, 2));
+
+    // 1. Dirty tree -> pass exits 3, writes 0 ledger.stops, writes exactly 1 deduplicated shadow record
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const dirtyCli = true;\n");
+    const outDirty = path.join(fx.stateRoot, "cli-dirty");
+    const dirtyRes = spawnSync(
+      REVIEW_DISPATCH_BIN,
+      ["pass", "--base", "main", "--out", outDirty, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 45_000, env: envOn },
+    );
+    expect(dirtyRes.status).toBe(3);
+    const loc = branchRoundsPath(fx.repoDir, envOn, fx.branch);
+    expect(readBranchRoundLedger(loc.file, fx.branch, fx.slug).stops.length).toBe(0);
+    expect(readShadowEntries(envOn, fx.slug, fx.branch).length).toBe(1);
+
+    // 2. Clean tree -> pass exits 0, admits R3 with convergence_pilot=true, writes 1 more shadow record (total 2)
+    git(fx.repoDir, ["checkout", "--", "app.ts"]);
+    const outClean = path.join(fx.stateRoot, "cli-clean");
+    const cleanRes = spawnSync(
+      REVIEW_DISPATCH_BIN,
+      ["pass", "--base", "main", "--out", outClean, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 45_000, env: envOn },
+    );
+    expect(cleanRes.status, cleanRes.stdout + cleanRes.stderr).toBe(0);
+    const ledgerAfter = readBranchRoundLedger(loc.file, fx.branch, fx.slug);
+    expect(ledgerAfter.rounds.length).toBe(3);
+    expect(ledgerAfter.rounds[2]!.convergence_pilot).toBe(true);
+    expect(ledgerAfter.stops.length).toBe(0);
+    const shadowsAfter = readShadowEntries(envOn, fx.slug, fx.branch);
+    expect(shadowsAfter.filter((s) => s.event_kind === "plan").length).toBe(2);
+    expect(shadowsAfter.filter((s) => s.event_kind === "pass").length).toBe(1);
+
+    // 3. render on active pilot round with ROLLBACK=1 MUST NOT poison ledger.stops
+    const renderRollback = spawnSync(
+      REVIEW_DISPATCH_BIN,
+      ["render", "--role", "red-team", "--out", outClean, "--base", "main"],
+      { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000, env: { ...envOn, [CONVERGENCE_ROLLBACK_ENV]: "1" } },
+    );
+    expect(renderRollback.status).toBe(3);
+    expect(readBranchRoundLedger(loc.file, fx.branch, fx.slug).stops.length).toBe(0);
+  }, 60_000);
+});
+
 
