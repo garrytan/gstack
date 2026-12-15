@@ -1,0 +1,2 @@
+- Add deterministic speculative merge-train planner (`lib/merge-train/*`) with fail-closed 6-tuple binding verification, single-writer CAS/freeze state machine, release barrier isolation, bounded `max_depth <= 2` live-shadow enforcement, 2x2 factorial + CI-reuse attribution, and reducer-backed corpus replay engine.
+- Add structured merge-train result codes (`lib/result-codes-train.ts`) with fail-closed credential redaction across commands, causes, flags, and `0600` diagnostic traces.

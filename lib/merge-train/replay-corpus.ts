@@ -1,0 +1,367 @@
+/**
+ * Deterministic reducer-backed replay engine and Draft 2020-12 shadow event
+ * stream emitter with bounded shadow max_depth <= 2 enforcement.
+ */
+import { isCanonicalRepoPath } from './checks';
+import { computeExpectedLandedTreeSha, computeRequiredChecksDigest, computeSha256Hex, deterministicGitSha } from './crypto';
+import { computeRollingMetrics } from './metrics';
+import { createInitialTrainState, reduceTrainEvent } from './reducer';
+import type { LoadedReplayCorpus, NormalizedReplayPr } from './replay-adapter';
+import {
+  DEFAULT_RELEASE_TIER_B_CHECKS, DEFAULT_REPO_POLICY, DEFAULT_RULESET_24519255_CHECKS,
+  DEFAULT_RULESET_INTEGRATION_ID, DEFAULT_TIER_B_CHECKS, OFFLINE_SCOPE_STATEMENT, validateShadowDepthCap,
+  type AuthorityMode, type BoundCheckEventRecord, type CheckStatusRecord, type MergeMethod,
+  type PullRequestCandidate, type RepoPolicy, type ShadowEventRecord, type ShadowEventStream,
+  type TrainDepth, type TrainSlot, type TrainState,
+} from './types';
+
+export interface ReplaySummaryReport {
+  readonly schema_version: 1; readonly corpus_id: string; readonly corpus_format: string;
+  readonly corpus_sha256: string; readonly repository: string; readonly max_depth: TrainDepth;
+  readonly merge_method: MergeMethod; readonly authority_mode: AuthorityMode; readonly scope_statement: string;
+  readonly total_prs: number; readonly ordinary_prs: number; readonly release_prs: number; readonly revert_prs: number;
+  readonly serial_only_prs: number; readonly retry_prs: number; readonly speculative_slots_evaluated: number;
+  readonly unknown_speculative_outcomes: number; readonly release_barriers_enforced: number;
+  readonly ci_reuse_observed: number; readonly ci_reuse_missed_count: number; readonly ci_reuse_missed_runner_min: number;
+  readonly pr_side_runner_min_total: number; readonly post_merge_push_runner_min_total: number;
+  readonly end_to_end_runner_min_total: number; readonly events_emitted: number; readonly reducer_landed_count: number;
+}
+
+interface AncestorEventRef {
+  readonly slot_index: 0 | 1; readonly pr_number: number; readonly head_sha: string; readonly expected_squash_tree_sha: string;
+}
+
+const ZERO_FLAGS: ShadowEventRecord['safety_flags'] = Object.freeze({
+  speculative_green_substituted_for_required_check: false, stale_or_changed_head_bypassed: false,
+  release_barrier_violated: false, failed_predecessor_corrupted_valid_prefix: false,
+  dependent_of_failed_slot_not_held: false, landed_tree_mismatch: false, duplicate_writer_detected: false,
+  uncertain_identity_proceeded_speculatively: false, unknown_coerced_to_pass: false,
+  branch_protection_or_ci_weakened: false, unsafe_divergence: false,
+});
+
+const makeChecks = (names: readonly string[], green: boolean): readonly CheckStatusRecord[] =>
+  names.map((name, i) => ({ name, conclusion: green ? 'success' : 'failure', integrationId: DEFAULT_RULESET_INTEGRATION_ID, checkRunId: 100000 + i, triggerEvent: 'pull_request' }));
+
+const toBoundChecks = (names: readonly string[], headSha: string, green: boolean, ts: string): readonly BoundCheckEventRecord[] =>
+  names.map((context, i) => ({ context, integration_id: DEFAULT_RULESET_INTEGRATION_ID, check_run_id: 200000 + i, head_sha: headSha, status: 'completed', conclusion: green ? 'success' : 'failure', completed_at_utc: ts }));
+
+function toCandidate(item: NormalizedReplayPr, workflowEnvDigest: string, targetBranch: string): PullRequestCandidate {
+  const isRelease = item.prKind === 'release';
+  const tierBNames = isRelease ? DEFAULT_RELEASE_TIER_B_CHECKS : DEFAULT_TIER_B_CHECKS;
+  return {
+    pr: item.prNumber, headSha: item.headSha, headRefName: isRelease ? `release/v0.0.${item.prNumber}` : `pr-${item.prNumber}`,
+    baseRefName: targetBranch, isCrossRepository: false, isDraft: false, isRelease, releaseAuthorityVerified: isRelease,
+    priority: 'normal', touchedFiles: item.touchedFiles, hasPinAcceptance: true, hasLandPlan: true,
+    reviewApproved: true, openReviewFindingsCount: 0, workflowEnvDigest,
+    requiredChecks: makeChecks(DEFAULT_RULESET_24519255_CHECKS, item.requiredChecksAllGreen),
+    tierBChecks: makeChecks(tierBNames, item.requiredChecksAllGreen),
+    paginationComplete: true, joblessFailedWorkflowRuns: 0,
+    enqueuedAtMs: Date.parse(item.eligibleAtUtc) || Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1),
+  };
+}
+
+function isMustBeSoloPr(pr: NormalizedReplayPr, policy: RepoPolicy): boolean {
+  if (pr.prKind === 'release' || pr.prKind === 'revert' || pr.isSerialOnly || !pr.requiredChecksAllGreen) return true;
+  return pr.touchedFiles.some((f) =>
+    !isCanonicalRepoPath(f) || f === '.gitattributes' || f.endsWith('/.gitattributes')
+    || policy.protectedControlPrefixes.some((p) => f === p || f.startsWith(p))
+    || policy.stampFiles.includes(f));
+}
+
+function takeNextBatch(prs: readonly NormalizedReplayPr[], startIdx: number, batchCap: TrainDepth, policy: RepoPolicy): readonly NormalizedReplayPr[] {
+  const first = prs[startIdx];
+  if (batchCap === 1 || isMustBeSoloPr(first, policy)) return [first];
+  const batch: NormalizedReplayPr[] = [first];
+  for (let i = startIdx + 1; i < prs.length && batch.length < batchCap; i++) {
+    if (isMustBeSoloPr(prs[i], policy)) break;
+    batch.push(prs[i]);
+  }
+  return batch;
+}
+
+interface EventBase {
+  readonly trainId: string; readonly pr: NormalizedReplayPr; readonly baseSha: string;
+  readonly expectedTreeSha: string; readonly workflowTreeSha256: string; readonly rulesetId: number;
+  readonly writerId: string; readonly timingSource: ShadowEventRecord['timing']['timing_source'];
+  readonly wasteRatioRolling: number | null; readonly invalRateRolling: number | null;
+}
+
+function buildShadowEvent(
+  base: EventBase,
+  spec: {
+    readonly seq: number; readonly slotIndex: 0 | 1 | 2; readonly activeDepthCap: TrainDepth;
+    readonly eventType: ShadowEventRecord['event_type']; readonly slotState: ShadowEventRecord['slot_state'];
+    readonly invalidationReason?: ShadowEventRecord['invalidation_reason'];
+    readonly specOutcome: ShadowEventRecord['speculative_ci_outcome'];
+    readonly specEvidence: ShadowEventRecord['speculative_outcome_evidence'];
+    readonly ancestors: readonly AncestorEventRef[];
+    readonly releaseBarrierActive?: boolean; readonly releaseSnapshotTag?: string | null;
+    readonly predicted: ShadowEventRecord['predicted_vs_actual'];
+    readonly runnerMinWasted?: number; readonly notes?: string | null;
+  },
+): ShadowEventRecord {
+  const ts = base.pr.mergedAtUtc;
+  const tierBNames = base.pr.prKind === 'release' ? DEFAULT_RELEASE_TIER_B_CHECKS : DEFAULT_TIER_B_CHECKS;
+  const reqDigest = computeRequiredChecksDigest(
+    DEFAULT_RULESET_24519255_CHECKS, DEFAULT_RULESET_INTEGRATION_ID,
+    makeChecks(DEFAULT_RULESET_24519255_CHECKS, base.pr.requiredChecksAllGreen),
+    tierBNames, makeChecks(tierBNames, base.pr.requiredChecksAllGreen),
+  );
+  return {
+    event_id: `ev-${String(spec.seq).padStart(5, '0')}-pr${base.pr.prNumber}-${spec.eventType.slice(0, 12)}`,
+    seq: spec.seq, timestamp_utc: ts, train_id: base.trainId, slot_index: spec.slotIndex,
+    slot_key: `slot-${spec.slotIndex}:pr-${base.pr.prNumber}`, active_depth_cap: spec.activeDepthCap,
+    pr_number: base.pr.prNumber, pr_kind: base.pr.prKind, event_type: spec.eventType, slot_state: spec.slotState,
+    invalidation_reason: spec.invalidationReason ?? 'none',
+    idempotency_key: `idem:${base.trainId}:s${spec.slotIndex}:pr${base.pr.prNumber}:${base.pr.headSha.slice(0, 12)}:${spec.seq}`,
+    duplicate_event_suppressed: false, dependent_pr_numbers: [], dependent_hold_enforced: false,
+    speculative_ci_outcome: spec.specOutcome, speculative_outcome_evidence: spec.specEvidence,
+    binding: {
+      base_sha: base.baseSha, ordered_ancestors: spec.ancestors,
+      ordered_head_shas: [...spec.ancestors.map((a) => a.head_sha), base.pr.headSha],
+      pr_head_sha: base.pr.headSha, expected_squash_tree_sha: base.expectedTreeSha,
+      workflow_env_pin: { workflow_tree_sha256: base.workflowTreeSha256, runner_class: 'ubicloud-standard-4', workflow_paths: ['.github/workflows/test.yml', '.github/workflows/e2e.yml'], env_drift_detected: false },
+      required_checks_bound: {
+        ruleset_id: base.rulesetId, integration_id: DEFAULT_RULESET_INTEGRATION_ID, speculative_green_substituted: false,
+        ruleset_checks: toBoundChecks(DEFAULT_RULESET_24519255_CHECKS, base.pr.headSha, base.pr.requiredChecksAllGreen, ts),
+        tier_b_checks: toBoundChecks(tierBNames, base.pr.headSha, base.pr.requiredChecksAllGreen, ts),
+        required_checks_digest: reqDigest, all_required_checks_green: base.pr.requiredChecksAllGreen,
+        review_receipt_bound: { ship_receipt_head_sha: base.pr.headSha, open_review_findings_count: 0, reviewed_head_matches_pr_head: true },
+      },
+      identity_certain: true, release_barrier_active: spec.releaseBarrierActive ?? false, release_snapshot_tag: spec.releaseSnapshotTag ?? null,
+    },
+    cas: {
+      writer_id: base.writerId, writer_authorized: true, merge_mutation_attempted: false,
+      expected_base_sha: base.baseSha, observed_base_sha: base.baseSha, match_head_commit_sha: base.pr.headSha,
+      cas_result: 'not_attempted', landed_commit_sha: null, landed_tree_sha: null, landed_tree_verified: false, train_cursor_advanced: false,
+    },
+    predicted_vs_actual: spec.predicted, safety_flags: ZERO_FLAGS,
+    timing: {
+      timing_source: base.timingSource, eligible_at_utc: base.pr.eligibleAtUtc, admitted_at_utc: base.pr.eligibleAtUtc,
+      spec_started_at_utc: base.pr.eligibleAtUtc, spec_completed_at_utc: base.pr.mergedAtUtc, landed_at_utc: base.pr.mergedAtUtc,
+      runner_minutes_spent: base.pr.prSideRunnerMin, runner_minutes_wasted: spec.runnerMinWasted ?? 0,
+      wasted_compute_ratio_rolling: base.wasteRatioRolling, invalidation_rate_rolling: base.invalRateRolling,
+    },
+    notes: spec.notes ?? null,
+  };
+}
+
+function mapActualOutcome(pr: NormalizedReplayPr): ShadowEventRecord['predicted_vs_actual']['actual_outcome'] {
+  if (pr.wasReverted) return 'reverted_post_merge';
+  if (pr.hadReleaseInterposition) return 'landed_after_release_interposition';
+  return pr.retryCount > 0 ? 'landed_after_retry' : 'landed_clean';
+}
+
+function emitEventsForSlot(
+  base: EventBase,
+  opt: {
+    readonly slotIdx: 0 | 1 | 2; readonly effectiveCap: TrainDepth; readonly reducerAdmitted: boolean;
+    readonly admissionReason: string | null; readonly ancestors: readonly AncestorEventRef[];
+    readonly events: ShadowEventRecord[]; readonly seqRef: { value: number };
+    readonly counters: { specEvaluated: number; unknownCount: number; releaseBarriers: number };
+  },
+): void {
+  const { pr } = base;
+  if (pr.prKind === 'release' || pr.isSerialOnly || !opt.reducerAdmitted) {
+    const isRel = pr.prKind === 'release' && opt.reducerAdmitted;
+    if (isRel) opt.counters.releaseBarriers += 1;
+    opt.events.push(buildShadowEvent(base, {
+      seq: ++opt.seqRef.value, slotIndex: 0, activeDepthCap: 1,
+      eventType: isRel ? 'release_barrier_entered' : 'serial_fallback_triggered',
+      slotState: isRel ? 'queued' : 'serial_fallback',
+      invalidationReason: isRel ? 'release_interposition' : !pr.requiredChecksAllGreen ? 'missing_required_checks' : 'none',
+      specOutcome: !pr.requiredChecksAllGreen ? 'missing_checks' : 'pass',
+      specEvidence: 'observed_github_ci', ancestors: [],
+      releaseBarrierActive: isRel, releaseSnapshotTag: isRel ? `release-pr-${pr.prNumber}` : null,
+      predicted: { predicted_outcome: 'would_fallback_serial', actual_outcome: isRel ? 'landed_clean' : mapActualOutcome(pr), mismatch_class: !pr.requiredChecksAllGreen ? 'safe_conservative_mismatch' : 'exact_match', divergence_reason: null },
+      notes: isRel ? 'Release PR holds immutable serial barrier.' : `Serial fallback: ${opt.admissionReason ?? pr.serialOnlyReason ?? 'policy'}`,
+    }));
+    return;
+  }
+
+  const isSpec = opt.slotIdx > 0;
+  const specEvidence = isSpec ? 'unobserved_counterfactual_unknown' as const : 'observed_github_ci' as const;
+  const basePredicted: ShadowEventRecord['predicted_vs_actual'] = isSpec
+    ? { predicted_outcome: 'unknown', actual_outcome: mapActualOutcome(pr), mismatch_class: 'unobservable_unknown', divergence_reason: null }
+    : { predicted_outcome: 'would_land_clean', actual_outcome: mapActualOutcome(pr), mismatch_class: pr.retryCount > 0 ? 'safe_conservative_mismatch' : 'exact_match', divergence_reason: null };
+
+  opt.events.push(buildShadowEvent(base, {
+    seq: ++opt.seqRef.value, slotIndex: opt.slotIdx, activeDepthCap: opt.effectiveCap,
+    eventType: 'slot_admitted', slotState: 'queued', specOutcome: isSpec ? 'unknown' : 'pass',
+    specEvidence, ancestors: opt.ancestors, predicted: basePredicted,
+  }));
+
+  if (pr.retryCount > 0) {
+    const retryWaste = Number((pr.wastedObservedRunnerMin > 0 ? pr.wastedObservedRunnerMin : 1).toFixed(2));
+    opt.events.push(buildShadowEvent(base, {
+      seq: ++opt.seqRef.value, slotIndex: opt.slotIdx, activeDepthCap: opt.effectiveCap,
+      eventType: 'slot_invalidated', slotState: 'invalidated', invalidationReason: 'retry_reenqueue',
+      specOutcome: isSpec ? 'unknown' : 'fail', specEvidence, ancestors: opt.ancestors,
+      predicted: isSpec
+        ? { predicted_outcome: 'unknown', actual_outcome: 'landed_after_retry', mismatch_class: 'unobservable_unknown', divergence_reason: null }
+        : { predicted_outcome: 'would_invalidate', actual_outcome: 'landed_after_retry', mismatch_class: 'exact_match', divergence_reason: null },
+      runnerMinWasted: retryWaste, notes: `Observed retry_count=${pr.retryCount}; retry waste explicitly recorded.`,
+    }));
+  }
+
+  if (isSpec) { opt.counters.specEvaluated += 1; opt.counters.unknownCount += 1; }
+  opt.events.push(buildShadowEvent(base, {
+    seq: ++opt.seqRef.value, slotIndex: opt.slotIdx, activeDepthCap: opt.effectiveCap,
+    eventType: 'shadow_comparison_recorded', slotState: isSpec ? 'spec_unknown_counterfactual' : 'spec_green_bound',
+    specOutcome: isSpec ? 'unknown' : 'pass', specEvidence, ancestors: opt.ancestors,
+    predicted: basePredicted, runnerMinWasted: pr.wastedObservedRunnerMin,
+    notes: isSpec ? 'Unobserved historical speculative combination kept strictly unknown.' : null,
+  }));
+}
+
+/** Drains every admitted PR in the batch through the reducer's actual head-slot CAS sequence. */
+function advanceBatchThroughCas(
+  initialState: TrainState, batch: readonly NormalizedReplayPr[], batchIdx: number,
+  candidatesByPr: ReadonlyMap<number, PullRequestCandidate>, writerId: string, seqRef: { value: number },
+): TrainState {
+  let state = initialState;
+  const itemByPr = new Map<number, NormalizedReplayPr>(batch.map((b) => [b.prNumber, b]));
+  const retriedPrs = new Set<number>();
+  for (let step = 1; step <= batch.length * 4 + 2; step++) {
+    const headSlot = state.activeSlots[0];
+    if (!headSlot) break;
+    const item = itemByPr.get(headSlot.pr), cand = candidatesByPr.get(headSlot.pr);
+    if (!item || !cand) break;
+    const tsMs = (Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + seqRef.value * 1000) + step;
+    if (!retriedPrs.has(item.prNumber) && item.retryCount > 0) {
+      retriedPrs.add(item.prNumber);
+      state = reduceTrainEvent(state, {
+        type: 'SPEC_RESULT', eventId: `retry-fail-${batchIdx}-${item.prNumber}`, atMs: tsMs - 3000,
+        pr: item.prNumber, headSha: item.headSha, outcome: 'fail', cause: 'churn', retryableFlake: true,
+        mergedChecksMinutes: item.wastedObservedRunnerMin > 0 ? item.wastedObservedRunnerMin : 1, downstreamWastedMinutes: 0,
+      }).state;
+      state = reduceTrainEvent(state, { type: 'ENQUEUE_PR', eventId: `retry-enq-${batchIdx}-${item.prNumber}`, atMs: tsMs - 2500, candidate: cand }).state;
+      continue;
+    }
+    state = reduceTrainEvent(state, { type: 'SPEC_RESULT', eventId: `spec-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 2000, pr: item.prNumber, headSha: item.headSha, outcome: 'pass', mergedChecksMinutes: item.prSideRunnerMin }).state;
+    state = reduceTrainEvent(state, { type: 'START_LANDING_CAS', eventId: `cas-start-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs - 1000, pr: item.prNumber, writerId, liveBaseSha: state.currentBaseSha, liveWorkflowEnvDigest: state.currentWorkflowEnvDigest, liveCandidate: cand }).state;
+    const pending = state.writerLock.pendingOp;
+    if (!pending) break;
+    state = reduceTrainEvent(state, { type: 'COMPLETE_LANDING_CAS', eventId: `cas-done-${batchIdx}-${item.prNumber}-${step}`, atMs: tsMs, opId: pending.opId, status: 'merged', landedCommitSha: item.mergeCommitSha, landedTreeSha: pending.expectedLandedTreeSha, mergedChecksMinutes: item.prSideRunnerMin }).state;
+  }
+  for (const item of batch) {
+    if (!state.landedPrs.includes(item.prNumber)) {
+      const tsMs = Date.parse(item.mergedAtUtc) || Date.UTC(2026, 0, 1) + seqRef.value * 1000;
+      state = reduceTrainEvent(state, { type: 'BASE_MOVED_EXTERNAL', eventId: `serial-land-${batchIdx}-${item.prNumber}`, atMs: tsMs, newBaseSha: item.mergeCommitSha, newBaseTreeSha: item.landedTreeSha }).state;
+    }
+  }
+  return state;
+}
+
+function driveBatchThroughReducer(params: {
+  readonly state: TrainState; readonly batch: readonly NormalizedReplayPr[]; readonly batchIdx: number;
+  readonly corpus: LoadedReplayCorpus; readonly maxDepth: TrainDepth; readonly mergeMethod: MergeMethod;
+  readonly workflowTreeSha256: string; readonly timingSource: ShadowEventRecord['timing']['timing_source'];
+  readonly events: ShadowEventRecord[]; readonly seqRef: { value: number };
+  readonly counters: { specEvaluated: number; unknownCount: number; releaseBarriers: number };
+}): TrainState {
+  let state = params.state;
+  const trainId = `train-${params.corpus.corpusId.slice(0, 20)}-b${String(params.batchIdx + 1).padStart(3, '0')}`;
+  const baseSha = state.currentBaseSha, baseTreeSha = state.currentBaseTreeSha;
+  const candidatesByPr = new Map<number, PullRequestCandidate>();
+  const rejectReasons = new Map<number, string>();
+
+  for (const item of params.batch) {
+    const cand = toCandidate(item, params.workflowTreeSha256, params.corpus.targetBranch);
+    candidatesByPr.set(item.prNumber, cand);
+    const res = reduceTrainEvent(state, { type: 'ENQUEUE_PR', eventId: `enq-${params.batchIdx}-${item.prNumber}`, atMs: Date.parse(item.eligibleAtUtc) || Date.UTC(2026, 0, 1) + params.seqRef.value * 1000, candidate: cand });
+    state = res.state;
+    if (res.errorCode) rejectReasons.set(item.prNumber, res.detail ?? res.errorCode);
+  }
+
+  const slotMap = new Map<number, TrainSlot>(state.activeSlots.map((s) => [s.pr, s]));
+  const rolling = computeRollingMetrics(state.rollingWindow, state.config);
+  const wasteRoll = rolling.wastedComputeRatio;
+  const invalRoll = rolling.totalEvents >= 2 ? Number(rolling.churnRate.toFixed(4)) : null;
+  const effectiveCap = Math.min(state.effectiveDepth, params.maxDepth) as TrainDepth;
+
+  const ancestorsAccum: AncestorEventRef[] = [];
+  for (const pr of params.batch) {
+    const reducerSlot = slotMap.get(pr.prNumber);
+    const admitted = reducerSlot !== undefined;
+    // Preserve reducerSlot.slotIndex verbatim; never clamp speculative slot 1 downward to 0.
+    const slotIdx: 0 | 1 | 2 = admitted ? reducerSlot.slotIndex : 0;
+    const myAncestors = admitted ? ancestorsAccum.slice(0, slotIdx) : [];
+    const expectedTree = reducerSlot?.binding.expectedLandedTreeSha ?? computeExpectedLandedTreeSha(
+      baseTreeSha, myAncestors.map((a) => ({ pr: a.pr_number, headSha: a.head_sha, expectedLandedTreeSha: a.expected_squash_tree_sha, mergeMethod: params.mergeMethod })),
+      pr.headSha, params.mergeMethod,
+    );
+    emitEventsForSlot(
+      { trainId, pr, baseSha, expectedTreeSha: expectedTree, workflowTreeSha256: params.workflowTreeSha256, rulesetId: params.corpus.rulesetId, writerId: params.corpus.soleProtectedWriter, timingSource: params.timingSource, wasteRatioRolling: wasteRoll, invalRateRolling: invalRoll },
+      { slotIdx, effectiveCap, reducerAdmitted: admitted, admissionReason: rejectReasons.get(pr.prNumber) ?? null, ancestors: myAncestors, events: params.events, seqRef: params.seqRef, counters: params.counters },
+    );
+    if (admitted && slotIdx < 2 && pr.prKind !== 'release' && !pr.isSerialOnly) {
+      ancestorsAccum.push({ slot_index: slotIdx as 0 | 1, pr_number: pr.prNumber, head_sha: pr.headSha, expected_squash_tree_sha: expectedTree });
+    }
+  }
+  return advanceBatchThroughCas(state, params.batch, params.batchIdx, candidatesByPr, params.corpus.soleProtectedWriter, params.seqRef);
+}
+
+/** Runs reducer-backed replay over a loaded corpus and emits a Draft 2020-12 ShadowEventStream. */
+export function runCorpusReplay(params: {
+  readonly corpus: LoadedReplayCorpus; readonly maxDepth: TrainDepth;
+  readonly mergeMethod: MergeMethod; readonly runMode?: ShadowEventStream['run_mode'];
+}): { readonly stream: ShadowEventStream; readonly summary: ReplaySummaryReport } {
+  const runMode = params.runMode ?? 'stage1_historical_replay';
+  if (runMode === 'stage2_bounded_live_shadow') {
+    const capCheck = validateShadowDepthCap(params.maxDepth);
+    if (!capCheck.ok) throw new Error(`${capCheck.code}: ${capCheck.cause}`);
+  }
+  const authorityMode: AuthorityMode = runMode === 'stage2_bounded_live_shadow' ? 'shadow_zero_merge_authority' : 'read_only_replay';
+  const epistemicClass: ShadowEventStream['epistemic_class'] =
+    runMode === 'stage2_bounded_live_shadow' ? 'BOUNDED_LIVE_SHADOW' : params.maxDepth === 1 ? 'OBSERVED_HISTORICAL' : 'SIMULATED_COUNTERFACTUAL';
+
+  const initialBaseSha = params.corpus.prs[0]?.mergeBaseSha ?? deterministicGitSha(params.corpus.corpusSha256);
+  const workflowTreeSha256 = computeSha256Hex(`wf:${params.corpus.repository}:${params.corpus.corpusSha256}`);
+  let state = createInitialTrainState({
+    repo: params.corpus.repository, targetBranch: params.corpus.targetBranch,
+    currentBaseSha: initialBaseSha, currentBaseTreeSha: deterministicGitSha(`base-tree:${initialBaseSha}`),
+    currentWorkflowEnvDigest: workflowTreeSha256,
+    config: { configuredMaxDepth: params.maxDepth, shadowOnly: true, trainEnabled: true },
+    policy: { ...DEFAULT_REPO_POLICY, repo: params.corpus.repository, targetBranch: params.corpus.targetBranch, history: params.mergeMethod === 'merge' ? 'merge-only' : 'no-rewrite', soleWriterId: params.corpus.soleProtectedWriter, rulesetId: params.corpus.rulesetId },
+  });
+
+  const events: ShadowEventRecord[] = [], seqRef = { value: 0 }, counters = { specEvaluated: 0, unknownCount: 0, releaseBarriers: 0 };
+  for (let cursor = 0, batchIdx = 0; cursor < params.corpus.prs.length;) {
+    const batchCap = (state.halted ? 1 : Math.min(state.effectiveDepth, params.maxDepth)) as TrainDepth;
+    const batch = takeNextBatch(params.corpus.prs, cursor, batchCap, state.policy);
+    state = driveBatchThroughReducer({ state, batch, batchIdx: batchIdx++, corpus: params.corpus, maxDepth: params.maxDepth, mergeMethod: params.mergeMethod, workflowTreeSha256, timingSource: epistemicClass, events, seqRef, counters });
+    cursor += batch.length;
+  }
+
+  let prSideTotal = 0, postMergeTotal = 0, ordinary = 0, release = 0, revert = 0, serialOnly = 0, retryPrs = 0;
+  for (const p of params.corpus.prs) {
+    prSideTotal += p.prSideRunnerMin; postMergeTotal += p.postMergePushRunnerMin;
+    if (p.prKind === 'release') release += 1; else if (p.prKind === 'revert') revert += 1; else ordinary += 1;
+    if (p.isSerialOnly) serialOnly += 1;
+    if (p.retryCount > 0) retryPrs += 1;
+  }
+  return {
+    stream: {
+      schema_version: '1.0.0', run_id: `replay-d${params.maxDepth}-${params.corpus.corpusSha256.slice(0, 12)}`,
+      program_id: params.corpus.programId, generated_at_utc: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      repository: params.corpus.repository, ruleset_id: params.corpus.rulesetId, run_mode: runMode,
+      epistemic_class: epistemicClass, authority_mode: authorityMode, max_depth: params.maxDepth,
+      sole_protected_writer: params.corpus.soleProtectedWriter, corpus_sha256: params.corpus.corpusSha256,
+      contract_sha256: computeSha256Hex('gstack-merge-train-stage2-contract-v2'), events,
+    },
+    summary: {
+      schema_version: 1, corpus_id: params.corpus.corpusId, corpus_format: params.corpus.format,
+      corpus_sha256: params.corpus.corpusSha256, repository: params.corpus.repository, max_depth: params.maxDepth,
+      merge_method: params.mergeMethod, authority_mode: authorityMode, scope_statement: OFFLINE_SCOPE_STATEMENT,
+      total_prs: params.corpus.prs.length, ordinary_prs: ordinary, release_prs: release, revert_prs: revert,
+      serial_only_prs: serialOnly, retry_prs: retryPrs, speculative_slots_evaluated: counters.specEvaluated,
+      unknown_speculative_outcomes: counters.unknownCount, release_barriers_enforced: counters.releaseBarriers,
+      ci_reuse_observed: params.corpus.ciReuseSummary.totalObserved, ci_reuse_missed_count: params.corpus.ciReuseSummary.missedCount,
+      ci_reuse_missed_runner_min: params.corpus.ciReuseSummary.missedPostMergeRunnerMin,
+      pr_side_runner_min_total: Number(prSideTotal.toFixed(2)), post_merge_push_runner_min_total: Number(postMergeTotal.toFixed(2)),
+      end_to_end_runner_min_total: Number((prSideTotal + postMergeTotal).toFixed(2)),
+      events_emitted: events.length, reducer_landed_count: state.lifetimeLandedCount,
+    },
+  };
+}
