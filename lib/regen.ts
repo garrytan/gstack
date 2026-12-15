@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { type ResultCodeName } from './result-codes';
+import { isolatedTmpParent, prepareIsolatedScratchDir, restoreHostScratchDir, runIsolatedBashSync, type IsolationConfig } from './pregate/isolation';
 import { runBashSync, wtreeFingerprint } from './script-invocation';
 import { containedRelative, globToRegExp, matchesAny } from './ship-policy';
 
@@ -136,11 +137,11 @@ export interface Scratch { dir: string; wtree: string; remove: () => void }
  * symlink, never a copy). The caller removes it; a failure to create it is an
  * Error naming the step.
  */
-export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-'): Scratch {
+export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-', tmpBase?: string): Scratch {
   const fp = wtreeFingerprint({ cwd: repoRoot });
   if ('error' in fp) throw new Error(`cannot fingerprint the working tree (${fp.error})`);
   const wtree = fp.tree;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(tmpBase ?? os.tmpdir(), prefix));
   fs.rmSync(dir, { recursive: true, force: true });
   const add = git(repoRoot, ['worktree', 'add', '--detach', '-q', dir, 'HEAD']);
   if (!add.ok) throw new Error(`cannot create the scratch worktree: ${add.err}`);
@@ -205,9 +206,22 @@ export function missingDependencies(repoRoot: string): string | null {
   return lockfiles.find(([file]) => fs.existsSync(path.join(repoRoot, file)))?.[1] ?? 'bun install';
 }
 
-function runCommand(cwd: string, command: string, env: NodeJS.ProcessEnv, timeoutMs: number): { exit: number | null; stderr: string } {
-  const r = runBashSync(`set -o pipefail; ${command}`, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...env, GSTACK_REGEN_SCRATCH: cwd } });
-  return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
+function runCommand(cwd: string, command: string, env: NodeJS.ProcessEnv, timeoutMs: number, isolation?: IsolationConfig): { exit: number | null; stderr: string } {
+  if (!isolation?.enabled) {
+    const r = runBashSync(`set -o pipefail; ${command}`, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...env, GSTACK_REGEN_SCRATCH: cwd } });
+    return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
+  }
+  const prep = prepareIsolatedScratchDir(cwd, isolation);
+  try {
+    const r = runIsolatedBashSync(`set -o pipefail; ${command}`, { cwd, timeoutMs, maxBuffer: 64 * 1024 * 1024, env, isolation, extraAllowedEnv: { GSTACK_REGEN_SCRATCH: cwd } });
+    const restored = restoreHostScratchDir(cwd, isolation, prep);
+    if (restored.dotGitTampered) return { exit: 1, stderr: 'ISOLATION_EXIT: isolated regen command tampered with scratch .git metadata' };
+    if (r.isolationError) return { exit: null, stderr: `${r.isolationError.code}: ${r.isolationError.detail}` };
+    return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
+  } catch (e: any) {
+    restoreHostScratchDir(cwd, isolation, prep);
+    return { exit: null, stderr: `ISOLATION_EXIT: ${e?.message ?? e}` };
+  }
 }
 
 export interface RunRegenOptions {
@@ -219,6 +233,8 @@ export interface RunRegenOptions {
   /** `check`: outputs to prove on a fresh entry: a second run with each one deleted first, the ones it recreates byte-identically come back as `proven`. The verdict comes from the first run alone. */
   prove?: readonly string[];
   env?: NodeJS.ProcessEnv; timeoutMs?: number;
+  /** Opt-in Linux unshare/setpriv isolation config (check mode only). */
+  isolation?: IsolationConfig;
 }
 
 /**
@@ -231,6 +247,7 @@ export interface RunRegenOptions {
  * the bin enforces --allow-repo-commands before calling this.
  */
 export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: string | null } {
+  if (o.isolation?.enabled && o.mode === 'write') throw new Error('ISOLATION_UNSUPPORTED: runRegen isolation applies only to check mode in scratch worktrees');
   const entries = selectEntries(o.registry, o.touched).filter(e => !o.only || o.only.includes(e.id));
   const timeout = o.timeoutMs ?? 600_000;
   const results: EntryResult[] = [];
@@ -238,13 +255,13 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
   const install = o.mode === 'check' ? missingDependencies(o.repoRoot) : null;
   const fixFor = (e: RegenEntry) => e.command ? `${e.command}  # then commit ${e.outputs.join(' ')}` : `regenerate by hand: ${e.outputs.join(' ')}${e.note ? ` (${e.note})` : ''}`;
   try {
-    if (o.mode === 'check' && entries.some(e => e.command)) scratch = scratchWorktree(o.repoRoot);
+    if (o.mode === 'check' && entries.some(e => e.command)) scratch = scratchWorktree(o.repoRoot, 'gstack-regen-', o.isolation?.enabled ? isolatedTmpParent() : undefined);
     for (const e of entries) {
       const started = Date.now();
       if (!e.command) { results.push({ id: e.id, command: null, status: 'listed', changed: [], outside: [], ms: 0, fix: fixFor(e) }); continue; }
       const cwd = o.mode === 'check' ? scratch!.dir : o.repoRoot;
       const before = o.mode === 'write' ? snapshotFiles(o.repoRoot) : null;
-      const run = runCommand(cwd, e.command, o.env ?? process.env, timeout);
+      const run = runCommand(cwd, e.command, o.env ?? process.env, timeout, o.isolation);
       const after = before ? diffSnapshots(before, snapshotFiles(o.repoRoot)) : changedPaths(cwd);
       const changed = after.filter(p => matchesAny(e.outputs, p));
       const outside = after.filter(p => !matchesAny(e.outputs, p) && !matchesAny(o.registry.entries.flatMap(x => x.outputs), p));
@@ -262,7 +279,7 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
         let proven: string[] | undefined;
         if (probe.length) {
           for (const p of probe) fs.rmSync(path.join(cwd, p), { force: true });
-          const proof = runCommand(cwd, e.command, o.env ?? process.env, timeout);
+          const proof = runCommand(cwd, e.command, o.env ?? process.env, timeout, o.isolation);
           const redo = changedPaths(cwd);
           proven = proof.exit === 0 ? probe.filter(p => !redo.includes(p)) : [];
           reset();

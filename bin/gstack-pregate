@@ -37,6 +37,7 @@ import { cmdPin } from '../lib/pregate/pin-command';
 import { entryPatterns, patternRisk } from '../lib/pregate/config';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
+import { ISOLATION_ENV_VAR, resolveAndPreflightIsolation } from '../lib/pregate/isolation';
 import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
 import { describeLane, discoverLanes } from '../lib/pregate/workflows';
 import { REMOTE_GATE_LANE } from '../lib/pregate/checks/lanes';
@@ -97,6 +98,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --base <branch>               a branch on origin, not a commit (default: origin/HEAD's branch unless it is the
                                 checked-out one, else the PR's base, origin/main, origin/master; lib/default-base.ts)
   --allow-repo-commands         run pin-file commands and the test runner (what /ship passes); without it those checks are incomplete
+  --isolate-tests               opt-in Linux unshare/setpriv sandbox (uid 65534, lo-only, allowlisted env, private HOME/TMPDIR; or GSTACK_PREGATE_ISOLATE=1); fails closed if unavailable
   --policy-from base|head       base (default, reviewed) or head (unreviewed; needs --allow-repo-commands; the head file may
                                 only add test lanes over the base copy, else PREGATE_HEAD_POLICY_LOOSENS)
   --out <file>                  pregate.json path (default ${PREGATE_OUT_REL})
@@ -140,9 +142,9 @@ function flag(args: string[], name: string): string | undefined { const i = args
 
 /** Flags each verb accepts: `[flags that take a value, bare flags]`. Anything else is usage (exit 2), never a silent default run. */
 const VERB_FLAGS: Record<string, [string[], string[]]> = {
-  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--step-timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
+  run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--step-timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--isolate-tests', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
   verify: [['--out', '--base'], ['--json']],
-  clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands']],
+  clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands', '--isolate-tests']],
   lanes: [[], ['--explain', '--json']],
   validate: [[], ['--json']],
   pin: [['--source', '--reason', '--accept', '--into'], ['--json']],
@@ -208,7 +210,8 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   const base = recordedBase ?? resolveBaseBranch(root, flag(rest, '--base'));
   if (recordedBase) { const fallback = resolveBaseBranch(root); if (fallback !== recordedBase) process.stderr.write(`gstack-pregate: no --base; using ${recordedBase}, the base of the record at this head (${path.relative(root, out)}), not ${fallback}; pass --base to change it\n`); }
   const userConfigPath = defaultUserConfigPath(root);
-  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, timeoutMs, stepTimeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
+  const isolateTests = rest.includes('--isolate-tests');
+  const loaded = buildContext({ repoRoot: root, base, policyFrom, allowRepoCommands: allow, isolateTests, timeoutMs, stepTimeoutMs, stallTimeoutMs, remote, knownChecks: [...CHECK_IDS, ...PREGATE_TIER2], userConfigPath, runId: flag(rest, '--run') });
   if ('refused' in loaded) {
     const refusal = describeRefusal(loaded.refused, base);
     process.stderr.write(refusal.line + '\n');
@@ -217,7 +220,8 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
     return EXIT.refused;
   }
   const ctx = loaded.ctx;
-  if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
+  if (ctx.isolation?.enabled) process.env[ISOLATION_ENV_VAR] = '1';
+  if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base, 'base', ctx.isolation) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   ensureTmpExcluded(root);
   let shuttingDown = false;
@@ -347,7 +351,9 @@ function cmdClear(root: string, rest: string[]): number {
   if (flag(rest, '--base') !== undefined && recordedBase && base !== recordedBase) { process.stderr.write(`gstack-pregate clear: receipt refused — REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${recordedBase}, but run profiles come from origin/${base}; ${lane} stays uncleared; fix: clear without --base, which reads the record's own base origin/${recordedBase}; or rerun gstack-pregate --base ${base}, then clear again ${resultCodeSuffix('PREGATE_RECEIPT_INVALID')}\n`); return EXIT.fail; }
   const self = baseContainsHead(root, `origin/${base}`, read.file.head ?? 'HEAD');
   if (self) { process.stderr.write(`${resultLine('gstack-pregate clear', 'BASE_CONTAINS_HEAD', self)}; its policy would be the branch's own, so ${lane} stays uncleared\n`); return EXIT.refused; }
-  const checked = runs.length || runUrls.length || bundleLane ? buildRunCheck(root, lane, rest.includes('--allow-repo-commands'), base) : undefined;
+  const clearIso = resolveAndPreflightIsolation(rest.includes('--isolate-tests'), process.env, { repoRoot: root });
+  if (!clearIso.ok) { process.stderr.write(`${resultLine('gstack-pregate clear', clearIso.code, clearIso.detail)}\n`); return EXIT.refused; }
+  const checked = runs.length || runUrls.length || bundleLane ? buildRunCheck(root, lane, rest.includes('--allow-repo-commands'), base, 'base', clearIso.enabled ? clearIso.config : undefined) : undefined;
   if (checked && 'error' in checked && (runs.length || checked.profiled)) { process.stderr.write(`gstack-pregate clear: ${checked.error}${checked.profiled ? `; ${lane} may have a run profile on the base branch, so it clears only with a verified --run` : ''}\n`); return EXIT.fail; }
   const evidence = checked && !('error' in checked) ? checked : undefined;
   const decision = clearDecision(read.file, lane, { runUrls: runUrls.length ? runUrls : undefined, runs, bundleLane, receiptPath: flag(rest, '--receipt'), evidence, flaky, allowRepoCommands: rest.includes('--allow-repo-commands'), base }, root);

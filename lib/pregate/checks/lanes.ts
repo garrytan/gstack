@@ -353,7 +353,7 @@ async function runOnce(ctx: PregateContext, env: NodeJS.ProcessEnv, g: RunGroup,
     const joined = chunk.map(quote).join(' ');
     const run = g.runner.replace('{files}', () => joined);
     const shown = g.cwd ? part.map(f => `${g.cwd}/${f}`) : part;
-    const r = await supervise({ command: run, cwd: path.join(ctx.repoRoot, g.cwd), env: runEnv, log, deadline, stallMs: ctx.stallTimeoutMs, label: `lanes (${shown.length === 1 ? shown[0] : `${shown.length} files`})`, files: part, adapter: adapterFor(g.runner), counter, progress: ctx.progress });
+    const r = await supervise({ command: run, cwd: path.join(ctx.repoRoot, g.cwd), env: runEnv, log, deadline, stallMs: ctx.stallTimeoutMs, label: `lanes (${shown.length === 1 ? shown[0] : `${shown.length} files`})`, files: part, adapter: adapterFor(g.runner), counter, progress: ctx.progress, ...(ctx.isolation ? { isolation: ctx.isolation } : {}) });
     const output = readRange(log, r.start, r.end);
     const summary = parseSummary(output, g.runner);
     const noBrowsers = /(?<![\w-])playwright\s+test(?![\w-])/.test(g.runner) ? PLAYWRIGHT_NO_BROWSERS.exec(output)?.[0].trim().slice(0, 200) : undefined;
@@ -534,6 +534,7 @@ export function remoteReportProblem(report: RemoteReport, tree: string): string 
  */
 async function runRemote(ctx: PregateContext, sel: Selection, base: CheckResult): Promise<CheckResult> {
   const lines = base.lines ?? [];
+  if (ctx.isolation?.enabled) return { ...base, status: 'incomplete', code: 'ISOLATION_UNSUPPORTED', detail: '--isolate-tests cannot be combined with --remote because the remote gate requires outbound network and cloud credentials', fix: 'run --remote without --isolate-tests, or run local lanes isolated without --remote' };
   if (!ctx.config.remote_gate) return { ...base, status: 'incomplete', code: 'PREGATE_INCOMPLETE', detail: `--remote runs only a declared remote gate; ${ctx.configLabel} has no remote_gate`, fix: `declare remote_gate (a command that prints PREGATE_REMOTE: tree=… tests=… failed=…) in ${ctx.configFile === PREGATE_CONFIG_PATH ? `${PREGATE_CONFIG_PATH} on the base branch` : ctx.configFile}, or run the tests locally without --remote` };
   const obligation = remoteObligation(ctx, sel);
   const cap = ctx.remote!.spendCapUsd;

@@ -20,6 +20,7 @@ import { runScriptSync, wtreeFingerprint, type InvocationOptions, type WtreeResu
 import { baseContainsHead } from '../default-base';
 import { policyUnavailableLine, resolveBaseBranch } from '../ship-policy';
 import { headPolicy } from './head-policy';
+import { ISOLATION_ENV_VAR, ISOLATION_LABEL, preflightIsolation, resolveIsolationMode, type IsolationConfig } from './isolation';
 import { PREGATE_CONFIG_PATH, isConfigUnavailable, loadConfigFromBase, loadConfigFromUser, type ConfigError, type ConfigLoad, type PregateConfig } from './config';
 import type { CheckResult, PregateContext, TouchedFile } from './types';
 import { discoverLanes } from './workflows';
@@ -38,6 +39,8 @@ export interface BuildContextOptions {
   /** `--run <id>`: names this run's scratch directory under `scratchRoot` (default `<state root>/projects/<slug>/pregate/runs`); unset, a unique id. */
   runId?: string;
   scratchRoot?: string;
+  /** Opt-in Linux unshare/setpriv test isolation (--isolate-tests or GSTACK_PREGATE_ISOLATE=1). */
+  isolateTests?: boolean;
 }
 
 export const DEFAULT_STALL_TIMEOUT_S = 300;
@@ -49,7 +52,7 @@ export function readTestBackend(env: NodeJS.ProcessEnv, invocation?: InvocationO
   return (r.status === 0 && (r.stdout ?? '').trim()) || 'local';
 }
 export interface ContextRefusal {
-  code: 'POLICY_SOURCE_UNAVAILABLE' | 'BASE_CONTAINS_HEAD' | 'PREGATE_CONFIG_INVALID' | 'PREGATE_HEAD_POLICY_LOOSENS' | 'REGEN_REGISTRY_INVALID' | 'WTREE_UNAVAILABLE';
+  code: 'POLICY_SOURCE_UNAVAILABLE' | 'BASE_CONTAINS_HEAD' | 'PREGATE_CONFIG_INVALID' | 'PREGATE_HEAD_POLICY_LOOSENS' | 'REGEN_REGISTRY_INVALID' | 'WTREE_UNAVAILABLE' | 'ISOLATION_UNSUPPORTED' | 'ISOLATION_UNAVAILABLE' | 'ISOLATION_PROOF' | 'ISOLATION_EXIT';
   message: string;
   /** A cause-specific fix that replaces the code's own (a gstack-wtree exit names its repair; so does a `--base` that is no origin branch). */
   fix?: string;
@@ -207,6 +210,10 @@ export function userConfigRejection(repoRoot: string, file: string): string | nu
 }
 
 export function buildContext(o: BuildContextOptions): ContextLoad {
+  const rawEnv = o.env ?? process.env;
+  const targetPlatform = o.platform ?? process.platform;
+  const isoMode = resolveIsolationMode(!!o.isolateTests, rawEnv, { platform: targetPlatform, remote: !!o.remote });
+  if (!isoMode.ok) return { refused: { code: isoMode.code, message: isoMode.detail, fix: isoMode.fix } };
   const base = o.base.replace(/^origin\//, '');
   const baseRef = `origin/${base}`;
   const baseSha = git(o.repoRoot, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
@@ -242,12 +249,20 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
   const registryLoad = o.policyFrom === 'head' ? loadRegistryFromHead(o.repoRoot) : loadRegistryFromBase(o.repoRoot, base);
   if (isRegistryUnavailable(registryLoad)) return { refused: { code: 'POLICY_SOURCE_UNAVAILABLE', message: registryLoad.detail } };
   if (registryLoad.errors.length) return { refused: { code: 'REGEN_REGISTRY_INVALID', message: `${registryLoad.source.label}: ${registryLoad.errors.map(e => `${e.message} at ${e.path}`).join('; ')}`, errors: registryLoad.errors } };
-  const env = o.env ?? process.env;
+  let isolation: IsolationConfig | undefined;
+  let env = rawEnv;
+  if (isoMode.enabled) {
+    const pre = preflightIsolation({ env: rawEnv, platform: targetPlatform, repoRoot: o.repoRoot, remote: !!o.remote });
+    if (!pre.ok) return { refused: { code: pre.code, message: pre.detail, fix: pre.fix } };
+    isolation = pre.config;
+    env = { ...rawEnv, [ISOLATION_ENV_VAR]: '1' };
+    explain.push(`isolation: linux unshare+setpriv (uid=${isolation.uid}, lo-only, NoNewPrivs=1, CapEff=0)`);
+  }
   const fp = wtreeFingerprint({ cwd: o.repoRoot, env, invocation: o.invocation });
   if ('error' in fp) return { refused: wtreeRefusal(fp) };
   const wtree = fp.tree;
   const scratch = openScratch(o, env, explain);
-  const platform = o.platform ?? process.platform;
+  const platform = targetPlatform;
   const config = configLoad.config as PregateConfig;
   const lanes = discoverLanes(o.repoRoot, platform);
   // A lane that exists but is not platform-tier on this host already runs here, so only an unknown id is worth a line.
@@ -264,6 +279,7 @@ export function buildContext(o: BuildContextOptions): ContextLoad {
       stallTimeoutMs: o.stallTimeoutMs ?? (config.stall_timeout_s ?? DEFAULT_STALL_TIMEOUT_S) * 1000,
       progress: o.progress ?? (line => process.stderr.write(`${line}\n`)),
       cores: o.cores ?? os.availableParallelism(), testBackend: o.testBackend ?? readTestBackend(env, o.invocation), policyFrom: o.policyFrom, remote: o.remote ?? null,
+      ...(isolation ? { isolation } : {}),
       env, explain,
     },
   };
@@ -273,7 +289,7 @@ export function sha256(text: string): string { return createHash('sha256').updat
 
 /** The common input identity every check records; checks add their own keys. */
 export function baseInputs(ctx: PregateContext, extra: Record<string, string> = {}): Record<string, string> {
-  return { tree: ctx.wtree, head: ctx.head, base: `${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}`, touched: sha256(ctx.touched.map(t => `${t.status} ${t.path}`).join('\n')), ...(ctx.configDigest ? { policy: ctx.configDigest } : {}), ...extra };
+  return { tree: ctx.wtree, head: ctx.head, base: `${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}`, touched: sha256(ctx.touched.map(t => `${t.status} ${t.path}`).join('\n')), ...(ctx.configDigest ? { policy: ctx.configDigest } : {}), ...(ctx.isolation?.enabled ? { isolation: ISOLATION_LABEL } : {}), ...extra };
 }
 
 /**

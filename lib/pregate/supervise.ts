@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { bashCommandInvocation } from '../script-invocation';
 import { BUN_TEST } from '../test-paths';
+import { buildIsolatedArgv, cleanupActiveSandboxes, createSandbox, killIsolatedGroup, type IsolationConfig, type IsolationSandbox } from './isolation';
 import { hasCountedFailure, parseSummary } from './summary';
 
 export type ProgressAdapter = 'bun';
@@ -56,6 +57,8 @@ export interface SuperviseOptions {
   /** Heartbeats name the command's last output line (the remote gate, which has no per-file progress). */
   lastLine?: boolean;
   progress: (line: string) => void;
+  /** Opt-in Linux unshare/setpriv isolation config; undefined runs directly as before. */
+  isolation?: IsolationConfig;
 }
 
 export interface Supervised {
@@ -74,6 +77,8 @@ export interface Supervised {
 
 const ACTIVE = new Set<number>();
 const PENDING_GROUPS = new Set<number>();
+const ISOLATED_ACTIVE = new Map<number, IsolationConfig>();
+const PENDING_ISOLATED_GROUPS = new Map<number, IsolationConfig>();
 let SHUTTING_DOWN = false;
 const USER_HZ = 100;
 const CPU_SAMPLE_MS = 1_000;
@@ -98,9 +103,12 @@ export async function waitWhileAlive(graceMs: number, stillAlive: () => boolean)
 export function cancelActive(): number {
   const pids = [...ACTIVE];
   for (const pid of pids) killTree(pid, 'SIGKILL');
-  for (const g of PENDING_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+  for (const g of PENDING_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL', PENDING_ISOLATED_GROUPS.get(g));
   ACTIVE.clear();
   PENDING_GROUPS.clear();
+  ISOLATED_ACTIVE.clear();
+  PENDING_ISOLATED_GROUPS.clear();
+  cleanupActiveSandboxes();
   return pids.length;
 }
 
@@ -123,20 +131,27 @@ export async function cancelActiveGraceful(graceMs = 1000, opts: { keepShutdown?
   });
   await waitWhileAlive(graceMs, () => targets.some(t => [...t.groups].some(g => g > 1 && groupAlive(g))));
   for (const t of targets) {
-    for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
+    const iso = ISOLATED_ACTIVE.get(t.pid);
+    for (const g of t.groups) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL', iso ?? PENDING_ISOLATED_GROUPS.get(g));
     if (ACTIVE.has(t.pid)) killTree(t.pid, 'SIGKILL', t.groups);
     ACTIVE.delete(t.pid);
-    for (const g of t.groups) PENDING_GROUPS.delete(g);
+    ISOLATED_ACTIVE.delete(t.pid);
+    for (const g of t.groups) { PENDING_GROUPS.delete(g); PENDING_ISOLATED_GROUPS.delete(g); }
   }
+  cleanupActiveSandboxes();
   return pids.length;
 }
 
-export function killGroup(pid: number, signal: NodeJS.Signals): void {
+export function killGroup(pid: number, signal: NodeJS.Signals, iso?: IsolationConfig): void {
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { timeout: 15_000, windowsHide: true });
     return;
   }
-  try { process.kill(-pid, signal); } catch { /* group already gone */ }
+  try { process.kill(-pid, signal); }
+  catch (e: any) {
+    const cfg = iso ?? PENDING_ISOLATED_GROUPS.get(pid);
+    if (e?.code === 'EPERM' && cfg) killIsolatedGroup(pid, signal, cfg);
+  }
 }
 
 export interface Proc { pid: number; ppid: number; pgid: number; cpuMs: number }
@@ -195,10 +210,16 @@ export function treeCpuMs(root: number): number | null {
  */
 export function killTree(root: number, signal: NodeJS.Signals, known: Iterable<number> = []): Set<number> {
   const groups = new Set<number>([root, ...known]);
+  const iso = ISOLATED_ACTIVE.get(root) ?? PENDING_ISOLATED_GROUPS.get(root);
   const procs = processTable();
   const own = procs?.find(p => p.pid === process.pid)?.pgid;
   if (procs) for (const p of processTree(root, procs)) groups.add(p.pgid);
-  for (const g of groups) if (g > 1 && g !== own && g !== process.pid) killGroup(g, signal);
+  for (const g of groups) {
+    if (g > 1 && g !== own && g !== process.pid) {
+      if (iso) PENDING_ISOLATED_GROUPS.set(g, iso);
+      killGroup(g, signal, iso);
+    }
+  }
   return groups;
 }
 
@@ -619,11 +640,29 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       resolve({ outcome: 'spawn-failed', exit: null, signal: null, start, end: start, lastFile: null, observedStart: false, error: inv.error, ms: Date.now() - started });
       return;
     }
+    let sandbox: IsolationSandbox | null = null;
+    let spawnCmd = inv.cmd;
+    let spawnArgv = inv.argv;
+    let spawnEnv = o.env;
+    if (o.isolation?.enabled) {
+      try {
+        sandbox = createSandbox(o.isolation);
+        const built = buildIsolatedArgv(inv.cmd, inv.argv, sandbox, o.env, o.isolation);
+        spawnCmd = built.cmd;
+        spawnArgv = built.argv;
+        spawnEnv = built.outerEnv;
+      } catch (e: any) {
+        fs.closeSync(fd);
+        resolve({ outcome: 'spawn-failed', exit: null, signal: null, start, end: start, lastFile: null, observedStart: false, error: e?.message ?? String(e), ms: Date.now() - started });
+        return;
+      }
+    }
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(inv.cmd, inv.argv, { cwd: o.cwd, env: o.env, stdio: ['ignore', fd, fd], detached: process.platform !== 'win32', windowsHide: true });
+      child = spawn(spawnCmd, spawnArgv, { cwd: o.cwd, env: spawnEnv, stdio: ['ignore', fd, fd], detached: process.platform !== 'win32', windowsHide: true });
     } catch (e: any) {
       fs.closeSync(fd);
+      sandbox?.cleanup();
       resolve({ outcome: 'spawn-failed', exit: null, signal: null, start, end: start, lastFile: null, observedStart: false, error: e.message, ms: Date.now() - started });
       return;
     }
@@ -644,9 +683,16 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       settled = true;
       clearInterval(timer);
       if (escalate) clearTimeout(escalate);
+      const iso = child.pid ? ISOLATED_ACTIVE.get(child.pid) : undefined;
       if (child.pid) ACTIVE.delete(child.pid);
-      if (SHUTTING_DOWN) return;
-      if (child.pid && process.platform !== 'win32') { if (outcome) killTree(child.pid, 'SIGKILL', killed); else killGroup(child.pid, 'SIGKILL'); }
+      if (SHUTTING_DOWN) { sandbox?.cleanup(); return; }
+      if (child.pid && process.platform !== 'win32') {
+        if (outcome) killTree(child.pid, 'SIGKILL', killed);
+        else killGroup(child.pid, 'SIGKILL', iso);
+      }
+      if (child.pid) ISOLATED_ACTIVE.delete(child.pid);
+      for (const g of killed) PENDING_ISOLATED_GROUPS.delete(g);
+      sandbox?.cleanup();
       try { size = fs.statSync(o.log).size; } catch { /* log removed */ }
       readNew();
       const done: Supervised['outcome'] = error ? 'spawn-failed' : (outcome ?? 'exited');
@@ -679,7 +725,10 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       }
       emit(`PREGATE_HEARTBEAT: ${o.label} running ${Math.round((now - started) / 1000)}s; last file ${lastFile ?? 'none reported'}; log ${size - start} bytes, last growth ${Math.round((now - lastGrowth) / 1000)}s ago (${o.log})${last ? `; last output: ${last.slice(0, 160)}` : ''}`);
     }, pollMs);
-    if (child.pid) ACTIVE.add(child.pid);
+    if (child.pid) {
+      ACTIVE.add(child.pid);
+      if (o.isolation?.enabled) ISOLATED_ACTIVE.set(child.pid, o.isolation);
+    }
     child.on('error', e => finish(null, null, e.message));
     child.on('exit', (code, signal) => finish(code, signal));
   });

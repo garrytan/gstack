@@ -17,6 +17,7 @@ import { isDocsEmptyLane, isInertNoTests, isProtectedTree } from './docs-lane';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildGraph, isTestFile, listRepoFiles, testsFor, type Graph } from './import-graph';
+import { runIsolatedBashSync } from './isolation';
 import { extractMarkdownLinkTargets, hasSpecialLinkSite, resolveMarkdownTarget } from './markdown-links';
 import { playwrightOwned } from './playwright-spec';
 import { stampFileKind, versionStampOnly } from './stamp-only';
@@ -100,7 +101,10 @@ export function laneFileSet(ctx: PregateContext, lane: Lane): string[] | '?' | '
   const manifest = ctx.config.selection[lane.id];
   if (manifest) {
     if (!ctx.allowRepoCommands) { ctx.explain.push(`lane ${lane.id}: selection manifest \`${manifest}\` not run (pass --allow-repo-commands); treated as unknown`); return files.size ? [...files] : '?'; }
-    const r = runBashSync(`set -o pipefail; ${manifest}`, { cwd: ctx.repoRoot, encoding: 'utf8', timeout: Math.min(ctx.timeoutMs, 300_000), maxBuffer: 64 * 1024 * 1024, env: ctx.env });
+    const r = ctx.isolation?.enabled
+      ? runIsolatedBashSync(`set -o pipefail; ${manifest}`, { cwd: ctx.repoRoot, timeoutMs: Math.min(ctx.timeoutMs, 300_000), maxBuffer: 64 * 1024 * 1024, env: ctx.env, isolation: ctx.isolation })
+      : runBashSync(`set -o pipefail; ${manifest}`, { cwd: ctx.repoRoot, encoding: 'utf8', timeout: Math.min(ctx.timeoutMs, 300_000), maxBuffer: 64 * 1024 * 1024, env: ctx.env });
+    if ('isolationError' in r && r.isolationError) throw new Error(`${r.isolationError.code}: ${r.isolationError.detail}`);
     if (r.error && r.status === null && r.signal === null) { ctx.explain.push(`lane ${lane.id}: selection manifest could not start (${r.error.message}); treated as unknown`); return '?'; }
     if (r.status !== 0) { ctx.explain.push(`lane ${lane.id}: selection manifest exited ${r.status}; treated as unknown`); return '?'; }
     for (const f of manifestTestPaths(r.stdout ?? '')) files.add(f);
