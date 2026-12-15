@@ -1,16 +1,13 @@
 /**
- * Detect-only pre-admission conflict and dependency-drift probing for the
- * merge queue (requires Git >= 2.38 for `git merge-tree --write-tree`).
- * Pure read-only inspection against immutable Git refs and trees: never runs
- * git fetch/push/merge/checkout or PR verifyCommands, never writes to the
- * caller's checkout or .git, and isolates merge-tree + blob reads inside a
- * disposable bare Git directory backed by GIT_ALTERNATE_OBJECT_DIRECTORIES.
- * Repo `.gitattributes` merge rules (including `merge=union`, `-merge`, and
- * custom merge drivers) are intentionally not applied in the bare sandbox,
- * trading conservative owner routing on union-merged files for zero untrusted
- * config execution. Ref revalidation checks local refs only unless custom
- * `resolveRef`/`revalidate` hooks are supplied; merged test execution stays
- * with `land.merged_checks` / `land.merged_ci`.
+ * Detect-only pre-admission conflict and dependency-drift probing for the merge
+ * queue (requires Git >= 2.38 for `git merge-tree --write-tree`). Strictly
+ * read-only against immutable Git refs/trees: never fetches, writes `.git`, or
+ * runs PR verifyCommands; isolates merge-tree/blob reads in a bare sandbox via
+ * GIT_ALTERNATE_OBJECT_DIRECTORIES. Repo `.gitattributes` merge rules are
+ * intentionally skipped (no untrusted drivers: conservative false-conflicts on
+ * `merge=union` route to owner; permissive false-cleans on `-merge`/`binary`
+ * non-NUL text files are caught at land time). Ref revalidation is local-only
+ * unless custom hooks are passed; merged tests stay in `land.merged_checks`.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -23,12 +20,14 @@ const HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
-export const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'] as const;
+export const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml'] as const;
+const WORKSPACE_MANIFESTS = ['pnpm-workspace.yaml'] as const;
 const BINARY_LOCKFILES = new Set<string>(['bun.lockb']);
 const DEP_KEYS = [
   'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies',
   'peerDependenciesMeta', 'bundledDependencies', 'bundleDependencies', 'workspaces',
   'overrides', 'patchedDependencies', 'resolutions', 'trustedDependencies',
+  'pnpm', 'catalog', 'catalogs', 'packageManager',
 ] as const;
 const SAFE_GIT_ENV_KEYS = [
   'PATH', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', 'OS',
@@ -240,7 +239,7 @@ function buildManifestQuery(manifestDirs: readonly string[]): ManifestQuery {
   const dirAncestors = new Map<string, string[]>();
   for (const dir of manifestDirs) {
     const prefix = dir ? `${dir}/` : '';
-    paths.push(`${prefix}package.json`, ...LOCKFILES.map(lf => `${prefix}${lf}`));
+    paths.push(`${prefix}package.json`, ...WORKSPACE_MANIFESTS.map(wf => `${prefix}${wf}`), ...LOCKFILES.map(lf => `${prefix}${lf}`));
     if (!dir) continue;
     const segs = dir.split('/');
     const chain = segs.map((_, i) => segs.slice(0, i + 1).join('/'));
@@ -326,20 +325,28 @@ function parsePackageDeps(entry: ManifestBlob): { kind: 'missing' } | { kind: 'i
 function listTreeManifests(
   sandbox: MergeTreeSandbox, treeSha: string, query: ManifestQuery,
 ): { ok: true; entries: Map<string, TreeEntry>; invalidAncestors: Set<string> } | { ok: false; error: string } {
+  const invalidAncestors = new Set<string>();
+  if (query.ancestors.length > 0) {
+    const ancQueries = query.ancestors.map(anc => `${treeSha}:${anc}`);
+    const ancRes = runGit(sandbox.sandboxDir, ['cat-file', '--batch-check=%(objecttype)'], sandbox.env, ancQueries.join('\n') + '\n');
+    if (!ancRes.ok) return { ok: false, error: `failed checking manifest ancestors at tree ${treeSha.slice(0, 12)}: ${ancRes.err}` };
+    const ancLines = ancRes.rawOut.replace(/\r?\n$/, '').split(/\r?\n/);
+    if (ancLines.length !== ancQueries.length) return { ok: false, error: 'unexpected cat-file --batch-check ancestor line count' };
+    for (let i = 0; i < query.ancestors.length; i += 1) {
+      const line = ancLines[i] ?? '';
+      if (line !== 'tree' && line !== `${ancQueries[i]} missing`) invalidAncestors.add(query.ancestors[i]!);
+    }
+  }
   const wanted = new Set(query.paths);
-  const ancestorSet = new Set(query.ancestors);
-  const queryPaths = [...query.ancestors, ...query.paths];
-  const ls = runGit(sandbox.sandboxDir, ['--literal-pathspecs', 'ls-tree', '-z', treeSha, '--', ...queryPaths], sandbox.env);
+  const ls = runGit(sandbox.sandboxDir, ['--literal-pathspecs', 'ls-tree', '-z', treeSha, '--', ...query.paths], sandbox.env);
   if (!ls.ok) return { ok: false, error: `failed reading manifests at tree ${treeSha.slice(0, 12)}: ${ls.err}` };
   const entries = new Map<string, TreeEntry>();
-  const invalidAncestors = new Set<string>();
   for (const raw of ls.rawOut.split('\0').filter(Boolean)) {
     const tab = raw.indexOf('\t');
     if (tab < 0) continue;
     const name = raw.slice(tab + 1);
-    const [mode, type, oid] = raw.slice(0, tab).split(' ');
-    if (ancestorSet.has(name) && type !== 'tree') invalidAncestors.add(name);
     if (!wanted.has(name)) continue;
+    const [mode, type, oid] = raw.slice(0, tab).split(' ');
     entries.set(name, (mode === '100644' || mode === '100755') && type === 'blob' && oid && normalizeHexSha(oid, sandbox.expectedShaLen)
       ? { kind: 'blob', oid } : { kind: 'invalid' });
   }

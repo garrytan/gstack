@@ -5,8 +5,10 @@
  *
  * Strictly read-only on remotes, live branches, and the caller's checkout
  * (requires Git >= 2.38): never runs `git fetch`, never writes to `.git`,
- * revalidates local refs only, intentionally ignores repo `.gitattributes`
- * merge rules in its bare sandbox, and never executes PR verification commands.
+ * revalidates local refs only, and never executes PR verification commands.
+ * Repo `.gitattributes` merge rules are intentionally ignored in the bare
+ * sandbox (conservative false-conflicts on `merge=union`, permissive
+ * false-cleans on `-merge`/`binary` non-NUL text files, caught at land time).
  *
  *   gstack-ship-preadmit [detect] (--base-sha <hex-sha> | --base-ref <ref>)
  *     (--candidate <id>=<hex-sha>[@<headRef>][#<owner>] ... | --candidates-json <file>)
@@ -14,8 +16,9 @@
  *
  * Exit codes:
  *   0  all candidates admissible (clean_current or mechanical_clean)
- *   1  one or more candidates blocked (conflict, dependency drift, moved ref, error)
+ *   1  one or more candidates blocked (valid report emitted on stdout)
  *   2  usage or invalid CLI input
+ *   3  unexpected runtime error before a report could be produced (stderr only)
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -163,7 +166,7 @@ function main(argv: string[]): number {
     });
   } catch (e) {
     process.stderr.write(`gstack-ship-preadmit: runtime error: ${(e as Error).message}\n`);
-    return 1;
+    return 3;
   }
   process.stdout.write(jsonOut ? JSON.stringify(report, null, 2) + '\n' : formatPreadmitReport(report));
   return report.all_admissible ? 0 : 1;

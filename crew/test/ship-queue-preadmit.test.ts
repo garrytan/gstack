@@ -444,7 +444,7 @@ describe('ship-queue-preadmit detect-only conflict and drift probing', () => {
     const base2 = commitFiles(repo, { 'docs/b.md': 'b\n' }, 'base 2');
     git(repo, ['reset', '-q', '--hard', base1]);
 
-    // 1. Single-candidate final head move (regression for off-by-one revalidation)
+    // 1. Single-candidate final head move (verifies single-item batch revalidation)
     const singleMoved = preadmitCandidate({
       repoRoot: repo,
       baseSha: base1,
@@ -777,7 +777,7 @@ describe('ship-queue-preadmit detect-only conflict and drift probing', () => {
     expect(runCli(['detect', '--repo', repo, '--base-sha', 'not-a-sha', '--candidate', `pr#1=${okHead}`], repo).status).toBe(2);
   });
 
-  test('regression: literal pathspecs, ancestor symlink/submodule fail-closed, revalidate precedence, bounded rename limits, SHA-256, and spec parsing', () => {
+  test('contract: literal pathspecs, ancestor symlink/submodule fail-closed, revalidate precedence, bounded rename limits, SHA-256, and spec parsing', () => {
     // 1. Bounded rename limits (never unlimited 0)
     const cfg = new Map(MERGE_TREE_CONFIG_ENTRIES);
     expect(Number(cfg.get('merge.renameLimit'))).toBeGreaterThan(0);
@@ -1032,5 +1032,117 @@ describe('ship-queue-preadmit detect-only conflict and drift probing', () => {
     expect(unionRes.route_to_owner).toBe(true);
     expect(unionRes.merged_tree_sha).toBeNull();
     expect(unionRes.conflicting_files).toEqual(['notes.txt']);
+  });
+
+  test('contract: negative/boundary API & CLI paths, npm-shrinkwrap/pnpm/catalog drift, and O(ancestors) listing', () => {
+    const { repo, base0 } = initFixtureRepo();
+    git(repo, ['checkout', '-q', '-b', 'feat-neg', base0]);
+    const featHead = commitFiles(repo, { 'src/neg.ts': 'export const neg = 1;\n' }, 'feat neg');
+    git(repo, ['checkout', '-q', 'main']);
+
+    // 1. Negative & boundary API inputs (empty candidates, non-git dir, missing base, SHA length mismatch, custom resolveRef)
+    const emptyBatch = preadmitCandidates({ repoRoot: repo, baseSha: base0, candidates: [] });
+    expect(emptyBatch.all_admissible).toBe(false);
+    expect(emptyBatch.summary.total).toBe(0);
+
+    const nonGitDir = makeTempDir('gstack-preadmit-nongit-');
+    expect(() => preadmitCandidates({ repoRoot: nonGitDir, baseSha: base0, candidates: [] })).toThrow(/not inside a git/);
+    expect(() => preadmitCandidates({ repoRoot: repo, candidates: [] })).toThrow(/requires baseSha or baseRef/);
+    expect(() => preadmitCandidates({ repoRoot: repo, baseSha: 'a'.repeat(64), candidates: [] })).toThrow(/40-hex/);
+    const badLenHead = preadmitCandidate({ repoRoot: repo, baseSha: base0, candidate: { id: 'sha256-in-sha1', headSha: 'a'.repeat(64) } });
+    expect(badLenHead.verdict).toBe('invalid_input');
+    expect(badLenHead.observed_head_sha).toBeNull();
+
+    const customResolve = preadmitCandidate({
+      repoRoot: repo,
+      baseRef: 'virtual/main',
+      resolveRef: (_root, ref) => (ref === 'virtual/main' ? base0 : ref === 'virtual/head' ? featHead : null),
+      candidate: { id: 'custom-ref', headSha: featHead, headRef: 'virtual/head' },
+    });
+    expect(customResolve.verdict).toBe('clean_current');
+    expect(customResolve.admissible).toBe(true);
+
+    // 2. Base-side lockfile deletion, npm-shrinkwrap.json addition/modification, pnpm-workspace.yaml, and pnpm/catalog/packageManager keys
+    git(repo, ['checkout', '-q', '-b', 'main-del-lock', base0]);
+    fs.rmSync(path.join(repo, 'bun.lock'));
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', 'delete bun.lock']);
+    const baseDeletedLock = git(repo, ['rev-parse', 'HEAD']);
+    const delLockRes = preadmitCandidate({ repoRoot: repo, baseSha: baseDeletedLock, candidate: { id: 'del-lock', headSha: featHead } });
+    expect(delLockRes.verdict).toBe('dependency_drift');
+    expect(delLockRes.drifted_manifests).toEqual(['bun.lock']);
+
+    git(repo, ['checkout', '-q', '-b', 'main-shrinkwrap', base0]);
+    const baseShrinkwrap0 = commitFiles(repo, { 'npm-shrinkwrap.json': '{"lockfileVersion":3,"packages":{"":{"version":"1.0.0"}}}\n' }, 'add shrinkwrap');
+    git(repo, ['checkout', '-q', '-b', 'feat-shrinkwrap', baseShrinkwrap0]);
+    const shrinkHead = commitFiles(repo, { 'src/sw.ts': 'export const sw = 1;\n' }, 'feat on shrinkwrap');
+    git(repo, ['checkout', '-q', 'main-shrinkwrap']);
+    const baseShrinkwrap1 = commitFiles(repo, { 'npm-shrinkwrap.json': '{"lockfileVersion":3,"packages":{"":{"version":"1.0.1"}}}\n' }, 'bump shrinkwrap');
+    const swRes = preadmitCandidate({ repoRoot: repo, baseSha: baseShrinkwrap1, candidate: { id: 'sw', headSha: shrinkHead } });
+    expect(swRes.verdict).toBe('dependency_drift');
+    expect(swRes.drifted_manifests).toEqual(['npm-shrinkwrap.json']);
+
+    git(repo, ['checkout', '-q', '-b', 'main-pnpm-ws', base0]);
+    const basePnpmWs = commitFiles(repo, { 'pnpm-workspace.yaml': 'packages:\n  - packages/*\ncatalog:\n  zod: ^3.24.0\n' }, 'add pnpm-workspace.yaml');
+    const pnpmWsRes = preadmitCandidate({ repoRoot: repo, baseSha: basePnpmWs, candidate: { id: 'pnpm-ws', headSha: featHead } });
+    expect(pnpmWsRes.verdict).toBe('dependency_drift');
+    expect(pnpmWsRes.drifted_manifests).toEqual(['pnpm-workspace.yaml']);
+
+    git(repo, ['checkout', '-q', '-b', 'main-dep-keys', base0]);
+    const baseDepKeys = commitFiles(repo, {
+      'package.json': JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        dependencies: { alpha: '^1.0.0', beta: '^2.0.0' },
+        pnpm: { overrides: { alpha: '1.2.3' } },
+        catalog: { react: '^19.0.0' },
+        packageManager: 'pnpm@10.0.0',
+        scripts: { test: 'echo ok' },
+      }, null, 2) + '\n',
+    }, 'add pnpm overrides, catalog, and packageManager');
+    const depKeysRes = preadmitCandidate({ repoRoot: repo, baseSha: baseDepKeys, candidate: { id: 'dep-keys', headSha: featHead } });
+    expect(depKeysRes.verdict).toBe('dependency_drift');
+    expect(depKeysRes.drifted_manifests).toEqual(['package.json']);
+
+    // 3. Ancestor dir with many sibling files + valid nested manifestDir does not expand siblings or false-drift
+    git(repo, ['checkout', '-q', '-b', 'main-wide-anc', base0]);
+    const wideFiles: Record<string, string> = { 'wide/sub/package.json': JSON.stringify({ name: 'sub', dependencies: { x: '1' } }) + '\n' };
+    for (let i = 0; i < 40; i += 1) wideFiles[`wide/sibling-${i}.txt`] = `sibling ${i}\n`;
+    const wideBase0 = commitFiles(repo, wideFiles, 'add wide ancestor dir');
+    git(repo, ['checkout', '-q', '-b', 'feat-wide', wideBase0]);
+    const wideHead = commitFiles(repo, { 'src/w.ts': 'export const w = 1;\n' }, 'wide feat');
+    git(repo, ['checkout', '-q', 'main-wide-anc']);
+    const wideBase1 = commitFiles(repo, { 'wide/sibling-0.txt': 'changed sibling\n' }, 'touch sibling only');
+    const wideClean = preadmitCandidate({ repoRoot: repo, baseSha: wideBase1, manifestDirs: ['wide/sub'], candidate: { id: 'wide', headSha: wideHead } });
+    expect(wideClean.verdict).toBe('mechanical_clean');
+    expect(wideClean.drifted_manifests).toEqual([]);
+
+    // 4. Negative CLI usage paths (exit 2)
+    const cliDir = makeTempDir('gstack-preadmit-cli-neg-');
+    const badJsonFile = path.join(cliDir, 'bad.json');
+    const objJsonFile = path.join(cliDir, 'obj.json');
+    const emptyArrFile = path.join(cliDir, 'empty.json');
+    const badEntryFile = path.join(cliDir, 'bad-entry.json');
+    const badOwnerFile = path.join(cliDir, 'bad-owner.json');
+    const badPrFile = path.join(cliDir, 'bad-pr.json');
+    fs.writeFileSync(badJsonFile, '{not json');
+    fs.writeFileSync(objJsonFile, '{"id":"1"}');
+    fs.writeFileSync(emptyArrFile, '[]');
+    fs.writeFileSync(badEntryFile, '[null]');
+    fs.writeFileSync(badOwnerFile, JSON.stringify([{ id: '1', headSha: featHead, owner: 42 }]));
+    fs.writeFileSync(badPrFile, JSON.stringify([{ id: '1', headSha: featHead, pr: true }]));
+
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', path.join(cliDir, 'missing.json')], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', badJsonFile], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', objJsonFile], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', emptyArrFile], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', badEntryFile], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', badOwnerFile], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidates-json', badPrFile], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--candidate', `pr#1=${featHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', nonGitDir, '--base-ref', 'main', '--candidate', `pr#1=${featHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-sha', 'f'.repeat(40), '--candidate', `pr#1=${featHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'refs/heads/no-such-base', '--candidate', `pr#1=${featHead}`], repo).status).toBe(2);
+    expect(runCli(['detect', '--repo', repo, '--base-ref', 'main', '--candidate'], repo).status).toBe(2);
   });
 });
