@@ -143,7 +143,7 @@ function initGitFixture(dir: string, env: NodeJS.ProcessEnv): void {
   expect(git(['commit', '-m', 'seed']).status).toBe(0);
 }
 
-function makeAutoplanGateDir(base: string, opts: { extraApprovals?: number; planText?: string; willReopen?: boolean; answered?: boolean } = {}): string {
+function makeAutoplanGateDir(base: string, opts: { extraApprovals?: number; includeAutoItem?: boolean; planText?: string; willReopen?: boolean; answered?: boolean } = {}): string {
   const dir = path.join(base, 'run');
   fs.mkdirSync(dir, { recursive: true });
   const planFile = path.join(dir, 'plan-active.md');
@@ -152,6 +152,17 @@ function makeAutoplanGateDir(base: string, opts: { extraApprovals?: number; plan
   const eli5 = buildEli5(planText, planFile);
   const extraCount = opts.extraApprovals ?? 4;
   const items: GateList['items'] = [
+    ...(opts.includeAutoItem ? [{
+      id: 'd1',
+      title: 'Fix Critical query limit bug [f1]',
+      kind: 'auto' as const,
+      recommended: 'a',
+      phase: 'eng',
+      options: [
+        { key: 'a', text: 'apply the Critical fix', changes_plan: true },
+        { key: 'b', text: 'defer Critical fix', changes_plan: false },
+      ],
+    }] : []),
     ...Array.from({ length: extraCount }, (_, i) => ({
       id: `uc${i + 1}`,
       title: `Approval choice ${i + 1} for export chunking [c${i + 1}]`,
@@ -476,10 +487,18 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     expect(secRes.stdout).not.toContain(syntheticKey);
     expect(fs.existsSync(path.join(secDir, 'captain-brief.md'))).toBe(false);
 
-    // Urgent finding surfaces inline on cards[0], --surface crew omits key, invalid --surface exits 2
+    // Plain-text render --captain --write (no --json) ALSO blocks secrets on stdout and disk
+    const secText = runBun(OWNER_BRIEF, ['render', '--captain', '--out', secDir, '--write'], { env });
+    expect(secText.status).toBe(1);
+    expect(secText.stderr).toContain('APPROVAL_CARD_SECRET');
+    expect(secText.stdout).not.toContain(syntheticKey);
+    expect(fs.existsSync(path.join(secDir, 'captain-brief.md'))).toBe(false);
+
+    // Urgent finding with realistic <run>-ceo-native-1 id surfaces inline on cards[0] without leaking run id; --surface crew omits key; invalid --surface exits 2
     const urgDir = makeAutoplanGateDir(path.join(base, 'urg'));
+    const urgGate = JSON.parse(fs.readFileSync(path.join(urgDir, 'gate.json'), 'utf8')) as GateList;
     fs.writeFileSync(path.join(urgDir, 'findings.jsonl'), JSON.stringify({
-      schema_version: 1, id: 'f-urg-1', phase: 'ceo', voice: 'native', round: 1, severity: 'Critical',
+      schema_version: 1, id: `${urgGate.run}-ceo-native-1`, phase: 'ceo', voice: 'native', round: 1, severity: 'Critical',
       title: 'Unauthenticated admin reset endpoint exposed', urgent: true, outside_plan: true,
     }) + '\n');
     const crewRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', urgDir, '--surface', 'crew', '--json'], { env });
@@ -489,16 +508,17 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     expect(crewJson.cards[0].key).toBeUndefined();
     expect(crewJson.cards[0].context).toContain('URGENT (outside this plan):');
     expect(crewJson.cards[0].context).toContain('Unauthenticated admin reset endpoint exposed');
+    expect(crewJson.cards[0].context).not.toContain(urgGate.run);
 
     const badSurf = runBun(OWNER_BRIEF, ['render', '--captain', '--out', urgDir, '--surface', 'bogus', '--json'], { env });
     expect(badSurf.status).toBe(2);
   });
 
-  test('standalone p1d/p1e tokens do not poison decisions.jsonl or trigger amend_pending on prior changes', () => {
+  test('standalone p1d/p1e tokens do not poison decisions.jsonl (auto or approval) or trigger amend_pending on prior changes', () => {
     const base = mkTmp('gstack-card-p1de-');
     const env = isoEnv(base);
     initGitFixture(base, env);
-    const out = makeAutoplanGateDir(base, { extraApprovals: 2 });
+    const out = makeAutoplanGateDir(base, { extraApprovals: 2, includeAutoItem: true });
 
     // Record a prior plan-changing override on uc1 before tapping Rerun review (p1d)
     const p1dCopy = path.join(base, 'p1d-run');
@@ -520,8 +540,12 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     const runState = JSON.parse(fs.readFileSync(path.join(p1dCopy, 'run.json'), 'utf8'));
     expect(runState.status).not.toBe('amend_pending');
     const decRows = fs.readFileSync(path.join(p1dCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    // uc2 was NEVER answered and must stay pending (never falsely settled for gate_rev 2 carry-forward)
+    // Both kind=auto (D1) and unanswered approval (UC2) must stay pending with chosen unset (never falsely settled for gate_rev 2 carry-forward)
+    expect(decRows.find((r: any) => r.label === 'D1')?.status).toBe('pending');
+    expect(decRows.find((r: any) => r.label === 'D1')?.chosen ?? null).toBeNull();
     expect(decRows.find((r: any) => r.label === 'UC2')?.status).toBe('pending');
+    expect(decRows.find((r: any) => r.label === 'UC2')?.chosen ?? null).toBeNull();
+    expect(decRows.find((r: any) => r.label === 'P1')?.chosen).toBe('d');
 
     // Reject plan (p1e) records ONLY p1 and leaves uc1/uc2 pending
     const p1eCopy = path.join(base, 'p1e-run');
@@ -533,6 +557,8 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     expect(rej.status, rej.stderr).toBe(0);
     expect(rej.stdout).toMatch(/^REJECTED:/m);
     const rejRows = fs.readFileSync(path.join(p1eCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(rejRows.find((r: any) => r.label === 'D1')?.status).toBe('pending');
+    expect(rejRows.find((r: any) => r.label === 'D1')?.chosen ?? null).toBeNull();
     expect(rejRows.find((r: any) => r.label === 'UC1')?.status).toBe('pending');
     expect(rejRows.find((r: any) => r.label === 'UC2')?.status).toBe('pending');
     expect(rejRows.find((r: any) => r.label === 'P1')?.chosen).toBe('e');

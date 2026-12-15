@@ -104,7 +104,7 @@ export function stripMarkdownPlain(input: string): string {
     const next = out
       .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/(`+)(.+?)\1/g, '$2')
+      .replace(/(`+)([\s\S]+?)\1/g, '$2')
       .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/(?<!\w)__([^_]+)__(?!\w)/g, '$1')
@@ -152,7 +152,7 @@ export function detectInternalShorthand(text: string, scope?: RunShorthandScope)
     const withoutChoice = scope.choiceId
       ? text.replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(scope.choiceId)}(?![A-Za-z0-9_-])`, 'g'), ' ')
       : text;
-    if (new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(scope.runId)}(?![A-Za-z0-9_-])`).test(withoutChoice)) {
+    if (new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(scope.runId)}(?:-[A-Za-z0-9_-]+)?(?![A-Za-z0-9_-])`).test(withoutChoice)) {
       errors.push(`owner-facing text leaks run id: ${scope.runId}`);
     }
   }
@@ -532,7 +532,9 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
 function scrubGateText(text: string, runId?: string): string {
   let out = text.replace(/\s*\[[^\]]*\]\s*$/g, '').replace(PATH_FILE_LINE_RE, ' ').replace(MIXED_HEX_SHA_RE, '').replace(INTERNAL_CODE_RE, '').replace(FORBIDDEN_INTERNAL_RE, 'review round');
   if (runId && looksLikeInternalRunId(runId)) {
-    out = out.replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(runId)}(?![A-Za-z0-9_-])`, 'g'), 'this run');
+    out = out
+      .replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(runId)}-[A-Za-z0-9_-]+(?![A-Za-z0-9_-])`, 'g'), '')
+      .replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(runId)}(?![A-Za-z0-9_-])`, 'g'), 'this run');
   }
   return out.replace(/\s+/g, ' ').trim();
 }
@@ -645,7 +647,7 @@ export function projectGateToSingleCard(opts: ProjectGateCardOptions): CardResul
   const { clipped: cardTitle, wasClipped } = clipWordBoundary(`Approve plan: ${cleanPlanTitle}`, CAPY_CARD_ADAPTER.maxTitleChars);
   const recCostText = summarizePlain(opts.costSentence, 320, 'Standard build and review effort; no extra external spend.', gate.run);
   const asIsCostText = opts.costSentence && /Taking every recommendation reopens/i.test(opts.costSentence)
-    ? summarizePlain(opts.costSentence.replace(/Taking every recommendation reopens[^.]*\.?/i, 'Approving as-is adds no extra review reopen spend.'), 320, recCostText, gate.run)
+    ? summarizePlain(opts.costSentence.replace(/Taking every recommendation reopens.*?(?:\.(?=\s|$)|$)/i, 'Approving as-is adds no extra review reopen spend.'), 320, recCostText, gate.run)
     : recCostText;
   const changesSummary = planChanges.length
     ? `Includes ${planChanges.length} recommended review fix${planChanges.length === 1 ? '' : 'es'} before build.`

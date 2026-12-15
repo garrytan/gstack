@@ -627,7 +627,7 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
       gate,
       title: 'Export query hardening',
       costSentence: 'Cost so far: spent 0.12, worst case 0.48 (cap 10.00, headroom 9.52, 2 host attempt(s) unknown and counted at reservation; 4 reviewer attempt(s)). Taking every recommendation reopens up to ceo, eng: at most +0.36 more.',
-      urgent: '## URGENT (outside this plan)\n\n- Critical token leak in legacy webhook endpoint.',
+      urgent: `## URGENT (outside this plan)\n\n- ${gate.run}-ceo-native-1 Critical token leak in legacy webhook endpoint.`,
       choiceId: cid,
       surface: 'captain',
       write: false,
@@ -636,13 +636,15 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
     if (!res.ok) return;
     expect(res.card.context).toContain('URGENT (outside this plan):');
     expect(res.card.context).toContain('Critical token leak in legacy webhook endpoint');
+    expect(res.card.context).not.toContain(gate.run);
     expect(res.card.context).toContain('A) Fix SQL injection in export query');
     expect(res.card.context).toContain('B) Keep retry cap at 3 attempts');
     // Carried choice b is listed first as B1 (not raw recommended a)
     expect(res.card.context).toContain('1) raise retry cap to 5; 2) keep retry cap at 3 (B1 = carried forward');
-    // Full gateCostSentence added-spend estimate is NOT truncated
+    // Full gateCostSentence added-spend estimate is NOT truncated and as-is strips decimal tail cleanly
     expect(res.card.context).toContain('at most +0.36 more');
-    expect(res.card.context).toContain('Approving as-is adds no extra review reopen spend');
+    expect(res.card.options[1]!.does).toContain('Approving as-is adds no extra review reopen spend.');
+    expect(res.card.options[1]!.does).not.toContain('spend.36');
     // Typing "<choiceId>: A2" overrides d1 to d1b — matching A in the card
     const resolvedA = resolveGateReply(`${cid}: A2`, gate, {}, cid);
     expect(resolvedA.ok && resolvedA.reply).toBe('rec except d1b');
@@ -728,18 +730,20 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
       expect(r.ok).toBe(false);
     }
 
-    // Fixpoint stripMarkdownPlain handles nested emphasis and double-backtick code spans so roundtrip passes validateWireCard
-    const nestedMd = formatApprovalCard(sampleInput({
-      options: [
-        sampleOption({ label: 'Ship lean', accomplishes: 'Ship ``v1`` and **a *b* c** cleanly' }),
-        sampleOption({ label: 'Hold work' }),
-      ],
-    }));
-    expect(nestedMd.ok, !nestedMd.ok ? nestedMd.message : '').toBe(true);
-    if (nestedMd.ok) {
-      expect(nestedMd.card.options[0]!.does).not.toContain('**');
-      expect(nestedMd.card.options[0]!.does).not.toContain('`');
-      expect(validateWireCard(nestedMd.card, { surface: 'captain' }).ok).toBe(true);
+    // Fixpoint stripMarkdownPlain handles nested emphasis, multi-line backticks, and fenced blocks so roundtrip passes validateWireCard
+    for (const acc of ['Ship ``v1`` and **a *b* c** cleanly', 'Run `foo\nbar` now', 'Run ```\nfoo\n``` now']) {
+      const nestedMd = formatApprovalCard(sampleInput({
+        options: [
+          sampleOption({ label: 'Ship lean', accomplishes: acc }),
+          sampleOption({ label: 'Hold work' }),
+        ],
+      }));
+      expect(nestedMd.ok, !nestedMd.ok ? nestedMd.message : '').toBe(true);
+      if (nestedMd.ok) {
+        expect(nestedMd.card.options[0]!.does).not.toContain('**');
+        expect(nestedMd.card.options[0]!.does).not.toContain('`');
+        expect(validateWireCard(nestedMd.card, { surface: 'captain' }).ok).toBe(true);
+      }
     }
 
     // validateWireCard rejects gate-reply labels, Markdown labels, and dangling attachment pointer with files: []
