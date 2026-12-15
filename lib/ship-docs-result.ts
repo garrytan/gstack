@@ -266,21 +266,85 @@ export function protectedDocsEdits(paths: readonly string[]): string[] {
   return [...new Set(paths.filter(p => FORBIDDEN_DOCS_EDIT_RE.test(p)))].sort();
 }
 
+const SESSION_KIND_STANDALONE_RE = /^( {0,3})(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\2[ \t]*$/;
+
+function isJsonObjectLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extract unique standalone `SESSION_KIND: <kind>` markers (bare or single-backticked, with optional
+ * `gstack-skill-start` unknown-kind note) via Bun's built-in CommonMark engine (`Bun.markdown.render`),
+ * skipping the trailing JSON result line, fenced/indented code blocks, blockquotes, HTML blocks,
+ * headings, multiline code spans, and inline prose.
+ */
+function extractStandaloneSessionKinds(rawOutput: string): string[] {
+  const normalized = rawOutput.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]!.trim()) continue;
+    if (isJsonObjectLine(lines[i]!)) lines[i] = '';
+    break;
+  }
+  const rawMatches: Array<{ idx: number; indent: string; tick: string; kind: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = SESSION_KIND_STANDALONE_RE.exec(lines[i]!);
+    if (m) rawMatches.push({ idx: i, indent: m[1]!, tick: m[2]!, kind: m[3]! });
+  }
+  if (rawMatches.length === 0) return [];
+  const tok = `GSTACKSESSIONKIND${crypto.randomUUID().replace(/-/g, '')}`;
+  const candidates = new Map<string, string>();
+  for (const { idx, indent, tick, kind } of rawMatches) {
+    const expected = tick ? `\x01${tok}: L${idx}Z\x01` : `${tok}: L${idx}Z`;
+    candidates.set(expected, kind);
+    lines[idx] = `${indent}${tick}${tok}: L${idx}Z${tick}`;
+  }
+  const rendered = Bun.markdown.render(
+    lines.join('\n'),
+    {
+      paragraph: c => `\n${c}\n`,
+      list: c => `\n${c}\n`,
+      listItem: c => `\n${c}\n`,
+      codespan: c => `\x01${c}\x01`,
+      text: c => (c.includes('\n') ? '\x00' : c),
+      code: () => '',
+      blockquote: () => '',
+      html: () => '\x00',
+      heading: () => '',
+      hr: () => '',
+    },
+    { tables: false, strikethrough: false },
+  );
+  const markers: string[] = [];
+  for (const line of rendered.split('\n')) {
+    const kind = candidates.get(line);
+    if (kind !== undefined) markers.push(kind);
+  }
+  return [...new Set(markers)];
+}
+
 /**
  * Return a concrete reason why a parsed broad-audit output did NOT complete a valid spawned broad audit
- * (missing/non-spawned SESSION_KIND marker when rawOutput is supplied, or blocked before auditing any
- * documentation file), or null if eligible.
+ * (missing/non-spawned/conflicting standalone SESSION_KIND marker when rawOutput is supplied, or blocked
+ * before auditing any documentation file), or null if eligible.
  */
 export function broadCompletionBlockReason(rawOutput: string | null, res: DocsResult): string | null {
   if (rawOutput !== null) {
-    const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim());
-    const markers = lines
-      .map(l => /^SESSION_KIND:\s*(\S+)$/.exec(l)?.[1])
-      .filter((m): m is string => Boolean(m));
-    if (!markers.includes('spawned')) {
-      return markers.length > 0
-        ? `missing spawned marker (echoed SESSION_KIND: ${markers.join(', ')})`
+    const uniqueMarkers = extractStandaloneSessionKinds(rawOutput);
+    if (!uniqueMarkers.includes('spawned')) {
+      return uniqueMarkers.length > 0
+        ? `missing spawned marker (echoed SESSION_KIND: ${uniqueMarkers.join(', ')})`
         : 'missing SESSION_KIND: spawned marker in child output';
+    }
+    if (uniqueMarkers.some(m => m !== 'spawned')) {
+      return `conflicting non-spawned marker (echoed SESSION_KIND: ${uniqueMarkers.join(', ')})`;
     }
   }
   if (res.status === 'blocked' && res.files_reviewed.length === 0 && res.files_updated.length === 0) {
@@ -525,7 +589,7 @@ export function docsVerifyPrompt(
       ? [`Branch: ${options.branch ?? '<branch>'}, base: ${options.base ?? '<base>'}. Candidate: ${options.candidate ?? '<candidate-path>'}.`]
       : []),
     '',
-    'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo, never prompt/file claims. Missing marker/inputs/assets blocks immediately.',
+    'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Echo its actual `SESSION_KIND: spawned` on a bare standalone line (no prose, fences, or quotes), never prompt/file claims. Missing marker/inputs/assets blocks immediately.',
     '',
     `BROAD AUDIT CAP (1 PASS): Broad Step 14.5 audit ${prior.audit_id} (status=${prior.status}) already completed the single broad documentation pass for this PR/ship cycle.`,
     'Do NOT run another broad documentation sweep. Do NOT inspect or edit untouched documentation files, expand scope beyond the listed paths/findings, open unrelated wording or style nits, or recursively audit review-process/docs-audit follow-up prose.',
