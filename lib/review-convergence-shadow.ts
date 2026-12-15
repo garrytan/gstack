@@ -315,7 +315,11 @@ function bindShadowDecisionInput(
   const rollbackActive = Boolean(rawCfg.rollback_state?.active) || envRollback;
   const boundHead = opts.boundHeadSha.trim().toLowerCase();
   const liveHead = summary.revision.head.trim().toLowerCase();
-  const boundTree = opts.boundTreeSha ? opts.boundTreeSha.trim().toLowerCase() : (boundHead === liveHead ? summary.revision.tree.trim().toLowerCase() : null);
+  const latestEvalTree = raw.rounds[raw.rounds.length - 1]?.evaluated_tree_sha;
+  const rawSpecifiesTree = (raw.current_tree_sha !== undefined && raw.current_tree_sha !== null) || (latestEvalTree !== undefined && latestEvalTree !== null);
+  const boundTree = rawSpecifiesTree
+    ? (opts.boundTreeSha ? opts.boundTreeSha.trim().toLowerCase() : (boundHead === liveHead ? summary.revision.tree.trim().toLowerCase() : null))
+    : null;
   const costParseErrors: string[] = [];
   const costs = clampLiveCosts(raw, env, costParseErrors);
   const costEnvClamped = costParseErrors.length > 0;

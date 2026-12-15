@@ -49,7 +49,7 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
-import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, readBranchRoundSummary, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 
@@ -747,9 +747,7 @@ function pass(): number {
       return EXIT.refused;
     }
     admittedMode = admitted.gate.mode;
-    admittedSummary = admitted.round
-      ? (() => { try { return readBranchRoundSummary(root, process.env) ?? admitted.gate.summary; } catch { return admitted.gate.summary; } })()
-      : admitted.gate.summary;
+    admittedSummary = admitted.gate.summary;
     for (const l of admitted.gate.lines) {
       if (!planLines.includes(l)) planLines.push(l);
       if (!m.plan_lines.includes(l)) m.plan_lines.push(l);

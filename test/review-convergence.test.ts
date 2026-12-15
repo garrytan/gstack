@@ -1839,8 +1839,8 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(p1Shadows[0]!.pilot_env_requested).toBe(false);
     expect(p1Shadows[0]!.shadow_only).toBe(true);
     expect(p1Shadows[0]!.non_mutating).toBe(true);
-    expect(p1Shadows[0]!.completed_rounds).toBe(1);
-    expect(p1Shadows[0]!.lineage.round_index).toBe(1);
+    expect(p1Shadows[0]!.completed_rounds).toBe(0);
+    expect(p1Shadows[0]!.lineage.round_index).toBe(0);
     expect(p1Shadows[0]!.timing.observed).toBe(true);
     expect(p1Shadows[0]!.observation_status).toBe("incomplete");
 
@@ -2490,5 +2490,64 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     const badLockBool = mkBaseInput();
     (badLockBool.lineage as unknown as Record<string, unknown>).prior_r171_stop_locked = "false";
     expect(isStructurallyValidInput(badLockBool)).toBe(false);
-  });
+
+    // 8. Red-team#2 regression: valid schema-v1.0.0 state omitting optional current_tree_sha and evaluated_tree_sha stays valid in shadow mode (while current_tree_sha without evaluated_tree_sha still fails closed)
+    const fxNoTree = makeShadowFixtureRepo("feat/reg-no-optional-tree");
+    writeBranchRoundsFixture(fxNoTree.env, fxNoTree.branch, fxNoTree.slug, mkTwoRounds(fxNoTree.head, fxNoTree.tree));
+    const sumNoTree = readBranchRoundSummary(fxNoTree.repoDir, fxNoTree.env)!;
+    const ledNoTree = readBranchRoundLedger(sumNoTree.file, sumNoTree.branch, sumNoTree.slug);
+    const noTreeState = mkLiveConvergingState(fxNoTree.head, fxNoTree.tree, 2, nowMs);
+    noTreeState.current_tree_sha = null;
+    for (const r of noTreeState.rounds) r.evaluated_tree_sha = null;
+    const noTreeEntry = recordShadowConvergenceTelemetry(fxNoTree.repoDir, fxNoTree.env, {
+      summary: sumNoTree, ledger: ledNoTree, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: noTreeState, nowMs,
+    });
+    expect(noTreeEntry!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
+    expect(noTreeEntry!.shadow_evaluation.would_allow_continue).toBe(true);
+    expect(noTreeEntry!.cost.source).toBe("convergence_state");
+
+    const curOnlyTreeState = mkLiveConvergingState(fxNoTree.head, fxNoTree.tree, 2, nowMs);
+    curOnlyTreeState.rounds[1]!.evaluated_tree_sha = null;
+    const curOnlyEntry = recordShadowConvergenceTelemetry(fxNoTree.repoDir, fxNoTree.env, {
+      summary: sumNoTree, ledger: ledNoTree, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: curOnlyTreeState, nowMs,
+    });
+    expect(curOnlyEntry!.shadow_evaluation.would_decision).toBe("stop_stale_revision");
+    expect(curOnlyEntry!.shadow_evaluation.would_stop_reasons).toContain("stale_tree_sha");
+
+    // 9. Red-team#1 regression: Pass 2 dispatch preserves decision-point completed_rounds=1 and evaluates valid 1-round converging state without non_verified_in_progress_round
+    const fxP2 = makeShadowFixtureRepo("feat/reg-pass2-summary");
+    const p2Now = Date.now();
+    writeBranchRoundsFixture(fxP2.env, fxP2.branch, fxP2.slug, [
+      {
+        id: "r1-issues",
+        round_kind: "full",
+        source: "dispatch",
+        head: fxP2.head,
+        tree: fxP2.tree,
+        started_at: new Date(p2Now - 180_000).toISOString(),
+        completed_at: new Date(p2Now - 60_000).toISOString(),
+        status: "issues_found",
+        blocking_open: ["app.ts:1:bug"],
+        evidence_paths: [],
+      },
+    ]);
+    const r1State = mkLiveConvergingState(fxP2.head, fxP2.tree, 2, p2Now);
+    r1State.rounds = [r1State.rounds[0]!];
+    const p2StateFile = convergenceStatePath(fxP2.env, fxP2.slug, fxP2.branch);
+    fs.mkdirSync(path.dirname(p2StateFile), { recursive: true });
+    fs.writeFileSync(p2StateFile, JSON.stringify(r1State, null, 2) + "\n");
+    const rP2 = spawnSync(
+      DISPATCH_BIN,
+      ["pass", "--base", "main", "--out", path.join(fxP2.root, "out-p2"), "--pass", "p2", "--", "--pass", "1", "--last", "full", "--fixed-blocking"],
+      { cwd: fxP2.repoDir, encoding: "utf8", timeout: 30_000, env: fxP2.env },
+    );
+    expect(rP2.status, rP2.stderr).toBe(0);
+    const p2Shadows = readShadowRecords(fxP2.env, fxP2.slug, fxP2.branch);
+    expect(p2Shadows.length).toBe(1);
+    expect(p2Shadows[0]!.completed_rounds).toBe(1);
+    expect(p2Shadows[0]!.lineage.round_index).toBe(1);
+    expect(p2Shadows[0]!.shadow_evaluation.would_decision).toBe("allow_normal_r2");
+    expect(p2Shadows[0]!.shadow_evaluation.would_allow_continue).toBe(true);
+    expect(p2Shadows[0]!.cost.source).toBe("convergence_state");
+  }, 30_000);
 });
