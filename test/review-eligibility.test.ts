@@ -1282,4 +1282,122 @@ describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR secur
       if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;
     }
   }, 60_000);
+
+  test('checkReviewSummary clears open blockers via clearByTrailer and shiftedRulings (p1/specialist-batched#3)', () => {
+    const repo = makeFixtureRepo({ policy: {
+      ...DEFAULT_POLICY, merge: 'direct', release_tool: null, release_outputs: [], min_gstack_version: MERGE_KEY_VERSION,
+      changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
+    } });
+    repos.push(repo);
+    Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned', GSTACK_APPROVALS_MIRROR: '0' });
+    const { work, git } = repo;
+    git('checkout', '-qb', 'feat-trailer-shift');
+    fs.writeFileSync(path.join(work, 'app.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+    git('add', 'app.ts');
+    git('commit', '-qm', 'intro app changes');
+    const h1 = git('rev-parse', 'HEAD');
+    const t1 = git('rev-parse', 'HEAD^{tree}');
+    const since = new Date(Date.now() - 60_000).toISOString();
+    const slugRes = runBin(repo, 'gstack-slug', ['--get', 'SLUG']);
+    expect(slugRes.status).toBe(0);
+    const slug = slugRes.out.trim();
+    const log = path.join(repo.home, 'projects', slug, 'feat-trailer-shift-reviews.jsonl');
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    const trailerId = 'p1/outside-voice#1';
+    const trailerFp = 'app.ts:1:logic';
+    const shiftedId = 'p1/outside-voice#2';
+    const shiftedOldFp = 'app.ts:3:style';
+    const shiftedNewFp = 'app.ts:4:style';
+    const tRaise = new Date(Date.now() - 30_000).toISOString();
+    fs.writeFileSync(log, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false,
+      status: 'issues_found', issues_found: 2, critical: 2, findings_open: 2, commit_full: h1, tree: t1, wtree: t1,
+      timestamp: tRaise, review_binding: { state: 'verified', started_at: tRaise, start_wtree: t1, end_wtree: t1 },
+      findings: [
+        { id: trailerId, ledger_id: trailerId, fingerprint: trailerFp, severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice' },
+        { id: shiftedId, ledger_id: shiftedId, fingerprint: shiftedOldFp, severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice' },
+      ],
+    }) + '\n');
+    // Owner rules shiftedOldFp at h1 before line 3 shifts down to line 4
+    const ruleRes = runBin(repo, 'gstack-approvals', [
+      'rule', '--finding', shiftedOldFp, '--head', h1, '--reason', 'accepted style', '--words', 'ship style', '--by', 'Captain Fixture (FX-1)',
+    ]);
+    expect(ruleRes.status, ruleRes.err).toBe(0);
+    // Commit h2 shifts line 3 -> line 4 by inserting a line above and fixes app.ts:1:logic with a Review-Finding trailer
+    fs.writeFileSync(path.join(work, 'app.ts'), '// header\nexport const a = 10;\nexport const b = 2;\nexport const c = 3;\n');
+    git('add', 'app.ts');
+    git('commit', '-qm', 'fix logic with trailer and shift style line', '--trailer', `Review-Finding: ${trailerId} reader=outside-voice`);
+    const h2 = git('rev-parse', 'HEAD');
+    const t2 = git('rev-parse', 'HEAD^{tree}');
+    const tClean = new Date(Date.now() - 10_000).toISOString();
+    // Pass 2 clean repeat review (with range_base: h1 so clearByReview cannot clear trailerId — only clearByTrailer can!)
+    // plus re-raised shiftedNewFp on an adversarial row cleared via shiftedRulings
+    fs.appendFileSync(log, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 2, range_base: h1, review_scope: 'frozen', completed: true, converged: true,
+      status: 'clean', issues_found: 0, critical: 0, findings_open: 0, commit_full: h2, tree: t2, wtree: t2,
+      timestamp: tClean, review_binding: { state: 'verified', started_at: tClean, start_wtree: t2, end_wtree: t2 },
+      findings: [],
+    }) + '\n');
+    const prevHome = process.env.GSTACK_HOME;
+    const prevState = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_HOME = repo.home;
+    process.env.GSTACK_STATE_ROOT = repo.home;
+    try {
+      // 1. trailerId cleared via clearByTrailer (range_base: h1 rules out clearByReview); shiftedOldFp ruled directly at h1
+      expect(checkReviewSummary(work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
+      // 2. Re-raised shiftedNewFp at h2 (after line 3 shifted unchanged to line 4) clears via shiftedRulings in an isolated repo
+      const repo2 = makeFixtureRepo({ policy: {
+        ...DEFAULT_POLICY, merge: 'direct', release_tool: null, release_outputs: [], min_gstack_version: MERGE_KEY_VERSION,
+        changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
+      } });
+      repos.push(repo2);
+      Object.assign(repo2.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned', GSTACK_APPROVALS_MIRROR: '0' });
+      repo2.git('checkout', '-qb', 'feat-shifted-only');
+      fs.writeFileSync(path.join(repo2.work, 'app.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+      repo2.git('add', 'app.ts');
+      repo2.git('commit', '-qm', 'intro app');
+      const sh1 = repo2.git('rev-parse', 'HEAD');
+      expect(runBin(repo2, 'gstack-approvals', [
+        'rule', '--finding', shiftedOldFp, '--head', sh1, '--reason', 'accepted style', '--words', 'ship style', '--by', 'Captain Fixture (FX-1)',
+      ]).status).toBe(0);
+      fs.writeFileSync(path.join(repo2.work, 'app.ts'), '// header\nexport const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+      repo2.git('add', 'app.ts');
+      repo2.git('commit', '-qm', 'shift line 3 to line 4');
+      const sh2 = repo2.git('rev-parse', 'HEAD');
+      const st2 = repo2.git('rev-parse', 'HEAD^{tree}');
+      const slug2 = runBin(repo2, 'gstack-slug', ['--get', 'SLUG']).out.trim();
+      const log2 = path.join(repo2.home, 'projects', slug2, 'feat-shifted-only-reviews.jsonl');
+      fs.mkdirSync(path.dirname(log2), { recursive: true });
+      fs.writeFileSync(log2, JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true,
+        status: 'clean', issues_found: 0, critical: 0, findings_open: 0, commit_full: sh2, tree: st2, wtree: st2,
+        timestamp: tClean, review_binding: { state: 'verified', started_at: tClean, start_wtree: st2, end_wtree: st2 },
+        findings: [],
+      }) + '\n' + JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true,
+        status: 'issues_found', issues_found: 1, critical: 1, findings_open: 1, commit_full: sh2, tree: st2, wtree: st2,
+        timestamp: new Date(Date.now() - 5_000).toISOString(),
+        findings: [{ id: 'p1/outside-voice#9', ledger_id: 'p1/outside-voice#9', fingerprint: shiftedNewFp, severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice' }],
+      }) + '\n');
+      process.env.GSTACK_HOME = repo2.home;
+      process.env.GSTACK_STATE_ROOT = repo2.home;
+      expect(checkReviewSummary(repo2.work, ['--base', 'main', '--since', since, '--no-ledger'])).toBeUndefined();
+      // Negative control: re-raising the finding after editing the ruled line itself breaks shiftedRulings
+      fs.writeFileSync(path.join(repo2.work, 'app.ts'), '// header\nexport const a = 1;\nexport const b = 2;\nexport const c = 999;\n');
+      repo2.git('add', 'app.ts');
+      repo2.git('commit', '-qm', 'edit shifted line');
+      const sh3 = repo2.git('rev-parse', 'HEAD');
+      const st3 = repo2.git('rev-parse', 'HEAD^{tree}');
+      fs.appendFileSync(log2, JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true,
+        status: 'issues_found', issues_found: 1, critical: 1, findings_open: 1, commit_full: sh3, tree: st3, wtree: st3,
+        timestamp: new Date(Date.now() - 2_000).toISOString(),
+        findings: [{ id: 'p2/outside-voice#10', ledger_id: 'p2/outside-voice#10', fingerprint: shiftedNewFp, severity: 'CRITICAL', blocking: true, action: 'open', raised_by: 'outside-voice' }],
+      }) + '\n');
+      expect(checkReviewSummary(repo2.work, ['--base', 'main', '--since', since, '--no-ledger'])).toContain('REVIEW_UNRECORDED_BLOCKERS');
+    } finally {
+      if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
+      if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;
+    }
+  }, 60_000);
 });

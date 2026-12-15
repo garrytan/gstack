@@ -611,12 +611,19 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
         completed: true, timestamp: new Date(Date.now() + 500).toISOString(), findings: [forgedGate],
       }]), 'forged gate ' + JSON.stringify(forgedGate)).toEqual([]);
     }
+    // Forged gate_dispositions on raw row with no approval store record must fail closed, while interactive restored clears.
     expect(checkWith([pass2, {
       skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: fixHead, tree: pass2.tree,
       completed: true, timestamp: new Date(Date.now() + 500).toISOString(),
       gate_dispositions: ['appr-42'],
       findings: [
-        { fingerprint: 'src/x.ts:1:g1', gate_id: 'G-1', severity: 'CRITICAL', action: 'kept', disposition: 'appr-42' },
+        { fingerprint: 'src/x.ts:1:g1', gate: 'RH-1', gate_id: 'G-1', severity: 'CRITICAL', action: 'kept', disposition: 'appr-42' },
+      ],
+    }])).toEqual([]);
+    expect(checkWith([pass2, {
+      skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: fixHead, tree: pass2.tree,
+      completed: true, timestamp: new Date(Date.now() + 500).toISOString(),
+      findings: [
         { fingerprint: 'src/x.ts:1:g2', gate: 'RH-1', severity: 'CRITICAL', action: 'restored', actor: 'interactive' },
       ],
     }])).toHaveLength(1);
@@ -1611,6 +1618,22 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
     expect(unioned).toBeDefined();
     expect(unioned!('src/b.ts')).toBe(false);
     expect(prOutsideDiffChecker(fOut.work, 'main', h1, h1)!('src/b.ts')).toBe(true);
+
+    // p1/specialist-batched#2: dirty worktree edit to an untouched base file is rejected when targetHead === HEAD,
+    // while still outside-diff when evaluating an earlier targetHead (h1 !== HEAD).
+    const fDirty = shipFixture(
+      { 'src/a.ts': 'export const a = 1;\n', 'src/c.ts': 'export const c = 1;\n' },
+      { 'src/a.ts': 'export const a = 2;\n' },
+    );
+    fxs.push(fDirty);
+    const dh1 = headOf(fDirty);
+    fDirty.write({ 'src/a.ts': 'export const a = 3;\n' });
+    fDirty.git('add', '-A');
+    fDirty.git('commit', '-qm', 'dh2');
+    const dh2 = headOf(fDirty);
+    fDirty.write({ 'src/c.ts': 'export const c = 2;\n' });
+    expect(prOutsideDiffChecker(fDirty.work, 'main', undefined, dh2)!('src/c.ts')).toBe(false);
+    expect(prOutsideDiffChecker(fDirty.work, 'main', undefined, dh1)!('src/c.ts')).toBe(true);
   });
 
   // Value: protects=p1/red-team#1 claimed/non-derived rows cannot treat status:'resolved' or disposition:'fixed'
@@ -2032,6 +2055,247 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
       const testRows = [...rowsWithoutSibling, mkSibling(extra)];
       expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: testRows, open })), 'review ' + label).toEqual([]);
       expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: testRows, open })), 'trailer ' + label).toEqual([]);
+    }
+  });
+
+  // Value: protects=p1/specialist-batched#1 zero-count status_source:'derived' review and sibling rows must always verify
+  //   findings_file fail-closed instead of skipping file verification via explicitlyZeroDerived;
+  //   fails_when=zero-count derived row with omitted, missing, malformed, or mutated findings_file clears open blockers; seam=rowHasOpenBlocker
+  test('Pass 1 rebuild fix 1 (p1/specialist-batched#1): zero-count derived rows always verify findings_file fail-closed', () => {
+    const g = raised({ 'src/x.ts': 'export const x = 2;\n' }, blocker);
+    g.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'fix x', '--trailer', `Review-Finding: ${ID} reader=outside-voice`);
+    const fixHead = headOf(g.f);
+    logRow(g, 'review', { pass: 2, range_base: null, ...CLEAN });
+    const rows = rowsOf(g);
+    const pass2 = rows.find(r => r.skill === 'review' && r.pass === 2)!;
+    const baseRows = rows.filter(r => r !== pass2);
+    const open = [{ id: ID, fingerprint: FP }];
+
+    const emptyFile = path.join(g.f.root, 'empty-derived.jsonl');
+    const missingFile = path.join(g.f.root, 'missing-derived.jsonl');
+    const malformedFile = path.join(g.f.root, 'malformed-derived.jsonl');
+    const mutatedFile = path.join(g.f.root, 'mutated-derived.jsonl');
+    fs.writeFileSync(emptyFile, '');
+    fs.writeFileSync(malformedFile, '{not-json\n');
+    fs.writeFileSync(mutatedFile, JSON.stringify({
+      fingerprint: 'src/x.ts:1:mutated-crit', severity: 'CRITICAL', blocking: true, action: 'open',
+    }) + '\n');
+
+    const zeroDerivedBase = {
+      status: 'clean', status_source: 'derived',
+      unresolved: 0, issues_found: 0, critical: 0, critical_gaps: 0,
+      findings_total: 0, findings_open: 0, findings_resolved: 0,
+    };
+    const badCases: Array<[string, Record<string, unknown>]> = [
+      ['omitted findings_file', { ...zeroDerivedBase, findings_file: undefined }],
+      ['missing findings_file', { ...zeroDerivedBase, findings_file: missingFile }],
+      ['malformed findings_file', { ...zeroDerivedBase, findings_file: malformedFile }],
+      ['mutated findings_file with open CRITICAL', { ...zeroDerivedBase, findings_file: mutatedFile }],
+    ];
+    for (const [label, extra] of badCases) {
+      const badPass2 = { ...pass2, ...extra, findings: undefined };
+      expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, badPass2], open }), 'review pass2 ' + label).toEqual([]);
+      expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, badPass2], open }), 'trailer pass2 ' + label).toEqual([]);
+      const badSibling = {
+        skill: 'adversarial-review', via: 'ship', commit_full: fixHead, tree: pass2.tree, completed: true,
+        timestamp: new Date(Date.now() + 1000).toISOString(), ...extra,
+      };
+      expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...rows, badSibling], open }), 'review sibling ' + label).toEqual([]);
+      expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...rows, badSibling], open }), 'trailer sibling ' + label).toEqual([]);
+    }
+
+    // Positive control: legitimate empty --findings file clears both review and sibling rows
+    const okPass2 = { ...pass2, ...zeroDerivedBase, findings_file: emptyFile, findings: undefined };
+    const okSibling = {
+      skill: 'adversarial-review', via: 'ship', commit_full: fixHead, tree: pass2.tree, completed: true,
+      timestamp: new Date(Date.now() + 1000).toISOString(), ...zeroDerivedBase, findings_file: emptyFile,
+    };
+    expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, okPass2, okSibling], open })).toHaveLength(1);
+    expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseRows, okPass2, okSibling], open })).toHaveLength(1);
+  });
+
+  // Value: protects=p1/red-team#1 derived status:'issues_open' rows (e.g. P1/High/fixable deferred without blocking:false,
+  //   standalone unblocked informational note) and undisposed findings without action/disposition/status must fail closed;
+  //   fails_when=derived issues_open sibling or undisposed P1/High finding clears open blockers; seam=derivedFindingsOpenOrUnreadable, isOpenFindingItem
+  test('Pass 1 rebuild fix 2 (p1/red-team#1): derived issues_open rows and undisposed or unblocked P1/fixable findings block clearing', () => {
+    const g = raised({ 'src/x.ts': 'export const x = 2;\n', 'src/auth.ts': 'export const a = 2;\n' }, blocker);
+    g.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'fix x', '--trailer', `Review-Finding: ${ID} reader=outside-voice`);
+    const fixHead = headOf(g.f);
+    logRow(g, 'review', { pass: 2, range_base: null, ...CLEAN });
+    const cleanRows = rowsOf(g);
+    const pass2 = cleanRows.find(r => r.skill === 'review' && r.pass === 2)!;
+    const open = [{ id: ID, fingerprint: FP }];
+    const withState = <T>(fn: () => T): T => {
+      const saved = { GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT, GSTACK_HOME: process.env.GSTACK_HOME };
+      try {
+        process.env.GSTACK_STATE_ROOT = g.f.state;
+        process.env.GSTACK_HOME = g.f.state;
+        return fn();
+      } finally {
+        if (saved.GSTACK_STATE_ROOT === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = saved.GSTACK_STATE_ROOT;
+        if (saved.GSTACK_HOME === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = saved.GSTACK_HOME;
+      }
+    };
+
+    // 1. Derived --findings rows that deriveReviewStatus marks issues_open (findings_open > 0) must block unless ruled/outside-deferred
+    const derivedOpenCases: Array<[string, Record<string, unknown>]> = [
+      ['P1 deferred without blocking:false', { fingerprint: 'src/auth.ts:1:auth', severity: 'P1', action: 'deferred' }],
+      ['fixable deferred without blocking:false', { fingerprint: 'src/auth.ts:2:fix', severity: 'fixable', action: 'deferred' }],
+      ['HIGH deferred without blocking:false', { fingerprint: 'src/auth.ts:3:hi', severity: 'HIGH', action: 'deferred' }],
+      ['undisposed P1', { fingerprint: 'src/auth.ts:4:auth', severity: 'P1' }],
+      ['standalone INFORMATIONAL noted without blocking:false', { fingerprint: 'src/auth.ts:5:note', severity: 'INFORMATIONAL', action: 'noted' }],
+    ];
+    for (const [label, item] of derivedOpenCases) {
+      const fPath = path.join(g.f.root, 'derived-open-' + label.replace(/[^a-z0-9]+/gi, '-') + '.jsonl');
+      fs.writeFileSync(fPath, JSON.stringify(item) + '\n');
+      const sibling = {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_open', status_source: 'derived', findings_file: fPath,
+        unresolved: 1, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        commit_full: fixHead, tree: pass2.tree, completed: true, timestamp: new Date(Date.now() + 1000).toISOString(),
+      };
+      expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...cleanRows, sibling], open })), 'derived review ' + label).toEqual([]);
+      expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...cleanRows, sibling], open })), 'derived trailer ' + label).toEqual([]);
+    }
+
+    // 2. Claimed inline rows with undisposed findings or P1/fixable without blocking:false must block
+    const claimedBlockedCases: Array<[string, Record<string, unknown>]> = [
+      ['undisposed P1', { fingerprint: 'src/auth.ts:1:auth', severity: 'P1' }],
+      ['undisposed HIGH', { fingerprint: 'src/auth.ts:2:hi', severity: 'HIGH' }],
+      ['undisposed INFORMATIONAL', { fingerprint: 'src/auth.ts:3:info', severity: 'INFORMATIONAL' }],
+      ['P1 deferred without blocking:false', { fingerprint: 'src/auth.ts:4:auth', severity: 'P1', action: 'deferred' }],
+      ['fixable deferred without blocking:false', { fingerprint: 'src/auth.ts:5:fix', severity: 'fixable', action: 'deferred' }],
+    ];
+    for (const [label, item] of claimedBlockedCases) {
+      const sibling = {
+        skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead, tree: pass2.tree,
+        completed: true, issues_found: 1, critical: 0, timestamp: new Date(Date.now() + 1000).toISOString(),
+        findings: [item],
+      };
+      expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...cleanRows, sibling], open })), 'claimed review ' + label).toEqual([]);
+      expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...cleanRows, sibling], open })), 'claimed trailer ' + label).toEqual([]);
+    }
+
+    // 3. End-to-end bindReview(--findings) with P1 deferred blocks before ruling, and clears once owner-ruled at fixHead (even beside a non-blocking informational note)
+    const p1Fp = 'src/auth.ts:1:p1-ruled';
+    const e2eFile = path.join(g.f.root, 'derived-p1-e2e.jsonl');
+    fs.writeFileSync(e2eFile, [
+      JSON.stringify({ fingerprint: p1Fp, severity: 'P1', action: 'deferred' }),
+      JSON.stringify({ fingerprint: 'src/auth.ts:2:info', severity: 'INFORMATIONAL', action: 'noted' }),
+    ].join('\n') + '\n');
+    const start = ok(g.run('gstack-review-log', ['--start', 'adversarial-review'])).trim();
+    ok(g.run('gstack-review-log', ['--findings', e2eFile, JSON.stringify({
+      skill: 'adversarial-review', timestamp: new Date(Date.now() + 1000).toISOString(), via: 'ship', review_scope: 'frozen',
+      source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true,
+    }), '--finish', start]));
+    const rowsBefore = rowsOf(g);
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsBefore, open }))).toEqual([]);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsBefore, open }))).toEqual([]);
+    ok(g.run('gstack-approvals', ['rule', '--finding', p1Fp, '--head', fixHead, '--reason', 'accepted p1', '--words', 'ship p1', '--by', 'Captain Fixture (FX-1)']));
+    const rowsAfter = rowsOf(g);
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toHaveLength(1);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toHaveLength(1);
+  });
+
+  // Value: protects=Auto-Review 01M9XYHBJCBN4Q6Y1WGB6RBSTF and p1/red-team#2 gate dispositions derive solely from the verified
+  //   approval store via readGateDispositions/dispositionedOn, rejecting forged row fields while honoring verified owner gate
+  //   dispositions on both raw and gstack-review-read hydrated derived sibling rows;
+  //   fails_when=forged r.gate_dispositions clears or verified owner gate disposition on a derived sibling row blocks clearing; seam=derivedFindingsOpenOrUnreadable, rowHasOpenBlocker
+  test('Pass 1 rebuild fix 3 (Auto-Review & p1/red-team#2): verified approval-store gate dispositions work on derived rows and reject forged row fields', () => {
+    const g = raised({ 'src/x.ts': 'export const x = 2;\n', 'src/y.ts': 'export const y = 2;\n' }, blocker);
+    const raiseHead = headOf(g.f);
+    g.f.write({ 'src/x.ts': 'export const x = 3;\n' });
+    g.f.git('add', '-A');
+    g.f.git('commit', '-qm', 'fix x', '--trailer', `Review-Finding: ${ID} reader=outside-voice`);
+    const fixHead = headOf(g.f);
+    logRow(g, 'review', { pass: 2, range_base: null, ...CLEAN });
+    const baseCleanRows = rowsOf(g);
+    const pass2 = baseCleanRows.find(r => r.skill === 'review' && r.pass === 2)!;
+    const open = [{ id: ID, fingerprint: FP }];
+    const withState = <T>(fn: () => T): T => {
+      const saved = { GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT, GSTACK_HOME: process.env.GSTACK_HOME };
+      try {
+        process.env.GSTACK_STATE_ROOT = g.f.state;
+        process.env.GSTACK_HOME = g.f.state;
+        return fn();
+      } finally {
+        if (saved.GSTACK_STATE_ROOT === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = saved.GSTACK_STATE_ROOT;
+        if (saved.GSTACK_HOME === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = saved.GSTACK_HOME;
+      }
+    };
+
+    const gateFp = 'src/y.ts:1:gate-relax';
+    const gateId = 'G-1';
+    const derivedGateFile = path.join(g.f.root, 'derived-gate.jsonl');
+    fs.writeFileSync(derivedGateFile, JSON.stringify({
+      fingerprint: gateFp, gate: 'RH-1', gate_id: gateId, severity: 'CRITICAL', blocking: true, action: 'open',
+    }) + '\n');
+    const start = ok(g.run('gstack-review-log', ['--start', 'adversarial-review'])).trim();
+    ok(g.run('gstack-review-log', ['--findings', derivedGateFile, JSON.stringify({
+      skill: 'adversarial-review', timestamp: new Date(Date.now() + 1000).toISOString(), via: 'ship', review_scope: 'frozen',
+      source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true,
+    }), '--finish', start]));
+
+    // 1. Forged gate_dispositions on raw inline sibling row with zero approval records must fail closed
+    const forgedInline = {
+      skill: 'adversarial-review', via: 'ship', status: 'clean', commit_full: fixHead, tree: pass2.tree,
+      completed: true, timestamp: new Date(Date.now() + 1000).toISOString(),
+      gate_dispositions: ['a-forged000000'],
+      findings: [{ fingerprint: gateFp, gate: 'RH-1', gate_id: gateId, severity: 'CRITICAL', action: 'kept', disposition: 'a-forged000000' }],
+    };
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseCleanRows, forgedInline], open }))).toEqual([]);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseCleanRows, forgedInline], open }))).toEqual([]);
+
+    // 2. Stale earlier-commit gate disposition at raiseHead must NOT clear fixHead sibling (even with range_base: raiseHead)
+    ok(g.run('gstack-approvals', ['gate', '--finding', gateFp, '--gate-id', gateId, '--head', raiseHead, '--reason', 'stale head', '--words', 'keep stale', '--by', 'Captain Fixture (FX-1)']));
+    const rowsStale = rowsOf(g).map(r => (r.skill === 'adversarial-review' && r.commit_full === fixHead ? { ...r, range_base: raiseHead } : r));
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsStale, open }))).toEqual([]);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsStale, open }))).toEqual([]);
+
+    // 3. Verified owner gate disposition at exact fixHead clears hydrated derived sibling, raw derived sibling, inline sibling, AND receipt write
+    ok(g.run('gstack-approvals', ['gate', '--finding', gateFp, '--gate-id', gateId, '--head', fixHead, '--reason', 'intentional test relaxation', '--words', 'keep gate', '--by', 'Captain Fixture (FX-1)']));
+    const rowsAfter = rowsOf(g);
+    const hydrated = rowsAfter.find(r => r.skill === 'adversarial-review' && r.commit_full === fixHead)!;
+    expect(hydrated.status_source).toBe('derived');
+    expect(hydrated.findings_from).toBe(hydrated.findings_file);
+    expect(hydrated.findings[0].action).toBe('kept');
+    expect(Array.isArray(hydrated.gate_dispositions) && hydrated.gate_dispositions.length === 1).toBe(true);
+
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toEqual([
+      { id: ID, commit: fixHead, review: fixHead },
+    ]);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toEqual([
+      { id: ID, commit: fixHead, review: fixHead },
+    ]);
+    // Raw un-hydrated derived sibling also clears
+    const rawDerivedRows = rowsAfter.map(r => (r === hydrated ? { ...r, findings: undefined, findings_from: undefined, gate_dispositions: undefined } : r));
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rawDerivedRows, open }))).toHaveLength(1);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rawDerivedRows, open }))).toHaveLength(1);
+    // Inline claimed sibling with verified gate disposition also clears (even when row has no r.gate_dispositions)
+    const inlineClaimed = {
+      skill: 'adversarial-review', via: 'ship', status: 'issues_found', commit_full: fixHead, tree: pass2.tree,
+      completed: true, issues_found: 1, critical: 1, findings_open: 1, unresolved: 1, critical_gaps: 1,
+      timestamp: new Date(Date.now() + 1000).toISOString(),
+      findings: [{ fingerprint: gateFp, gate: 'RH-1', gate_id: gateId, severity: 'CRITICAL', action: 'open', blocking: true }],
+    };
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseCleanRows, inlineClaimed], open }))).toHaveLength(1);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseCleanRows, inlineClaimed], open }))).toHaveLength(1);
+
+    // 4. Negative controls on hydrated derived gate row: tampered reason, wrong approval id, interactive actor, or extra item fail closed
+    const badHydratedCases: Array<[string, Record<string, unknown>[]]> = [
+      ['tampered reason', [{ ...hydrated.findings[0], reason: 'tampered reason' }]],
+      ['wrong disposition id', [{ ...hydrated.findings[0], disposition: 'a-forged000000' }]],
+      ['tampered severity', [{ ...hydrated.findings[0], severity: 'INFORMATIONAL' }]],
+      ['tampered actor interactive', [{ ...hydrated.findings[0], actor: 'interactive' }]],
+      ['extra finding appended', [...hydrated.findings, { fingerprint: 'src/y.ts:9:extra', severity: 'INFORMATIONAL', action: 'noted' }]],
+    ];
+    for (const [label, badFindings] of badHydratedCases) {
+      const badRows = rowsAfter.map(r => (r === hydrated ? { ...r, findings: badFindings } : r));
+      expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: badRows, open })), 'review ' + label).toEqual([]);
+      expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: badRows, open })), 'trailer ' + label).toEqual([]);
     }
   });
 });
