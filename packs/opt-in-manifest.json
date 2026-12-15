@@ -54,7 +54,7 @@
     },
     "release": {
       "description": "Deployments, post-ship canary monitoring, release docs, upgrades, and modernization.",
-      "count": 8,
+      "count": 9,
       "skills": [
         "build-check",
         "canary",
@@ -62,6 +62,7 @@
         "gstack-upgrade",
         "land-and-deploy",
         "landing-report",
+        "merge-queue",
         "modernize",
         "setup-deploy"
       ]
@@ -403,6 +404,14 @@
       "description": "Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF. Use for: create pdf, write pdf, export pdf. (gstack)",
       "path": "make-pdf/SKILL.md",
       "template_path": "make-pdf/SKILL.md.tmpl"
+    },
+    {
+      "name": "merge-queue",
+      "dir": "merge-queue",
+      "pack": "release",
+      "description": "Rank pull requests by what can land and who can unblock the rest. (gstack)",
+      "path": "merge-queue/SKILL.md",
+      "template_path": "merge-queue/SKILL.md.tmpl"
     },
     {
       "name": "modernize",
