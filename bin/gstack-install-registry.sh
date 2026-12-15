@@ -60,10 +60,11 @@ gstack_install_registry_file() {
 # 26.04's uutils mkdir). A lock whose owner pid is gone is stale and is broken.
 # Gives up after ~10 s.
 _gstack_registry_lock() {
-  local file dir lock tries owner take_rc
+  local file dir lock reap_lock tries owner take_rc reap_rc cur_owner rm_rc reap_owner rm_reap_rc
   file="$(gstack_install_registry_file)" || return 1
   dir="$(dirname -- "$file")"
   lock="$file.lock"
+  reap_lock="$lock.reap"
   mkdir -p "$dir" || return 1
   if [ ! -w "$dir" ]; then
     echo "gstack-install-registry: cannot write $dir" >&2
@@ -85,16 +86,53 @@ _gstack_registry_lock() {
       ''|*[!0-9]*) ;;
       *)
         if ! kill -0 "$owner" 2>/dev/null; then
-          if rm -rf "$lock" 2>/dev/null && [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+          reap_rc=0
+          gstack_lock_take "$reap_lock" pid "$$" || reap_rc=$?
+          if [ "$reap_rc" -eq 0 ]; then
+            cur_owner="$(cat "$lock/pid" 2>/dev/null || true)"
+            if [ "$cur_owner" = "$owner" ]; then
+              rm_rc=0
+              rm -rf "$lock" 2>/dev/null || rm_rc=$?
+              if [ "$rm_rc" -ne 0 ]; then
+                [ "$(cat "$reap_lock/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$reap_lock" 2>/dev/null || true
+                echo "gstack-install-registry: cannot remove stale lock $lock (pid $owner)" >&2
+                return 1
+              fi
+              if [ -e "$lock" ] || [ -L "$lock" ]; then
+                cur_owner="$(cat "$lock/pid" 2>/dev/null || true)"
+                if [ "$cur_owner" = "$owner" ]; then
+                  [ "$(cat "$reap_lock/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$reap_lock" 2>/dev/null || true
+                  echo "gstack-install-registry: cannot remove stale lock $lock (pid $owner)" >&2
+                  return 1
+                fi
+              fi
+            fi
+            [ "$(cat "$reap_lock/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$reap_lock" 2>/dev/null || true
             tries=$((tries + 1))
             if [ "$tries" -ge 100 ]; then
               echo "gstack: install registry is locked by another setup ($lock). Wait for it to finish, then re-run." >&2
               return 1
             fi
             continue
+          elif [ "$reap_rc" -ne 1 ]; then
+            echo "gstack-install-registry: cannot create lock $reap_lock (exit $reap_rc)" >&2
+            return 1
+          else
+            reap_owner="$(cat "$reap_lock/pid" 2>/dev/null || true)"
+            case "$reap_owner" in
+              ''|*[!0-9]*) ;;
+              *)
+                if ! kill -0 "$reap_owner" 2>/dev/null; then
+                  rm_reap_rc=0
+                  rm -rf "$reap_lock" 2>/dev/null || rm_reap_rc=$?
+                  if [ "$rm_reap_rc" -ne 0 ]; then
+                    echo "gstack-install-registry: cannot remove stale lock $reap_lock (pid $reap_owner)" >&2
+                    return 1
+                  fi
+                fi
+                ;;
+            esac
           fi
-          echo "gstack-install-registry: cannot remove stale lock $lock (pid $owner)" >&2
-          return 1
         fi
         ;;
     esac
@@ -108,7 +146,11 @@ _gstack_registry_lock() {
 }
 
 _gstack_registry_unlock() {
-  rm -rf "$(gstack_install_registry_file).lock"
+  local lock owner
+  lock="$(gstack_install_registry_file).lock" || return 0
+  owner="$(cat "$lock/pid" 2>/dev/null || true)"
+  [ "$owner" = "$$" ] && rm -rf "$lock"
+  return 0
 }
 
 # True when this shell process already holds LOCK via an outer caller (such as

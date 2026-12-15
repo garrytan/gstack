@@ -1242,16 +1242,43 @@ _inst_add_link_target() {
   _in_list "$_t" ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"} || _INST_LINK_TARGETS+=("$_t")
 }
 
-# Record _path_id of any symlink ancestor along logical path $1 so unlinking
-# a symlinked parent (such as ~/.gstack, even across /var -> /private/var) is caught.
+# Record _path_id of any symlink ancestor along logical path $1, following
+# readlink targets through a bounded BFS so chained intermediate symlinks
+# (e.g., ~/active -> ~/.claude/skills/gstack -> checkout) are all caught.
 _collect_ancestor_links() {
-  local _cur="$1" _next
-  case "$_cur" in /*) ;; *) return 0 ;; esac
-  while [ -n "$_cur" ] && [ "$_cur" != "/" ]; do
-    [ -L "$_cur" ] && _inst_add_link_target "$(_path_id "$_cur")"
-    _next="$(dirname "$_cur")"
-    [ "$_next" = "$_cur" ] && break
-    _cur="$_next"
+  local _start="$1" _cur _next _loc _lt _lt_norm _qidx=0 _hops=0
+  local -a _queue=() _visited=()
+  case "$_start" in /*) ;; *) return 0 ;; esac
+  _queue=("$_start")
+  while [ "$_qidx" -lt "${#_queue[@]}" ] && [ "$_hops" -lt 40 ]; do
+    _cur="${_queue[$_qidx]}"
+    _qidx=$(( _qidx + 1 ))
+    _cur="$(_logical_norm "$_cur")"
+    while [ -n "$_cur" ] && [ "$_cur" != "/" ]; do
+      _loc="$(_path_id "$_cur")"
+      if [ -n "$_loc" ] && ! _in_list "$_loc" ${_visited[@]+"${_visited[@]}"}; then
+        _visited+=("$_loc")
+        if [ -L "$_loc" ]; then
+          _inst_add_link_target "$_loc"
+          _inst_add_link_target "$_cur"
+          if [ "$_hops" -lt 40 ]; then
+            _lt="$(readlink "$_loc" 2>/dev/null || true)"
+            if [ -n "$_lt" ]; then
+              case "$_lt" in
+                /*) _lt_norm="$(_logical_norm "$_lt")" ;;
+                *) _lt_norm="$(_logical_norm "$(dirname -- "$_loc")/$_lt")" ;;
+              esac
+              _inst_add_link_target "$_lt_norm"
+              _queue+=("$_lt_norm")
+              _hops=$(( _hops + 1 ))
+            fi
+          fi
+        fi
+      fi
+      _next="$(dirname -- "$_cur")"
+      [ "$_next" = "$_cur" ] && break
+      _cur="$_next"
+    done
   done
 }
 
@@ -1292,11 +1319,11 @@ _collect_symlink_chain() {
   done
 }
 
-# Scan registered install (HOST, DEST, ROOT) once and cache its root, .source-path,
-# and symlink targets in _INST_*.
+# Scan registered install (HOST, DEST, ROOT[, SKIP_PLANNED[, RENDER]]) once and
+# cache its root, .source-path, render directory, and symlink targets in _INST_*.
 _collect_install_dep_targets() {
-  local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}"
-  local _sp _l _entry _entry_dir _epid _root_pid _root_dir
+  local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}" _render="${5:-}"
+  local _sp _l _entry _entry_dir _epid _root_pid _root_dir _render_norm _render_real _render_root _render_root_norm _render_root_real
   local -a _entries=()
   _INST_ROOT_REAL=""
   _INST_ROOT_LOGICAL="$(_logical_norm "$_root")"
@@ -1350,6 +1377,30 @@ _collect_install_dep_targets() {
         fi
       fi
     done
+  fi
+
+  if [ -n "$_render" ] && [ "$_render" != "-" ] && [ "$_render" != "committed" ]; then
+    command -v gstack_path_shell >/dev/null 2>&1 && _render="$(gstack_path_shell "$_render")"
+    while [ "$_render" != "/" ] && [ "${_render%/}" != "$_render" ]; do _render="${_render%/}"; done
+    if [ -e "$_render" ] || [ -L "$_render" ]; then
+      _render_norm="$(_logical_norm "$_render")"
+      _inst_add_link_target "$_render_norm"
+      _inst_add_link_target "$(_path_id "$_render")"
+      _render_real="$(_real "$_render")"
+      [ -n "$_render_real" ] && _inst_add_link_target "$_render_real"
+      _collect_ancestor_links "$_render_norm"
+      [ -L "$_render" ] && _collect_symlink_chain "$_render"
+    fi
+    _render_root="${_render}.root"
+    if [ -e "$_render_root" ] || [ -L "$_render_root" ]; then
+      _render_root_norm="$(_logical_norm "$_render_root")"
+      _inst_add_link_target "$_render_root_norm"
+      _inst_add_link_target "$(_path_id "$_render_root")"
+      _render_root_real="$(_real "$_render_root")"
+      [ -n "$_render_root_real" ] && _inst_add_link_target "$_render_root_real"
+      _collect_ancestor_links "$_render_root_norm"
+      [ -L "$_render_root" ] && _collect_symlink_chain "$_render_root"
+    fi
   fi
 }
 
@@ -1407,7 +1458,7 @@ _collect_registry_roots() {
   fi
 }
 
-_ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=()
+_ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=(); _ALL_REG_RENDER=()
 _SURV_HOST=(); _SURV_SCOPE=(); _SURV_DEST=(); _SURV_ROOT=()
 _SURV_ROOT_REAL=(); _SURV_ROOT_LOGICAL=()
 _SURV_SRCPATH_REAL=(); _SURV_SRCPATH_ID=(); _SURV_SRCPATH_RAW=()
@@ -1436,9 +1487,9 @@ _state_dir_accessible() {
 }
 
 _collect_registered_installs() {
-  local _reg_root _reg_file _rows _rh _rs _rp _rd _rr _rrest _rpid _row_key _start _lt _st
+  local _reg_root _reg_file _rows _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts _rpid _row_key _start _lt _st
   local -a _reg_seen=()
-  _ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=()
+  _ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=(); _ALL_REG_RENDER=()
   _SURV_HOST=(); _SURV_SCOPE=(); _SURV_DEST=(); _SURV_ROOT=()
   _SURV_ROOT_REAL=(); _SURV_ROOT_LOGICAL=()
   _SURV_SRCPATH_REAL=(); _SURV_SRCPATH_ID=(); _SURV_SRCPATH_RAW=()
@@ -1469,16 +1520,16 @@ _collect_registered_installs() {
       continue
     fi
     [ -n "$_rows" ] || continue
-    while IFS='	' read -r _rh _rs _rp _rd _rr _rrest; do
+    while IFS='	' read -r _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts; do
       [ -n "$_rh" ] && [ -n "$_rr" ] && [ "$_rr" != "-" ] || continue
       { [ -e "$_rr" ] || [ -L "$_rr" ]; } || continue
       _rpid="$(_path_id "$_rr")"
       _row_key="${_rh}	${_rs}	${_rd}	${_rpid}"
       _in_list "$_row_key" ${_reg_seen[@]+"${_reg_seen[@]}"} && continue
       _reg_seen+=("$_row_key")
-      _ALL_REG_HOST+=("$_rh"); _ALL_REG_SCOPE+=("$_rs"); _ALL_REG_DEST+=("$_rd"); _ALL_REG_ROOT+=("$_rr")
+      _ALL_REG_HOST+=("$_rh"); _ALL_REG_SCOPE+=("$_rs"); _ALL_REG_DEST+=("$_rd"); _ALL_REG_ROOT+=("$_rr"); _ALL_REG_RENDER+=("$_rrender")
       if ! _in_list "$_rpid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then
-        _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1
+        _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1 "$_rrender"
         _start="${#_SURV_LINKS[@]}"
         for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do _SURV_LINKS+=("$_lt"); done
         _SURV_HOST+=("$_rh"); _SURV_SCOPE+=("$_rs"); _SURV_DEST+=("$_rd"); _SURV_ROOT+=("$_rr")
@@ -1528,7 +1579,7 @@ _shared_dep_fix_line() {
   local -a _unique_keys=() _u_hosts=() _u_scopes=() _u_dests=() _u_roots=()
   local -a _c_keys=() _c_clean_hosts=() _c_clean_scopes=() _c_clean_dests=() _u_skipped_roots=()
   local _c_clean_all_rereg=1 _key _clean_dest _clean_c_dest _codex_home="" _rerun _move_dest _move_cmd _setup_cmd _all_setup_cmds=""
-  local _other_codex_dep=0 _j _rhost _rscope _rdest _rroot _keep_flag="" _ui _t_is_link _t_key _rpid _sr _skipped_list="" _skipped_warn=""
+  local _other_codex_dep=0 _j _rhost _rscope _rdest _rroot _rrender _keep_flag="" _ui _t_is_link _t_key _rpid _sr _skipped_list="" _skipped_warn=""
   while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
     _key="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	${_DEP_REF_DEST[$_i]}	${_DEP_REF_ROOT[$_i]}"
     _rpid="$(_path_id "${_DEP_REF_ROOT[$_i]}")"
@@ -1592,11 +1643,11 @@ _shared_dep_fix_line() {
   if [ -n "$_codex_home" ]; then
     _j=0
     while [ "$_j" -lt "${#_ALL_REG_ROOT[@]}" ]; do
-      _rhost="${_ALL_REG_HOST[$_j]}"; _rscope="${_ALL_REG_SCOPE[$_j]}"; _rdest="${_ALL_REG_DEST[$_j]}"; _rroot="${_ALL_REG_ROOT[$_j]}"
+      _rhost="${_ALL_REG_HOST[$_j]}"; _rscope="${_ALL_REG_SCOPE[$_j]}"; _rdest="${_ALL_REG_DEST[$_j]}"; _rroot="${_ALL_REG_ROOT[$_j]}"; _rrender="${_ALL_REG_RENDER[$_j]}"
       _j=$(( _j + 1 ))
       [ "$_rhost" = "codex" ] && [ "$_rscope" = "global" ] || continue
       [ "$(_path_id "$_rroot")" = "$(_path_id "${_u_roots[0]}")" ] && continue
-      _collect_install_dep_targets "$_rhost" "$_rdest" "$_rroot" 0
+      _collect_install_dep_targets "$_rhost" "$_rdest" "$_rroot" 0 "$_rrender"
       _i=0
       while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
         if [ -L "${_DEP_REF_TARGET[$_i]}" ]; then _t_is_link=1; _t_key="$(_path_id "${_DEP_REF_TARGET[$_i]}")"; else _t_is_link=0; _t_key="$(_real "${_DEP_REF_TARGET[$_i]}")"; fi

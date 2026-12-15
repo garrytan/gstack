@@ -774,6 +774,71 @@ gstack_install_registry_rows | wc -l`;
     expect(rStale.status).not.toBe(0);
     expect(rStale.stderr).toContain('cannot remove stale lock');
   });
+
+  test.skipIf(process.platform === 'win32')('_gstack_registry_lock serializes stale-lock reaping, handles peer re-acquisition, and guards unlock ownership', () => {
+    const f = makeFixture();
+    const state = join(f.dir, 'state');
+    mkdirSync(state, { recursive: true });
+    const lockDir = join(state, 'installs.tsv.lock');
+
+    // 1. _gstack_registry_unlock must not delete another live owner's lock.
+    const rUnlockGuard = bash(
+      `. "${helper}"; GSTACK_STATE_ROOT="${state}"; ` +
+      `sleep 30 & peer=$!; trap 'kill "$peer" 2>/dev/null || true' EXIT; ` +
+      `mkdir -p "${lockDir}"; printf '%s\\n' "$peer" > "${lockDir}/pid"; ` +
+      `_gstack_registry_unlock; ` +
+      `test -d "${lockDir}" && [ "$(cat "${lockDir}/pid")" = "$peer" ]`,
+    );
+    expect(rUnlockGuard.status, rUnlockGuard.stderr).toBe(0);
+    rmSync(lockDir, { recursive: true, force: true });
+
+    // 2. Peer winning $lock immediately after rm -rf of a stale lock must retry cleanly instead of aborting.
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, 'pid'), '999999\n');
+    const rPeerWin = bash(
+      `. "${helper}"; GSTACK_STATE_ROOT="${state}"; ` +
+      `injected=0; ` +
+      `rm() { ` +
+      `  command rm "$@"; local rc=$?; ` +
+      `  if [ "$injected" -eq 0 ] && [ "$*" = "-rf ${lockDir}" ]; then ` +
+      `    injected=1; ` +
+      `    ( sleep 0.25; command rm -rf "${lockDir}" ) & ` +
+      `    local p=$!; mkdir -p "${lockDir}"; printf '%s\\n' "$p" > "${lockDir}/pid"; ` +
+      `  fi; ` +
+      `  return "$rc"; ` +
+      `}; ` +
+      `_gstack_registry_lock && _gstack_registry_unlock`,
+    );
+    expect(rPeerWin.status, rPeerWin.stderr).toBe(0);
+
+    // 3. Two concurrent contenders racing on a stale lock must preserve strict mutual exclusion and both succeed.
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, 'pid'), '999999\n');
+    const traceFile = join(f.dir, 'cs-trace.log');
+    const workerPath = join(f.dir, 'worker.sh');
+    writeFileSync(workerPath, [
+      '#!/usr/bin/env bash',
+      `. "${helper}"`,
+      `GSTACK_STATE_ROOT="${state}"`,
+      '_gstack_registry_lock || exit 11',
+      `echo "ENTER $1" >> "${traceFile}"`,
+      'sleep 0.15',
+      `owner="$(cat "${lockDir}/pid" 2>/dev/null || true)"`,
+      `[ "$owner" = "$$" ] || { echo "STOLEN $1 owner=$owner me=$$" >> "${traceFile}"; exit 12; }`,
+      `echo "EXIT $1" >> "${traceFile}"`,
+      '_gstack_registry_unlock',
+    ].join('\n') + '\n');
+    const rRace = bash(
+      `bash "${workerPath}" A & p1=$!; bash "${workerPath}" B & p2=$!; wait "$p1"; rc1=$?; wait "$p2"; rc2=$?; [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ]`,
+    );
+    expect(rRace.status, rRace.stderr + '\n' + (existsSync(traceFile) ? readFileSync(traceFile, 'utf8') : '')).toBe(0);
+    const lines = readFileSync(traceFile, 'utf8').trim().split('\n');
+    expect(lines.length).toBe(4);
+    expect(lines[0].startsWith('ENTER ')).toBe(true);
+    expect(lines[1]).toBe(lines[0].replace('ENTER ', 'EXIT '));
+    expect(lines[2].startsWith('ENTER ')).toBe(true);
+    expect(lines[3]).toBe(lines[2].replace('ENTER ', 'EXIT '));
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('multi-profile Codex uninstall safety', () => {

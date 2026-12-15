@@ -3406,6 +3406,58 @@ exec "${realSleep}" "$@"
     expect(rWt.stderr).toContain('worktree move');
     expect(rWt.stderr).not.toContain(`mv ${wtDir}`);
   });
+
+  test('surviving profile referencing a planned unlink target via a chained intermediate symlink refuses uninstall', () => {
+    const realCheckout = path.join(tmp, 'real-checkout');
+    makeMockCheckout(realCheckout);
+    fs.rmSync(sharedCheckout, { recursive: true, force: true });
+    fs.symlinkSync(realCheckout, sharedCheckout, 'dir');
+
+    const activeLink = path.join(home, 'active');
+    fs.symlinkSync(sharedCheckout, activeLink, 'dir');
+
+    const custom = path.join(tmp, 'chained-codex');
+    const skills = path.join(custom, 'skills');
+    const root = path.join(skills, 'gstack');
+    fs.mkdirSync(root, { recursive: true });
+    fs.symlinkSync(path.join(activeLink, 'bin'), path.join(root, 'bin'), 'dir');
+
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, realCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['codex', 'global', '-', skills, root, realCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+    ]);
+
+    const r = runUninst(path.join(realCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(r.status, r.stderr).toBe(2);
+    expect(fs.lstatSync(sharedCheckout).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(root, 'bin'))).toBe(true);
+  });
+
+  test('surviving copy-mode install with recorded render directory under ~/.gstack refuses uninstall without --keep-state', () => {
+    const projSkills = path.join(tmp, 'proj-copy', '.claude', 'skills');
+    const projRoot = path.join(projSkills, 'gstack');
+    fs.mkdirSync(projRoot, { recursive: true });
+    fs.writeFileSync(path.join(projRoot, 'SKILL.md'), '# copied skill\n');
+
+    const renderDir = path.join(state, 'render', 'installs', 'claude-999');
+    const sectionFile = path.join(renderDir, 'review', 'sections', 'body.md');
+    fs.mkdirSync(path.dirname(sectionFile), { recursive: true });
+    fs.writeFileSync(sectionFile, '# section content\n');
+
+    writeRegistry([
+      ['claude', 'global', '-', path.join(home, '.claude/skills'), sharedCheckout, sharedCheckout, '1.0.0', 'true', 'committed', '2026-01-01T00:00:00Z'],
+      ['claude', 'project', path.join(tmp, 'proj-copy'), projSkills, projRoot, path.join(tmp, 'other-src'), '1.0.0', 'true', renderDir, '2026-01-01T00:00:00Z'],
+    ]);
+
+    const rRefuse = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force']);
+    expect(rRefuse.status, rRefuse.stderr).toBe(2);
+    expect(rRefuse.stderr).toContain('--keep-state');
+    expect(fs.existsSync(sectionFile)).toBe(true);
+
+    const rKeep = runUninst(path.join(sharedCheckout, 'bin/gstack-uninstall'), ['--force', '--keep-state']);
+    expect(rKeep.status, rKeep.stderr).toBe(0);
+    expect(fs.existsSync(sectionFile)).toBe(true);
+  });
 });
 
 
