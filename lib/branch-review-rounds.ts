@@ -598,7 +598,7 @@ export function readBranchRoundSummary(
     : (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase() || rev.tree;
   for (const stop of ledger.stops) {
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
-    if (stop.source === 'cap-refusal' && stop.rounds < stop.cap && rounds < BRANCH_ROUND_CAP && isAmbiguousStartReason(stop.reason)) continue;
+    if (isUnderCapAmbiguousStop(stop, { rounds, cap: BRANCH_ROUND_CAP, records })) continue;
     const clearedLater = latestCompleted && isCleanWithoutOpen(latestCompleted)
       && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at);
@@ -678,12 +678,15 @@ export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extr
 const isAmbiguousStartReason = (reason?: string): boolean =>
   typeof reason === 'string' && /^AMBIGUOUS_REVIEW_START\b|unconsumed unmatched review start/i.test(reason);
 
-function isUnderCapAmbiguousStop(s: BranchRoundStop, summary: BranchRoundSummary): boolean {
+function isUnderCapAmbiguousStop(
+  s: BranchRoundStop,
+  state: { rounds: number; cap: number; records: readonly BranchReviewRound[] },
+): boolean {
   if (s.source !== 'cap-refusal' || !(s.rounds < s.cap) || !isAmbiguousStartReason(s.reason)) return false;
-  if (summary.rounds < summary.cap) return true;
+  if (state.rounds < state.cap) return true;
   const stopMs = Date.parse(s.at);
   if (!Number.isFinite(stopMs)) return false;
-  return summary.records.some(r =>
+  return state.records.some(r =>
     r.source === 'dispatch' && !r.voices_only && !r.read_only
     && r.head === s.head && r.tree === s.tree
     && Number.isFinite(Date.parse(r.started_at)) && Date.parse(r.started_at) > stopMs,
@@ -720,7 +723,8 @@ const isActiveCapRefusalAt = (
 
 function isInFlightFreshRoundStart(summary: BranchRoundSummary, rev: ExactRevision, opts: DispatchGateOptions): boolean {
   if (opts.kind !== 'plan' || summary.rounds >= summary.cap) return false;
-  if (isInFlightPass1Start(summary.records.length, summary.stops.length, summary.unconsumed_starts, rev.wtree, opts)) return true;
+  const activeStops = summary.stops.filter(st => !isUnderCapAmbiguousStop(st, summary)).length;
+  if (isInFlightPass1Start(summary.records.length, activeStops, summary.unconsumed_starts, rev.wtree, opts)) return true;
   if (summary.records.length === 0 || summary.unconsumed_starts.length !== 1) return false;
   const s = summary.unconsumed_starts[0]!;
   if (s.skill !== 'review' || s.wtree !== rev.wtree || rev.dirty || rev.wtree !== rev.tree) return false;
@@ -772,7 +776,7 @@ function canAdmitDescendantReadOnlyReview(
   )) return false;
 
   const latestRound = summary.records.at(-1);
-  if (latestRound && (!SHA40.test(latestRound.head) || !isAncestor(cwd, latestRound.head, rev.head))) return false;
+  if (latestRound && (!SHA40.test(latestRound.head) || latestRound.head === rev.head || latestRound.tree === rev.tree || !isAncestor(cwd, latestRound.head, rev.head))) return false;
   if (summary.unresolved_blockers.length === 0 && !blockerCapRefusalAtHead) return true;
 
   const latestSubstantive = completed.findLast(r => r.status === 'clean' || r.status === 'issues_found');
@@ -863,6 +867,7 @@ function evaluateRuledEditsAt(
   }
   for (const stop of summary.stops) {
     if (stop.head !== reviewed.head && stop.tree !== reviewed.tree) continue;
+    if (isUnderCapAmbiguousStop(stop, summary)) continue;
     const clearedLater = isCleanWithoutOpen(reviewed)
       && Date.parse(reviewed.completed_at ?? reviewed.started_at) >= Date.parse(stop.at);
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') reviewedBlockers.add(b);
@@ -1270,7 +1275,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   const failedSameRev = retryable.findLast(r => r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree));
   const finalizedHere = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !!r.completed_at)
-    || ledger.stops.some(s => s.head === rev.head && s.tree === rev.tree && !isSupersededCapRefusal(s, rev, summary));
+    || ledger.stops.some(s => s.head === rev.head && s.tree === rev.tree && !isSupersededCapRefusal(s, rev, summary) && !isUnderCapAmbiguousStop(s, summary));
   if (failedSameRev && summary.rounds < summary.cap && !finalizedHere && !blockerCapRefusalAtHead && (opts.kind === 'pass' || opts.kind === 'plan')) {
     return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
   }
@@ -1330,6 +1335,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     && last.tree === rev.tree
     && last.source === 'cap-refusal'
     && !isSupersededCapRefusal(last, rev, summary)
+    && !isUnderCapAmbiguousStop(last, summary)
     && JSON.stringify(last.unresolved_blockers) === JSON.stringify(summary.unresolved_blockers)
   ) return false;
   const maxExistingMs = Math.max(

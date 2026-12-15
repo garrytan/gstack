@@ -1315,5 +1315,45 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(healP3.status).toBe(EXIT.refused);
     expect(healP3.out + healP3.err).toContain('PR_ROUND_CAP');
     expect(readBranchRoundSummary(fHeal.dir, fHeal.env)!.stops.some(s => s.source === 'cap-refusal' && s.rounds === 2 && s.unresolved_blockers.includes('src/app.ts:1:r2-open'))).toBe(true);
+
+    // Subcase 8d: Legacy under-cap ambiguous stop recovery followed by two reader failures enforces MAX_INCOMPLETE_RETRIES=1 (no infinite retry loop)
+    const fRetry = makeFixture({ branch: 'feat/legacy-ambig-retry-cap', kind: 'code' });
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fRetry.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fRetry, 'review', { pass: 1, status: 'issues_found', converged: false, findings: [{ fingerprint: 'src/app.ts:1:r1-open', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    const h2Retry = fRetry.commitFile('src/app.ts', 'export const retryBound = 2;\n', 'fix: round 1');
+    const retrySumBefore = readBranchRoundSummary(fRetry.dir, fRetry.env)!;
+    const retryLedger = JSON.parse(fs.readFileSync(retrySumBefore.file, 'utf8'));
+    retryLedger.stops.push({
+      at: new Date().toISOString(),
+      run: 'legacy-retry-run',
+      head: h2Retry.head,
+      tree: h2Retry.tree,
+      rounds: 1,
+      cap: 2,
+      reason: `AMBIGUOUS_REVIEW_START: branch=feat/legacy-ambig-retry-cap rounds=1/2 unconsumed_starts=1 head=${h2Retry.head} tree=${h2Retry.tree}`,
+      unresolved_blockers: ['src/app.ts:1:r1-open'],
+      evidence_paths: [],
+      source: 'cap-refusal',
+    });
+    fs.writeFileSync(retrySumBefore.file, JSON.stringify(retryLedger, null, 2) + '\n');
+    const rP2Out = path.join(fRetry.workDir, 'p2');
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', rP2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const rMf1 = readManifest(path.join(rP2Out, 'pass-manifest.json'));
+    const rReader1 = rMf1.readers.find(x => x.stage !== 'voices')!;
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['mark', '--manifest', path.join(rP2Out, 'pass-manifest.json'), '--reader', rReader1.reader, '--state', 'failed', '--error', 'reader crash 1']).status).toBe(EXIT.ok);
+    const rRetryOut = path.join(fRetry.workDir, 'p2-retry');
+    const rRetry = runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', rRetryOut, '--pass', 'p2r', '--', '--gate-tagged', '0']);
+    expect(rRetry.status, rRetry.out + rRetry.err).toBe(EXIT.ok);
+    expect(rRetry.out).toContain('ROUND_RETRY:');
+    const rawRetry = JSON.parse(fs.readFileSync(retrySumBefore.file, 'utf8'));
+    expect(rawRetry.rounds).toHaveLength(2);
+    expect(rawRetry.rounds[1].superseded_attempts).toHaveLength(1);
+    const rMf2 = readManifest(path.join(rRetryOut, 'pass-manifest.json'));
+    const rReader2 = rMf2.readers.find(x => x.stage !== 'voices')!;
+    expect(runBin(fRetry, 'gstack-review-dispatch', ['mark', '--manifest', path.join(rRetryOut, 'pass-manifest.json'), '--reader', rReader2.reader, '--state', 'failed', '--error', 'reader crash 2']).status).toBe(EXIT.ok);
+    const rThird = runBin(fRetry, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fRetry.workDir, 'p2-retry-2'), '--pass', 'p2r2', '--', '--gate-tagged', '0']);
+    expect(rThird.status).toBe(EXIT.refused);
+    expect(rThird.out + rThird.err).toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fRetry.dir, fRetry.env)!.rounds).toBe(2);
   }, 120_000);
 });
