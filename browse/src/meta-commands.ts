@@ -829,9 +829,11 @@ export async function handleMetaCommand(
       if (bm.getConnectionMode() !== 'headed') {
         return 'Not in headed mode — nothing to disconnect.';
       }
-      // Signal that we want a restart in headless mode
+      // Signal that we want a restart in headless mode.
+      // Return the acknowledgement before shutting down so the HTTP 200
+      // response flushes to the CLI instead of resetting the connection (#5422).
       console.log('[browse] Disconnecting headed browser. Restarting in headless mode.');
-      await shutdown();
+      setTimeout(() => { void shutdown(); }, 25).unref?.();
       return 'Disconnected. Server will restart in headless mode on next command.';
     }
 
