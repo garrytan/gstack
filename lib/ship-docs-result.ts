@@ -275,7 +275,7 @@ export function broadCompletionBlockReason(rawOutput: string | null, res: DocsRe
   if (rawOutput !== null) {
     const lines = rawOutput.replace(/\r\n/g, '\n').split('\n').map(l => l.trim());
     const markers = lines
-      .map(l => /^SESSION_KIND:\s*(\S+)$/.exec(l)?.[1])
+      .map(l => /^(`?)SESSION_KIND:[ \t]+([A-Za-z0-9._-]+)(?: \(unknown kind '[A-Za-z0-9._-]*'\))?\1$/.exec(l)?.[2])
       .filter((m): m is string => Boolean(m));
     if (!markers.includes('spawned')) {
       return markers.length > 0
