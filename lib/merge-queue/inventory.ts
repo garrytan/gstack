@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { activeFreeze, listTrains, loadReady, noteName, NOTES_REF, NOTES_REMOTE_REF, repoIdentity, type FreezeRecord, type ReadyReceipt, type TrainRecord } from '../../crew/lib/ship-queue-train-record';
+import { gateAcceptance, type GateDisposition } from '../gate-dispositions';
 import { bindReceipt } from '../ship-receipt';
 import { bindShippedReceipt } from '../ship-receipt-depth';
 import { digest, git, GitHub, requireData, sha, type Check, type Pull, type Target } from './provider';
@@ -188,6 +189,10 @@ function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType
         }
       }
       if (freeze) block('hold', 'hold', `Release queue freeze (${freeze.reason || 'active'}) before landing`);
+      const ready = sha(row.head) ? loadReady(identity.keys, String(p.number), row.head) : null;
+      const remoteReady = ready && notes.ok && notes.matchedRef
+        ? remoteNoteJson<ReadyReceipt>(notes.matchedRef, noteName(ready)) : null;
+      let gatesApplied: GateDisposition[] = [];
       const bodyBound = bindReceipt(p.body ?? '', String(p.number), [row.head], { base: t.base });
       if (!bodyBound.ok) {
         block('review', 'ship_receipt', `Run /gstack-ship: ${bodyBound.code}`);
@@ -195,11 +200,29 @@ function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType
         block('unknown', 'head_unfetched', `Fetch ${row.head} locally to verify the ship receipt`);
       } else {
         const bound = bindShippedReceipt(process.cwd(), `origin/${t.base}`, p.body ?? '', String(p.number), [row.head]);
-        if (!bound.ok) block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
+        if (!bound.ok) {
+          block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
+        } else {
+          const branch = p.headRefName?.trim() ?? '';
+          const gates = branch
+            ? gateAcceptance({
+                cwd: process.cwd(),
+                branch,
+                pin: row.head,
+                body: p.body ?? '',
+                receipt: bound.receipt,
+                accepted: [],
+                noted: remoteReady?.gate_dispositions,
+              })
+            : { lines: [], applied: [], failure: { code: 'QUEUE_GATE_DISPOSITION' as const, message: 'missing PR head branch name', fix: '' } };
+          gatesApplied = gates.applied;
+          if (bound.receipt.gate_dispositions?.length || gates.failure || gates.applied.length > 0) {
+            block('unknown', 'gate_disposition', gates.failure
+              ? `Review gate disposition: ${gates.failure.message}`
+              : 'Accept applied owner gate dispositions explicitly before landing');
+          }
+        }
       }
-      const ready = sha(row.head) ? loadReady(identity.keys, String(p.number), row.head) : null;
-      const remoteReady = ready && notes.ok && notes.matchedRef
-        ? remoteNoteJson<ReadyReceipt>(notes.matchedRef, noteName(ready)) : null;
       const readyValid = Boolean(ready && notes.ok && notes.remoteSha && remoteReady &&
         remoteReady.schema === 1 && remoteReady.kind === 'ready' &&
         ready.head === row.head && ready.pr === String(p.number) && !ready.base_red && !ready.gate_dispositions?.length &&
@@ -209,7 +232,7 @@ function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType
         remoteReady.base_sha === ready.base_sha && (row.route !== 'stamp' || remoteReady.base_sha === t.pin));
       if (!readyValid)
         block('unknown', 'ready_stale', 'Sync refs/notes/gstack-trains and verify the pushed READY receipt and stamp via /gstack-ship');
-      row.evidence = digest([row.evidence, ready, remoteReady, freeze]);
+      row.evidence = digest([row.evidence, ready, remoteReady, freeze, gatesApplied]);
     }
   }
 }

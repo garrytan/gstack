@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync as rawSpawnSync } from 'node:child_process';
 import { DEFAULT_POLICY } from '../lib/ship-policy';
-import { renderReceiptBlock } from '../lib/ship-receipt';
+import { locate } from '../lib/approval-record';
+import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow } from '../lib/gate-dispositions';
+import { orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { parse } from '../lib/merge-queue/cli';
 import { drainPreview, evaluateChecks, inventory, order, prefixes, requirements, route, type Row } from '../lib/merge-queue/inventory';
 import { Failure, GitHub, slug, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
@@ -460,6 +462,88 @@ describe('failing-first reproducers for #5437 Pass 2 read-only blockers', () => 
     expect(locked.proof.map(p => p.status)).toEqual(['observed', 'observed']);
     expect(runPrefixes('UNKNOWN_STATE', 'MERGEABLE').proof).toHaveLength(0);
   });
+
+  test.skipIf(process.platform === 'win32')('blocks configured landers when security-class or approval-store owner gate dispositions are present even if ReadyReceipt omits them', async () => {
+    const f = fixture({ n: 1, noRequiredChecks: true, forceGatePass: true });
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'policy');
+    mkdirSync(join(f.root, 'one', '.gstack'), { recursive: true });
+    writeFileSync(join(f.root, 'one', '.gstack', 'ship-policy.json'), JSON.stringify({
+      merge: 'direct',
+      min_gstack_version: '1.109.1.0',
+      queue_mode: 'stamp-at-merge',
+      changelog_fragments: { dir: 'changes' },
+    }));
+    f.git('-C', 'one', 'add', '.gstack/ship-policy.json');
+    f.git('-C', 'one', 'commit', '-qm', 'direct policy');
+    const pin = f.git('-C', 'one', 'rev-parse', 'HEAD');
+    f.git('-C', 'one', 'update-ref', 'refs/remotes/origin/main', pin);
+    f.git('-C', 'one', 'checkout', '-q', '-b', 'work1');
+    writeFileSync(join(f.root, 'one', 'README.md'), 'direct change\n');
+    f.git('-C', 'one', 'add', 'README.md');
+    f.git('-C', 'one', 'commit', '-qm', 'pr1');
+    const prHead = f.git('-C', 'one', 'rev-parse', 'HEAD');
+
+    const repoKey = createHash('sha256').update('https://github.com/example/app').digest('hex').slice(0, 16);
+    const readyDir = join(f.root, 'local', 'ship-queue', 'ready', repoKey);
+    mkdirSync(readyDir, { recursive: true });
+    const readyRec = {
+      schema: 1, kind: 'ready' as const, repo_key: repoKey, pr: '1', head: prHead, base_sha: pin,
+      ready_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    };
+    writeFileSync(join(readyDir, `1-${prHead}.json`), JSON.stringify(readyRec));
+    pushTrainNote(f, readyRec);
+
+    // Control: clean receipt, synced READY note, no gate dispositions -> eligible in landNow & drainPreview.steps
+    const cleanBody = renderReceiptBlock(orderReceipt({ schema_version: 1, pr: 1, head: prHead, base: 'main' }));
+    f.update({ pin, head: prHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: cleanBody } });
+    const clean = await f.run('drain --dry-run');
+    expect(clean.exit).toBe(0);
+    expect(clean.data.rows[0].reasons).toEqual([]);
+    expect(clean.data.landNow).toEqual([1]);
+    expect(clean.data.preview.steps.map((s: { pr: number }) => s.pr)).toEqual([1]);
+
+    // Case 1: security-class gate disposition on bound ship receipt (omitted from ReadyReceipt.gate_dispositions per lib/gate-dispositions.ts)
+    const secBody = renderReceiptBlock(orderReceipt({
+      schema_version: 1, pr: 1, head: prHead, base: 'main',
+      gate_dispositions: [{
+        finding: 'redacted', gate_id: 'sec-gate-1', head: prHead, by: 'owner',
+        reason: 'redacted', words: 'redacted', at: '2026-01-01T00:00:00Z', approval: 'a-123456789abc',
+      }],
+    }));
+    f.update({ pin, head: prHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: secBody } });
+    const secRes = await f.run('drain --dry-run');
+    expect(secRes.exit).toBe(0);
+    expect(secRes.data.landNow).toEqual([]);
+    expect(secRes.data.preview.steps).toEqual([]);
+    expect(secRes.data.rows[0].state).toBe('unknown');
+    expect(secRes.data.rows[0].reasons).toContain('gate_disposition');
+
+    // Case 2: valid signed gate_disposition row in branch approval store with ReadyReceipt.gate_dispositions omitted (trainReady / security path)
+    const { scope, ask } = gateDispositionRow('lib/auth.ts:12:security', 'g-99', prHead, 'owner waiver');
+    const date = '2026-01-01', by = 'owner', words = 'approved waiver';
+    const id = 'a-' + createHash('sha256').update([GATE_SOURCE, date, ask, words, by].join('\u0000')).digest('hex').slice(0, 12);
+    const baseRow = {
+      schema_version: 1 as const, id, date, ask, words, by, scope,
+      pending: 'none', outcome: 'approved' as const, source: GATE_SOURCE,
+      branch: 'work1', recorded_at: '2026-01-01T00:00:00Z',
+    };
+    const signedRow = { ...baseRow, digest: gateDispositionDigest(baseRow) };
+    const loc = locate({
+      cwd: join(f.root, 'one'),
+      env: { ...process.env, PATH: f.root + ':' + (process.env.PATH ?? ''), GSTACK_STATE_ROOT: join(f.root, 'local'), GSTACK_APPROVALS_DIR: join(f.root, 'approvals') },
+      branch: 'work1',
+    });
+    if ('code' in loc || !loc.mirror) throw new Error('expected approval mirror location');
+    mkdirSync(join(loc.mirror, '..'), { recursive: true });
+    writeFileSync(loc.mirror, JSON.stringify(signedRow) + '\n');
+    f.update({ pin, head: prHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: prHead }, bodies: { 1: cleanBody } });
+    const storeRes = await f.run('drain --dry-run', 'one', true, { GSTACK_APPROVALS_DIR: join(f.root, 'approvals') });
+    expect(storeRes.exit).toBe(0);
+    expect(storeRes.data.landNow).toEqual([]);
+    expect(storeRes.data.preview.steps).toEqual([]);
+    expect(storeRes.data.rows[0].state).toBe('unknown');
+    expect(storeRes.data.rows[0].reasons).toContain('gate_disposition');
+  }, 45000);
 });
 
 test('slug() accepts GitHub hosts and proxy forms and rejects non-GitHub remotes', () => {
