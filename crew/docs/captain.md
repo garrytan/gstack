@@ -187,15 +187,19 @@ or a tool's result line alone is not an ask.
 **Before going idle.** When stopping on an unfinished task, answer one question warm in
 the current turn (zero extra model call): *What useful work can still be done safely while
 you wait? If none, who will resume this task, and what event will trigger it?* Ground the
-answer in available current evidence and mark unobservable facts `unknown` instead of
-guessing. An honest `none` is a valid answer — never invent busywork or force a fixed list
-of options — and avoid repeating the check when nothing relevant has changed. Allow valid
-waits (active CI, merge queue or train waits, open owner gates) and respect explicit stops
-(such as review round caps or a recorded stop), foreign owners, and active successors. A
-blocked merge need not block safe local tests or isolated prep when file ownership is clear
-and no frozen READY branch is touched. This check is strictly read-only and advisory: it
-grants no new authority, triggers no automatic wakes, and stays host-agnostic with no
-platform-specific APIs or private traces.
+answer in available current evidence and write `unknown` for anything unobservable instead
+of guessing. An explicit stop (such as review round caps, `PR_ROUND_CAP`, a recorded stop
+or `STOP_RECORD`, or an owner pause), a foreign owner, or an `unknown` live state always
+overrides suggesting side work — never propose side work over a stop, foreign owner, or
+`unknown` state. Always retain the original existing resumer and trigger event even when a
+safe side task is identified, naming only who already owns resuming the task (never
+appoint or assign a new owner; write `unknown` if unclear). An honest `none` is valid —
+never invent busywork — with no repeats unless relevant state changed. Allow valid waits
+(active CI, merge queue or train waits, open owner gates) and respect active successors. A
+blocked merge need not block safe local tests only with explicit authority, clear
+ownership, and no frozen branch touched. Proposing safe work is strictly read-only and
+advisory: it grants no implicit permission, no new authority, and triggers no automatic
+wakes, and stays host-agnostic with no platform-specific APIs or private traces.
 
 When a mid-build finding invalidates an approved plan's premise (for example, a setting
 the plan turns on was deliberately disabled to prevent another failure, or the goal is

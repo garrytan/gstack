@@ -236,46 +236,68 @@ describe('/captain skill', () => {
 
   test('teaches the pre-idle work check question and portable read-only invariants', () => {
     const question = 'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
-    const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    const crew = read('captain/templates/CREW.md').replace(/\s+/g, ' ');
-    const report = read('captain/templates/report.md').replace(/\s+/g, ' ');
-    for (const [name, text] of [
-      ['crew/docs/captain.md', doc],
-      ['captain/templates/CREW.md', crew],
-      ['captain/templates/report.md', report],
-      ['captain/SKILL.md', flat],
+    const extractBlock = (raw: string, startRe: RegExp, endRe: RegExp, label: string): string => {
+      const start = raw.search(startRe);
+      expect(start, label + ' block start found').toBeGreaterThanOrEqual(0);
+      const tail = raw.slice(start);
+      const end = tail.search(endRe);
+      return (end >= 0 ? tail.slice(0, end) : tail).trim();
+    };
+
+    const docBlock = extractBlock(read('crew/docs/captain.md'), /\*\*Before going idle\.\*\*/, /\n\n/, 'crew/docs/captain.md');
+    const crewBlock = extractBlock(read('captain/templates/CREW.md'), /^10\. \*\*Keep going\.\*\*/m, /\n\n11\. /, 'captain/templates/CREW.md');
+    const reportBlock = extractBlock(read('captain/templates/report.md'), /^Before going idle \(unfinished work\):/m, /\n\n## Needs/, 'captain/templates/report.md');
+    const tmplBlock = extractBlock(tmpl, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md.tmpl');
+    const generatedSkillBlock = extractBlock(skill, /^Before going idle on unfinished work,/m, /\n\n## /, 'captain/SKILL.md');
+
+    expect(tmplBlock.split('\n').length, 'captain/SKILL.md.tmpl pointer stays <= 3 lines').toBeLessThanOrEqual(3);
+    expect(generatedSkillBlock.split('\n').length, 'generated captain/SKILL.md pointer stays <= 3 lines').toBeLessThanOrEqual(3);
+
+    const blocks: Array<[string, string]> = [
+      ['crew/docs/captain.md', docBlock],
+      ['captain/templates/CREW.md', crewBlock],
+      ['captain/templates/report.md', reportBlock],
+      ['captain/SKILL.md.tmpl', tmplBlock],
+      ['captain/SKILL.md', generatedSkillBlock],
+    ];
+    const codexCaptainPath = path.join(ROOT, '.agents', 'skills', 'gstack-captain', 'SKILL.md');
+    if (fs.existsSync(codexCaptainPath)) {
+      const codexRaw = fs.readFileSync(codexCaptainPath, 'utf8');
+      blocks.push(['.agents/skills/gstack-captain/SKILL.md', extractBlock(codexRaw, /^Before going idle on unfinished work,/m, /\n\n## /, 'codex gstack-captain/SKILL.md')]);
+    }
+
+    for (const [name, rawBlock] of blocks) {
+      const norm = rawBlock.replace(/\s+/g, ' ');
+      const idx = norm.indexOf(question);
+      expect(idx, name + ' contains verbatim pre-idle question').toBeGreaterThanOrEqual(0);
+      expect(norm.slice(idx, idx + question.length), name + ' matches literal question').toBe(question);
+      expect(norm, name + ' requires unknown for unobservable facts').toContain('`unknown`');
+      expect(norm, name + ' allows honest none').toContain('`none`');
+      expect(norm, name + ' forbids invented busywork').toMatch(/never invent busywork|no invented busywork/i);
+      expect(norm, name + ' enforces consistent no-repeat clause').toContain('no repeats unless relevant state changed');
+      expect(norm, name + ' overrides suggestions on stop/foreign owner/unknown').toMatch(/stops?(?: \([^)]+\))?, (?:a )?foreign owners?, or (?:an )?`unknown`(?: live)?(?: state)? (?:always )?overrides? (?:suggesting )?side work/i);
+      expect(norm, name + ' retains existing resumer without appointing one').toMatch(/always retain(?: the)? original existing resumer/i);
+      expect(norm, name + ' forbids appointing a new owner').toMatch(/never appoint(?: or assign)? (?:a new owner|one)/i);
+      expect(norm, name + ' grants no implicit permission or authority').toMatch(/no implicit permission/i);
+      expect(norm, name + ' triggers no automatic wakes').toMatch(/no automatic wakes|auto-wakes/i);
+      expect(rawBlock, name + ' stays free of private codes and platform APIs').not.toMatch(/\b(?:GST|GSTA|GBRA|FOUN|PLAN)-\d+\b|\bR(?:39|17\d)\b|tools\.thread\.|tools\.issue\.|request_decision/);
+    }
+
+    // Both lane-facing docs/templates must require explicit authority, clear ownership, and no frozen branch for local tests while merge waits
+    for (const [name, rawBlock] of [
+      ['crew/docs/captain.md', docBlock],
+      ['captain/templates/CREW.md', crewBlock],
     ] as const) {
-      expect(text, name).toContain(question);
-      expect(text, name).toContain('`unknown`');
-      expect(text, name).toContain('`none`');
+      const norm = rawBlock.replace(/\s+/g, ' ');
+      expect(norm, name + ' keeps local-tests qualifier').toContain('blocked merge need not block safe local tests only with explicit authority, clear ownership, and no frozen branch');
+      expect(norm, name + ' allows valid waits and active successors').toMatch(/valid waits/i);
+      expect(norm, name + ' respects active successors').toMatch(/active successors/i);
     }
-    for (const s of [
-      '**Before going idle.**',
-      'zero extra model call',
-      'avoid repeating the check when nothing relevant has changed',
-      'valid waits',
-      'explicit stops',
-      'foreign owners',
-      'active successors',
-      'blocked merge need not block safe local tests',
-      'no automatic wakes',
-      'no new authority',
-      'platform-specific APIs',
-    ]) {
-      expect(doc, s).toContain(s);
-    }
-    const tmplBlock = tmpl.match(/^Before going idle on unfinished work,[\s\S]*?Lane discipline\)\.$/m);
-    expect(tmplBlock, 'captain/SKILL.md.tmpl pointer block exists').not.toBeNull();
-    expect(tmplBlock![0].split('\n').length, 'captain/SKILL.md.tmpl pointer stays <= 3 lines').toBeLessThanOrEqual(3);
-    for (const [name, text] of [
-      ['crew/docs/captain.md', doc],
-      ['captain/templates/CREW.md', crew],
-      ['captain/templates/report.md', report],
-      ['captain/SKILL.md.tmpl', tmpl],
-    ] as const) {
-      const idx = text.indexOf(question);
-      const windowText = text.slice(Math.max(0, idx - 200), idx + 600);
-      expect(windowText, name + ' stays free of private codes/Capy APIs').not.toMatch(/\b(?:GST|GSTA|GBRA|FOUN|PLAN)-\d+\b|\bR17[0-9]\b|tools\.thread\.|tools\.issue\.|request_decision/);
-    }
+
+    const docNorm = docBlock.replace(/\s+/g, ' ');
+    expect(docNorm, 'zero extra model call').toContain('zero extra model call');
+    expect(docNorm, 'explicit stop examples').toMatch(/PR_ROUND_CAP.*STOP_RECORD.*owner pause/);
+    expect(docNorm, 'retains trigger event even with safe side task').toContain('Always retain the original existing resumer and trigger event even when a safe side task is identified');
+    expect(docNorm, 'host-agnostic portability').toContain('no platform-specific APIs or private traces');
   });
 });

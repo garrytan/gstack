@@ -87,12 +87,16 @@ Homes are paths in the gstack checkout the lane checked at session start.
     access, a mid-build finding that invalidates an approved plan's premise, or the
     owner's decision (stop the affected slice, keep unrelated work moving, and record the
     owner's answer before resuming). Before going idle on an unfinished task, answer warm
-    in-turn from available current evidence (or `unknown`): *"What useful work can still be
-    done safely while you wait? If none, who will resume this task, and what event will
-    trigger it?"* (`none` is valid; avoid repeated prompts when unchanged; allow valid
-    waits, explicit stops, foreign owners, and active successors; a blocked merge need not
-    block safe local tests; no automatic wakes or new authority). Home:
-    `crew/docs/captain.md` (Lane discipline).
+    in-turn from current evidence (or `unknown`): *"What useful work can still be done
+    safely while you wait? If none, who will resume this task, and what event will trigger
+    it?"* Explicit stops, foreign owners, or `unknown` state always override suggesting
+    side work; always retain the original existing resumer (never appoint a new owner;
+    write `unknown` if unclear) and trigger event even when a safe side task is identified.
+    Honest `none` is valid (no invented busywork; no repeats unless relevant state
+    changed); allow valid waits and active successors; a blocked merge need not block safe
+    local tests only with explicit authority, clear ownership, and no frozen branch;
+    proposing work grants no implicit permission, no new authority, and no automatic wakes.
+    Home: `crew/docs/captain.md` (Lane discipline).
 
 11. **Guards before paid work.** Clear `GUARD_CHECKS` first. Home: `crew/docs/captain.md`
     (Lane discipline).
