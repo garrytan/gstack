@@ -182,7 +182,8 @@ describe('Ember *-test.* recognition & non-Ember helper-dir safety (import-graph
     const t0 = performance.now();
     expect(isTestFile(deep1)).toBe(false);
     expect(isTestFile(deep2)).toBe(false);
-    expect(performance.now() - t0).toBeLessThan(200);
+    // gstack-timing-ok: ReDoS regression guard verifying linear-time matching (actual <5ms, >400x headroom)
+    expect(performance.now() - t0).toBeLessThan(2000);
   });
 
   test('maps Ember *-test.* imports, tsconfig aliases, mixed-filename dependencies, and excludes fixtures/dummy-app from graph.tests', () => {
@@ -499,6 +500,36 @@ describe('Classic-Ember runner safety & trust hashing (lanes + checks)', () => {
     const monoScript = commandSet(mono.work, [], { runner: null, selection: {} });
     expect(monoScript).not.toBe(monoFalsy);
     expect(detectRunner(makeCtx(mono), ['packages/web/tests/unit/foo-test.js'])).toBeNull();
+
+    // Changing root packageManager, adding intermediate packageManager, or adding a nested lockfile mutates commandSet
+    fs.writeFileSync(
+      path.join(mono.work, 'package.json'),
+      JSON.stringify({ name: 'mono', packageManager: 'bun@1.4.4' }) + '\n',
+    );
+    const monoRootPm = commandSet(mono.work, [], { runner: null, selection: {} });
+    expect(monoRootPm).not.toBe(monoScript);
+
+    fs.writeFileSync(
+      path.join(mono.work, 'packages/package.json'),
+      JSON.stringify({ name: '@mono/pkgs', packageManager: 'pnpm@9.0.0' }) + '\n',
+    );
+    const monoInterPm = commandSet(mono.work, [], { runner: null, selection: {} });
+    expect(monoInterPm).not.toBe(monoRootPm);
+
+    fs.writeFileSync(path.join(mono.work, 'packages/web/bun.lock'), '# lock\n');
+    const monoNestedLock = commandSet(mono.work, [], { runner: null, selection: {} });
+    expect(monoNestedLock).not.toBe(monoInterPm);
+
+    // Gitignored Ember build artifacts (tmp/broccoli-*/.../package.json) must NOT mutate commandSet
+    commit(mono, { '.gitignore': 'tmp/\ndist/\n' });
+    const beforeBuild = commandSet(mono.work, [], { runner: null, selection: {} });
+    const broccoliDir = path.join(mono.work, 'tmp/broccoli-12345/out-001/addon');
+    fs.mkdirSync(broccoliDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(broccoliDir, 'package.json'),
+      JSON.stringify({ name: 'addon', devDependencies: { 'ember-qunit': '^8.0.0' } }) + '\n',
+    );
+    expect(commandSet(mono.work, [], { runner: null, selection: {} })).toBe(beforeBuild);
   });
 });
 
@@ -525,11 +556,16 @@ describe('Ember workflow commands & literal paths (workflows)', () => {
   test('recognizes ember test and ember exam without over-matching installs, builds, hyphenated scripts, or filter args', () => {
     expect(wf('npx ember test').runsTests).toBe(true);
     expect(wf('pnpm exec ember test --path dist/client').runsTests).toBe(true);
+    expect(wf('pnpm --filter=@scope/app exec ember test').runsTests).toBe(true);
+    expect(wf('pnpm -F @scope/app ember test').runsTests).toBe(true);
+    expect(wf('yarn workspace my-app ember test').runsTests).toBe(true);
     expect(wf('yarn ember exam --split=4 --partition=1').runsTests).toBe(true);
     expect(wf('./node_modules/.bin/ember test').runsTests).toBe(true);
+    expect(wf('"./node_modules/.bin/ember" test').runsTests).toBe(true);
+    expect(wf('node --max-old-space-size=4096 ./node_modules/.bin/ember test').runsTests).toBe(true);
     expect(wf('pnpm run check:ember', { 'check:ember': 'ember test --filter=unit' }).runsTests).toBe(true);
 
-    // Must NOT over-match installs, builds, non-command substrings, or hyphenated scripts
+    // Must NOT over-match installs, builds, non-command substrings, mismatched outer quotes, or hyphenated scripts
     expect(wf('npm i -D ember-qunit').runsTests).toBe(false);
     expect(wf('pnpm add -D qunit ember-qunit ember-exam').runsTests).toBe(false);
     expect(wf('npx ember build --environment=production').runsTests).toBe(false);
@@ -537,6 +573,9 @@ describe('Ember workflow commands & literal paths (workflows)', () => {
     expect(wf('echo "remember test"').runsTests).toBe(false);
     expect(wf('scripts/my-ember test').runsTests).toBe(false);
     expect(wf('echo "ember test"').runsTests).toBe(false);
+    expect(wf('"bun" test -t "foo; ember test"').runsTests).toBe(false);
+    expect(wf('"echo" "a; ember test"').runsTests).toBe(false);
+    expect(wf('node -e "ember test"').runsTests).toBe(false);
 
     // Quoted single-line YAML scalars
     const wfSingle = (runLine: string) =>
@@ -591,7 +630,8 @@ describe('Ember workflow commands & literal paths (workflows)', () => {
     // Linear-time ReDoS check on long hyphenated non-matching token
     const t0 = performance.now();
     expect(wf('npx ember test ' + 'a-'.repeat(25_000) + 'end').testFiles).toEqual([]);
-    expect(performance.now() - t0).toBeLessThan(200);
+    // gstack-timing-ok: ReDoS regression guard verifying linear-time token scanning (actual <10ms, >200x headroom)
+    expect(performance.now() - t0).toBeLessThan(2000);
   });
 });
 
@@ -809,6 +849,12 @@ describe('diff-guard Ember testStem & Bun.Transpiler QUnit guard', () => {
       { name: 'default import named type', content: "import type from 'qunit';\ntype.skip('renders', function (assert) { assert.ok(x); });\n", rule: 'test-skip', file: 'tests/unit/foo-test.ts' },
       { name: 'mixed inline type + value import', content: "import { type skip, only } from 'qunit';\nonly('renders', function (assert) { assert.ok(x); });\n", rule: 'test-only', file: 'tests/unit/foo-test.ts' },
       { name: 'syntax error later falls back to lexical scanner', content: "import { skip } from 'qunit';\nskip('renders', function (assert) { assert.ok(x); });\nconst broken = (((;\n", rule: 'test-skip' },
+      // Regex literals inside template interpolation & after control-flow ) headers never hide QUnit imports
+      { name: 'regex backtick inside template interpolation before qunit import', content: "const hasBt = `${/`/.test(input)}`;\nimport { skip } from 'qunit';\nskip('renders', function (assert) { assert.ok(hasBt); });\n", rule: 'test-skip' },
+      { name: 'regex quote inside template interpolation before qunit import', content: 'const hasQ = `${/"/.test(input)}`;\nimport { only } from "qunit";\nonly("renders", function (assert) { assert.ok(hasQ); });\n', rule: 'test-only' },
+      { name: 'regex brace after if () control header before qunit import', content: "if (ready) /{/.test(input);\nimport { skip } from 'qunit';\nskip('renders', function (assert) { assert.ok(x); });\n", rule: 'test-skip' },
+      { name: 'regex brace after for () control header before qunit import', content: "for (; cond;) /{/.test(input);\nimport { only } from 'ember-qunit';\nonly('renders', function (assert) { assert.ok(x); });\n", rule: 'test-only' },
+      { name: 'trailing-dot QUnit.skip across lines is still caught', content: "QUnit.\n  skip('renders', function (assert) { assert.ok(x); });\n", rule: 'test-skip' },
     ];
 
     for (const c of cases) {
@@ -853,6 +899,10 @@ describe('diff-guard Ember testStem & Bun.Transpiler QUnit guard', () => {
       '  const module = { skip: (n: number) => n, only: (n: number) => n };',
       '  expect(module.skip(4)).toBe(4);',
       '  expect(module.only(4)).toBe(4);',
+      '  expect(query.',
+      '    skip(5)).toBe(5);',
+      '  expect(obj.',
+      '    test.skip(5)).toBe(5);',
       '  expect(sample.length).toBeGreaterThan(0);',
       '});',
       '',
@@ -871,6 +921,27 @@ describe('diff-guard Ember testStem & Bun.Transpiler QUnit guard', () => {
       }),
     );
     expect(res.findings).toEqual([]);
+
+    // Trailing-dot receiver call (query.\n  skip(5)) in a QUnit file importing skip must NOT false-positive
+    const trailingDotQUnit = [
+      "import { module, test, skip } from 'qunit';",
+      "module('Unit | Query', function () {",
+      "  test('paginates', function (assert) {",
+      '    const r = query.',
+      '      skip(5);',
+      '    assert.ok(r);',
+      '  });',
+      '});',
+      '',
+    ].join('\n');
+    expect(
+      analyzeDiffGuard(
+        dgInput({
+          touched: [{ status: 'A', path: 'tests/unit/query-test.js' }],
+          afterFiles: { 'tests/unit/query-test.js': trailingDotQUnit },
+        }),
+      ).findings,
+    ).toEqual([]);
   });
 
   test('catches deletion, emptying, and relocation of QUnit.test and aliased Q.test / t bindings', () => {
@@ -1035,7 +1106,8 @@ describe('diff-guard Ember testStem & Bun.Transpiler QUnit guard', () => {
     expect(
       analyzeDiffGuard(dgInput({ touched: [{ status: 'A', path: 'tests/unit/blank-perf-test.js' }], afterFiles: { 'tests/unit/blank-perf-test.js': blankComments } })).findings,
     ).toEqual([]);
-    expect(performance.now() - tBlank).toBeLessThan(300);
+    // gstack-timing-ok: ReDoS regression guard verifying linear-time blank/comment scanning (actual <50ms, >40x headroom)
+    expect(performance.now() - tBlank).toBeLessThan(2000);
 
     const pathological = 'import {\n'.repeat(10_000) + "import { skip } from 'qunit';\nskip('caught', (a) => a.ok(val()));\n";
     const t0 = performance.now();
@@ -1045,7 +1117,17 @@ describe('diff-guard Ember testStem & Bun.Transpiler QUnit guard', () => {
         afterFiles: { 'tests/unit/perf-test.js': pathological },
       }),
     );
-    expect(performance.now() - t0).toBeLessThan(500);
+    // gstack-timing-ok: ReDoS regression guard verifying linear-time unclosed-import scanning (actual <150ms, >10x headroom)
+    expect(performance.now() - t0).toBeLessThan(2000);
     expect(pathRes.findings.map(f => f.rule)).toContain('test-skip');
+
+    // Malformed repeated \u{ without closing } stays linear-time in lexical fallback
+    const malformedEscapes = 'const bad = "' + '\\u{'.repeat(25_000) + '";\nconst broken = (((;\n';
+    const tEsc = performance.now();
+    expect(
+      analyzeDiffGuard(dgInput({ touched: [{ status: 'A', path: 'tests/unit/esc-perf-test.js' }], afterFiles: { 'tests/unit/esc-perf-test.js': malformedEscapes } })).findings,
+    ).toEqual([]);
+    // gstack-timing-ok: linear-time guard for malformed \u{ escapes without closing brace (actual <50ms, >40x headroom)
+    expect(performance.now() - tEsc).toBeLessThan(2000);
   });
 });

@@ -516,6 +516,14 @@ function buildMultilineCallProbe(codeLines: string[], lineIdx: number): { probe:
       break;
     }
   }
+  const joinParts = (segs: string[]): string => {
+    let out = '';
+    for (const seg of segs) {
+      if (!out) { out = seg; continue; }
+      out += (out.endsWith('.') || seg.startsWith('.')) ? seg : ' ' + seg;
+    }
+    return out;
+  };
   const parts: string[] = [];
   for (let k = start; k <= lineIdx; k++) {
     const t = codeLines[k]!.trim();
@@ -528,7 +536,7 @@ function buildMultilineCallProbe(codeLines: string[], lineIdx: number): { probe:
     const nx = nextNonEmpty(end);
     if (nx < 0) break;
     const next = codeLines[nx]!.trim();
-    const joined = parts.join(' ');
+    const joined = joinParts(parts);
     if (/^[.(]/.test(next) || /\.$/.test(cur)) {
       end = nx;
       parts.push(next);
@@ -540,7 +548,7 @@ function buildMultilineCallProbe(codeLines: string[], lineIdx: number): { probe:
       break;
     }
   }
-  return { probe: parts.join(' '), headLine: start + 1 };
+  return { probe: joinParts(parts).replace(/\.\s+/g, '.'), headLine: start + 1 };
 }
 
 function isEmptyTestBodyAt(codeLines: string[], lineIdx: number, file: string, qunit?: QUnitBindings): boolean {

@@ -657,6 +657,7 @@
     "test/pregate-ci-carry-profiles.test.ts": 133,
     "test/pregate-clear-runs.test.ts": 138,
     "test/pregate-clear-stacked-base.test.ts": 131,
+    "test/pregate-ember-tests.test.ts": 10090,
     "test/pregate-flaky-exception.test.ts": 145,
     "test/pregate-from-run.test.ts": 131,
     "test/pregate-hidden-folder-paths.test.ts": 140,

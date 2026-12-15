@@ -43,12 +43,13 @@ function loadersForFile(file: string): readonly Loader[] {
 
 const isQUnitModule = (spec: string): boolean => spec === 'qunit' || spec === 'ember-qunit';
 
-type Tok = { kind: 'id' | 'str' | 'punct' | 'other'; value: string };
+type Tok = { kind: 'id' | 'str' | 'punct' | 'other'; value: string; inTemplate: boolean };
 
 const ID_START = /[\p{ID_Start}$_]/u;
 const ID_CONT = /[\p{ID_Continue}$]/u;
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'export', 'default']);
+const CONTROL_HEADER_WORDS = new Set(['if', 'while', 'for', 'with']);
 
 function decodeEscape(src: string, i: number): { ch: string; next: number } {
   const c = src[i + 1];
@@ -61,13 +62,12 @@ function decodeEscape(src: string, i: number): { ch: string; next: number } {
   }
   if (c === 'u') {
     if (src[i + 2] === '{') {
-      const close = src.indexOf('}', i + 3);
-      if (close > i + 3 && close - (i + 3) <= 6) {
-        const hex = src.slice(i + 3, close);
-        if (/^[0-9a-fA-F]+$/.test(hex)) {
-          const cp = parseInt(hex, 16);
-          if (cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), next: close + 1 };
-        }
+      // Strictly linear: scan only hex digits (no unbounded indexOf on malformed \u{ sequences).
+      let end = i + 3;
+      while (end < src.length && /[0-9a-fA-F]/.test(src[end]!)) end++;
+      if (end > i + 3 && end < src.length && src[end] === '}') {
+        const cp = parseInt(src.slice(i + 3, end), 16);
+        if (cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), next: end + 1 };
       }
     } else {
       const hex = src.slice(i + 2, i + 6);
@@ -78,17 +78,16 @@ function decodeEscape(src: string, i: number): { ch: string; next: number } {
   return { ch: simple[c] ?? c, next: i + 2 };
 }
 
-function canStartRegex(prev: Tok | null): boolean {
-  if (!prev) return true;
-  if (prev.kind === 'punct') return REGEX_AFTER_PUNCT.includes(prev.value);
-  if (prev.kind === 'id') return REGEX_AFTER_WORD.has(prev.value);
-  return false;
-}
-
 class JsLexer {
   private pos = 0;
   private buffered: Tok | null = null;
   private lastLexed: Tok | null = null;
+  private exprBraceDepth = 0;
+  private templateStack: number[] = [];
+  private parenStack: boolean[] = [];
+  private awaitingHeaderParen = false;
+  private afterDot = false;
+  private lastClosedControlHeader = false;
   constructor(private readonly src: string) {
     if (src.charCodeAt(0) === 0xfeff) this.pos = 1;
     if (src.startsWith('#!', this.pos)) {
@@ -108,45 +107,38 @@ class JsLexer {
     return t;
   }
 
-  private skipTemplate(): void {
+  private canStartRegex(): boolean {
+    const prev = this.lastLexed;
+    if (!prev) return true;
+    if (prev.kind === 'punct') {
+      if (prev.value === ')') return this.lastClosedControlHeader;
+      return REGEX_AFTER_PUNCT.includes(prev.value) || prev.value === '${';
+    }
+    if (prev.kind === 'id') return REGEX_AFTER_WORD.has(prev.value);
+    return false;
+  }
+
+  /** Scan template text until closing ` or ${ so expressions inside ${...} use scanOne() directly (handling regexes, nested templates, and strings uniformly). */
+  private scanTemplateChunk(isHead: boolean): Tok {
     const s = this.src;
     const n = s.length;
-    // Stack entries: -1 = inside template text, >=0 = brace depth inside ${ ... }
-    const stack: number[] = [-1];
-    this.pos++; // opening `
-    while (this.pos < n && stack.length > 0) {
-      const top = stack[stack.length - 1]!;
-      if (top < 0) {
-        const ch = s[this.pos]!;
-        if (ch === '\\') { this.pos += 2; continue; }
-        if (ch === '`') { this.pos++; stack.pop(); continue; }
-        if (ch === '$' && s[this.pos + 1] === '{') { this.pos += 2; stack[stack.length - 1] = 0; continue; }
-        this.pos++;
-        continue;
-      }
+    if (isHead) this.pos++; // opening `
+    while (this.pos < n) {
       const ch = s[this.pos]!;
-      if (ch === '/' && s[this.pos + 1] === '/') {
-        const nl = s.indexOf('\n', this.pos + 2);
-        this.pos = nl < 0 ? n : nl + 1;
-      } else if (ch === '/' && s[this.pos + 1] === '*') {
-        const end = s.indexOf('*/', this.pos + 2);
-        this.pos = end < 0 ? n : end + 2;
-      } else if (ch === "'" || ch === '"') {
-        this.readString(ch);
-      } else if (ch === '`') {
+      if (ch === '\\') { this.pos += 2; continue; }
+      if (ch === '`') {
         this.pos++;
-        stack.push(-1);
-      } else if (ch === '{') {
-        stack[stack.length - 1] = top + 1;
-        this.pos++;
-      } else if (ch === '}') {
-        this.pos++;
-        if (top === 0) stack[stack.length - 1] = -1;
-        else stack[stack.length - 1] = top - 1;
-      } else {
-        this.pos++;
+        return { kind: 'other', value: '`', inTemplate: this.templateStack.length > 0 };
       }
+      if (ch === '$' && s[this.pos + 1] === '{') {
+        this.pos += 2;
+        this.templateStack.push(this.exprBraceDepth);
+        this.exprBraceDepth++;
+        return { kind: 'punct', value: '${', inTemplate: true };
+      }
+      this.pos++;
     }
+    return { kind: 'other', value: '`', inTemplate: this.templateStack.length > 0 };
   }
 
   private readString(quote: string): string {
@@ -210,13 +202,15 @@ class JsLexer {
         this.pos = end < 0 ? n : end + 2;
         continue;
       }
+      const inTemplate = this.templateStack.length > 0;
       let tok: Tok;
       if (ch === "'" || ch === '"') {
-        tok = { kind: 'str', value: this.readString(ch) };
+        tok = { kind: 'str', value: this.readString(ch), inTemplate };
+        this.awaitingHeaderParen = false;
       } else if (ch === '`') {
-        this.skipTemplate();
-        tok = { kind: 'other', value: '`' };
-      } else if (ch === '/' && canStartRegex(this.lastLexed)) {
+        tok = this.scanTemplateChunk(true);
+        this.awaitingHeaderParen = false;
+      } else if (ch === '/' && this.canStartRegex()) {
         this.pos++;
         let inClass = false;
         while (this.pos < n && s[this.pos] !== '\n' && (inClass || s[this.pos] !== '/')) {
@@ -229,17 +223,53 @@ class JsLexer {
         }
         if (this.pos < n && s[this.pos] === '/') this.pos++;
         while (this.pos < n && /[a-z]/i.test(s[this.pos]!)) this.pos++;
-        tok = { kind: 'other', value: '/' };
+        tok = { kind: 'other', value: '/', inTemplate };
+        this.awaitingHeaderParen = false;
       } else if ((ch === '\\' && s[this.pos + 1] === 'u') || ID_START.test(String.fromCodePoint(s.codePointAt(this.pos)!))) {
         const id = this.readIdent();
-        tok = id ? { kind: 'id', value: id } : { kind: 'punct', value: s[this.pos++]! };
+        if (id) {
+          tok = { kind: 'id', value: id, inTemplate };
+          if (!this.afterDot && CONTROL_HEADER_WORDS.has(id)) this.awaitingHeaderParen = true;
+          else if (!(this.awaitingHeaderParen && id === 'await')) this.awaitingHeaderParen = false;
+        } else {
+          tok = { kind: 'punct', value: s[this.pos++]!, inTemplate };
+          this.awaitingHeaderParen = false;
+        }
       } else if ((ch === '+' && s[this.pos + 1] === '+') || (ch === '-' && s[this.pos + 1] === '-')) {
         this.pos += 2;
-        tok = { kind: 'other', value: ch + ch };
+        tok = { kind: 'other', value: ch + ch, inTemplate };
+        this.awaitingHeaderParen = false;
+      } else if (ch === '{') {
+        this.pos++;
+        this.exprBraceDepth++;
+        tok = { kind: 'punct', value: '{', inTemplate };
+        this.awaitingHeaderParen = false;
+      } else if (ch === '}') {
+        this.pos++;
+        if (this.exprBraceDepth > 0) this.exprBraceDepth--;
+        this.awaitingHeaderParen = false;
+        if (this.templateStack.length > 0 && this.exprBraceDepth === this.templateStack[this.templateStack.length - 1]) {
+          this.templateStack.pop();
+          tok = this.scanTemplateChunk(false);
+        } else {
+          tok = { kind: 'punct', value: '}', inTemplate: this.templateStack.length > 0 };
+        }
+      } else if (ch === '(') {
+        this.pos++;
+        this.parenStack.push(this.awaitingHeaderParen);
+        this.awaitingHeaderParen = false;
+        tok = { kind: 'punct', value: '(', inTemplate };
+      } else if (ch === ')') {
+        this.pos++;
+        this.lastClosedControlHeader = this.parenStack.pop() ?? false;
+        this.awaitingHeaderParen = false;
+        tok = { kind: 'punct', value: ')', inTemplate };
       } else {
         this.pos++;
-        tok = { kind: 'punct', value: ch };
+        tok = { kind: 'punct', value: ch, inTemplate };
+        this.awaitingHeaderParen = false;
       }
+      this.afterDot = tok.kind === 'punct' && tok.value === '.';
       this.lastLexed = tok;
       return tok;
     }
@@ -256,9 +286,13 @@ function recordNamedBinding(out: QUnitImportNames, orig: string, local: string):
   else if (orig === 'default') out.nsNames.add(local);
 }
 
-function parseImportDeclaration(lex: JsLexer, out: QUnitImportNames): void {
+function parseImportDeclaration(lex: JsLexer, out: QUnitImportNames): boolean {
   const first = lex.peek();
-  if (!first || first.kind === 'str' || (first.kind === 'punct' && (first.value === '(' || first.value === '.'))) return;
+  if (!first || (first.kind === 'punct' && (first.value === '(' || first.value === '.'))) return false;
+  if (first.kind === 'str') {
+    const spec = lex.next()!.value;
+    return isQUnitModule(spec);
+  }
 
   let defaultName: string | null = null;
   let nsName: string | null = null;
@@ -268,33 +302,33 @@ function parseImportDeclaration(lex: JsLexer, out: QUnitImportNames): void {
     lex.next();
     const afterFirst = lex.peek();
     if (first.value === 'type' && !(afterFirst && ((afterFirst.kind === 'id' && afterFirst.value === 'from') || (afterFirst.kind === 'punct' && afterFirst.value === ',')))) {
-      return; // TypeScript `import type ...`
+      return false; // TypeScript `import type ...`
     }
     defaultName = first.value;
     if (afterFirst?.kind === 'punct' && afterFirst.value === ',') {
       lex.next();
     } else if (!(afterFirst?.kind === 'id' && afterFirst.value === 'from')) {
-      return;
+      return false;
     }
   }
 
   const clause = lex.peek();
   if (clause?.kind === 'punct' && clause.value === '*') {
     lex.next();
-    if (lex.peek()?.kind !== 'id' || lex.peek()!.value !== 'as') return;
+    if (lex.peek()?.kind !== 'id' || lex.peek()!.value !== 'as') return false;
     lex.next();
     const local = lex.peek();
-    if (local?.kind !== 'id') return;
+    if (local?.kind !== 'id') return false;
     nsName = lex.next()!.value;
   } else if (clause?.kind === 'punct' && clause.value === '{') {
     lex.next();
     while (true) {
       const t = lex.peek();
-      if (!t) return;
+      if (!t) return false;
       if (t.kind === 'punct' && t.value === '}') { lex.next(); break; }
       if (t.kind === 'punct' && t.value === ',') { lex.next(); continue; }
-      if ((t.kind === 'id' && t.value === 'import') || (t.kind === 'punct' && (t.value === ';' || t.value === '{'))) return;
-      if (t.kind !== 'id' && t.kind !== 'str') return;
+      if ((t.kind === 'id' && t.value === 'import') || (t.kind === 'punct' && (t.value === ';' || t.value === '{'))) return false;
+      if (t.kind !== 'id' && t.kind !== 'str') return false;
       const spec1 = lex.next()!;
       const t2 = lex.peek();
       if (spec1.kind === 'id' && spec1.value === 'type' && t2 && (t2.kind === 'str' || (t2.kind === 'id' && t2.value !== 'as'))) {
@@ -310,48 +344,56 @@ function parseImportDeclaration(lex: JsLexer, out: QUnitImportNames): void {
       if (t2?.kind === 'id' && t2.value === 'as') {
         lex.next();
         const alias = lex.peek();
-        if (alias?.kind !== 'id') return;
+        if (alias?.kind !== 'id') return false;
         local = lex.next()!.value;
       } else if (spec1.kind === 'id') {
         local = spec1.value;
       } else {
-        return;
+        return false;
       }
       named.push([spec1.value, local]);
       if (lex.peek()?.kind === 'punct' && lex.peek()!.value === ',') lex.next();
     }
   } else if (defaultName === null) {
-    return;
+    return false;
   }
 
-  if (lex.peek()?.kind !== 'id' || lex.peek()!.value !== 'from') return;
+  if (lex.peek()?.kind !== 'id' || lex.peek()!.value !== 'from') return false;
   lex.next();
   const mod = lex.peek();
-  if (mod?.kind !== 'str') return;
+  if (mod?.kind !== 'str') return false;
   const spec = lex.next()!.value;
-  if (!isQUnitModule(spec)) return;
+  if (!isQUnitModule(spec)) return false;
   if (defaultName) out.nsNames.add(defaultName);
   if (nsName) out.nsNames.add(nsName);
   for (const [orig, local] of named) recordNamedBinding(out, orig, local);
+  return true;
 }
 
-/** Single-pass O(N) lexical ESM import scanner for `qunit` and `ember-qunit`. */
-export function scanQUnitImportsLexical(source: string): QUnitImportNames {
+function scanQUnitImportsInternal(source: string, ignoreBraceDepth: boolean): { names: QUnitImportNames; sawQUnitStmt: boolean } {
   const out = emptyQUnitImportNames();
   const lex = new JsLexer(source);
   let braceDepth = 0;
+  let sawQUnitStmt = false;
   let prev: Tok | null = null;
   let tok: Tok | null;
   while ((tok = lex.next()) !== null) {
     if (tok.kind === 'punct') {
-      if (tok.value === '{') braceDepth++;
-      else if (tok.value === '}' && braceDepth > 0) braceDepth--;
-    } else if (braceDepth === 0 && tok.kind === 'id' && tok.value === 'import' && !(prev?.kind === 'punct' && prev.value === '.')) {
-      parseImportDeclaration(lex, out);
+      if (!tok.inTemplate) {
+        if (tok.value === '{') braceDepth++;
+        else if (tok.value === '}' && braceDepth > 0) braceDepth--;
+      }
+    } else if ((ignoreBraceDepth || braceDepth === 0) && !tok.inTemplate && tok.kind === 'id' && tok.value === 'import' && !(prev?.kind === 'punct' && prev.value === '.')) {
+      if (parseImportDeclaration(lex, out)) sawQUnitStmt = true;
     }
     prev = tok;
   }
-  return out;
+  return { names: out, sawQUnitStmt };
+}
+
+/** Single-pass O(N) lexical ESM import scanner for `qunit` and `ember-qunit`. */
+export function scanQUnitImportsLexical(source: string): QUnitImportNames {
+  return scanQUnitImportsInternal(source, false).names;
 }
 
 /** Extract local ESM bindings imported from `qunit` or `ember-qunit` via Bun.Transpiler + linear lexical pass. */
@@ -368,11 +410,20 @@ export function extractQUnitImportNames(source: string, file: string): QUnitImpo
     if (!imports.some(i => i.kind === 'import-statement' && isQUnitModule(i.path))) {
       return emptyQUnitImportNames();
     }
+    let transformed: string | null = null;
     try {
-      return scanQUnitImportsLexical(transpiler.transformSync(source));
+      transformed = transpiler.transformSync(source);
     } catch {
-      return scanQUnitImportsLexical(source);
+      transformed = null;
     }
+    if (transformed !== null) {
+      const r1 = scanQUnitImportsInternal(transformed, false);
+      if (r1.sawQUnitStmt) return r1.names;
+    }
+    const r2 = scanQUnitImportsInternal(source, false);
+    if (r2.sawQUnitStmt) return r2.names;
+    // scanImports() proved a real qunit/ember-qunit import-statement exists in valid JS/TS: resync across brace depth.
+    return scanQUnitImportsInternal(source, true).names;
   }
   return scanQUnitImportsLexical(source);
 }

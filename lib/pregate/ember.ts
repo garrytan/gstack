@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { spawnSync } from '../spawn-sync';
 import { readRepoFile } from './import-graph';
 
 /** Split a shell command on unquoted &&, ||, ;, |, and newlines in one linear pass. */
@@ -33,35 +34,61 @@ function splitShellSegments(cmd: string): string[] {
   return out;
 }
 
+/** Unwrap one outer quote pair ONLY when the opening quote closes at the final character. */
+function unwrapSingleQuoted(s: string): string | null {
+  if (s.length < 2) return null;
+  const q = s[0]!;
+  if ((q !== '"' && q !== "'") || s[s.length - 1] !== q) return null;
+  for (let i = 1; i < s.length - 1; i++) {
+    const c = s[i]!;
+    if (c === '\\' && q === '"') { i++; continue; }
+    if (c === q) return null;
+  }
+  return s.slice(1, -1);
+}
+
+/** Strip safe Node CLI flags (never -e/--eval/-p/--print) preceding a script path. */
+function stripNodePrefix(seg: string): string {
+  const m = /^(?:node[ \t]+)/i.exec(seg);
+  if (!m) return seg;
+  let rest = seg.slice(m[0].length);
+  while (rest) {
+    if (/^(?:-(?:e|p|c)|--(?:eval|print|check))(?=$|[\s=])/.test(rest)) return seg;
+    const flagM = /^(?:--?[a-zA-Z0-9][\w-]*(?:=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`]+))?)[ \t]+/.exec(rest);
+    if (!flagM) break;
+    rest = rest.slice(flagM[0].length);
+  }
+  return rest || seg;
+}
+
 /** Whether a shell command invokes `ember test` or `ember exam` as a command (not inside filter args like `bun test -t "ember test"` or hyphenated binaries like `scripts/my-ember test`). */
 export function isEmberTestCommand(cmd: string, depth = 0): boolean {
   if (depth > 2 || !/ember/i.test(cmd)) return false;
   const trimmed = cmd.trim();
-  if (trimmed.length >= 2 && ((trimmed[0] === '"' && trimmed.at(-1) === '"') || (trimmed[0] === "'" && trimmed.at(-1) === "'"))) {
-    if (isEmberTestCommand(trimmed.slice(1, -1), depth + 1)) return true;
-  }
+  const unwrappedCmd = unwrapSingleQuoted(trimmed);
+  if (unwrappedCmd !== null && isEmberTestCommand(unwrappedCmd, depth + 1)) return true;
   for (const rawSeg of splitShellSegments(cmd)) {
     let seg = rawSeg.trim().replace(/^\(+\s*/, '').replace(/\s*\)+$/, '');
     if (!seg) continue;
-    if (seg.length >= 2 && ((seg[0] === '"' && seg.at(-1) === '"') || (seg[0] === "'" && seg.at(-1) === "'"))) {
-      if (isEmberTestCommand(seg.slice(1, -1), depth + 1)) return true;
-    }
+    const unwrappedSeg = unwrapSingleQuoted(seg);
+    if (unwrappedSeg !== null && isEmberTestCommand(unwrappedSeg, depth + 1)) return true;
     let changed = true;
     while (changed) {
       changed = false;
       const envM = /^(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`]+)\s+|(?:cross-env|env|time|xvfb-run(?:\s+--?[\w-]+(?:=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`]+))?)*)\s+)/.exec(seg);
       if (envM) { seg = seg.slice(envM[0].length); changed = true; continue; }
-      const pmM = /^(?:npx|npm\s+exec|pnpm(?:\s+exec)?|yarn|bunx|bun\s+x)\s+/.exec(seg);
+      const pmM = /^(?:npx|npm\s+exec|pnpm(?:\s+exec)?|yarn(?:\s+workspace\s+\S+)?|bunx|bun\s+x)\s+/.exec(seg);
       if (pmM) {
         seg = seg.slice(pmM[0].length);
         changed = true;
         let flagM: RegExpExecArray | null;
-        while ((flagM = /^(?:(?:-y|--yes|-s|--silent|exec|--)|(?:--filter|--cwd|-C)\s+\S+)\s+/.exec(seg)) !== null) {
+        while ((flagM = /^(?:(?:-y|--yes|-s|--silent|exec|--)|(?:--filter|--cwd|--dir|-C|-F)(?:=|\s+)(?:"[^"\n]*"|'[^'\n]*'|\S+))\s+/.exec(seg)) !== null) {
           seg = seg.slice(flagM[0].length);
         }
       }
     }
-    if (/^(?:node[ \t]+)?(?:[^\s"'`/]*\/)*ember[ \t]+(?:test|exam)(?=$|[\s"'`;|&)])/i.test(seg)) return true;
+    const candidate = stripNodePrefix(seg);
+    if (/^(?:(?:"(?:[^"\n/]*\/)*ember"|'(?:[^'\n/]*\/)*ember'|(?:[^\s"'`/]*\/)*ember))[ \t]+(?:test|exam)(?=$|[\s"'`;|&)])/i.test(candidate)) return true;
     if (/^(?:[^\s"'`/]*\/)?(?:(?:ba|da|z)?sh\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+|concurrently\b)/i.test(seg)) {
       for (const q of seg.matchAll(/"([^"\n]+)"|'([^'\n]+)'/g)) {
         if (isEmberTestCommand((q[1] ?? q[2])!, depth + 1)) return true;
@@ -133,8 +160,10 @@ export function isClassicEmberScope(repoRoot: string, dir: string, seen: Map<str
 }
 
 const RUNNER_DEP_RE = /^(vitest|jest|mocha|ava|@playwright\/test|ember-qunit|ember-cli|ember-mocha)$/;
+const PM_LOCKFILES = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json'] as const;
 const ROOT_MARKERS = ['bun.lock', 'bun.lockb', 'bunfig.toml', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json'] as const;
-const SKIP_WALK_DIRS = new Set(['.git', 'node_modules', '.gstack', '.hg', '.svn', 'target', '.venv', 'vendor', '.next', '.nuxt', '.cache']);
+const PM_LOCKFILE_SET = new Set<string>(PM_LOCKFILES);
+const SKIP_WALK_DIRS = new Set(['.git', 'node_modules', '.gstack', '.hg', '.svn', 'target', '.venv', 'vendor', '.next', '.nuxt', '.cache', 'tmp', 'dist', 'build', 'coverage', 'out']);
 const MAX_PKG_WALK_DEPTH = 10;
 const MAX_PKG_WALK_DIRS = 5_000;
 
@@ -145,43 +174,102 @@ function truthyRunnerDeps(pkg: PackageJson): string[] {
     .sort();
 }
 
-function nestedPackageRunnerInputs(repoRoot: string): string[] {
-  const results: string[] = [];
-  const stack: Array<{ abs: string; rel: string; depth: number }> = [{ abs: repoRoot, rel: '', depth: 0 }];
+function declaredPackageManager(pkg: PackageJson | null): string | undefined {
+  if (!pkg || typeof pkg.packageManager !== 'string') return undefined;
+  return /^(pnpm|yarn|bun|npm)@/.exec(pkg.packageManager)?.[1];
+}
+
+function enumerateNestedManifests(repoRoot: string): { pkgDirs: Set<string>; nestedLocks: Set<string>; truncated: boolean } {
+  const pkgDirs = new Set<string>();
+  const nestedLocks = new Set<string>();
+  const gitRes = spawnSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: 10_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (!gitRes.error && gitRes.status === 0) {
+    for (const raw of (gitRes.stdout ?? '').split('\0')) {
+      if (!raw) continue;
+      const p = raw.includes('\\') ? raw.replace(/\\/g, '/') : raw;
+      const slash = p.lastIndexOf('/');
+      if (slash < 0) continue;
+      const dir = p.slice(0, slash);
+      if (dir === 'node_modules' || dir.startsWith('node_modules/') || dir.includes('/node_modules/')) continue;
+      const base = p.slice(slash + 1);
+      if (base === 'package.json') pkgDirs.add(dir);
+      else if (PM_LOCKFILE_SET.has(base) && fs.existsSync(path.join(repoRoot, p))) nestedLocks.add(p);
+    }
+    return { pkgDirs, nestedLocks, truncated: false };
+  }
+
+  // Fallback for non-git directories: deterministically sorted BFS skipping build/cache directories.
+  const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: repoRoot, rel: '', depth: 0 }];
+  let head = 0;
   let visited = 0;
-  while (stack.length && visited < MAX_PKG_WALK_DIRS) {
-    const cur = stack.pop()!;
+  while (head < queue.length && visited < MAX_PKG_WALK_DIRS) {
+    const cur = queue[head++]!;
     visited++;
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(cur.abs, { withFileTypes: true }); } catch { continue; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if ((entry.isFile() || entry.isSymbolicLink()) && entry.name === 'package.json' && cur.rel !== '') {
-        const pkg = readPackageJson(repoRoot, cur.rel);
-        if (!pkg) continue;
-        const signals = truthyRunnerDeps(pkg);
-        const script = isPlainObject(pkg.scripts) && typeof pkg.scripts.test === 'string' ? pkg.scripts.test : '';
-        if (isEmberTestCommand(script)) signals.push('script=ember');
-        if (/\bvitest\b/.test(script)) signals.push('script=vitest');
-        if (/\bjest\b/.test(script)) signals.push('script=jest');
-        if (signals.length) {
-          const pm = typeof pkg.packageManager === 'string' ? /^(pnpm|yarn|bun|npm)@/.exec(pkg.packageManager)?.[1] : undefined;
-          if (pm) signals.push(`pm=${pm}`);
-          results.push(`pkg:${cur.rel}:${signals.join(',')}`);
-        }
+      if (cur.rel !== '' && (entry.isFile() || entry.isSymbolicLink())) {
+        if (entry.name === 'package.json') pkgDirs.add(cur.rel);
+        else if (PM_LOCKFILE_SET.has(entry.name)) nestedLocks.add(`${cur.rel}/${entry.name}`);
       } else if (!entry.isSymbolicLink() && entry.isDirectory() && !SKIP_WALK_DIRS.has(entry.name) && cur.depth < MAX_PKG_WALK_DEPTH) {
         const nextRel = cur.rel ? `${cur.rel}/${entry.name}` : entry.name;
-        stack.push({ abs: path.join(cur.abs, entry.name), rel: nextRel, depth: cur.depth + 1 });
+        queue.push({ abs: path.join(cur.abs, entry.name), rel: nextRel, depth: cur.depth + 1 });
       }
     }
   }
-  return results.sort();
+  return { pkgDirs, nestedLocks, truncated: head < queue.length };
 }
 
-/** With no declared runner, pregate picks one from root lockfiles, bunfig.toml, truthy runner/Ember deps, and nested monorepo package.json scopes, so trust covers all of them in lockstep with detectRunner and isClassicEmberScope. */
+function nestedPackageRunnerInputs(repoRoot: string): string[] {
+  const { pkgDirs, nestedLocks, truncated } = enumerateNestedManifests(repoRoot);
+  const results: string[] = [];
+  const checkedAncestors = new Set<string>(['']);
+
+  for (const dir of [...pkgDirs].sort()) {
+    // Walk ancestor directories up to root to capture any intermediate packageManager or lockfile (even if gitignored)
+    // along the exact chain packageManager() in lanes.ts consults.
+    for (let d = dir; d && d !== '.'; d = path.posix.dirname(d)) {
+      if (checkedAncestors.has(d)) break;
+      checkedAncestors.add(d);
+      if (!pkgDirs.has(d) && readPackageJson(repoRoot, d)) pkgDirs.add(d);
+      for (const lf of PM_LOCKFILES) {
+        if (fs.existsSync(path.join(repoRoot, d, lf))) nestedLocks.add(`${d}/${lf}`);
+      }
+    }
+  }
+
+  for (const dir of [...pkgDirs].sort()) {
+    const pkg = readPackageJson(repoRoot, dir);
+    if (!pkg) continue;
+    const signals = truthyRunnerDeps(pkg);
+    const script = isPlainObject(pkg.scripts) && typeof pkg.scripts.test === 'string' ? pkg.scripts.test : '';
+    if (isEmberTestCommand(script)) signals.push('script=ember');
+    if (/\bvitest\b/.test(script)) signals.push('script=vitest');
+    if (/\bjest\b/.test(script)) signals.push('script=jest');
+    const pm = declaredPackageManager(pkg);
+    if (pm) signals.push(`pm=${pm}`);
+    if (signals.length) results.push(`pkg:${dir}:${signals.join(',')}`);
+  }
+
+  for (const lock of [...nestedLocks].sort()) {
+    results.push(`lock:${lock}`);
+  }
+  if (truncated) results.push('walk:truncated');
+  return results;
+}
+
+/** With no declared runner, pregate picks one from root lockfiles, bunfig.toml, root/nested packageManager fields, truthy runner/Ember deps, and nested monorepo package.json scopes, so trust covers all of them in lockstep with detectRunner, packageManager, and isClassicEmberScope. */
 export function detectedRunnerInputs(root: string): string[] {
   const pkg = readPackageJson(root, '');
   const deps = pkg ? truthyRunnerDeps(pkg) : [];
+  const rootPm = declaredPackageManager(pkg);
   const markers = ROOT_MARKERS.filter(f => fs.existsSync(path.join(root, f)));
   const nested = nestedPackageRunnerInputs(root);
-  return ['detected', ...markers, ...deps, ...nested];
+  return ['detected', ...markers, ...(rootPm ? [`pm=${rootPm}`] : []), ...deps, ...nested];
 }
