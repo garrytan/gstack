@@ -1,6 +1,8 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+import { sha256Hex, writeReceipt } from './egress-receipt';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
   breaksTest,
@@ -1250,6 +1252,296 @@ function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: str
     throw new Error(`Unresolvable diff base ref: ${rev}`);
   }
   return { topLevel, baseSha: verified.stdout.trim() };
+}
+
+export interface ResolvedBaseBranch {
+  topLevel: string;
+  baseRef: string;
+  mergeBaseSha: string;
+  shortRev: string;
+}
+
+function isUnambiguousRevExpr(rev: string): boolean {
+  return (
+    rev === 'HEAD' ||
+    rev === '@' ||
+    /^(?:HEAD|@)[~^]/.test(rev) ||
+    rev.includes('@{') ||
+    /[~^:]/.test(rev)
+  );
+}
+
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const DNS_TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/i;
+const AT_PATH_ALLOW_RE = /^\/(?:[^/?#\\@.\s]+\/)*@([a-zA-Z0-9_-]+)(?:\/[^?#\\@\s]*)?$/;
+
+function isStrictIPv4(host: string): boolean {
+  const parts = host.split('.');
+  return parts.length === 4 && parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
+function isValidIPv6(addr: string): boolean {
+  const halves = addr.split('::');
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const tail = halves.length === 2 ? right : left;
+  let ipv4Groups = 0;
+  if (tail.length > 0 && tail[tail.length - 1]!.includes('.')) {
+    if (!isStrictIPv4(tail.pop()!)) return false;
+    ipv4Groups = 2;
+  }
+  const isHex = (s: string) => /^[0-9a-fA-F]{1,4}$/.test(s);
+  if (!left.every(isHex) || !right.every(isHex)) return false;
+  const total = left.length + right.length + ipv4Groups;
+  return halves.length === 1 ? total === 8 : total <= 7;
+}
+
+function isValidRemoteHost(host: string, requireStrictAtHost: boolean): boolean {
+  if (host.startsWith('[')) {
+    return host.endsWith(']') && isValidIPv6(host.slice(1, -1));
+  }
+  if (!host || host.length > 253) return false;
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || isStrictIPv4(lower)) return true;
+  const labels = lower.split('.');
+  if (!labels.every((l) => DNS_LABEL_RE.test(l))) return false;
+  if (labels.length === 1) {
+    return !requireStrictAtHost && /[a-z]/.test(lower) && !/^0x[0-9a-f]+$/.test(lower);
+  }
+  return DNS_TLD_RE.test(labels[labels.length - 1]!);
+}
+
+function isAllowedAtPath(pathStr: string): boolean {
+  if (/%2e/i.test(pathStr)) return false;
+  const m = AT_PATH_ALLOW_RE.exec(pathStr);
+  if (!m) return false;
+  const org = m[1]!.toLowerCase();
+  if (org === 'localhost' || /^\d+$/.test(org) || /^0x[0-9a-f]+$/.test(org)) return false;
+  return !pathStr.split('/').some((seg) => seg === '.' || seg === '..');
+}
+
+export function extractRemoteHost(remoteUrl: string): string {
+  let trimmed = remoteUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return 'local';
+  while (/^[a-z0-9+.-]+::/i.test(trimmed)) {
+    if (/^(?:ext|fd)::/i.test(trimmed)) return 'local';
+    trimmed = trimmed.replace(/^[a-z0-9+.-]+::/i, '');
+  }
+  if (!trimmed) return 'local';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#\\]+)([/?#\\].*)?$/i.exec(trimmed);
+    if (!m || m[1]!.toLowerCase() === 'file') return 'local';
+    const rawAuthority = m[2]!;
+    const rawRemainder = m[3] ?? '';
+    const hasAt = rawRemainder.includes('@');
+    const atInAuth = rawAuthority.lastIndexOf('@');
+    const rawUserinfo = atInAuth >= 0 ? rawAuthority.slice(0, atInAuth) : '';
+    const rawHostPort = atInAuth >= 0 ? rawAuthority.slice(atInAuth + 1) : rawAuthority;
+    if (!rawHostPort) return 'local';
+    let rawHost: string;
+    let portStr = '';
+    let hasColon = false;
+    if (rawHostPort.startsWith('[')) {
+      const close = rawHostPort.indexOf(']');
+      if (close < 2) return 'local';
+      rawHost = rawHostPort.slice(0, close + 1);
+      const after = rawHostPort.slice(close + 1);
+      if (after) {
+        if (!after.startsWith(':')) return 'local';
+        hasColon = true;
+        portStr = after.slice(1);
+      }
+    } else {
+      const colon = rawHostPort.indexOf(':');
+      hasColon = colon >= 0;
+      rawHost = hasColon ? rawHostPort.slice(0, colon) : rawHostPort;
+      portStr = hasColon ? rawHostPort.slice(colon + 1) : '';
+    }
+    if (hasColon) {
+      if (!portStr) {
+        if (hasAt) return 'local';
+      } else if (!/^\d{1,5}$/.test(portStr) || Number(portStr) > 65535) {
+        return 'local';
+      }
+    }
+    if (!isValidRemoteHost(rawHost, hasAt)) return 'local';
+    if (hasAt) {
+      if (rawUserinfo.includes(':') || rawUserinfo.includes('@')) return 'local';
+      if (!isAllowedAtPath(rawRemainder)) return 'local';
+    }
+    return rawHost.toLowerCase();
+  }
+  if (!/^(?:\/|\.|~|[a-z]:)/i.test(trimmed)) {
+    const scp = /^(?:([^:@/\\\s]+)@)?(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+):(.+)$/.exec(trimmed);
+    if (scp) {
+      const host = scp[2]!;
+      const rest = scp[3]!;
+      const hasAt = rest.includes('@');
+      if (!isValidRemoteHost(host, hasAt)) return 'local';
+      if (hasAt) {
+        if (rest.includes(':')) return 'local';
+        if (!isAllowedAtPath(rest.startsWith('/') ? rest : `/${rest}`)) return 'local';
+      }
+      return host.toLowerCase();
+    }
+  }
+  return 'local';
+}
+
+function configuredOtherRemotes(topLevel: string, env: NodeJS.ProcessEnv): string[] {
+  const r = spawnSync('git', ['remote'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+  if (r.error || r.status !== 0) return [];
+  return r.stdout.trim().split('\n').filter((name) => name && name !== 'origin');
+}
+
+function resolveDefaultBaseTarget(
+  topLevel: string,
+  base: string,
+  env: NodeJS.ProcessEnv,
+): { target: string; fromDefaultBase: boolean } {
+  if (base !== 'origin/HEAD' && base !== 'refs/remotes/origin/HEAD') {
+    return { target: base, fromDefaultBase: false };
+  }
+  const def = defaultBaseBranch(topLevel, ['origin'], env);
+  if (def.branch) {
+    const target = def.remote && def.remote !== 'origin' ? `refs/remotes/${def.remote}/${def.branch}` : def.branch;
+    return { target, fromDefaultBase: true };
+  }
+  if (def.skipped) throw new Error(noDefaultBaseLine(def.skipped));
+  return { target: base, fromDefaultBase: false };
+}
+
+export function resolveBaseBranchMergeBase(
+  repoRoot: string,
+  baseBranch: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedBaseBranch {
+  const base = baseBranch.trim();
+  if (!base || base.startsWith('-') || /[\s\0]/.test(base)) {
+    throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
+  }
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  const { target, fromDefaultBase } = resolveDefaultBaseTarget(topLevel, base, env);
+  const unambiguousRev = isUnambiguousRevExpr(target);
+  const otherRemotes = !target.startsWith('refs/') && !target.startsWith('origin/') && target.includes('/')
+    ? configuredOtherRemotes(topLevel, env)
+    : [];
+  const isOtherRemoteRef = otherRemotes.some((r) => target.startsWith(`${r}/`));
+  const candidates =
+    target.startsWith('refs/') || unambiguousRev
+      ? [target]
+      : target.startsWith('origin/') || isOtherRemoteRef
+        ? [`refs/remotes/${target}`, target]
+        : [`refs/remotes/origin/${target}`, `refs/heads/${target}`, target];
+  for (const ref of candidates) {
+    const verified = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], gitOpts);
+    if (verified.error || verified.status !== 0 || !verified.stdout.trim()) continue;
+    const commitSha = verified.stdout.trim();
+    const mb = spawnSync('git', ['merge-base', commitSha, 'HEAD'], gitOpts);
+    if (mb.error || mb.status !== 0 || !mb.stdout.trim()) continue;
+    const resolvedAsBranch = ref.startsWith('refs/remotes/') || ref.startsWith('refs/heads/') || fromDefaultBase;
+    if (!unambiguousRev && resolvedAsBranch) {
+      const selfCompare = baseContainsHead(topLevel, ref, 'HEAD', env);
+      if (selfCompare) throw new Error(selfCompare);
+    }
+    const short = spawnSync('git', ['rev-parse', '--short', commitSha], gitOpts);
+    const shortRev = !short.error && short.status === 0 && short.stdout.trim() ? short.stdout.trim() : commitSha.slice(0, 7);
+    return { topLevel, baseRef: ref, mergeBaseSha: mb.stdout.trim(), shortRev };
+  }
+  throw new Error(`Unresolvable base branch: ${base}`);
+}
+
+export interface BaseRefreshResult extends ResolvedBaseBranch {
+  refreshStatus: 'fresh' | 'stale';
+  diffStat: string;
+}
+
+export function refreshBaseBranch(
+  repoRoot: string,
+  baseBranch: string,
+  env: NodeJS.ProcessEnv = process.env,
+): BaseRefreshResult {
+  const base = baseBranch.trim();
+  if (!base || base.startsWith('-') || /[\s\0*?\[\\]/.test(base) || base.includes('..') || base === '@' || base.includes('@{')) {
+    throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
+  }
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  let refreshStatus: 'fresh' | 'stale' = 'stale';
+  let resolveTarget = resolveDefaultBaseTarget(topLevel, base, env).target;
+  const hasCommitRef = (ref: string): boolean => {
+    const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], gitOpts);
+    return !r.error && r.status === 0;
+  };
+  const isHexObjectId = /^[0-9a-f]{7,64}$/i.test(resolveTarget);
+  const hasLocalBranchRef = isHexObjectId && (hasCommitRef(`refs/remotes/origin/${resolveTarget}`) || hasCommitRef(`refs/heads/${resolveTarget}`));
+  const explicitRev = isUnambiguousRevExpr(resolveTarget) || (isHexObjectId && !hasLocalBranchRef && hasCommitRef(resolveTarget));
+  if (explicitRev) refreshStatus = 'fresh';
+  const isOtherRemoteRef = !resolveTarget.startsWith('refs/') && !resolveTarget.startsWith('origin/') && resolveTarget.includes('/')
+    && configuredOtherRemotes(topLevel, env).some((r) => resolveTarget.startsWith(`${r}/`));
+  const fetchableRef = !explicitRev && !isOtherRemoteRef && (!resolveTarget.startsWith('refs/') || resolveTarget.startsWith('refs/remotes/origin/'));
+  if (!isOfflineEnv(env) && fetchableRef) {
+    const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+    if (!remote.error && remote.status === 0) {
+      const fetchBranch = resolveTarget.startsWith('refs/remotes/origin/')
+        ? resolveTarget.slice('refs/remotes/origin/'.length)
+        : resolveTarget.startsWith('origin/')
+          ? resolveTarget.slice('origin/'.length)
+          : resolveTarget;
+      const validRef = fetchBranch && fetchBranch !== 'HEAD'
+        ? spawnSync('git', ['check-ref-format', `refs/heads/${fetchBranch}`], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env })
+        : null;
+      if (validRef && !validRef.error && validRef.status === 0) {
+        const remoteHost = extractRemoteHost(remote.stdout.trim());
+        try {
+          writeReceipt({
+            sink: 'review-base-refresh',
+            host: remoteHost,
+            payloadClass: 'base-branch-fetch',
+            bytes: 0,
+            sha256: sha256Hex(fetchBranch),
+            consent: 'user invoked /review base-refresh to update origin/<base> before computing the diff',
+            env,
+          });
+        } catch (err) {
+          process.stderr.write(`[review-base-refresh] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`);
+        }
+        const trackingRef = `refs/remotes/origin/${fetchBranch}`;
+        const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
+          cwd: topLevel,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+        });
+        if (!fetched.error && fetched.status === 0) {
+          refreshStatus = 'fresh';
+          resolveTarget = trackingRef;
+        }
+      }
+    }
+  }
+  const resolved = resolveBaseBranchMergeBase(topLevel, resolveTarget, env);
+  const stat = spawnSync(
+    'git',
+    ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', resolved.mergeBaseSha, '--stat'],
+    gitOpts,
+  );
+  if (stat.error || stat.status !== 0) {
+    throw new Error(`git diff --stat failed for ${resolved.mergeBaseSha}`);
+  }
+  return { ...resolved, refreshStatus, diffStat: stat.stdout };
 }
 
 const STATE_MACHINE_NON_CODE_PATH =

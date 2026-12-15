@@ -104,7 +104,7 @@ The Claude edge-case audit always runs: inline in the main thread (0 subagents) 
 
 ### Claude edge-case audit (inline by default; subagent on --army)
 
-**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present findings under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS`), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
+**Inline single-pass mode (lean default — `edgeCaseAuditMode: "inline"`, 0 subagents):** Do NOT spawn a subagent — the diff is already in context. Run `~/.claude/skills/gstack/bin/gstack-review-log --start edge-case-audit` (skip if stripped), apply the defensive-security and chaos-engineer rubric below inline in one pass (verifying CRITICAL candidates via `gstack-review-precision gate`), present ONLY net-new findings not already reported under `Pre-Landing Review:` under `EDGE-CASE AUDIT (inline):` (or `EDGE-CASE AUDIT (inline): NO FINDINGS` when Step 4 already covered every issue — never re-list Step 4 findings), and persist the `edge-case-audit` record below with `"source":"in-host"`, `"phase":"edge-case"`, `"completed":true`, `"converged":true`, consuming `--finish PASS_START`. Skip subagent dispatch below and continue to the outside-voice check and Step 5.
 
 **Subagent mode (explicit `--army` / `--deep` / `--all-specialists` / `--<specialist>` / "full review" / "structured review" / "P1 gate" opt-in):**
 
@@ -231,7 +231,7 @@ A stopped task without a completed response still has incomplete coverage.
 Use the template once per attempt. If it started, `--finish PASS_START` consumes
 its original token. If it never started because it was unavailable, disabled or
 size-gated, omit `--finish PASS_START` and set completed/converged false.
-Do not create or borrow a token just to save a result.
+Do not create or borrow a token just to save a result. In inline mode, if your `"source":"in-host"` `--finish` row already recorded the non-ready `outside_status` and no outside CLI started, do NOT append a second unstarted `status: "unavailable"` row.
 ```bash
 ~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"edge-case-audit","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","source":"SOURCE","host":"claude","outside_provider":"codex","outside_status":"OUTSIDE_STATUS","phase":"PHASE","tier":"always","gate":"GATE","commit":"'"$(git rev-parse --short HEAD)"'","completed":COMPLETED,"converged":CONVERGED}' --finish PASS_START
 ```
@@ -255,7 +255,7 @@ Record `"skill":"edge-case-audit"`; add `"host":"claude","outside_provider":"cod
 
 ### Cross-model synthesis
 
-After all passes complete, synthesize findings across all sources:
+In single-source inline mode (no outside pass completed), skip `EDGE-CASE AUDIT SYNTHESIS` completely — do not re-list findings a third time. When multiple sources completed, synthesize by short `path:line` anchor only (do not re-copy full descriptions):
 
 ```
 EDGE-CASE AUDIT SYNTHESIS (always-on, N lines):
