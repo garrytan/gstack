@@ -51,6 +51,7 @@ import {
   evaluateDispatchGate,
   readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
+  recordBranchStop,
   recordCapRefusal,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
@@ -1035,5 +1036,494 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(false);
     expect(unresolvedCapStopAt(f.dir, f.env, { head: rev7.head, base: 'main', reviewTargeted: freshTargeted }).blocked).toBe(true);
     expect(t5).toBeTruthy();
+  }, 120_000);
+
+  test('7. Post-cap owner-authorized read_only_review admits descendant modified-file (4 stale blockers) and deleted-file fixes while keeping same-tree, unapproved, and current-head blockers fail-closed', () => {
+    // 7A: Modified-file counterfactual (4 stale prior-head blockers carried from H2 onto repaired H3)
+    const f = makeFixture({ branch: 'feat/post-cap-readonly-modified', kind: 'money' });
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, cents * 100); }\n', 'fix: round 1');
+
+    const h2Head = f.head();
+    const h2Tree = f.tree();
+    const staleBlockers = [
+      { fingerprint: 'src/billing.ts:2:security', category: 'security', specialist: 'red-team', ledger_id: 'p2/red-team#1', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'red-team' },
+      { fingerprint: 'src/billing.ts:2:bounds', category: 'correctness', specialist: 'correctness', ledger_id: 'p2/correctness#1', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'correctness' },
+      { fingerprint: 'src/billing.ts:1:rounding', category: 'correctness', specialist: 'correctness', ledger_id: 'p2/correctness#2', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'correctness' },
+      { fingerprint: 'src/billing.ts:2:nan-guard', category: 'correctness', specialist: 'adversarial', ledger_id: 'p2/adversarial#1', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'adversarial' },
+    ];
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 2, status: 'issues_found', converged: false, findings: staleBlockers });
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p3-on-h2'), '--pass', 'p3', '--', '--gate-tagged', '0']).status).toBe(EXIT.refused);
+
+    // Negative 7a: empty commit sharing broken H2 tree refuses even with exact-HEAD read_only_review approval
+    f.git('commit', '--allow-empty', '-qm', 'empty commit on broken tree');
+    const emptyHead = f.head();
+    expect(f.tree()).toBe(h2Tree);
+    expect(runBin(f, 'gstack-approvals', [
+      'add', '--ask', 'Authorize read-only verification on ' + emptyHead,
+      '--scope', 'read_only_review ' + emptyHead,
+      '--words', 'Verify empty commit', '--by', 'Captain Reviewer',
+    ]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // Commit genuine fix on descendant commit H3 (new tree T3 !== T2)
+    const rev3 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Number.isFinite(cents) ? Math.max(0, Math.round(cents * 100)) : 0; }\n', 'fix: validate finite cents before charge');
+    expect(rev3.tree).not.toBe(h2Tree);
+    const t3 = checkoutTree(f.dir)!;
+
+    // Counterfactual: WITHOUT approval, plan & pass refuse PR_ROUND_CAP (recording a pre-auth cap-refusal stop at H3 carrying the 4 stale H2 blockers)
+    const unauthPlan = JSON.parse(runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']).out);
+    expect(unauthPlan.next.step).toBe('stop');
+    expect(unauthPlan.branch_round_cap.blocked).toBe(true);
+    const unauthPass = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'unauth-h3'), '--pass', 'p3-unauth', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
+    expect(unauthPass.status).toBe(EXIT.refused);
+    expect(unauthPass.out + unauthPass.err).toContain('PR_ROUND_CAP');
+
+    // Negative 7b: gstack self-actor and wrong-HEAD approvals still refuse
+    expect(runBin(f, 'gstack-approvals', ['add', '--ask', 'Self-approve ' + rev3.head, '--scope', 'read_only_review ' + rev3.head, '--words', 'Self approved', '--by', 'gstack']).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(runBin(f, 'gstack-approvals', ['add', '--ask', 'Wrong head ' + h2Head, '--scope', 'read_only_review ' + h2Head, '--words', 'Approve old head', '--by', 'Captain Reviewer']).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // Positive 7c: authentic owner read_only_review <H3> admits plan & pass despite 4 stale prior-head blockers + pre-auth cap-refusal stop at H3
+    expect(runBin(f, 'gstack-approvals', [
+      'add', '--ask', 'Authorize read-only verification on ' + rev3.head,
+      '--scope', 'read_only_review ' + rev3.head,
+      '--words', 'Authorize one read-only final verification review on repaired head',
+      '--by', 'Captain Reviewer',
+    ]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, blockingOpen: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: false, base: 'main' })?.allowed).toBe(false);
+
+    const roGate = evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' });
+    expect(roGate?.allowed).toBe(true);
+    expect(roGate?.mode).toBe('read-only-verify');
+
+    const roPlanRes = runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']);
+    expect(roPlanRes.status, roPlanRes.err).toBe(EXIT.ok);
+    const roPlan = JSON.parse(roPlanRes.out);
+    expect(roPlan.next.step).toBe('full');
+    expect(roPlan.next.readOnly).toBe(true);
+    expect(roPlan.branch_round_cap.blocked).toBe(false);
+    expect(roPlan.branch_round_cap.mode).toBe('read-only-verify');
+    expect(roPlan.dispatches.length).toBeGreaterThan(0);
+
+    const roOut = path.join(f.workDir, 'ro-h3');
+    const roPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
+    ]);
+    expect(roPass.status, roPass.out + roPass.err).toBe(EXIT.ok);
+    expect(roPass.out).toContain('READ_ONLY_VERIFICATION: authorized');
+    const roMfPath = path.join(roOut, 'pass-manifest.json');
+    expect(readManifest(roMfPath).read_only).toBe(true);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head }).blocked).toBe(true);
+
+    // Complete Step 9 clean BEFORE Step 11 voices -> stage --stage voices succeeds despite pre-auth cap-refusal stop at H3
+    completeReadersInStage(f, roMfPath, new Set(['first', 'specialists']), t3);
+    expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
+    completeReadersInStage(f, roMfPath, new Set(['red-team']), t3);
+    logReviewRow(f, 'review', { pass: 3, range_base: null, status: 'clean', findings: [] });
+    const stageVoices = runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', roMfPath, '--stage', 'voices']);
+    expect(stageVoices.status, stageVoices.out + stageVoices.err).toBe(EXIT.ok);
+    completeReadersInStage(f, roMfPath, new Set(['voices']), t3);
+    const { stagesOut, targetedOut } = judgeAndVerify(f, roMfPath);
+    logReviewRow(f, 'adversarial-review', { pass: 3, status: 'clean', findings: [] });
+
+    const sumClean = readBranchRoundSummary(f.dir, f.env)!;
+    expect(sumClean.rounds).toBe(2);
+    expect(sumClean.unresolved_blockers).toEqual([]);
+    expect(sumClean.evidence.valid).toBe(true);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head }).blocked).toBe(false);
+
+    const bodyFile = path.join(f.workDir, 'h3-body.md');
+    fs.writeFileSync(bodyFile, '## Summary\n\nVerified read-only descendant fix.\n');
+    const wr = runBin(f, 'gstack-ship-receipt', [
+      'write', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'ro-mod-run',
+      '--review-stages', '@' + stagesOut, '--review-ledger', path.join(roOut, 'review-ledger.jsonl'), '--review-manifest', roMfPath,
+      '--review-targeted', '@' + targetedOut,
+      '--review-loop', JSON.stringify({ passes: 2, blocking_found: 4, deferred: 0, fixed: 4, noted: 0, rounds: 2 }),
+      '--body', bodyFile,
+    ]);
+    expect(wr.status, wr.out + wr.err).toBe(EXIT.ok);
+
+    // Negative 7d: second read-only pass at H3 refuses; post-RO edit H4 with novel cap-refusal blocker, derived issues_open voice row, same-tree H5, or source=stop all fail closed
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-h3-dup'), '--pass', 'p4-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
+    const rev4 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Number.isFinite(cents) ? Math.max(0, Math.round(cents * 100)) + 1 : 0; }\n', 'feat: post-ro edit');
+    expect(runBin(f, 'gstack-approvals', ['add', '--ask', 'ro-h4', '--words', 'approved read_only_review ' + rev4.head, '--by', 'Captain Fixture (FX-1)', '--scope', 'read_only_review ' + rev4.head]).status).toBe(EXIT.ok);
+
+    const fLoc = readBranchRoundSummary(f.dir, f.env)!;
+    const rawL = JSON.parse(fs.readFileSync(fLoc.file, 'utf8'));
+    rawL.stops.push({ at: new Date().toISOString(), head: rev4.head, tree: rev4.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/billing.ts:2:novel-h4-blocker'], evidence_paths: [fLoc.review_log], source: 'cap-refusal' });
+    fs.writeFileSync(fLoc.file, JSON.stringify(rawL, null, 2) + '\n');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // Replace with real source='stop' at H4 carrying prior-head blocker -> still fails closed (only pre-auth cap-refusal skips copied prior blockers)
+    rawL.stops[rawL.stops.length - 1] = { at: new Date().toISOString(), head: rev4.head, tree: rev4.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/billing.ts:2:bounds'], evidence_paths: [fLoc.review_log], source: 'stop' };
+    fs.writeFileSync(fLoc.file, JSON.stringify(rawL, null, 2) + '\n');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // Remove H4 stop and log a derived issues_open voice row on H4 -> still fails closed on H4 AND empty same-tree H5
+    rawL.stops.pop();
+    fs.writeFileSync(fLoc.file, JSON.stringify(rawL, null, 2) + '\n');
+    fs.appendFileSync(fLoc.review_log, JSON.stringify({ skill: 'adversarial-review', via: 'ship', commit_full: rev4.head, tree: rev4.tree, status: 'issues_open', findings_open: 1, timestamp: new Date().toISOString() }) + '\n');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    f.git('commit', '--allow-empty', '-qm', 'empty commit on failing H4 tree');
+    const h5 = f.head();
+    expect(runBin(f, 'gstack-approvals', ['add', '--ask', 'ro-h5', '--words', 'approved read_only_review ' + h5, '--by', 'Captain Fixture (FX-1)', '--scope', 'read_only_review ' + h5]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // 7B: Deleted-file prior-head blocker (Pass 2 flags a file that H3 deletes completely)
+    const fd = makeFixture({ branch: 'feat/post-cap-readonly-deleted', kind: 'code' });
+    fd.commitFile('src/deprecated.ts', 'export const unsafe = true;\n', 'feat: add deprecated file');
+    expect(runBin(fd, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fd.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fd, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/deprecated.ts:1:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    fd.commitFile('src/deprecated.ts', 'export const unsafe = false;\n', 'fix: round 1');
+
+    expect(runBin(fd, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fd.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fd, 'review', {
+      pass: 2, status: 'issues_found', converged: false,
+      findings: [{ fingerprint: 'src/deprecated.ts:1:security', category: 'security', severity: 'CRITICAL', action: 'open', blocking: true }],
+    });
+    // Descendant fix deletes src/deprecated.ts completely
+    fd.git('rm', '-q', 'src/deprecated.ts');
+    fd.git('commit', '-qm', 'fix: delete deprecated unsafe file');
+    const delHead = fd.head();
+    const delTree = fd.tree();
+
+    // Pre-auth pass records cap-refusal carrying deleted-file blocker
+    expect(runBin(fd, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fd.workDir, 'pre-del'), '--pass', 'p3-pre', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']).status).toBe(EXIT.refused);
+    expect(readBranchRoundSummary(fd.dir, fd.env)!.unresolved_blockers).toContain('src/deprecated.ts:1:security');
+
+    // Owner authorizes read_only_review <delHead> -> admits verification despite deleted-file prior-head blocker
+    expect(runBin(fd, 'gstack-approvals', ['add', '--ask', 'ro-del', '--words', 'Approve read-only verification after file deletion', '--by', 'Captain Reviewer', '--scope', 'read_only_review ' + delHead]).status).toBe(EXIT.ok);
+    const delGate = evaluateDispatchGate(fd.dir, fd.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' });
+    expect(delGate?.allowed).toBe(true);
+    expect(delGate?.mode).toBe('read-only-verify');
+
+    const delOut = path.join(fd.workDir, 'ro-del');
+    const delPass = runBin(fd, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', delOut, '--pass', 'p3-del', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
+    expect(delPass.status, delPass.out + delPass.err).toBe(EXIT.ok);
+    logReviewRow(fd, 'review', { pass: 3, range_base: null, status: 'clean', findings: [] });
+    logReviewRow(fd, 'adversarial-review', { pass: 3, status: 'clean', findings: [] });
+    const delClean = readBranchRoundSummary(fd.dir, fd.env)!;
+    expect(delClean.rounds).toBe(2);
+    expect(delClean.unresolved_blockers).toEqual([]);
+    expect(delClean.evidence.valid).toBe(true);
+    expect(delClean.evidence.tree).toBe(delTree);
+    expect(unresolvedCapStopAt(fd.dir, fd.env, { head: delHead }).blocked).toBe(false);
+  }, 120_000);
+
+  test('8. reconcileRounds enforces timestamp ordering with safe whole-second truncation, blocks cross-head/cross-pass tree hijacking, blocks role confusion, and prevents dupPass clean overwrite', () => {
+    // 8a: stopTs strictly between timestamp-less clean review started_at and --skip-record NEVER clears unresolvedCapStopAt
+    const f = makeFixture({ branch: 'feat/reconcile-ts-guards', kind: 'code' });
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/app.ts:1:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const rev2 = f.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 10; }\n', 'fix: r1');
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+
+    const loc = branchRoundsPath(f.dir, f.env);
+    const t0 = Date.now() - 10_000;
+    const revStartedIso = new Date(t0).toISOString();
+    const stopBetweenIso = new Date(t0 + 4_000).toISOString();
+    // Backdate round 2 dispatch start and write a timestamp-less clean review row (missing timestamp)
+    const l8a = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    l8a.rounds[1].started_at = revStartedIso;
+    l8a.stops.push({ at: stopBetweenIso, head: rev2.head, tree: rev2.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:late-security'], evidence_paths: [loc.reviewLog], source: 'stop' });
+    fs.writeFileSync(loc.file, JSON.stringify(l8a, null, 2) + '\n');
+    fs.appendFileSync(loc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen',
+      status: 'clean', completed: true, converged: true,
+      commit: rev2.head.slice(0, 7), commit_full: rev2.head, tree: rev2.tree, wtree: rev2.tree,
+      review_binding: { state: 'verified', start_wtree: rev2.tree, end_wtree: rev2.tree, started_at: revStartedIso },
+      findings: [],
+    }) + '\n');
+    // --skip-record runs at Date.now() > stopBetweenIso > revStartedIso
+    expect(runBin(f, 'gstack-review-log', ['--skip-record', '--skill', 'codex-review', '--reason', 'test-skip']).status).toBe(EXIT.ok);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev2.head }).blocked).toBe(true);
+
+    // 8b: Pre-stop timestamp-less clean review at (H2, T2) CANNOT hijack a newly admitted 0-reader read_only dispatch at same-tree H3
+    const fHijack = makeFixture({ branch: 'feat/reconcile-no-hijack', kind: 'code' });
+    const h2 = fHijack.head();
+    const t2 = fHijack.tree();
+    fHijack.git('commit', '--allow-empty', '-qm', 'empty commit H3 sharing tree T2');
+    const h3 = fHijack.head();
+    expect(fHijack.tree()).toBe(t2);
+    const hLoc = branchRoundsPath(fHijack.dir, fHijack.env);
+    fs.mkdirSync(path.dirname(hLoc.file), { recursive: true });
+    const baseMs = Date.now() - 20_000;
+    fs.writeFileSync(hLoc.file, JSON.stringify({
+      v: 1, branch: 'feat/reconcile-no-hijack', slug: hLoc.slug, updated_at: new Date().toISOString(),
+      rounds: [
+        { id: 'd1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h2, tree: t2, wtree: t2, started_at: new Date(baseMs).toISOString(), completed_at: new Date(baseMs + 1000).toISOString(), status: 'issues_found', blocking_open: ['src/app.ts:1:x'], evidence_paths: [] },
+        { id: 'd2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h2, tree: t2, wtree: t2, started_at: new Date(baseMs + 2000).toISOString(), completed_at: new Date(baseMs + 3000).toISOString(), status: 'issues_found', blocking_open: ['src/app.ts:1:x'], evidence_paths: [] },
+        { id: 'd3-ro', round_kind: 'full', source: 'dispatch', read_only: true, read_only_approval: 'a-1', pass_id: 'p3-ro', head: h3, tree: t2, wtree: t2, started_at: new Date(baseMs + 10_000).toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [
+        { at: new Date(baseMs + 5000).toISOString(), head: h3, tree: t2, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:x'], evidence_paths: [], source: 'stop' },
+      ],
+    }, null, 2) + '\n');
+    // Append pre-stop timestamp-less clean review at (H2, T2) (and a cross-pass row with timestamp before d3-ro)
+    fs.writeFileSync(hLoc.reviewLog, [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'clean', completed: true, converged: true, commit_full: h2, tree: t2, wtree: t2, review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 }, findings: [] }),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 2, timestamp: new Date(baseMs + 4000).toISOString(), status: 'clean', completed: true, converged: true, commit_full: h2, tree: t2, wtree: t2, review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2, started_at: new Date(baseMs + 3500).toISOString() }, findings: [] }),
+    ].join('\n') + '\n');
+    const hSum = readBranchRoundSummary(fHijack.dir, fHijack.env)!;
+    const roRec = hSum.records.find(r => r.id === 'd3-ro')!;
+    expect(roRec.status).toBe('in_progress');
+    expect(roRec.completed_at).toBeUndefined();
+    expect(unresolvedCapStopAt(fHijack.dir, fHijack.env, { head: h3 }).blocked).toBe(true);
+
+    // 8c: Whole-second truncated timestamp in the same second as ms-precision dispatch started_at & stop.at reconciles cleanly
+    const fSec = makeFixture({ branch: 'feat/reconcile-whole-second', kind: 'code' });
+    const sh1 = fSec.head();
+    const st1 = fSec.tree();
+    const sLoc = branchRoundsPath(fSec.dir, fSec.env);
+    fs.mkdirSync(path.dirname(sLoc.file), { recursive: true });
+    fs.writeFileSync(sLoc.file, JSON.stringify({
+      v: 1, branch: 'feat/reconcile-whole-second', slug: sLoc.slug, updated_at: new Date().toISOString(),
+      rounds: [
+        { id: 'd-sec', round_kind: 'full', source: 'dispatch', read_only: true, pass_id: 'p3', head: sh1, tree: st1, wtree: st1, started_at: '2026-12-15T18:00:00.750Z', status: 'in_progress', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [
+        { at: '2026-12-15T18:00:00.500Z', head: sh1, tree: st1, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:old'], evidence_paths: [], source: 'cap-refusal' },
+      ],
+    }, null, 2) + '\n');
+    fs.writeFileSync(sLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 3, timestamp: '2026-12-15T18:00:00Z',
+      status: 'clean', completed: true, converged: true, commit_full: sh1, tree: st1, wtree: st1,
+      review_binding: { state: 'verified', start_wtree: st1, end_wtree: st1, started_at: '2026-12-15T18:00:00.800Z' },
+      findings: [],
+    }) + '\n');
+    const secSum = readBranchRoundSummary(fSec.dir, fSec.env)!;
+    const secRec = secSum.records.find(r => r.id === 'd-sec')!;
+    expect(secRec.status).toBe('clean');
+    expect(secSum.unresolved_blockers).toEqual([]);
+    expect(secSum.evidence.valid).toBe(true);
+    expect(unresolvedCapStopAt(fSec.dir, fSec.env, { head: sh1 }).blocked).toBe(false);
+
+    // 8d: Non-voice skill=review NEVER hijacks voices_only=true dispatch, AND duplicate pass=2 clean row NEVER overwrites finalized issues_found pre-stop dispatch into clean
+    const fRole = makeFixture({ branch: 'feat/reconcile-role-and-dup', kind: 'code' });
+    const rh1 = fRole.head();
+    const rt1 = fRole.tree();
+    const rLoc = branchRoundsPath(fRole.dir, fRole.env);
+    fs.mkdirSync(path.dirname(rLoc.file), { recursive: true });
+    const rBase = Date.now() - 10_000;
+    fs.writeFileSync(rLoc.file, JSON.stringify({
+      v: 1, branch: 'feat/reconcile-role-and-dup', slug: rLoc.slug, updated_at: new Date().toISOString(),
+      rounds: [
+        { id: 'v1', round_kind: 'full', source: 'dispatch', voices_only: true, pass_id: 'p1', head: rh1, tree: rt1, wtree: rt1, started_at: new Date(rBase).toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] },
+        { id: 'd2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: rh1, tree: rt1, wtree: rt1, started_at: new Date(rBase + 1000).toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [
+        { at: new Date(rBase + 4000).toISOString(), head: rh1, tree: rt1, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:open-p2'], evidence_paths: [], source: 'cap-refusal' },
+      ],
+    }, null, 2) + '\n');
+    fs.writeFileSync(rLoc.reviewLog, [
+      // skill=review pass 1 must NOT hijack voices_only=true dispatch v1
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, timestamp: new Date(rBase + 500).toISOString(), status: 'clean', completed: true, converged: true, commit_full: rh1, tree: rt1, wtree: rt1, review_binding: { state: 'verified', start_wtree: rt1, end_wtree: rt1, started_at: new Date(rBase + 200).toISOString() }, findings: [] }),
+      // pass 2 real issues_found row binds to d2
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 2, timestamp: new Date(rBase + 2000).toISOString(), status: 'issues_found', completed: true, converged: false, commit_full: rh1, tree: rt1, wtree: rt1, review_binding: { state: 'verified', start_wtree: rt1, end_wtree: rt1, started_at: new Date(rBase + 1500).toISOString() }, findings: [{ fingerprint: 'src/app.ts:1:open-p2', severity: 'CRITICAL', action: 'open', blocking: true }] }),
+      // duplicate pass 2 clean row after stop must NOT overwrite d2 into clean
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 2, timestamp: new Date(rBase + 6000).toISOString(), status: 'clean', completed: true, converged: true, commit_full: rh1, tree: rt1, wtree: rt1, review_binding: { state: 'verified', start_wtree: rt1, end_wtree: rt1, started_at: new Date(rBase + 5000).toISOString() }, findings: [] }),
+    ].join('\n') + '\n');
+    const roleSum = readBranchRoundSummary(fRole.dir, fRole.env)!;
+    expect(roleSum.records.find(r => r.id === 'v1')?.status).toBe('in_progress');
+    const d2Rec = roleSum.records.find(r => r.id === 'd2')!;
+    expect(d2Rec.status).toBe('issues_found');
+    expect(d2Rec.blocking_open).toContain('src/app.ts:1:open-p2');
+    expect(unresolvedCapStopAt(fRole.dir, fRole.env, { head: rh1 }).blocked).toBe(true);
+  }, 120_000);
+
+  test('9. Unified voice-blocker scanning enforces legacy numeric/end_wtree, derived clean/standalone findings, severity-less/High findings, verified outside-deferred, and stop-blocker retention', () => {
+    // 9a: Legacy numeric codex-review (findings: 2 > findings_fixed: 1) with ONLY end_wtree (no tree field) blocks across all gates
+    const fNum = makeFixture({ branch: 'feat/voice-numeric-endwtree', kind: 'code' });
+    expect(runBin(fNum, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fNum.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fNum, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/app.ts:1:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const n2 = fNum.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 20; }\n', 'fix: r1');
+    expect(runBin(fNum, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fNum.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fNum, 'review', { pass: 2, status: 'clean', findings: [] });
+    const nLoc = branchRoundsPath(fNum.dir, fNum.env);
+    // Append legacy numeric codex-review row with NO tree field and NO commit_full (only review_binding.end_wtree)
+    fs.appendFileSync(nLoc.reviewLog, JSON.stringify({
+      skill: 'codex-review', via: 'ship', status: 'clean', findings: 2, findings_fixed: 1,
+      review_binding: { state: 'verified', end_wtree: n2.tree },
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+    expect(readBranchRoundSummary(fNum.dir, fNum.env)!.evidence.valid).toBe(false);
+    expect(unresolvedCapStopAt(fNum.dir, fNum.env, { head: n2.head }).blocked).toBe(true);
+    // Authorized read_only_review on empty commit sharing n2.tree MUST also stay blocked
+    fNum.git('commit', '--allow-empty', '-qm', 'empty commit on numeric-blocked tree');
+    const n3Head = fNum.head();
+    expect(runBin(fNum, 'gstack-approvals', ['add', '--ask', 'ro-n3', '--words', 'approve ro', '--by', 'Captain Reviewer', '--scope', 'read_only_review ' + n3Head]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(fNum.dir, fNum.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // 9b: Clean derived --findings row smuggling an unfixed CRITICAL with disposition='deferred' on modified file fails closed
+    const fDer = makeFixture({ branch: 'feat/derived-clean-smuggle', kind: 'code' });
+    expect(runBin(fDer, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fDer.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const derHead = fDer.head();
+    const derTree = fDer.tree();
+    const derFindingsFile = path.join(fDer.workDir, 'smuggled.jsonl');
+    fs.writeFileSync(derFindingsFile, JSON.stringify({
+      fingerprint: 'src/app.ts:1:smuggled', path: 'src/app.ts', severity: 'CRITICAL', blocking: true, disposition: 'deferred',
+    }) + '\n');
+    const derLoc = branchRoundsPath(fDer.dir, fDer.env);
+    fs.appendFileSync(derLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen',
+      status: 'clean', status_source: 'derived', completed: true, converged: true,
+      issues_found: 1, unresolved: 0, critical_gaps: 0, findings_total: 1, findings_open: 0,
+      findings_file: derFindingsFile, commit_full: derHead, tree: derTree, wtree: derTree,
+      review_binding: { state: 'verified', start_wtree: derTree, end_wtree: derTree, started_at: new Date().toISOString() },
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+    const derSum = readBranchRoundSummary(fDer.dir, fDer.env)!;
+    expect(derSum.evidence.valid).toBe(false);
+    expect(derSum.unresolved_blockers).toContain('src/app.ts:1:smuggled');
+
+    // 9c: Standalone derived issues_open voice row hydrates cleanly (no false findings_unread deadlock) and clears when ruled
+    const fStand = makeFixture({ branch: 'feat/standalone-derived-voice', kind: 'code' });
+    const sh = fStand.head();
+    const st = fStand.tree();
+    const standFile = path.join(fStand.workDir, 'stand-voice.jsonl');
+    fs.writeFileSync(standFile, JSON.stringify({
+      fingerprint: 'src/app.ts:1:high-derived', path: 'src/app.ts', severity: 'High', disposition: 'open',
+    }) + '\n');
+    const stLoc = branchRoundsPath(fStand.dir, fStand.env);
+    fs.mkdirSync(path.dirname(stLoc.reviewLog), { recursive: true });
+    fs.writeFileSync(stLoc.reviewLog, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', source: 'codex', outside_status: 'completed', phase: 'adversarial',
+      status: 'issues_open', status_source: 'derived', completed: true, converged: false,
+      issues_found: 1, unresolved: 1, critical_gaps: 0, findings_total: 1, findings_open: 1,
+      findings_file: standFile, commit_full: sh, tree: st, wtree: st,
+      review_binding: { state: 'verified', start_wtree: st, end_wtree: st, started_at: new Date().toISOString() },
+      timestamp: new Date().toISOString(),
+    }) + '\n');
+    const standSum = readBranchRoundSummary(fStand.dir, fStand.env)!;
+    expect(standSum.unresolved_blockers).toEqual(['src/app.ts:1:high-derived']);
+    expect(standSum.records[0]?.unlocated_blocking).toBeUndefined();
+    expect(runBin(fStand, 'gstack-approvals', ['rule', '--finding', 'src/app.ts:1:high-derived', '--head', sh, '--reason', 'ruled note', '--words', 'approved note', '--by', 'Captain Reviewer']).status).toBe(EXIT.ok);
+    expect(readBranchRoundSummary(fStand.dir, fStand.env)!.unresolved_blockers).toEqual([]);
+
+    // 9d: Severity-less open finding fails closed; diff-verified locus=outside deferred CRITICAL under frozen scope clears while spoofed in-diff outside fails closed
+    const fOut = makeFixture({ branch: 'feat/verified-outside-defer', kind: 'code' });
+    // Add an untouched base file on main first
+    fOut.git('checkout', '-q', 'main');
+    fOut.commitFile('src/untouched.ts', 'export const baseOnly = 1;\n', 'chore: add untouched base file');
+    fOut.git('push', '-q', 'origin', 'main');
+    fOut.git('checkout', '-qb', 'feat/outside-frozen-check');
+    fOut.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 77; }\n', 'feat: touch app only');
+    expect(runBin(fOut, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fOut.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fOut, 'review', {
+      pass: 1, review_scope: 'frozen', status: 'issues_found', completed: true, converged: true,
+      findings: [{ fingerprint: 'src/untouched.ts:1:preexisting', path: 'src/untouched.ts', severity: 'CRITICAL', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred' }],
+    });
+    const outSumOk = readBranchRoundSummary(fOut.dir, fOut.env, { base: 'main' })!;
+    expect(outSumOk.unresolved_blockers).toEqual([]);
+    expect(outSumOk.evidence.valid).toBe(true);
+
+    // Spoofed locus=outside on modified src/app.ts MUST fail closed; severity-less finding MUST fail closed
+    const spoofRev = fOut.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 78; }\n', 'feat: touch app again');
+    expect(runBin(fOut, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fOut.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fOut, 'review', {
+      pass: 2, review_scope: 'frozen', status: 'issues_found', completed: true, converged: true,
+      findings: [
+        { fingerprint: 'src/app.ts:1:spoofed-outside', path: 'src/app.ts', severity: 'CRITICAL', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred' },
+        { fingerprint: 'src/app.ts:1:no-severity', summary: 'missing severity field' },
+      ],
+    });
+    const outSumBad = readBranchRoundSummary(fOut.dir, fOut.env, { base: 'main' })!;
+    expect(outSumBad.unresolved_blockers).toContain('src/app.ts:1:spoofed-outside');
+    expect(outSumBad.unresolved_blockers).toContain('src/app.ts:1:no-severity');
+    expect(outSumBad.evidence.valid).toBe(false);
+    expect(spoofRev.head).toBeTruthy();
+
+    // 9e: Standalone clean codex-review on H2 NEVER clears recordBranchStop open blockers on H1
+    const fStopKeep = makeFixture({ branch: 'feat/voice-no-clear-stop', kind: 'code' });
+    const sk1 = fStopKeep.head();
+    const skt1 = fStopKeep.tree();
+    const recStop = recordBranchStop(fStopKeep.dir, fStopKeep.env, {
+      run: 'stop-r1', head: sk1, tree: skt1, passes: 2, unresolvedBlockers: ['src/app.ts:1:h1-stop-blocker'],
+    });
+    expect(recStop.ok).toBe(true);
+    fStopKeep.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 33; }\n', 'docs: follow-up');
+    logReviewRow(fStopKeep, 'codex-review', { status: 'clean', findings: [] });
+    expect(readBranchRoundSummary(fStopKeep.dir, fStopKeep.env)!.unresolved_blockers).toContain('src/app.ts:1:h1-stop-blocker');
+  }, 120_000);
+
+  test('10. evaluateRuledEditsAt enforces intermediate rangeCommits stops (exercised via edit:<path> + at-cap cap-refusal), and unresolvedCapStopAt never lets cap-refusal shadow earlier source=stop ?::', () => {
+    const f = makeFixture({ branch: 'feat/intermediate-range-stop', kind: 'code' });
+    // Pass 1 on H1
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/app.ts:1:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    // Pass 2 clean on H2 (reviewed.head)
+    const rev2 = f.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 50; }\n', 'fix: r1');
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [] });
+
+    // Intermediate commit H_mid between reviewed.head (H2) and HEAD (H3) gets a real source='stop' blocker
+    const revMid = f.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 51; }\n', 'fix: mid commit');
+    const midStopTs = new Date(Date.now() + 100).toISOString();
+    const loc = branchRoundsPath(f.dir, f.env);
+    const rawL = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    rawL.stops.push({
+      at: midStopTs, head: revMid.head, tree: revMid.tree, rounds: 2, cap: 2,
+      reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:mid-stop-blocker'], evidence_paths: [loc.reviewLog], source: 'stop',
+    });
+    fs.writeFileSync(loc.file, JSON.stringify(rawL, null, 2) + '\n');
+
+    // Final commit H3 with owner ruling on edit:src/app.ts + at-cap cap-refusal stop at H3 so evaluateRuledEditsAt is actually invoked
+    const rev3 = f.commitFile('src/app.ts', 'export function compute(x: number): number { return x + 52; }\n', 'fix: final ruled edit');
+    expect(runBin(f, 'gstack-approvals', ['rule', '--finding', 'edit:src/app.ts', '--head', rev3.head, '--reason', 'ruled edit', '--words', 'approved ruled edit', '--by', 'Captain Fixture (FX-1)']).status).toBe(EXIT.ok);
+    recordCapRefusal(f.dir, f.env, { reason: 'PR_ROUND_CAP: at-cap before ruled edit check' });
+
+    // Intermediate stop blocker at H_mid MUST block targeted ruled-edit dispatch AND unresolvedCapStopAt at H3
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(false);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head, base: 'main' }).blocked).toBe(true);
+
+    // A voice-only clean review on H_mid after stopTs MUST NOT clear the intermediate source='stop'
+    const afterStopMs = Date.parse(midStopTs) + 500;
+    fs.appendFileSync(loc.reviewLog, JSON.stringify({
+      skill: 'codex-review', via: 'ship', status: 'clean', completed: true, converged: true,
+      commit_full: revMid.head, tree: revMid.tree, wtree: revMid.tree,
+      review_binding: { state: 'verified', start_wtree: revMid.tree, end_wtree: revMid.tree, started_at: new Date(afterStopMs).toISOString() },
+      timestamp: new Date(afterStopMs + 100).toISOString(), findings: [],
+    }) + '\n');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(false);
+
+    // A clean non-voice review at H_mid completed >= stop.at with started_at >= stop.at DOES clear the intermediate stop -> evaluateRuledEditsAt allows targeted!
+    fs.appendFileSync(loc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 3, review_scope: 'frozen', status: 'clean', completed: true, converged: true,
+      commit_full: revMid.head, tree: revMid.tree, wtree: revMid.tree,
+      review_binding: { state: 'verified', start_wtree: revMid.tree, end_wtree: revMid.tree, started_at: new Date(afterStopMs + 200).toISOString() },
+      timestamp: new Date(afterStopMs + 300).toISOString(), findings: [],
+    }) + '\n');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(true);
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head, base: 'main' }).blocked).toBe(false);
+
+    // 10b: Earlier uncleared source='stop' with '?::' at (head, tree) is NEVER shadowed by a later cap-refusal stop
+    const fShad = makeFixture({ branch: 'feat/stop-placeholder-shadow', kind: 'code' });
+    const sh = fShad.head();
+    const st = fShad.tree();
+    expect(runBin(fShad, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fShad.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fShad, 'review', { pass: 1, status: 'issues_found', converged: false, findings: [{ fingerprint: 'src/app.ts:1:concrete', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    const shLoc = branchRoundsPath(fShad.dir, fShad.env);
+    const shRaw = JSON.parse(fs.readFileSync(shLoc.file, 'utf8'));
+    shRaw.rounds.push({ id: 'r2-stub', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: sh, tree: st, wtree: st, started_at: new Date().toISOString(), completed_at: new Date().toISOString(), status: 'issues_found', blocking_open: ['src/app.ts:1:concrete'], evidence_paths: [] });
+    shRaw.stops.push({
+      at: new Date(Date.now() + 100).toISOString(), head: sh, tree: st, rounds: 2, cap: 2,
+      reason: 'PR_ROUND_CAP', unresolved_blockers: ['?::', 'src/app.ts:1:concrete'], evidence_paths: [shLoc.reviewLog], source: 'stop',
+    });
+    // Later cap-refusal strips '?::'
+    shRaw.stops.push({
+      at: new Date(Date.now() + 200).toISOString(), head: sh, tree: st, rounds: 2, cap: 2,
+      reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/app.ts:1:concrete'], evidence_paths: [shLoc.reviewLog], source: 'cap-refusal',
+    });
+    fs.writeFileSync(shLoc.file, JSON.stringify(shRaw, null, 2) + '\n');
+    // Ruling only the concrete blocker MUST NOT clear the earlier source='stop' '?::'
+    expect(runBin(fShad, 'gstack-approvals', ['rule', '--finding', 'src/app.ts:1:concrete', '--head', sh, '--reason', 'ruled concrete', '--words', 'approved concrete', '--by', 'Captain Reviewer']).status).toBe(EXIT.ok);
+    expect(unresolvedCapStopAt(fShad.dir, fShad.env, { head: sh, tree: st }).blocked).toBe(true);
+    expect(rev2.head).toBeTruthy();
   }, 120_000);
 });
