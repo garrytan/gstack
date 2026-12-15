@@ -233,4 +233,49 @@ describe('/captain skill', () => {
     for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
+
+  test('teaches the pre-idle work check question and portable read-only invariants', () => {
+    const question = 'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
+    const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
+    const crew = read('captain/templates/CREW.md').replace(/\s+/g, ' ');
+    const report = read('captain/templates/report.md').replace(/\s+/g, ' ');
+    for (const [name, text] of [
+      ['crew/docs/captain.md', doc],
+      ['captain/templates/CREW.md', crew],
+      ['captain/templates/report.md', report],
+      ['captain/SKILL.md', flat],
+    ] as const) {
+      expect(text, name).toContain(question);
+      expect(text, name).toContain('`unknown`');
+      expect(text, name).toContain('`none`');
+    }
+    for (const s of [
+      '**Before going idle.**',
+      'zero extra model call',
+      'avoid repeating the check when nothing relevant has changed',
+      'valid waits',
+      'explicit stops',
+      'foreign owners',
+      'active successors',
+      'blocked merge need not block safe local tests',
+      'no automatic wakes',
+      'no new authority',
+      'platform-specific APIs',
+    ]) {
+      expect(doc, s).toContain(s);
+    }
+    const tmplBlock = tmpl.match(/^Before going idle on unfinished work,[\s\S]*?Lane discipline\)\.$/m);
+    expect(tmplBlock, 'captain/SKILL.md.tmpl pointer block exists').not.toBeNull();
+    expect(tmplBlock![0].split('\n').length, 'captain/SKILL.md.tmpl pointer stays <= 3 lines').toBeLessThanOrEqual(3);
+    for (const [name, text] of [
+      ['crew/docs/captain.md', doc],
+      ['captain/templates/CREW.md', crew],
+      ['captain/templates/report.md', report],
+      ['captain/SKILL.md.tmpl', tmpl],
+    ] as const) {
+      const idx = text.indexOf(question);
+      const windowText = text.slice(Math.max(0, idx - 200), idx + 600);
+      expect(windowText, name + ' stays free of private codes/Capy APIs').not.toMatch(/\b(?:GST|GSTA|GBRA|FOUN|PLAN)-\d+\b|\bR17[0-9]\b|tools\.thread\.|tools\.issue\.|request_decision/);
+    }
+  });
 });

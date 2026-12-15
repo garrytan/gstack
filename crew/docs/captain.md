@@ -184,6 +184,19 @@ owner-only decision, and it brings each decision with a plain-language explanati
 option: what it is, why it matters, what each answer does, and what it costs. A gate code
 or a tool's result line alone is not an ask.
 
+**Before going idle.** When stopping on an unfinished task, answer one question warm in
+the current turn (zero extra model call): *What useful work can still be done safely while
+you wait? If none, who will resume this task, and what event will trigger it?* Ground the
+answer in available current evidence and mark unobservable facts `unknown` instead of
+guessing. An honest `none` is a valid answer — never invent busywork or force a fixed list
+of options — and avoid repeating the check when nothing relevant has changed. Allow valid
+waits (active CI, merge queue or train waits, open owner gates) and respect explicit stops
+(such as review round caps or a recorded stop), foreign owners, and active successors. A
+blocked merge need not block safe local tests or isolated prep when file ownership is clear
+and no frozen READY branch is touched. This check is strictly read-only and advisory: it
+grants no new authority, triggers no automatic wakes, and stays host-agnostic with no
+platform-specific APIs or private traces.
+
 When a mid-build finding invalidates an approved plan's premise (for example, a setting
 the plan turns on was deliberately disabled to prevent another failure, or the goal is
 already satisfied on `BASE`), the lane stops the affected slice rather than silently

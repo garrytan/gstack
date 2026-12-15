@@ -1,0 +1,1 @@
+Add portable pre-idle work check guidance asking workers to identify safe remaining work (or state `none`, a named resumer, and a trigger event from current evidence or `unknown`) before stopping on unfinished tasks, with zero extra model calls, zero automatic wakes, and zero new authority.
