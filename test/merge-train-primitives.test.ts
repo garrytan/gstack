@@ -6,6 +6,7 @@ import {
   collectPaginatedCheckRuns,
   evaluateAdmission,
   isCanonicalRepoPath,
+  isEligibleForTrainSlot,
   isFreezeRecordActive,
   isReleasePr,
   isTrainFrozen,
@@ -812,5 +813,325 @@ describe('frozen Draft 2020-12 event literals, unpooled 2x2 factorial attributio
       ...receipt,
       observed_runner_consumption: { ...receipt.observed_runner_consumption, job_id_deduped: false },
     }).ok).toBe(false);
+  });
+});
+
+describe('Pass 1 security & reliability hardening regressions', () => {
+  test('redaction handles folded HTTP continuations, O(N) 80KB input, password-@ URLs, single-backslash escaped JSON, concatenated quotes, and bare trailing secret flags', () => {
+    // Folded HTTP continuation lines (RFC 7230)
+    const folded = 'Authorization: Digest username="u",\r\n response="opaqueCredential42"\r\nbenign summary line';
+    const redFolded = redactTrainCause(folded, {});
+    expect(redFolded).not.toContain('opaqueCredential42');
+    expect(redFolded).toContain('benign summary line');
+
+    // O(N) linear scan on 80KB unbroken ASCII (no catastrophic URL backtracking)
+    const t0 = performance.now();
+    redactTrainCause('a'.repeat(80_000), {});
+    expect(performance.now() - t0).toBeLessThan(500);
+
+    // Password containing unencoded '@' in URL userinfo
+    const redisRed = redactTrainCause(['redis://', ':p@ss', '123', '@127.0.0.1:6379/0'].join(''), {});
+    expect(redisRed).not.toContain('ss123');
+    expect(redisRed).toContain('127.0.0.1:6379/0');
+
+    // Escaped JSON with single-backslash escapes (\u0020, \n, \/)
+    const escJson = '{\"x-api-key\":\"tok\u0020val\nsec\/ret\"}';
+    expect(redactTrainCause(escJson, {})).not.toMatch(/tok|sec|ret/);
+
+    // Concatenated quoted/unquoted pieces on -H and --header
+    expect(redactTrainCause('-H ""X-Custom: abcdef123456', {})).not.toContain('abcdef123456');
+    expect(redactTrainCause("-H ''X-Custom: abcdef123456", {})).not.toContain('abcdef123456');
+    expect(redactTrainCause('--header ""X-Custom-Secret: abcdef123456', {})).not.toContain('abcdef123456');
+    expect(redactTrainCommand('curl -H "X-Custom: secretval" https://example.com/ok', {})).toContain('https://example.com/ok');
+
+    // Bare trailing secret flag never swallows --allow-repo-commands
+    const trailingFix = formatRepoCommandsFix(['--repo', 'a', '--token'], {});
+    expect(trailingFix).toContain('--allow-repo-commands');
+    expect(trailingFix).toContain('--token');
+  });
+
+  test('3-bucket check-run selection is monotone fail-closed and permutation-invariant with deterministic integrationId tie-breaking', () => {
+    const head = deterministicGitSha('mono-head');
+    const idGreen: CheckStatusRecord = { name: 'CI', conclusion: 'success', integrationId: ID, headSha: head, checkRunId: 500, startedAtMs: 6000 };
+    const startFail: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: head, startedAtMs: 5000, completedAtMs: 5500 };
+    const laterCompFail: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: head, completedAtMs: 10000 };
+    const noTsFail: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: head };
+
+    // All 6 permutations of [idGreen, startFail, laterCompFail] MUST return failure
+    for (const seq of [
+      [idGreen, startFail, laterCompFail], [idGreen, laterCompFail, startFail],
+      [startFail, idGreen, laterCompFail], [startFail, laterCompFail, idGreen],
+      [laterCompFail, idGreen, startFail], [laterCompFail, startFail, idGreen],
+    ]) {
+      expect(selectLatestCheckRunsByName(seq, head).get('CI')!.conclusion).toBe('failure');
+    }
+    // All 6 permutations of [idGreen, startFail, noTsFail] MUST return failure
+    for (const seq of [
+      [idGreen, startFail, noTsFail], [idGreen, noTsFail, startFail],
+      [startFail, idGreen, noTsFail], [startFail, noTsFail, idGreen],
+      [noTsFail, idGreen, startFail], [noTsFail, startFail, idGreen],
+    ]) {
+      expect(selectLatestCheckRunsByName(seq, head).get('CI')!.conclusion).toBe('failure');
+    }
+
+    // Equal-key runs with distinct integrationIds are permutation-invariant
+    const intA: CheckStatusRecord = { name: 'CI', conclusion: 'success', integrationId: ID, headSha: head, checkRunId: 42 };
+    const intB: CheckStatusRecord = { name: 'CI', conclusion: 'success', integrationId: 99999, headSha: head, checkRunId: 42 };
+    expect(selectLatestCheckRunsByName([intA, intB], head).get('CI')!.integrationId)
+      .toBe(selectLatestCheckRunsByName([intB, intA], head).get('CI')!.integrationId);
+  });
+
+  test('live CAS release re-verification, case-insensitive evictionBans, zero-SHA binding rejection, strict freeze validation, and repo-key parity', () => {
+    const head = deterministicGitSha('live-rel-spoof');
+    const spoofedLive = makeCandidate({
+      pr: 77, headSha: head, isRelease: true, releaseAuthorityVerified: false,
+      touchedFiles: ['src/app.ts'], tierBChecks: makeChecks(DEFAULT_RELEASE_TIER_B_CHECKS, head),
+    });
+    expect(validateLiveCandidateAdmission(77, spoofedLive, makeState(), true)).toBe('live_candidate_unverified_release');
+
+    // Case-insensitive evictionBans matching
+    const bannedState: TrainState = {
+      ...makeState(),
+      evictionBans: [{ pr: 8, headSha: head.toLowerCase(), baseSha: BASE_SHA.toLowerCase(), reason: 'conflict' }],
+    };
+    const upperCand = makeCandidate({ pr: 8, headSha: head.toUpperCase() });
+    expect(evaluateAdmission(upperCand, bannedState, []).admitted).toBe(false);
+    expect(validateLiveCandidateAdmission(8, upperCand, bannedState, false)).toContain('eviction_ban');
+
+    // Untested admission security gates: fork, retargeted base, unapproved/open findings, NaN counts, control files, nomerge overlap, wrong integrationId, incomplete pagination
+    expect(evaluateAdmission(makeCandidate({ pr: 20, isCrossRepository: true }), makeState(), []).admitted).toBe(false);
+    expect(evaluateAdmission(makeCandidate({ pr: 21, baseRefName: 'other' }), makeState(), []).admitted).toBe(false);
+    expect(evaluateAdmission(makeCandidate({ pr: 22, openReviewFindingsCount: Number.NaN }), makeState(), []).admitted).toBe(false);
+    expect(evaluateAdmission(makeCandidate({ pr: 23, joblessFailedWorkflowRuns: Number.NaN }), makeState(), []).admitted).toBe(false);
+    expect(evaluateAdmission(makeCandidate({ pr: 24, touchedFiles: ['.github/workflows/test.yml'] }), makeState(), []).mode).toBe('serial_fallback');
+    expect(evaluateAdmission(makeCandidate({ pr: 25, touchedFiles: ['.gitattributes'] }), makeState(), []).mode).toBe('serial_fallback');
+    expect(evaluateAdmission(makeCandidate({ pr: 26, touchedFiles: ['plugins/gbrain-context-engine/index.js'] }), makeState(), ['plugins/gbrain-context-engine/index.js']).mode).toBe('serial_fallback');
+    expect(evaluateAdmission(makeCandidate({ pr: 27, paginationComplete: false }), makeState(), []).code).toBe('TRAIN_IDENTITY_UNCERTAIN');
+    const wrongInt = makeCandidate({
+      pr: 28, headSha: head,
+      requiredChecks: DEFAULT_RULESET_24519255_CHECKS.map((name) => ({ name, conclusion: 'success', integrationId: 99999, headSha: head })),
+    });
+    expect(evaluateAdmission(wrongInt, makeState(), []).reason).toContain('wrong_integration');
+
+    // verifySixTupleBinding & verifyRerootTree reject empty and all-zero SHAs fail-closed
+    const zeroSha = '0'.repeat(40);
+    expect(verifyRerootTree(BASE_TREE, head, 'squash', '', '')).toBe(false);
+    expect(verifyRerootTree(BASE_TREE, head, 'squash', zeroSha, zeroSha)).toBe(false);
+    const badCand = makeCandidate({ pr: 30 });
+    const digest = computeRequiredChecksDigest(DEFAULT_REPO_POLICY.requiredChecks, ID, badCand.requiredChecks, DEFAULT_REPO_POLICY.tierBRequiredChecks, badCand.tierBChecks, badCand.headSha);
+    const emptyProof = {
+      baseSha: '', orderedAncestors: [{ pr: 1, headSha: '', expectedLandedTreeSha: zeroSha, mergeMethod: 'squash' as const }],
+      prHeadSha: badCand.headSha, expectedLandedTreeSha: '', mergeMethod: 'squash' as const,
+      workflowEnvDigest: WF_DIGEST, requiredChecksDigest: digest,
+    };
+    const resEmpty = verifySixTupleBinding(emptyProof, {
+      ...emptyProof, requiredChecks: badCand.requiredChecks, tierBChecks: badCand.tierBChecks,
+      reviewApproved: true, speculativeOutcome: 'pass',
+    }, DEFAULT_REPO_POLICY);
+    expect(resEmpty.ok).toBe(false);
+    expect(resEmpty.reasons.join(' ')).toContain('base_sha_mismatch');
+
+    // validateFreezeRecord rejects all-zero main.sha and loose non-ISO cleared_at strings ("0", "foo 2026")
+    const repoKey = computeRepoIdentityKey('garrytan/gstack');
+    expect(computeRepoIdentityKey('garrytan/gstack.git')).toBe(repoKey);
+    expect(computeRepoIdentityKey('https://github.com/garrytan/gstack.git')).toBe(repoKey);
+    expect(computeRepoIdentityKey('git@github.com:garrytan/gstack.git')).toBe(repoKey);
+    const badFreezeBase = {
+      schema: 1, kind: 'freeze', repo_key: repoKey, train: 'backstop',
+      merged: [], unmerged: [], main: { sha: zeroSha }, reason: 'red',
+      backstop: null, repair: null, created_at: '2026-12-15T10:00:00Z',
+      cleared_at: '0', cleared_by: 'manual', updated_at: '2026-12-15T11:00:00Z',
+    };
+    expect(validateFreezeRecord(badFreezeBase).ok).toBe(false);
+    expect(isFreezeRecordActive(badFreezeBase)).toBe(true);
+    expect(validateFreezeRecord({ ...badFreezeBase, main: { sha: BASE_SHA }, cleared_at: 'foo 2026' }).ok).toBe(false);
+
+    // collectPaginatedCheckRuns rejects negative totalCount and multi-page anonymous runs
+    const badPages = collectPaginatedCheckRuns([
+      { page: 1, perPage: 1, totalCount: 2, checkRuns: [{ name: 'CI', conclusion: 'success', integrationId: ID, headSha: head }] },
+      { page: 2, perPage: 1, totalCount: 2, checkRuns: [{ name: 'CI', conclusion: 'success', integrationId: ID, headSha: head }] },
+    ], { expectedHeadSha: head });
+    expect(badPages.paginationComplete).toBe(false);
+    const negTotal = collectPaginatedCheckRuns([
+      { page: 1, perPage: 10, totalCount: -1, checkRuns: [{ name: 'CI', conclusion: 'success', integrationId: ID, headSha: head, checkRunId: 1 }] },
+    ], { expectedHeadSha: head });
+    expect(negTotal.paginationComplete).toBe(false);
+  });
+
+  test('rolling metrics fail closed on NaN/rollingWindowSize=0, depth controller clamps & covers all branches, and receipt validation enforces straddle, rounding, and trusted lineage', () => {
+    const cfg = defaultTrainConfig({ sampleFloor: 3, rollingWindowSize: 5, configuredMaxDepth: 2, shadowOnly: true });
+    // NaN mergedChecksMinutes fails closed (effectiveCapBreached=true)
+    const nanMetrics = computeRollingMetrics([
+      { seq: 1, pr: 1, kind: 'invalidated_churn', mergedChecksMinutes: 9000, speculativeDepth: 2 },
+      { seq: 2, pr: 2, kind: 'invalidated_churn', mergedChecksMinutes: Number.NaN, speculativeDepth: 2 },
+    ], cfg);
+    expect(nanMetrics.effectiveCapBreached).toBe(true);
+    expect(computeRollingMetrics([{ seq: 1, pr: 1, kind: 'landed', mergedChecksMinutes: 10, speculativeDepth: 1 }], { ...cfg, rollingWindowSize: 0 }).totalEvents).toBe(0);
+
+    // Depth controller branches: halted, sustained halt, cap throttle, churn >50%, consecutive churn, churn >35%, recovery, shadow cap clamp
+    expect(evaluateDepthController({ ...makeState(), halted: true }).nextDepth).toBe(1);
+    expect(evaluateDepthController({
+      ...makeState({ configuredMaxDepth: 3, shadowOnly: false, cleanLandingsToRecover: 2 }),
+      effectiveDepth: 1, consecutiveCleanLandings: 2,
+    })).toMatchObject({ nextDepth: 2, reason: 'clean_landings_recovery' });
+    expect(evaluateDepthController({
+      ...makeState({ configuredMaxDepth: 3, shadowOnly: true }),
+      effectiveDepth: 3,
+    })).toMatchObject({ nextDepth: 2, reason: 'depth_clamped_to_cap' });
+    expect(evaluateDepthController({
+      ...makeState({ configuredMaxDepth: 3, shadowOnly: false }),
+      effectiveDepth: 3, consecutiveChurnInvalidations: 2,
+    })).toMatchObject({ nextDepth: 2, reason: 'consecutive_churn_invalidations' });
+
+    // Producer-validator rounding reconciliation on 5x 0.005 (no 0.03 drift) + writer-rotation straddle across decided_at vs observed_at
+    const lineage = makeLineage();
+    const straddleReceipt = buildLiveShadowEventReceipt({
+      repository: 'garrytan/gbrain', prNumber: 12001,
+      decidedAtUtc: '2026-12-15T08:55:00Z', observedAtUtc: '2026-12-15T09:05:00Z',
+      flakeRegime: 'existing_flake', actualSpeculativeDepth: 2,
+      prRequiredRunnerMin: 0.005, prRetryRunnerMin: 0.005, speculativeUsefulRunnerMin: 0.005,
+      speculativeDiscardedRunnerMin: 0.005, postMergeMasterRunnerMin: 0.005,
+      uniqueJobIds: 5, ciReuseStatus: 'hit', ciReuseMissedReason: null,
+      soleProtectedWriter: 'LANE-101', writerIssue: 'ISS-201', serialAction: 'merged',
+      actualOutcome: 'landed_clean', landed: true,
+      landedCommitSha: deterministicGitSha('straddle-c'), actualLandedTreeSha: deterministicGitSha('straddle-t'),
+      mergeMethod: 'squash', predictedOutcome: 'would_land_clean', recommendedSlotIndex: 1,
+      speculativeCiExecuted: true, speculativeCiOutcome: 'pass',
+      expectedSquashTreeSha: deterministicGitSha('straddle-t'), failClosedReason: null,
+      divergenceClassification: 'exact_match', writerLineage: lineage,
+    });
+    expect(validateLiveShadowEventReceipt(straddleReceipt, { defaultLineage: lineage })).toEqual({ ok: true, errors: [] });
+
+    // Untrusted inline rogue lineage cannot bypass caller-supplied defaultLineage
+    const rogueLineage: WriterLineage = {
+      schema_version: '1.0.0', lineage_type: 'SINGLE_WRITER_LINEAGE', repository: 'evil/other', ruleset_id: 1,
+      epochs: [{ lane_number: 1, thread: 'ROGUE-999', issue: 'FAKE-1', status: 'active', active_from_utc: null, retired_at_utc: null }],
+    };
+    const rogueReceipt = {
+      ...straddleReceipt,
+      writer_lineage: rogueLineage,
+      serial_decision: { ...straddleReceipt.serial_decision, sole_protected_writer: 'ROGUE-999', writer_id: 'FAKE-1', writer_issue: 'FAKE-1' },
+      zero_shadow_merge_authority_proof: { ...straddleReceipt.zero_shadow_merge_authority_proof, sole_protected_writer: 'ROGUE-999', sole_protected_writer_issue: 'FAKE-1' },
+    };
+    expect(validateLiveShadowEventReceipt(rogueReceipt, { defaultLineage: lineage }).ok).toBe(false);
+
+    // Strict allowlists + exact_match tree divergence rejection
+    expect(validateLiveShadowEventReceipt({ ...straddleReceipt, schema_version: '9.9.9' }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({ ...straddleReceipt, epistemic_class: 'REVERSIBLE_CANARY' }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({ ...straddleReceipt, pr_number: -1 }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({ ...straddleReceipt, flake_regime: 'bogus' }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({ ...straddleReceipt, serial_decision: { ...straddleReceipt.serial_decision, paired_serial_observation_present: false } }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({
+      ...straddleReceipt,
+      shadow_recommendation: { ...straddleReceipt.shadow_recommendation, expected_squash_tree_sha: deterministicGitSha('different-tree') },
+    }).ok).toBe(false);
+
+    // validateWriterLineage negative paths (overlapping epochs, path traversal, placeholder hex)
+    expect(validateWriterLineage({
+      ...lineage,
+      epochs: [lineage.epochs[0], { ...lineage.epochs[1], active_from_utc: '2026-12-15T08:00:00Z' }],
+    }).ok).toBe(false);
+    expect(validateWriterLineage({
+      ...lineage,
+      epochs: [lineage.epochs[0], { ...lineage.epochs[1], handoff_receipt_file: '../escape.json' }],
+    }).ok).toBe(false);
+    expect(validateWriterLineage({
+      ...lineage,
+      epochs: [lineage.epochs[0], { ...lineage.epochs[1], handoff_receipt_sha256_prefix: '0123456789abcdef' }],
+    }).ok).toBe(false);
+  });
+});
+
+describe('PR-required slot eligibility and anti-reservation regression fixtures', () => {
+  test('rejects missing, closed, merged, draft, stale-head, and unmet-prerequisite candidates fail-closed', () => {
+    const state = makeState();
+    const curHead = deterministicGitSha('cur-head-eligible');
+    const staleHead = deterministicGitSha('stale-head-old');
+
+    // Null / missing PR number / non-open states / draft / stale head / unmet prerequisites
+    expect(isEligibleForTrainSlot(null, DEFAULT_REPO_POLICY).eligible).toBe(false);
+    expect(isEligibleForTrainSlot({ headRefName: 'feat/no-pr-yet' }, DEFAULT_REPO_POLICY).eligible).toBe(false);
+    expect(evaluateAdmission(makeCandidate({ pr: 0, headSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'no_open_pr_number' });
+    expect(evaluateAdmission(makeCandidate({ pr: -5, headSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'no_open_pr_number' });
+    expect(evaluateAdmission(makeCandidate({ pr: 501, prState: 'missing', headSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'pr_not_open:missing' });
+    expect(evaluateAdmission(makeCandidate({ pr: 502, prState: 'closed', headSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'pr_not_open:closed' });
+    expect(evaluateAdmission(makeCandidate({ pr: 503, prState: 'merged', headSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'pr_not_open:merged' });
+    expect(evaluateAdmission(makeCandidate({ pr: 504, isDraft: true, headSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'draft_pr_not_eligible' });
+    expect(evaluateAdmission(makeCandidate({ pr: 505, headSha: staleHead, expectedCurrentHeadSha: curHead }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'stale_head_sha_mismatch' });
+    expect(evaluateAdmission(makeCandidate({ pr: 506, headSha: curHead, hasPinAcceptance: false }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'missing_pin_plan_or_review_acceptance' });
+    expect(evaluateAdmission(makeCandidate({ pr: 507, headSha: curHead, hasLandPlan: false }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'missing_pin_plan_or_review_acceptance' });
+    expect(evaluateAdmission(makeCandidate({ pr: 508, headSha: curHead, reviewApproved: false }), state, [])).toMatchObject({ admitted: false, mode: 'refused', reason: 'missing_pin_plan_or_review_acceptance' });
+    expect(validateLiveCandidateAdmission(505, makeCandidate({ pr: 505, headSha: staleHead, expectedCurrentHeadSha: curHead }), state, false)).toContain('stale_head_sha_mismatch');
+    expect(validateLiveCandidateAdmission(502, makeCandidate({ pr: 502, prState: 'closed', headSha: curHead }), state, false)).toContain('pr_not_open:closed');
+  });
+
+  test('negative controls: branch name, ETA, worker thread ID, or ticket ID NEVER reserves a train slot', () => {
+    const state = makeState();
+    const curHead = deterministicGitSha('anti-reserve-head');
+    const negativeFixtures: readonly PullRequestCandidate[] = [
+      // Branch-only reservation attempt with ETA, worker ID, and ticket ID
+      makeCandidate({
+        pr: 0, prState: 'missing', headRefName: 'feat/ready-in-2-min', headSha: curHead,
+        reservationHints: { branchOnly: true, etaMinutes: 2, workerThreadId: 'WORKER-101', ticketId: 'TICKET-404' },
+      }),
+      // Open-looking PR number with branchOnly reservation flag
+      makeCandidate({
+        pr: 601, prState: 'open', headRefName: 'feat/branch-placeholder', headSha: curHead,
+        reservationHints: { branchOnly: true, etaMinutes: 1, workerThreadId: 'WORKER-102', ticketId: 'TICKET-405' },
+      }),
+      // Draft PR carrying ETA + worker + ticket hints
+      makeCandidate({
+        pr: 602, prState: 'open', isDraft: true, headRefName: 'feat/draft-with-eta', headSha: curHead,
+        reservationHints: { etaMinutes: 0, workerThreadId: 'WORKER-103', ticketId: 'TICKET-406' },
+      }),
+      // Closed PR carrying ETA + worker + ticket hints
+      makeCandidate({
+        pr: 603, prState: 'closed', headRefName: 'feat/closed-with-eta', headSha: curHead,
+        reservationHints: { etaMinutes: 1, workerThreadId: 'WORKER-104', ticketId: 'TICKET-407' },
+      }),
+      // Unreviewed PR carrying ETA + worker + ticket hints
+      makeCandidate({
+        pr: 604, prState: 'open', reviewApproved: false, headRefName: 'feat/unreviewed-with-eta', headSha: curHead,
+        reservationHints: { etaMinutes: 1, workerThreadId: 'WORKER-105', ticketId: 'TICKET-408' },
+      }),
+    ];
+    for (const fixture of negativeFixtures) {
+      expect(isEligibleForTrainSlot(fixture, DEFAULT_REPO_POLICY).eligible).toBe(false);
+      expect(evaluateAdmission(fixture, state, []).admitted).toBe(false);
+      expect(validateLiveCandidateAdmission(fixture.pr > 0 ? fixture.pr : 600, fixture, state, false)).not.toBeNull();
+    }
+  });
+
+  test('state-change re-evaluation: rejected candidate becomes eligible ONLY once an open non-draft PR at current head meets all prerequisites', () => {
+    const state = makeState();
+    const headV1 = deterministicGitSha('reeval-head-v1');
+    const headV2 = deterministicGitSha('reeval-head-v2');
+
+    // Step 1: branch + ETA + worker + ticket exist, no PR yet -> refused
+    const step1 = makeCandidate({
+      pr: 0, prState: 'missing', headSha: headV1, expectedCurrentHeadSha: headV1,
+      reservationHints: { branchOnly: true, etaMinutes: 3, workerThreadId: 'WORKER-200', ticketId: 'TICKET-500' },
+    });
+    expect(evaluateAdmission(step1, state, []).admitted).toBe(false);
+
+    // Step 2: draft PR opened at headV1 -> still refused
+    const step2: PullRequestCandidate = { ...step1, pr: 700, prState: 'open', isDraft: true, reservationHints: { etaMinutes: 1, workerThreadId: 'WORKER-200', ticketId: 'TICKET-500' } };
+    expect(evaluateAdmission(step2, state, []).admitted).toBe(false);
+
+    // Step 3: marked ready, but branch moved to headV2 so headV1 is stale -> still refused
+    const step3: PullRequestCandidate = { ...step2, isDraft: false, expectedCurrentHeadSha: headV2 };
+    expect(evaluateAdmission(step3, state, []).admitted).toBe(false);
+
+    // Step 4: head updated to headV2 with fresh headV2 checks, but review not yet approved -> still refused
+    const step4 = makeCandidate({
+      pr: 700, prState: 'open', isDraft: false, headSha: headV2, expectedCurrentHeadSha: headV2,
+      reviewApproved: false,
+    });
+    expect(evaluateAdmission(step4, state, []).admitted).toBe(false);
+
+    // Step 5: open non-draft PR at exact current headV2 with all prerequisites & checks green -> admitted!
+    const step5: PullRequestCandidate = { ...step4, reviewApproved: true };
+    expect(evaluateAdmission(step5, state, [])).toEqual({ admitted: true, mode: 'speculative' });
+    expect(validateLiveCandidateAdmission(700, step5, state, false)).toBeNull();
   });
 });

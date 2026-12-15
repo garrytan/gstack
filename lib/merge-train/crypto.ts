@@ -13,6 +13,20 @@ export const isValidSha40 = (v: unknown): v is string => typeof v === 'string' &
 export const isValidNonZeroSha40 = (v: unknown): v is string => isValidSha40(v) && !ZERO_SHA40_RE.test(v);
 export const isValidSha256Hex = (v: unknown): v is string => typeof v === 'string' && SHA256_RE.test(v);
 
+const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?Z$/;
+
+/** Strict RFC 3339 / UTC ISO-8601 timestamp validator rejecting loose Date.parse strings. */
+export function isStrictUtcIso(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  const m = v.match(UTC_ISO_RE);
+  if (!m) return false;
+  const ms = Date.parse(v);
+  if (!Number.isFinite(ms)) return false;
+  const d = new Date(ms);
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() + 1 === Number(m[2]) && d.getUTCDate() === Number(m[3])
+    && d.getUTCHours() === Number(m[4]) && d.getUTCMinutes() === Number(m[5]) && d.getUTCSeconds() === Number(m[6]);
+}
+
 /** Deterministic 32-hex FNV-1a mixer (pure JS, zero external deps). */
 export function deterministicDigest(input: string): string {
   let h1 = 0x811c9dc5, h2 = 0xcbf29ce4;
@@ -37,35 +51,55 @@ export const deterministicSha256Hex = (input: string): string =>
 export const computeSha256Hex = (input: string | Uint8Array): string =>
   crypto.createHash('sha256').update(input).digest('hex');
 
-/** Computes the 16-hex SHA-256 repository identity key matching ship-queue FreezeRecord. */
-export const computeRepoIdentityKey = (repo: string): string =>
-  computeSha256Hex(`https://github.com/${repo.trim().toLowerCase().replace(/^\/+|\/+$/g, '')}`).slice(0, 16);
+const GITHUB_HOSTS = new Set(['github.com', 'git.capy.ai']);
+
+/** Computes the 16-hex SHA-256 repository identity key matching ship-queue normalizeRemoteUrl. */
+export function computeRepoIdentityKey(repoOrUrl: string): string {
+  const raw = repoOrUrl.trim();
+  const urlMatch = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/*$/i.exec(raw);
+  if (urlMatch && GITHUB_HOSTS.has(urlMatch[1].toLowerCase())) {
+    return computeSha256Hex(`https://github.com/${urlMatch[2].toLowerCase()}/${urlMatch[3].toLowerCase()}`).slice(0, 16);
+  }
+  const slug = raw.toLowerCase().replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  return computeSha256Hex(`https://github.com/${slug}`).slice(0, 16);
+}
 
 /** Computes inductive expected landed tree SHA incorporating parent tree, PR head, and merge method. */
 export function computeExpectedLandedTreeSha(
   baseTreeSha: string, ancestors: readonly AncestorBinding[], prHeadSha: string, mergeMethod: MergeMethod,
 ): string {
   const parentTreeSha = ancestors.length > 0 ? ancestors[ancestors.length - 1].expectedLandedTreeSha : baseTreeSha;
-  return deterministicGitSha(`tree::${parentTreeSha}::${prHeadSha}::${mergeMethod}`);
+  return deterministicGitSha(`tree::${parentTreeSha.toLowerCase()}::${prHeadSha.toLowerCase()}::${mergeMethod}`);
 }
 
-/** Re-verifies expected tree parity on re-rooting (or compares against a real git merge-tree SHA). */
-export const verifyRerootTree = (
+/** Re-verifies expected tree parity on re-rooting (fail-closed on invalid/zero SHAs). */
+export function verifyRerootTree(
   newBaseTreeSha: string, prHeadSha: string, mergeMethod: MergeMethod, expectedLandedTreeSha: string, observedRerootTreeSha?: string,
-): boolean => (observedRerootTreeSha !== undefined
-  ? observedRerootTreeSha === expectedLandedTreeSha
-  : computeExpectedLandedTreeSha(newBaseTreeSha, [], prHeadSha, mergeMethod) === expectedLandedTreeSha);
+): boolean {
+  if (!isValidNonZeroSha40(expectedLandedTreeSha)) return false;
+  if (observedRerootTreeSha !== undefined) {
+    return isValidNonZeroSha40(observedRerootTreeSha) && observedRerootTreeSha.toLowerCase() === expectedLandedTreeSha.toLowerCase();
+  }
+  if (!isValidNonZeroSha40(newBaseTreeSha) || !isValidNonZeroSha40(prHeadSha)) return false;
+  return computeExpectedLandedTreeSha(newBaseTreeSha, [], prHeadSha, mergeMethod).toLowerCase() === expectedLandedTreeSha.toLowerCase();
+}
 
 const finiteNum = (v: number | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const CONCLUSION_RANK: Readonly<Record<string, number>> = {
+  success: 0, neutral: 1, skipped: 2, pending: 3, stale: 4, cancelled: 5,
+  timed_out: 6, action_required: 7, missing: 8, unknown: 9, failure: 10, startup_failure: 11,
+};
 
-/** Total lexicographic key guaranteeing strict weak ordering (irreflexive, asymmetric, strictly transitive). */
-function checkRunOrderKey(r: CheckStatusRecord): readonly [number, number, number, number, number, number] {
+/** Total lexicographic key guaranteeing strict weak ordering and permutation-invariant tie-breaking. */
+function checkRunOrderKey(r: CheckStatusRecord): readonly [number, number, number, number, number, number, number, number] {
   const id = finiteNum(r.checkRunId), start = finiteNum(r.startedAtMs), end = finiteNum(r.completedAtMs);
   const startRank = start !== null ? 1 : (r.conclusion === 'success' ? 0 : 2);
+  const intId = finiteNum(r.integrationId) ?? Number.NEGATIVE_INFINITY;
   return [
     id !== null ? 1 : 0, id ?? Number.NEGATIVE_INFINITY,
     startRank, start ?? end ?? Number.NEGATIVE_INFINITY,
     end ?? Number.NEGATIVE_INFINITY, r.conclusion === 'success' ? 0 : 1,
+    CONCLUSION_RANK[r.conclusion] ?? 12, intId,
   ];
 }
 
@@ -80,35 +114,62 @@ export function compareCheckRunRecency(prev: CheckStatusRecord, next: CheckStatu
 export const isNewerCheckRun = (prev: CheckStatusRecord, next: CheckStatusRecord): boolean =>
   compareCheckRunRecency(prev, next) < 0;
 
-function reconcileMixedProvenance(primary: CheckStatusRecord, secondary: CheckStatusRecord): CheckStatusRecord {
-  if (primary.conclusion !== 'success' && secondary.conclusion === 'success') return primary;
-  if (primary.conclusion === 'success' && secondary.conclusion !== 'success') {
-    const pStart = finiteNum(primary.startedAtMs), sStart = finiteNum(secondary.startedAtMs), sEnd = finiteNum(secondary.completedAtMs);
-    const clearlyNewer = pStart !== null && ((sStart !== null && pStart > sStart) || (sStart === null && sEnd !== null && pStart > sEnd));
-    return clearlyNewer ? primary : secondary;
-  }
-  return primary;
+function isProvenNewerThanFailure(green: CheckStatusRecord, bad: CheckStatusRecord): boolean {
+  const gStart = finiteNum(green.startedAtMs);
+  if (gStart === null) return false;
+  const bStart = finiteNum(bad.startedAtMs), bEnd = finiteNum(bad.completedAtMs);
+  if (bStart !== null) return gStart > bStart;
+  return bEnd !== null && gStart > bEnd;
 }
 
-/** Permutation-invariant, fail-closed latest-check-run selector per context (filtering to expectedHeadSha when provided). */
+function moreConstrainingOtherFailure(prev: CheckStatusRecord | undefined, next: CheckStatusRecord): CheckStatusRecord {
+  if (!prev) return next;
+  const pEnd = finiteNum(prev.completedAtMs), nEnd = finiteNum(next.completedAtMs);
+  if (pEnd === null && nEnd !== null) return prev;
+  if (nEnd === null && pEnd !== null) return next;
+  if (pEnd !== null && nEnd !== null && pEnd !== nEnd) return nEnd > pEnd ? next : prev;
+  return isNewerCheckRun(prev, next) ? next : prev;
+}
+
+/** Monotone, permutation-invariant, fail-closed latest-check-run selector per context (head-SHA bound). */
 export function selectLatestCheckRunsByName(
   recs: readonly CheckStatusRecord[], expectedHeadSha?: string,
 ): Map<string, CheckStatusRecord> {
   const normExpected = expectedHeadSha?.toLowerCase();
-  const groups = new Map<string, { withId?: CheckStatusRecord; withStart?: CheckStatusRecord; other?: CheckStatusRecord }>();
+  const groups = new Map<string, {
+    withId?: CheckStatusRecord; withStart?: CheckStatusRecord; latestBadStart?: CheckStatusRecord;
+    other?: CheckStatusRecord; blockingOther?: CheckStatusRecord;
+  }>();
   for (const c of recs) {
     if (c.triggerEvent === 'closed') continue;
     if (normExpected !== undefined && (!isValidNonZeroSha40(c.headSha) || c.headSha.toLowerCase() !== normExpected)) continue;
     let g = groups.get(c.name);
     if (!g) { g = {}; groups.set(c.name, g); }
-    if (finiteNum(c.checkRunId) !== null) { if (!g.withId || isNewerCheckRun(g.withId, c)) g.withId = c; }
-    else if (finiteNum(c.startedAtMs) !== null) { if (!g.withStart || isNewerCheckRun(g.withStart, c)) g.withStart = c; }
-    else if (!g.other || isNewerCheckRun(g.other, c)) g.other = c;
+    if (finiteNum(c.checkRunId) !== null) {
+      if (!g.withId || isNewerCheckRun(g.withId, c)) g.withId = c;
+    } else if (finiteNum(c.startedAtMs) !== null) {
+      if (!g.withStart || isNewerCheckRun(g.withStart, c)) g.withStart = c;
+      if (c.conclusion !== 'success' && (!g.latestBadStart || isNewerCheckRun(g.latestBadStart, c))) g.latestBadStart = c;
+    } else {
+      if (!g.other || isNewerCheckRun(g.other, c)) g.other = c;
+      if (c.conclusion !== 'success') g.blockingOther = moreConstrainingOtherFailure(g.blockingOther, c);
+    }
   }
   const out = new Map<string, CheckStatusRecord>();
   for (const [name, g] of groups) {
-    const bestNoId = g.withStart && g.other ? reconcileMixedProvenance(g.withStart, g.other) : (g.withStart ?? g.other);
-    const winner = g.withId && bestNoId ? reconcileMixedProvenance(g.withId, bestNoId) : (g.withId ?? bestNoId);
+    let winner: CheckStatusRecord | undefined;
+    if (g.withId) {
+      if (g.withId.conclusion !== 'success') winner = g.withId;
+      else if (g.blockingOther && !isProvenNewerThanFailure(g.withId, g.blockingOther)) winner = g.blockingOther;
+      else if (g.latestBadStart && !isProvenNewerThanFailure(g.withId, g.latestBadStart)) winner = g.latestBadStart;
+      else winner = g.withId;
+    } else if (g.withStart) {
+      if (g.withStart.conclusion !== 'success') winner = g.withStart;
+      else if (g.blockingOther && !isProvenNewerThanFailure(g.withStart, g.blockingOther)) winner = g.blockingOther;
+      else winner = g.withStart;
+    } else {
+      winner = g.blockingOther ?? g.other;
+    }
     if (winner) out.set(name, winner);
   }
   return out;

@@ -142,9 +142,12 @@ export function validateShadowDepthCap(
 }
 
 export interface PullRequestCandidate {
-  readonly pr: number; readonly headSha: string; readonly headRefName: string; readonly baseRefName: string;
+  readonly pr: number; readonly prState?: 'open' | 'closed' | 'merged' | 'missing';
+  readonly headSha: string; readonly expectedCurrentHeadSha?: string;
+  readonly headRefName: string; readonly baseRefName: string;
   readonly isCrossRepository: boolean; readonly isDraft: boolean; readonly isRelease: boolean;
   readonly releaseAuthorityVerified?: boolean; readonly releaseVersion?: string;
+  readonly reservationHints?: { readonly branchOnly?: boolean; readonly etaMinutes?: number; readonly workerThreadId?: string; readonly ticketId?: string };
   readonly priority: 'hotfix' | 'normal'; readonly dependsOnPr?: number;
   readonly touchedFiles: readonly string[]; readonly baseModifiedSinceMergeBaseFiles?: readonly string[];
   readonly observedExpectedLandedTreeSha?: string;

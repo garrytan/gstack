@@ -104,29 +104,31 @@ const EXACT_REDACTED_RE = /^<REDACTED(?:-[^>\s]+)?>$/;
 const NON_NL_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g;
 const CTRL_RE = /[\x00-\x1f\x7f]+/g;
 
-// Linear-time shell value matcher: double-quoted (incl. escaped newlines & unclosed),
-// single-quoted (incl. shell '\'' continuation & unclosed), or unquoted word.
+// Linear-time shell value matcher supporting concatenated quoted/unquoted pieces (incl. ""foo, ''foo, unclosed quotes).
 const DQ_STR = String.raw`"(?:\\[\s\S]|[^"\\])*(?:"|$)`;
 const SQ_STR = String.raw`'[^']*(?:'|$)`;
-const UNQUOTED_WORD = String.raw`(?:\\[\s\S]|[^\s'"\\]|'(?![\s,}\]);]|$)[^']*(?:'|$)|"(?![\s,}\]);]|$)(?:\\[\s\S]|[^"\\])*(?:"|$))+`;
-const SHELL_VAL = `(?:${DQ_STR}|${SQ_STR}(?:\\\\'(?:${SQ_STR}|[^\\s'"]*))*|${UNQUOTED_WORD})`;
+const SHELL_ESC_OR_CHAR = String.raw`\\[\s\S]|[^\s'"\\]`;
+const SHELL_VAL = `(?:${DQ_STR}|${SQ_STR}|${SHELL_ESC_OR_CHAR})+`;
 
 const SECRET_FLAG_CORE = '[A-Za-z0-9_-]*(?:token|secret|api[-_]?key|password|passwd|authorization|auth|cookie|bearer|header|pat|key)';
 const SECRET_FLAG_NAME_RE = new RegExp(`^--?${SECRET_FLAG_CORE}$`, 'i');
 const SECRET_FLAG_ASSIGN_RE = new RegExp(`^(--?${SECRET_FLAG_CORE})=(.*)$`, 'is');
 const INLINE_ENV_ASSIGN_RE = /^([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH_?KEY|PRIVATE_?KEY|ACCESS_?KEY|PAT))=(.*)$/is;
 
-const URL_CRED_RE = /([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi;
+// RFC 3986 bounded scheme (O(N) linear scan) + greedy authority up to final '@' so passwords containing '@' never leak.
+const URL_CRED_RE = /([a-z][a-z0-9+.-]{0,31}:\/\/)([^/\s]+)@/gi;
 const JSON_KEY_PAT = '[A-Za-z0-9_.-]*(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token|x-secret|api[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key|password|passwd|cookie|set-cookie|bearer|token|secret|pat)';
 const JSON_SECRET_RE = new RegExp(`(["'])(${JSON_KEY_PAT})\\1(\\s*:\\s*)(${DQ_STR}|${SQ_STR})`, 'gi');
-const ESC_JSON_SECRET_RE = new RegExp(`\\\\"(${JSON_KEY_PAT})\\\\"(\\s*:\\s*)\\\\"(?:\\\\\\\\[\\s\\S]|[^"\\\\])*(?:\\\\"|$)`, 'gi');
-const SHORT_HEADER_FLAG_RE = new RegExp(`(^|[\\s;|&(])(-H)([ \\t]*=[ \\t]*|[ \\t]+|(?=\\S))(${SHELL_VAL})`, 'g');
-const SECRET_FLAG_RE = new RegExp(`(^|[\\s;|&(])(--?${SECRET_FLAG_CORE})([ \\t]*=[ \\t]*|[ \\t]+)(${SHELL_VAL})`, 'gi');
+const ESC_JSON_SECRET_RE = new RegExp(`\\\\"(${JSON_KEY_PAT})\\\\"(\\s*:\\s*)\\\\"(?:\\\\\\\\[\\s\\S]|\\\\[^"\\\\]|[^"\\\\])*(?:\\\\"|$)`, 'gi');
+const HDR_FLAG_VAL = `${SHELL_VAL}(?:(?<=:)[ \\t]+${SHELL_VAL})?`;
+const SHORT_HEADER_FLAG_RE = new RegExp(`(^|[\\s;|&(])(-H)([ \\t]*=[ \\t]*|[ \\t]+|(?=\\S))(${HDR_FLAG_VAL})`, 'g');
+const SECRET_FLAG_RE = new RegExp(`(^|[\\s;|&(])(--?${SECRET_FLAG_CORE})([ \\t]*=[ \\t]*|[ \\t]+)(${HDR_FLAG_VAL})`, 'gi');
 const HDR_NAMES = 'authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token|x-secret|cookie|set-cookie';
 const QUOTED_HEADER_SQ_RE = new RegExp(`'(${HDR_NAMES})([ \\t]*:[ \\t]*)([^'\\r\\n]+)'`, 'gi');
 const QUOTED_HEADER_DQ_RE = new RegExp(`"(${HDR_NAMES})([ \\t]*:[ \\t]*)((?:\\\\[\\s\\S]|[^"\\\\\\r\\n])+)"`, 'gi');
+const HDR_CONT = String.raw`(?:\r?\n[ \t]+[^\r\n]*)*`;
 const HEADER_SECRET_RE = new RegExp(
-  `\\b(${HDR_NAMES})([ \\t]*:[ \\t]*)(?:(?:\\r?\\n[ \\t]*)+(${DQ_STR}|${SQ_STR}|[^\\r\\n]+)|((?:${DQ_STR}|${SQ_STR}|[^\\r\\n'"])+))`,
+  `\\b(${HDR_NAMES})([ \\t]*:[ \\t]*)(?:(?:\\r?\\n[ \\t]*)+(${DQ_STR}|${SQ_STR}|[^\\r\\n]+)${HDR_CONT}|((?:${DQ_STR}|${SQ_STR}|[^\\r\\n'"])+)${HDR_CONT})`,
   'gi',
 );
 const INLINE_ENV_SECRET_RE = new RegExp(
@@ -217,8 +219,8 @@ export function formatRepoCommandsFix(callerFlags: readonly string[], env?: Node
     const raw = rawFiltered[i];
     const norm = raw.replace(NON_NL_CTRL_RE, ' ').trim();
     if (norm === '-H' || SECRET_FLAG_NAME_RE.test(norm)) {
-      sanitized.push(norm);
-      if (i + 1 < rawFiltered.length) { sanitized.push('<REDACTED-ARG>'); i += 1; }
+      sanitized.push(norm, '<REDACTED-ARG>');
+      if (i + 1 < rawFiltered.length) i += 1;
       continue;
     }
     if (/^-H=/s.test(norm)) { sanitized.push('-H=<REDACTED-ARG>'); continue; }

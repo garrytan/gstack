@@ -3,11 +3,11 @@
  * unpooled 2x2 factorial + ci-reuse attribution, writer-rotation lineage verification,
  * and 6-field bounded live-shadow event receipt builder & fail-closed validator.
  */
-import { isTrainFrozen } from './checks';
-import { isValidNonZeroSha40 } from './crypto';
+import { isCanonicalRepoPath, isTrainFrozen } from './checks';
+import { isStrictUtcIso, isValidNonZeroSha40 } from './crypto';
 import {
   CALIBRATED_CI_REUSE_HIT_RUNNER_MIN, CI_REUSE_STATUSES, COST_RATIO_CEILING,
-  SHADOW_PREDICTED_OUTCOMES, SHADOW_SPEC_OUTCOMES,
+  SHADOW_PREDICTED_OUTCOMES, SHADOW_SPEC_OUTCOMES, STAGE2_MAX_SHADOW_DEPTH,
   type CiReuseMissedReason, type CiReuseStatus, type LiveShadowEventReceipt, type MergeMethod,
   type RollingSlotRecord, type ShadowDepth, type ShadowPredictedOutcome, type ShadowSpecOutcome,
   type TrainConfig, type TrainDepth, type TrainState, type WriterLineage, type WriterLineageEpoch,
@@ -21,37 +21,41 @@ export interface RollingMetrics {
   readonly wastedComputeCapBreached: boolean; readonly effectiveCapBreached: boolean;
 }
 
-/** Computes rolling window metrics with sampleFloor=3 cold-start protection. */
+/** Computes rolling window metrics with sampleFloor=3 cold-start protection (fail-closed on NaN/negative inputs). */
 export function computeRollingMetrics(window: readonly RollingSlotRecord[], config: TrainConfig): RollingMetrics {
-  const slice = window.slice(-config.rollingWindowSize);
+  const slice = config.rollingWindowSize > 0 ? window.slice(-config.rollingWindowSize) : [];
   let landedCount = 0, churnInvalidatedCount = 0, evictedCount = 0, unknownCount = 0, landedCiMinutes = 0, wastedSpecCiMinutes = 0;
+  let invalidMinutesSeen = false;
   for (const rec of slice) {
-    if (rec.kind === 'landed') { landedCount += 1; landedCiMinutes += rec.mergedChecksMinutes; }
-    else if (rec.kind === 'invalidated_churn') { churnInvalidatedCount += 1; wastedSpecCiMinutes += rec.mergedChecksMinutes; }
-    else if (rec.kind === 'evicted_failed' || rec.kind === 'evicted_conflict') { evictedCount += 1; wastedSpecCiMinutes += rec.mergedChecksMinutes; }
-    else if (rec.kind === 'spec_unknown') { unknownCount += 1; wastedSpecCiMinutes += rec.mergedChecksMinutes; }
-    else if (rec.kind === 'invalidated_author') wastedSpecCiMinutes += rec.mergedChecksMinutes;
+    const mins = rec.mergedChecksMinutes;
+    if (typeof mins !== 'number' || !Number.isFinite(mins) || mins < 0) { invalidMinutesSeen = true; continue; }
+    if (rec.kind === 'landed') { landedCount += 1; landedCiMinutes += mins; }
+    else if (rec.kind === 'invalidated_churn') { churnInvalidatedCount += 1; wastedSpecCiMinutes += mins; }
+    else if (rec.kind === 'evicted_failed' || rec.kind === 'evicted_conflict') { evictedCount += 1; wastedSpecCiMinutes += mins; }
+    else if (rec.kind === 'spec_unknown') { unknownCount += 1; wastedSpecCiMinutes += mins; }
+    else if (rec.kind === 'invalidated_author') wastedSpecCiMinutes += mins;
   }
   const totalEvents = slice.length;
   const churnRate = totalEvents === 0 ? 0 : (churnInvalidatedCount + evictedCount) / totalEvents;
   const belowFloor = landedCount < config.sampleFloor || landedCiMinutes <= 0;
   const wastedComputeRatio = belowFloor ? null : wastedSpecCiMinutes / landedCiMinutes;
-  const coldStartWasteCapBreached = belowFloor && wastedSpecCiMinutes > config.coldStartWasteSafetyCapMin;
-  const wastedComputeCapBreached = wastedComputeRatio !== null && wastedComputeRatio > config.wastedComputeCapRatio;
+  const coldStartWasteCapBreached = invalidMinutesSeen || (belowFloor && wastedSpecCiMinutes > config.coldStartWasteSafetyCapMin);
+  const wastedComputeCapBreached = invalidMinutesSeen || (wastedComputeRatio !== null && wastedComputeRatio > config.wastedComputeCapRatio);
   return {
     windowSize: config.rollingWindowSize, totalEvents, landedCount, churnInvalidatedCount, evictedCount, unknownCount, churnRate,
     landedCiMinutes: Number(landedCiMinutes.toFixed(2)), wastedSpecCiMinutes: Number(wastedSpecCiMinutes.toFixed(2)),
     wastedComputeRatio: wastedComputeRatio === null ? null : Number(wastedComputeRatio.toFixed(4)),
-    coldStartWasteCapBreached, wastedComputeCapBreached, effectiveCapBreached: wastedComputeCapBreached || coldStartWasteCapBreached,
+    coldStartWasteCapBreached, wastedComputeCapBreached, effectiveCapBreached: invalidMinutesSeen || wastedComputeCapBreached || coldStartWasteCapBreached,
   };
 }
 
-/** Evaluates next effective depth, throttle reason, and sustained-breach halt (fail-closed when frozen). */
+/** Evaluates next effective depth, throttle reason, and sustained-breach halt (fail-closed when frozen or over cap). */
 export function evaluateDepthController(state: TrainState): {
   readonly nextDepth: TrainDepth; readonly reason: string | null; readonly metrics: RollingMetrics; readonly shouldHaltSustained: boolean;
 } {
   const metrics = computeRollingMetrics(state.rollingWindow, state.config);
-  const maxD = state.config.configuredMaxDepth, current = state.effectiveDepth;
+  const maxD = (state.config.shadowOnly ? Math.min(state.config.configuredMaxDepth, STAGE2_MAX_SHADOW_DEPTH) : state.config.configuredMaxDepth) as TrainDepth;
+  const current = Math.max(1, Math.min(state.effectiveDepth, maxD)) as TrainDepth;
   if (isTrainFrozen(state)) return { nextDepth: 1, reason: 'train_frozen', metrics, shouldHaltSustained: false };
   if (state.halted || state.identityUncertain || !state.config.trainEnabled) return { nextDepth: 1, reason: 'halted_or_disabled', metrics, shouldHaltSustained: false };
   const shouldHaltSustained = metrics.effectiveCapBreached && state.sustainedComputeBreachSlots >= state.config.sustainedComputeBreachLimit;
@@ -66,7 +70,7 @@ export function evaluateDepthController(state: TrainState): {
   if (current < maxD && state.consecutiveCleanLandings >= state.config.cleanLandingsToRecover) {
     return { nextDepth: Math.min(maxD, current + 1) as TrainDepth, reason: 'clean_landings_recovery', metrics, shouldHaltSustained: false };
   }
-  return { nextDepth: current, reason: null, metrics, shouldHaltSustained: false };
+  return { nextDepth: current, reason: current < state.effectiveDepth ? 'depth_clamped_to_cap' : null, metrics, shouldHaltSustained: false };
 }
 
 export interface CostAttributionRow {
@@ -190,23 +194,12 @@ const VALID_CI_REUSE_STATUS = new Set<string>(CI_REUSE_STATUSES);
 const VALID_SERIAL_ACTIONS = new Set<string>(['merged', 'held', 'deferred', 'not_yet_observed']);
 const VALID_PREDICTED = new Set<string>(SHADOW_PREDICTED_OUTCOMES);
 const VALID_SPEC_OUTCOMES = new Set<string>(SHADOW_SPEC_OUTCOMES);
-const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?Z$/;
 const WRITER_CODE_RE = /^[A-Z][A-Z0-9]{1,15}-\d+$/;
 const HEX_PREFIX_RE = /^[0-9a-f]{12,64}$/i;
 const HEX_FULL_64_RE = /^[0-9a-f]{64}$/i;
 const PLACEHOLDER_HEX = ['0123456789ab', '1234567890ab', 'deadbeef0000', 'cafebabe0000', 'abcdef012345'];
 const FORBIDDEN_LIVE_SOURCES = new Set(['simulated_counterfactual', 'observed_historical', 'historical_replay', 'replay_sim', 'counterfactual_backfill', 'synthetic_replay', 'offline_replay', 'stage1_historical_replay', 'stage1_fault_injection']);
-
-function isValidUtcIso(v: unknown): v is string {
-  if (typeof v !== 'string') return false;
-  const m = v.match(UTC_ISO_RE);
-  if (!m) return false;
-  const ms = Date.parse(v);
-  if (!Number.isFinite(ms)) return false;
-  const d = new Date(ms);
-  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() + 1 === Number(m[2]) && d.getUTCDate() === Number(m[3])
-    && d.getUTCHours() === Number(m[4]) && d.getUTCMinutes() === Number(m[5]) && d.getUTCSeconds() === Number(m[6]);
-}
+const isValidUtcIso = isStrictUtcIso;
 
 function isValidReceiptHex(v: unknown, full64: boolean): boolean {
   if (typeof v !== 'string') return false;
@@ -219,7 +212,10 @@ export function validateWriterLineage(raw: unknown): { readonly ok: boolean; rea
   const errors: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, errors: ['writer_lineage must be an object'], epochs: [] };
   const lin = raw as Record<string, unknown>;
-  if (!Array.isArray(lin.epochs) || lin.epochs.length === 0) return { ok: false, errors: ['writer_lineage.epochs must be non-empty'], epochs: [] };
+  if (lin.schema_version !== '1.0.0') errors.push('writer_lineage.schema_version must be 1.0.0');
+  if (typeof lin.repository !== 'string' || !lin.repository.trim() || !lin.repository.includes('/')) errors.push('writer_lineage.repository invalid');
+  if (typeof lin.ruleset_id !== 'number' || !Number.isInteger(lin.ruleset_id) || lin.ruleset_id < 1) errors.push('writer_lineage.ruleset_id invalid');
+  if (!Array.isArray(lin.epochs) || lin.epochs.length === 0) return { ok: false, errors: [...errors, 'writer_lineage.epochs must be non-empty'], epochs: [] };
   const epochs: WriterLineageEpoch[] = [], seenThreads = new Set<string>(), seenIssues = new Set<string>(), activeIdx: number[] = [];
   let prevLane = 0;
 
@@ -248,7 +244,7 @@ export function validateWriterLineage(raw: unknown): { readonly ok: boolean; rea
     if (prev.status !== 'retired') errors.push(`predecessor epochs[${i - 1}] must be retired`);
     if (isValidUtcIso(prev.retired_at_utc) && isValidUtcIso(curr.active_from_utc) && Date.parse(prev.retired_at_utc) > Date.parse(curr.active_from_utc)) errors.push(`overlapping writer window between lane ${prev.lane_number} and ${curr.lane_number}`);
     if (curr.predecessor_thread !== prev.thread || curr.predecessor_issue !== prev.issue) errors.push(`broken predecessor chain at epochs[${i}]`);
-    if (typeof curr.handoff_receipt_file !== 'string' || !curr.handoff_receipt_file.trim().endsWith('.json') || curr.handoff_receipt_file.trim().length < 6) errors.push(`invalid handoff_receipt_file at epochs[${i}]`);
+    if (typeof curr.handoff_receipt_file !== 'string' || !isCanonicalRepoPath(curr.handoff_receipt_file) || !curr.handoff_receipt_file.endsWith('.json') || curr.handoff_receipt_file.length < 6) errors.push(`invalid handoff_receipt_file at epochs[${i}]`);
     const full = curr.handoff_receipt_sha256, pref = curr.handoff_receipt_sha256_prefix;
     if (full === undefined && pref === undefined) errors.push(`missing handoff receipt sha256 at epochs[${i}]`);
     if (full !== undefined && !isValidReceiptHex(full, true)) errors.push(`invalid handoff_receipt_sha256 at epochs[${i}]`);
@@ -293,10 +289,14 @@ export function buildLiveShadowEventReceipt(params: {
   readonly divergenceClassification: LiveShadowEventReceipt['divergence_classification'];
   readonly writerLineage?: WriterLineage; readonly programId?: string; readonly issue?: string;
 }): LiveShadowEventReceipt {
-  const total = r2(params.prRequiredRunnerMin + params.prRetryRunnerMin + params.speculativeUsefulRunnerMin + params.speculativeDiscardedRunnerMin + params.postMergeMasterRunnerMin);
-  const avoidable = params.avoidablePostMergeRecomputeRunnerMin ?? (params.ciReuseStatus === 'miss' ? r2(Math.max(0, params.postMergeMasterRunnerMin - CALIBRATED_CI_REUSE_HIT_RUNNER_MIN)) : 0);
+  const prReq = r2(params.prRequiredRunnerMin), prRetry = r2(params.prRetryRunnerMin);
+  const specUseful = r2(params.speculativeUsefulRunnerMin), specDiscarded = r2(params.speculativeDiscardedRunnerMin);
+  const postMerge = r2(params.postMergeMasterRunnerMin);
+  const total = r2(prReq + prRetry + specUseful + specDiscarded + postMerge);
+  const avoidable = params.avoidablePostMergeRecomputeRunnerMin ?? (params.ciReuseStatus === 'miss' ? r2(Math.max(0, postMerge - CALIBRATED_CI_REUSE_HIT_RUNNER_MIN)) : 0);
   const linCheck = params.writerLineage ? validateWriterLineage(params.writerLineage) : null;
-  const auth = linCheck?.ok ? authorizeWriterAtTimestamp(linCheck.epochs, params.soleProtectedWriter, params.writerIssue, params.observedAtUtc) : null;
+  const authTs = isValidUtcIso(params.decidedAtUtc) ? params.decidedAtUtc : params.observedAtUtc;
+  const auth = linCheck?.ok ? authorizeWriterAtTimestamp(linCheck.epochs, params.soleProtectedWriter, params.writerIssue, authTs) : null;
   const matched = auth?.ok ? auth.epoch : undefined;
   return {
     schema_version: '2.0.0', receipt_type: 'FIRST_OBSERVED_LIVE_EVENT_RECEIPT',
@@ -307,9 +307,9 @@ export function buildLiveShadowEventReceipt(params: {
     observed_runner_consumption: {
       job_id_deduped: params.jobIdDeduped ?? true, unique_job_ids: params.uniqueJobIds,
       duplicate_job_ids_deduped: params.duplicateJobIdsDeduped ?? 0, duplicate_runner_minutes_removed: r2(params.duplicateRunnerMinutesRemoved ?? 0),
-      total_inclusive_runner_min: total, pr_required_runner_min: r2(params.prRequiredRunnerMin), pr_retry_runner_min: r2(params.prRetryRunnerMin),
-      speculative_useful_runner_min: r2(params.speculativeUsefulRunnerMin), speculative_discarded_runner_min: r2(params.speculativeDiscardedRunnerMin),
-      post_merge_master_runner_min: r2(params.postMergeMasterRunnerMin), ci_reuse_status: params.ciReuseStatus,
+      total_inclusive_runner_min: total, pr_required_runner_min: prReq, pr_retry_runner_min: prRetry,
+      speculative_useful_runner_min: specUseful, speculative_discarded_runner_min: specDiscarded,
+      post_merge_master_runner_min: postMerge, ci_reuse_status: params.ciReuseStatus,
       ci_reuse_missed_reason: params.ciReuseStatus === 'hit' ? null : params.ciReuseMissedReason, avoidable_post_merge_recompute_runner_min: r2(avoidable),
     },
     serial_decision: {
@@ -372,6 +372,37 @@ function validateRunnerConsumption(rc: unknown, errors: string[]): void {
   else if (c.ci_reuse_status === 'hit' && c.ci_reuse_missed_reason !== undefined && c.ci_reuse_missed_reason !== null) errors.push('observed_runner_consumption.ci_reuse_missed_reason must be null or omitted when ci_reuse_status=hit');
 }
 
+function resolveReceiptLineage(
+  r: Record<string, unknown>, options: { readonly writerLineage?: WriterLineage; readonly defaultLineage?: WriterLineage }, errors: string[],
+): readonly WriterLineageEpoch[] | null {
+  const trustedRaw = options.writerLineage ?? options.defaultLineage;
+  const trusted = trustedRaw !== undefined ? validateWriterLineage(trustedRaw) : null;
+  if (trusted && !trusted.ok) errors.push(...trusted.errors.map((e) => `trusted_lineage:${e}`));
+  const inlineRaw = r.writer_lineage;
+  const inline = inlineRaw !== undefined ? validateWriterLineage(inlineRaw) : null;
+  if (inline && !inline.ok) errors.push(...inline.errors.map((e) => `inline_lineage:${e}`));
+  if (inline?.ok) {
+    const inlineObj = inlineRaw as Record<string, unknown>;
+    if (typeof r.repository === 'string' && typeof inlineObj.repository === 'string' && inlineObj.repository.toLowerCase() !== r.repository.toLowerCase()) {
+      errors.push('inline_lineage:repository disagrees with receipt repository');
+    }
+    if (trusted?.ok && trustedRaw) {
+      if (inlineObj.repository !== trustedRaw.repository || inlineObj.ruleset_id !== trustedRaw.ruleset_id) {
+        errors.push('inline_lineage:repository or ruleset_id disagrees with trusted lineage');
+      }
+      const anchorOk = inline.epochs.length >= trusted.epochs.length && trusted.epochs.every((te, idx) => {
+        const ie = inline.epochs[idx];
+        return ie.lane_number === te.lane_number && ie.thread === te.thread && ie.issue === te.issue && ie.active_from_utc === te.active_from_utc
+          && (te.retired_at_utc === null ? true : ie.retired_at_utc === te.retired_at_utc);
+      });
+      if (!anchorOk) { errors.push('inline_lineage:does not extend trusted anchor lineage'); return trusted.epochs; }
+      return inline.epochs;
+    }
+    return inline.epochs;
+  }
+  return trusted?.ok ? trusted.epochs : null;
+}
+
 /** Fail-closed validator for all 6 mandatory fields, zero-authority proof, anti-substitution, and writer lineage. */
 export function validateLiveShadowEventReceipt(
   raw: unknown, options: { readonly writerLineage?: WriterLineage; readonly defaultLineage?: WriterLineage } = {},
@@ -380,20 +411,26 @@ export function validateLiveShadowEventReceipt(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, errors: ['receipt must be a JSON object'] };
   const r = raw as Record<string, unknown>;
   checkNoSubstitutedSimulation(r, errors);
-  const rawLin = options.writerLineage ?? r.writer_lineage ?? options.defaultLineage;
-  const linResult = rawLin !== undefined ? validateWriterLineage(rawLin) : null;
-  if (linResult && !linResult.ok) errors.push(...linResult.errors);
+  if (r.schema_version !== '2.0.0') errors.push('schema_version must be 2.0.0');
+  if (r.epistemic_class !== 'BOUNDED_LIVE_SHADOW') errors.push('epistemic_class must be BOUNDED_LIVE_SHADOW');
+  if (typeof r.repository !== 'string' || !r.repository.trim() || !r.repository.includes('/')) errors.push('repository invalid');
+  if (typeof r.pr_number !== 'number' || !Number.isInteger(r.pr_number) || r.pr_number < 1) errors.push('pr_number invalid');
+  if (r.flake_regime !== 'existing_flake' && r.flake_regime !== 'improved_flake') errors.push('flake_regime invalid');
+  if (!isValidUtcIso(r.observed_at_utc)) errors.push('observed_at_utc missing or invalid');
+  const epochs = resolveReceiptLineage(r, options, errors);
   const depth = r.actual_speculative_depth;
   if (depth !== 1 && depth !== 2) errors.push('actual_speculative_depth must be 1 or 2');
-  if (r.observed_at_utc !== undefined && !isValidUtcIso(r.observed_at_utc)) errors.push('observed_at_utc invalid');
   validateRunnerConsumption(r.observed_runner_consumption, errors);
 
   const sd = r.serial_decision as Record<string, unknown> | undefined;
+  const authTs = sd && isValidUtcIso(sd.decided_at_utc) ? sd.decided_at_utc : (isValidUtcIso(r.observed_at_utc) ? r.observed_at_utc : '');
   if (!sd || typeof sd !== 'object' || Array.isArray(sd)) errors.push('serial_decision missing');
   else {
     if (typeof sd.sole_protected_writer !== 'string' || !sd.sole_protected_writer.trim()) errors.push('serial_decision.sole_protected_writer missing');
     const issueId = typeof sd.writer_issue === 'string' && sd.writer_issue.trim() ? sd.writer_issue : (typeof sd.writer_id === 'string' ? sd.writer_id : '');
     if (!issueId.trim()) errors.push('serial_decision.writer_id missing');
+    if (sd.paired_serial_observation_present !== true) errors.push('serial_decision.paired_serial_observation_present must be true');
+    if (typeof sd.landed !== 'boolean') errors.push('serial_decision.landed must be boolean');
     if (sd.action !== undefined && (typeof sd.action !== 'string' || !VALID_SERIAL_ACTIONS.has(sd.action))) errors.push('serial_decision.action invalid');
     if (typeof sd.actual_outcome !== 'string' || !sd.actual_outcome.trim()) errors.push('serial_decision.actual_outcome missing');
     if (sd.merge_method !== undefined && sd.merge_method !== 'merge' && sd.merge_method !== 'squash') errors.push('serial_decision.merge_method invalid');
@@ -405,8 +442,8 @@ export function validateLiveShadowEventReceipt(
     if (sd.landed_commit_sha !== undefined && (needSha ? !isValidNonZeroSha40(sd.landed_commit_sha) : (sd.landed_commit_sha !== null && !isValidNonZeroSha40(sd.landed_commit_sha)))) {
       errors.push('serial_decision.landed_commit_sha invalid');
     }
-    if (linResult?.ok && typeof sd.sole_protected_writer === 'string' && issueId) {
-      const auth = authorizeWriterAtTimestamp(linResult.epochs, sd.sole_protected_writer, issueId, isValidUtcIso(sd.decided_at_utc) ? sd.decided_at_utc : (isValidUtcIso(r.observed_at_utc) ? r.observed_at_utc : ''));
+    if (epochs && typeof sd.sole_protected_writer === 'string' && issueId) {
+      const auth = authorizeWriterAtTimestamp(epochs, sd.sole_protected_writer, issueId, authTs);
       if (!auth.ok) errors.push(`serial_decision:${auth.error}`);
     }
   }
@@ -427,6 +464,12 @@ export function validateLiveShadowEventReceipt(
   }
   if (r.divergence_classification === 'unsafe_divergence') errors.push('divergence_classification unsafe_divergence triggers immediate stop/rollback');
   else if (r.divergence_classification !== 'exact_match' && r.divergence_classification !== 'safe_conservative_mismatch') errors.push('divergence_classification invalid');
+  else if (r.divergence_classification === 'exact_match' && sd?.landed === true) {
+    if (!isValidNonZeroSha40(sd.actual_landed_tree_sha) || !isValidNonZeroSha40(sr?.expected_squash_tree_sha)
+      || sd.actual_landed_tree_sha.toLowerCase() !== sr.expected_squash_tree_sha.toLowerCase()) {
+      errors.push('divergence_classification exact_match conflicts with actual_landed_tree_sha != expected_squash_tree_sha');
+    }
+  }
   if (r.zero_shadow_merge_authority_confirmed !== true) errors.push('zero_shadow_merge_authority_confirmed must be true');
   const proof = r.zero_shadow_merge_authority_proof as Record<string, unknown> | undefined;
   if (!proof || typeof proof !== 'object' || Array.isArray(proof)) errors.push('zero_shadow_merge_authority_proof missing');
@@ -445,8 +488,8 @@ export function validateLiveShadowEventReceipt(
       if (sdIssue && sdIssue !== proof.sole_protected_writer_issue) {
         errors.push('zero_shadow_merge_authority_proof.sole_protected_writer_issue disagrees with serial_decision');
       }
-      if (linResult?.ok) {
-        const auth = authorizeWriterAtTimestamp(linResult.epochs, proof.sole_protected_writer, proof.sole_protected_writer_issue, isValidUtcIso(r.observed_at_utc) ? r.observed_at_utc : (sd && isValidUtcIso(sd.decided_at_utc) ? sd.decided_at_utc : ''));
+      if (epochs) {
+        const auth = authorizeWriterAtTimestamp(epochs, proof.sole_protected_writer, proof.sole_protected_writer_issue, authTs);
         if (!auth.ok) errors.push(`zero_shadow_merge_authority_proof:${auth.error}`);
       }
     }

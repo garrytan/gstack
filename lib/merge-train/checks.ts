@@ -4,7 +4,7 @@
  * and 6-tuple cryptographic binding verification.
  */
 import {
-  computeRequiredChecksDigest, isValidNonZeroSha40, isValidSha40, isValidSha256Hex, selectLatestCheckRunsByName,
+  computeRequiredChecksDigest, isStrictUtcIso, isValidNonZeroSha40, isValidSha256Hex, selectLatestCheckRunsByName,
 } from './crypto';
 import type {
   AdmissionResult, AncestorBinding, BindingVerificationResult, CheckStatusRecord, MergeMethod,
@@ -140,12 +140,12 @@ export function validateFreezeRecord(
   if (r.merged !== undefined && (!Array.isArray(r.merged) || !r.merged.every((m) => typeof m === 'string'))) return { ok: false, cause: 'freeze_record merged invalid' };
   if (r.unmerged !== undefined && (!Array.isArray(r.unmerged) || !r.unmerged.every((u) => u && typeof u === 'object' && typeof (u as Record<string, unknown>).pr === 'string' && typeof (u as Record<string, unknown>).head === 'string'))) return { ok: false, cause: 'freeze_record unmerged invalid' };
   const main = r.main as Record<string, unknown> | undefined;
-  if (!main || typeof main !== 'object' || Array.isArray(main) || !isValidSha40(main.sha)) return { ok: false, cause: 'freeze_record main.sha invalid' };
-  if (main.tree !== undefined && !isValidSha40(main.tree)) return { ok: false, cause: 'freeze_record main.tree invalid' };
+  if (!main || typeof main !== 'object' || Array.isArray(main) || !isValidNonZeroSha40(main.sha)) return { ok: false, cause: 'freeze_record main.sha invalid' };
+  if (main.tree !== undefined && !isValidNonZeroSha40(main.tree)) return { ok: false, cause: 'freeze_record main.tree invalid' };
   if (!('cleared_at' in r)) return { ok: false, cause: 'freeze_record cleared_at missing (fail closed)' };
   if (r.cleared_at === null) return { ok: true, active: true, record: raw as SharedFreezeRecord };
-  if (typeof r.cleared_at !== 'string' || !r.cleared_at.trim() || Number.isNaN(Date.parse(r.cleared_at))) {
-    return { ok: false, cause: 'freeze_record cleared_at must be null or a valid ISO timestamp string' };
+  if (!isStrictUtcIso(r.cleared_at)) {
+    return { ok: false, cause: 'freeze_record cleared_at must be null or a valid UTC ISO-8601 timestamp string' };
   }
   if (typeof r.cleared_by !== 'string' || !r.cleared_by.trim()) return { ok: false, cause: 'freeze_record cleared_by required when cleared_at is set' };
   return { ok: true, active: false, record: raw as SharedFreezeRecord };
@@ -170,6 +170,7 @@ export function collectPaginatedCheckRuns(
   readonly joblessFailedWorkflowRuns: number; readonly paginationComplete: boolean;
 } {
   let totalRawRuns = 0, filteredPostMergeClosedRuns = 0, filteredWrongHeadRuns = 0, joblessFailedWorkflowRuns = 0, declaredTotal = 0;
+  let invalidPageMeta = false, hasAnonymousRun = false;
   const eligible: CheckStatusRecord[] = [], uniqueKeys = new Set<string>(), seenPages = new Set<number>();
   const normHead = options.expectedHeadSha?.toLowerCase();
   const NON_FAILURE_WF = new Set(['success', 'skipped', 'neutral', 'pending']);
@@ -179,14 +180,18 @@ export function collectPaginatedCheckRuns(
     }
   }
   for (const p of pages) {
+    if (!Number.isInteger(p.page) || p.page < 1 || !Number.isInteger(p.totalCount) || p.totalCount < 0) invalidPageMeta = true;
     seenPages.add(p.page);
-    declaredTotal = Math.max(declaredTotal, p.totalCount);
+    if (Number.isInteger(p.totalCount) && p.totalCount >= 0) declaredTotal = Math.max(declaredTotal, p.totalCount);
     for (let idx = 0; idx < p.checkRuns.length; idx++) {
       const run = p.checkRuns[idx];
       totalRawRuns += 1;
-      uniqueKeys.add(run.checkRunId !== undefined
-        ? `id:${run.checkRunId}`
-        : `anon:${p.page}:${idx}:${run.name}:${run.startedAtMs ?? 0}:${run.completedAtMs ?? 0}:${run.conclusion}`);
+      if (run.checkRunId !== undefined && Number.isInteger(run.checkRunId)) {
+        uniqueKeys.add(`id:${run.checkRunId}`);
+      } else {
+        hasAnonymousRun = true;
+        uniqueKeys.add(`anon:${run.name}:${run.integrationId}:${run.headSha?.toLowerCase() ?? ''}:${run.startedAtMs ?? ''}:${run.completedAtMs ?? ''}:${run.conclusion}`);
+      }
       const joinedSuite = run.checkSuiteId !== undefined ? options.workflowRunsBySuiteId?.get(run.checkSuiteId) : undefined;
       if (run.triggerEvent === 'closed' || joinedSuite?.event === 'closed'
         || (options.mergedAtMs !== undefined && run.startedAtMs !== undefined && run.startedAtMs > options.mergedAtMs)) {
@@ -198,12 +203,14 @@ export function collectPaginatedCheckRuns(
       eligible.push(run);
     }
   }
-  let pagesContiguous = pages.length > 0 && seenPages.size === pages.length;
+  let pagesContiguous = !invalidPageMeta && pages.length > 0 && seenPages.size === pages.length;
   for (let pNum = 1; pagesContiguous && pNum <= pages.length; pNum++) if (!seenPages.has(pNum)) pagesContiguous = false;
+  const anonMultiPageUncertain = pages.length > 1 && hasAnonymousRun;
   return {
     checks: [...selectLatestCheckRunsByName(eligible, options.expectedHeadSha).values()], totalRawRuns,
     uniqueRunsCount: uniqueKeys.size, pagesProcessed: pages.length, filteredPostMergeClosedRuns,
-    filteredWrongHeadRuns, joblessFailedWorkflowRuns, paginationComplete: pagesContiguous && uniqueKeys.size >= declaredTotal,
+    filteredWrongHeadRuns, joblessFailedWorkflowRuns,
+    paginationComplete: pagesContiguous && !anonMultiPageUncertain && uniqueKeys.size >= declaredTotal,
   };
 }
 
@@ -247,25 +254,46 @@ export function hasNoMergeOrBinaryOverlap(prFiles: readonly string[], activePref
 const findProtectedControlFile = (files: readonly string[], policy: RepoPolicy): string | undefined =>
   files.find((f) => f === '.gitattributes' || f.endsWith('/.gitattributes') || policy.protectedControlPrefixes.some((p) => f === p || f.startsWith(p)));
 
+const isValidZeroCount = (v: number | undefined): boolean => v === undefined || (Number.isInteger(v) && v === 0);
+
+/** Fail-closed PR-required slot eligibility gate: only an open non-draft PR at current head with prerequisites met qualifies. */
+export function isEligibleForTrainSlot(
+  pr: Partial<PullRequestCandidate> | null | undefined, policy: RepoPolicy,
+): { readonly eligible: boolean; readonly code?: TrainErrorCode; readonly reason?: string } {
+  const no = (code: TrainErrorCode, reason: string) => ({ eligible: false, code, reason });
+  if (!pr || typeof pr !== 'object') return no('TRAIN_ADMISSION_REFUSED', 'missing_pr_candidate');
+  if (pr.reservationHints?.branchOnly === true) return no('TRAIN_ADMISSION_REFUSED', 'branch_or_hint_cannot_reserve_slot');
+  if (typeof pr.pr !== 'number' || !Number.isInteger(pr.pr) || pr.pr <= 0) return no('TRAIN_ADMISSION_REFUSED', 'no_open_pr_number');
+  if (pr.prState !== undefined && pr.prState !== 'open') return no('TRAIN_ADMISSION_REFUSED', `pr_not_open:${pr.prState}`);
+  if (!isValidNonZeroSha40(pr.headSha)) return no('TRAIN_BINDING_MISMATCH', 'invalid_candidate_head_sha');
+  if (pr.expectedCurrentHeadSha !== undefined) {
+    if (!isValidNonZeroSha40(pr.expectedCurrentHeadSha) || pr.expectedCurrentHeadSha.toLowerCase() !== pr.headSha.toLowerCase()) {
+      return no('TRAIN_BINDING_MISMATCH', 'stale_head_sha_mismatch');
+    }
+  }
+  if (pr.isCrossRepository) return no('TRAIN_ADMISSION_REFUSED', 'fork_pr_blocked: cross-repository PR cannot enter speculative train');
+  if (pr.baseRefName !== policy.targetBranch) return no('TRAIN_ADMISSION_REFUSED', `retargeted_base_blocked: base ${pr.baseRefName ?? 'missing'} != ${policy.targetBranch}`);
+  if (pr.isDraft) return no('TRAIN_ADMISSION_REFUSED', 'draft_pr_not_eligible');
+  if (!pr.hasPinAcceptance || !pr.hasLandPlan || !pr.reviewApproved) return no('TRAIN_ADMISSION_REFUSED', 'missing_pin_plan_or_review_acceptance');
+  if (!isValidZeroCount(pr.openReviewFindingsCount)) return no('TRAIN_ADMISSION_REFUSED', `open_review_findings_nonzero:${pr.openReviewFindingsCount}`);
+  return { eligible: true };
+}
+
 /** Fail-closed admission security gate evaluated before speculative execution. */
 export function evaluateAdmission(pr: PullRequestCandidate, state: TrainState, activePrefixFiles: readonly string[]): AdmissionResult {
   const policy = state.policy;
   const deny = (mode: 'refused' | 'serial_fallback', code: TrainErrorCode, reason: string): AdmissionResult => ({ admitted: false, mode, code, reason });
-  if (!isValidNonZeroSha40(pr.headSha)) return deny('refused', 'TRAIN_BINDING_MISMATCH', 'invalid_candidate_head_sha');
-  if (pr.isCrossRepository) return deny('refused', 'TRAIN_ADMISSION_REFUSED', 'fork_pr_blocked: cross-repository PR cannot enter speculative train');
-  if (pr.baseRefName !== policy.targetBranch) return deny('refused', 'TRAIN_ADMISSION_REFUSED', `retargeted_base_blocked: base ${pr.baseRefName} != ${policy.targetBranch}`);
-  if (pr.isDraft) return deny('refused', 'TRAIN_ADMISSION_REFUSED', 'draft_pr_not_eligible');
-  if (!pr.hasPinAcceptance || !pr.hasLandPlan || !pr.reviewApproved || (pr.openReviewFindingsCount ?? 0) > 0) {
-    return deny('refused', 'TRAIN_ADMISSION_REFUSED', (pr.openReviewFindingsCount ?? 0) > 0 ? `open_review_findings_nonzero:${pr.openReviewFindingsCount}` : 'missing_pin_plan_or_review_acceptance');
-  }
+  const elig = isEligibleForTrainSlot(pr, policy);
+  if (!elig.eligible) return deny('refused', elig.code!, elig.reason!);
   if (!isValidSha256Hex(state.currentWorkflowEnvDigest) || !isValidSha256Hex(pr.workflowEnvDigest)) return deny('refused', 'TRAIN_BINDING_MISMATCH', 'workflow_env_digest_invalid');
   if (pr.workflowEnvDigest.toLowerCase() !== state.currentWorkflowEnvDigest.toLowerCase()) {
     return deny('refused', 'TRAIN_BINDING_MISMATCH', `workflow_env_digest_mismatch:${pr.workflowEnvDigest}!=${state.currentWorkflowEnvDigest}`);
   }
-  if (pr.touchedFiles.length === 0) return deny('refused', 'TRAIN_ADMISSION_REFUSED', 'empty_touched_files_fail_closed');
+  if (!Array.isArray(pr.touchedFiles) || pr.touchedFiles.length === 0) return deny('refused', 'TRAIN_ADMISSION_REFUSED', 'empty_touched_files_fail_closed');
   const badPath = pr.touchedFiles.find((f) => !isCanonicalRepoPath(f));
   if (badPath !== undefined) return deny('serial_fallback', 'TRAIN_ADMISSION_REFUSED', `non_canonical_path:${badPath}`);
-  const banned = state.evictionBans.find((b) => b.pr === pr.pr && b.headSha === pr.headSha && b.baseSha === state.currentBaseSha);
+  const normHead = pr.headSha.toLowerCase(), normBase = state.currentBaseSha.toLowerCase();
+  const banned = state.evictionBans.find((b) => b.pr === pr.pr && b.headSha.toLowerCase() === normHead && b.baseSha.toLowerCase() === normBase);
   if (banned) return deny('refused', 'TRAIN_ADMISSION_REFUSED', `eviction_cooldown_ban:${banned.reason}`);
   const rel = isReleasePr(pr, policy);
   if (!rel) {
@@ -278,7 +306,7 @@ export function evaluateAdmission(pr: PullRequestCandidate, state: TrainState, a
   const noMergeOverlap = hasNoMergeOrBinaryOverlap(pr.touchedFiles, [...activePrefixFiles, ...(pr.baseModifiedSinceMergeBaseFiles ?? [])], policy);
   if (noMergeOverlap) return deny('serial_fallback', 'TRAIN_ADMISSION_REFUSED', `gitattributes_nomerge_overlap:${noMergeOverlap}`);
   if (pr.paginationComplete === false) return deny('refused', 'TRAIN_IDENTITY_UNCERTAIN', 'check_runs_pagination_incomplete:fail_closed');
-  if ((pr.joblessFailedWorkflowRuns ?? 0) > 0) return deny('refused', 'TRAIN_REQUIRED_CHECK_MISSING', `jobless_failed_workflow_runs_nonzero:${pr.joblessFailedWorkflowRuns}`);
+  if (!isValidZeroCount(pr.joblessFailedWorkflowRuns)) return deny('refused', 'TRAIN_REQUIRED_CHECK_MISSING', `jobless_failed_workflow_runs_nonzero:${pr.joblessFailedWorkflowRuns}`);
   const checks = validateRequiredHeadChecks(policy, pr.requiredChecks, pr.tierBChecks, { isRelease: rel, expectedHeadSha: pr.headSha });
   if (!checks.ok) return deny('refused', 'TRAIN_REQUIRED_CHECK_MISSING', `required_head_checks_failed:${checks.missingOrFailed.join(',')}`);
   return { admitted: true, mode: 'speculative' };
@@ -289,32 +317,32 @@ export function validateLiveCandidateAdmission(
   pr: number, live: PullRequestCandidate, state: TrainState, liveIsRelease: boolean, liveWorkflowEnvDigest?: string,
 ): string | null {
   const policy = state.policy;
-  if (live.pr !== pr) return `live_candidate_pr_mismatch:${live.pr}!=${pr}`;
-  if (!isValidNonZeroSha40(live.headSha)) return 'live_candidate_invalid_head_sha';
-  if (live.isCrossRepository) return 'live_candidate_cross_repo_fork';
-  if (live.isDraft) return 'live_candidate_draft';
-  if (live.baseRefName !== policy.targetBranch) return `live_candidate_base_mismatch:${live.baseRefName}!=${policy.targetBranch}`;
-  if (!live.hasPinAcceptance || !live.hasLandPlan) return 'live_candidate_missing_pin_or_plan';
-  if (!live.reviewApproved || (live.openReviewFindingsCount ?? 0) > 0) return 'live_candidate_review_unapproved';
+  if (!Number.isInteger(pr) || pr <= 0) return 'live_candidate_invalid_pr_number';
+  if (!live || live.pr !== pr) return `live_candidate_pr_mismatch:${live?.pr}!=${pr}`;
+  const elig = isEligibleForTrainSlot(live, policy);
+  if (!elig.eligible) return `live_candidate_${elig.reason}`;
   const expectedDigest = liveWorkflowEnvDigest ?? state.currentWorkflowEnvDigest;
   if (!isValidSha256Hex(expectedDigest) || !isValidSha256Hex(live.workflowEnvDigest)) return 'live_candidate_workflow_env_digest_invalid';
   if (live.workflowEnvDigest.toLowerCase() !== expectedDigest.toLowerCase() || live.workflowEnvDigest.toLowerCase() !== state.currentWorkflowEnvDigest.toLowerCase()) {
     return `live_candidate_workflow_env_digest_mismatch:${live.workflowEnvDigest}!=${expectedDigest}`;
   }
-  const banned = state.evictionBans.find((b) => b.pr === live.pr && b.headSha === live.headSha && b.baseSha === state.currentBaseSha);
+  const normHead = live.headSha.toLowerCase(), normBase = state.currentBaseSha.toLowerCase();
+  const banned = state.evictionBans.find((b) => b.pr === live.pr && b.headSha.toLowerCase() === normHead && b.baseSha.toLowerCase() === normBase);
   if (banned) return `live_candidate_eviction_ban:${banned.reason}`;
   if (live.dependsOnPr !== undefined && !state.landedPrs.includes(live.dependsOnPr)) return `live_candidate_unmet_dependency:${live.dependsOnPr}`;
-  if (live.touchedFiles.length === 0) return 'live_candidate_empty_touched_files';
+  if (!Array.isArray(live.touchedFiles) || live.touchedFiles.length === 0) return 'live_candidate_empty_touched_files';
   if (!live.touchedFiles.every(isCanonicalRepoPath)) return 'live_candidate_non_canonical_path';
+  const verifiedRelease = isReleasePr(live, policy);
+  if (liveIsRelease && !verifiedRelease) return 'live_candidate_unverified_release';
   const ctrl = findProtectedControlFile(live.touchedFiles, policy);
   if (ctrl) return `live_candidate_protected_control_file:${ctrl}`;
-  if (!liveIsRelease && live.touchedFiles.some((f) => policy.stampFiles.includes(f))) return 'live_candidate_pre_stamped_non_release';
+  if (!verifiedRelease && live.touchedFiles.some((f) => policy.stampFiles.includes(f))) return 'live_candidate_pre_stamped_non_release';
   if (live.dependencyDriftWithPrefix) return 'live_candidate_dependency_lockfile_drift';
   const overlap = hasNoMergeOrBinaryOverlap(live.touchedFiles, live.baseModifiedSinceMergeBaseFiles ?? [], policy);
   if (overlap) return `live_candidate_nomerge_overlap:${overlap}`;
   if (live.paginationComplete === false) return 'live_candidate_pagination_incomplete';
-  if ((live.joblessFailedWorkflowRuns ?? 0) > 0) return `live_candidate_jobless_failed_workflow_runs:${live.joblessFailedWorkflowRuns}`;
-  const checks = validateRequiredHeadChecks(policy, live.requiredChecks, live.tierBChecks, { isRelease: liveIsRelease, expectedHeadSha: live.headSha });
+  if (!isValidZeroCount(live.joblessFailedWorkflowRuns)) return `live_candidate_jobless_failed_workflow_runs:${live.joblessFailedWorkflowRuns}`;
+  const checks = validateRequiredHeadChecks(policy, live.requiredChecks, live.tierBChecks, { isRelease: verifiedRelease, expectedHeadSha: live.headSha });
   return checks.ok ? null : `live_candidate_required_checks_failed:${checks.missingOrFailed.join(',')}`;
 }
 
@@ -336,35 +364,38 @@ export function verifySixTupleBinding(
   let code: TrainErrorCode | undefined;
   const fail = (c: TrainErrorCode, msg: string) => { reasons.push(msg); code = code ?? c; };
 
-  if (proof.baseSha !== live.baseSha) fail('TRAIN_BINDING_MISMATCH', `base_sha_mismatch:${proof.baseSha}!=${live.baseSha}`);
+  const shaEq = (a: unknown, b: unknown): boolean => isValidNonZeroSha40(a) && isValidNonZeroSha40(b) && a.toLowerCase() === b.toLowerCase();
+  if (!shaEq(proof.baseSha, live.baseSha)) fail('TRAIN_BINDING_MISMATCH', `base_sha_mismatch:${proof.baseSha}!=${live.baseSha}`);
   if (proof.orderedAncestors.length !== live.orderedAncestors.length) {
     fail('TRAIN_BINDING_MISMATCH', `ancestors_length_mismatch:${proof.orderedAncestors.length}!=${live.orderedAncestors.length}`);
   } else {
     for (let i = 0; i < proof.orderedAncestors.length; i++) {
       const a = proof.orderedAncestors[i], b = live.orderedAncestors[i];
-      if (a.pr !== b.pr || a.headSha !== b.headSha || a.expectedLandedTreeSha !== b.expectedLandedTreeSha || a.mergeMethod !== b.mergeMethod) {
+      if (a.pr !== b.pr || !shaEq(a.headSha, b.headSha) || !shaEq(a.expectedLandedTreeSha, b.expectedLandedTreeSha) || a.mergeMethod !== b.mergeMethod) {
         fail('TRAIN_BINDING_MISMATCH', `ancestor_mismatch_at_${i}:${a.pr}!=${b.pr}`);
       }
     }
   }
-  if (!isValidNonZeroSha40(live.prHeadSha) || proof.prHeadSha !== live.prHeadSha) fail('TRAIN_BINDING_MISMATCH', `pr_head_sha_mismatch:${proof.prHeadSha}!=${live.prHeadSha}`);
-  if (!live.reviewApproved || (live.openReviewFindingsCount ?? 0) > 0) {
-    fail('TRAIN_BINDING_MISMATCH', (live.openReviewFindingsCount ?? 0) > 0 ? `open_review_findings:${live.openReviewFindingsCount}` : 'review_not_approved');
+  if (!shaEq(proof.prHeadSha, live.prHeadSha)) fail('TRAIN_BINDING_MISMATCH', `pr_head_sha_mismatch:${proof.prHeadSha}!=${live.prHeadSha}`);
+  if (!live.reviewApproved || !isValidZeroCount(live.openReviewFindingsCount)) {
+    fail('TRAIN_BINDING_MISMATCH', !isValidZeroCount(live.openReviewFindingsCount) ? `open_review_findings:${live.openReviewFindingsCount}` : 'review_not_approved');
   }
   if (proof.mergeMethod !== live.mergeMethod) fail('TRAIN_BINDING_MISMATCH', `merge_method_mismatch:${proof.mergeMethod}!=${live.mergeMethod}`);
-  if (proof.expectedLandedTreeSha !== live.expectedLandedTreeSha) fail('TRAIN_BINDING_MISMATCH', `expected_landed_tree_mismatch:${proof.expectedLandedTreeSha}!=${live.expectedLandedTreeSha}`);
-  if (!isValidSha256Hex(live.workflowEnvDigest) || proof.workflowEnvDigest.toLowerCase() !== live.workflowEnvDigest.toLowerCase()) {
+  if (!shaEq(proof.expectedLandedTreeSha, live.expectedLandedTreeSha)) fail('TRAIN_BINDING_MISMATCH', `expected_landed_tree_mismatch:${proof.expectedLandedTreeSha}!=${live.expectedLandedTreeSha}`);
+  if (!isValidSha256Hex(proof.workflowEnvDigest) || !isValidSha256Hex(live.workflowEnvDigest) || proof.workflowEnvDigest.toLowerCase() !== live.workflowEnvDigest.toLowerCase()) {
     fail('TRAIN_BINDING_MISMATCH', `workflow_env_digest_mismatch:${proof.workflowEnvDigest}!=${live.workflowEnvDigest}`);
   }
   if (live.paginationComplete === false) fail('TRAIN_IDENTITY_UNCERTAIN', 'check_runs_pagination_incomplete');
-  if ((live.joblessFailedWorkflowRuns ?? 0) > 0) fail('TRAIN_REQUIRED_CHECK_MISSING', `jobless_failed_workflow_runs:${live.joblessFailedWorkflowRuns}`);
+  if (!isValidZeroCount(live.joblessFailedWorkflowRuns)) fail('TRAIN_REQUIRED_CHECK_MISSING', `jobless_failed_workflow_runs:${live.joblessFailedWorkflowRuns}`);
 
   const effectiveTierB = live.isRelease ? (policy.releaseTierBRequiredChecks ?? policy.tierBRequiredChecks) : policy.tierBRequiredChecks;
   const headChecks = validateRequiredHeadChecks(policy, live.requiredChecks, live.tierBChecks, { isRelease: live.isRelease, expectedHeadSha: live.prHeadSha });
   if (!headChecks.ok) fail('TRAIN_REQUIRED_CHECK_MISSING', `required_checks_invalid:${headChecks.missingOrFailed.join(',')}`);
   else {
     const liveDigest = computeRequiredChecksDigest(policy.requiredChecks, policy.requiredIntegrationId, live.requiredChecks, effectiveTierB, live.tierBChecks, live.prHeadSha);
-    if (proof.requiredChecksDigest !== liveDigest) fail('TRAIN_REQUIRED_CHECK_MISSING', `required_checks_digest_mismatch:${proof.requiredChecksDigest}!=${liveDigest}`);
+    if (!isValidSha256Hex(proof.requiredChecksDigest) || proof.requiredChecksDigest.toLowerCase() !== liveDigest.toLowerCase()) {
+      fail('TRAIN_REQUIRED_CHECK_MISSING', `required_checks_digest_mismatch:${proof.requiredChecksDigest}!=${liveDigest}`);
+    }
   }
   if (live.speculativeOutcome === 'unknown') fail('TRAIN_SPEC_OUTCOME_UNKNOWN', 'speculative_outcome_unknown_fail_closed');
   else if (live.speculativeOutcome !== 'pass') fail('TRAIN_BINDING_MISMATCH', `speculative_outcome_not_pass:${live.speculativeOutcome ?? 'none'}`);
