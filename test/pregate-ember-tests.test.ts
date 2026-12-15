@@ -107,6 +107,10 @@ describe('Ember-style -test file recognition (#5377)', () => {
         'app/components/dir-comp/index.gts': 'export default <template><u>dir</u></template>;\n',
         'app/components/side.js': 'export const side = 1;\n',
         'app/components/after-slash.js': 'export default 1;\n',
+        'app/components/re-a.js': 'export default 1;\n',
+        'app/components/re-b.js': 'export default 2;\n',
+        'app/components/after-tick.js': 'export default 3;\n',
+        'app/components/after-class.js': 'export default 4;\n',
         'app/components/fake.js': 'export const fake = 1;\n',
         'app/components/card.gjs': [
           "import Component from '@glimmer/component';",
@@ -122,6 +126,10 @@ describe('Ember-style -test file recognition (#5377)', () => {
           'const escEnd = `foo\\${`;', // escaped \\${ right before closing backtick must not loop
           'const re = /<template>/;',
           'const slashRe = /https?:\\/\\//; import AfterSlash from \'./after-slash\';',
+          'const tickRe = /`/; import AfterTick from \'./after-tick\';',
+          'const clsRe = /[/\'"`]/; import AfterClass from \'./after-class\';',
+          'const ratio = 10 / 2 / 5;',
+          'export const loadCond = s => /\'/.test(s) ? import("./re-a") : import("./re-b");',
           'export default class Card extends Component {',
           '  <template>',
           '    <div @arg={{this.val}} ...attributes>',
@@ -156,6 +164,10 @@ describe('Ember-style -test file recognition (#5377)', () => {
     expect(testsFor(graph, 'app/components/reexported.gjs').tests).toEqual([gtsTest]);
     expect(testsFor(graph, 'app/components/side.js').tests).toEqual([gtsTest]);
     expect(testsFor(graph, 'app/components/after-slash.js').tests).toEqual([gtsTest]);
+    expect(testsFor(graph, 'app/components/re-a.js').tests).toEqual([gtsTest]);
+    expect(testsFor(graph, 'app/components/re-b.js').tests).toEqual([gtsTest]);
+    expect(testsFor(graph, 'app/components/after-tick.js').tests).toEqual([gtsTest]);
+    expect(testsFor(graph, 'app/components/after-class.js').tests).toEqual([gtsTest]);
     expect(testsFor(graph, 'app/components/dir-comp/index.gts').tests).toEqual([gtsTest]);
     expect(testsFor(graph, 'app/components/lazy.gts').tests).toEqual([gtsTest]);
     expect(testsFor(graph, 'app/types/card.ts').tests).toEqual([gtsTest]);

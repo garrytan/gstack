@@ -450,7 +450,22 @@ const GLIMMER_EXPORT_FROM = /(?:^|[;}\n])[ \t]*export(?:\s+type)?(?:\s*\*(?:\s*a
 const GLIMMER_IMPORT_SIDE = /(?:^|[;}\n])[ \t]*import\s*'(\d+)'/g;
 const GLIMMER_DYNAMIC = /(?<![.\w$])(?:import|require)\s*\(\s*'(\d+)'\s*(?:,|\))/g;
 
-/** Module specifiers in Glimmer .gjs/.gts sources: blanks comments, template literals, and <template> blocks, substitutes strings with numeric tokens, then reads ES import/export and dynamic import/require specifiers. */
+const GLIMMER_REGEX_PUNCT = '(,=:[!&|?{};+-*/%<>~^';
+const GLIMMER_REGEX_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
+
+function glimmerRegexAllowed(code: string): boolean {
+  let j = code.length - 1;
+  while (j >= 0 && /\s/.test(code[j]!)) j--;
+  if (j < 0) return true;
+  if (/[\w$]/.test(code[j]!)) {
+    let k = j;
+    while (k >= 0 && /[\w$]/.test(code[k]!)) k--;
+    return GLIMMER_REGEX_WORD.has(code.slice(k + 1, j + 1));
+  }
+  return GLIMMER_REGEX_PUNCT.includes(code[j]!);
+}
+
+/** Module specifiers in Glimmer .gjs/.gts sources: blanks comments, regexes, template literals, and <template> blocks, substitutes strings with numeric tokens, then reads ES import/export and dynamic import/require specifiers. */
 function glimmerImports(source: string): string[] {
   const src = source.replace(/^\uFEFF/, '');
   const strings: string[] = [];
@@ -458,8 +473,18 @@ function glimmerImports(source: string): string[] {
   let code = '';
   for (let i = 0; i < src.length;) {
     const c = src[i]!;
-    if (src.startsWith('//', i) && src[i - 1] !== '\\') { const e = src.indexOf('\n', i); i = e < 0 ? src.length : e; continue; }
+    if (src.startsWith('//', i)) { const e = src.indexOf('\n', i); i = e < 0 ? src.length : e; continue; }
     if (src.startsWith('/*', i)) { const e = src.indexOf('*/', i + 2); const stop = e < 0 ? src.length : e + 2; code += src.slice(i, stop).includes('\n') ? '\n' : ' '; i = stop; continue; }
+    if (c === '/' && glimmerRegexAllowed(code)) {
+      let j = i + 1, inClass = false;
+      while (j < src.length && src[j] !== '\n' && src[j] !== '\r' && (inClass || src[j] !== '/')) {
+        if (src[j] === '\\' && j + 1 < src.length && src[j + 1] !== '\n' && src[j + 1] !== '\r') j++;
+        else if (src[j] === '[') inClass = true;
+        else if (src[j] === ']') inClass = false;
+        j++;
+      }
+      if (j < src.length && src[j] === '/') { j++; while (/[a-z]/i.test(src[j] ?? '')) j++; code += '0'; i = j; continue; }
+    }
     if (c === "'" || c === '"') {
       let j = i + 1;
       while (j < src.length && src[j] !== c && src[j] !== '\n' && src[j] !== '\r') j += src[j] === '\\' ? 2 : 1;
