@@ -16,7 +16,8 @@
 #   - <file-path> matches a line in ~/.gstack/.brain-skip.txt
 #
 # Refuses (exit 1, nothing queued) a <file-path> with an empty, "." or ".."
-# component, such as projects//timeline.jsonl from an empty project slug.
+# component, such as projects//timeline.jsonl from an empty project slug, or a
+# path inside an embedded git repository under GSTACK_HOME.
 #
 # Env:
 #   GSTACK_HOME — override ~/.gstack state directory (aligns with writers).
@@ -41,6 +42,10 @@ FILE="${1:-}"
 case "/$FILE/" in
   *//*|*/./*|*/../*)
     echo "gstack-brain-enqueue: refusing malformed path '$FILE' (empty, '.' or '..' component; an empty project slug?); nothing queued" >&2
+    exit 1
+    ;;
+  */[.][Gg][Ii][Tt]/*)
+    echo "gstack-brain-enqueue: refusing path inside embedded git repository '$FILE'; nothing queued" >&2
     exit 1
     ;;
 esac
@@ -77,6 +82,25 @@ if [ -f "$SKIP_FILE" ]; then
     exit 0
   fi
 fi
+
+# Refuse paths inside an embedded git repository under GSTACK_HOME (including
+# .git worktree/submodule files and .git symlinks). Walk top-down and stop at
+# any symlinked component so we never follow symlinks outside GSTACK_HOME.
+_be_rem="$FILE"
+_be_cur="$GSTACK_HOME"
+while [ -n "$_be_rem" ]; do
+  case "$_be_rem" in
+    */*) _be_seg="${_be_rem%%/*}"; _be_rem="${_be_rem#*/}" ;;
+    *)   _be_seg="$_be_rem"; _be_rem="" ;;
+  esac
+  _be_cur="$_be_cur/$_be_seg"
+  [ -L "$_be_cur" ] && break
+  [ -d "$_be_cur" ] || break
+  if [ -e "$_be_cur/.git" ] || [ -L "$_be_cur/.git" ]; then
+    echo "gstack-brain-enqueue: refusing path inside embedded git repository '$FILE'; nothing queued" >&2
+    exit 1
+  fi
+done
 
 # JSON-escape the file path (backslash + quotes only; paths shouldn't have other specials).
 ESC_FILE=$(printf '%s' "$FILE" | sed 's/\\/\\\\/g; s/"/\\"/g')

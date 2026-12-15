@@ -592,9 +592,25 @@ def is_portable_repo_identity(full_path):
         return False
     return "/" in body
 
+def is_embedded_git_path(home, rel):
+    parts = rel.split("/")
+    if any(part.lower() == ".git" for part in parts):
+        return True
+    cur = home
+    for part in parts:
+        cur = os.path.join(cur, part)
+        # Never follow symlinked components (could escape GSTACK_HOME).
+        if os.path.islink(cur):
+            return False
+        if not os.path.isdir(cur):
+            return False
+        if os.path.lexists(os.path.join(cur, ".git")):
+            return True
+    return False
+
 final = []
 groups = {}
-classified = {"retained": [], "dropped": {"skipped": [], "invalid": [], "unmatched": [], "missing": []}}
+classified = {"retained": [], "dropped": {"skipped": [], "invalid": [], "unmatched": [], "missing": [], "embedded_git": []}}
 if privacy_corrupt:
     # Fail-safe: with an untrustworthy privacy map, stage NOTHING and drop
     # NOTHING — retain every queued record until the map is fixed. The next
@@ -621,6 +637,13 @@ for p in sorted(queue_paths):
     if not path_matches_any(p, allowlist_globs) and not (is_repo_identity_path(p) and allowlist_has_projects):
         classified["dropped"]["unmatched"].append(p)
         continue
+    # Embedded git repositories (dir, worktree/submodule .git file, or .git
+    # symlink) cannot be staged into the outer artifacts index: git add exits 0
+    # without creating an index entry, which would make verify() refuse the
+    # entire cross-project batch. Drop them so healthy records still drain.
+    if is_embedded_git_path(gstack_home, p):
+        classified["dropped"]["embedded_git"].append(p)
+        continue
     # Staged transcript pages need transcript consent; without it they stay
     # queued (retained) and on disk, and push once the user consents.
     if transcripts_ok != "1" and p.split("/")[0] == "transcripts":
@@ -645,6 +668,7 @@ for p in sorted(queue_paths):
         continue
     siblings = [m for m in members if m != p
                 and path_matches_any(m, allowlist_globs)
+                and not is_embedded_git_path(gstack_home, m)
                 and os.path.exists(os.path.join(gstack_home, m))]
     if any(not mode_allows(privacy_class(m, privacy_map), mode) for m in siblings):
         classified["retained"].append(p)
@@ -658,6 +682,7 @@ for p in sorted(queue_paths):
     if len(parts) >= 3 and parts[0] == "projects" and parts[1] not in ("", ".", "..") and parts[2] != ".repo-identity":
         id_rel = f"projects/{parts[1]}/.repo-identity"
         if (id_rel not in final and id_rel not in skip_lines
+                and not is_embedded_git_path(gstack_home, id_rel)
                 and mode_allows(privacy_class(id_rel, privacy_map), mode)
                 and is_portable_repo_identity(os.path.join(gstack_home, id_rel))):
             final.append(id_rel)
@@ -1295,14 +1320,30 @@ if dropped:
                    "dropped": classified.get("dropped", {})}, f)
 PYEOF
   [ "$finalized" = 1 ] || return 0
-  # #4445: report malformed records once finalize has dropped them; an early
-  # exit before finalize keeps them queued and must not claim the drop.
-  local malformed
-  malformed=$(python3 -c 'import json, sys; print(len((json.load(open(sys.argv[1])).get("dropped") or {}).get("invalid") or []))' "$class_file" 2>/dev/null || echo 0)
+  # #4445 / #5474: report malformed and embedded-git records once finalize has
+  # dropped them; an early exit before finalize keeps them queued and must not
+  # claim the drop.
+  local drop_info rest malformed=0 embedded_n=0 embedded_paths=""
+  drop_info=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" --format-drops "$class_file" 2>/dev/null || echo "0|0|")
+  drop_info="${drop_info%$'\r'}"
+  case "$drop_info" in
+    *'|'*'|'*)
+      malformed="${drop_info%%|*}"
+      rest="${drop_info#*|}"
+      embedded_n="${rest%%|*}"
+      embedded_paths="${rest#*|}"
+      ;;
+  esac
   case "$malformed" in ''|*[!0-9]*) malformed=0 ;; esac
+  case "$embedded_n" in ''|*[!0-9]*) embedded_n=0 ;; esac
   if [ "$malformed" -gt 0 ]; then
     ST_NOTE="$ST_NOTE; dropped $malformed queued record(s) with a malformed path (absolute, or an empty, '.' or '..' component), listed in $GSTACK_HOME/.brain-sync-drops.json"
     echo "BRAIN_SYNC: dropped $malformed queued record(s) with a malformed path; see $GSTACK_HOME/.brain-sync-drops.json" >&2
+  fi
+  if [ "$embedded_n" -gt 0 ]; then
+    local embedded_desc="${embedded_paths:+ ($embedded_paths)}"
+    ST_NOTE="$ST_NOTE; dropped $embedded_n queued record(s) inside embedded git repo(s)${embedded_desc}, listed in $GSTACK_HOME/.brain-sync-drops.json"
+    echo "BRAIN_SYNC: dropped $embedded_n queued record(s) inside embedded git repo(s)${embedded_desc}; see $GSTACK_HOME/.brain-sync-drops.json" >&2
   fi
 }
 
@@ -1320,9 +1361,9 @@ d = c.get("dropped", {}) or {}
 parts = []
 r = len(c.get("retained", []))
 if r: parts.append(f"{r} privacy-held retained")
-for k in ("skipped", "unmatched", "missing", "invalid"):
+for k, label in (("skipped", "skipped"), ("unmatched", "unmatched"), ("missing", "missing"), ("invalid", "invalid"), ("embedded_git", "embedded-git")):
     n = len(d.get(k, []))
-    if n: parts.append(f"{n} {k} dropped")
+    if n: parts.append(f"{n} {label} dropped")
 print("; ".join(parts))
 PYEOF
 }
@@ -1595,9 +1636,15 @@ hold_flagged_paths() {
   # A successful add need not stage the requested spelling or current bytes
   # (case-insensitive indexes and assume-unchanged can both report success).
   # Reuse the scanner's name snapshot; refusal preserves the index and queue.
-  local index_error
+  local index_error index_detail
   if [ "$rc" -eq 0 ] && ! index_error=$(python3 "$SCRIPT_DIR/gstack-brain-sync-index.py" "$GSTACK_HOME" "$paths_file" "$scan.names" 2>&1); then
-    write_status "error" "staged artifact validation refused; index and queue preserved; inspect before retrying"
+    index_detail=$(printf '%s\n' "$index_error" | sed -n 's/^BRAIN_SYNC: staged artifact validation refused: //p' | head -1)
+    index_detail="${index_detail%$'\r'}"
+    if [ -n "$index_detail" ]; then
+      write_status "error" "staged artifact validation refused: $index_detail; index and queue preserved; inspect before retrying"
+    else
+      write_status "error" "staged artifact validation refused; index and queue preserved; inspect before retrying"
+    fi
     printf '%s\n' "$index_error" >&2
     return 1
   fi
@@ -2521,8 +2568,9 @@ subcmd_unskip_file() {
   mv -f "$kept" "$SKIP_FILE"
   echo "removed from skip list: $path"
   if [ -f "$GSTACK_HOME/$path" ]; then
-    "$SCRIPT_DIR/gstack-brain-enqueue" "$path"
-    echo "(queued; the next sync publishes it, together with any coupled group it belongs to)"
+    if "$SCRIPT_DIR/gstack-brain-enqueue" "$path"; then
+      echo "(queued; the next sync publishes it, together with any coupled group it belongs to)"
+    fi
   fi
 }
 
@@ -2670,10 +2718,19 @@ to_enqueue = []
 
 # Walk all files under gstack_home, match against allowlist.
 for root, dirs, files in os.walk(gstack_home):
-    # Skip .git and .brain-* state files.
-    if ".git" in root.split(os.sep):
+    # Skip outer .git, symlinked directories, and embedded git repositories
+    # (dir, worktree/submodule .git file, or .git symlink) whose subtrees
+    # cannot be staged into the outer artifacts index.
+    if root == gstack_home:
+        dirs[:] = [d for d in dirs if d.lower() != ".git" and not os.path.islink(os.path.join(root, d))]
+    elif ".git" in dirs or ".git" in files or os.path.lexists(os.path.join(root, ".git")):
+        dirs[:] = []
         continue
+    else:
+        dirs[:] = [d for d in dirs if d.lower() != ".git" and not os.path.islink(os.path.join(root, d))]
     for name in files:
+        if name.lower() == ".git":
+            continue
         full = os.path.join(root, name)
         # Repo paths are POSIX-relative. os.path.relpath yields backslash
         # separators on Windows, which never match the forward-slash allowlist
