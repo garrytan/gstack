@@ -91,6 +91,7 @@
  * in the ledger; it cannot prove that an expected lane ever ran.
  */
 
+import { spawn as spawnNode } from "node:child_process";
 import { openSync, writeSync, closeSync, readdirSync, statSync, unlinkSync, chmodSync, readFileSync } from "fs";
 import { mkdirpSync } from "../lib/fs-utils";
 import { join, dirname } from "path";
@@ -107,7 +108,7 @@ import { carriedFromLine, findCarry, laneMapping, mappingCoverage, perFileComman
 import { DEFAULT_MAX_AGE_HOURS, rerunByRun, rerunMarker, runChanged } from "../lib/run-evidence";
 import { isConfigUnavailable, loadConfigFromBase } from "../lib/pregate/config";
 import { buildRunCheck } from "../lib/pregate/run-check";
-import { buildIsolatedArgv, cleanupActiveSandboxes, createSandbox, resolveAndPreflightIsolation, resolveIsolationMode, type IsolationSandbox } from "../lib/pregate/isolation";
+import { buildIsolatedArgv, cleanupActiveSandboxes, createSandbox, isolatedProbeEnv, killIsolatedGroup, resolveAndPreflightIsolation, resolveIsolationMode, type IsolationSandbox } from "../lib/pregate/isolation";
 import { readTestLaneExceptions, testLaneExceptionText, type BoundLaneException } from "../lib/test-lane-exception";
 
 const BIN_DIR = dirname(Bun.fileURLToPath(import.meta.url));
@@ -508,13 +509,39 @@ async function cmdRun(argv: string[]): Promise<number> {
   const started = Date.now();
   let exitCode: number;
   let proc: ReturnType<typeof Bun.spawn> | undefined;
+  let isoChild: ReturnType<typeof spawnNode> | undefined;
   let sandbox: IsolationSandbox | undefined;
-  const onExitCleanup = () => { cleanupActiveSandboxes(); };
+  const onExitCleanup = () => {
+    if (isoChild?.pid && iso.enabled) {
+      killIsolatedGroup(isoChild.pid, "SIGKILL", iso.config);
+    }
+    cleanupActiveSandboxes();
+  };
+  const sigHandlers: Array<[NodeJS.Signals, () => void]> = [];
+  const detachSignalHandlers = () => {
+    for (const [sig, fn] of sigHandlers) process.off(sig, fn);
+    sigHandlers.length = 0;
+  };
   if (iso.enabled) {
     try {
-      sandbox = createSandbox(iso.config);
+      sandbox = createSandbox(iso.config, process.env);
       process.on("exit", onExitCleanup);
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+        const fn = () => {
+          if (isoChild?.pid) {
+            killIsolatedGroup(isoChild.pid, sig, iso.config);
+            killIsolatedGroup(isoChild.pid, "SIGKILL", iso.config);
+          }
+          sandbox?.cleanup();
+          const code = sig === "SIGINT" ? 130 : sig === "SIGTERM" ? 143 : 129;
+          process.exit(code);
+        };
+        sigHandlers.push([sig, fn]);
+        process.on(sig, fn);
+      }
     } catch (e: any) {
+      detachSignalHandlers();
+      process.off("exit", onExitCleanup);
       if (log) { try { closeSync(log.fd); } catch {} }
       console.error(resultLine("gstack-evidence", "ISOLATION_EXIT", `failed to create isolated sandbox: ${e?.message ?? e}`));
       return 3;
@@ -525,12 +552,13 @@ async function cmdRun(argv: string[]): Promise<number> {
     const rawArgv = shell?.ok ? [shell.cmd, ...shell.argv] : cmdArgv;
     if (iso.enabled && sandbox) {
       const built = buildIsolatedArgv(rawArgv[0]!, rawArgv.slice(1), sandbox, process.env, iso.config);
-      proc = Bun.spawn([built.cmd, ...built.argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: built.outerEnv });
+      isoChild = spawnNode(built.cmd, built.argv, { stdio: ["ignore", "pipe", "pipe"], env: built.outerEnv, detached: true });
     } else {
       proc = Bun.spawn(rawArgv, { stdin: "inherit", stdout: "pipe", stderr: "pipe", env: log ? { ...process.env, GSTACK_EVIDENCE_LOG: log.path } : process.env });
     }
   } catch (e: any) {
     if (iso.enabled) {
+      detachSignalHandlers();
       process.off("exit", onExitCleanup);
       sandbox?.cleanup();
     }
@@ -592,20 +620,48 @@ async function cmdRun(argv: string[]): Promise<number> {
       }
     }
   };
+  const pumpNode = async (stream: NodeJS.ReadableStream | null, out: NodeJS.WriteStream, origin: "stdout" | "stderr") => {
+    if (!stream) return;
+    for await (const raw of stream) {
+      const chunk = typeof raw === "string" ? Buffer.from(raw) : raw as Uint8Array;
+      if (!out.write(chunk)) {
+        await new Promise<void>((r) => {
+          const done = () => { out.off("drain", done); out.off("error", done); r(); };
+          out.once("drain", done);
+          out.once("error", done);
+        });
+      }
+      teeToLog(chunk);
+      try { tail.push(chunk, origin); } catch (e: any) { warn(`output tail failed (${e?.message ?? e}) — tests_ran will be unknown`); }
+    }
+  };
+  const isoExited = isoChild
+    ? new Promise<number>((resolve) => {
+        isoChild!.once("error", () => resolve(127));
+        isoChild!.once("close", (code) => resolve(code ?? 1));
+      })
+    : undefined;
   try {
-    await Promise.all([pump(proc.stdout as any, process.stdout, "stdout"), pump(proc.stderr as any, process.stderr, "stderr")]);
-    exitCode = await proc.exited;
-    if (exitCode === null || exitCode === undefined) exitCode = 1;
+    if (isoChild && isoExited) {
+      await Promise.all([pumpNode(isoChild.stdout, process.stdout, "stdout"), pumpNode(isoChild.stderr, process.stderr, "stderr")]);
+      exitCode = await isoExited;
+    } else {
+      await Promise.all([pump(proc!.stdout as any, process.stdout, "stdout"), pump(proc!.stderr as any, process.stderr, "stderr")]);
+      exitCode = await proc!.exited;
+      if (exitCode === null || exitCode === undefined) exitCode = 1;
+    }
   } catch (e: any) {
     warn(`stream error: ${e?.message ?? e}`);
     try {
-      exitCode = await proc.exited;
+      exitCode = isoExited ? await isoExited : await proc!.exited;
     } catch {
       exitCode = 1;
     }
   } finally {
     if (iso.enabled) {
+      detachSignalHandlers();
       process.off("exit", onExitCleanup);
+      if (isoChild?.pid) killIsolatedGroup(isoChild.pid, "SIGKILL", iso.config);
       sandbox?.cleanup();
     }
     if (log) {
@@ -690,8 +746,9 @@ function record(
  * pins the execution identity also names (lib/evidence-bundle.ts) are working-tree content, so the fingerprint binds them.
  */
 function identityDigest(isolated = false): string {
+  const env = isolated ? isolatedProbeEnv(process.env) : process.env;
   const version = (b: string) => {
-    const r = spawnSync(b, ["--version"], { encoding: "utf-8", timeout: 15000 });
+    const r = spawnSync(b, ["--version"], { encoding: "utf-8", timeout: 15000, env });
     return r.status === 0 ? (r.stdout || "").trim().replace(/^v/, "") || null : null;
   };
   const base = { bun: version("bun"), node: version("node"), os: process.platform, arch: process.arch, image: process.env.GSTACK_RUNNER_IMAGE || null };
@@ -971,8 +1028,8 @@ function cmdCarried(argv: string[]): number {
 }
 
 /** check's verdict for one ledger row; `carried` lists a CI row only when it grades FRESH here, so a carry that never reached FRESH leaves no receipt entry. */
-function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCmd?: string; allowPaths: string[]; wtreeNow: string | undefined }): { verdict: "FRESH" | "STALE" | "ZERO-RUN"; reason: string } {
-  const { maxAgeHours, expectCmd, allowPaths, wtreeNow } = o;
+function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCmd?: string; allowPaths: string[]; wtreeNow: string | undefined; requireIsolated?: boolean }): { verdict: "FRESH" | "STALE" | "ZERO-RUN"; reason: string } {
+  const { maxAgeHours, expectCmd, allowPaths, wtreeNow, requireIsolated } = o;
   const testsRan = typeof latest.tests_ran === "number" || latest.tests_ran === "n/a" ? latest.tests_ran : "unknown";
   const changedDuringRun = Array.isArray(latest.wtree_changed) ? latest.wtree_changed.filter((p): p is string => typeof p === "string" && p !== "" && !/[\u0000-\u001f\u007f]/.test(p)).slice(0, 5) : [];
   let verdict: "FRESH" | "STALE" | "ZERO-RUN" = "FRESH";
@@ -996,6 +1053,10 @@ function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCm
   if (verdict === "FRESH" && expectCmd !== undefined && sha256(expectCmd) !== latest.cmd_sha256) {
     verdict = "STALE";
     reason = "command changed (cmd_sha256 mismatch)";
+  }
+  if (verdict === "FRESH" && requireIsolated && latest.source === undefined && latest.isolated !== true) {
+    verdict = "STALE";
+    reason = "recorded without --isolate-tests";
   }
   if (verdict === "FRESH") {
     // Content binding: identical working-tree fingerprint, or a diff confined
@@ -1036,6 +1097,11 @@ function cmdCheck(argv: string[]): number {
   // Parse: repeated --label, each optionally followed (anywhere later) by its
   // own --expect-cmd; pairing is positional — an --expect-cmd binds to the most
   // recent --label before it.
+  const isoMode = resolveIsolationMode(argv.includes("--isolate-tests"), process.env);
+  if (!isoMode.ok) {
+    console.error(resultLine("gstack-evidence check", isoMode.code, isoMode.detail));
+    return 3;
+  }
   const wanted: { label: string; expectCmd?: string }[] = [];
   let all = false;
   let maxAgeHours: number | undefined;
@@ -1093,7 +1159,7 @@ function cmdCheck(argv: string[]): number {
     const testsRan = typeof latest.tests_ran === "number" || latest.tests_ran === "n/a" ? latest.tests_ran : "unknown";
     const ci = latest.source === "ci" && Array.isArray(latest.runs) ? ` source=ci runs=${latest.runs.filter((s) => /^\d+\/\d+$/.test(s)).join(",")}` : latest.source === "remote_gate" ? " source=remote_gate" : "";
     const detail = `label=${label} exit=${latest.exit} tests_ran=${testsRan}${latest.tests_unit === "files" ? " unit=files" : ""} ts=${latest.ts}${latest.log_path ? ` log=${latest.log_path}` : ""}${ci}`;
-    const { verdict, reason } = gradeRecord(latest, { maxAgeHours, expectCmd, allowPaths, wtreeNow });
+    const { verdict, reason } = gradeRecord(latest, { maxAgeHours, expectCmd, allowPaths, wtreeNow, requireIsolated: isoMode.enabled });
     console.log(`EVIDENCE: ${verdict} ${detail}${reason ? ` reason=${reason}` : ""}`);
     if (verdict !== "FRESH") allFresh = false;
   }
@@ -1169,12 +1235,17 @@ function cmdAncestor(argv: string[]): number {
 function cmdVerify(argv: string[]): number {
   const file = argv.find((a, i) => !a.startsWith("--") && argv[i - 1] !== "--out");
   if (!file) { console.error("usage: gstack-evidence verify <bundle.json> [--rerun] [--out <file>] [--json]"); return 2; }
+  const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
+  const rerun = argv.includes("--rerun");
+  const isoMode = resolveIsolationMode(argv.includes("--isolate-tests"), process.env);
+  if (!isoMode.ok) { console.error(resultLine("gstack-evidence verify", isoMode.code, isoMode.detail)); return 3; }
+  const iso = isoMode.enabled && rerun ? resolveAndPreflightIsolation(true, process.env, { repoRoot }) : isoMode;
+  if (!iso.ok) { console.error(resultLine("gstack-evidence verify", iso.code, iso.detail)); return 3; }
   const read = readBundle(file);
   if (!read.bundle) { console.error(resultLine("gstack-evidence verify", read.error!.code, read.error!.message)); return 1; }
-  const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let records: Record<string, unknown>[] = [];
   try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
-  const v = verifyBundle({ repoRoot, bundle: read.bundle, bundlePath: file, rerun: argv.includes("--rerun"), ledgerRecords: records });
+  const v = verifyBundle({ repoRoot, bundle: read.bundle, bundlePath: file, rerun, ledgerRecords: records, ...(iso.enabled && "config" in iso ? { isolation: iso.config } : {}) });
   const outIdx = argv.indexOf("--out");
   if (outIdx >= 0 && argv[outIdx + 1]) {
     const { writeFileSync } = require("fs") as typeof import("fs");

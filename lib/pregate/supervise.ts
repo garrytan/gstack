@@ -28,7 +28,7 @@ import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { bashCommandInvocation } from '../script-invocation';
 import { BUN_TEST } from '../test-paths';
-import { buildIsolatedArgv, cleanupActiveSandboxes, createSandbox, killIsolatedGroup, type IsolationConfig, type IsolationSandbox } from './isolation';
+import { buildIsolatedArgv, cleanupActiveSandboxes, createSandbox, killIsolatedGroup, killIsolatedProcess, type IsolationConfig, type IsolationSandbox } from './isolation';
 import { hasCountedFailure, parseSummary } from './summary';
 
 export type ProgressAdapter = 'bun';
@@ -149,8 +149,7 @@ export function killGroup(pid: number, signal: NodeJS.Signals, iso?: IsolationCo
   }
   try { process.kill(-pid, signal); }
   catch (e: any) {
-    const cfg = iso ?? PENDING_ISOLATED_GROUPS.get(pid);
-    if (e?.code === 'EPERM' && cfg) killIsolatedGroup(pid, signal, cfg);
+    if (e?.code === 'EPERM') killIsolatedGroup(pid, signal, iso ?? PENDING_ISOLATED_GROUPS.get(pid));
   }
 }
 
@@ -266,7 +265,7 @@ export function killPidTree(
     }
   }
   for (const g of groups) if (g > 1 && g !== own && g !== process.pid) killGroup(g, signal);
-  for (const p of pids) if (p > 1 && p !== process.pid) { try { process.kill(p, signal); } catch { /* gone */ } }
+  for (const p of pids) if (p > 1 && p !== process.pid) { try { process.kill(p, signal); } catch (e: any) { if (e?.code === 'EPERM') killIsolatedProcess(p, signal); } }
   return { pids, groups };
 }
 
@@ -646,7 +645,7 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
     let spawnEnv = o.env;
     if (o.isolation?.enabled) {
       try {
-        sandbox = createSandbox(o.isolation);
+        sandbox = createSandbox(o.isolation, o.env);
         const built = buildIsolatedArgv(inv.cmd, inv.argv, sandbox, o.env, o.isolation);
         spawnCmd = built.cmd;
         spawnArgv = built.argv;

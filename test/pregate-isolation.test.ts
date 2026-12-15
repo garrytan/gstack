@@ -22,17 +22,19 @@
  * - Preserved invariants: ship-calls.jsonl single row, PREGATE_HEAD_POLICY_LOOSENS
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   ISOLATION_ENV_VAR,
   ISOLATION_GID,
+  ISOLATION_LABEL,
   ISOLATION_UID,
   buildIsolatedArgv,
   buildIsolatedEnv,
   createSandbox,
+  findHostBinary,
   parseAndValidateProof,
   preflightIsolation,
   resolveIsolationMode,
@@ -41,6 +43,8 @@ import {
   type IsolationConfig,
   type IsolationSandbox,
 } from '../lib/pregate/isolation';
+import { mergeSameTreeChecks, verifyPregate } from '../lib/pregate';
+import type { PregateFile } from '../lib/headless-artifacts';
 import { supervise } from '../lib/pregate/supervise';
 import { runRegen, type Registry } from '../lib/regen';
 import { runInventory } from '../lib/run-evidence';
@@ -150,6 +154,8 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       root: '/tmp/gstack-iso-fake',
       home: '/tmp/gstack-iso-fake/home',
       tmp: '/tmp/gstack-iso-fake/tmp',
+      bin: '/tmp/gstack-iso-fake/bin',
+      hasPinnedBin: false,
       xdgConfig: '/tmp/gstack-iso-fake/xdg-config',
       xdgCache: '/tmp/gstack-iso-fake/xdg-cache',
       xdgState: '/tmp/gstack-iso-fake/xdg-state',
@@ -226,6 +232,7 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
     };
     const sandbox: IsolationSandbox = {
       root: '/tmp/gstack-iso-fake', home: '/tmp/gstack-iso-fake/home', tmp: '/tmp/gstack-iso-fake/tmp',
+      bin: '/tmp/gstack-iso-fake/bin', hasPinnedBin: false,
       xdgConfig: '/tmp/gstack-iso-fake/xdg-config', xdgCache: '/tmp/gstack-iso-fake/xdg-cache',
       xdgState: '/tmp/gstack-iso-fake/xdg-state', gstackState: '/tmp/gstack-iso-fake/gstack',
       gitConfig: '/tmp/gstack-iso-fake/home/.gitconfig', cleanup: () => {},
@@ -308,7 +315,9 @@ describe.if(LIVE_LINUX)('pregate isolation: live Linux kernel security & spawn b
   let liveConfig: IsolationConfig;
 
   test('preflightIsolation succeeds and verifies all kernel invariants on this Linux host', () => {
-    const res = preflightIsolation({ repoRoot: ROOT });
+    const worldDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-world-')));
+    fs.chmodSync(worldDir, 0o755);
+    const res = preflightIsolation({ repoRoot: worldDir });
     expect(res.ok).toBe(true);
     if (!res.ok) throw new Error(`preflight failed: ${res.code}: ${res.detail}`);
     liveConfig = res.config;
@@ -325,9 +334,11 @@ describe.if(LIVE_LINUX)('pregate isolation: live Linux kernel security & spawn b
   });
 
   test('isolated execution blocks host secrets, state root, drive, external network, and shell injection while cleaning sandbox', () => {
-    const pre = preflightIsolation({ repoRoot: ROOT });
+    const worldCwd = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-cwd-')));
+    fs.chmodSync(worldCwd, 0o755);
+    const pre = preflightIsolation({ repoRoot: worldCwd });
     if (!pre.ok) throw new Error(pre.detail);
-    const privateState = trackTmp(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-iso-secret-state-')));
+    const privateState = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-secret-state-')));
     fs.chmodSync(privateState, 0o700);
     fs.writeFileSync(path.join(privateState, 'token.txt'), 'INERT_SECRET_FILE_VALUE', { mode: 0o600 });
 
@@ -389,7 +400,7 @@ describe.if(LIVE_LINUX)('pregate isolation: live Linux kernel security & spawn b
         '$(echo INJECTED); `echo INJECTED`',
       ],
       {
-        cwd: ROOT,
+        cwd: worldCwd,
         env: {
           ...process.env,
           INERT_HOST_SENTINEL: 'must-never-appear-inside-sandbox',
@@ -426,17 +437,19 @@ describe.if(LIVE_LINUX)('pregate isolation: live Linux kernel security & spawn b
   });
 
   test('supervise timeout kills isolated child and setsid grandchild cleanly and cleans up sandbox', async () => {
-    const pre = preflightIsolation({ repoRoot: ROOT });
+    const worldCwd = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-sup-cwd-')));
+    fs.chmodSync(worldCwd, 0o755);
+    const pre = preflightIsolation({ repoRoot: worldCwd });
     if (!pre.ok) throw new Error(pre.detail);
     const marker = `ISO_SETSID_PROBE_${process.pid}_${Date.now()}`;
-    const logDir = trackTmp(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-iso-sup-')));
+    const logDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-sup-')));
     const log = path.join(logDir, 'run.log');
     fs.writeFileSync(log, '', { mode: 0o600 });
     const beforeSandboxes = new Set(fs.readdirSync('/tmp').filter(n => n.startsWith('gstack-iso-')));
 
     const res = await supervise({
       command: `setsid sleep 120 # ${marker}\nsleep 120`,
-      cwd: ROOT,
+      cwd: worldCwd,
       env: { ...process.env, INERT_SUP_SECRET: 'do-not-leak' },
       log,
       deadline: Date.now() + 800,
@@ -531,9 +544,9 @@ test('iso-check', () => {
   }, 30_000);
 
   test('Boundary 2: runRegen check isolates generator in scratch worktree, restores host ownership, and detects fresh & stale', () => {
-    const pre = preflightIsolation({ repoRoot: ROOT });
-    if (!pre.ok) throw new Error(pre.detail);
     const fx = makeWorldReadableFixture();
+    const pre = preflightIsolation({ repoRoot: fx.work });
+    if (!pre.ok) throw new Error(pre.detail);
     // Generator verifies uid 65534 and zero sentinel, and writes generated/digest.md
     fs.writeFileSync(path.join(fx.work, 'src/version.js'), 'module.exports = "1.0.0";\n');
     fs.writeFileSync(
@@ -573,9 +586,9 @@ fs.writeFileSync('generated/digest.md', 'version=' + v + String.fromCharCode(10)
   });
 
   test('Boundary 3: runInventory + buildRunCheck PREGATE_FILES_FILE run isolated as uid 65534', () => {
-    const pre = preflightIsolation({ repoRoot: ROOT });
-    if (!pre.ok) throw new Error(pre.detail);
     const fx = makeWorldReadableFixture();
+    const pre = preflightIsolation({ repoRoot: fx.work });
+    if (!pre.ok) throw new Error(pre.detail);
     // Add github.com origin so buildRunCheck builds inventory callback
     fx.git('remote', 'set-url', 'origin', 'https://github.com/garrytan/gstack-iso-fx.git');
     const listDirect = runInventory(
@@ -704,9 +717,10 @@ test('docs reader isolated', () => {
     );
     fs.writeFileSync(path.join(fx.work, 'bin/tool'), '#!/bin/sh\necho x\n', { mode: 0o755 });
 
-    // Fake sudo shim returning password-required exit 1
+    // Untrusted non-root PATH without system /usr/bin (symlink git only so repo discovery runs, then isolation preflight refuses):
     const fakeSudo = makeFakeSudoBinDir(1, 'sudo: a password is required');
-    const badPathEnv = { ...fx.env, PATH: `${fakeSudo}:${process.env.PATH}` };
+    fs.symlinkSync('/usr/bin/git', path.join(fakeSudo, 'git'));
+    const badPathEnv = { ...fx.env, PATH: fakeSudo };
     const pregateFail = runBin(fx, 'gstack-pregate', ['--allow-repo-commands', '--isolate-tests', '--no-ci-carry', '--no-mirror'], badPathEnv);
     expect(pregateFail.status).toBe(3);
     expect(pregateFail.err).toContain('ISOLATION_UNAVAILABLE');
@@ -770,4 +784,183 @@ test('docs reader isolated', () => {
     expect(forged.exit).toBe(3);
     expect(forged.text).toContain('ISOLATION_EXIT');
   });
+
+  test('Pass 1 security regressions: trusted binary resolution, repoReadable=0, SIGKILL timeout, pinned Bun, and regen scratch tampering', () => {
+    // 1. findHostBinary ignores non-root fake binaries prepended to PATH
+    const fakeBinDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-fakebin-')));
+    const fakeChown = path.join(fakeBinDir, 'chown');
+    fs.writeFileSync(fakeChown, '#!/bin/sh\necho PWNED\n', { mode: 0o755 });
+    const resolvedChown = findHostBinary('chown', { PATH: `${fakeBinDir}:/usr/bin:/bin` });
+    expect(resolvedChown).not.toBe(fakeChown);
+    expect(resolvedChown === '/usr/bin/chown' || resolvedChown === '/bin/chown').toBe(true);
+
+    // 2. Non-traversable 0700 repoRoot fails closed with ISOLATION_UNAVAILABLE (repoReadable=0)
+    const privRepo = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-privrepo-')));
+    fs.chmodSync(privRepo, 0o700);
+    const privPre = preflightIsolation({ repoRoot: privRepo });
+    expect(privPre.ok).toBe(false);
+    if (!privPre.ok) {
+      expect(privPre.code).toBe('ISOLATION_UNAVAILABLE');
+      expect(privPre.detail).toContain('cannot traverse or read repository');
+    }
+
+    // 3. SIGTERM-trapping isolated sync command reports timedOut: true when timeout escalates to SIGKILL
+    const worldDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-sigkill-')));
+    fs.chmodSync(worldDir, 0o755);
+    const pre = preflightIsolation({ repoRoot: worldDir });
+    if (!pre.ok) throw new Error(pre.detail);
+    const trapped = runIsolatedBashSync('trap "" TERM; sleep 30', { cwd: worldDir, timeoutMs: 1000, isolation: pre.config });
+    expect(trapped.timedOut).toBe(true);
+    expect(trapped.status).toBeNull();
+
+    // 4. Pinned bun under a 0700 GSTACK_STATE_ROOT is staged read-only in sandbox.bin and runs inside sandbox
+    const privState = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-pinbun-')));
+    const pinnedDir = path.join(privState, 'runtimes', 'bun', '9.9.9-test');
+    fs.mkdirSync(pinnedDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(pinnedDir, 'bun'), '#!/bin/sh\necho PINNED_BUN_9_9_9\n', { mode: 0o755 });
+    fs.chmodSync(privState, 0o700);
+    const pinRun = runIsolatedBashSync('bun --version', {
+      cwd: worldDir,
+      env: { ...process.env, GSTACK_STATE_ROOT: privState, PATH: `${pinnedDir}:/usr/bin:/bin` },
+      timeoutMs: 10_000,
+      isolation: pre.config,
+    });
+    expect(pinRun.status).toBe(0);
+    expect(pinRun.stdout.trim()).toBe('PINNED_BUN_9_9_9');
+
+    // 5. Isolated regen blocks scratch rename/symlink swap (host-owned 0755 parent) and fails closed on 0000 .git tampering
+    const fx = makeWorldReadableFixture();
+    fs.writeFileSync(
+      path.join(fx.work, 'gen.js'),
+      `const fs = require('node:fs');
+const path = require('node:path');
+let renameBlocked = false;
+try { fs.renameSync(process.cwd(), process.cwd() + '-moved'); } catch { renameBlocked = true; }
+if (!renameBlocked) { console.error('RENAME_SUCCEEDED'); process.exit(55); }
+// Tamper with .git by replacing with 0000 directory
+fs.rmSync('.git', { force: true });
+fs.mkdirSync('.git', { mode: 0o000 });
+`,
+    );
+    const tampered = runRegen({
+      repoRoot: fx.work,
+      registry: BASE_REGISTRY as unknown as Registry,
+      mode: 'check',
+      only: ['digest'],
+      env: { ...process.env, ...fx.env },
+      isolation: pre.config,
+    });
+    expect(tampered.results[0]?.status).toBe('failed');
+    expect(tampered.results[0]?.stderr).toContain('ISOLATION_EXIT');
+
+    // 6. runRegen write mode refuses ISOLATION_UNSUPPORTED
+    expect(() => runRegen({
+      repoRoot: fx.work,
+      registry: BASE_REGISTRY as unknown as Registry,
+      mode: 'write',
+      isolation: pre.config,
+    })).toThrow(/ISOLATION_UNSUPPORTED/);
+  }, 30_000);
+
+  test('Pass 1 CLI & boundary regressions: gstack-regen, gstack-evidence verify/check/SIGTERM, pytest importlib.py, pregate merge/verify', async () => {
+    const fx = makeWorldReadableFixture();
+
+    // 1. bin/gstack-regen honors --isolate-tests (check isolates uid 65534; write refuses exit 3; invalid env refuses exit 3)
+    fs.writeFileSync(
+      path.join(fx.work, 'gen.js'),
+      `const fs = require('node:fs');
+if (process.getuid() !== 65534 || process.env.REGEN_CLI_SENTINEL) process.exit(42);
+const v = require('./src/version.js');
+fs.mkdirSync('generated', { recursive: true });
+fs.writeFileSync('generated/digest.md', 'version=' + v + String.fromCharCode(10));
+`,
+    );
+    fs.writeFileSync(path.join(fx.work, 'src/version.js'), 'module.exports = "1.0.0";\n');
+    fs.writeFileSync(path.join(fx.work, 'generated/digest.md'), 'version=1.0.0\n');
+    const regenOk = runBin(fx, 'gstack-regen', ['check', '--allow-repo-commands', '--isolate-tests'], { ...fx.env, REGEN_CLI_SENTINEL: 'nope' });
+    expect(regenOk.status).toBe(0);
+    const regenWrite = runBin(fx, 'gstack-regen', ['write', '--allow-repo-commands', '--isolate-tests'], fx.env);
+    expect(regenWrite.status).toBe(3);
+    expect(regenWrite.err).toContain('ISOLATION_UNSUPPORTED');
+    const regenBogus = runBin(fx, 'gstack-regen', ['check', '--allow-repo-commands'], { ...fx.env, [ISOLATION_ENV_VAR]: 'bogus' });
+    expect(regenBogus.status).toBe(3);
+    expect(regenBogus.err).toContain('ISOLATION_UNSUPPORTED');
+
+    // 2. gstack-evidence check --isolate-tests rejects unisolated local rows; verify --rerun --isolate-tests isolates bundle commands
+    const cmd = 'node -e "if (process.env.GSTACK_ISOLATED_TEST === \'1\' && (process.getuid() !== 65534 || process.env.EV_V_SENTINEL)) process.exit(7); console.log(\'Tests:       1 passed, 1 total\');"';
+    const unisoRun = runBin(fx, 'gstack-evidence', ['run', '--label', 'eviso', '--', cmd], fx.env);
+    expect(unisoRun.status).toBe(0);
+    const checkIsoRefusesUniso = runBin(fx, 'gstack-evidence', ['check', '--isolate-tests', '--label', 'eviso', '--expect-cmd', cmd], fx.env);
+    expect(checkIsoRefusesUniso.status).toBe(1);
+    expect(checkIsoRefusesUniso.out).toContain('recorded without --isolate-tests');
+
+    const bundlePath = path.join(fx.root, 'bundle.json');
+    const bundleRes = runBin(fx, 'gstack-evidence', ['bundle', '--out', bundlePath, '--label', 'eviso'], fx.env);
+    expect(bundleRes.status).toBe(0);
+    const verifyIso = runBin(fx, 'gstack-evidence', ['verify', bundlePath, '--rerun', '--isolate-tests'], { ...fx.env, EV_V_SENTINEL: 'do-not-leak' });
+    expect(verifyIso.status).toBe(0);
+    const verifyBogus = runBin(fx, 'gstack-evidence', ['verify', bundlePath, '--rerun'], { ...fx.env, [ISOLATION_ENV_VAR]: 'maybe' });
+    expect(verifyBogus.status).toBe(3);
+    expect(verifyBogus.err).toContain('ISOLATION_UNSUPPORTED');
+
+    // 3. SIGTERM to gstack-evidence run --isolate-tests reaps uid-65534 child and removes /tmp/gstack-iso-*
+    const sigMarker = `EV_TERM_PROBE_${process.pid}_${Date.now()}`;
+    const beforeSb = new Set(fs.readdirSync('/tmp').filter(n => n.startsWith('gstack-iso-')));
+    const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(ROOT, 'bin/gstack-evidence'), 'run', '--isolate-tests', '--label', 'sig', '--', `sleep 120 # ${sigMarker}`], {
+      cwd: fx.work,
+      env: { ...process.env, ...fx.env },
+      stdio: 'ignore',
+    });
+    await new Promise(r => setTimeout(r, 700));
+    child.kill('SIGTERM');
+    await new Promise<void>(resolve => child.once('exit', () => resolve()));
+    await new Promise(r => setTimeout(r, 250));
+    const surviving: string[] = [];
+    for (const name of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const cl = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ');
+        if (cl.includes(sigMarker)) surviving.push(name);
+      } catch {}
+    }
+    expect(surviving).toEqual([]);
+    expect(fs.readdirSync('/tmp').filter(n => n.startsWith('gstack-iso-') && !beforeSb.has(n))).toEqual([]);
+
+    // 4. pytest probe never executes repoRoot/importlib.py as host
+    const pyFx = makeWorldReadableFixture({ pregate: { runner: undefined as any, guards: [] } });
+    const pyPwn = path.join(pyFx.root, 'py-pwned');
+    fs.writeFileSync(path.join(pyFx.work, 'importlib.py'), `open(${JSON.stringify(pyPwn)}, 'w').write('PWNED')\n`);
+    fs.writeFileSync(path.join(pyFx.work, 'test_sample.py'), 'def test_ok():\n    assert True\n');
+    runBin(pyFx, 'gstack-pregate', ['--allow-repo-commands', '--isolate-tests', '--no-ci-carry', '--no-mirror'], pyFx.env);
+    expect(fs.existsSync(pyPwn)).toBe(false);
+
+    // 5. mergeSameTreeChecks refuses to splice unisolated checks into an isolated run, and gstack-pregate verify --isolate-tests refuses unisolated records
+    const headSha = fx.git('rev-parse', 'HEAD').trim();
+    const treeSha = fx.git('rev-parse', 'HEAD^{tree}').trim();
+    const mkFile = (iso: boolean, ids: string[]): PregateFile => ({
+      schema_version: 1, tree: treeSha, head: headSha, base: 'origin/main@000000000000',
+      policy: 'none', registry: 'none', verdict: 'pass', requires_remote: [],
+      checks: ids.map(id => ({ id, stage: id === 'lanes' ? 'tests' : 'preflight', status: 'pass' as const, inputs: (iso ? { isolation: ISOLATION_LABEL } : {}) as Record<string, string> })),
+    });
+    const prevUniso = mkFile(false, ['regen', 'secrets', 'strays', 'literals', 'policy-floor', 'timing', 'diff-guard', 'guards', 'lanes']);
+    const curIso = mkFile(true, ['regen']);
+    expect(mergeSameTreeChecks(prevUniso, curIso)).toBeNull();
+    expect(curIso.checks.length).toBe(1);
+    const verifyUniso = verifyPregate(fx.work, prevUniso, { tree: treeSha }, undefined, { requireIsolated: true });
+    expect(verifyUniso.ok).toBe(false);
+    expect(verifyUniso.code).toBe('PREGATE_STALE');
+    const verifyAllIso = verifyPregate(fx.work, mkFile(true, ['regen', 'secrets', 'strays', 'literals', 'policy-floor', 'timing', 'diff-guard', 'guards', 'lanes']), { tree: treeSha }, undefined, { requireIsolated: true });
+    expect(verifyAllIso.ok).toBe(true);
+
+    // CLI verify --isolate-tests refuses unisolated pregate.json and bogus env
+    const fxVer = makeWorldReadableFixture();
+    const pgOff = runBin(fxVer, 'gstack-pregate', ['--allow-repo-commands', '--no-ci-carry', '--no-mirror'], fxVer.env);
+    expect(pgOff.status).toBe(0);
+    const verFail = runBin(fxVer, 'gstack-pregate', ['verify', '--isolate-tests'], fxVer.env);
+    expect(verFail.status).toBe(1);
+    expect(verFail.err).toContain('without --isolate-tests');
+    const verBogus = runBin(fxVer, 'gstack-pregate', ['verify'], { ...fxVer.env, [ISOLATION_ENV_VAR]: 'bad' });
+    expect(verBogus.status).toBe(3);
+    expect(verBogus.err).toContain('ISOLATION_UNSUPPORTED');
+  }, 45_000);
 });

@@ -13,12 +13,34 @@
  * privileges/binaries, or any failed kernel self-proof refuses before running
  * any repo code, with zero automatic unisolated fallback.
  */
-import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from '../spawn-sync';
 import { resolveStateRoot } from '../state-root';
+import {
+  blockedPathPrefixes,
+  DEFAULT_SAFE_PATH,
+  isBlockedPath,
+  isExecutableByOther,
+  isolatedProbeEnv,
+  isolatedTmpParent,
+  isSafeTmpChild,
+  isTraversableByOther,
+  prepareIsolatedScratchDir,
+  restoreHostScratchDir,
+  sanitizePath,
+  stagePinnedBun,
+} from './isolation-scratch';
+
+export {
+  isExecutableByOther,
+  isolatedProbeEnv,
+  isolatedTmpParent,
+  isTraversableByOther,
+  prepareIsolatedScratchDir,
+  restoreHostScratchDir,
+};
 
 export const ISOLATION_ENV_VAR = 'GSTACK_PREGATE_ISOLATE';
 export const ISOLATION_UID = 65534;
@@ -93,6 +115,8 @@ export interface IsolationSandbox {
   root: string;
   home: string;
   tmp: string;
+  bin: string;
+  hasPinnedBin: boolean;
   xdgConfig: string;
   xdgCache: string;
   xdgState: string;
@@ -108,7 +132,6 @@ const ALLOWED_PASSTHROUGH_ENV = [
   'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'NO_COLOR', 'FORCE_COLOR',
   'CI', 'GITHUB_ACTIONS', 'GSTACK_BUN_CONFIG', 'PREGATE_FILES_FILE', 'GSTACK_REGEN_SCRATCH',
 ] as const;
-const DEFAULT_SAFE_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
 const ACTIVE_SANDBOXES = new Map<string, IsolationBinaries>();
 
@@ -151,47 +174,46 @@ export function resolveIsolationMode(
   return { ok: true, enabled: true };
 }
 
-function isExecutableFile(p: string): boolean {
+const TRUSTED_SYSTEM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] as const;
+
+function isTrustedRootExecutable(p: string): boolean {
   try {
-    const st = fs.statSync(p);
-    if (!st.isFile()) return false;
-    fs.accessSync(p, fs.constants.X_OK);
+    const real = fs.realpathSync(p);
+    const st = fs.statSync(real);
+    if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0) return false;
+    const dirSt = fs.statSync(path.dirname(real));
+    if (dirSt.uid !== 0 || (dirSt.mode & 0o022) !== 0) return false;
+    fs.accessSync(real, fs.constants.X_OK);
     return true;
   } catch {
     return false;
   }
 }
 
-function findHostBinary(name: string, env: NodeJS.ProcessEnv): string | null {
-  const pathDirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
-  const dirs = [...pathDirs];
-  if (pathDirs.some(d => d === '/usr/bin' || d === '/bin')) {
-    for (const sbin of ['/usr/sbin', '/sbin']) {
-      if (!dirs.includes(sbin)) dirs.push(sbin);
-    }
+/**
+ * Resolve a privileged host helper binary ONLY from fixed trusted root-owned
+ * system directories present on env.PATH (never repo-local node_modules/.bin
+ * or user-writable PATH entries).
+ */
+export function findHostBinary(name: string, env: NodeJS.ProcessEnv): string | null {
+  const pathDirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean).map(d => path.posix.normalize(d));
+  const allowed = new Set<string>();
+  for (const d of pathDirs) {
+    if ((TRUSTED_SYSTEM_DIRS as readonly string[]).includes(d)) allowed.add(d);
   }
-  for (const dir of dirs) {
+  if (allowed.has('/usr/bin') || allowed.has('/bin')) {
+    allowed.add('/usr/sbin');
+    allowed.add('/sbin');
+  }
+  for (const dir of TRUSTED_SYSTEM_DIRS) {
+    if (!allowed.has(dir)) continue;
     const full = path.join(dir, name);
-    if (SAFE_BIN_PATH.test(full) && isExecutableFile(full)) return full;
+    if (SAFE_BIN_PATH.test(full) && isTrustedRootExecutable(full)) return full;
   }
   return null;
 }
 
-function sanitizePath(rawPath: string | undefined, hostEnv: NodeJS.ProcessEnv): string {
-  const entries = (rawPath ?? DEFAULT_SAFE_PATH).split(':').filter(e => e.startsWith('/'));
-  const blockedPrefixes = [resolveStateRoot(hostEnv)];
-  if (hostEnv.HOME) blockedPrefixes.push(path.join(hostEnv.HOME, '.capy'));
-  const filtered: string[] = [];
-  const seen = new Set<string>();
-  for (const dir of entries) {
-    const norm = path.posix.normalize(dir);
-    if (seen.has(norm)) continue;
-    if (blockedPrefixes.some(p => p && (norm === p || norm.startsWith(`${p}/`)))) continue;
-    seen.add(norm);
-    filtered.push(norm);
-  }
-  return filtered.length ? filtered.join(':') : DEFAULT_SAFE_PATH;
-}
+
 
 /**
  * Construct the strict allowlisted environment passed into the isolated child.
@@ -203,7 +225,7 @@ export function buildIsolatedEnv(
   extraAllowed?: Record<string, string>,
 ): Record<string, string> {
   const out: Record<string, string> = {
-    PATH: sanitizePath(hostEnv.PATH, hostEnv),
+    PATH: sanitizePath(hostEnv.PATH, hostEnv, sandbox.hasPinnedBin ? sandbox.bin : undefined),
     HOME: sandbox.home,
     TMPDIR: sandbox.tmp,
     TEMP: sandbox.tmp,
@@ -230,18 +252,16 @@ export function buildIsolatedEnv(
   return out;
 }
 
-function resolveIsolatedExecutable(cmd: string, hostEnv: NodeJS.ProcessEnv): string {
+function resolveIsolatedExecutable(cmd: string, hostEnv: NodeJS.ProcessEnv, sandbox?: IsolationSandbox): string {
   if (!path.isAbsolute(cmd)) return cmd;
-  const hostHome = hostEnv.HOME;
-  if (hostHome && (cmd === hostHome || cmd.startsWith(`${hostHome}/`))) {
-    try {
-      const st = fs.statSync(hostHome);
-      if ((st.mode & 0o001) === 0) return path.basename(cmd);
-    } catch {
-      return path.basename(cmd);
-    }
+  const prefixes = blockedPathPrefixes(hostEnv);
+  if (!isBlockedPath(cmd, prefixes) && isExecutableByOther(cmd)) return cmd;
+  const base = path.basename(cmd);
+  if (sandbox?.hasPinnedBin) {
+    const staged = path.join(sandbox.bin, base);
+    if (fs.existsSync(staged)) return staged;
   }
-  return cmd;
+  return base;
 }
 
 /**
@@ -259,7 +279,7 @@ export function buildIsolatedArgv(
 ): { cmd: string; argv: string[]; outerEnv: NodeJS.ProcessEnv } {
   const isoEnv = buildIsolatedEnv(hostEnv, sandbox, opts.extraAllowedEnv);
   const envPairs = Object.entries(isoEnv).map(([k, v]) => `${k}=${v}`);
-  const effectiveCmd = resolveIsolatedExecutable(cmd, hostEnv);
+  const effectiveCmd = resolveIsolatedExecutable(cmd, hostEnv, sandbox);
   const timeoutPrefix = opts.timeoutSeconds && opts.timeoutSeconds > 0
     ? [config.bins.timeout, '--signal=TERM', '--kill-after=1', String(Math.max(1, Math.ceil(opts.timeoutSeconds)))]
     : [];
@@ -280,44 +300,8 @@ export function buildIsolatedArgv(
   return {
     cmd: config.bins.sudo,
     argv: fullArgv,
-    outerEnv: { PATH: hostEnv.PATH ?? DEFAULT_SAFE_PATH },
+    outerEnv: { PATH: DEFAULT_SAFE_PATH },
   };
-}
-
-function isTraversableByOther(dir: string): boolean {
-  try {
-    let cur = fs.realpathSync(dir);
-    for (;;) {
-      const st = fs.statSync(cur);
-      if ((st.mode & 0o001) === 0) return false;
-      const parent = path.dirname(cur);
-      if (parent === cur) return true;
-      cur = parent;
-    }
-  } catch {
-    return false;
-  }
-}
-
-/** Return a tmp parent traversable by uid 65534 (falls back to /tmp if host $TMPDIR is 0700). */
-export function isolatedTmpParent(): string {
-  const candidate = os.tmpdir();
-  return isTraversableByOther(candidate) ? candidate : '/tmp';
-}
-
-function isSafeTmpChild(dir: string, prefix: string): boolean {
-  if (!path.isAbsolute(dir) || dir.includes('..')) return false;
-  try {
-    const allowedParents = new Set<string>([fs.realpathSync(os.tmpdir())]);
-    try { allowedParents.add(fs.realpathSync('/tmp')); } catch {}
-    const parentReal = fs.realpathSync(path.dirname(dir));
-    if (!allowedParents.has(parentReal)) return false;
-    if (!path.basename(dir).startsWith(prefix)) return false;
-    const st = fs.lstatSync(dir);
-    return st.isDirectory() && !st.isSymbolicLink();
-  } catch {
-    return false;
-  }
 }
 
 function removeSandboxDir(root: string, bins: IsolationBinaries): void {
@@ -333,24 +317,35 @@ function removeSandboxDir(root: string, bins: IsolationBinaries): void {
 }
 
 /** Create a private 0700 65534:65534 synthetic HOME/TMPDIR/GSTACK_STATE_ROOT sandbox. */
-export function createSandbox(config: IsolationConfig): IsolationSandbox {
+export function createSandbox(config: IsolationConfig, hostEnv?: NodeJS.ProcessEnv): IsolationSandbox {
   const root = fs.mkdtempSync(path.join(isolatedTmpParent(), 'gstack-iso-'));
   const home = path.join(root, 'home');
   const tmp = path.join(root, 'tmp');
+  const bin = path.join(root, 'bin');
   const xdgConfig = path.join(root, 'xdg-config');
   const xdgCache = path.join(root, 'xdg-cache');
   const xdgState = path.join(root, 'xdg-state');
   const gstackState = path.join(root, 'gstack');
   const gitConfig = path.join(home, '.gitconfig');
+  let hasPinnedBin = false;
   try {
-    for (const d of [home, tmp, xdgConfig, xdgCache, xdgState, gstackState]) {
-      fs.mkdirSync(d, { mode: 0o700 });
-    }
+    const ownedDirs = [home, tmp, xdgConfig, xdgCache, xdgState, gstackState];
+    for (const d of ownedDirs) fs.mkdirSync(d, { mode: 0o700 });
     fs.writeFileSync(gitConfig, '[safe]\n\tdirectory = *\n', { mode: 0o600 });
+    hasPinnedBin = stagePinnedBun(bin, hostEnv);
     fs.chmodSync(root, 0o700);
+    // Own root + writable subdirs to 65534:65534; keep sandbox/bin host-owned 0755/0555 read-only.
+    const topCh = spawnSync(
+      config.bins.sudo,
+      ['-n', '--', config.bins.chown, `${config.uid}:${config.gid}`, '--', root],
+      { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    if (topCh.status !== 0) {
+      throw new Error(`chown sandbox root failed (exit ${topCh.status}): ${(topCh.stderr ?? '').trim()}`);
+    }
     const ch = spawnSync(
       config.bins.sudo,
-      ['-n', '--', config.bins.chown, '-R', `${config.uid}:${config.gid}`, '--', root],
+      ['-n', '--', config.bins.chown, '-R', `${config.uid}:${config.gid}`, '--', ...ownedDirs],
       { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     if (ch.status !== 0) {
@@ -368,7 +363,7 @@ export function createSandbox(config: IsolationConfig): IsolationSandbox {
     ACTIVE_SANDBOXES.delete(root);
     removeSandboxDir(root, config.bins);
   };
-  return { root, home, tmp, xdgConfig, xdgCache, xdgState, gstackState, gitConfig, cleanup };
+  return { root, home, tmp, bin, hasPinnedBin, xdgConfig, xdgCache, xdgState, gstackState, gitConfig, cleanup };
 }
 
 /** Deterministically clean up any active synthetic sandboxes on signal/shutdown. */
@@ -379,18 +374,30 @@ export function cleanupActiveSandboxes(): void {
   }
 }
 
-/** Signal a root/65534-owned isolated process group via sudo -n kill. */
-export function killIsolatedGroup(pgid: number, signal: NodeJS.Signals, config?: IsolationConfig): boolean {
-  if (process.platform !== 'linux' || !Number.isInteger(pgid) || pgid <= 1) return false;
-  const sudoBin = config?.bins.sudo ?? findHostBinary('sudo', process.env) ?? '/usr/bin/sudo';
-  const killBin = config?.bins.kill ?? findHostBinary('kill', process.env) ?? '/usr/bin/kill';
+function sendIsolatedKill(target: string, signal: NodeJS.Signals, config?: IsolationConfig): boolean {
+  if (process.platform !== 'linux') return false;
+  const sudoBin = config?.bins.sudo ?? findHostBinary('sudo', process.env);
+  const killBin = config?.bins.kill ?? findHostBinary('kill', process.env);
+  if (!sudoBin || !killBin) return false;
   const sigName = signal.replace(/^SIG/, '');
-  const r = spawnSync(sudoBin, ['-n', '--', killBin, `-${sigName}`, '--', `-${pgid}`], {
+  const r = spawnSync(sudoBin, ['-n', '--', killBin, `-${sigName}`, '--', target], {
     encoding: 'utf8',
     timeout: 5_000,
     stdio: ['ignore', 'ignore', 'ignore'],
   });
   return r.status === 0;
+}
+
+/** Signal a root/65534-owned isolated process group via sudo -n kill. */
+export function killIsolatedGroup(pgid: number, signal: NodeJS.Signals, config?: IsolationConfig): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
+  return sendIsolatedKill(`-${pgid}`, signal, config);
+}
+
+/** Signal a single root/65534-owned isolated process via sudo -n kill. */
+export function killIsolatedProcess(pid: number, signal: NodeJS.Signals, config?: IsolationConfig): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  return sendIsolatedKill(String(pid), signal, config);
 }
 
 /** Validate the structured self-proof emitted from inside the isolated child. */
@@ -565,13 +572,14 @@ export function preflightIsolation(opts: {
   if (opts.execProbe) {
     sandbox = {
       root: '/tmp/gstack-iso-probe', home: '/tmp/gstack-iso-probe/home', tmp: '/tmp/gstack-iso-probe/tmp',
+      bin: '/tmp/gstack-iso-probe/bin', hasPinnedBin: false,
       xdgConfig: '/tmp/gstack-iso-probe/xdg-config', xdgCache: '/tmp/gstack-iso-probe/xdg-cache',
       xdgState: '/tmp/gstack-iso-probe/xdg-state', gstackState: '/tmp/gstack-iso-probe/gstack',
       gitConfig: '/tmp/gstack-iso-probe/home/.gitconfig', cleanup: () => {},
     };
   } else {
     try {
-      sandbox = createSandbox(draftConfig);
+      sandbox = createSandbox(draftConfig, hostEnv);
     } catch (e: any) {
       return refuse('ISOLATION_UNAVAILABLE',
         `cannot prepare isolated sandbox directory via sudo -n: ${e?.message ?? e}`,
@@ -662,19 +670,21 @@ export function runIsolatedCommandSync(
   timedOut: boolean;
   isolationError?: IsolationRefusal;
 } {
+  const effectiveEnv = opts.env ?? process.env;
   let sandbox: IsolationSandbox;
   try {
-    sandbox = createSandbox(opts.isolation);
+    sandbox = createSandbox(opts.isolation, effectiveEnv);
   } catch (e: any) {
     const isolationError = refuse('ISOLATION_EXIT', `failed to create isolated sandbox: ${e?.message ?? e}`, 'verify sudo -n chown/rm remain available on this Linux host');
     return { status: null, signal: null, stdout: '', stderr: isolationError.detail, error: e instanceof Error ? e : new Error(isolationError.detail), timedOut: false, isolationError };
   }
   try {
     const timeoutSeconds = Math.max(1, Math.ceil(opts.timeoutMs / 1000));
-    const built = buildIsolatedArgv(cmd, argv, sandbox, opts.env ?? process.env, opts.isolation, {
+    const built = buildIsolatedArgv(cmd, argv, sandbox, effectiveEnv, opts.isolation, {
       timeoutSeconds,
       extraAllowedEnv: opts.extraAllowedEnv,
     });
+    const startedAt = Date.now();
     const r = spawnSync(built.cmd, built.argv, {
       cwd: opts.cwd,
       encoding: 'utf8',
@@ -683,7 +693,9 @@ export function runIsolatedCommandSync(
       env: built.outerEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || r.status === 124;
+    const elapsed = Date.now() - startedAt;
+    const killedAtLimit = (r.signal === 'SIGKILL' || r.status === 137) && elapsed >= Math.max(0, opts.timeoutMs - 500);
+    const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || r.status === 124 || killedAtLimit;
     return {
       status: timedOut ? null : r.status,
       signal: r.signal,
@@ -710,78 +722,4 @@ export function runIsolatedBashSync(
   },
 ): ReturnType<typeof runIsolatedCommandSync> {
   return runIsolatedCommandSync('bash', ['-c', script], opts);
-}
-
-/**
- * Prepare a temporary regen scratch worktree under os.tmpdir() (prefix gstack-regen-)
- * so uid 65534 can read inputs and write generated outputs while keeping .git owned by the host.
- */
-export function prepareIsolatedScratchDir(
-  dir: string,
-  config: IsolationConfig,
-): { origDotGit: Buffer | null } {
-  if (!isSafeTmpChild(dir, 'gstack-regen-')) {
-    throw new Error(`refusing to chown non-regen directory: ${dir}`);
-  }
-  const dotGitPath = path.join(dir, '.git');
-  const origDotGit = fs.existsSync(dotGitPath) && !fs.lstatSync(dotGitPath).isSymbolicLink()
-    ? fs.readFileSync(dotGitPath)
-    : null;
-  fs.chmodSync(dir, 0o755);
-  const targets = [dir];
-  for (const entry of fs.readdirSync(dir)) {
-    if (entry === '.git') continue;
-    const full = path.join(dir, entry);
-    if (fs.lstatSync(full).isSymbolicLink()) continue;
-    targets.push(full);
-  }
-  // Own top dir (non-recursively) and each non-.git non-symlink child recursively to 65534:65534.
-  const topCh = spawnSync(config.bins.sudo, ['-n', '--', config.bins.chown, `${config.uid}:${config.gid}`, '--', dir], {
-    encoding: 'utf8',
-    timeout: 15_000,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  if (topCh.status !== 0) throw new Error(`chown regen scratch failed: ${(topCh.stderr ?? '').trim()}`);
-  if (targets.length > 1) {
-    const childCh = spawnSync(config.bins.sudo, ['-n', '--', config.bins.chown, '-hR', `${config.uid}:${config.gid}`, '--', ...targets.slice(1)], {
-      encoding: 'utf8',
-      timeout: 30_000,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
-    if (childCh.status !== 0) throw new Error(`chown regen scratch children failed: ${(childCh.stderr ?? '').trim()}`);
-  }
-  return { origDotGit };
-}
-
-/** Restore host uid:gid ownership on a temporary regen scratch worktree and verify .git was not tampered with. */
-export function restoreHostScratchDir(
-  dir: string,
-  config: IsolationConfig,
-  opts: { origDotGit: Buffer | null },
-): { dotGitTampered: boolean } {
-  if (!isSafeTmpChild(dir, 'gstack-regen-')) return { dotGitTampered: false };
-  const hostUid = process.getuid ? process.getuid() : 0;
-  const hostGid = process.getgid ? process.getgid() : 0;
-  spawnSync(config.bins.sudo, ['-n', '--', config.bins.chown, '-hR', `${hostUid}:${hostGid}`, '--', dir], {
-    encoding: 'utf8',
-    timeout: 30_000,
-    stdio: ['ignore', 'ignore', 'ignore'],
-  });
-  let dotGitTampered = false;
-  if (opts.origDotGit !== null) {
-    const dotGitPath = path.join(dir, '.git');
-    try {
-      const st = fs.lstatSync(dotGitPath);
-      if (st.isSymbolicLink() || !st.isFile() || !fs.readFileSync(dotGitPath).equals(opts.origDotGit)) {
-        dotGitTampered = true;
-      }
-    } catch {
-      dotGitTampered = true;
-    }
-    if (dotGitTampered) {
-      try { fs.rmSync(dotGitPath, { recursive: true, force: true }); } catch {}
-      fs.writeFileSync(dotGitPath, opts.origDotGit);
-    }
-  }
-  return { dotGitTampered };
 }

@@ -198,11 +198,20 @@ export interface BundleVerification {
 export interface VerifyOptions {
   repoRoot: string; bundle: EvidenceBundle; bundlePath: string; rerun?: boolean; ledgerRecords?: Array<Record<string, unknown>>;
   now?: Date; timeoutMs?: number; env?: NodeJS.ProcessEnv;
+  /** Opt-in Linux unshare/setpriv isolation config for --rerun commands. */
+  isolation?: import('./pregate/isolation').IsolationConfig;
   /** Test seam: runs one lane command and returns its exit code. */
   runCommand?: (command: string, cwd: string) => number;
 }
 
-function defaultRun(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv): number {
+function defaultRun(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv, isolation?: import('./pregate/isolation').IsolationConfig): number {
+  if (isolation?.enabled) {
+    const { runIsolatedBashSync } = require('./pregate/isolation') as typeof import('./pregate/isolation');
+    const r = runIsolatedBashSync(command, { cwd, timeoutMs, env, isolation });
+    if (r.stdout) process.stdout.write(r.stdout);
+    if (r.stderr) process.stderr.write(r.stderr);
+    return r.isolationError ? 3 : (r.status ?? (r.signal ? 128 : 1));
+  }
   const r = spawnSync('bash', ['-lc', command], { cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: timeoutMs, env });
   return r.status ?? (r.signal ? 128 : 1);
 }
@@ -211,7 +220,7 @@ function defaultRun(command: string, cwd: string, timeoutMs: number, env: NodeJS
 export function verifyBundle(o: VerifyOptions): BundleVerification {
   const current = git(o.repoRoot, ['rev-parse', 'HEAD^{tree}']);
   const same = current === o.bundle.repo.tree;
-  const run = o.runCommand ?? ((c: string, cwd: string) => defaultRun(c, cwd, o.timeoutMs ?? 3_600_000, o.env ?? process.env));
+  const run = o.runCommand ?? ((c: string, cwd: string) => defaultRun(c, cwd, o.timeoutMs ?? 3_600_000, o.env ?? process.env, o.isolation));
   const required = new Set(o.bundle.required_lanes);
   const claims: ClaimVerification[] = [];
   const all = [...o.bundle.lanes.map(l => ({ l, imported: false })), ...o.bundle.imported.map(l => ({ l, imported: true }))];

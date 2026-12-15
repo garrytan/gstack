@@ -137,15 +137,30 @@ export interface Scratch { dir: string; wtree: string; remove: () => void }
  * symlink, never a copy). The caller removes it; a failure to create it is an
  * Error naming the step.
  */
-export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-', tmpBase?: string): Scratch {
+export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-', tmpBase?: string, opts?: { nestUnderHostParent?: boolean }): Scratch {
   const fp = wtreeFingerprint({ cwd: repoRoot });
   if ('error' in fp) throw new Error(`cannot fingerprint the working tree (${fp.error})`);
   const wtree = fp.tree;
-  const dir = fs.mkdtempSync(path.join(tmpBase ?? os.tmpdir(), prefix));
-  fs.rmSync(dir, { recursive: true, force: true });
+  const outer = fs.mkdtempSync(path.join(tmpBase ?? os.tmpdir(), prefix));
+  let dir: string;
+  if (opts?.nestUnderHostParent) {
+    // Keep outer parent host-owned 0755 so uid 65534 cannot rename or symlink-swap the nested work dir.
+    fs.chmodSync(outer, 0o755);
+    dir = path.join(outer, 'work');
+  } else {
+    fs.rmSync(outer, { recursive: true, force: true });
+    dir = outer;
+  }
   const add = git(repoRoot, ['worktree', 'add', '--detach', '-q', dir, 'HEAD']);
-  if (!add.ok) throw new Error(`cannot create the scratch worktree: ${add.err}`);
-  const remove = () => { git(repoRoot, ['worktree', 'remove', '--force', dir]); fs.rmSync(dir, { recursive: true, force: true }); git(repoRoot, ['worktree', 'prune']); };
+  if (!add.ok) {
+    if (opts?.nestUnderHostParent) try { fs.rmSync(outer, { recursive: true, force: true }); } catch {}
+    throw new Error(`cannot create the scratch worktree: ${add.err}`);
+  }
+  const remove = () => {
+    git(repoRoot, ['worktree', 'remove', '--force', dir]);
+    fs.rmSync(opts?.nestUnderHostParent ? outer : dir, { recursive: true, force: true });
+    git(repoRoot, ['worktree', 'prune']);
+  };
   const seed = git(dir, ['read-tree', '--reset', '-u', wtree]);
   if (!seed.ok) { remove(); throw new Error(`cannot seed the scratch worktree: ${seed.err}`); }
   const nm = path.join(repoRoot, 'node_modules');
@@ -214,8 +229,9 @@ function runCommand(cwd: string, command: string, env: NodeJS.ProcessEnv, timeou
   const prep = prepareIsolatedScratchDir(cwd, isolation);
   try {
     const r = runIsolatedBashSync(`set -o pipefail; ${command}`, { cwd, timeoutMs, maxBuffer: 64 * 1024 * 1024, env, isolation, extraAllowedEnv: { GSTACK_REGEN_SCRATCH: cwd } });
-    const restored = restoreHostScratchDir(cwd, isolation, prep);
-    if (restored.dotGitTampered) return { exit: 1, stderr: 'ISOLATION_EXIT: isolated regen command tampered with scratch .git metadata' };
+    const isSymlink = (() => { try { return fs.lstatSync(cwd).isSymbolicLink(); } catch { return true; } })();
+    const restored = isSymlink ? { dotGitTampered: true } : restoreHostScratchDir(cwd, isolation, prep);
+    if (isSymlink || restored.dotGitTampered) return { exit: 1, stderr: 'ISOLATION_EXIT: isolated regen command tampered with scratch worktree or .git metadata' };
     if (r.isolationError) return { exit: null, stderr: `${r.isolationError.code}: ${r.isolationError.detail}` };
     return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
   } catch (e: any) {
@@ -255,7 +271,7 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
   const install = o.mode === 'check' ? missingDependencies(o.repoRoot) : null;
   const fixFor = (e: RegenEntry) => e.command ? `${e.command}  # then commit ${e.outputs.join(' ')}` : `regenerate by hand: ${e.outputs.join(' ')}${e.note ? ` (${e.note})` : ''}`;
   try {
-    if (o.mode === 'check' && entries.some(e => e.command)) scratch = scratchWorktree(o.repoRoot, 'gstack-regen-', o.isolation?.enabled ? isolatedTmpParent() : undefined);
+    if (o.mode === 'check' && entries.some(e => e.command)) scratch = scratchWorktree(o.repoRoot, 'gstack-regen-', o.isolation?.enabled ? isolatedTmpParent() : undefined, o.isolation?.enabled ? { nestUnderHostParent: true } : undefined);
     for (const e of entries) {
       const started = Date.now();
       if (!e.command) { results.push({ id: e.id, command: null, status: 'listed', changed: [], outside: [], ms: 0, fix: fixFor(e) }); continue; }

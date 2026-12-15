@@ -37,7 +37,7 @@ import { cmdPin } from '../lib/pregate/pin-command';
 import { entryPatterns, patternRisk } from '../lib/pregate/config';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
-import { ISOLATION_ENV_VAR, resolveAndPreflightIsolation } from '../lib/pregate/isolation';
+import { ISOLATION_ENV_VAR, resolveAndPreflightIsolation, resolveIsolationMode } from '../lib/pregate/isolation';
 import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
 import { describeLane, discoverLanes } from '../lib/pregate/workflows';
 import { REMOTE_GATE_LANE } from '../lib/pregate/checks/lanes';
@@ -143,7 +143,7 @@ function flag(args: string[], name: string): string | undefined { const i = args
 /** Flags each verb accepts: `[flags that take a value, bare flags]`. Anything else is usage (exit 2), never a silent default run. */
 const VERB_FLAGS: Record<string, [string[], string[]]> = {
   run: [['--stage', '--only', '--base', '--policy-from', '--out', '--timeout', '--step-timeout', '--stall-timeout', '--spend-cap', '--run', '--from-run'], ['--allow-repo-commands', '--isolate-tests', '--explain', '--json', '--remote', '--no-ci-carry', '--no-mirror']],
-  verify: [['--out', '--base'], ['--json']],
+  verify: [['--out', '--base'], ['--json', '--isolate-tests']],
   clear: [['--remote', '--run-url', '--run', '--bundle-lane', '--receipt', '--out', '--flaky-exception', '--pr', '--grant', '--base'], ['--allow-repo-commands', '--isolate-tests']],
   lanes: [[], ['--explain', '--json']],
   validate: [[], ['--json']],
@@ -314,7 +314,16 @@ function cmdVerify(root: string, rest: string[], json: boolean): number {
   if (!fs.existsSync(out)) { process.stderr.write(resultLine('gstack-pregate verify', 'PREGATE_STALE', `${out} does not exist; run gstack-pregate first`) + '\n'); return EXIT.fail; }
   const read = readPregateFile(out);
   if (!read.file) { for (const e of read.errors) process.stderr.write(resultLine('gstack-pregate verify', e.code, `${e.message} at ${e.path}`) + '\n'); return EXIT.fail; }
-  const v = verifyPregate(root, read.file, undefined, flag(rest, '--base'));
+  const isoMode = resolveIsolationMode(rest.includes('--isolate-tests'), process.env);
+  if (!isoMode.ok) {
+    if (json) process.stdout.write(JSON.stringify({ ok: false, code: isoMode.code, message: isoMode.detail, out }) + '\n');
+    else {
+      process.stderr.write(resultLine('gstack-pregate verify', isoMode.code, isoMode.detail) + '\n');
+      process.stdout.write(`PREGATE_VERIFY: refused ${isoMode.code}\n`);
+    }
+    return EXIT.refused;
+  }
+  const v = verifyPregate(root, read.file, undefined, flag(rest, '--base'), { requireIsolated: isoMode.enabled });
   if (json) { process.stdout.write(JSON.stringify({ ...v, verdict: read.file.verdict, tree: read.file.tree, head: read.file.head, out }) + '\n'); return v.ok ? EXIT.ok : EXIT.fail; }
   if (v.ok) {
     const excepted = describeExceptions(read.file);

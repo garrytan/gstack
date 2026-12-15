@@ -33,6 +33,7 @@ import * as path from 'node:path';
 import { baseInputs, defaultScratchRoot, sha256 } from '../context';
 import { PREGATE_CONFIG_PATH } from '../config';
 import { classifyCommandEnvironment, classifyEnvironment, environmentLine, environmentResult, launchCause } from '../environment';
+import { isolatedProbeEnv, isolatedTmpParent, runIsolatedCommandSync, type IsolationConfig } from '../isolation';
 import { checkScratch } from '../run-scratch';
 import { starterPolicy } from '../starter';
 import { isDeviceDart, listRepoFiles, readRepoFile } from '../import-graph';
@@ -129,10 +130,16 @@ export function dartRunner(repoRoot: string, root: string, env: NodeJS.ProcessEn
  * runner is, cannot import it (a `pytest` script on PATH may belong to another interpreter); null when both are there, or when the
  * probe itself times out or dies, so the run decides.
  */
-function pytestMissing(repoRoot: string, env: NodeJS.ProcessEnv): string | null {
-  const python = Bun.which('python3', { PATH: env.PATH ?? '' });
+function pytestMissing(_repoRoot: string, env: NodeJS.ProcessEnv, isolation?: IsolationConfig): string | null {
+  const probeEnv = isolation?.enabled ? isolatedProbeEnv(env) : env;
+  const python = Bun.which('python3', { PATH: probeEnv.PATH ?? '' });
   if (!python) return 'python3';
-  const r = spawnSync(python, ['-c', 'import importlib.util, sys; sys.exit(3 if importlib.util.find_spec("pytest") is None else 0)'], { cwd: repoRoot, env, stdio: 'ignore', timeout: 10_000 });
+  const argv = ['-I', '-c', 'import importlib.util, sys; sys.exit(3 if importlib.util.find_spec("pytest") is None else 0)'];
+  if (isolation?.enabled) {
+    const r = runIsolatedCommandSync(python, argv, { cwd: isolatedTmpParent(), env, timeoutMs: 10_000, isolation });
+    return r.status === 3 ? 'pytest' : null;
+  }
+  const r = spawnSync(python, argv, { cwd: isolatedTmpParent(), env, stdio: 'ignore', timeout: 10_000 });
   return r.status === 3 ? 'pytest' : null;
 }
 
@@ -282,7 +289,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
   const byRunner = new Map<string, string[]>();
   for (const part of parts) {
     const runner = detectRunner(ctx, part);
-    const lacking = runner === PYTEST ? pytestMissing(ctx.repoRoot, ctx.env) : null;
+    const lacking = runner === PYTEST ? pytestMissing(ctx.repoRoot, ctx.env, ctx.isolation) : null;
     if (lacking) missing.add(lacking);
     if (runner && !lacking) for (const f of part) add(byRunner, runner, f);
     else unclaimed.push(...part);
@@ -617,7 +624,7 @@ async function runSelected(ctx: PregateContext, sel: Selection, base: CheckResul
     // starting a test file (a test that exits the process before the summary cannot relabel itself), is read from its raw output; exit 127 counts
     // only when the runner's binary is off PATH.
     const rawTail = r.bad ? readRange(r.log, r.bad.start, r.bad.end).trim().split('\n').slice(-25).join('\n') : '';
-    const environment = r.executed === null && !countedFailure && r.bad && !r.bad.observedStart ? classifyCommandEnvironment(r.bad.runner, rawTail, r.exit, runtime.env) : null;
+    const environment = r.executed === null && !countedFailure && r.bad && !r.bad.observedStart ? classifyCommandEnvironment(r.bad.runner, rawTail, r.exit, ctx.isolation?.enabled ? isolatedProbeEnv(runtime.env) : runtime.env) : null;
     if (environment) return environmentResult(withRun, environment, `the runner exited ${r.exit} before any test was counted (${total} files): ${environment.evidence}`);
     // Playwright counts a test whose browser is not installed as failed; when every test of every failed run failed and Playwright says so, the machine lacks the browsers.
     const failedRuns = r.runs.filter(x => x.exit !== 0);

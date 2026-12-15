@@ -31,6 +31,7 @@ import { NON_DOWNGRADABLE, PREGATE_CONFIG_PATH, userPolicyAbsent } from './confi
 import { sha256, withFingerprint } from './context';
 import { baseBranchOf, baseMismatchFix, describeSubstitution, substituteStampOnlyTree } from './remote-receipt';
 import { EXCEPTION_RECEIPT, exceptionProblem, exceptionSummary, flakyDecision, flakyRuns, parseCases, redRunChanged, type FailureDeps, type FlakyInput } from './flaky-exception';
+import { ISOLATION_LABEL } from './isolation';
 import { buildRunCheck } from './run-check';
 import { resolveBaseBranch } from '../ship-policy';
 import { parseRunReceipt, parseRunRef, runChanged, runReceiptFields, skipRefusal, uncoveredFiles, verifyRun, type ApiJob, type ApiRun, type BaseMove, type RemoteGateRuns, type RunDeps, type RunEvidence, type RunProfile } from '../run-evidence';
@@ -70,7 +71,7 @@ export function autoCarry(ctx: PregateContext): string | null {
   const none = (why: string) => `CI_CARRY: none (${why.length > 300 ? `${why.slice(0, 300)}…` : why})`;
   const tree = git(ctx.repoRoot, ['rev-parse', 'HEAD^{tree}']);
   if (!tree || ctx.wtree !== tree) return none(`dirty_tree: the working tree ${ctx.wtree.slice(0, 12)} is not HEAD's committed tree; only a clean, committed tree carries`);
-  const check = buildRunCheck(ctx.repoRoot, null, ctx.allowRepoCommands, ctx.base);
+  const check = buildRunCheck(ctx.repoRoot, null, ctx.allowRepoCommands, ctx.base, 'base', ctx.isolation);
   if ('error' in check) return none(`profiles_unavailable: ${check.error}`);
   const names = fromRunProfiles(ctx, check.profiles);
   if (!names.length) return none('no_profile: no base run profile for this OS covers a lane this machine runs');
@@ -256,7 +257,7 @@ export interface Verification { ok: boolean; code?: 'PREGATE_STALE' | 'PREGATE_R
  * user-owned policy behind the run (or its absence, under the defaults) must
  * still hold, since it lives outside the tree.
  */
-export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: WtreeResult = wtreeFingerprint({ cwd: repoRoot }), base?: string): Verification {
+export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: WtreeResult = wtreeFingerprint({ cwd: repoRoot }), base?: string, opts?: { requireIsolated?: boolean }): Verification {
   const uncleared = (file.requires_remote ?? []).filter(r => !r.receipt);
   const treeCurrent = 'tree' in treeNow && treeNow.tree === file.tree;
   if (!treeCurrent) return { ok: false, code: 'PREGATE_STALE', message: `pregate.json was recorded against tree ${file.tree.slice(0, 12)}; ${'tree' in treeNow ? `the tree is now ${treeNow.tree.slice(0, 12)}` : `the tree cannot be fingerprinted now (${treeNow.error})`}`, current: false, uncleared };
@@ -294,6 +295,10 @@ export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: Wtre
   if (exception) return { ok: false, code: 'PREGATE_REMOTE_UNCLEARED', message: exception, current, uncleared: [] };
   const missing = CHECK_IDS.filter(id => !file.checks.some(c => c.id === id));
   if (missing.length) return { ok: false, code: 'PREGATE_INCOMPLETE', message: `pregate.json holds checks=${CHECK_IDS.length - missing.length} of ${CHECK_IDS.length} (missing: ${missing.join(', ')}); a --only or --stage run is not a full pass: run gstack-pregate --allow-repo-commands with neither at tree ${file.tree.slice(0, 12)}`, current, uncleared };
+  if (opts?.requireIsolated) {
+    const unisolated = file.checks.filter(c => c.inputs?.isolation !== ISOLATION_LABEL).map(c => c.id);
+    if (unisolated.length) return { ok: false, code: 'PREGATE_STALE', message: `pregate.json check(s) ${unisolated.join(', ')} were recorded without --isolate-tests; rerun gstack-pregate --allow-repo-commands --isolate-tests`, current: false, uncleared };
+  }
   const substituted = (file.requires_remote ?? []).filter(r => r.substitution).map(r => `${r.lane}: ${describeSubstitution(r.substitution!)}`);
   const excepted = exceptionSummary(file);
   return { ok: true, message: `pregate ${file.verdict} is current for tree ${file.tree.slice(0, 12)}${substituted.length ? `; ${substituted.join('; ')}` : ''}${excepted ? `; ${excepted}` : ''}`, current, uncleared };
@@ -592,7 +597,8 @@ export function clearObligation(file: PregateFile, lane: string, receipt: string
 export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile): string | null {
   if (!prev || prev.head !== file.head || prev.tree !== file.tree || prev.base !== file.base || prev.policy !== file.policy || prev.policy_digest !== file.policy_digest || prev.policy_user_path !== file.policy_user_path || prev.registry !== file.registry) return null;
   const ran = new Set(file.checks.map(c => c.id));
-  const kept = prev.checks.filter(c => !ran.has(c.id) && CHECK_IDS.includes(c.id));
+  const fileIsolated = file.checks.some(c => c.inputs?.isolation === ISOLATION_LABEL);
+  const kept = prev.checks.filter(c => !ran.has(c.id) && CHECK_IDS.includes(c.id) && (!fileIsolated || c.inputs?.isolation === ISOLATION_LABEL));
   if (!kept.length) return null;
   file.checks = [...file.checks, ...structuredClone(kept)].sort((a, b) => CHECK_IDS.indexOf(a.id) - CHECK_IDS.indexOf(b.id));
   if (kept.some(c => c.id === 'lanes')) {

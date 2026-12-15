@@ -35,7 +35,7 @@ import { lanesOnlyHeadPolicy } from './pregate/head-policy';
 import { finishPlan, recordFinishPlan } from './plan-record';
 import { PREPUSH_CHECK_IDS } from './pregate/index';
 import { checkBranch, loadPlainTitlePolicy, type PlainFinding } from './plain-title';
-import { ISOLATION_ENV_VAR, ISOLATION_LABEL, resolveIsolationMode } from './pregate/isolation';
+import { ISOLATION_ENV_VAR, ISOLATION_LABEL, resolveAndPreflightIsolation, resolveIsolationMode, runIsolatedBashSync } from './pregate/isolation';
 import { buildRunCheck } from './pregate/run-check';
 import { parseGitHost, readHostFlag } from './git-host';
 import { gitPath } from './git-path';
@@ -533,10 +533,19 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   const r = new Report();
   const list = lanes(argv) as { label: string; command: string }[];
   if (flag('--review-loop-exception') !== undefined) return r.stop('--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an edit after the review bound is behavior, so keep it and run /gstack-ship again, or the lane\'s Captain rules it a note (docs/ship-policy.md#ruled-edits)');
+  const finishIso = resolveIsolationMode(argv.includes('--isolate-tests'), process.env);
+  if (!finishIso.ok) return r.stop(`${finishIso.code}: ${finishIso.detail}; fix: ${finishIso.fix}`);
+  const isoArgs = finishIso.enabled ? ['--isolate-tests'] : [];
+  const isoEnv = finishIso.enabled ? { env: { ...process.env, [ISOLATION_ENV_VAR]: '1' } } : {};
   const policy = shipPolicy(cwd, base);
   if (!commitRelease(cwd, releasePaths(policy, cwd, 'HEAD', base), flag('--trailer'), r)) return r;
-  for (const cmd of all('--build')) {
-    const b = sh(cwd, cmd);
+  const buildCmds = all('--build');
+  const buildIso = buildCmds.length && finishIso.enabled ? resolveAndPreflightIsolation(true, process.env, { repoRoot: cwd }) : null;
+  if (buildIso && !buildIso.ok) return r.stop(`${buildIso.code}: ${buildIso.detail}; fix: ${buildIso.fix}`);
+  for (const cmd of buildCmds) {
+    const b = buildIso && buildIso.ok && buildIso.enabled
+      ? runIsolatedBashSync(cmd, { cwd, env: process.env, timeoutMs: 300_000, isolation: buildIso.config })
+      : sh(cwd, cmd);
     r.add(`BUILD: ${b.status === 0 ? 'ok' : `FAIL exit=${b.status}`} ${cmd.slice(0, 120)}`);
     if (b.status !== 0) return r.stop(`Build failed or prerequisite missing: ${firstLine(b.stderr || b.stdout)}; repair it, then repeat stage 1`);
   }
@@ -558,14 +567,14 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   if (!docsFresh(cwd, base, flag('--docs-post')!, [...routed.base, ...routed.context, ...routed.mechanical, ...routed.excluded, ...stampedFiles(policy, cwd, flag('--reviewed-tree')!, base)], routed.ruled, all('--docs-requested'), flag('--docs-result'), reviewedBase?.parent ? reviewedBase.commit : undefined, globs('test_code'), r)) return r;
   if (!list.length && !has('--no-lanes-approved')) return r.stop('no test lanes: require Step 5\'s explicit untested-scope approval (rerun with --no-lanes-approved) or run Steps 5-15');
   const allow = evidenceExempt(release).join(',');
-  const check = (l: { label: string; command: string }) => bin(cwd, 'gstack-evidence', ['check', '--label', l.label, '--expect-cmd', l.command, '--max-age', '24', '--allow-paths', allow], 60_000).stdout;
+  const check = (l: { label: string; command: string }) => bin(cwd, 'gstack-evidence', ['check', ...isoArgs, '--label', l.label, '--expect-cmd', l.command, '--max-age', '24', '--allow-paths', allow], 60_000).stdout;
   const mapped = mappedLanes(cwd, base, list);
   const deferred: string[] = [];
   for (const l of list) {
     let e = check(l);
     if (!/EVIDENCE: FRESH/.test(e)) {
       const m = mapped.get(l.label);
-      const res = m ? await carryLane(cwd, base, l) : (await runLanes(cwd, [l], Infinity, { base }))[0]!;
+      const res = m ? await carryLane(cwd, base, l, undefined, { isolateTests: finishIso.enabled }) : (await runLanes(cwd, [l], Infinity, { base, isolateTests: finishIso.enabled }))[0]!;
       if (m && !res.carried && !res.remoteGate) {
         r.add(`EVIDENCE: DEFERRED label=${l.label} (${short([res.carryNone ?? 'not carried'], 1).slice(0, 160)}): CI at the pushed head carries it in accept`);
         deferred.push(l.label);
@@ -582,10 +591,6 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     if (!/EVIDENCE: FRESH/.test(line)) return r.stop(`lane ${l.label} is not FRESH after one rerun: Step 16 stage 4 recovery`);
   }
   const laneArgs = list.map(l => `--lane '${l.label}=${l.command.replace(/'/g, `'\\''`)}'`).join(' ');
-  const finishIso = resolveIsolationMode(argv.includes('--isolate-tests'), process.env);
-  if (!finishIso.ok) return r.stop(`${finishIso.code}: ${finishIso.detail}; fix: ${finishIso.fix}`);
-  const isoArgs = finishIso.enabled ? ['--isolate-tests'] : [];
-  const isoEnv = finishIso.enabled ? { env: { ...process.env, [ISOLATION_ENV_VAR]: '1' } } : {};
   if (deferred.length) {
     const where = gitPath(cwd, 'gstack/pregate-finish-preflight.json');
     if (!where.ok) return r.stop(`the preflight record has no place to go (${where.error}); rerun finish`);
@@ -599,8 +604,8 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     if (blocking || !/^(pass|warn)/.test(verdict)) return r.stop(`pregate preflight ${verdict} on the stamped tree: fix it, then rerun finish`);
     return r.next(`Step 16 stage 5, then Step 17's guard block and gstack-ship-release push; then gstack-ship-release accept --base ${base} ${laneArgs} carries ${deferred.join(', ')} from CI at the pushed head`);
   }
-  const v = bin(cwd, 'gstack-pregate', ['verify', '--base', base], 60_000);
-  if (v.status === 0 && !finishIso.enabled) r.add('PREGATE: verify ok on the stamped tree');
+  const v = bin(cwd, 'gstack-pregate', ['verify', ...isoArgs, '--base', base], 60_000);
+  if (v.status === 0) r.add('PREGATE: verify ok on the stamped tree');
   else {
     const policy = lanesOnlyHeadPolicy(cwd, base);
     if (policy.line) r.add(policy.line);
@@ -659,7 +664,7 @@ export async function accept(argv: readonly string[], cwd: string): Promise<Repo
     r.add(ran.line);
     if (res.exception) { r.add(`TEST_LANE_EXCEPTION: ${res.exception}`); exceptions.push(res.exception); }
     if (!ran.ok) return r.stop(`lane ${l.label} failed or ran zero tests: Step 5 triage, then push and accept again`);
-    const e = bin(cwd, 'gstack-evidence', ['check', '--label', l.label, '--expect-cmd', l.command, '--max-age', '24'], 60_000).stdout;
+    const e = bin(cwd, 'gstack-evidence', ['check', ...(acceptIso.enabled ? ['--isolate-tests'] : []), '--label', l.label, '--expect-cmd', l.command, '--max-age', '24'], 60_000).stdout;
     const line = /^EVIDENCE: .*$/m.exec(e)?.[0] ?? `EVIDENCE: unreadable label=${l.label}`;
     r.add(line.replace(/ log=\S+/, ''));
     if (!/EVIDENCE: FRESH/.test(line)) return r.stop(`lane ${l.label} is not FRESH at the pushed head: Step 16 stage 4 recovery`);

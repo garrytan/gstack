@@ -14,7 +14,7 @@ import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromUser } from './pregate/config';
 import { defaultUserConfigPath, userConfigRejection } from './pregate/context';
-import { ISOLATION_ENV_VAR } from './pregate/isolation';
+import { ISOLATION_ENV_VAR, killIsolatedProcess } from './pregate/isolation';
 import { groupAlive, killGroup, killPidTree, killTree, waitWhileAlive } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
@@ -315,7 +315,7 @@ export function cancelActiveShipChildren(): number {
   const entries = [...ACTIVE_SHIP_PIDS.entries()];
   for (const [pid, detached] of entries) signalShipChild(pid, detached, 'SIGKILL');
   for (const g of PENDING_SHIP_GROUPS) if (g > 1 && groupAlive(g)) killGroup(g, 'SIGKILL');
-  for (const p of PENDING_SHIP_PIDS) if (pidAlive(p)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+  for (const p of PENDING_SHIP_PIDS) if (pidAlive(p)) { try { process.kill(p, 'SIGKILL'); } catch (e: any) { if (e?.code === 'EPERM') killIsolatedProcess(p, 'SIGKILL'); } }
   ACTIVE_SHIP_PIDS.clear();
   PENDING_SHIP_PIDS.clear();
   PENDING_SHIP_GROUPS.clear();
