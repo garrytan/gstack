@@ -120,13 +120,17 @@ describe('gstack-ship-release --step-timeout (GST-4192)', () => {
     const f = fx({ '.gstack/pregate.json': policyText({ step_timeout_s: 2 }) });
     ready(f);
     fs.writeFileSync(path.join(f.work, '.git/hooks/pre-push'), '#!/bin/sh\nsleep 8\n', { mode: 0o755 });
-    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push, with the repository's pre-push hook inside it, ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\); git was stopped, but the hook may still be running: wait for it to exit, then rerun push with --step-timeout <s> above ${seconds}`);
+    const stopped = (source: string | RegExp, seconds: number) => new RegExp(`git push ran past its ${seconds} s budget \\(${typeof source === 'string' ? esc(source) : source.source}\\) and was stopped; a pre-push hook it started may still be running: wait for any such hook to exit, then rerun push with --step-timeout <s> above ${seconds}`);
     const viaFlag = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '4']);
     expect(viaFlag.status, viaFlag.stdout).toBe(3);
     expect(lineOf(viaFlag.stdout, 'STOP')).toMatch(stopped('--step-timeout', 4));
     expect(viaFlag.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
     const viaRepo = f.run(RELEASE, ['push', '--branch', 'feat']);
+    expect(viaRepo.status, viaRepo.stdout).toBe(3);
+    // The guards passed on this tree in the run above, so this run reuses them and the 2 s budget reaches only the push.
+    expect(lineOf(viaRepo.stdout, 'GUARDS')).toMatch(/^GUARDS: pass \(reused /);
     expect(lineOf(viaRepo.stdout, 'STOP')).toMatch(stopped(FROM_REPO, 2));
+    expect(viaRepo.stdout.trimEnd().split('\n').pop()).toBe('PUSH: failed reason=PUSH_GIT_FAILED');
     expect(pushedHead(f)).toBe('');
     const raised = f.run(RELEASE, ['push', '--branch', 'feat', '--step-timeout', '60']);
     expect(raised.status, raised.stdout).toBe(0);
