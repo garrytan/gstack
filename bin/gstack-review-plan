@@ -45,7 +45,7 @@ import { ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn } from '../lib/gate-dispositions';
-import { prOutsideDiffChecker, reviewFreshness, withCollectedFindings } from '../lib/review-evidence';
+import { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
@@ -216,9 +216,6 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
   if (!hasBinding && raw.converged !== false) {
     return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) has no review_binding or converged=false evidence` };
   }
-  if (!logged && !branch.detached && (!branch.id || raw.review_binding?.branch_id !== branch.id)) {
-    return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) has no branch_id matching this branch (start a /ship run or log with gstack-review-log --start)` };
-  }
   const cloned = runRows.map(r => structuredClone(r));
   withCollectedFindings(cloned);
   const rec = cloned.filter(r => r.skill === 'review').at(-1)!;
@@ -264,11 +261,12 @@ function inspectStep9Rebind(root: string, binDir: string, ref: string, pass: num
   }
   if (rec.review_binding?.state === 'incomplete' && typeof rec.review_binding.start_wtree === 'string' &&
       rec.review_binding.start_wtree === rec.review_binding.end_wtree && (currentWtree === 'unknown' || rec.review_binding.end_wtree === currentWtree)) {
+    const gap = rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff);
     const findings = Array.isArray(rec.findings) ? rec.findings : [];
     const hasFixes = findings.some((f: any) => f && (f.action === 'fixed' || f.action === 'auto-fixed'));
     const hasOpen = findings.some((f: any) => f && f.action === 'open') || Number(rec.issues_found ?? 0) > 0 || Number(rec.critical ?? 0) > 0;
-    if (hasOpen && !hasFixes) {
-      return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) stopped with unresolved findings on an unchanged tree (not a tree/fix convergence mismatch)` };
+    if (gap || (hasOpen && !hasFixes)) {
+      return { state: 'none', why: `latest Step 9 row (pass ${rowPass}) stopped with unresolved findings on an unchanged tree${gap ? ` (${gap})` : ' (not a tree/fix convergence mismatch)'}` };
     }
   }
   const binding = rec.review_binding?.state === 'changed' ? 'changed'

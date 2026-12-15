@@ -218,7 +218,7 @@ interface CoveringReviewEntry {
   startWtree: string;
   endWtree: string;
   pass?: number;
-  movedCommit: boolean;
+  movedTree: boolean;
 }
 
 interface ParsedVoiceRow {
@@ -232,12 +232,24 @@ interface ParsedVoiceRow {
 }
 
 function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean {
-  if (cov.movedCommit) {
-    if (cov.pass === undefined || v.pass === undefined || cov.pass !== v.pass) return false;
-    const sameEndCommit = v.commit === cov.commit || (cov.commit.length >= 7 && v.commit.length >= 7 && (cov.commit.startsWith(v.commit) || v.commit.startsWith(cov.commit)));
-    const sameEndTree = !!v.tree && (v.tree === cov.tree || v.tree === cov.endWtree);
+  if (cov.movedTree) {
+    const sameEndTree = !!cov.endWtree && cov.endWtree !== cov.startWtree && (
+      v.tree === cov.endWtree || v.startWtree === cov.endWtree || v.endWtree === cov.endWtree
+    );
+    const sameCommitTree = !!cov.tree && cov.tree !== cov.startWtree && v.tree === cov.tree;
+    if (!sameEndTree && !sameCommitTree) return false;
     const notStartTree = (!v.tree || v.tree !== cov.startWtree) && (!v.startWtree || v.startWtree !== cov.startWtree);
-    return sameEndCommit && sameEndTree && notStartTree;
+    if (!notStartTree) return false;
+    if (cov.tree && cov.tree !== cov.startWtree) {
+      const sameEndCommit = v.commit === cov.commit || (cov.commit.length >= 7 && v.commit.length >= 7 && (cov.commit.startsWith(v.commit) || v.commit.startsWith(cov.commit)));
+      if (!sameEndCommit) return false;
+    }
+    if (v.pass !== undefined) return cov.pass !== undefined && cov.pass === v.pass;
+    return v.row.completed === true
+      && v.row.converged === true
+      && String(v.row.status ?? '').trim().toLowerCase() === 'clean'
+      && rowOpenBlockers(v.row).length === 0
+      && !rowHasAnonymousOpenBlocker(v.row);
   }
   if (cov.pass !== undefined && v.pass !== undefined) {
     if (cov.pass !== v.pass) return false;
@@ -283,7 +295,9 @@ export function readShipReviewRows(
     const rowPass = typeof r.pass === 'number' && Number.isInteger(r.pass) && r.pass > 0 ? r.pass : undefined;
     if (r.skill === 'review') {
       const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
-      const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
+      const movedTree = bindingState === 'changed' && !!startWtree && (
+        (!!commitTree && commitTree !== startWtree) || (!!endWtree && endWtree !== startWtree)
+      );
       const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
       const incompleteOrStopped = rawStatus === 'stopped' || r.completed === false;
       const key = JSON.stringify([r.pass ?? null, commit, startWtree, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
@@ -293,7 +307,7 @@ export function readShipReviewRows(
       }
       deduped.set(key, r);
       if (!incompleteOrStopped) {
-        coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedCommit });
+        coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedTree });
       }
     } else if (r.skill === 'codex-review') {
       voiceRows.push({ row: r, commit, tree, startWtree, endWtree, pass: rowPass, standaloneEligible: true });
@@ -332,7 +346,12 @@ export function readShipReviewRows(
           if (fid) closedInReview.add(fid);
         }
       }
-      const openVoice = cov.movedCommit ? rowOpenBlockers(v.row) : rowOpenBlockers(v.row).filter(b => !closedInReview.has(b));
+      const ranOnMovedTree = Boolean(
+        cov.movedTree
+        || (!!v.tree && !!cov.startWtree && v.tree !== cov.startWtree)
+        || (!!v.startWtree && !!cov.startWtree && v.startWtree !== cov.startWtree),
+      );
+      const openVoice = ranOnMovedTree ? rowOpenBlockers(v.row) : rowOpenBlockers(v.row).filter(b => !closedInReview.has(b));
       if (openVoice.length) {
         const set = mergedVoiceBlockers.get(cov.key) ?? new Set<string>();
         for (const b of openVoice) set.add(b);

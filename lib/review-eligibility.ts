@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { rank, readLedger, verify } from './review-ledger';
+import { rank, readLedger, roleOf, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { fingerprintAliases, ruledNotes } from './ruled-notes';
@@ -292,6 +292,20 @@ function hardProblem(loop: Row): string | undefined {
   if (loop.refusal) return String(loop.refusal);
 }
 
+const VOICE_ROLES = new Set(['adversarial-native', 'outside-voice']);
+function verifiedChangedVoiceEndTree(passRow: Row, rows: readonly Row[]): string {
+  const b = passRow.review_binding;
+  if (b?.state !== 'changed') return '';
+  const startTree = parseTreeSha(b.start_wtree);
+  const endTree = parseTreeSha(b.end_wtree);
+  if (!startTree || !endTree || startTree === endTree) return '';
+  const matched = rows.some(r =>
+    r.skill === 'adversarial-review' && r.completed === true && r.review_binding?.state === 'verified' &&
+    parseTreeSha(r.review_binding.start_wtree) === endTree && parseTreeSha(r.review_binding.end_wtree) === endTree,
+  );
+  return matched ? endTree : '';
+}
+
 function dedupePassRows(rows: Row[]): Row[] {
   const byKey = new Map<string, Row>();
   rows.filter(r => r.skill === 'review').forEach((r, i) => {
@@ -352,12 +366,25 @@ export function evaluateReviewRun(input: RunInput) {
       const matching = passes.filter(r => r.pass === Number(n));
       if (matching.length !== 1) return { refusal: ambiguous };
       const rowTree = matching[0]!.review_binding?.start_wtree;
-      for (const e of readLedger(file)) {
+      const isVoicesDir = dirName.endsWith('-voices');
+      const voiceEndTree = verifiedChangedVoiceEndTree(matching[0]!, rows);
+      const events = readLedger(file);
+      const voiceReaders = new Set<string>();
+      if (voiceEndTree && !isVoicesDir) {
+        for (const e of events) {
+          if (e.event === 'rendered' && typeof e.reader === 'string' && (e.stage === 'voices' || VOICE_ROLES.has(roleOf(e.reader)))) {
+            voiceReaders.add(e.reader);
+          }
+        }
+      }
+      for (const e of events) {
         if (e.event !== 'rendered' && e.event !== 'output') continue;
         const eventTree = parseTreeSha(e.tree);
-        const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
-          eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
+        const isVoiceEvent = isVoicesDir || (typeof e.reader === 'string' && (voiceReaders.has(e.reader) || VOICE_ROLES.has(roleOf(e.reader))));
+        const matchesTree = (target: unknown) => typeof target === 'string' && TREE_SHA.test(target) && !!eventTree && (
+          eventTree === target || (!!carriedPair && carriedPair.has(target) && carriedPair.has(eventTree))
         );
+        const treeOk = matchesTree(rowTree) || (isVoiceEvent && !!voiceEndTree && matchesTree(voiceEndTree));
         if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
       }
     }

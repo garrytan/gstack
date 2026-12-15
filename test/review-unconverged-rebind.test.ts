@@ -36,6 +36,7 @@ import {
 } from '../lib/review-depth';
 import { checkoutTree } from '../lib/review-brief';
 import { readShipReviewRows } from '../lib/branch-review-starts';
+import { evaluateReviewRun } from '../lib/review-eligibility';
 import * as os from 'node:os';
 import { extractReceipt } from '../lib/ship-receipt';
 import { lineOf, PREFLIGHT, RELEASE, shipFixture, type ShipFx } from './helpers/ship-bin-fixture';
@@ -702,7 +703,22 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: Step 11.5 non-con
     ], CHECKOUT);
     expect(log1.status, log1.stdout + log1.stderr).toBe(0);
 
-    // Log Step 11 (adversarial-review) cleanly on pass2Head (CURRENT on pass2Tree).
+    // Stage and complete Pass 1's Step 11 voices on pass2Head/pass2Tree inside <run>/p1 (shared manifest),
+    // and log the verbatim ship/sections/adversarial.md payload (which omits "pass") cleanly on pass2Head.
+    const stage1Voices = f.run(DISPATCH, ['stage', '--manifest', path.join(p1Dir, 'pass-manifest.json'), '--stage', 'voices'], CHECKOUT);
+    expect(stage1Voices.status, stage1Voices.stdout + stage1Voices.stderr).toBe(0);
+    const p1VoicesManifest = JSON.parse(fs.readFileSync(path.join(p1Dir, 'pass-manifest.json'), 'utf8'));
+    for (const r of (p1VoicesManifest.readers as Array<{ stage?: string; reader: string; role?: string; name?: string; file?: string }>).filter(x => x.stage === 'voices' && x.role && x.file)) {
+      const nameArgs = r.name ? ['--name', r.name] : [];
+      const sentV = f.run(DISPATCH, ['sent', '--ledger', p1.ledger, '--role', r.role!, ...nameArgs, '--sent', r.file!], CHECKOUT);
+      expect(sentV.status, sentV.stdout + sentV.stderr).toBe(0);
+      const outPath = path.join(p1Dir, `${r.reader.replace(/[^A-Za-z0-9_.-]+/g, '_')}.out`);
+      fs.writeFileSync(outPath, `REVIEWED_TREE: ${checkoutTree(f.work)}\nNO FINDINGS\n`);
+      const colV = f.run(DISPATCH, ['collect', '--ledger', p1.ledger, '--role', r.role!, ...nameArgs, '--output', outPath, '--merged', path.join(p1Dir, 'merged.jsonl')], CHECKOUT);
+      expect(colV.status, colV.stdout + colV.stderr).toBe(0);
+    }
+    const jV = f.run(DISPATCH, ['judge', '--ledger', p1.ledger, '--merged', path.join(p1Dir, 'merged.jsonl'), '--judged', path.join(p1Dir, 'judged.jsonl')], CHECKOUT);
+    expect(jV.status, jV.stdout + jV.stderr).toBe(0);
     const startAdv = f.run(LOG, ['--start', 'adversarial-review'], CHECKOUT);
     expect(startAdv.status, startAdv.stderr).toBe(0);
     const logAdv = f.run(LOG, [
@@ -710,16 +726,19 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: Step 11.5 non-con
       startAdv.stdout.trim(),
       JSON.stringify({
         skill: 'adversarial-review',
-        timestamp: new Date().toISOString(),
         via: 'ship',
-        pass: 1,
-        review_scope: 'frozen',
+        timestamp: new Date().toISOString(),
+        status: 'clean',
+        source: 'in-host',
+        host: 'claude',
+        outside_provider: 'host-subagent',
+        outside_status: 'completed',
+        phase: 'adversarial',
+        tier: 'always',
+        gate: 'informational',
+        commit: pass2Head.slice(0, 7),
         completed: true,
         converged: true,
-        status: 'clean',
-        issues_found: 0,
-        critical: 0,
-        informational: 0,
         findings: [],
       }),
     ], CHECKOUT);
@@ -1111,6 +1130,326 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: Step 11.5 non-con
     expect(plan.status, plan.stdout + plan.stderr).toBe(0);
     expect(lineOf(plan.stdout, 'NEXT')).toMatch(/^NEXT: full \(Step 11\.5 rebind:/);
     expect(lineOf(plan.stdout, 'PASS_COUNT')).toContain('finished=1 next_pass=2');
+  });
+
+  test('pre-commit Step 9 order: clean Step 11 (no pass) allows rebind, while post-fix Step 11 open blocker sharing a fixed fingerprint is never dropped', () => {
+    const f = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    const pre = f.run(PREFLIGHT, ['--base', 'main', '--run', 'precommit-rebind-1'], CHECKOUT);
+    expect(pre.status, pre.stdout + pre.stderr).toBe(0);
+    const baseSha = f.git('rev-parse', 'origin/main').stdout.trim();
+    const pass1Head = f.git('rev-parse', 'HEAD').stdout.trim();
+    const runDir = path.join(f.root, 'ship-precommit');
+    const p1Dir = path.join(runDir, 'p1');
+    const stage1 = f.run(DISPATCH, ['pass', '--base', 'main', '--out', p1Dir, '--pass', 'p1', '--diff-base', baseSha, '--', '--pass', '0', '--last', 'none'], CHECKOUT);
+    expect(stage1.status, stage1.stdout + stage1.stderr).toBe(0);
+    const s1 = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(s1.status, s1.stderr).toBe(0);
+    completePass(f, p1Dir);
+
+    // Canonical review-army.md order: edit working tree BEFORE git commit, log --finish review, THEN commit.
+    f.write({ 'test/app.test.ts': 'export const t = 2;\n' });
+    const log1 = f.run(LOG, [
+      '--finish', s1.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 1,
+        findings: [{ fingerprint: 'test/app.test.ts:1:testing', severity: 'INFORMATIONAL', action: 'fixed', blocking: false }],
+      }),
+    ], CHECKOUT);
+    expect(log1.status, log1.stdout + log1.stderr).toBe(0);
+    f.commit('test: canonical pre-commit step 9 edit');
+    const pass2Head = f.git('rev-parse', 'HEAD').stdout.trim();
+
+    // Log verbatim adversarial.md Step 11 (no pass) cleanly on committed pass2Head -> stays 1/2, rebind succeeds!
+    const sAdv = f.run(LOG, ['--start', 'adversarial-review'], CHECKOUT);
+    expect(sAdv.status, sAdv.stderr).toBe(0);
+    const logAdv = f.run(LOG, [
+      '--finish', sAdv.stdout.trim(),
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(),
+        status: 'clean', source: 'in-host', phase: 'adversarial', tier: 'always', gate: 'informational',
+        commit: pass2Head.slice(0, 7), completed: true, converged: true, findings: [],
+      }),
+    ], CHECKOUT);
+    expect(logAdv.status, logAdv.stdout + logAdv.stderr).toBe(0);
+
+    const plan = f.run(PLAN, [
+      '--base', 'main', '--pass', '1', '--last', 'full', '--pass1-depth', 'light',
+      '--range-base', pass1Head, '--fixed-below', '--adversarial-ran', '--step-11-5-rebind',
+    ], CHECKOUT);
+    expect(plan.status, plan.stdout + plan.stderr).toBe(0);
+    expect(lineOf(plan.stdout, 'NEXT')).toMatch(/^NEXT: full \(Step 11\.5 rebind:/);
+    expect(plan.stdout).not.toContain('PR_ROUND_CAP');
+
+    // Direct unit check on readShipReviewRows: pre-commit Step 9 (commit_full=C1, tree=T1, end_wtree=T2)
+    // + post-fix Step 11 on C2/T2 with an open CRITICAL sharing the Step 9 'fixed' fingerprint MUST NOT erase it!
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-precommit-voice-'));
+    try {
+      const logPath = path.join(tmpDir, 'reviews.jsonl');
+      const h1 = '1'.repeat(40), t1 = 'a'.repeat(40), h2 = '2'.repeat(40), t2 = 'b'.repeat(40);
+      fs.writeFileSync(logPath, [
+        JSON.stringify({
+          skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-15T00:00:01Z',
+          status: 'issues_found', completed: true, converged: false,
+          commit_full: h1, tree: t1, wtree: t2,
+          review_binding: { state: 'changed', start_wtree: t1, end_wtree: t2 },
+          findings: [{ fingerprint: 'src/app.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        }),
+        JSON.stringify({
+          skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: '2026-12-15T00:00:02Z',
+          status: 'issues_found', source: 'in-host', phase: 'adversarial', completed: true, converged: false,
+          commit_full: h2, tree: t2, wtree: t2,
+          review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 },
+          findings: [{ fingerprint: 'src/app.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+        }),
+      ].join('\n') + '\n');
+      const rows = readShipReviewRows(logPath);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!._voice_blocking_open).toEqual(['src/app.ts:1:bug']);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('--step-11-5-rebind fails closed on unchanged-tree deferred in-diff CRITICAL and un-dispositioned gate finding', () => {
+    const f = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n', 'test/app.test.ts': 'export const t = 1;\n' },
+    );
+    // 1) Deferred in-diff CRITICAL on unchanged HEAD (bindReview zeroes status=clean, issues_found=0, critical=0; rulingGap flags it).
+    const sDef = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(sDef.status, sDef.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sDef.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:bug', severity: 'CRITICAL', action: 'deferred', blocking: true }],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const defRes = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(defRes.status).toBe(3);
+    expect(defRes.stderr).toContain('unresolved findings on an unchanged tree');
+    expect(defRes.stderr).toContain('owner ruling');
+
+    // 2) Un-dispositioned gate finding on unchanged HEAD.
+    const sGate = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(sGate.status, sGate.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sGate.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:gate', severity: 'INFORMATIONAL', action: 'kept', gate: 'gate', gate_id: 'g-1' }],
+      }),
+    ], { ...CHECKOUT, GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+    const gateRes = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(gateRes.status).toBe(3);
+    expect(gateRes.stderr).toContain('unresolved findings on an unchanged tree');
+  });
+
+  test('inspectStep9Rebind branches: clean base-merge CURRENT refusal, ruled-cleared CURRENT refusal, undated row refusal, and fix-range rebind', () => {
+    const f = fx(
+      { 'src/app.ts': 'export const a = 1;\n', 'docs/other.md': 'base\n' },
+      { 'src/app.ts': 'export const a = 2;\n' },
+    );
+    const APPROVALS = path.join(BIN, 'gstack-approvals');
+
+    // 1) Ruled-cleared unchanged incomplete row becomes CURRENT -> --step-11-5-rebind refuses as already CURRENT.
+    const head1 = f.git('rev-parse', 'HEAD').stdout.trim();
+    const sRuled = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(sRuled.status, sRuled.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sRuled.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1, informational: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:ruled', severity: 'CRITICAL', action: 'deferred', blocking: true }],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const rule = f.run(APPROVALS, [
+      'rule', '--finding', 'src/app.ts:1:ruled', '--head', head1,
+      '--reason', 'accepted for test', '--words', 'ship it', '--by', 'Owner', '--owner-ref', 'PR-1:issuecomment-1',
+    ], CHECKOUT);
+    expect(rule.status, rule.stdout + rule.stderr).toBe(0);
+    const ruledPlan = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(ruledPlan.status).toBe(3);
+    expect(ruledPlan.stderr).toContain('already CURRENT on HEAD');
+
+    // 2) Clean base-only merge carry: verified Pass 1 + clean merge of unrelated origin/main commit -> already CURRENT.
+    const sBase = f.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(sBase.status, sBase.stderr).toBe(0);
+    expect(f.run(LOG, [
+      '--finish', sBase.stdout.trim(),
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(),
+        completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [],
+      }),
+    ], CHECKOUT).status).toBe(0);
+    const curBranch = f.git('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim();
+    expect(f.git('checkout', 'main').status).toBe(0);
+    f.write({ 'docs/other.md': 'base updated on main\n' });
+    f.commit('docs: advance origin/main');
+    expect(f.git('push', 'origin', 'main').status).toBe(0);
+    expect(f.git('checkout', curBranch).status).toBe(0);
+    expect(f.git('merge', '--no-edit', 'origin/main').status).toBe(0);
+    const mergedPlan = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(mergedPlan.status).toBe(3);
+    expect(mergedPlan.stderr).toContain('already CURRENT on HEAD');
+
+    // 3) Fix-range pass row -> UNVERIFIED (binding=fix-range) -> --step-11-5-rebind schedules full Pass 2!
+    const fFix = fx(
+      { 'src/app.ts': 'export const a = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n' },
+    );
+    const sF = fFix.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(fFix.run(LOG, [
+      '--finish', sF.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    const projDir = path.join(fFix.state, 'projects');
+    const slugDir = fs.readdirSync(projDir)[0]!;
+    const logFile = fs.readdirSync(path.join(projDir, slugDir)).find(n => n.endsWith('-reviews.jsonl'))!;
+    const logPath = path.join(projDir, slugDir, logFile);
+    const curTree = fFix.git('rev-parse', 'HEAD^{tree}').stdout.trim();
+    const rows = fs.readFileSync(logPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const branchId = rows.at(-1).review_binding.branch_id;
+    rows[rows.length - 1] = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', scope: 'fix-range',
+      timestamp: new Date(Date.now() + 2000).toISOString(),
+      completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [],
+      commit_full: fFix.git('rev-parse', 'HEAD').stdout.trim(), tree: curTree,
+      review_binding: { state: 'fix-range', range_start_wtree: curTree, range_end_wtree: curTree, branch_id: branchId },
+    };
+    fs.writeFileSync(logPath, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const fixRangePlan = fFix.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(fixRangePlan.status, fixRangePlan.stdout + fixRangePlan.stderr).toBe(0);
+    expect(lineOf(fixRangePlan.stdout, 'REVIEW_REBIND')).toContain('binding=fix-range');
+    expect(lineOf(fixRangePlan.stdout, 'NEXT')).toMatch(/^NEXT: full \(Step 11\.5 rebind:/);
+
+    // 4) Undated Step 9 row inside an open /ship run -> refused exit 3 with explicit undated reason.
+    const fUndated = fx(
+      { 'src/app.ts': 'export const a = 1;\n' },
+      { 'src/app.ts': 'export const a = 2;\n' },
+    );
+    expect(fUndated.run(PREFLIGHT, ['--base', 'main', '--run', 'undated-1'], CHECKOUT).status).toBe(0);
+    const sU = fUndated.run(LOG, ['--start', 'review'], CHECKOUT);
+    expect(fUndated.run(LOG, [
+      '--finish', sU.stdout.trim(),
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date().toISOString(), completed: true, converged: false, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] }),
+    ], CHECKOUT).status).toBe(0);
+    const uProj = path.join(fUndated.state, 'projects');
+    const uSlug = fs.readdirSync(uProj)[0]!;
+    const uLog = fs.readdirSync(path.join(uProj, uSlug)).find(n => n.endsWith('-reviews.jsonl'))!;
+    const uPath = path.join(uProj, uSlug, uLog);
+    const uRows = fs.readFileSync(uPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    delete uRows[uRows.length - 1].timestamp;
+    delete uRows[uRows.length - 1].review_binding.started_at;
+    fs.writeFileSync(uPath, uRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const undatedPlan = fUndated.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--step-11-5-rebind'], CHECKOUT);
+    expect(undatedPlan.status).toBe(2);
+    expect(undatedPlan.stderr).toContain('review log holds 0');
+  });
+
+  test('lib/review-eligibility: p1 specialist on T1 + voices on T2 with verified adversarial-review passes strict eligibility, while tampered non-voice/unverified/T3 events refuse REVIEW_TREE_MISMATCH', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-elig-rebind-'));
+    try {
+      const t1 = '1'.repeat(40), t2 = '2'.repeat(40), t3 = '3'.repeat(40);
+      const p1Ledger = path.join(tmp, 'p1', 'review-ledger.jsonl');
+      const p2Ledger = path.join(tmp, 'p2', 'review-ledger.jsonl');
+      fs.mkdirSync(path.dirname(p1Ledger), { recursive: true });
+      fs.mkdirSync(path.dirname(p2Ledger), { recursive: true });
+
+      const writeEvents = (file: string, events: object[]) => fs.writeFileSync(file, events.map(e => JSON.stringify(e)).join('\n') + '\n');
+      const baseSummary = {
+        scope: 'frozen' as const,
+        passes: 2,
+        rounds: 2,
+        ledgers_read: 2,
+        review_complete: true,
+        review_tree: `${t2} /repo`,
+        open: [],
+        unbound: [],
+        voided: [],
+      } as any;
+      const p1Row = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false,
+        commit_full: 'a'.repeat(40), tree: t2, wtree: t2,
+        review_binding: { state: 'changed', start_wtree: t1, end_wtree: t2 },
+        findings: [],
+      };
+      const advRow = {
+        skill: 'adversarial-review', via: 'ship', completed: true, converged: true, status: 'clean',
+        commit_full: 'b'.repeat(40), tree: t2, wtree: t2,
+        review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 },
+        findings: [],
+      };
+      const p2Row = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, status: 'clean',
+        commit_full: 'b'.repeat(40), tree: t2, wtree: t2,
+        review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 },
+        findings: [],
+      };
+      writeEvents(p2Ledger, [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: t2 },
+        { event: 'output', reader: 'specialist-batched', tree: t2, reported_tree: t2 },
+      ]);
+
+      // Positive: p1 specialist on T1 + Step 11 voices on T2 + verified adversarial-review on T2 -> strict ok!
+      writeEvents(p1Ledger, [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: t1 },
+        { event: 'output', reader: 'specialist-batched', tree: t1, reported_tree: t1 },
+        { event: 'rendered', reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', tree: t2 },
+        { event: 'output', reader: 'adversarial-native', tree: t2, reported_tree: t2 },
+      ]);
+      const ok = evaluateReviewRun({
+        summary: baseSummary, rows: [p1Row, advRow, p2Row], files: [p1Ledger, p2Ledger],
+        since: '2026-12-15T00:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+      });
+      expect(ok).toEqual({ mode: 'strict' });
+
+      // Negative A: specialist-batched tampered to T2 in p1 MUST still refuse REVIEW_TREE_MISMATCH.
+      writeEvents(p1Ledger, [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: t2 },
+        { event: 'output', reader: 'specialist-batched', tree: t2, reported_tree: t2 },
+      ]);
+      const badSpec = evaluateReviewRun({
+        summary: baseSummary, rows: [p1Row, advRow, p2Row], files: [p1Ledger, p2Ledger],
+        since: '2026-12-15T00:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+      });
+      expect(badSpec).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+      // Negative B: p1 voices on T2 WITHOUT a verified adversarial-review row on T2 MUST refuse REVIEW_TREE_MISMATCH.
+      writeEvents(p1Ledger, [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: t1 },
+        { event: 'output', reader: 'specialist-batched', tree: t1, reported_tree: t1 },
+        { event: 'rendered', reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', tree: t2 },
+        { event: 'output', reader: 'adversarial-native', tree: t2, reported_tree: t2 },
+      ]);
+      const noAdv = evaluateReviewRun({
+        summary: baseSummary, rows: [p1Row, p2Row], files: [p1Ledger, p2Ledger],
+        since: '2026-12-15T00:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+      });
+      expect(noAdv).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+      // Negative C: p1 voice on unrelated third tree T3 MUST refuse REVIEW_TREE_MISMATCH.
+      writeEvents(p1Ledger, [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: t1 },
+        { event: 'output', reader: 'specialist-batched', tree: t1, reported_tree: t1 },
+        { event: 'rendered', reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', tree: t3 },
+        { event: 'output', reader: 'adversarial-native', tree: t3, reported_tree: t3 },
+      ]);
+      const badT3 = evaluateReviewRun({
+        summary: baseSummary, rows: [p1Row, advRow, p2Row], files: [p1Ledger, p2Ledger],
+        since: '2026-12-15T00:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+      });
+      expect(badT3).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test('generated ship templates and docs consistently describe --step-11-5-rebind', () => {
