@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { slugFromEnvironment } from '../lib/bin-context';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { pickEngine, render } from '../lib/aside-render';
+import { NO_BROWSER, pickEngine, render } from '../lib/aside-render';
 import { buildPage, defaultBase, pathSides, readCapture, resolveCommit, scanSides, type ShotError, type ShotKind, type Side } from '../lib/pr-shots';
 import { resultLine } from '../lib/result-codes';
 import { resolveStateRoot } from '../lib/state-root';
@@ -102,6 +102,7 @@ async function main(argv: string[]): Promise<number> {
   else {
     const r = await render({ file: html, serveRoot: out, waitFor: { selector: '#shot' }, steps: [{ kind: 'screenshot', out: png, selector: '#shot', width: 912, deviceScaleFactor: 2 }] });
     if (r.ok && fs.existsSync(png)) { pngLine = `SHOT_PNG: ${png} engine=${r.engine}`; pngPath = png; }
+    else if (!r.engine && r.error?.startsWith(NO_BROWSER)) { pngLine = `SHOT_PNG: unavailable (${r.error.replace(/[\r\n]+/g, ' ')}); screenshot ${html} at 880px wide with your own browser, or use ${text}`; }
     else { pngLine = `SHOT_PNG: failed (${(r.error ?? 'no output').split('\n')[0]})`; code = fail({ code: 'PR_SHOTS_RENDER_FAILED', message: (r.error ?? 'no output').split('\n')[0]! }); }
   }
   lines.push(pngLine, `SHOT_CHANGED: ${page.changed} line` + (page.changed === 1 ? '' : 's'));

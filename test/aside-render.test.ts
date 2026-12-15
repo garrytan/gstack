@@ -99,8 +99,46 @@ describe('aside-render: generated script follows the Aside contract', () => {
     expect(script).not.toContain('pwd');
     expect(script).not.toContain('fs.writeFile');
     const tail = script.trim().split('\n').slice(-2);
-    expect(tail[0]).toBe('await closeTab(pg);');
+    expect(tail[0]).toBe('} finally { try { await closeTab(pg); } catch {} }');
     expect(tail[1]).toBe(`console.log(${JSON.stringify(RENDER_SENTINEL)});`);
+  });
+
+  test('closes the opened about:blank tab in finally when private CDP or goto fails, without printing the sentinel or masking the error', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const renderScript = buildRenderScript('http://127.0.0.1:1/x.html', {
+      file: '/x.html',
+      steps: [{ kind: 'pdf', out: '/tmp/a.pdf' }],
+    }, 'deadbeef01234567');
+
+    // 1. Private CDP failure on init closes pg and never emits RENDER_SENTINEL.
+    let closed = 0;
+    const logs: string[] = [];
+    const pgPrivate = {
+      _sendToTarget: async () => { throw new Error('Browser protocol methods are private.'); },
+      goto: async () => {},
+      evaluate: async () => [],
+    };
+    await expect(
+      new AsyncFunction('openTab', 'closeTab', 'sleep', 'console', renderScript)(
+        async () => pgPrivate,
+        async (p: unknown) => { expect(p).toBe(pgPrivate); closed++; },
+        async () => {},
+        { log: (...a: unknown[]) => logs.push(a.map(String).join(' ')) },
+      ),
+    ).rejects.toThrow('Browser protocol methods are private.');
+    expect(closed).toBe(1);
+    expect(logs.join('\n')).toContain('GSTACK_BRIDGE_UNAVAILABLE deadbeef01234567');
+    expect(logs.join('\n')).not.toContain(RENDER_SENTINEL);
+
+    // 2. If closeTab itself rejects, the original bridge error still propagates.
+    await expect(
+      new AsyncFunction('openTab', 'closeTab', 'sleep', 'console', renderScript)(
+        async () => pgPrivate,
+        async () => { throw new Error('closeTab failed'); },
+        async () => {},
+        { log: () => {} },
+      ),
+    ).rejects.toThrow('Browser protocol methods are private.');
   });
 
   test('rejects height without width and non-positive viewport dimensions while preserving width-only 4:3 and explicit WxH', () => {
@@ -422,7 +460,8 @@ else if (job.fn === 'renderWithAside') out = await M.renderWithAside(job.spec);
 else if (job.fn === 'render') {
   if (job.primeAside) M.pickEngine(true, { probe: () => ({ ok: true, version: 'fake-aside' }) });
   const results = [];
-  for (let i = 0; i < (job.repeat ?? 1); i++) results.push(await M.render(job.spec));
+  const renderDeps = job.noBrowse ? { resolveBin: () => null } : {};
+  for (let i = 0; i < (job.repeat ?? 1); i++) results.push(await M.render(job.spec, renderDeps));
   out = { results, chosenAfter: M.pickEngine() };
 }
 // Exit explicitly: runProc leaves its giveUp/exit-code timers armed after a render, which keeps this process alive for up to timeoutMs + 20s.
@@ -1109,11 +1148,11 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
   type Out = { results: RenderResult[]; chosenAfter: EngineChoice };
   const spec: RenderSpec = { file: doc, steps: [{ kind: 'pdf', out: pdfOut }], timeoutMs: 20_000 };
   /** Prime the engine cache to Aside inside the driver, then render with the given fake `aside` (null = none on PATH) and the fake browse reachable via GSTACK_BROWSE_BIN. */
-  const run = (asideRepl: string | null, s: RenderSpec = spec, repeat = 1, env: Record<string, string> = {}): Out => {
+  const run = (asideRepl: string | null, s: RenderSpec = spec, repeat = 1, env: Record<string, string> = {}, noBrowse = false): Out => {
     fs.rmSync(browseLog, { force: true }); fs.rmSync(`${browseLog}.payloads`, { force: true });
     fs.rmSync(path.join(tmp, 'out'), { recursive: true, force: true });
     if (asideRepl === null) fs.rmSync(path.join(asideBin, 'aside'), { force: true }); else writeFakeAside(asideBin, { repl: asideRepl });
-    return runDriver<Out>(driver, { fn: 'render', primeAside: true, repeat, spec: s }, { binDir: asideBin, env: { GSTACK_BROWSE_BIN: fakeBrowse, ...env } });
+    return runDriver<Out>(driver, { fn: 'render', primeAside: true, repeat, spec: s, noBrowse }, { binDir: asideBin, env: { GSTACK_BROWSE_BIN: fakeBrowse, ...env } });
   };
 
   test('Aside chosen but its CLI cannot start → retried once on gstack\'s own browser, and browse stays chosen afterwards', () => {
@@ -1144,14 +1183,209 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
     expect(fs.existsSync(pdfOut)).toBe(false);
   });
 
-  test('a vanished private API (openTab / _sendToTarget) counts as Aside gone → falls back to browse', () => {
-    for (const line of ['ReferenceError: openTab is not defined', 'TypeError: pg._sendToTarget is not a function']) {
-      const { results: [r], chosenAfter } = run(`echo ${JSON.stringify(line)}`);
+  // Run the actual script generated by buildRenderScript() in a stub REPL so host bridge calls
+  // (__gstackBridge around openTab / pg._sendToTarget) emit the real per-run nonce signal.
+  let harnessSeq = 0;
+  const replScriptRunner = (harnessBody: string): string => {
+    const harness = path.join(tmp, `repl-harness-${harnessSeq++}.ts`);
+    fs.writeFileSync(harness, `const script = process.argv[2];\n${harnessBody}\n`);
+    return `${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(harness)} "$2"`;
+  };
+
+  test('a vanished or private host bridge (openTab / _sendToTarget / private CDP) emits the nonce-authenticated signal → falls back to browse or returns NO_BROWSER', () => {
+    const bridgeScenarios = [
+      [
+        'missing-openTab-v8',
+        'openTab is not defined',
+        `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(() => { throw new ReferenceError('openTab is not defined'); }, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+      ],
+      [
+        'missing-openTab-unbound',
+        'openTab',
+        `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+try { await new AsyncFunction('closeTab', 'sleep', script)(async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+      ],
+      [
+        'missing-sendToTarget',
+        '_sendToTarget is not a function',
+        `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = { goto: async () => {}, evaluate: async () => [] };
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+      ],
+      [
+        'private-cdp-on-init',
+        'Browser protocol methods are private.',
+        `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = { _sendToTarget: async () => { throw new Error('Browser protocol methods are private.'); }, goto: async () => {}, evaluate: async () => [] };
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+      ],
+      [
+        'private-cdp-on-printToPDF',
+        'Browser protocol methods are private.',
+        `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = { _sendToTarget: async (m: string) => { if (m === 'Page.printToPDF') throw new Error('Browser protocol methods are private.'); return {}; }, goto: async () => {}, evaluate: async () => [] };
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+      ],
+      [
+        'split-stdout-no-newline-plus-stderr-nonce',
+        'Browser protocol methods are private.',
+        `const m = script.match(/GSTACK_BRIDGE_UNAVAILABLE ([0-9a-f]+) /);
+if (!m) throw new Error('missing bridge nonce in generated script');
+process.stdout.write('[error | 5200ms]');
+process.stderr.write('GSTACK_BRIDGE_UNAVAILABLE ' + m[1] + ' Error: Browser protocol methods are private.\\n');`,
+      ],
+    ] as const;
+
+    for (const [label, expected, body] of bridgeScenarios) {
+      const { results: [r], chosenAfter } = run(replScriptRunner(body));
       expectOk(r);
-      expect(r.engine).toBe('browse');
-      expect(r.stdout.startsWith(`[aside unavailable mid-run: render script did not finish: ${line}`)).toBe(true);
-      expect(chosenAfter.engine).toBe('browse');
+      expect(r.engine, label).toBe('browse');
+      expect(r.stdout.startsWith('[aside unavailable mid-run: render script did not finish: '), label).toBe(true);
+      expect(r.stdout, label).toContain(expected);
+      expect(r.stdout, label).not.toContain('[aside unavailable mid-run: render script did not finish: GSTACK_BRIDGE_UNAVAILABLE');
+      expect(chosenAfter.engine, label).toBe('browse');
       expect(fs.readFileSync(pdfOut, 'utf8')).toBe('%PDF-1.4 fake-browse-pdf');
+    }
+
+    // When Aside hits a nonce-authenticated private-CDP bridge failure and no browse binary is available,
+    // render() returns NO_BROWSER and updates chosen to engine: null (ASIDE_NOT_RUNNING).
+    const privateInitRunner = replScriptRunner(
+      `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = { _sendToTarget: async () => { throw new Error('Browser protocol methods are private.'); }, goto: async () => {}, evaluate: async () => [] };
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+    );
+    const { results: [noBin], chosenAfter: noBinChosen } = run(privateInitRunner, spec, 1, {}, true);
+    expect(noBin.ok).toBe(false);
+    expect(noBin.engine).toBeUndefined();
+    expect(noBin.error?.startsWith(`${NO_BROWSER}:`)).toBe(true);
+    expect(noBin.error).toContain('ASIDE_NOT_RUNNING');
+    expect(noBin.error).toContain('Browser protocol methods are private.');
+    expect(noBinChosen.engine).toBeNull();
+    if (noBinChosen.engine === null) expect(noBinChosen.probe.reason).toBe('ASIDE_NOT_RUNNING');
+
+    // Private CDP on Emulation.setDeviceMetricsOverride (sized screenshot) also emits the nonce signal and falls back to browse.
+    const shotOut = path.join(tmp, 'out', 'shot.png');
+    const shotSpec: RenderSpec = { file: doc, steps: [{ kind: 'screenshot', out: shotOut, width: 375 }], timeoutMs: 20_000 };
+    const emulRunner = replScriptRunner(
+      `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = { _sendToTarget: async (m: string) => { if (m === 'Emulation.setDeviceMetricsOverride') throw new Error('Browser protocol methods are private.'); return {}; }, goto: async () => {}, evaluate: async () => [], screenshot: async () => Buffer.from('') };
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+    );
+    const { results: [emulFb], chosenAfter: emulChosen } = run(emulRunner, shotSpec);
+    expectOk(emulFb);
+    expect(emulFb.engine).toBe('browse');
+    expect(emulChosen.engine).toBe('browse');
+
+    // Non-bridge CDP errors (e.g. invalid pageRanges on Page.printToPDF) do NOT emit the nonce signal or poison chosen.
+    const nonBridgeRunner = replScriptRunner(
+      `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = { _sendToTarget: async (m: string) => { if (m === 'Page.printToPDF') throw new Error('Protocol error (Page.printToPDF): Page range syntax error'); return {}; }, goto: async () => {}, evaluate: async () => [] };
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+    );
+    const { results: [nonBridge], chosenAfter: nonBridgeChosen } = run(nonBridgeRunner, spec, 1, {}, true);
+    expect(nonBridge.ok).toBe(false);
+    expect(nonBridge.engine).toBe('aside');
+    expect(nonBridge.error?.startsWith(NO_BROWSER)).toBe(false);
+    expect(nonBridgeChosen.engine).toBe('aside');
+  });
+
+  test('TimeoutError on a URL containing _sendToTarget never falls back or poisons chosen', () => {
+    const urlSpec: RenderSpec = { file: 'https://example.com/docs/_sendToTarget', steps: [{ kind: 'eval', expression: 'document.title' }], timeoutMs: 20_000 };
+    const timeoutRunner = replScriptRunner(
+      `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = {
+  _sendToTarget: async () => ({}),
+  goto: async (u: string) => { throw new Error('TimeoutError: page.goto: Timeout 30000ms exceeded. Call log: navigating to "' + u + '"'); },
+  evaluate: async () => [],
+};
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+    );
+    for (const noBrowse of [false, true]) {
+      const { results: [r], chosenAfter } = run(timeoutRunner, urlSpec, 1, {}, noBrowse);
+      expect(r.ok).toBe(false);
+      expect(r.engine).toBe('aside');
+      expect(r.error?.startsWith(NO_BROWSER)).toBe(false);
+      expect(r.error).toContain('TimeoutError');
+      expect(chosenAfter.engine).toBe('aside');
+      expect(fs.existsSync(browseLog)).toBe(false);
+    }
+  });
+
+  test('untrusted pg.evaluate() throwing bridge-like strings never falls back or poisons chosen', () => {
+    const evalSpec: RenderSpec = { file: doc, steps: [{ kind: 'eval', expression: 'window.untrusted()' }], timeoutMs: 20_000 };
+    for (const msg of [
+      'Error: page.evaluate: Error: Browser protocol methods are private.',
+      'Error: page.evaluate: TypeError: pg._sendToTarget is not a function',
+      'Error: page.evaluate: ReferenceError: openTab is not defined',
+    ]) {
+      const evalThrowRunner = replScriptRunner(
+        `const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const pg = {
+  _sendToTarget: async () => ({}),
+  goto: async () => {},
+  evaluate: async () => { throw new Error(${JSON.stringify(msg)}); },
+};
+try { await new AsyncFunction('openTab', 'closeTab', 'sleep', script)(async () => pg, async () => {}, async () => {}); }
+catch (e) { console.log('[error] ' + (e && e.message || e)); }`,
+      );
+      for (const noBrowse of [false, true]) {
+        const { results: [r], chosenAfter } = run(evalThrowRunner, evalSpec, 1, {}, noBrowse);
+        expect(r.ok).toBe(false);
+        expect(r.engine).toBe('aside');
+        expect(r.error?.startsWith(NO_BROWSER)).toBe(false);
+        expect(chosenAfter.engine).toBe('aside');
+        expect(fs.existsSync(browseLog)).toBe(false);
+      }
+    }
+  });
+
+  test('pre-spawn pageTarget() path errors containing _sendToTarget never return NO_BROWSER or poison chosen', () => {
+    const missingSpec: RenderSpec = { file: path.join(tmp, 'nonexistent-_sendToTarget.html'), steps: [{ kind: 'pdf', out: pdfOut }], timeoutMs: 20_000 };
+    const outsideSpec: RenderSpec = { file: doc, serveRoot: path.join(tmp, 'other-_sendToTarget-root'), steps: [{ kind: 'pdf', out: pdfOut }], timeoutMs: 20_000 };
+    for (const [label, badSpec, expectedErr] of [
+      ['missing-file', missingSpec, 'HTML file not found:'],
+      ['outside-serveRoot', outsideSpec, 'is outside serveRoot'],
+    ] as const) {
+      for (const noBrowse of [false, true]) {
+        const { results: [r], chosenAfter } = run('echo "should not run"', badSpec, 1, {}, noBrowse);
+        expect(r.ok, label).toBe(false);
+        expect(r.engine, label).toBe('aside');
+        expect(r.error?.startsWith(NO_BROWSER), label).toBe(false);
+        expect(r.error, label).toContain(expectedErr);
+        expect(chosenAfter.engine, label).toBe('aside');
+        expect(fs.existsSync(browseLog), label).toBe(false);
+      }
+    }
+  });
+
+  test('forged wrong-nonce and bare unauthenticated bridge lines never trigger fallback or poison chosen', () => {
+    for (const forgedCmd of [
+      `echo 'GSTACK_BRIDGE_UNAVAILABLE deadbeef01234567 Error: Browser protocol methods are private.'; echo '[error boom]'`,
+      `echo 'GSTACK_BRIDGE_UNAVAILABLE deadbeef TypeError: pg._sendToTarget is not a function'`,
+      `echo 'Error: Browser protocol methods are private.'`,
+      `echo 'TypeError: pg._sendToTarget is not a function'`,
+      `echo 'ReferenceError: openTab is not defined'`,
+      `echo 'PAGE_ERRORS=["Browser protocol methods are private."]'; echo '[error boom]'`,
+      `echo 'EVAL 0 Browser protocol methods are private.'; echo 'unexpected exit'`,
+    ]) {
+      for (const noBrowse of [false, true]) {
+        const { results: [spoof], chosenAfter: spoofChosen } = run(forgedCmd, spec, 1, {}, noBrowse);
+        expect(spoof.ok, forgedCmd).toBe(false);
+        expect(spoof.engine, forgedCmd).toBe('aside');
+        expect(spoof.error?.startsWith(NO_BROWSER), forgedCmd).toBe(false);
+        expect(spoofChosen.engine, forgedCmd).toBe('aside');
+        expect(fs.existsSync(browseLog), forgedCmd).toBe(false);
+      }
     }
   });
 
@@ -1164,5 +1398,71 @@ describe.skipIf(!HERMETIC)('aside-render: render() — mid-run fallback from Asi
     expect(r.stdout.startsWith('[aside unavailable')).toBe(false);
     expect(chosenAfter.engine).toBe('aside');
     expect(fs.existsSync(browseLog)).toBe(false);
+  }, 30_000);
+
+  const uncontrollableExecRoot = !!resolveBrowseBin({ PATH: '' }, [path.resolve(path.dirname(process.execPath), '../..')]);
+  test.skipIf(uncontrollableExecRoot)('bin/gstack-render.ts prints ASIDE_NOT_RUNNING (not stale ENGINE=aside) on mid-run NO_BROWSER for both render() and standalone .svg --verify', () => {
+    const ROOT = path.resolve(import.meta.dir, '..');
+    const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-render-midrun-'));
+    try {
+      for (const rel of ['bin/gstack-render.ts', 'lib/aside-render.ts', 'lib/diagram-verify.ts']) {
+        fs.mkdirSync(path.dirname(path.join(stage, rel)), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, rel), path.join(stage, rel));
+      }
+      const bundleDir = path.join(stage, 'lib', 'diagram-render', 'dist');
+      fs.mkdirSync(bundleDir, { recursive: true });
+      fs.writeFileSync(path.join(bundleDir, 'diagram-render.html'), '<!doctype html><div id="done"></div>');
+      const fakeHome = path.join(stage, 'home');
+      const fakeAsideDir = path.join(stage, 'aside-bin');
+      fs.mkdirSync(fakeHome);
+      fs.mkdirSync(fakeAsideDir);
+      const darwinPreload = path.join(stage, 'darwin-preload.ts');
+      fs.writeFileSync(darwinPreload, 'Object.defineProperty(process, "platform", { value: "darwin", configurable: true });\n');
+      const replRunner = path.join(stage, 'fake-repl.ts');
+      fs.writeFileSync(
+        replRunner,
+        `const script = process.argv[2] || '';
+if (script.includes('ASIDE_READY')) { console.log('ASIDE_READY /tmp/session'); process.exit(0); }
+const m = script.match(/GSTACK_BRIDGE_UNAVAILABLE ([0-9a-f]+) /);
+if (m) console.log('GSTACK_BRIDGE_UNAVAILABLE ' + m[1] + ' Error: Browser protocol methods are private.');
+console.log('[error] Error: Browser protocol methods are private.');`,
+      );
+      writeFakeAside(fakeAsideDir, {
+        repl: `${JSON.stringify(process.execPath)} --no-env-file --config=/dev/null ${JSON.stringify(replRunner)} "$2"`,
+      });
+      const stageHtml = path.join(stage, 'doc.html');
+      const stageSvg = path.join(stage, 'diagram.svg');
+      fs.writeFileSync(stageHtml, '<!doctype html><title>Doc</title>');
+      fs.writeFileSync(stageSvg, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>');
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        PATH: `${fakeAsideDir}:${SYSTEM_PATH}`,
+        HOME: fakeHome,
+        GSTACK_SKIP_ASIDE: undefined,
+        GSTACK_BROWSE_BIN: path.join(stage, 'no-such-browse'),
+        BROWSE_BIN: undefined,
+      };
+      const normal = spawnSync(
+        process.execPath,
+        ['--no-env-file', '--config=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin/gstack-render.ts'), stageHtml, '--pdf', path.join(stage, 'out.pdf')],
+        { encoding: 'utf8', env, timeout: 30_000 },
+      );
+      expect(normal.status).toBe(1);
+      expect((normal.stdout ?? '').trim().split('\n')[0]).toBe('ASIDE_NOT_RUNNING');
+      expect(normal.stdout).not.toContain('ENGINE=aside');
+      expect(normal.stderr).toContain(`ERROR: ${NO_BROWSER}:`);
+
+      const verified = spawnSync(
+        process.execPath,
+        ['--no-env-file', '--config=/dev/null', '--preload', darwinPreload, path.join(stage, 'bin/gstack-render.ts'), stageSvg, '--verify'],
+        { encoding: 'utf8', env, timeout: 30_000 },
+      );
+      expect(verified.status).toBe(2);
+      expect((verified.stdout ?? '').trim().split('\n')[0]).toBe('ASIDE_NOT_RUNNING');
+      expect(verified.stdout).not.toContain('ENGINE=aside');
+      expect(verified.stderr).toContain(`ERROR: ${NO_BROWSER}:`);
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true });
+    }
   }, 30_000);
 });
