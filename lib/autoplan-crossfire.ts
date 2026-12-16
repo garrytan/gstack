@@ -510,7 +510,7 @@ export function evaluateCrossfireCoverage(
 
   const families = [...new Set(completed.map(s => modelFamily(s.model)).filter((f): f is ModelFamily => f !== 'unknown'))];
   const explicitTarget = plan.mode === '1' || plan.mode === '2' || plan.mode === '3' ? Number(plan.mode) : undefined;
-  const riskBaseline = plan.size_risk === 'high_risk_irreversible' ? 3 : plan.size_risk === 'small_reversible' ? 1 : Math.max(2, plan.planned_seats);
+  const riskBaseline = plan.size_risk === 'high_risk_irreversible' ? 3 : (plan.disabled_reason === 'offline' || plan.disabled_reason === 'consent_missing') && plan.size_risk !== 'small_reversible' ? Math.max(2, plan.planned_seats) : plan.planned_seats;
   const baseExpected = explicitTarget !== undefined
     ? (plan.size_risk === 'high_risk_irreversible' ? Math.max(explicitTarget, 3) : explicitTarget)
     : riskBaseline;
@@ -736,19 +736,22 @@ export function buildWhatChanged(opts: {
   const stat = diffStat(ops);
   const changedSections = new Set<string>();
   const highlights: string[] = [];
-  let currentHeading = '(preamble)'; let ownerDepth: number | null = null; let fence: string | null = null;
+  let currentHeading = '(preamble)'; let srcOwner: number | null = null; let actOwner: number | null = null; let srcFence: string | null = null; let actFence: string | null = null;
+  const track = (line: string, owner: number | null, fence: string | null) => {
+    const nf = nextFence(line, fence), h = !fence && !nf ? parseHeading(line) : null;
+    let no = owner; if (h) { if (no !== null && h.level <= no) no = null; if (no === null && OWNER_WORDS_HEADING_RE.test(h.title)) no = h.level; }
+    return { owner: no, fence: nf, h };
+  };
   for (const op of ops) {
-    const prevFence = fence; if (op.op !== '-') fence = nextFence(op.text, fence);
-    const h = !prevFence && !(op.op !== '-' ? fence : prevFence) ? parseHeading(op.text) : null;
-    if (h) {
-      currentHeading = h.title;
-      if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null;
-      if (ownerDepth === null && OWNER_WORDS_HEADING_RE.test(h.title)) ownerDepth = h.level;
-    }
-    if (op.op !== ' ') {
+    let h: { level: number; title: string } | null = null;
+    if (op.op !== '+') { const s = track(op.text, srcOwner, srcFence); srcOwner = s.owner; srcFence = s.fence; if (op.op === '-') h = s.h; }
+    if (op.op !== '-') { const a = track(op.text, actOwner, actFence); actOwner = a.owner; actFence = a.fence; h = a.h; }
+    const inOwner = op.op === '-' ? srcOwner !== null : op.op === '+' ? actOwner !== null : (srcOwner !== null || actOwner !== null);
+    if (h && !inOwner) currentHeading = h.title;
+    if (op.op !== ' ' && !inOwner) {
       changedSections.add(currentHeading);
       const t = op.text.trim();
-      if (ownerDepth === null && highlights.length < 6 && t && t.length <= 110 && !/[`"“”]/.test(t)) highlights.push(`${op.op} ${t}`);
+      if (highlights.length < 6 && t && t.length <= 110 && !/[`"“”]/.test(t)) highlights.push(`${op.op} ${t}`);
     }
   }
   const keyChanges: string[] = (opts.amendments ?? []).map(a => `[${a.status}] ${a.title}`);

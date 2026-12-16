@@ -1638,6 +1638,27 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       coverage: [], clusters: [], dispatches: 1,
     });
     expect(JSON.stringify(wcFenced.plan_delta.highlights)).not.toContain('still-owner-verbatim');
+    const wcDelFence = buildWhatChanged({
+      sourcePlan: "# Plan\n\n### Owner's words\n```sh\n# Fake Heading\nsecret-owner-deleted\n```\nstill-owner\n\n## Goal\nReal goal.\n",
+      activePlan: "# Plan\n\n### Owner's words\nedited-owner\n\n## Goal\nReal goal.\n",
+      plan: planCrossfire({ planText: SMALL_PLAN }),
+      coverage: [], clusters: [], dispatches: 1,
+    });
+    expect(JSON.stringify(wcDelFence.plan_delta.highlights)).not.toContain('secret-owner-deleted');
+    expect(JSON.stringify(wcDelFence.plan_delta.highlights)).not.toContain('edited-owner');
+    expect(wcDelFence.plan_delta.changed_sections).not.toContain('Fake Heading');
+    // Non-lean 2-seat small_reversible plan keeps expected_families=2 (full, not single_seat), and explicit --crossfire off on standard stays expected=1
+    const nonLeanSmall = { ...planCrossfire({ planText: SMALL_PLAN }), planned_seats: 2, seats: ['native', 'outside'] as ('native' | 'outside')[] };
+    const covNonLean = evaluateCrossfireCoverage(nonLeanSmall, 'eng', [
+      { seat: 'native', status: 'completed', model: 'anthropic/claude-opus-5-5' },
+      { seat: 'outside', status: 'completed', model: 'openai/gpt-5.4' },
+    ]);
+    expect(covNonLean.status).toBe('full');
+    expect(covNonLean.expected_families).toBe(2);
+    const explicitOffStd = planCrossfire({ planText: '# Add retry queue\n\n## Implementation plan\nAdd retry queue in src/a.ts, src/b.ts, src/c.ts, src/d.ts.\n', mode: 'off' });
+    const covOffStd = evaluateCrossfireCoverage(explicitOffStd, 'eng', [{ seat: 'native', status: 'completed', model: 'anthropic/claude-opus-5-5' }]);
+    expect(covOffStd.status).toBe('disabled');
+    expect(covOffStd.warning).toBeUndefined();
 
     // 8. Expanded secret path blocklist in verifyFindingEvidence
     const dSec = mk('s11-sec');
