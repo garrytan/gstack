@@ -314,7 +314,7 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base']) delete rec[key];
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base', 'read_only']) delete rec[key];
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;

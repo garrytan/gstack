@@ -880,7 +880,9 @@ export function combineHostedPrBodies(bodies: readonly string[]): string {
     return `${legacyTop[1]!.replace(/\s+$/, '')}\n\n${runsBlock}\n${rest ? `\n${rest.replace(/^\s+/, '')}` : ''}`;
   }
   const stripped = primary.replace(RECEIPT_RUNS_BLOCK_RE, '').trimEnd();
-  return withAgentNotes(stripped, runsBlock);
+  const fallbackRuns = primaryEx.found && primaryEx.receipt ? [receiptRun(primaryEx.receipt), ...mergedRuns] : mergedRuns;
+  const fallbackBlock = '```gstack-receipt-runs\n' + fallbackRuns.map(r => JSON.stringify(r)).join('\n') + '\n```';
+  return withAgentNotes(stripped, fallbackBlock);
 }
 
 export interface DiscoveredHostedPrHistory {

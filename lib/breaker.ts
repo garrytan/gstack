@@ -331,12 +331,12 @@ export function guardSideEffect(action: string, target: string, opts: GuardSideE
   return result;
 }
 
-function defaultState(runId: string, nowIso: string, caps: Partial<BreakerCaps> = {}, env: BreakerEnv = process.env): BreakerState {
+function defaultState(runId: string, nowIso: string, caps: Partial<BreakerCaps> = {}, _env: BreakerEnv = process.env): BreakerState {
   return {
     version: 1, runId, createdAt: nowIso, updatedAt: nowIso,
     caps: {
       maxCiRetries: caps.maxCiRetries ?? DEFAULT_BREAKER_CAPS.maxCiRetries,
-      maxFixRounds: caps.maxFixRounds !== undefined ? caps.maxFixRounds : defaultMaxFixRounds(env),
+      maxFixRounds: caps.maxFixRounds !== undefined ? caps.maxFixRounds : null,
       maxMutations: caps.maxMutations ?? DEFAULT_BREAKER_CAPS.maxMutations,
       maxSpendUsd: caps.maxSpendUsd ?? DEFAULT_BREAKER_CAPS.maxSpendUsd,
       deadlineEpoch: caps.deadlineEpoch ?? DEFAULT_BREAKER_CAPS.deadlineEpoch,
@@ -502,7 +502,7 @@ export function initBreaker(opts: InitBreakerOptions): BreakerEvalResult {
     }
     const state = defaultState(runId, nowIso, {
       maxCiRetries: nextCi ?? DEFAULT_BREAKER_CAPS.maxCiRetries,
-      maxFixRounds: nextFix !== undefined ? nextFix : defaultMaxFixRounds(env),
+      maxFixRounds: nextFix !== undefined ? nextFix : null,
       maxMutations: nextMut ?? DEFAULT_BREAKER_CAPS.maxMutations,
       maxSpendUsd: nextSpend !== undefined ? nextSpend : null,
       deadlineEpoch: explicitDeadline !== undefined ? explicitDeadline : null,
@@ -676,8 +676,8 @@ export function resetBreaker(opts: ResetBreakerOptions): BreakerEvalResult {
       ? existing.state.caps.deadlineEpoch
       : null;
     const caps: BreakerCaps = existing.kind === 'ok'
-      ? { ...existing.state.caps, maxFixRounds: effectiveMaxFixRounds(existing.state.caps.maxFixRounds, env), deadlineEpoch: savedDeadline }
-      : { ...DEFAULT_BREAKER_CAPS, maxFixRounds: defaultMaxFixRounds(env) };
+      ? { ...existing.state.caps, maxFixRounds: existing.state.caps.maxFixRounds, deadlineEpoch: savedDeadline }
+      : { ...DEFAULT_BREAKER_CAPS, maxFixRounds: null };
     if (existing.kind === 'corrupt') fs.rmSync(filePath, { force: true });
     const fresh = defaultState(runId, nowIso, caps, env);
     writeAtomicJson(filePath, fresh);

@@ -271,7 +271,9 @@ function render(): number {
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
   const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
-    recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true });
+    if (!shouldSkipCapRefusalRecord(renderGate)) {
+      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
+    }
     process.stdout.write(renderGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -712,7 +714,7 @@ function pass(): number {
     );
     let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', ...planHistory });
+      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, ...planHistory });
     }
     const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap, hosted: hydratedPass.hosted });
@@ -726,7 +728,7 @@ function pass(): number {
   const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
   // Evaluate gate read-only BEFORE building/slicing manifest, and persist the round ONLY after all pre-dispatch checks succeed.
   const preGate = evaluateDispatchGate(root, process.env, {
-    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
+    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
     hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
   });
   if (preGate && !preGate.allowed) {

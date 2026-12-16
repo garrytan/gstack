@@ -377,19 +377,24 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
       for (const a of cls) { const b = rd.byRootCause.get(a) ?? rd.byAlias.get(a); if (b) hits.add(b); }
       if (hits.size === 0) { unaccountedPriorBlocker = true; stillOpen.push(cls); continue; }
       const arr = [...hits];
-      if (arr.every((b) => b.verified_closed && !b.is_open && !invalidClosedRcs.has(b.root_cause_id))) continue;
+      if (arr.every((b) => b.verified_closed && !b.is_open && !invalidClosedRcs.has(b.root_cause_id))) {
+        for (const a of cls) previouslyClosed.add(a);
+        for (const b of arr) for (const a of b.aliases) previouslyClosed.add(a);
+        continue;
+      }
       for (const b of arr) for (const a of b.aliases) cls.add(a);
       stillOpen.push(cls);
     }
     priorOpen = stillOpen;
     for (const rc of rd.byRootCause.values()) {
-      if (rc.verified_closed && !invalidClosedRcs.has(rc.root_cause_id)) {
-        for (const a of rc.aliases) previouslyClosed.add(a);
-      }
+      if (rc.verified_closed && !invalidClosedRcs.has(rc.root_cause_id)) for (const a of rc.aliases) previouslyClosed.add(a);
       if (rc.is_open) {
-        const existing = priorOpen.find((cls) => [...rc.aliases].some((a) => cls.has(a)));
-        if (existing) { for (const a of rc.aliases) existing.add(a); }
-        else priorOpen.push(new Set(rc.aliases));
+        const overlapping = priorOpen.filter((cls) => [...rc.aliases].some((a) => cls.has(a)));
+        if (overlapping.length) {
+          const merged = overlapping[0]!;
+          for (const extra of overlapping.slice(1)) { for (const a of extra) merged.add(a); priorOpen.splice(priorOpen.indexOf(extra), 1); }
+          for (const a of rc.aliases) merged.add(a);
+        } else priorOpen.push(new Set(rc.aliases));
       }
     }
   }

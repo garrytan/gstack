@@ -490,15 +490,63 @@ const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
   const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
   const rawLow = rawTrim.toLowerCase();
-  const isRawCrit = rawLow === "critical" || rawLow === "p0";
+  const isExplicitP0 = rawLow === "p0" || (rawLow === "critical" && rawTrim !== "CRITICAL");
+  const isRawCrit = isExplicitP0 || rawLow === "critical";
+  if (isExplicitP0) return { isBlocking: true, severity: "critical" };
   const mapped = mapSeverity(item.severity, item.severity_tier);
   const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
   const explicitBlocking = item.blocking === true || hasGate || isRawCrit;
   const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory");
   const severity: Severity | null = isRawCrit && mapped === "advisory"
-    ? (rawTrim === "CRITICAL" ? "high" : "critical")
+    ? "high"
     : (isBlocking && mapped === "advisory" ? "medium" : mapped);
   return { isBlocking, severity };
+}
+
+export interface ReconcileRoundLike {
+  pass: number; head: string; tree: string; bindingState: string | null; startWtree: string | null; endWtree: string | null;
+  readOnly?: boolean; scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings: Array<Record<string, unknown>>;
+}
+export interface ReconcileVoiceLike {
+  skill: string; idx: number; pass: number | null; head: string; tree: string;
+  bindingState: string | null; startWtree: string | null; endWtree: string | null;
+  scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings?: Array<Record<string, unknown>>;
+}
+
+export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[]): { ok: true } | { ok: false; reason: string } {
+  const evalTreeOf = (x: { bindingState: string | null; startWtree: string | null; tree: string }, isVoice: boolean): string =>
+    x.bindingState === "changed" && x.startWtree ? x.startWtree : (isVoice ? (x.startWtree || x.tree) : x.tree);
+  const laterRoundOwnsTree = (idx: number, treeSha: string) => shipRounds.some((o, j) => j > idx && !o.readOnly && evalTreeOf(o, false) === treeSha);
+  const matchesRound = (r: ReconcileRoundLike, idx: number, v: ReconcileVoiceLike, allowEnd: boolean): boolean => {
+    if (v.pass !== null && r.pass !== v.pass) return false;
+    const rEval = evalTreeOf(r, false), vEval = evalTreeOf(v, true);
+    if (vEval && rEval) {
+      if (vEval === rEval) return v.head && r.head && r.bindingState !== "changed" && v.bindingState !== "changed" ? v.head === r.head : true;
+      return allowEnd && r.bindingState === "changed" && r.endWtree === vEval && !laterRoundOwnsTree(idx, vEval);
+    }
+    if (v.head && r.head && r.bindingState !== "changed") return v.head === r.head;
+    return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
+  };
+  for (const uv of unavailableVoices) {
+    const uvFixHits = shipRounds.map((r, i) => ({ r, i })).filter(({ r, i }) => !r.readOnly && matchesRound(r, i, uv, true));
+    if (uvFixHits.length === 0 && shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, uv, false))) continue;
+    const uvTree = evalTreeOf(uv, true);
+    const superseded = voiceRows.some((v) => v.idx > uv.idx && v.skill === uv.skill && ((uvTree && evalTreeOf(v, true) === uvTree) || uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true))));
+    if (!superseded) return { ok: false, reason: "unavailable_authoritative_voice_row" };
+  }
+  for (const v of voiceRows) {
+    const hits = shipRounds.filter((r, i) => !r.readOnly && matchesRound(r, i, v, true));
+    if (hits.length === 0) {
+      if (shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, v, false))) continue;
+      return { ok: false, reason: "unmatched_authoritative_voice_row" };
+    }
+    for (const target of hits) {
+      if (v.findings) target.findings.push(...v.findings);
+      if (v.scopeDriftDetected) target.scopeDriftDetected = true;
+      if (v.riskEscalationDetected) target.riskEscalationDetected = true;
+    }
+  }
+  return { ok: true };
 }
 
 export function classifyFindingOpenState(item: Record<string, unknown>): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {

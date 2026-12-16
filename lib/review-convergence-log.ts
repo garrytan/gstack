@@ -8,6 +8,7 @@
  * strictly monotonic successor-lineage constraints.
  */
 import { spawnSync } from "./spawn-sync";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isOpenFinding } from "./headless-artifacts";
@@ -21,8 +22,10 @@ import {
   mapFindingEvidence,
   normText,
   parseIsoUtcMsStrict,
+  reconcileScannedVoiceRows,
   resolveAuthoritativeRowFindings,
   resolveFindingBlockingAndSeverity,
+  type ReconcileVoiceLike,
 } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
 import {
@@ -56,7 +59,8 @@ export interface PersistedRollbackCheck { active: boolean; reason?: string; stat
 export interface ScannedReviewRound {
   pass: number; head: string; tree: string; timestamp: string; completed: boolean;
   bindingState: string | null; startWtree: string | null; endWtree: string | null;
-  scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; isScoped?: boolean; readOnly?: boolean;
+  scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; isScoped?: boolean;
+  rangeBase?: string | null; reviewScope?: string | null; readOnly?: boolean;
   status: string; findings: Array<Record<string, unknown>>;
 }
 export interface AuthoritativeLogScan { ok: boolean; reason?: string; rounds: ScannedReviewRound[]; earliestTsMs: number | null }
@@ -85,12 +89,22 @@ function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolea
   if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return false;
   if (anc.toLowerCase() === desc.toLowerCase()) return true;
   const r = spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], {
-    cwd,
-    encoding: "utf8",
-    timeout: 10_000,
-    env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+    cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" },
   });
   return r.status === 0;
+}
+function gitChangedFiles(cwd: string, fromRef: string, toSha: string, env: Env): Set<string> | null {
+  if (!fromRef.trim() || !SHA40_RE.test(toSha)) return null;
+  const r = spawnSync("git", ["diff", "--name-only", fromRef.trim(), toSha.toLowerCase()], {
+    cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  if (r.status !== 0) return null;
+  const files = new Set<string>();
+  for (const l of String(r.stdout ?? "").split("\n")) {
+    const t = normText(l).replace(/^\.\//, "");
+    if (t) files.add(t);
+  }
+  return files;
 }
 
 export interface ValidatedPersistedState {
@@ -232,6 +246,7 @@ export function scanAuthoritativeReviewLog(
   reviewLogPath: string,
   stateRoot: string,
   cwd: string,
+  opts?: { expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string> },
 ): AuthoritativeLogScan {
   if (!reviewLogPath || !isSafePathUnderProjects(stateRoot, reviewLogPath)) {
     return { ok: false, reason: "review_log_path_unsafe", rounds: [], earliestTsMs: null };
@@ -255,77 +270,58 @@ export function scanAuthoritativeReviewLog(
 
   let earliestTsMs: number | null = null;
   const shipRounds: ScannedReviewRound[] = [];
-  const voiceRows: Array<{ pass: number | null; head: string; tree: string; bindingState: string | null; startWtree: string | null; endWtree: string | null; tsMs: number | null; scopeDriftDetected: boolean; riskEscalationDetected: boolean; status: string; findings: Array<Record<string, unknown>> }> = [];
-
-  for (const line of raw.split("\n")) {
+  const voiceRows: ReconcileVoiceLike[] = [];
+  const unavailableVoices: ReconcileVoiceLike[] = [];
+  const lines = raw.split("\n");
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const line = lines[lineIdx]!;
     if (!line.trim()) continue;
     let parsed: unknown;
-    try { parsed = JSON.parse(line); } catch {
-      return { ok: false, reason: "review_log_malformed_json", rounds: [], earliestTsMs };
-    }
-    if (!isPlainObj(parsed)) {
-      return { ok: false, reason: "review_log_row_not_object", rounds: [], earliestTsMs };
-    }
-    if (parsed.event === "start") continue;
-    if (parsed.via !== "ship") continue;
+    try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "review_log_malformed_json", rounds: [], earliestTsMs }; }
+    if (!isPlainObj(parsed)) return { ok: false, reason: "review_log_row_not_object", rounds: [], earliestTsMs };
+    if (parsed.event === "start" || parsed.via !== "ship") continue;
     const skill = typeof parsed.skill === "string" ? parsed.skill.trim() : "";
     if (skill !== "review" && !VOICE_SKILLS.has(skill)) continue;
+
+    const binding = isPlainObj(parsed.review_binding) ? parsed.review_binding : null;
+    const rowBranchId = typeof binding?.branch_id === "string" ? binding.branch_id.trim().toLowerCase() : "";
+    if (opts?.expectedBranchId && rowBranchId && rowBranchId !== opts.expectedBranchId) continue;
 
     const ts = typeof parsed.timestamp === "string" ? parsed.timestamp.trim() : "";
     const tsMs = parseIsoUtcMsStrict(ts);
     if (tsMs !== null && (earliestTsMs === null || tsMs < earliestTsMs)) earliestTsMs = tsMs;
-
-    const head = typeof parsed.commit_full === "string" && SHA40_RE.test(parsed.commit_full.trim())
-      ? parsed.commit_full.trim().toLowerCase()
-      : "";
-    const tree = typeof parsed.tree === "string" && SHA40_RE.test(parsed.tree.trim())
-      ? parsed.tree.trim().toLowerCase()
-      : "";
-    const binding = isPlainObj(parsed.review_binding) ? parsed.review_binding : null;
+    const head = typeof parsed.commit_full === "string" && SHA40_RE.test(parsed.commit_full.trim()) ? parsed.commit_full.trim().toLowerCase() : "";
+    const tree = typeof parsed.tree === "string" && SHA40_RE.test(parsed.tree.trim()) ? parsed.tree.trim().toLowerCase() : "";
     const bindingState = typeof binding?.state === "string" ? binding.state.trim().toLowerCase() : null;
     const startWtree = typeof binding?.start_wtree === "string" ? binding.start_wtree.trim().toLowerCase() : null;
     const endWtree = typeof binding?.end_wtree === "string" ? binding.end_wtree.trim().toLowerCase() : null;
+    const passNum = typeof parsed.pass === "number" && Number.isInteger(parsed.pass) && parsed.pass > 0 ? parsed.pass : null;
+    const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
     if (skill !== "review") {
-      const rawVoiceStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
-      if (rawVoiceStatus === "skipped") {
+      if (rawStatus === "skipped") {
         if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_skipped_voice_row", rounds: [], earliestTsMs };
         continue;
       }
-      if (rawVoiceStatus === "unavailable") return { ok: false, reason: "unavailable_authoritative_voice_row", rounds: [], earliestTsMs };
+      if (rawStatus === "unavailable") {
+        unavailableVoices.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree });
+        continue;
+      }
     }
     const resolved = resolveAuthoritativeRowFindings(parsed, stateRoot, cwd);
     if (!resolved.ok) return { ok: false, reason: resolved.reason, rounds: [], earliestTsMs };
 
-    const passNum = typeof parsed.pass === "number" && Number.isInteger(parsed.pass) && parsed.pass > 0 ? parsed.pass : null;
     if (skill === "review") {
-      const isScoped = parsed.scope === "scoped" || parsed.review_scope === "diff-plus-blocking" || (typeof parsed.range_base === "string" && parsed.range_base.trim().length > 0);
-      shipRounds.push({ pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, readOnly: parsed.read_only === true, status: String(parsed.status), findings: resolved.findings });
+      const isScoped = parsed.scope === "scoped" || parsed.scope === "fix-range" || (typeof parsed.fix_base === "string" && parsed.fix_base.trim().length > 0);
+      const rangeBase = typeof parsed.range_base === "string" && parsed.range_base.trim() ? parsed.range_base.trim() : null;
+      const reviewScope = typeof parsed.review_scope === "string" && parsed.review_scope.trim() ? parsed.review_scope.trim().toLowerCase() : null;
+      const readOnly = Boolean(opts?.readOnlyKeys?.has(`${head}:${tree}`) || (bindingState === "changed" && startWtree && opts?.readOnlyKeys?.has(`${head}:${startWtree}`)));
+      shipRounds.push({ pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, status: String(parsed.status), findings: resolved.findings });
     } else {
-      voiceRows.push({ pass: passNum, head, tree, bindingState, startWtree, endWtree, tsMs, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, status: String(parsed.status).trim().toLowerCase(), findings: resolved.findings });
+      voiceRows.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, findings: resolved.findings });
     }
   }
-
-  const voiceMatchesRound = (r: ScannedReviewRound, v: (typeof voiceRows)[number]): boolean => {
-    if (v.pass !== null && r.pass !== v.pass) return false;
-    const rEvalTree = r.bindingState === "changed" && r.startWtree ? r.startWtree : r.tree;
-    const vEvalTree = v.bindingState === "changed" && v.startWtree ? v.startWtree : (v.startWtree || v.tree);
-    if (vEvalTree && rEvalTree) {
-      if (vEvalTree !== rEvalTree) return false;
-      return v.head && r.head && r.bindingState !== "changed" && v.bindingState !== "changed" ? v.head === r.head : true;
-    }
-    if (v.head && r.head && r.bindingState !== "changed") return v.head === r.head;
-    return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
-  };
-  for (const v of voiceRows) {
-    const hits = shipRounds.filter((r) => !r.readOnly && voiceMatchesRound(r, v));
-    if (hits.length === 0) return { ok: false, reason: "unmatched_authoritative_voice_row", rounds: [], earliestTsMs };
-    for (const target of hits) {
-      target.findings.push(...v.findings);
-      if (v.scopeDriftDetected) target.scopeDriftDetected = true;
-      if (v.riskEscalationDetected) target.riskEscalationDetected = true;
-    }
-  }
-
+  const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
+  if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
   return { ok: true, rounds: shipRounds, earliestTsMs };
 }
 
@@ -342,6 +338,7 @@ function mapLogFindingsForRound(
   prevOpenIds: Map<string, PrevOpenMeta>,
   treeChangedFromPrev: boolean,
   evalHead: string,
+  allowedImplicitFiles: Set<string> | null,
 ): { ok: true; findings: Finding[]; openMap: Map<string, PrevOpenMeta> } | { ok: false; reason: string } {
   const mapped: Finding[] = [];
   const seenIds = new Set<string>();
@@ -437,10 +434,14 @@ function mapLogFindingsForRound(
     });
   }
 
-  // Implicit closure of prior open blockers ONLY when this verified full-diff round reviewed a new committed tree
+  // Implicit closure of prior open blockers ONLY when this verified round reviewed a new committed tree (and within changed files for range_base / diff-plus-blocking passes)
   if (roundNumber > 1 && treeChangedFromPrev && !scanned.isScoped) {
     for (const [rcId, prevInfo] of prevOpenIds.entries()) {
       if (seenIds.has(rcId) || prevInfo.aliases.some((a) => seenIds.has(a))) continue;
+      if (allowedImplicitFiles !== null) {
+        const normPath = prevInfo.pathNorm.replace(/^\.\//, "");
+        if (!normPath || normPath === "?" || !allowedImplicitFiles.has(normPath)) continue;
+      }
       mapped.push({
         finding_id: `r${roundNumber}-closed-${rcId}`,
         root_cause_id: prevInfo.rawRcId,
@@ -648,6 +649,8 @@ function buildAuthoritativeSnapshots(
       if (dup.scopeDriftDetected) base.scopeDriftDetected = true;
       if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
       if (dup.isScoped) base.isScoped = true;
+      if (dup.rangeBase && !base.rangeBase) base.rangeBase = dup.rangeBase;
+      if (dup.reviewScope === "diff-plus-blocking") base.reviewScope = "diff-plus-blocking";
     }
     return base;
   });
@@ -682,7 +685,11 @@ function buildAuthoritativeSnapshots(
     if (i > 0 && !gitIsAncestor(cwd, prevHead, evalHead, env)) return { ok: false, reason: "non_monotonic_git_ancestry" };
     const roundNumber = i + 1;
     const treeChanged = i > 0 && evalTree !== prevTree && evalHead !== prevHead;
-    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead);
+    const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "diff-plus-blocking");
+    const allowedImplicitFiles = needsRangeFiles
+      ? (gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, env) ?? new Set<string>())
+      : null;
+    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles);
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const recStartMs = Date.parse(rec.started_at);
     if (Number.isFinite(recStartMs) && recStartMs < earliestMs) earliestMs = recStartMs;
@@ -727,7 +734,9 @@ export function deriveAuthoritativeConvergenceInput(
   }
 
   const stateRoot = resolveStateRoot(env);
-  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd);
+  const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
+  const readOnlyKeys = new Set(summary.records.filter((r) => r.read_only).map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
+  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys });
   if (!scan.ok) return { ok: false, reason: scan.reason };
 
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head);
