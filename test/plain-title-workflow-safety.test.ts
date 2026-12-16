@@ -99,4 +99,48 @@ describe('plain-title.yml pull_request_target safety', () => {
     expect(job).toMatch(/name: Plain title/);
     expect(job).not.toMatch(/^    if:/m);
   });
+
+  // Value: protects=sparse-checkout in plain-title.yml always includes every runtime module
+  // bin/gstack-plain-title loads so a future import cannot break the required check on main;
+  // fails_when=bin/gstack-plain-title imports a file outside sparse-checkout directories;
+  // why_new=plain-title.yml sparse-checkout narrowing; seam=Bun.build metafile + workflow YAML;
+  // no_claim=actions/checkout network timing
+  test('sparse-checkout covers every runtime module bin/gstack-plain-title imports', async () => {
+    const wf = Bun.YAML.parse(content) as any;
+    const checkout = wf.jobs['plain-title'].steps.find((s: any) => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
+    const sparseRaw: string = checkout?.with?.['sparse-checkout'] ?? '';
+    const prefixes = sparseRaw.split(/\r?\n/).map((l: string) => l.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean);
+    const isCovered = (rel: string, dirs: string[]) => dirs.some(p => rel === p || rel.startsWith(p + '/'));
+    expect(prefixes).toContain('.gstack');
+    expect(prefixes).toContain('bin');
+    // Negative control: an unconfigured directory outside sparse-checkout must fail coverage.
+    expect(isCovered('scripts/other.ts', prefixes)).toBe(false);
+    const root = path.resolve(import.meta.dir, '..');
+    const os = await import('node:os');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plain-title-sparse-'));
+    try {
+      const entry = path.join(tmp, 'entry.ts');
+      const binText = fs.readFileSync(path.join(root, 'bin', 'gstack-plain-title'), 'utf8');
+      const rootPosix = root.replaceAll('\\', '/');
+      const binPosix = path.join(root, 'bin').replaceAll('\\', '/');
+      const rewritten = binText
+        .replace(/^#!.*\r?\n/, '')
+        .replace(/(from\s+['"])\.\.\//g, `$1${rootPosix}/`)
+        .replace(/(from\s+['"])\.\//g, `$1${binPosix}/`);
+      fs.writeFileSync(entry, rewritten);
+      const res = await Bun.build({ entrypoints: [entry], target: 'bun', metafile: true });
+      expect(res.success).toBe(true);
+      const inputs = Object.keys(res.metafile?.inputs ?? {});
+      const uncovered: string[] = [];
+      for (const inp of inputs) {
+        const abs = path.resolve(inp);
+        if (!abs.startsWith(root + path.sep)) continue;
+        const rel = path.relative(root, abs).replaceAll(path.sep, '/');
+        if (!isCovered(rel, prefixes)) uncovered.push(rel);
+      }
+      expect(uncovered).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

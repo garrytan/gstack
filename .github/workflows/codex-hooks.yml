@@ -10,12 +10,16 @@ name: Codex hooks
 on:
   pull_request:
     branches: [main]
+    # lib/skill-route.ts prompt-matching heuristics are covered on every PR by
+    # test/codex-hooks.test.ts and test/skill-route.test.ts in free-tests.yml;
+    # keep this real-Codex CLI job scoped to hooks.json generation, Codex shims,
+    # and the delegated hook entrypoints.
     paths:
       - bin/gstack-settings-hook
       - hosts/codex/hooks/**
       - hosts/claude/hooks/skill-route-hook.ts
       - hosts/claude/hooks/destructive-guard-hook.ts
-      - lib/skill-route.ts
+      - hosts/claude/hooks/skill-contract-stop-hook.ts
       - test/codex-hooks-real-codex.test.ts
       - .github/workflows/codex-hooks.yml
   workflow_dispatch:
