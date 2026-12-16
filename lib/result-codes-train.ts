@@ -116,7 +116,7 @@ const FIX_WITHHELD = '(fix text withheld: could not be redacted safely)';
 
 const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/;
 const WHITESPACE_ONLY_RE = /^[ \t\r\n]*$/;
-const SAFE_VERSION_RE = /^(?:v?\d{1,4}(?:\.\d{1,4}){1,3}(?:-(?:alpha|beta|rc|dev|canary|nightly)(?:\.\d{1,4})?)?|dev|unknown)$/;
+const SAFE_VERSION_RE = /^(?:v?(?:[0-2](?:\.\d{1,4}){3}|\d{1,4}(?:\.\d{1,4}){1,2})(?:-(?:alpha|beta|rc|dev|canary|nightly)(?:\.\d{1,4})?)?|dev|unknown)$/;
 const WIN32_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]/;
 const WIN32_BAD_CHARS_RE = /[<>"|?*]/;
 const WIN32_RESERVED_SEG_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
@@ -181,10 +181,11 @@ const resolveEnvelopeCode = (code: TrainEnvelopeCode): TrainEnvelopeCode =>
 function redactTrainVersion(version: string, env?: NodeJS.ProcessEnv): string {
   if (typeof version !== 'string' || version.length > 64) return VERSION_WITHHELD;
   if (WHITESPACE_ONLY_RE.test(version)) return CMD_EMPTY;
-  const opts = { ...(env ? { processEnv: env } : {}), sourcePath: 'VERSION' };
-  if (redactFindingSpans(version, opts) !== version || !PRINTABLE_ASCII_RE.test(version)) return VERSION_WITHHELD;
+  if (!/^[ \t\r\n]*[\x20-\x7e]+[ \t\r\n]*$/.test(version)) return VERSION_WITHHELD;
   const trimmed = version.trim();
-  return SAFE_VERSION_RE.test(trimmed) ? trimmed : VERSION_WITHHELD;
+  if (!SAFE_VERSION_RE.test(trimmed)) return VERSION_WITHHELD;
+  const probe = `gstack ${trimmed.startsWith('v') ? trimmed.slice(1) : trimmed}`;
+  return redactFindingSpans(probe, engineOpts(env)) === probe ? trimmed : VERSION_WITHHELD;
 }
 
 /** Fail-closed cause redaction: runs lib/redact-engine.ts first, then checks the closed positive allowlist. */
@@ -398,7 +399,7 @@ export function buildTrainErrorEnvelope(params: {
 export function formatTrainErrorStderr(env: TrainErrorEnvelope): string {
   const vars = env.context.env_var_names.length > 0 ? env.context.env_var_names.join(',') : 'none';
   const parts = [
-    `${env.code} (${env.context.command})`, `v=${env.context.version}`, `depth=${env.context.max_depth}`,
+    `${env.code} (${env.context.command})`, `version=${env.context.version}`, `depth=${env.context.max_depth}`,
     `method=${env.context.merge_method}`, `shadow=${env.context.shadow_only}`, `env=[${vars}]`,
     `side_effects=${env.side_effects}`, `recovery=${env.recovery}`, `cause=${env.context.cause}`,
     `fix: ${env.fix}`, env.doc,

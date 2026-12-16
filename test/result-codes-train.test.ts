@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { scan } from '../lib/redact-engine';
 import {
   TRAIN_RESULT_CODES,
   buildTrainErrorEnvelope,
@@ -629,6 +630,50 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
     });
     expect(okOverride.fix).toBe('rerun with gstack-merge-train shadow --max-depth 2');
     expect(okOverride.context.version).toBe(SAMPLE_VERSION);
+    const okStderr = formatTrainErrorStderr(okOverride);
+    expect(okStderr).toContain(`version=${SAMPLE_VERSION}`);
+    expect(okStderr).not.toContain(`v=${SAMPLE_VERSION}`);
+    expect(scan(okStderr).findings).toEqual([]);
+
+    const sampleIp1 = ['8', '8', '8', '8'].join('.');
+    const sampleIp2 = ['93', '184', '216', '34'].join('.');
+    const samplePrivIp = ['192', '168', '1', '1'].join('.');
+    for (const [rawVer, expectedVer] of [
+      [`${SAMPLE_VERSION}\n`, SAMPLE_VERSION],
+      [`${SAMPLE_VERSION}\r\n`, SAMPLE_VERSION],
+      [`${SAMPLE_VERSION}-rc.1\n`, `${SAMPLE_VERSION}-rc.1`],
+      [`v${SAMPLE_VERSION}`, `v${SAMPLE_VERSION}`],
+      [sampleIp1, '(version withheld)'],
+      [`${sampleIp1}\n`, '(version withheld)'],
+      [`v${sampleIp1}`, '(version withheld)'],
+      [sampleIp2, '(version withheld)'],
+      [samplePrivIp, '(version withheld)'],
+      [`${SAMPLE_VERSION}\x00`, '(version withheld)'],
+      [`\x1b${SAMPLE_VERSION}`, '(version withheld)'],
+      [`\v${SAMPLE_VERSION}`, '(version withheld)'],
+    ] as const) {
+      const envVer = buildTrainErrorEnvelope({
+        code: 'TRAIN_USAGE',
+        context: {
+          version: rawVer,
+          command: 'shadow',
+          max_depth: 1,
+          merge_method: 'squash',
+          shadow_only: true,
+          authority_mode: 'shadow_zero_merge_authority',
+          env_var_names: [],
+          cause: 'churn',
+        },
+        env: {},
+      });
+      expect(envVer.context.version).toBe(expectedVer);
+      const stderrVer = formatTrainErrorStderr(envVer);
+      expect(scan(stderrVer).findings).toEqual([]);
+      if (expectedVer === '(version withheld)') {
+        expect(stderrVer).not.toContain(sampleIp1);
+        expect(stderrVer).not.toContain(sampleIp2);
+      }
+    }
 
     for (const [code, entry] of Object.entries(TRAIN_RESULT_CODES)) {
       expect(redactTrainCause(code, {})).toBe(code);
