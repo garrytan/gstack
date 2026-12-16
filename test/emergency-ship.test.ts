@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { MERGE_KEY_VERSION } from '../lib/ship-policy';
@@ -16,10 +17,14 @@ import {
   assertSafeEmergencyMergeArgs,
   consumeEmergencyNonce,
   emergencySafePush,
+  findOpenCriticalFindings,
   isForbiddenEmergencyPath,
+  isNonceConsumed,
   validateEmergencyPushArgs,
   validatePathAllowlist,
   validateSkippedGates,
+  verifyEmergencyApproval,
+  writerShapedEmergency,
   type EmergencyShipPin,
 } from '../lib/emergency-ship';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
@@ -242,10 +247,24 @@ describe('opt-in owner emergency-ship — cross-platform unit invariants', () =>
     expect(assertSafeEmergencyMergeArgs(['pr', 'merge', '1', '--squash', '--match-head-commit', pin, '--auto'], '1', pin).ok).toBe(false);
     expect(assertSafeEmergencyMergeArgs(['pr', 'merge', '1', '--squash', '--match-head-commit', pin], '1', pin).ok).toBe(true);
     expect(validateEmergencyPushArgs(['push', '--force', 'origin', 'fix/a']).ok).toBe(false);
+    expect(validateEmergencyPushArgs(['push', '-uf', 'origin', 'fix/a']).ok).toBe(false);
+    expect(validateEmergencyPushArgs(['push', '--mirror', 'origin']).ok).toBe(false);
+    expect(validateEmergencyPushArgs(['push', '--delete', 'origin', 'main']).ok).toBe(false);
     expect(validateEmergencyPushArgs(['push', '-u', 'origin', 'fix/a']).ok).toBe(true);
-    for (const p of ['.github/workflows/ci.yml', 'scripts/ci-reuse.ts', '.gstack/ship-policy.json', 'lib/emergency-ship.ts', 'bin/gstack-ship-queue']) {
+    for (const p of [
+      '.github/workflows/ci.yml', '.github/scripts/gate-secret-scan.mjs', '.gstack/always-run.json',
+      '.gstack/ship-policy.json', 'docs/CODEOWNERS', 'scripts/ci-tree-reuse.ts', 'scripts/e2e-shard-reuse.ts',
+      'lib/run-evidence.ts', 'lib/emergency-ship.ts', 'lib/ship-receipt.ts', 'lib/state-root.ts', 'bin/gstack-ship-queue',
+    ]) {
       expect(isForbiddenEmergencyPath(p)).toBe(true);
     }
+    const badRow = {
+      schema_version: 1, id: 'a-000000000000', source: 'emergency-ship', outcome: 'approved', pending: 'none',
+      date: '2026-12-15', recorded_at: '2026-12-15T00:00:00Z', branch: 'fix/a', ask: 'x', scope: 'y', by: 'Owner', words: 'ok',
+      emergency_ship: { path_allowlist: [null], skipped_gates: [123] },
+    };
+    expect(() => writerShapedEmergency(badRow, 'fix/a', [OWNER_ID])).not.toThrow();
+    expect(writerShapedEmergency(badRow, 'fix/a', [OWNER_ID])).toBe(false);
     expect(isForbiddenEmergencyPath('src/fix.ts')).toBe(false);
     expect(validatePathAllowlist(['*']).ok).toBe(false);
     expect(validatePathAllowlist(['lib/**']).ok).toBe(false);
@@ -265,9 +284,16 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
 
     const forbiddenCases = [
       '.github/workflows/test.yml',
-      'scripts/ci-reuse-helper.ts',
+      '.github/scripts/gate-secret-scan.mjs',
+      'scripts/ci-tree-reuse.ts',
+      'scripts/e2e-shard-reuse.ts',
+      'lib/run-evidence.ts',
+      '.gstack/always-run.json',
       '.gstack/ship-policy.json',
+      'docs/CODEOWNERS',
       'lib/emergency-ship.ts',
+      'lib/ship-receipt.ts',
+      'lib/state-root.ts',
     ];
     for (const [idx, forbiddenPath] of forbiddenCases.entries()) {
       const fx = setupFx();
@@ -912,5 +938,213 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     expect(replay.status).not.toBe(0);
     expect(replay.err).toContain('EMERGENCY_NONCE_USED');
     expect(fx.readShim().mergeCalls).toBe(1);
+  });
+
+  test('Pass-1 CRITICAL hardening: plan-record isolation, mirror fail-closed + parallel race, active emergency-ships, B7 derived & body-stop blockers, review_exclude_paths, and post-merge audit recovery', async () => {
+    const mirrorDir = path.join(os.tmpdir(), 'gstack-em-mirror-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+    fs.mkdirSync(mirrorDir, { recursive: true, mode: 0o700 });
+    try {
+      const fx = setupFx({ policy: { ...POLICY, review_exclude_paths: ['lib/diagram-render/dist/diagram-render.html'] } });
+      fx.env.GSTACK_APPROVALS_DIR = mirrorDir;
+      delete fx.env.GSTACK_APPROVALS_MIRROR;
+      const branch = 'fix/pass1-hardening';
+      const { head, tree, base } = makePrBranch(fx, '100', branch, {
+        'src/fix100.ts': 'export const ok100 = true;\n',
+        'changelog.d/fix100.md': '- fix 100\n',
+      });
+
+      // 1. Mint with mirror enabled; verify plan-check cannot inherit emergency approval row
+      const rec = mintApproval(fx, {
+        pr: '100', head, tree, base, branch, paths: 'src/fix100.ts,changelog.d/fix100.md', ttlMin: '15',
+      });
+      expect(rec.status, rec.err).toBe(0);
+      const recJson = JSON.parse(rec.out);
+      const approvalId = recJson.added[0] as string;
+      const planChk = runBin(fx.repo, 'gstack-approvals', ['plan-check', '--plan', `Plan: approved: ${approvalId}`], fx.env);
+      expect(planChk.status).not.toBe(0);
+      expect(planChk.err).toContain('PLAN_UNRESOLVED');
+
+      // 2. gstack-approvals emergency-ships lists active approval before expiry/consumption
+      const listBefore = runBin(fx.repo, 'gstack-approvals', ['emergency-ships', '--branch', branch], fx.env);
+      expect(listBefore.status, listBefore.err).toBe(0);
+      expect(listBefore.out).toContain(approvalId);
+
+      // 3. write --emergency-approval works under active review_exclude_paths without --review-exclude
+      const bodyFile = path.join(fx.repo.root, 'body-100.md');
+      fs.writeFileSync(bodyFile, 'Fix 100.\n');
+      const wrExcl = writeEmergencyReceipt(fx, '100', approvalId, bodyFile);
+      expect(wrExcl.status, wrExcl.err).toBe(0);
+
+      // 4. Clean design-review-lite or scoped range_base row does NOT clear open CRITICAL; B7 derived & body stop block
+      const { reviewLog } = branchRoundsPath(fx.repo.work, fx.env, branch);
+      fs.mkdirSync(path.dirname(reviewLog), { recursive: true });
+      fs.writeFileSync(reviewLog, [
+        JSON.stringify({ skill: 'review', commit_full: head, status: 'issues_found', critical: 1, completed: true, converged: false, findings: [{ fingerprint: 'src/fix100.ts:1:bug', severity: '[CRITICAL]', action: 'open' }] }),
+        JSON.stringify({ skill: 'design-review-lite', commit_full: head, status: 'clean', issues_found: 0, findings: 0, completed: true, converged: true }),
+      ].join('\n') + '\n');
+      expect(findOpenCriticalFindings(fx.repo.work, head, base, fx.env, { branch }).length).toBeGreaterThan(0);
+
+      fs.writeFileSync(reviewLog, JSON.stringify({
+        skill: 'review', commit_full: head, status_source: 'derived', status: 'issues_open', critical_gaps: 1, findings_open: 1,
+      }) + '\n');
+      expect(findOpenCriticalFindings(fx.repo.work, head, base, fx.env, { branch }).length).toBeGreaterThan(0);
+      fs.rmSync(reviewLog, { force: true });
+
+      const stopBody = fs.readFileSync(bodyFile, 'utf8').replace(/<\/details>\s*$/, '\n```gstack-receipt-runs\n' + JSON.stringify({ head, mark: 'stop', review_loop: { passes: 1, blocking_found: 2, deferred: 0 } }) + '\n```\n</details>\n');
+      expect(findOpenCriticalFindings(fx.repo.work, head, base, fx.env, { branch, body: stopBody }).length).toBeGreaterThan(0);
+      fx.writeShim(d => { d.prs['100'].body = stopBody; });
+      const blockedByStop = landEmergency(fx, '100', head, approvalId);
+      expect(blockedByStop.status).not.toBe(0);
+      expect(blockedByStop.err).toContain('EMERGENCY_OPEN_CRITICAL');
+
+      // 5. Mirror write-error fails closed on consumeEmergencyNonce
+      const roMirror = path.join(fx.repo.root, 'ro-mirror');
+      fs.mkdirSync(roMirror, { recursive: true, mode: 0o500 });
+      const roEnv = { ...fx.env, GSTACK_APPROVALS_DIR: roMirror };
+      const fakePin: EmergencyShipPin = {
+        repo: REPO, pr: 100, head_sha: head, tree_sha: tree, base_sha: base,
+        nonce: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', issued_at: new Date().toISOString(), expires_at: new Date(Date.now() + 600_000).toISOString(),
+        path_allowlist: ['src/fix100.ts'], max_lines: 50, skipped_gates: ['review_depth'],
+        allow_skip_targeted_risk: false, revert_owner: 'Owner Name', revert_sla_min: 30,
+        post_merge_audit_required: true, post_merge_audit_sla_min: 60,
+        owner_user_id: OWNER_ID, auth_channel: 'capy_native_approval',
+        native_approval_key: 'ro-mirror-test', sha256_digest: 'sha256:' + '0'.repeat(64),
+      };
+      const roConsume = consumeEmergencyNonce(fx.repo.work, roEnv, 'a-111111111111', fakePin, branch);
+      expect(roConsume.ok).toBe(false);
+      if (!roConsume.ok) expect(roConsume.code).toBe('EMERGENCY_NONCE_USED');
+      fs.chmodSync(roMirror, 0o700);
+
+      // 6. Multi-process parallel race on single-use nonce: exactly 1 succeeds
+      const racePin = { ...fakePin, nonce: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' };
+      const script = `import { consumeEmergencyNonce } from '${path.resolve('lib/emergency-ship.ts')}'; const r = consumeEmergencyNonce(${JSON.stringify(fx.repo.work)}, process.env, 'a-222222222222', ${JSON.stringify(racePin)}, ${JSON.stringify(branch)}); console.log(JSON.stringify(r));`;
+      const spawnRace = () => Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '-e', script], { env: { ...process.env, ...fx.env }, stdout: 'pipe', stderr: 'pipe' });
+      const [pA, pB] = [spawnRace(), spawnRace()];
+      const [outA, outB] = await Promise.all([new Response(pA.stdout).text(), new Response(pB.stdout).text()]);
+      await Promise.all([pA.exited, pB.exited]);
+      const raceRes = [JSON.parse(outA.trim()), JSON.parse(outB.trim())];
+      expect(raceRes.filter((r: any) => r.ok).length).toBe(1);
+      expect(raceRes.filter((r: any) => !r.ok && r.code === 'EMERGENCY_NONCE_USED').length).toBe(1);
+
+      // 7. Land clean PR 100 -> audit mirrored, emergency-ships now empty, post-merge resume records landed idempotently
+      const cleanBody = fs.readFileSync(bodyFile, 'utf8');
+      fx.writeShim(d => { d.prs['100'].body = cleanBody; });
+      const landed = landEmergency(fx, '100', head, approvalId);
+      expect(landed.status, landed.err).toBe(0);
+      const listAfter = runBin(fx.repo, 'gstack-approvals', ['emergency-ships', '--branch', branch], fx.env);
+      expect(listAfter.out.trim()).toBe('EMERGENCY_SHIPS: none');
+      const mirrorAuditFiles = spawnSync('find', [mirrorDir, '-name', 'audit.jsonl'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim().split('\n').filter(Boolean);
+      expect(mirrorAuditFiles.length).toBe(1);
+      const mirroredEvents = fs.readFileSync(mirrorAuditFiles[0]!, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.approval_id === approvalId);
+      expect(mirroredEvents.map(e => e.event)).toEqual(['approved', 'receipt_written', 'landed']);
+
+      // Simulate post-merge crash before audit wrote 'landed': strip landed from logs and rerun land without --accept-emergency-approval
+      fs.writeFileSync(mirrorAuditFiles[0]!, mirroredEvents.filter(e => e.event !== 'landed').map(e => JSON.stringify(e)).join('\n') + '\n');
+      const localAudit = path.join(fx.stateRoot, 'projects', path.basename(path.dirname(path.dirname(mirrorAuditFiles[0]!))), 'emergency-ship-audit.jsonl');
+      fs.writeFileSync(localAudit, mirroredEvents.filter(e => e.event !== 'landed').map(e => JSON.stringify(e)).join('\n') + '\n');
+      const resumed = landEmergency(fx, '100', head);
+      expect(resumed.status, resumed.err).toBe(0);
+      expect(resumed.out).toContain('EMERGENCY_SHIP: landed');
+      const recoveredEvents = fs.readFileSync(mirrorAuditFiles[0]!, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.approval_id === approvalId);
+      expect(recoveredEvents.map(e => e.event)).toEqual(['approved', 'receipt_written', 'landed']);
+    } finally {
+      fs.rmSync(mirrorDir, { recursive: true, force: true });
+    }
+  });
+
+  test('State-machine matrix: standard_skip_depth, non_depth_skip, risk_targeted_floor, and risk_targeted_override across accept_land, reject_without_opt_in, expire, and replay', () => {
+    const fx = setupFx();
+    const future = new Date(Date.now() + 2 * 60 * 60 * 1000);
+
+    // A. standard_skip_depth x expire
+    const bStd = 'fix/matrix-std';
+    const std = makePrBranch(fx, '110', bStd, { 'src/std.ts': 'export const s = 1;\n', 'changelog.d/std.md': '- std\n' });
+    const idStd = JSON.parse(mintApproval(fx, { pr: '110', head: std.head, tree: std.tree, base: std.base, branch: bStd, paths: 'src/std.ts,changelog.d/std.md', ttlMin: '5' }).out).added[0] as string;
+    const expStd = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: idStd, pr: '110', head: std.head, baseRef: 'origin/main', branch: bStd, repo: REPO, env: fx.env, now: future });
+    expect(expStd.ok).toBe(false);
+    if (!expStd.ok) expect(expStd.code).toBe('EMERGENCY_EXPIRED');
+
+    // B. non_depth_skip (skips outside-voice only, NOT review_depth)
+    const bNonDepth = 'fix/matrix-non-depth';
+    const nd = makePrBranch(fx, '111', bNonDepth, { 'src/nd.ts': 'export const nd = 1;\n', 'changelog.d/nd.md': '- nd\n' });
+    const recNd = mintApproval(fx, { pr: '111', head: nd.head, tree: nd.tree, base: nd.base, branch: bNonDepth, paths: 'src/nd.ts,changelog.d/nd.md', skipGates: 'outside-voice', ttlMin: '10' });
+    expect(recNd.status, recNd.err).toBe(0);
+    const idNd = JSON.parse(recNd.out).added[0] as string;
+    const bodyNd = path.join(fx.repo.root, 'body-111.md');
+    fs.writeFileSync(bodyNd, 'Non-depth skip fix.\n');
+    // Unreviewed non_depth_skip refused at write (cannot bypass review_depth or forge normal receipt)
+    const wrNdUnreviewed = writeEmergencyReceipt(fx, '111', idNd, bodyNd);
+    expect(wrNdUnreviewed.status).not.toBe(0);
+    expect(wrNdUnreviewed.err).toContain('EMERGENCY_SCOPE_FORBIDDEN');
+    // Synthetic unreviewed non_depth_skip receipt refused on accept_land (QUEUE_RECEIPT_DEPTH_RAISED), reject_without_opt_in (EMERGENCY_AUTH_INVALID), expire (EMERGENCY_EXPIRED), and replay (EMERGENCY_NONCE_USED)
+    const ndBlock = JSON.parse(recNd.out).emergency_ship;
+    const synthNdBody = 'Non-depth skip.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 111, head: nd.head, base: 'main', gstack_version: '1.112.0.0', emergency_ship: ndBlock } as any);
+    const ndBindUnreviewed = bindShippedReceipt(fx.repo.work, 'origin/main', synthNdBody, '111', [nd.head], false, { acceptEmergencyApproval: idNd, repo: REPO, branch: bNonDepth, env: fx.env });
+    expect(ndBindUnreviewed.ok).toBe(false);
+    if (!ndBindUnreviewed.ok) expect(ndBindUnreviewed.code).toBe('QUEUE_RECEIPT_DEPTH_RAISED');
+    const ndBindNoOpt = bindShippedReceipt(fx.repo.work, 'origin/main', synthNdBody, '111', [nd.head], false, { repo: REPO, branch: bNonDepth, env: fx.env });
+    expect(ndBindNoOpt.ok).toBe(false);
+    if (!ndBindNoOpt.ok) expect(ndBindNoOpt.message).toContain('EMERGENCY_AUTH_INVALID');
+    const ndExpired = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: idNd, pr: '111', head: nd.head, baseRef: 'origin/main', branch: bNonDepth, repo: REPO, env: fx.env, now: future });
+    expect(ndExpired.ok).toBe(false);
+    if (!ndExpired.ok) expect(ndExpired.code).toBe('EMERGENCY_EXPIRED');
+    const ndRow = JSON.parse(fs.readFileSync(JSON.parse(recNd.out).file, 'utf8').trim());
+    expect(consumeEmergencyNonce(fx.repo.work, fx.env, idNd, ndRow.emergency_ship, bNonDepth).ok).toBe(true);
+    const ndReplay = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: idNd, pr: '111', head: nd.head, baseRef: 'origin/main', branch: bNonDepth, repo: REPO, env: fx.env });
+    expect(ndReplay.ok).toBe(false);
+    if (!ndReplay.ok) expect(ndReplay.code).toBe('EMERGENCY_NONCE_USED');
+
+    // C. risk_targeted_floor (auth file, allow_skip_targeted_risk=false) across accept_land (without vs with targeted), reject_without_opt_in, expire, replay
+    const bFloor = 'fix/matrix-risk-floor';
+    const fl = makePrBranch(fx, '112', bFloor, { 'lib/auth-floor.ts': 'export const checkAuth = (t: string) => t.length > 0;\n', 'changelog.d/floor.md': '- floor\n' });
+    const recFl = mintApproval(fx, { pr: '112', head: fl.head, tree: fl.tree, base: fl.base, branch: bFloor, paths: 'lib/auth-floor.ts,changelog.d/floor.md', skipGates: 'review_depth', allowSkipTargetedRisk: false, ttlMin: '10' });
+    expect(recFl.status, recFl.err).toBe(0);
+    const idFl = JSON.parse(recFl.out).added[0] as string;
+    const flBlock = JSON.parse(recFl.out).emergency_ship;
+    const flNoTargetedBody = 'Floor.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 112, head: fl.head, base: 'main', gstack_version: '1.112.0.0', emergency_ship: flBlock } as any);
+    const flMissingTargeted = bindShippedReceipt(fx.repo.work, 'origin/main', flNoTargetedBody, '112', [fl.head], false, { acceptEmergencyApproval: idFl, repo: REPO, branch: bFloor, env: fx.env });
+    expect(flMissingTargeted.ok).toBe(false);
+    if (!flMissingTargeted.ok) expect(flMissingTargeted.message).toContain('EMERGENCY_TARGETED_REQUIRED');
+    const flNoOpt = bindShippedReceipt(fx.repo.work, 'origin/main', flNoTargetedBody, '112', [fl.head], false, { repo: REPO, branch: bFloor, env: fx.env });
+    expect(flNoOpt.ok).toBe(false);
+    if (!flNoOpt.ok) expect(flNoOpt.message).toContain('EMERGENCY_AUTH_INVALID');
+    const flExpired = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: idFl, pr: '112', head: fl.head, baseRef: 'origin/main', branch: bFloor, repo: REPO, env: fx.env, now: future });
+    expect(flExpired.ok).toBe(false);
+    if (!flExpired.ok) expect(flExpired.code).toBe('EMERGENCY_EXPIRED');
+    // With valid targeted pass recorded on receipt -> accept_land passes and replay fails EMERGENCY_NONCE_USED
+    const flWithTargetedBody = 'Floor.\n\n' + renderReceiptBlock({
+      schema_version: 1, pr: 112, head: fl.head, base: 'main', gstack_version: '1.112.0.0',
+      review_targeted: { classes: ['auth'], rules: 'test', brief_sha: 'a'.repeat(64), product_patch_id: 'none', status: 'done', findings: 0, raised_by: 'test' },
+      emergency_ship: flBlock,
+    } as any);
+    fx.writeShim(d => { d.prs['112'].body = flWithTargetedBody; });
+    const flLanded = landEmergency(fx, '112', fl.head, idFl);
+    expect(flLanded.status, flLanded.err).toBe(0);
+    const flReplay = landEmergency(fx, '112', fl.head, idFl);
+    expect(flReplay.status).not.toBe(0);
+    expect(flReplay.err).toContain('EMERGENCY_NONCE_USED');
+
+    // D. risk_targeted_override x reject_without_opt_in, expire, accept_land, replay
+    const bOv = 'fix/matrix-risk-override';
+    const ov = makePrBranch(fx, '113', bOv, { 'lib/auth-override.ts': 'export const checkAuth2 = (t: string) => t.length > 0;\n', 'changelog.d/ov.md': '- ov\n' });
+    const recOv = mintApproval(fx, { pr: '113', head: ov.head, tree: ov.tree, base: ov.base, branch: bOv, paths: 'lib/auth-override.ts,changelog.d/ov.md', skipGates: 'review_depth,targeted', allowSkipTargetedRisk: true, revertSlaMin: '20', auditSlaMin: '45', ttlMin: '10' });
+    expect(recOv.status, recOv.err).toBe(0);
+    const idOv = JSON.parse(recOv.out).added[0] as string;
+    const bodyOv = path.join(fx.repo.root, 'body-113.md');
+    fs.writeFileSync(bodyOv, 'Risk override fix.\n');
+    expect(writeEmergencyReceipt(fx, '113', idOv, bodyOv).status).toBe(0);
+    fx.writeShim(d => { d.prs['113'].body = fs.readFileSync(bodyOv, 'utf8'); });
+    const ovNoOpt = landEmergency(fx, '113', ov.head);
+    expect(ovNoOpt.status).not.toBe(0);
+    expect(ovNoOpt.err).toContain('EMERGENCY_AUTH_INVALID');
+    const ovExpired = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: idOv, pr: '113', head: ov.head, baseRef: 'origin/main', branch: bOv, repo: REPO, env: fx.env, now: future });
+    expect(ovExpired.ok).toBe(false);
+    if (!ovExpired.ok) expect(ovExpired.code).toBe('EMERGENCY_EXPIRED');
+    const ovLanded = landEmergency(fx, '113', ov.head, idOv);
+    expect(ovLanded.status, ovLanded.err).toBe(0);
+    const ovReplay = landEmergency(fx, '113', ov.head, idOv);
+    expect(ovReplay.status).not.toBe(0);
+    expect(ovReplay.err).toContain('EMERGENCY_NONCE_USED');
+    expect(isNonceConsumed(fx.repo.work, fx.env, JSON.parse(fs.readFileSync(JSON.parse(recOv.out).file, 'utf8').trim()).emergency_ship.nonce, bOv)).toBe(true);
   });
 });

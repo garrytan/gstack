@@ -33,7 +33,7 @@ import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { GATE_DISPOSITION_SCOPE, GATE_SOURCE, gateDispositionRow, gateDispositions, gateDispositionText, ONE_LINE, recordGateDisposition, validGateId } from '../lib/gate-dispositions';
-import { EMERGENCY_SHIP_SCOPE, EMERGENCY_SHIP_SOURCE, emergencyApprovals, formatEmergencyShipLine, loadOwnerAllowlist, recordEmergencyApproval, toReceiptEmergencyShip } from '../lib/emergency-ship';
+import { activeEmergencyApprovals, EMERGENCY_SHIP_SCOPE, EMERGENCY_SHIP_SOURCE, emergencyStoreLocation, formatEmergencyShipLine, loadOwnerAllowlist, recordEmergencyApproval, toReceiptEmergencyShip } from '../lib/emergency-ship';
 
 const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gstack/captain.md)
 
@@ -178,10 +178,11 @@ function handleEmergencyShipCmd(loc: StoreLocation, flags: Record<string, string
   }, { env: process.env });
   if (!res.ok) return fail('emergency-ship', { code: res.resultCode, message: res.message });
   const block = toReceiptEmergencyShip(res.value.row);
+  const emLoc = emergencyStoreLocation(loc);
   if (bools.has('--json')) {
-    process.stdout.write(JSON.stringify({ added: [res.value.row.id], skipped: res.value.skipped, approval_id: res.value.row.id, emergency_ship: block, file: loc.file, mirror: loc.mirror ?? null }) + '\n');
+    process.stdout.write(JSON.stringify({ added: [res.value.row.id], skipped: res.value.skipped, approval_id: res.value.row.id, emergency_ship: block, file: res.value.file, mirror: emLoc.mirror ?? null }) + '\n');
   } else {
-    process.stdout.write(`APPROVAL_RECORDED: ${res.value.row.id}${res.value.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
+    process.stdout.write(`APPROVAL_RECORDED: ${res.value.row.id}${res.value.skipped ? ' (already present)' : ''} ${recorded(emLoc)}\n`);
     process.stdout.write(formatEmergencyShipLine(block, 'recorded') + '\n');
   }
   return res.value.mirrorError ? fail('emergency-ship', res.value.mirrorError) : EXIT.ok;
@@ -321,7 +322,7 @@ function main(argv: string[]): number {
     return EXIT.ok;
   }
   if (cmd === 'emergency-ships') {
-    const rows = emergencyApprovals(readRecord(loc).rows, loc.branch, loadOwnerAllowlist(process.env));
+    const rows = activeEmergencyApprovals(process.cwd(), process.env, loc, loadOwnerAllowlist(process.env));
     process.stdout.write(rows.length ? rows.map(r => `${formatEmergencyShipLine(toReceiptEmergencyShip(r), 'active')}\n`).join('') : 'EMERGENCY_SHIPS: none\n');
     return EXIT.ok;
   }

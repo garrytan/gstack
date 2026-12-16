@@ -569,7 +569,7 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const reqTargeted = emergencyTargeted ?? targetedAt(at, gateTagged).classes;
   const t = receiptTargetedVerdict(reqTargeted, b.receipt);
   if (acceptId) {
-    const ev = verifyEmergencyApproval({ cwd: root, approvalId: acceptId, pr: pr ?? b.receipt.pr ?? 0, head: b.head, baseRef, branch: opts?.branch, repo: opts?.repo, receipt: b.receipt, requiredTargeted: reqTargeted, hasValidTargeted: t.ok, env: opts?.env, now: opts?.now, resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+    const ev = verifyEmergencyApproval({ cwd: root, approvalId: acceptId, pr: pr ?? b.receipt.pr ?? 0, head: b.head, baseRef, branch: opts?.branch, repo: opts?.repo, receipt: b.receipt, body, requiredTargeted: reqTargeted, hasValidTargeted: t.ok, env: opts?.env, now: opts?.now, resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
     if (!ev.ok) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: ev.message, line: b.line, depthLine: d.line, targetedLine: t.line };
     if (!d.ok && !ev.value.pin.skipped_gates.includes('review_depth')) {
       return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };

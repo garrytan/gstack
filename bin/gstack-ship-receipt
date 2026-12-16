@@ -458,9 +458,40 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     reviewDepth = p.depth;
   }
   if (review.exclude.state === 'refused') { for (const l of review.exclude.lines) process.stderr.write(`${l}; nothing written\n`); return EXIT.refused; }
+  const missingEmergency = findMissingFlagOperands(rest, ['--emergency-approval']);
+  if (missingEmergency.length > 0) {
+    process.stderr.write('gstack-ship-receipt write: --emergency-approval requires a value; nothing written\n');
+    return EXIT.usage;
+  }
+  const emergencyFlags = flags(rest, '--emergency-approval');
+  if (emergencyFlags.length > 1) {
+    process.stderr.write('gstack-ship-receipt write: --emergency-approval may be passed at most once; nothing written\n');
+    return EXIT.usage;
+  }
+  const emergencyApprovalId = emergencyFlags[0];
+  let earlyEmergencySkipsDepth = false;
+  if (emergencyApprovalId !== undefined && flag(rest, '--review-exclude') === undefined) {
+    const earlyPr = flag(rest, '--pr');
+    const earlyPrNum = earlyPr !== undefined ? Number(earlyPr) : undefined;
+    if (typeof earlyPrNum !== 'number' || !Number.isInteger(earlyPrNum) || earlyPrNum < 1) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_HEAD_MISMATCH: --emergency-approval requires integer --pr <number>; nothing written') + '\n');
+      return EXIT.refused;
+    }
+    const earlyEv = verifyEmergencyApproval({
+      cwd: repoRoot, approvalId: emergencyApprovalId, pr: earlyPrNum, head: headSha ?? head,
+      baseRef: `origin/${base.replace(/^origin\//, '')}`, repo: flag(rest, '--repo') ?? resolveHostedRepo(repoRoot, gh),
+      body: bodyText, env: process.env, resultCode: 'RECEIPT_INVALID',
+    });
+    if (!earlyEv.ok) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', earlyEv.resultCode, `${earlyEv.message}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    earlyEmergencySkipsDepth = earlyEv.value.pin.skipped_gates.includes('review_depth');
+  }
   const excludeNow = review.exclude.state === 'active' ? review.exclude.record : null;
-  const excludeGiven = flag(rest, '--review-exclude') ?? 'none';
-  const excludeBound = writeExcludeBinds(repoRoot, base, headSha ?? head, review, flag(rest, '--review-exclude'), flag(rest, '--docs-post'), flag(rest, '--docs-pre'), flag(rest, '--docs-audit-read'));
+  const excludeFlagVal = flag(rest, '--review-exclude') ?? (earlyEmergencySkipsDepth ? excludeNow?.digest : undefined);
+  const excludeGiven = excludeFlagVal ?? 'none';
+  const excludeBound = writeExcludeBinds(repoRoot, base, headSha ?? head, review, excludeFlagVal, flag(rest, '--docs-post'), flag(rest, '--docs-pre'), flag(rest, '--docs-audit-read'));
   if (!excludeBound.ok && excludeBound.packet) {
     const at = headSha ?? head;
     const where = gitPath(repoRoot, `gstack/docs-audit-read-${at.slice(0, 12)}.md`), packet = where.ok ? where.path : 'under the git directory';
@@ -677,7 +708,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const prRaw = flag(rest, '--pr');
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
-    const emergencyApprovalId = flag(rest, '--emergency-approval');
     if (emergencyApprovalId !== undefined) {
       if (typeof prVal !== 'number' || !Number.isInteger(prVal) || prVal < 1) {
         process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_HEAD_MISMATCH: --emergency-approval requires integer --pr <number>; nothing written') + '\n');
@@ -692,15 +722,20 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       const ev = verifyEmergencyApproval({
         cwd: repoRoot, approvalId: emergencyApprovalId, pr: prVal, head: at, baseRef,
         repo: flag(rest, '--repo') ?? resolveHostedRepo(repoRoot, gh),
-        reviewLoopRaw: loopRaw, requiredTargeted: reqTargeted, hasValidTargeted,
+        body: bodyText, reviewLoopRaw: loopRaw, requiredTargeted: reqTargeted, hasValidTargeted,
         env: process.env, resultCode: 'RECEIPT_INVALID',
       });
       if (!ev.ok) {
         process.stderr.write(resultLine('gstack-ship-receipt write', ev.resultCode, `${ev.message}; nothing written`) + '\n');
         return EXIT.refused;
       }
+      const hasVerifiedReviewEvidence = Boolean(loopRaw && (ledgerArg || stagesArg || reviewLedgerArg || reviewManifestArg));
+      if (!ev.value.pin.skipped_gates.includes('review_depth') && !hasVerifiedReviewEvidence) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_SCOPE_FORBIDDEN: emergency approval ${emergencyApprovalId} does not skip review_depth; pass verified review evidence (--review-loop with --ledger or --review-stages) or mint an approval skipping review_depth; nothing written`) + '\n');
+        return EXIT.refused;
+      }
       emergencyVerified = ev.value;
-      if (emergencyVerified.pin.skipped_gates.includes('review_depth')) reviewDepth = undefined;
+      if (!hasVerifiedReviewEvidence) reviewDepth = undefined;
     }
     const spendRaw = flag(rest, '--spend-usd');
     const spendVal = spendRaw !== undefined ? (Number.isFinite(Number(spendRaw)) ? Number(spendRaw) : spendRaw) : undefined;
@@ -854,11 +889,17 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
   }
+  if (emergencyVerified) {
+    const audited = appendEmergencyAudit(repoRoot, process.env, 'receipt_written', emergencyVerified.receiptBlock);
+    if (!audited.ok) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_AUTH_INVALID: ${audited.error}; nothing written`) + '\n');
+      return EXIT.fail;
+    }
+  }
   if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);
   const out = flag(rest, '--out');
   if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
   if (emergencyVerified) {
-    appendEmergencyAudit(repoRoot, process.env, 'receipt_written', emergencyVerified.receiptBlock);
     process.stderr.write(formatEmergencyShipLine(emergencyVerified.receiptBlock, 'receipt') + '\n');
   }
   process.stderr.write(receiptSummaryLine(receipt) + '\n');

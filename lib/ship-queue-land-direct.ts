@@ -36,7 +36,8 @@ import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './revie
 import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt, type VerifiedEmergencyBinding } from './ship-receipt-depth';
 import { gateAcceptance } from './gate-dispositions';
-import { appendEmergencyAudit, assertSafeEmergencyMergeArgs, consumeEmergencyNonce, formatEmergencyShipLine, resolveHostedRepo, verifyEmergencyApproval } from './emergency-ship';
+import { extractReceipt } from './ship-receipt';
+import { appendEmergencyAudit, assertSafeEmergencyMergeArgs, consumeEmergencyNonce, formatEmergencyShipLine, isEmergencyAuditRecorded, receiptEmergencyShip, resolveHostedRepo, verifyEmergencyApproval } from './emergency-ship';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
 interface DirectPr { state: string; baseRefName?: string; headRefName: string; headRefOid: string; isCrossRepository: boolean; body: string; title?: string; mergeable?: string; mergeStateStatus?: string; mergeCommit?: { oid: string } | null }
@@ -71,12 +72,27 @@ export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; accep
   const lines = [`VERIFY_PIN: #${o.pr} pin=${o.pin} (read-only; merges nothing)`];
   if (info.isCrossRepository) return fail(lines, { code: 'QUEUE_TRAIN_UNTRUSTED', message: `#${o.pr} is a fork head` });
   if (info.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${info.state}` });
+  if (o.acceptEmergencyApproval) {
+    if (info.baseRefName !== ctx.base) return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${info.baseRefName}, not ${ctx.base}` });
+    if (RELEASE_BRANCH.test(info.headRefName)) return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_SCOPE_FORBIDDEN: release branches never use emergency-ship' });
+  }
   if (info.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head is ${info.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
   if (!havePin(root, o.pr, o.pin, info.headRefName)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch the pin ${o.pin.slice(0, 12)} from ${info.headRefName} or refs/pull/${o.pr}/head`, fix: 'fix the fetch, then rerun verify' });
   rebuildFromNotes(root, ctx.remote ?? 'origin');
   const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions, o.acceptEmergencyApproval);
   lines.push(...accepted.lines);
   if (accepted.failure) return fail(lines, accepted.failure);
+  if (o.acceptEmergencyApproval) {
+    const basePolicy = loadBasePolicy(ctx);
+    if ('message' in basePolicy) return fail(lines, basePolicy);
+    const ci = ciAtHead(ctx, o.pin);
+    lines.push(`CI: ${ci.line}`, ...ci.superseded);
+    if (!ci.green) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `checks are ${ci.line}` });
+    const passed = new Set([...ci.checks.filter(c => c.conclusion === 'success').map(c => c.name), ...ci.contexts.filter(c => c.state === 'success').map(c => c.name)]);
+    const missing = (basePolicy.policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
+    if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}` });
+    if (info.mergeable !== 'MERGEABLE' || info.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${info.mergeable ?? 'unknown'} mergeStateStatus=${info.mergeStateStatus ?? 'unknown'}` });
+  }
   return { ok: true, run, lines: [...lines, `VERIFY_PIN: ok #${o.pr} at ${o.pin.slice(0, 12)}: the receipt is bound to the pin and every gate disposition the store applies there is accepted`] };
 }
 
@@ -331,12 +347,17 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   });
   if (info.state === 'MERGED' && info.headRefOid === o.pin && isSha(info.mergeCommit?.oid)) {
     if (o.acceptEmergencyApproval) {
-      const re = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+      const re = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), body: info.body ?? '', env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
       return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: re.ok ? `EMERGENCY_NONCE_USED: #${o.pr} is already merged; single-use emergency approval ${o.acceptEmergencyApproval} cannot be replayed` : re.message });
     }
     lines.push(`#${o.pr} is already merged as ${info.mergeCommit!.oid.slice(0, 12)}; checking the tree`);
     if (o.dryRun) return { ok: true, run, lines: [...lines, 'DRY-RUN: nothing verified (a rerun without --dry-run runs the tree check and writes the land note)'] };
     const out = verifyMerge(ctx, root, o.pr, o.pin, info.mergeCommit!.oid, lines, run, now(), RELEASE_BRANCH.test(info.headRefName) ? 'pin-parent' : undefined, { checks: mergedChecksFor(root, policy.land, `origin/${ctx.base}`, o.pin), allow: o.allowRepoCommands });
+    const recEm = receiptEmergencyShip(extractReceipt(info.body ?? '').receipt);
+    if (recEm && !isEmergencyAuditRecorded(root, process.env, 'landed', recEm.approval_id, info.mergeCommit!.oid, info.headRefName)) {
+      const audited = appendEmergencyAudit(root, process.env, 'landed', recEm, { branch: info.headRefName, merge_sha: info.mergeCommit!.oid, verify_ok: out.ok, now: now() });
+      out.lines.push(audited.ok ? formatEmergencyShipLine(recEm, 'landed') : `EMERGENCY_SHIP: warn audit write failed: ${audited.error}`);
+    }
     if (changedCheckouts.has(root)) return { ...out, lines: [...out.lines, unlock] };
     const left = readLock(root, remote);
     if (left.state !== 'held' || !ownsLock(left.lock, { pr: o.pr }, journal)) return out;
@@ -430,7 +451,7 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       if (tip !== emergency.pin.base_sha || mergeBase !== tip) {
         return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `EMERGENCY_HEAD_MISMATCH: origin/${ctx.base} moved to ${tip.slice(0, 12)} under the land lock, not pinned base_sha ${emergency.pin.base_sha.slice(0, 12)}; nothing merged`, fix: 'mint a fresh owner emergency-ship approval on the new base or run /gstack-ship' });
       }
-      const rechecked = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval!, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+      const rechecked = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval!, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), body: info.body ?? '', env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
       if (!rechecked.ok) return fail(lines, { code: rechecked.resultCode, message: rechecked.message });
     }
     if (mergeBase !== tip) {
@@ -498,9 +519,16 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if (!isSha(merge) && m.ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge accepted #${o.pr}, but GitHub does not show it merged yet; nothing is verified`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} in a minute; once GitHub shows the merge it goes straight to the tree check` });
     if (!isSha(merge)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge refused: ${(m.err ?? m.out).trim().slice(0, 200) || 'the PR is not merged'}`, fix: `read the refusal; rerun land --pr ${o.pr} --pin ${o.pin} once it is fixed` });
     const verified = verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, hold: held && (reason => held!.hold(reason)) });
-    if (verified.ok && emergency) {
-      appendEmergencyAudit(root, process.env, 'landed', emergency.receiptBlock, { branch: info.headRefName, merge_sha: merge!, now: now() });
-      return { ...verified, lines: [...verified.lines, formatEmergencyShipLine(emergency.receiptBlock, 'landed')] };
+    if (emergency) {
+      const mergeParent = git(root, ['rev-parse', '--verify', '--quiet', `${merge!}^1^{commit}`]).out;
+      const parentOk = mergeParent === emergency.pin.base_sha;
+      const finalOk = verified.ok && parentOk;
+      const audited = appendEmergencyAudit(root, process.env, 'landed', emergency.receiptBlock, { branch: info.headRefName, merge_sha: merge!, verify_ok: finalOk, now: now() });
+      const auditLine = audited.ok ? formatEmergencyShipLine(emergency.receiptBlock, 'landed') : `EMERGENCY_SHIP: warn audit write failed: ${audited.error}`;
+      if (!parentOk && verified.ok) {
+        return { ok: false, run, lines: [...verified.lines, auditLine], failure: { code: 'QUEUE_LAND_UNVERIFIED', message: `EMERGENCY_HEAD_MISMATCH: merged onto ${mergeParent.slice(0, 12)}, not pinned base_sha ${emergency.pin.base_sha.slice(0, 12)}` } };
+      }
+      return { ...verified, lines: [...verified.lines, auditLine] };
     }
     return verified;
   };
