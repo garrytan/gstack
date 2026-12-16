@@ -67,7 +67,7 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   const dxSource: ScopeSource = flags.dx !== undefined ? 'flag' : m.dx !== undefined ? 'marker'
     : flags.developerTool || flags.agentPrimary ? 'flag' : m.developerTool || m.agentPrimary ? 'marker' : 'detected';
   const cli = scopeTokens(flags);
-  const merged = scopeTokens({ ui: flags.ui ?? m.ui, dx: flags.dx ?? m.dx, developerTool, agentPrimary, docsOnly: !!(flags.docsOnly || m.docsOnly), firstVersion: !!(flags.firstVersion || m.firstVersion) });
+  const merged = scopeTokens({ ui: flags.ui ?? m.ui, dx: flags.dx ?? m.dx, developerTool, agentPrimary, docsOnly: !!(flags.docsOnly || m.docsOnly), firstVersion: !!(flags.firstVersion || m.firstVersion), ...(flags.ambition ?? m.ambition ? { ambition: flags.ambition ?? m.ambition } : {}), ...(flags.crossfire ?? m.crossfire ? { crossfire: flags.crossfire ?? m.crossfire } : {}) });
   const pinned = !cli.length || (marker !== null && [...merged].sort().join(' ') === [...marker.tokens].sort().join(' '));
   // A flag or marker that turns a phase on outranks docs-only detection; --docs-only itself outranks everything.
   const enables = flags.ui === true || m.ui === true || developerTool || agentPrimary;

@@ -119,7 +119,7 @@ export function decisionSeverity(state: RunState, decision: string): string {
   const row = readDecisions(state.out).find(d => d.id === decision);
   const [phase, ids] = row?.origin?.split('|') ?? [];
   if (!phase || !ids || !state.phases[phase]?.closed_at) return 'unknown';
-  const rows = [...voiceRows(state, phase, 'native'), ...voiceRows(state, phase, 'outside'), ...earlierRows(state, phase)];
+  const rows = [...allPhaseRows(state, phase), ...earlierRows(state, phase)];
   const found = ids.split('+').filter(id => id && id !== 'null').map(id => rows.find(r => r.id === id));
   if (!found.length || found.some(f => !f)) return 'unknown';
   if (found.some(f => (f as { user_challenge?: boolean }).user_challenge || REREVIEWED_CHANGES.includes((f as { changes?: string }).changes ?? ''))) return 'challenge';
@@ -202,7 +202,8 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
       journal(out, { event: 'crossfire_escalated', k, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }
-  const highRiskNoQuiet = crossfireEscalated && state.crossfire?.size_risk === 'high_risk_irreversible';
+  if (state.crossfire?.size_risk === 'high_risk_irreversible' && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
+  const highRiskNoQuiet = state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);
   // A lean run has one gate revision (R65): the owner's accepted changes apply without re-review unless risk escalated to high_risk_irreversible.

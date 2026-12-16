@@ -101,17 +101,9 @@ sections. Read a section in full before doing its step; do not work from memory.
 1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Boil lakes** (blast radius <1d, <5 files, no new infra) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
 
 - **Mechanical:** one clearly right answer; auto-decide silently.
-- **Taste:** close approaches, borderline scope (3–5 files), or Codex disagreements; auto-decide and surface as `d<n>` at Phase 4.
+- **Taste:** close approaches, borderline scope (3–5 files), or Crossfire (Codex) disagreements; auto-decide and surface as `d<n>` at Phase 4.
 - **User Challenge:** both voices recommend changing the user's stated direction or a premise is wrong; never auto-decide User Challenges — each is a Phase 4 `uc<n>` approval, never mid-run.
 - **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized analysis of own/internal records on configured AI model endpoints is not public exposure (still flag public commits/posts, secret leaks, or destructive actions; narrowing options state results/coverage cost).
-
-## Adaptive Crossfire (replaces Outside Voice in /autoplan)
-
-Replaces fixed Outside Voice inside `/autoplan` (never stack both; shared Outside Voice stays intact for other commands):
-
-- **Size/risk → distinct-family seats:** `small_reversible` = 1 cheap seat; `standard` = 2 parallel; `large_narrow` = 2 parallel + anti-scope-creep lock; `high_risk_irreversible` (data loss, privacy/PII, auth/security, billing, external side effects) = 3 parallel upfront even on tiny diffs.
-- **Ambition (independent of size):** `--ambition narrow|standard|ambitious` (`ambitious` probes 10x outcome + simplest path; `narrow` stays crisp).
-- **Evidence & honesty:** Blind review vs original user goal; verified evidence beats unverified majority; keep strongest dissent; never fake missing/offline/same-family seats (explicit `CROSSFIRE_COVERAGE:` warning); show **What Actually Changed** at Phase 4.
 
 ## Sequential Execution — MANDATORY
 

@@ -75,6 +75,7 @@ export interface CrossfireCoverage {
   phase: string;
   status: CoverageStatus;
   planned_seats: number;
+  expected_families?: number;
   completed_seats: number;
   distinct_families: ModelFamily[];
   can_confirm: boolean;
@@ -201,8 +202,8 @@ const RISK_RULES: readonly RiskRule[] = [
 ];
 
 const HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|oauth|security|rbac|permissions?|billing|payments?|stripe|invoices?|privacy|pii|gdpr|secrets?|crypto|kms|migrations?|schema|terraform|infra|\.github\/workflows)(?:\/|\.|$)/i;
-const LOCAL_NEGATION_RE = /\b(?:no|not|never|without|zero|non-|does\s+not\s+touch|doesn['’]t\s+touch|avoids?|excludes?|unrelated\s+to)\s+(?:[a-z0-9_./,-]+\s+){0,4}$/i;
-const CLAUSE_NEGATION_RE = /\b(?:does\s+not|doesn['’]t|do\s+not|don['’]t|never|won['’]t|will\s+not|without|avoids?|excludes?)\s+(?:touch|modify|change|affect|alter|involve|access|include|use|add|need|require|hit|run|execute)?/i;
+const LOCAL_NEGATION_RE = /\b(?:no|not|never|zero|non-|does\s+not\s+touch|doesn['’]t\s+touch|avoids?|excludes?|unrelated\s+to)\s+(?:[a-z0-9_./,-]+\s+){0,4}$/i;
+const CLAUSE_NEGATION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|never|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|access|accessing|include|including|use|using|add|adding|edit|editing|need|require|hit|run|execute)|(?:avoids?|excludes?)\b)/i;
 const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
@@ -214,6 +215,14 @@ function isNegatedMatch(text: string, index: number): boolean {
   if (!neg) return false;
   const afterNeg = clause.slice(neg.index + neg[0].length);
   return !CLAUSE_CONTRAST_RE.test(afterNeg);
+}
+
+function hasUnnegatedMatch(text: string, re: RegExp): boolean {
+  const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+  for (const m of text.matchAll(new RegExp(re.source, flags))) {
+    if (m.index !== undefined && !isNegatedMatch(text, m.index)) return true;
+  }
+  return false;
 }
 
 function extractPlanPaths(planText: string): string[] {
@@ -245,15 +254,15 @@ export function crossfireFamilyConflict(existing: Array<{ seat: string; model: s
   return undefined;
 }
 
-function countDiffLoc(diffText: string): { added: number; removed: number; addedLines: string[] } {
+function countDiffLoc(diffText: string): { added: number; removed: number; changedLines: string[] } {
   let added = 0, removed = 0;
-  const addedLines: string[] = [];
+  const changedLines: string[] = [];
   for (const line of diffText.split('\n')) {
     if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) continue;
-    if (line.startsWith('+')) { added++; addedLines.push(line.slice(1)); }
-    else if (line.startsWith('-')) removed++;
+    if (line.startsWith('+')) { added++; changedLines.push(line.slice(1)); }
+    else if (line.startsWith('-')) { removed++; changedLines.push(line.slice(1)); }
   }
-  return { added, removed, addedLines };
+  return { added, removed, changedLines };
 }
 
 export interface SizeRiskInput {
@@ -276,19 +285,18 @@ export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
   const riskSignals = new Set<string>();
   const scaleSignals: string[] = [];
   const planPaths = extractPlanPaths(inp.planText);
-  const files = inp.changedFiles?.length ? [...new Set(inp.changedFiles)] : planPaths;
-  const diffStats = inp.diffText ? countDiffLoc(inp.diffText) : { added: 0, removed: 0, addedLines: [] };
+  const files = [...new Set([...planPaths, ...(inp.changedFiles ?? [])])];
+  const diffStats = inp.diffText ? countDiffLoc(inp.diffText) : { added: 0, removed: 0, changedLines: [] };
   const loc = diffStats.added + diffStats.removed;
 
   for (const f of files) {
     if (HIGH_RISK_PATH_RE.test(f)) riskSignals.add(`high_risk_path:${f}`);
   }
   for (const rule of RISK_RULES) {
-    const m = rule.re.exec(inp.planText);
-    if (m && !isNegatedMatch(inp.planText, m.index)) riskSignals.add(`${rule.category}:${rule.id}`);
+    if (hasUnnegatedMatch(inp.planText, rule.re)) riskSignals.add(`${rule.category}:${rule.id}`);
   }
-  if (diffStats.addedLines.length) {
-    const codeText = diffStats.addedLines.join('\n');
+  if (diffStats.changedLines.length) {
+    const codeText = diffStats.changedLines.join('\n');
     for (const rule of RISK_RULES) {
       if (rule.re.test(codeText)) riskSignals.add(`diff_${rule.category}:${rule.id}`);
     }
@@ -311,7 +319,7 @@ export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
   }
 
   const multiSubsystem = /\b(?:new\s+(?:service|subsystem|architecture|protocol|storage\s+engine)|cross-cutting|multi-phase\s+rollout|public\s+api\s+redesign)\b/i.test(inp.planText);
-  const smallByDiff = hasDiff && filesCount <= 3 && loc <= 120 && !mechanical;
+  const smallByDiff = hasDiff && filesCount <= 3 && loc <= 120 && inp.planText.length <= 2800 && !mechanical && !multiSubsystem;
   const smallByPlan = !hasDiff && filesCount <= 3 && inp.planText.length <= 2800 && !mechanical && !multiSubsystem;
   if (smallByDiff || smallByPlan) {
     return { size_risk: 'small_reversible', risk_signals: [], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: inp.ambition === 'narrow' };
@@ -349,8 +357,7 @@ export function classifyAmbition(opts: { planText: string; goalText?: string; fl
     if (re.test(text)) narrowHits.push(id);
   }
   for (const [id, re] of AMBITIOUS_PATTERNS) {
-    const m = re.exec(text);
-    if (m && !isNegatedMatch(text, m.index)) ambitiousHits.push(id);
+    if (hasUnnegatedMatch(text, re)) ambitiousHits.push(id);
   }
 
   if (narrowHits.length > 0) return { ambition: 'narrow', source: 'inferred', signals: narrowHits };
@@ -390,13 +397,13 @@ export function planCrossfire(inp: PlanCrossfireInput): CrossfirePlan {
   else if (inp.docsOnly && sr.size_risk !== 'high_risk_irreversible') { target = 1; disabledReason = 'docs_only'; }
 
   if (inp.offline) {
-    if (target > 1) disabledReason = 'offline';
+    disabledReason = 'offline';
     target = 1;
   } else if (inp.consentDeniedReason) {
-    if (target > 1) disabledReason = inp.consentDeniedReason;
+    disabledReason = inp.consentDeniedReason;
     target = 1;
   } else if (inp.outsideEnabled === false) {
-    if (target > 1) disabledReason = 'no_outside';
+    disabledReason = 'no_outside';
     target = 1;
   }
 
@@ -462,7 +469,12 @@ export function escalateCrossfirePlan(
   return { plan: updated, escalated: true };
 }
 
-export function evaluateCrossfireCoverage(plan: CrossfirePlan, phase: string, seatStates: CrossfireSeatInput[]): CrossfireCoverage {
+export function evaluateCrossfireCoverage(
+  plan: CrossfirePlan,
+  phase: string,
+  seatStates: CrossfireSeatInput[],
+  phaseExpectedSeats?: number,
+): CrossfireCoverage {
   const bySeat = new Map(seatStates.map(s => [s.seat, s]));
   const completed: CrossfireSeatInput[] = [];
   const missing: CrossfireCoverage['missing'] = [];
@@ -474,16 +486,23 @@ export function evaluateCrossfireCoverage(plan: CrossfirePlan, phase: string, se
   }
 
   const families = [...new Set(completed.map(s => modelFamily(s.model)).filter((f): f is ModelFamily => f !== 'unknown'))];
-  const expectedFamilies = plan.size_risk === 'high_risk_irreversible' && plan.mode === 'auto' ? 3 : plan.planned_seats;
+  const explicitTarget = plan.mode === '1' || plan.mode === '2' || plan.mode === '3' ? Number(plan.mode) : undefined;
+  const riskBaseline = plan.size_risk === 'high_risk_irreversible' ? 3 : plan.planned_seats;
+  const baseExpected = explicitTarget !== undefined
+    ? (plan.size_risk === 'high_risk_irreversible' ? Math.max(explicitTarget, 3) : explicitTarget)
+    : riskBaseline;
+  const expectedFamilies = phaseExpectedSeats !== undefined && plan.size_risk !== 'high_risk_irreversible'
+    ? Math.max(1, Math.min(baseExpected, phaseExpectedSeats))
+    : baseExpected;
 
   let status: CoverageStatus;
   if (plan.disabled_reason && (plan.disabled_reason === 'crossfire_off' || plan.disabled_reason === 'no_outside' || plan.disabled_reason === 'offline' || plan.disabled_reason === 'consent_missing')) {
     status = 'disabled';
-  } else if (plan.planned_seats === 1 && completed.length === 1 && expectedFamilies === 1) {
+  } else if (expectedFamilies === 1 && completed.length >= 1) {
     status = 'single_seat';
   } else if (missing.some(m => m.reason === 'roster_capped')) {
     status = families.length <= 1 ? 'single_family' : 'roster_capped';
-  } else if (completed.length >= plan.planned_seats && families.length >= expectedFamilies) {
+  } else if (completed.length >= expectedFamilies && families.length >= expectedFamilies) {
     status = 'full';
   } else if (families.length <= 1 && expectedFamilies >= 2) {
     status = 'single_family';
@@ -495,7 +514,7 @@ export function evaluateCrossfireCoverage(plan: CrossfirePlan, phase: string, se
   const highRiskDegraded = plan.size_risk === 'high_risk_irreversible' && families.length < expectedFamilies;
   let warning: string | undefined;
   if (status === 'disabled' && plan.size_risk === 'high_risk_irreversible') {
-    warning = `High-risk change reviewed with 1 family only (${plan.disabled_reason}); independent cross-family verification did not run.`;
+    warning = `High-risk change reviewed with ${families.length}/${expectedFamilies} family only (${plan.disabled_reason}); independent cross-family verification did not run.`;
   } else if (status === 'roster_capped' || status === 'single_family' || status === 'degraded') {
     const missDesc = missing.map(m => `${m.seat}=${m.reason}`).join(', ') || 'insufficient distinct families';
     warning = `Coverage ${status}: ${families.length}/${expectedFamilies} distinct model families completed (${families.join(', ') || 'none'}); missing: ${missDesc}.`;
@@ -505,6 +524,7 @@ export function evaluateCrossfireCoverage(plan: CrossfirePlan, phase: string, se
     phase,
     status,
     planned_seats: plan.planned_seats,
+    expected_families: expectedFamilies,
     completed_seats: completed.length,
     distinct_families: families,
     can_confirm: canConfirm,
@@ -575,10 +595,11 @@ function safeRealpathInside(cwd: string, relFile: string): string | null {
 /** Verify whether a finding's cited file/line/quote actually matches files inside cwd. */
 export function verifyFindingEvidence(row: FindingRow & { evidence?: FindingEvidence }, cwd: string): boolean {
   const ev = row.evidence;
-  if (ev?.verified === true) return true;
-  if (ev?.kind === 'command' || ev?.kind === 'test') return Boolean(ev.ref && ev.quote && ev.quote.trim().length >= 4);
-  const refPath = ev?.ref?.split(':')[0] || row.file;
-  const refLine = ev?.ref && /:(\d+)$/.test(ev.ref) ? Number(/:(\d+)$/.exec(ev.ref)![1]) : row.line;
+  if (!ev || (ev.kind !== 'file_line' && ev.kind !== 'diff')) return false;
+  const quote = ev.quote?.trim() ?? '';
+  if (quote.replace(/\s+/g, '').length < 8) return false;
+  const refPath = ev.ref?.split(':')[0]?.trim() || row.file;
+  const refLine = ev.ref && /:(\d+)$/.test(ev.ref) ? Number(/:(\d+)$/.exec(ev.ref)![1]) : row.line;
   if (!refPath) return false;
   const abs = safeRealpathInside(cwd, refPath);
   if (!abs) return false;
@@ -590,15 +611,11 @@ export function verifyFindingEvidence(row: FindingRow & { evidence?: FindingEvid
   } catch { return false; }
   const lines = content.split('\n');
   if (refLine !== undefined && (refLine < 1 || refLine > lines.length)) return false;
-  if (ev?.quote && ev.quote.trim()) {
-    const q = ev.quote.trim();
-    if (refLine !== undefined) {
-      const window = lines.slice(Math.max(0, refLine - 5), Math.min(lines.length, refLine + 5)).join('\n');
-      return window.includes(q);
-    }
-    return content.includes(q);
+  if (refLine !== undefined) {
+    const window = lines.slice(Math.max(0, refLine - 5), Math.min(lines.length, refLine + 5)).join('\n');
+    return window.includes(quote);
   }
-  return true;
+  return content.includes(quote);
 }
 
 const normTokens = (s: string) => new Set(s.replace(/^\s*CAP[46]\s*:[^:]*:\s*/i, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(t => t.length > 2));
@@ -659,7 +676,7 @@ function buildCluster(idx: number, members: Array<FindingRow & { evidence?: Find
   const winner = sorted[0]!;
   const sevSpread = Math.max(...members.map(m => SEVERITY_RANK[m.severity])) - Math.min(...members.map(m => SEVERITY_RANK[m.severity]));
   const remedies = new Set(members.map(m => (m.resolution ?? '').trim().toLowerCase()).filter(Boolean));
-  const hasDisagree = members.length >= 2 && (sevSpread >= 2 || (remedies.size >= 2 && verifiedMembers.length < members.length));
+  const hasDisagree = members.length >= 2 && (sevSpread >= 2 || remedies.size >= 2);
   const disposition: CrossfireCluster['disposition'] = members.length === 1 ? 'single_seat' : hasDisagree ? 'disagree' : canConfirm && families.length >= 2 ? 'confirmed' : 'unverified';
   const resolutionBasis: CrossfireCluster['resolution_basis'] = verifiedMembers.length > 0 ? 'verified_evidence' : disposition === 'confirmed' ? 'multi_family_agreement' : members.length > 1 ? 'strongest_severity' : 'single_seat';
   const other = members.length >= 2 ? sorted.find(m => m.id !== winner.id && (Math.abs(SEVERITY_RANK[m.severity] - SEVERITY_RANK[winner.severity]) >= 1 || (m.resolution && winner.resolution && m.resolution.trim().toLowerCase() !== winner.resolution.trim().toLowerCase()))) : undefined;

@@ -27,7 +27,7 @@ import { driftLine, normalizeFindingFile, reviewHash, scaffold } from './autopla
 import { PHASES, SNAPSHOT_TOOL, attemptFile, bindPromptResult, detectScope, driverFile, extractHeading, phaseOrder, reviewSkillFile, scopeLines, scopeSourceLabel, sectionLoadFor, snapshotTool, writePrompts, type Phase, type Scope, type ScopeFlags } from './autoplan-prompts';
 import { recoverRevise } from './autoplan-revise';
 import { autoplanGuardLine } from './autoplan-guard-status';
-import { crossfireFamilyConflict, escalateCrossfirePlan, formatCrossfireCoverageLine, formatCrossfirePlanLine, isOffline, planCrossfire, seatsForCount, type AmbitionLevel, type CrossfireMode, type CrossfirePlan } from './autoplan-crossfire';
+import { crossfireFamilyConflict, escalateCrossfirePlan, extractOriginalGoal, formatCrossfireCoverageLine, formatCrossfirePlanLine, isOffline, planCrossfire, seatsForCount, type AmbitionLevel, type CrossfireMode, type CrossfirePlan } from './autoplan-crossfire';
 import { FILES, RunError, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatState, seatsOf, syncSeatProjection, voiceTerminal, writeState, type AttemptState, type PhaseState, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { checkPlanReality, checkRealityRows, PLAN_REALITY_CHECKER } from './plan-reality';
 import type { RunStatus } from './headless-artifacts';
@@ -125,14 +125,14 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const planText = fs.readFileSync(active, 'utf8');
   const sourceText = fs.readFileSync(source, 'utf8');
   const markerFlags = scope.marker ? (() => { try { return { ambition: scope.marker.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined, crossfire: scope.marker.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined }; } catch { return {}; } })() : {};
-  const cfMode: CrossfireMode = o.crossfire ?? markerFlags.crossfire ?? (o.outsideEnabled === false ? 'off' : 'auto');
+  const cfMode: CrossfireMode = o.outsideEnabled === false ? 'off' : (o.crossfire ?? markerFlags.crossfire ?? 'auto');
   const cfExplicit = Boolean(o.crossfireExplicit || o.crossfire !== undefined || markerFlags.crossfire !== undefined);
   // Check consent whenever outside reviews could run (including Adaptive Crossfire escalation on lean runs).
   const consent = (o.outsideEnabled ?? true) && cfMode !== 'off' && cfMode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentMissing = consent && !consent.allowed ? consent.lines[0] : undefined;
   let crossfire: CrossfirePlan = planCrossfire({
     planText,
-    goalText: sourceText,
+    goalText: extractOriginalGoal(sourceText),
     mode: cfMode,
     ambitionFlag: o.ambition,
     ambitionMarker: markerFlags.ambition,
@@ -247,10 +247,17 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
   if (draft) ps.draft = draft; else delete ps.draft;
   ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
   ps.sections = { loaded: sections.loaded, skipped: sections.skipped, checklist: !!sections.checklist };
-  const notRun = state.outside_not_run as { reason: string; detail: string } | undefined;
-  const planned = state.crossfire?.planned_seats ?? (state.outside_enabled ? 2 : 1);
+  const offlineNow = isOffline(process.env);
+  if (offlineNow && state.crossfire && state.crossfire.planned_seats > 1) {
+    state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'offline' };
+    state.outside_enabled = false;
+  }
+  const notRun = offlineNow
+    ? { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' }
+    : (state.outside_not_run as { reason: string; detail: string } | undefined);
+  const planned = offlineNow ? 1 : (state.crossfire?.planned_seats ?? (state.outside_enabled ? 2 : 1));
   const docsCeoOnly = phase === 'ceo' && state.scope.docs_only && state.crossfire?.size_risk !== 'high_risk_irreversible';
-  const activeSeats = docsCeoOnly ? 1 : planned;
+  const activeSeats = docsCeoOnly || offlineNow ? 1 : planned;
   const nativeState: VoiceState = { status: 'pending', attempts: [] };
   const outsideState: VoiceState = activeSeats >= 2 ? { status: 'pending', attempts: [] }
     : state.lean && !notRun && state.crossfire?.size_risk === 'small_reversible' && state.crossfire?.mode === 'auto'

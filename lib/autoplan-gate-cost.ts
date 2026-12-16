@@ -37,7 +37,7 @@ export interface GateCost {
   will_reopen_why: string;
 }
 
-export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | string | undefined>; lean?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>>; crossfire?: { planned_seats?: number } }
+export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | string | undefined>; lean?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>>; crossfire?: { planned_seats?: number; size_risk?: string } }
 
 const usd = (n: number) => n.toFixed(2);
 
@@ -54,9 +54,10 @@ const usd = (n: number) => n.toFixed(2);
  * revise, but the bound does not subtract them: the gate lists their delta as its own item instead.
  * A lean run's revise applies accepted changes without re-review (one gate revision), so a plan change reopens nothing.
  */
-export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' | 'scope_flags' | 'lean'>, prior: Record<string, string> = {}): string[] {
+export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' | 'scope_flags' | 'lean' | 'crossfire'>, prior: Record<string, string> = {}): string[] {
   const flags = run.scope_flags ?? {};
-  const bound = run.lean ? [] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
+  const leanNoRereview = Boolean(run.lean && run.crossfire?.size_risk !== 'high_risk_irreversible');
+  const bound = leanNoRereview ? [] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
   // The effective choice is parseReply's: an answer recorded at this gate, else the carried choice, else the recommendation.
   const choiceOf = (item: GateList['items'][number]) => prior[item.id] ?? item.carried?.chosen ?? item.recommended;
   const plan = list.items.find(i => i.id === 'p1');
@@ -68,6 +69,7 @@ export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' 
     const choice = choiceOf(item);
     if (item.carried && choice === item.carried.chosen) continue;
     if (item.cap && choice === 'b') { for (const p of item.cap.phases ?? [item.cap.phase]) named.add(p); if (run.phase_order.includes('eng')) named.add('eng'); continue; }
+    if (item.item_class === 'coverage' && choice === 'b') { for (const p of (item.phase ?? '').split(',').map(s => s.trim()).filter(Boolean)) named.add(p); if (!item.phase) for (const p of run.phase_order) named.add(p); continue; }
     if (item.reopens === false) continue;
     if (item.options.find(o => o.key === choice)?.changes_plan ?? choice !== item.recommended) for (const p of bound) named.add(p);
   }

@@ -30,6 +30,7 @@ import {
   planCrossfire,
   reconcileCrossfire,
   renderWhatChanged,
+  verifyFindingEvidence,
   type FindingEvidence,
 } from '../lib/autoplan-crossfire';
 import type { FindingRow } from '../lib/headless-artifacts';
@@ -38,12 +39,16 @@ import { modelFamily } from '../lib/outside-voice-runner';
 import { AUTOPLAN, ROOT, SMALL_PLAN, autoplan, env, readRun, recCarrying, resultOf, runPhase } from './helpers/autoplan-run-fixture';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-crossfire-'));
+const ISO_GSTACK_HOME = path.join(TMP, 'gstack-home');
+fs.mkdirSync(ISO_GSTACK_HOME, { recursive: true });
 afterAll(() => fs.rmSync(TMP, { recursive: true, force: true }));
 const mk = (name: string) => {
   const d = path.join(TMP, name);
   fs.mkdirSync(d, { recursive: true });
   return d;
 };
+const isoEnv = (extra: Record<string, string> = {}) =>
+  env({ GSTACK_HOME: ISO_GSTACK_HOME, GSTACK_STATE_ROOT: ISO_GSTACK_HOME, ...extra });
 const ARTIFACT = path.join(ROOT, 'bin', 'gstack-artifact');
 const OWNER_BRIEF = path.join(ROOT, 'bin', 'gstack-owner-brief');
 const OUTSIDE_VOICE = path.join(ROOT, 'bin', 'gstack-outside-voice');
@@ -516,7 +521,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
           '--seat2-model', 'google/gemini-4-neon',
         ], {
           cwd: d,
-          env: env({
+          env: isoEnv({
             ANTHROPIC_API_KEY: 'sk-ant-test-key',
             ANTHROPIC_BASE_URL: baseUrl,
             OPENAI_API_KEY: 'sk-openai-test-key',
@@ -548,22 +553,38 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
     }
   }, 30_000);
 
-  test('Gemini callModel rejects path-traversal model IDs, redacts keys in errors, counts thinking tokens, and honors GSTACK_OFFLINE=1', async () => {
+  test('Gemini callModel rejects path-traversal model IDs, redacts keys in errors, counts thinking tokens + MAX_TOKENS, and honors GSTACK_OFFLINE=1', async () => {
     let hits = 0;
+    let mode: '403' | '200_max' = '403';
     const srv = http.createServer((_req, res) => {
       hits++;
-      res.writeHead(403, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'API key gem-super-secret-xyz rejected' } }));
+      if (mode === '403') {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'API key gem-super-secret-xyz rejected' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        candidates: [{
+          finishReason: 'MAX_TOKENS',
+          content: { parts: [{ thought: true, text: 'private thinking' }, { text: 'visible review answer' }] },
+        }],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 50, thoughtsTokenCount: 30 },
+      }));
     });
     await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()));
     const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`;
     const prevKey = process.env.GEMINI_API_KEY;
     const prevBase = process.env.GEMINI_BASE_URL;
     const prevOffline = process.env.GSTACK_OFFLINE;
+    const prevHome = process.env.GSTACK_HOME;
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
 
     try {
       process.env.GEMINI_API_KEY = 'gem-super-secret-xyz';
       process.env.GEMINI_BASE_URL = baseUrl;
+      process.env.GSTACK_HOME = ISO_GSTACK_HOME;
+      process.env.GSTACK_STATE_ROOT = ISO_GSTACK_HOME;
       delete process.env.GSTACK_OFFLINE;
 
       expect(modelFamily('google/gemini-4-neon')).toBe('google');
@@ -582,10 +603,20 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
       expect(hits).toBe(1);
       expect(errMsg).toBeTruthy();
       expect(errMsg).not.toContain('gem-super-secret-xyz');
+
+      mode = '200_max';
+      const ok = await callModel({ model: 'google/gemini-4-neon', prompt: 'hi', timeoutMs: 5000 });
+      expect(ok.text).toBe('visible review answer');
+      expect(ok.text).not.toContain('private thinking');
+      expect(ok.usage.input_tokens).toBe(120);
+      expect(ok.usage.output_tokens).toBe(80);
+      expect(ok.truncated).toBe(true);
     } finally {
       if (prevKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevKey;
       if (prevBase === undefined) delete process.env.GEMINI_BASE_URL; else process.env.GEMINI_BASE_URL = prevBase;
       if (prevOffline === undefined) delete process.env.GSTACK_OFFLINE; else process.env.GSTACK_OFFLINE = prevOffline;
+      if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
+      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
       srv.close();
     }
   });
@@ -814,7 +845,242 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pub = path.join(d, 'public');
     const exp = autoplan(['export', '--out', out, '--public', pub]);
     expect(exp.status, exp.stderr).toBe(0);
-    const val = spawnSync('bun', [ARTIFACT, 'validate', '--public', pub, '--private', path.join(out, 'run.json')], { cwd: ROOT, env: env(), encoding: 'utf8', timeout: 60_000 });
+    const val = spawnSync('bun', [ARTIFACT, 'validate', '--public', pub, '--private', path.join(out, 'run.json')], { cwd: ROOT, env: isoEnv(), encoding: 'utf8', timeout: 60_000 });
     expect(val.status, val.stderr).toBe(0);
+  }, 30_000);
+
+  test('verifyFindingEvidence strictly verifies in-repo file/line quotes and rejects unverified self-claims, escapes, and quote-less files', () => {
+    const repo = mk('s6-verify-ev');
+    const outside = mk('s6-verify-outside');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'billing.ts'), [
+      'export function charge(amount: number) {',
+      '  return stripe.charges.create({ amount });',
+      '}',
+    ].join('\n'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret-outside-token-value\n');
+    try { fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(repo, 'src', 'escape.txt')); } catch {}
+
+    const baseRow = { schema_version: 1 as const, run: 'r1', phase: 'eng' as const, id: 'f1', voice: 'outside' as const, model: 'openai/gpt-5.4', severity: 'High' as const, title: 'Missing idempotency', disposition: 'open' as const };
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:2', quote: 'stripe.charges.create({ amount })' } }, repo)).toBe(true);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:2', quote: 'nonexistentCodeLine()' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, file: 'src/billing.ts', line: 2 }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:2' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:2', quote: 'return' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'command', ref: 'bun test', quote: '1 failed: crash' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'test', ref: 'test/a.test.ts', quote: 'expected true' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: '../s6-verify-outside/secret.txt:1', quote: 'secret-outside-token-value' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/escape.txt:1', quote: 'secret-outside-token-value' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:999', quote: 'stripe.charges.create({ amount })' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'none', verified: true } }, repo)).toBe(false);
+  });
+
+  test('high-risk coverage gate: option a proceeds (complete), option b holds and reopens degraded phase', () => {
+    const d = mk('s6-cov-gate');
+    const planFile = path.join(d, 'plan.md');
+    fs.writeFileSync(planFile, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
+
+    // Path A: hold approval (uc1b p1a) -> reopens degraded phase, never completes
+    const outHold = path.join(d, 'hold');
+    expect(autoplan(['next', '--out', outHold, '--plan', planFile, '--no-ui', '--kind', 'feature'], { env: isoEnv() }).status).toBe(0);
+    const pHold = path.join(outHold, 'eng-native-prompt.md');
+    const rfHold = resultOf(outHold, 'eng', 'native');
+    fs.writeFileSync(rfHold, makeReviewMd(promptInputSha(pHold), [], promptDraftSha(pHold)));
+    expect(autoplan(['submit', '--out', outHold, '--phase', 'eng', '--seat', 'native', '--result', rfHold, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outHold).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outHold, '--phase', 'eng', '--seat', 'outside', '--unavailable', 'provider down'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outHold, '--phase', 'eng', '--seat', 'seat-2', '--unavailable', 'quota exceeded'], { env: isoEnv() }).status).toBe(0);
+    const gHold = JSON.parse(fs.readFileSync(path.join(outHold, 'gate.json'), 'utf8'));
+    const covItem = gHold.items.find((i: any) => i.item_class === 'coverage');
+    expect(covItem).toBeDefined();
+    const ansHold = autoplan(['answer', '--out', outHold, '--gate-rev', '1', '--reply', `${covItem.id}b p1a`, '--by', 'human'], { env: isoEnv() });
+    expect(ansHold.status, ansHold.stderr).toBe(0);
+    expect(ansHold.stdout).toContain('reason=coverage_hold');
+    expect(readRun(outHold).status).toBe('running');
+
+    // Path B: proceed acknowledging degraded coverage (uc1a p1a) -> complete
+    const outGo = path.join(d, 'proceed');
+    expect(autoplan(['next', '--out', outGo, '--plan', planFile, '--no-ui', '--kind', 'feature'], { env: isoEnv() }).status).toBe(0);
+    const pGo = path.join(outGo, 'eng-native-prompt.md');
+    const rfGo = resultOf(outGo, 'eng', 'native');
+    fs.writeFileSync(rfGo, makeReviewMd(promptInputSha(pGo), [], promptDraftSha(pGo)));
+    expect(autoplan(['submit', '--out', outGo, '--phase', 'eng', '--seat', 'native', '--result', rfGo, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outGo).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outGo, '--phase', 'eng', '--seat', 'outside', '--unavailable', 'provider down'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outGo, '--phase', 'eng', '--seat', 'seat-2', '--unavailable', 'quota exceeded'], { env: isoEnv() }).status).toBe(0);
+    const gGo = JSON.parse(fs.readFileSync(path.join(outGo, 'gate.json'), 'utf8'));
+    const covGo = gGo.items.find((i: any) => i.item_class === 'coverage');
+    const ansGo = autoplan(['answer', '--out', outGo, '--gate-rev', '1', '--reply', `${covGo.id}a p1a`, '--by', 'human'], { env: isoEnv() });
+    expect(ansGo.status, ansGo.stderr).toBe(0);
+    expect(readRun(outGo).status).toBe('complete');
+  }, 30_000);
+
+  test('negation hardening: earlier negated mention never masks later affirmative risk, operational without triggers risk, and removed diff lines are scanned', () => {
+    const multi = classifySizeRisk({ planText: 'Does not touch billing UI. Later calls stripe.charges.create({ amount }).' });
+    expect(multi.size_risk).toBe('high_risk_irreversible');
+
+    const opWithout1 = classifySizeRisk({ planText: 'Without downtime, run DROP TABLE legacy_orders.' });
+    expect(opWithout1.size_risk).toBe('high_risk_irreversible');
+
+    const opWithout2 = classifySizeRisk({ planText: 'Allow health endpoints without auth check bypass.' });
+    expect(opWithout2.size_risk).toBe('high_risk_irreversible');
+
+    const removedAuth = classifySizeRisk({
+      planText: '# Tiny cleanup\n\n## Implementation plan\nRemove dead lines in src/router.ts.\n',
+      diffText: '--- a/src/router.ts\n+++ b/src/router.ts\n@@ -1,3 +1,2 @@\n-if (!verifyToken(req)) return 401;\n return handle(req);\n',
+      changedFiles: ['src/router.ts'],
+    });
+    expect(removedAuth.size_risk).toBe('high_risk_irreversible');
+  });
+
+  test('--no-outside persists on small plan even after revise escalates to high_risk_irreversible', () => {
+    const pSmall = planCrossfire({ planText: '# Copy tweak\n\n## Implementation plan\nEdit label in src/copy.ts.\n', mode: 'auto', outsideEnabled: false });
+    expect(pSmall.disabled_reason).toBe('no_outside');
+
+    const repo = initGitFixture('s6-no-outside-persist', { 'src/copy.ts': 'export const a = 1;\n' }, { 'src/copy.ts': 'export const a = 2;\n' });
+    const planFile = path.join(repo, 'plan.md');
+    fs.writeFileSync(planFile, '# Copy tweak\n\n## Implementation plan\nEdit label in src/copy.ts.\n\n## Review record\n');
+    const out = path.join(mk('s6-no-outside-run'), 'run');
+    expect(autoplan(['next', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--base', 'main', '--no-outside'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(readRun(out).crossfire.size_risk).toBe('small_reversible');
+    expect(readRun(out).crossfire.disabled_reason).toBe('no_outside');
+
+    const p = path.join(out, 'eng-native-prompt.md');
+    const rf = resultOf(out, 'eng', 'native');
+    fs.writeFileSync(rf, makeReviewMd(promptInputSha(p), [{ id: 'F1', severity: 'High', title: 'Update label fallback', file: 'src/copy.ts', line: 1, fix: 'clarify default label' }], promptDraftSha(p)));
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'native', '--result', rf, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const g = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
+    const item = g.items.find((i: any) => i.item_class === 'finding');
+    expect(autoplan(['answer', '--out', out, '--gate-rev', '1', '--reply', `${item.id}a p1b`, '--by', 'human'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+
+    const planV2 = path.join(repo, 'plan-v2.md');
+    fs.writeFileSync(planV2, '# Copy tweak\n\n## Implementation plan\nRun DROP TABLE legacy_labels.\n\n## Review record\n');
+    const rev = autoplan(['revise', '--out', out, '--plan', planV2, '--incorporates', `${readRun(out).run}-${item.id}`], { cwd: repo, env: isoEnv() });
+    expect(rev.status, rev.stderr).toBe(0);
+    const after = readRun(out);
+    expect(after.crossfire.size_risk).toBe('high_risk_irreversible');
+    expect(after.crossfire.planned_seats).toBe(1);
+    expect(after.crossfire.disabled_reason).toBe('no_outside');
+    expect(after.outside_enabled).toBe(false);
+  }, 30_000);
+
+  test('already-high-risk lean run does NOT quiet-apply accepted High fixes on revise', () => {
+    const d = mk('s6-hr-no-quiet');
+    const planFile = path.join(d, 'plan.md');
+    fs.writeFileSync(planFile, '# Billing fix\n\n## Implementation plan\nCall stripe.charges.create in src/billing.ts.\n\n## Review record\n');
+    const out = path.join(d, 'run');
+    expect(autoplan(['next', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature'], { env: isoEnv() }).status).toBe(0);
+    const p = path.join(out, 'eng-native-prompt.md');
+    const rf = resultOf(out, 'eng', 'native');
+    fs.writeFileSync(rf, makeReviewMd(promptInputSha(p), [{ id: 'F1', severity: 'High', title: 'Add idempotency key', file: 'src/billing.ts', line: 1, fix: 'pass idempotencyKey' }], promptDraftSha(p)));
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'native', '--result', rf, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'outside', '--unavailable', 'down'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'seat-2', '--unavailable', 'down'], { env: isoEnv() }).status).toBe(0);
+
+    const g = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
+    const fItem = g.items.find((i: any) => i.item_class === 'finding');
+    const covItem = g.items.find((i: any) => i.item_class === 'coverage');
+    expect(autoplan(['answer', '--out', out, '--gate-rev', '1', '--reply', `${fItem.id}a ${covItem.id}a p1b`, '--by', 'human'], { env: isoEnv() }).status).toBe(0);
+
+    const planV2 = path.join(d, 'plan-v2.md');
+    fs.writeFileSync(planV2, '# Billing fix\n\n## Implementation plan\nCall stripe.charges.create with idempotencyKey in src/billing.ts.\n\n## Review record\n');
+    const rev = autoplan(['revise', '--out', out, '--plan', planV2, '--incorporates', `${readRun(out).run}-${fItem.id}`], { env: isoEnv() });
+    expect(rev.status, rev.stderr).toBe(0);
+    expect(rev.stdout).not.toContain('without re-review');
+    expect(readRun(out).status).toBe('running');
+  }, 30_000);
+
+  test('verified evidence winner controls disagree gate recommendation and normalizeArgs preserves = inside --owner-reply', () => {
+    const repo = mk('s6-ev-gate');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'billing.ts'), 'export function pay(amount: number) {\n  return stripe.charges.create({ amount });\n}\n');
+    const planFile = path.join(repo, 'plan.md');
+    fs.writeFileSync(planFile, '# Billing fix\n\n## Implementation plan\nUpdate src/billing.ts retry loop.\n\n## Review record\n');
+    const out = path.join(repo, 'run');
+    expect(autoplan(['next', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+
+    const pN = path.join(out, 'eng-native-prompt.md');
+    const pO = path.join(out, 'eng-outside-prompt.md');
+    const rN = resultOf(out, 'eng', 'native');
+    const rO = resultOf(out, 'eng', 'outside');
+    fs.writeFileSync(rN, makeReviewMd(promptInputSha(pN), [{ id: 'N1', severity: 'Low', title: 'Stripe charge retry missing idempotency key', file: 'src/billing.ts', line: 2, fix: 'keep current retry' }], promptDraftSha(pN)));
+    fs.writeFileSync(rO, makeReviewMd(promptInputSha(pO), [{
+      id: 'O1', severity: 'High', title: 'Stripe charge retry missing idempotency key', file: 'src/billing.ts', line: 2, fix: 'pass idempotencyKey',
+      evidence: { kind: 'file_line', ref: 'src/billing.ts:2', quote: 'stripe.charges.create({ amount })' },
+    }], promptDraftSha(pO)));
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'native', '--result', rN, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'outside', '--result', rO, '--model', 'openai/gpt-5.4', '--attempt', readRun(out).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+
+    const g = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
+    const dis = g.items.find((i: any) => i.item_class === 'disagree');
+    expect(dis).toBeDefined();
+    expect(dis.recommended).toBe('b');
+    expect(dis.recommended_basis).toContain('verified evidence');
+
+    // Also verify normalizeArgs does NOT split --flag=val inside --owner-reply value
+    const ans = autoplan([
+      'answer', '--out', out, '--gate-rev', '1',
+      '--reply', `${dis.id}a p1a`,
+      '--owner-reply', '--ambition=narrow looks fine, keep native',
+      '--by', 'agent:test',
+    ], { cwd: repo, env: isoEnv() });
+    expect(ans.status, ans.stderr).toBe(0);
+  }, 30_000);
+
+  test('parallel doRun binds and settles completed peer seats even when native fails', async () => {
+    const srv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const m = /INPUT:\s*([a-z]+)\s+([0-9a-f]{64})/.exec(raw);
+        const dm = /DRAFT:\s*([0-9a-f]{64}|none)/.exec(raw);
+        const receipt = (m ? `INPUT: ${m[1]} ${m[2]}` : 'INPUT: eng ' + '0'.repeat(64)) + (dm ? `\nDRAFT: ${dm[1]}` : '');
+        if (req.url?.includes('/messages')) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'native upstream 500' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'gpt-5.4',
+          choices: [{ finish_reason: 'stop', message: { content: `${receipt}\n\n\`\`\`gstack-findings\n\`\`\`\n` } }],
+          usage: { prompt_tokens: 100, completion_tokens: 20 },
+        }));
+      });
+    });
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`;
+
+    try {
+      const d = mk('s6-parallel-native-fail');
+      const planFile = path.join(d, 'plan.md');
+      fs.writeFileSync(planFile, '# Cache layer\n\n## Implementation plan\nAdd cache across a.ts, b.ts, c.ts, d.ts, e.ts.\n\n## Review record\n');
+      const out = path.join(d, 'run');
+      const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const cp = spawn('bun', [
+          AUTOPLAN, 'run', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', '2',
+          '--native-runner', 'api', '--runner', 'api',
+          '--native-model', 'anthropic/claude-opus-5-5',
+          '--outside-model', 'openai/gpt-5.4',
+        ], {
+          cwd: d,
+          env: isoEnv({
+            ANTHROPIC_API_KEY: 'sk-ant-test',
+            ANTHROPIC_BASE_URL: baseUrl,
+            OPENAI_API_KEY: 'sk-openai-test',
+            OPENAI_BASE_URL: baseUrl,
+          }),
+        });
+        let stdout = '', stderr = '';
+        cp.stdout.on('data', c => { stdout += c; });
+        cp.stderr.on('data', c => { stderr += c; });
+        cp.on('close', status => resolve({ status, stdout, stderr }));
+      });
+      expect(r.status).not.toBe(0);
+      const st = readRun(out);
+      expect(st.status).toBe('interrupted');
+      expect(st.phases.eng.outside.status).toBe('completed');
+    } finally {
+      srv.close();
+    }
   }, 30_000);
 });

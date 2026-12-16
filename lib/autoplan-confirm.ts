@@ -119,7 +119,7 @@ type ChallengeRow = FindingRow & { user_challenge?: boolean; changes?: string; s
  * fixed (`resolves`) by a later round. A later round staying silent on one, or naming it only in an ordinary finding, never closes it.
  */
 export function openEarlier(state: RunState, phase: string, current: FindingRow[] = []): FindingRow[] {
-  if (state.lean) return [];
+  if (state.lean && state.crossfire?.size_risk !== 'high_risk_irreversible') return [];
   const earlier = earlierRows(state, phase) as ChallengeRow[];
   if (!earlier.length) return [];
   const answered = settledIds(state);
@@ -155,7 +155,7 @@ function itemClasses(out: string): Map<string, string | undefined> {
  * carried into the build (`b` on a finding item) comes back with `answered: 'b'` so tasks.jsonl keeps its task.
  */
 export function carriedFindings(state: RunState, phase: string, current: FindingRow[]): CarriedGroup[] {
-  if (state.lean) return [];
+  if (state.lean && state.crossfire?.size_risk !== 'high_risk_irreversible') return [];
   const earlier = earlierRows(state, phase) as ChallengeRow[];
   if (!earlier.length) return [];
   const byId = new Map(earlier.map(r => [r.id, r]));

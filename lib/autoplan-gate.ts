@@ -25,7 +25,9 @@ import { exportRun } from './autoplan-export';
 import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
-import { buildWhatChanged, evaluateCrossfireCoverage, reconcileCrossfire, type CrossfireCluster, type CrossfireCoverage, type SeatId, type WhatChangedSummary } from './autoplan-crossfire';
+import type { CrossfireCluster } from './autoplan-crossfire';
+import { attachCrossfireConsensus, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, groupPhaseFindings } from './autoplan-gate-crossfire';
+export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
 import { evaluateCarry, gateEvidence, voidPendingCheck } from './autoplan-carry';
@@ -56,43 +58,21 @@ function seconds(v: VoiceState | undefined): number | undefined {
   return Math.max(0, Math.round((Date.parse(a.terminal_at) - Date.parse(a.dispatched_at)) / 1000));
 }
 
-function attachCrossfireConsensus(state: RunState, phase: Phase, consensus: ConsensusRecord, allRows: FindingRow[]): void {
-  const ps = state.phases[phase]!;
-  if (!state.crossfire) return;
-  const seatInputs = state.crossfire.seats.map(seat => {
-    const v = seatState(ps, seat);
-    return { seat, status: v?.status, model: v?.model, provider: v?.provider, reason: typeof v?.reason === 'string' ? v.reason : undefined, detail: v?.detail };
-  });
-  const cov = evaluateCrossfireCoverage(state.crossfire, phase, seatInputs);
-  const clusters = reconcileCrossfire(allRows, { cwd: process.cwd(), canConfirm: cov.can_confirm });
-  const dissents = clusters.map(c => c.strongest_dissent).filter((d): d is NonNullable<typeof d> => Boolean(d));
-  const seatStats: ConsensusRecord['seats'] = {};
-  for (const seat of seatsOf(ps)) {
-    const v = seatState(ps, seat);
-    if (v?.status !== 'completed') continue;
-    const rows = voiceRows(state, phase, seat);
-    const bySev = Object.fromEntries(['Critical', 'High', 'Medium', 'Low', 'Informational'].map(s => [s, rows.filter(r => r.severity === s).length])) as Record<FindingRow['severity'], number>;
-    seatStats[seat] = { model: v.model ?? null, provider: v.provider ?? null, findings: rows.length, by_severity: bySev };
-  }
-  if (!cov.can_confirm) consensus.confirmed = 0;
-  consensus.seats = seatStats;
-  consensus.crossfire_coverage = cov;
-  consensus.clusters = clusters;
-  if (dissents.length) consensus.strongest_dissents = dissents;
-  ps.crossfire_coverage = cov;
-}
+
 
 /** Reconcile, write `<phase>-consensus.{json,md}`, record timing, mark closed. Override errors throw before any write. */
 export function closePhase(state: RunState, phase: Phase, o: { overridesFile?: string }): { consensus: ConsensusRecord } {
   const ps = state.phases[phase]!;
   const native = voiceRows(state, phase, 'native');
-  const outside = voiceRows(state, phase, 'outside');
+  const peerSeat: Voice = ps.outside?.status === 'completed' ? 'outside' : seatState(ps, 'seat-2')?.status === 'completed' ? 'seat-2' : 'outside';
+  const peerState = seatState(ps, peerSeat);
+  const outside = voiceRows(state, phase, peerSeat);
   const allRows = allPhaseRows(state, phase);
   const rec = reconcile(native, outside, loadOverrides(o.overridesFile));
   if (rec.errors.length) throw new RunError('ARTIFACT_DANGLING_REF', rec.errors.join('; '));
   const consensus = consensusRecord(phase,
     ps.native?.status === 'completed' ? { rows: native, model: ps.native.model } : null,
-    ps.outside?.status === 'completed' ? { rows: outside, model: ps.outside.model, provider: ps.outside.provider } : null, rec);
+    peerState?.status === 'completed' ? { rows: outside, model: peerState.model, provider: peerState.provider } : null, rec);
   attachCrossfireConsensus(state, phase, consensus, allRows);
   const md = renderConsensus(consensus, allRows);
   fs.writeFileSync(path.join(state.out, `${phase}-consensus.json`), JSON.stringify(consensus, null, 2) + '\n');
@@ -237,56 +217,7 @@ function agentDecision(id: string, title: string, phase: string, why: string): G
     cost: 'agent decision; b is recorded, no phase reruns', options: [KEEP('keep your direction'), { key: 'b', text: 'accept the change (agent decision; no phase reruns)', changes_plan: false }] };
 }
 
-function crossfireCoverageItems(state: RunState, nextUc: () => string): GateItem[] {
-  if (!state.crossfire) return [];
-  const degraded = state.phase_order
-    .map(p => state.phases[p]?.crossfire_coverage)
-    .filter((c): c is CrossfireCoverage => Boolean(c?.high_risk_degraded));
-  if (!degraded.length) return [];
-  const summary = degraded.map(c => `${c.phase}: ${c.distinct_families.length}/${c.planned_seats} families (${c.status})`).join('; ');
-  const options: GateOption[] = [
-    { key: 'a', text: 'proceed acknowledging reduced cross-family coverage on this high-risk change', changes_plan: false },
-    { key: 'b', text: 'hold approval until the missing reviewer family completes', changes_plan: false },
-  ];
-  return [{
-    id: nextUc(),
-    title: `High-risk review ran with reduced cross-family coverage (${summary})`,
-    kind: 'approval',
-    recommended: 'a',
-    item_class: 'coverage',
-    why: degraded.map(c => c.warning).filter(Boolean).join(' ') || 'fewer distinct model families completed than planned for a high-risk irreversible change',
-    options,
-    origin: ['crossfire', 'high-risk-degraded', optionHash(options)].join('|'),
-  }];
-}
 
-export function buildGateWhatChanged(state: RunState): WhatChangedSummary | undefined {
-  if (!state.crossfire) return undefined;
-  const source = fs.existsSync(state.restore) ? fs.readFileSync(state.restore, 'utf8')
-    : fs.existsSync(state.plan_source) ? fs.readFileSync(state.plan_source, 'utf8') : '';
-  const active = fs.existsSync(state.active_plan) ? fs.readFileSync(state.active_plan, 'utf8') : source;
-  const coverage: CrossfireCoverage[] = [];
-  const clusters: CrossfireCluster[] = [];
-  for (const phase of state.phase_order) {
-    const file = path.join(state.out, `${phase}-consensus.json`);
-    if (!fs.existsSync(file)) continue;
-    try {
-      const c = JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord;
-      if (c.crossfire_coverage) coverage.push(c.crossfire_coverage);
-      if (c.clusters) clusters.push(...c.clusters);
-    } catch { /* ignore unreadable consensus */ }
-  }
-  return buildWhatChanged({
-    sourcePlan: source,
-    activePlan: active,
-    plan: state.crossfire,
-    coverage,
-    clusters,
-    amendments: state.amendments?.map(a => ({ decision: a.decision, title: a.title, status: a.status })),
-    dispatches: state.dispatches?.total ?? state.attempt_counter,
-    estInputTokens: state.est_input_tokens,
-  });
-}
 
 export function buildGate(state: RunState, gateRev: number): GateList {
   const items: GateItem[] = [];
@@ -316,6 +247,8 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     const push = (item: GateItem, ids: string, tag?: string) => items.push({ ...item, origin: [origin(ids, item.options), ...(tag ? [tag] : [])].join('|') });
     const challenged = new Set<string>();
     const twins = new Map(consensus.rows.filter(r => sameProblem(r) && (r.disposition === 'confirmed' || r.disposition === 'unverified')).map(r => [r.native_id!, r.outside_id]));
+    const clusterById = new Map<string, CrossfireCluster>();
+    for (const c of consensus.clusters ?? []) for (const m of c.members) clusterById.set(m.id, c);
     const carried = openEarlier(state, phase, allRows) as ChallengeRow[];
     for (const f of carried) byId.set(f.id, f);
     const propose = (rows: ChallengeRow[], fromEarlier = false) => {
@@ -341,11 +274,17 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       }
       if (row.disposition === 'disagree') {
         challenged.add(o.id); challenged.add(n!.id);
-        push({ id: `d${++d}`, title: `${n!.title} [${row.native_id} vs ${row.outside_id}]`, kind: 'auto', recommended: 'a', phase, item_class: 'disagree',
-          why: `voices disagree: ${row.resolution}`, cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
+        const cluster = clusterById.get(n!.id) ?? clusterById.get(o.id);
+        const evWinner = cluster?.resolution_basis === 'verified_evidence' ? cluster.winner : undefined;
+        const recOpt = evWinner?.id === o.id ? 'b' : 'a';
+        const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
+        const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
+        push({ id: `d${++d}`, title: `${n!.title} [${row.native_id} vs ${row.outside_id}]`, kind: 'auto', recommended: recOpt, ...(basis ? { recommended_basis: basis } : {}), phase, item_class: 'disagree',
+          why: `voices disagree: ${row.resolution}${dissentNote}`, cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
           options: [{ key: 'a', text: `native position (${row.severity.native})`, changes_plan: false }, { key: 'b', text: `outside position (${row.severity.outside})`, changes_plan: true }] }, ids);
       }
     }
+    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push });
     const twinOf = (id: string) => twins.get(id) ?? [...twins].find(([, out]) => out === id)?.[0];
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
@@ -375,8 +314,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     }
     // An open Critical or High finding the items above do not cover: rec applies its fix to the plan. An earlier round's
     // finding or disagree item nobody answered (a pre-owner revise archived its gate) comes back in the shape it was asked.
-    const pairedOutside = new Set(twins.values());
-    const groups = allRows.filter(f => !(f.voice === 'outside' && pairedOutside.has(f.id))).map(f => ({ rows: [f, ...(twins.has(f.id) ? [byId.get(twins.get(f.id)!)!] : [])], earlier: false }));
+    const groups = groupPhaseFindings(allRows, byId, twins, clusterById);
     const stillOpen = '; raised in an earlier round and still open (the plan was revised before its gate was answered)';
     for (const g of carriedFindings(state, phase, allRows)) {
       const n = g.rows.find(r => r.voice === 'native'), o = g.rows.find(r => r.voice === 'outside');
@@ -386,15 +324,17 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         why: `voices disagree: native ${n.severity}, outside ${o.severity}${stillOpen}`, cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
         options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `outside position (${o.severity})`, changes_plan: true }] }, `${n.id}+${o.id}`);
     }
-    for (const { rows, earlier } of groups) {
+    for (const { rows, earlier, cluster } of groups) {
       const group = rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>, f = group[0]!;
       if (group.some(g => challenged.has(g.id) || (g.user_challenge && directionIsOwners(owner, [g])) || g.settled_by)) continue;
       const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
       if (!severity) continue;
       const ids = group.map(g => g.id);
       const fixes = [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))];
-      push({ id: `d${++d}`, title: `${severity}: ${f.title} [${ids.join(' + ')}]`, kind: 'auto', recommended: 'a', phase, item_class: 'finding', finding: ids,
-        why: `an open ${severity} finding (${group.map(g => g.voice).join(' + ')}); rec applies its fix to the plan${earlier ? stillOpen : ''}`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
+      const evBasis = cluster?.resolution_basis === 'verified_evidence' ? `verified evidence (${cluster.winner.evidence?.ref ?? cluster.winner.file ?? cluster.winner.voice})` : undefined;
+      const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
+      push({ id: `d${++d}`, title: `${severity}: ${f.title} [${ids.join(' + ')}]`, kind: 'auto', recommended: 'a', ...(evBasis ? { recommended_basis: evBasis } : {}), phase, item_class: 'finding', finding: ids,
+        why: `an open ${severity} finding (${group.map(g => g.voice).join(' + ')}); rec applies its fix to the plan${dissentNote}${earlier ? stillOpen : ''}`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
         options: [{ key: 'a', text: `apply the fix to the plan: ${fixes.length ? fixes.join('; ') : `resolve "${f.title}"`}`, changes_plan: true }, { key: 'b', text: 'carry it into the build as a blocking task (no plan change)', changes_plan: false }] }, ids.join('+'), FINDING_ORIGIN);
     }
   }
@@ -637,6 +577,16 @@ export function answerGate(state: RunState, gateRev: number, reply: string, answ
     return { state, applied: true, pending: [], reopened: [], outcome: 'rejected', lines };
   }
   lines.push(...applyCapChoices(state, parsed.choices.filter(c => !carried(c)).map(c => ({ item: itemOf(c.id), chosen: c.chosen })), reopenSet as Set<string>, answeredBy));
+  let coverageHold = false;
+  for (const c of parsed.choices) {
+    if (carried(c)) continue;
+    const item = itemOf(c.id);
+    if (item.item_class === 'coverage' && c.chosen === 'b') {
+      coverageHold = true;
+      const targetPhases = (item.phase ?? '').split(',').map(p => p.trim()).filter((p): p is Phase => state.phase_order.includes(p as Phase));
+      for (const p of targetPhases.length ? targetPhases : state.phase_order) reopenSet.add(p);
+    }
+  }
   const acceptedPlan = changing.length ? reviewHash(fs.readFileSync(state.active_plan, 'utf8')) : '';
   for (const c of changing) {
     const item = itemOf(c.id);
@@ -648,9 +598,10 @@ export function answerGate(state: RunState, gateRev: number, reply: string, answ
   }
   if (reopenSet.size) {
     const reopened = state.phase_order.filter(p => reopenSet.has(p));
-    reopenPhases(state, reopened, gateRev, `gate_rev ${gateRev}: revise`);
+    const reason = coverageHold ? 'coverage_hold' : 'revise';
+    reopenPhases(state, reopened, gateRev, `gate_rev ${gateRev}: ${reason}`);
     if (changing.length) state.status = 'amend_pending';
-    lines.push(`REOPENED: ${reopened.join(',')} (Eng last) reason=revise`);
+    lines.push(`REOPENED: ${reopened.join(',')} (Eng last) reason=${reason}`);
     const drift = driftLine(state, 'PLAN_SOURCE_CHANGED');
     if (drift) lines.push(drift);
     return { state, applied: true, pending: [], reopened, outcome: 'reopened', lines };

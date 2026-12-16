@@ -62,8 +62,16 @@ export function aggregateFindings(state: RunState): FindingRow[] {
       const r = byOutside.get(row.id);
       out.push({ ...row, native_counterpart: r?.disposition === 'unverified' ? null : r?.native_id ?? null, ...(r ? { reconciliation: r.disposition, reconciliation_resolution: r.resolution } : {}), ...deferred(row) } as FindingRow);
     }
+    const clusterPeer = new Map<string, { nativeId: string | null; disposition: string; summary: string }>();
+    for (const c of consensus.clusters ?? []) {
+      const peer = c.members.find(m => m.voice === 'native') ?? c.members.find(m => m.voice === 'outside');
+      for (const m of c.members) {
+        if (m.voice === 'seat-2') clusterPeer.set(m.id, { nativeId: c.disposition === 'unverified' ? null : (peer && peer.id !== m.id ? peer.id : null), disposition: c.disposition, summary: c.summary });
+      }
+    }
     for (const row of voiceRows(state, phase, 'seat-2')) {
-      out.push({ ...row, native_counterpart: null, ...deferred(row) });
+      const cp = clusterPeer.get(row.id);
+      out.push({ ...row, native_counterpart: cp?.nativeId ?? null, ...(cp ? { reconciliation: cp.disposition, reconciliation_resolution: cp.summary } : {}), ...deferred(row) } as FindingRow);
     }
     const carried = ps.deferred?.carried_file && path.join(state.out, ps.deferred.carried_file);
     if (carried && fs.existsSync(carried)) out.push(...(readJsonl(carried).rows as unknown as FindingRow[]).map(row => ({ ...row, native_counterpart: null, disposition: 'deferred' as const })));
