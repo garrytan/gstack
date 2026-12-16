@@ -656,7 +656,7 @@ export function resolveAuthoritativeRowFindings(
     }
     const matched = matchDerivedFindings(row, rows);
     if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
-    return { ok: true, findings: matched.map(({ _voice_class: _drop, ...rest }) => rest) };
+    return { ok: true, findings: matched.map(({ _voice_class: _d1, voice_class: _d2, voice: _d3, ...rest }) => rest) };
   }
   if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: "orphan_findings_sha256" };
   if (typeof row.findings === "number" && Number.isInteger(row.findings) && row.findings >= 0 && row.findings <= 200 && row.status_source !== "derived" && (row.via === null || row.via === undefined || row.via === "ship")) {
@@ -675,7 +675,7 @@ export function resolveAuthoritativeRowFindings(
     const list: Array<Record<string, unknown>> = [];
     for (const item of row.findings) {
       if (!isPlainObjLocal(item)) return { ok: false, reason: "review_row_finding_not_object" };
-      const { _voice_class: _drop, ...clean } = item;
+      const { _voice_class: _d1, voice_class: _d2, voice: _d3, ...clean } = item;
       list.push(clean);
     }
     if (list.length > 0) {

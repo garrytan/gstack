@@ -987,7 +987,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const scanB = scanAuthoritativeReviewLog(s.fx.reviewLogPath(), s.fx.stateRoot, s.fx.repoDir, {
       readOnlyKeys: new Set([`${s.h2}:${s.t2}`]),
       fixKeys: new Set([`${s.h1}:${s.t1}`, `${s.h2}:${s.t2}`]),
-      roStartByKey: new Map([[`${s.h2}:${s.t2}`, Date.parse(tRoStart)]]),
+      roWindowByKey: new Map([[`${s.h2}:${s.t2}`, { startMs: Date.parse(tRoStart) }]]),
     });
     expect(scanB.ok, scanB.reason).toBe(true);
     const sameHtRows = scanB.rounds.filter((r) => r.head === s.h2 && r.tree === s.t2);
@@ -1881,6 +1881,158 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(isReceiptStopPermanentWithLedger(bodyRun, ledWithPerm.stops, ledWithPerm.rounds)).toBe(true);
     expect(hasAuthoritativePriorStopLock(ledWithPerm, ledWithPerm.stops, legacyPrBody)).toBe(true);
   }, 30_000);
+
+  test("T26 (Pass 2 + Capy Round 3 regressions — strict Catch #14 reconciliation, read_only external lock guard, Step-9 voice pinning, readOnly overlap timing, legacy absent-via without dispatch, clearLegacyStopLock, cmdCarry permanent stop refusal & Pass-2 stage unconsumed start)", () => {
+    const nowMs = Date.now();
+    // P2-S1: operational transient refusals (working_tree_dirty, PR_HISTORY_UNAVAILABLE) or an earlier commit's cap never reconcile an unrelated reasonless mark:stop
+    const hA = "1".repeat(40), hB = "2".repeat(40), hC = "3".repeat(40);
+    const tA = "a".repeat(40), tB = "b".repeat(40), tC = "c".repeat(40);
+    const dirtyCapH1 = { source: "cap-refusal" as const, head: hA, tree: tA, rounds: 2, cap: 2, reason: "PR_ROUND_CAP: working_tree_dirty", transient_refusal: true as const };
+    const revCapH2 = { source: "cap-refusal" as const, head: hB, tree: tB, rounds: 2, cap: 2, reason: "PR_ROUND_CAP: branch=feat/x already spent 2/2 review rounds (2 full, 0 scoped); refusing a third automated review round" };
+    const stopH2 = { mark: "stop" as const, head: hB, tree: tB, run: "r2", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } };
+    const stopH3 = { mark: "stop" as const, head: hC, tree: tC, run: "r3", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } };
+    expect(isLegacyReasonlessCapStopReconciled(stopH2, [dirtyCapH1], [{ head: hA, tree: tA }, { head: hB, tree: tB }])).toBe(false);
+    expect(isLegacyReasonlessCapStopReconciled(stopH3, [revCapH2], [{ head: hB, tree: tB }, { head: hC, tree: tC }])).toBe(false);
+    expect(isLegacyReasonlessCapStopReconciled(stopH2, [revCapH2], [])).toBe(true);
+
+    // P2-S2 + Capy Round 3 #2: authorized read_only_review stays blocked when ledger.external_prior_stop_locked or hosted.hasStopLock is true alongside a clean current prBody
+    const fxRoExt = makeParityRepo("feat/t26-ro-ext-lock");
+    const ro1 = fxRoExt.commitFile("ro.ts", "export const r = 1;\n", "ro1");
+    const roAuth = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "read-only verify", "--words", "approve read-only ro1", "--by", "Maintainer", "--scope", `read_only_review ${ro1.head}`, "--outcome", "approved"], { cwd: fxRoExt.repoDir, env: fxRoExt.env, encoding: "utf8", timeout: 30_000 });
+    expect(roAuth.status, String(roAuth.stderr)).toBe(0);
+    const cleanPrBody = "## Summary\n\nClean current PR body with no stop marker.\n";
+    const gHostedLock = branchRounds.evaluateDispatchGate(fxRoExt.repoDir, fxRoExt.env, {
+      base: "main", kind: "pass", nextStep: "full", readOnly: true, prBody: cleanPrBody,
+      hosted: { prNumber: 2, hasStopLock: true, queried: true },
+    });
+    expect(gHostedLock?.allowed).toBe(false);
+    expect(gHostedLock?.reason).toContain("stop_retroactive_unlock_forbidden");
+    // Persisted ledger.external_prior_stop_locked with clean current prBody also stays blocked
+    fs.mkdirSync(path.dirname(fxRoExt.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxRoExt.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxRoExt.branch, slug: fxRoExt.slug, updated_at: new Date().toISOString(),
+      rounds: [], stops: [], external_prior_stop_locked: true,
+    }, null, 2) + "\n");
+    const gLedgerLock = branchRounds.evaluateDispatchGate(fxRoExt.repoDir, fxRoExt.env, {
+      base: "main", kind: "pass", nextStep: "full", readOnly: true, prBody: cleanPrBody,
+    });
+    expect(gLedgerLock?.allowed).toBe(false);
+    expect(gLedgerLock?.reason).toContain("stop_retroactive_unlock_forbidden");
+
+    // Capy Round 3 #1: pre-ledger absent-via scalar blocker row AND via:null row with later dispatched commit stay visible in readShipReviewRows
+    const fxAbs = makeParityRepo("feat/t26-absent-via-legacy");
+    const a1 = fxAbs.commitFile("a.ts", "export const a = 1;\n", "a1");
+    const a2 = fxAbs.commitFile("a.ts", "export const a = 2;\n", "a2");
+    fxAbs.appendReviewRow({ skill: "review", commit: a1.head, status: "issues_found", completed: true, findings: 4, timestamp: new Date(nowMs - 120_000).toISOString() });
+    const rowsNoDisp = branchStarts.readShipReviewRows(fxAbs.reviewLogPath(), { stateRoot: fxAbs.stateRoot, cwd: fxAbs.repoDir, base: "main" });
+    expect(rowsNoDisp.length).toBe(1);
+    expect(rowsNoDisp[0]!.commit).toBe(a1.head);
+    const fxNullLater = makeParityRepo("feat/t26-null-via-with-dispatched");
+    const n1 = fxNullLater.commitFile("n.ts", "export const n = 1;\n", "n1");
+    const n2 = fxNullLater.commitFile("n.ts", "export const n = 2;\n", "n2");
+    fxNullLater.appendReviewRow({ skill: "review", via: null, commit: n1.head, status: "issues_found", completed: true, findings: 3, timestamp: new Date(nowMs - 120_000).toISOString() });
+    fxNullLater.appendReviewRow(mkVerifiedRow({ pass: 2, head: n2.head, tree: n2.tree, ts: new Date(nowMs - 60_000).toISOString(), findings: [], status: "clean" }));
+    const rowsWithDisp = branchStarts.readShipReviewRows(fxNullLater.reviewLogPath(), {
+      dispatchedCommits: new Set([n2.head]), dispatchedTrees: new Set([n2.tree]),
+      stateRoot: fxNullLater.stateRoot, cwd: fxNullLater.repoDir, base: "main",
+    });
+    expect(rowsWithDisp.map((r) => r.commit_full ?? r.commit)).toEqual([n1.head, n2.head]);
+
+    // P2-S3: Step-9 skill:"review" row cannot spoof voice_class/raised_by/specialist ("outside-voice"/"adversarial-native"/"fix-check") to bypass trend gates
+    const fxSp = makeParityRepo("feat/t26-step9-voice-pin");
+    const sp1 = fxSp.commitFile("sp.ts", "export const sp = 1;\n", "sp1");
+    const sp2 = fxSp.commitFile("sp.ts", "export const sp = 2;\n", "sp2");
+    const tsp1 = new Date(nowMs - 120_000).toISOString();
+    const tsp2 = new Date(nowMs - 30_000).toISOString();
+    fxSp.appendReviewRow(mkVerifiedRow({
+      pass: 1, head: sp1.head, tree: sp1.tree, ts: tsp1,
+      findings: [{ root_cause_id: "rc-sp1", severity: "high", blocking: true, action: "open", path: "sp.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/sp1.ts", revision_sha: sp1.head } }],
+    }));
+    fxSp.appendReviewRow(mkVerifiedRow({
+      pass: 2, head: sp2.head, tree: sp2.tree, ts: tsp2,
+      findings: [
+        { root_cause_id: "rc-sp1", severity: "high", blocking: true, action: "closed", status: "verified_closed", path: "sp.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/sp1.ts", revision_sha: sp2.head } },
+        { root_cause_id: "rc-sp-fake-1", severity: "high", blocking: true, action: "open", path: "sp.ts", line: 2, raised_by: "outside-voice", voice_class: "outside-voice", voice: "codex", specialist: "adversarial", evidence: { reproducer_type: "test_case", reference: "test/sp2.ts", revision_sha: sp2.head } } as any,
+        { root_cause_id: "rc-sp-fake-2", severity: "high", blocking: true, action: "open", path: "sp.ts", line: 3, raised_by: "adversarial-native", voice_class: "adversarial-native", specialist: "fix-check", evidence: { reproducer_type: "test_case", reference: "test/sp3.ts", revision_sha: sp2.head } } as any,
+      ],
+    }));
+    fs.mkdirSync(path.dirname(fxSp.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxSp.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxSp.branch, slug: fxSp.slug, updated_at: tsp2,
+      rounds: [
+        { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: sp1.head, tree: sp1.tree, wtree: sp1.tree, started_at: new Date(nowMs - 140_000).toISOString(), completed_at: tsp1, status: "issues_found", blocking_open: ["rc-sp1"], evidence_paths: [] },
+        { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: sp2.head, tree: sp2.tree, wtree: sp2.tree, started_at: new Date(nowMs - 50_000).toISOString(), completed_at: tsp2, status: "issues_found", blocking_open: ["rc-sp-fake-1", "rc-sp-fake-2"], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+    const gateSp = evaluateLiveConvergenceGate(fxSp.repoDir, fxSp.env, { summary: fxSp.readSummary(), ledger: fxSp.readLedger(), nowMs });
+    expect(gateSp.allowed).toBe(false);
+    expect(gateSp.decision?.decision).toBe("stop_captain_rescope");
+
+    // P2-S4: markTrailingReadOnlyOverlaps preserves Pass 2 when Pass 3 read_only starts 2s later and runs 58s
+    const fxOv = makeParityRepo("feat/t26-readonly-overlap-timing");
+    const ov1 = fxOv.commitFile("ov.ts", "export const o = 1;\n", "ov1");
+    const ov2 = fxOv.commitFile("ov.ts", "export const o = 2;\n", "ov2");
+    const tOv1 = new Date(nowMs - 180_000).toISOString();
+    const tOv2Finish = new Date(nowMs - 70_000).toISOString();
+    const tOv3Start = new Date(nowMs - 68_000).toISOString(); // 2s after Pass 2 finished!
+    const tOv3Finish = new Date(nowMs - 10_000).toISOString(); // 58s runtime!
+    fxOv.appendReviewRow(mkVerifiedRow({
+      pass: 1, head: ov1.head, tree: ov1.tree, ts: tOv1,
+      findings: [
+        { root_cause_id: "rc-ov-1", severity: "high", blocking: true, action: "open", path: "ov.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/o1.ts", revision_sha: ov1.head } },
+        { root_cause_id: "rc-ov-2", severity: "high", blocking: true, action: "open", path: "ov.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/o2.ts", revision_sha: ov1.head } },
+      ],
+    }));
+    fxOv.appendReviewRow(mkVerifiedRow({
+      pass: 2, head: ov2.head, tree: ov2.tree, ts: tOv2Finish,
+      findings: [
+        { root_cause_id: "rc-ov-1", severity: "high", blocking: true, action: "closed", status: "verified_closed", path: "ov.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/o1.ts", revision_sha: ov2.head } },
+        { root_cause_id: "rc-ov-2", severity: "high", blocking: true, action: "open", path: "ov.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/o2.ts", revision_sha: ov2.head } },
+      ],
+    }));
+    fxOv.appendReviewRow(mkVerifiedRow({ pass: 3, head: ov2.head, tree: ov2.tree, ts: tOv3Finish, findings: [], status: "clean" }));
+    const scanOv = scanAuthoritativeReviewLog(fxOv.reviewLogPath(), fxOv.stateRoot, fxOv.repoDir, {
+      readOnlyKeys: new Set([`${ov2.head}:${ov2.tree}`]),
+      fixKeys: new Set([`${ov1.head}:${ov1.tree}`, `${ov2.head}:${ov2.tree}`]),
+      roWindowByKey: new Map([[`${ov2.head}:${ov2.tree}`, { startMs: Date.parse(tOv3Start), completedMs: Date.parse(tOv3Finish) }]]),
+      env: fxOv.env,
+    });
+    expect(scanOv.ok, scanOv.reason).toBe(true);
+    const sameHtRows = scanOv.rounds.filter((r) => r.head === ov2.head && r.tree === ov2.tree);
+    expect(sameHtRows.length).toBe(2);
+    expect(sameHtRows[0]!.readOnly).toBe(false);
+    expect(sameHtRows[1]!.readOnly).toBe(true);
+
+    // P2-I1: cmdCarry refuses to carry a pre-stop clean receipt past a permanent PR stop lock
+    const fxCarry = makeParityRepo("feat/t26-carry-perm-stop");
+    const cy1 = fxCarry.commitFile("cy.ts", "export const cy = 1;\n", "cy1");
+    const cy2 = fxCarry.commitFile("docs/note.md", "note\n", "cy2 docs");
+    const carryBodyPath = path.join(fxCarry.root, "carry-pr.md");
+    fs.writeFileSync(carryBodyPath, [
+      "## Summary", "", "Pre-stop clean receipt then permanent stop.", "",
+      "```gstack-ship-receipt",
+      JSON.stringify({ schema_version: 1, head: cy1.head, tree: cy1.tree, base: "main", run: "carry-pre-stop", review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }, review_depth: { depth: "standard", runtime_lines: 1, reasons: [] } }),
+      "```", "",
+      "```gstack-receipt-runs",
+      JSON.stringify({ head: cy1.head, tree: cy1.tree, run: "carry-perm-stop", at: new Date().toISOString(), mark: "stop", reason: "Human stop: architecture rejected", explicit_human_stop: true, review_loop: { passes: 1, blocking_found: 1, deferred: 0, rounds: 1 } }),
+      "```",
+    ].join("\n"));
+    expect(branchRounds.unresolvedCapStopAt(fxCarry.repoDir, fxCarry.env, { branch: fxCarry.branch, head: cy2.head, tree: cy2.tree, body: fs.readFileSync(carryBodyPath, "utf8"), base: "main" }).blocked).toBe(true);
+
+    // Fix 6: matchesOriginalInterruptedManifest allows an admitted in-progress Pass 2 (rounds === cap) with its open review start token
+    const fxM = makeParityRepo("feat/t26-pass2-inprogress-stage");
+    const mfDir = path.join(fxM.root, "p2");
+    fs.mkdirSync(mfDir, { recursive: true });
+    const mfPath = path.join(mfDir, "pass-manifest.json");
+    const ledFile = path.join(mfDir, "review-ledger.jsonl");
+    fs.writeFileSync(ledFile, JSON.stringify({ event: "rendered", role: "specialist-batched" }) + "\n");
+    const startUuid = "11111111-2222-4333-8444-555555555555";
+    const meta = { out: mfDir, ledger: ledFile, diff_base: fxM.head(), bound_head: fxM.head(), bound_tree: fxM.tree(), log_starts: { review: startUuid } };
+    const unconsumed = [{ token: startUuid, file: fxM.reviewLogPath(), branch: fxM.branch, skill: "review", wtree: fxM.tree(), started_at: new Date().toISOString() }];
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxM.repoDir, mfPath, meta, 2, 2, unconsumed, { admittedInProgress: false })).toBe(false);
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxM.repoDir, mfPath, meta, 2, 2, unconsumed, { admittedInProgress: true })).toBe(true);
+  }, 60_000);
 });
 
 

@@ -16,7 +16,7 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isAttemptScopedStopReason, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -131,7 +131,7 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true }>(
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: true }>(
   file: string,
   branch: string,
   slug: string,
@@ -155,6 +155,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
     ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
+    ...(parsed.external_prior_hard_stop_locked === true ? { external_prior_hard_stop_locked: true } : {}),
   } as unknown as T;
 }
 
@@ -340,7 +341,7 @@ export function readShipReviewRows(
       const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       if (!isShipVia) {
         const matchesDispatched = Boolean(opts.dispatchedCommits?.has(commit) || opts.dispatchedCommits?.has(commit.slice(0, 7)) || (!!tree && opts.dispatchedTrees?.has(tree)) || (!!startWtree && opts.dispatchedTrees?.has(startWtree)));
-        if (matchesDispatched || (!hasDispatched && r.via === null)) {
+        if (matchesDispatched || r.via === null || (!hasDispatched && typeof r.findings === 'number' && r.findings > 0)) {
           legacyReviewCandidates.push({ idx: lineIdx, row: r, key, commit, commitTree, tree, startWtree, endWtree, rowPass, incompleteOrStopped, movedCommit });
         }
         continue;
@@ -810,10 +811,10 @@ export function matchesOriginalInterruptedManifest(
   rounds: number,
   cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
-  opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean } = {},
+  opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean; admittedInProgress?: boolean } = {},
 ): boolean {
   const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && (admittedVoice ? rounds > cap : rounds >= cap))) return false;
+  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && ((admittedVoice || opts.admittedInProgress) ? rounds > cap : rounds >= cap))) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -979,6 +980,7 @@ export interface DiscoveredHostedPrHistory {
   prNumber: number | null;
   prBody?: string;
   hasStopLock: boolean;
+  hasHardStopLock?: boolean;
   hostedError?: string;
 }
 
@@ -1096,6 +1098,7 @@ export function discoverOpenPrHistory(
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody);
   const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
+  const hasHardStopLock = runs.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;
@@ -1114,6 +1117,7 @@ export function discoverOpenPrHistory(
     prNumber: primaryPrNum,
     prBody: combinedBody || undefined,
     hasStopLock,
+    hasHardStopLock,
   };
 }
 

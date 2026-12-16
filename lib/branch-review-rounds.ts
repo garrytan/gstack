@@ -67,12 +67,14 @@ export interface BranchRoundLedger {
   voice_slots?: BranchVoiceSlot[];
   external_prior_rounds?: number; external_prior_full?: number;
   external_prior_stop_locked?: true;
+  external_prior_hard_stop_locked?: true;
 }
 
 export interface HostedPrSnapshot {
   prNumber: number | null;
   prBody?: string;
   hasStopLock: boolean;
+  hasHardStopLock?: boolean;
   hostedError?: string;
   queried: boolean;
 }
@@ -86,7 +88,7 @@ export interface ExactRevisionEvidence {
 export interface BranchRoundSummary {
   branch: string; slug: string; file: string; review_log: string; revision: ExactRevision;
   cap: number; rounds: number; full: number; scoped: number; runs: number;
-  external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true;
+  external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: true;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
   unconsumed_starts: UnconsumedReviewStart[];
@@ -671,12 +673,15 @@ export function readBranchRoundSummary(
 
   const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
 
-  const bodyStopLock = Boolean(opts.prBody && receiptRuns(opts.prBody).some(r => isReceiptStopPermanentWithLedger(r, ledger.stops, records)));
+  const bodyRuns = opts.prBody ? receiptRuns(opts.prBody) : [];
+  const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, ledger.stops, records));
+  const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds, full, scoped, runs: runIds.size || (records.length > 0 ? 1 : 0),
     external_prior_rounds: effExtR, external_prior_full: effExtF,
     ...(ledger.external_prior_stop_locked || bodyStopLock ? { external_prior_stop_locked: true as const } : {}),
+    ...(ledger.external_prior_hard_stop_locked || bodyHardStopLock ? { external_prior_hard_stop_locked: true as const } : {}),
     records, stops: ledger.stops, preserved_evidence, unresolved_blockers, unconsumed_starts, evidence,
   };
 }
@@ -993,16 +998,25 @@ function checkRuledEditsCapClear(
 }
 
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false): boolean {
-  const effPrBody = opts.prBody ?? opts.hosted?.prBody;
-  const bodyMatch = (r: ReturnType<typeof receiptRuns>[number]) => (hardOnly
-    ? r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop })
-    : isReceiptStopPermanentWithLedger(r, ledger.stops, summary.records));
-  if (hardOnly && effPrBody) return receiptRuns(effPrBody).some(bodyMatch);
+  const bodies = [opts.prBody, opts.hosted?.prBody].filter((b): b is string => typeof b === 'string' && b.length > 0);
+  const allBodyRuns = bodies.flatMap(b => receiptRuns(b));
+  const isHardRun = (r: ReturnType<typeof receiptRuns>[number]) =>
+    r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop });
+  if (hardOnly) {
+    if (summary.external_prior_hard_stop_locked || ledger.external_prior_hard_stop_locked || opts.hosted?.hasHardStopLock) return true;
+    if (allBodyRuns.some(isHardRun)) return true;
+    const hasAnyExternalFlag = Boolean(summary.external_prior_stop_locked || ledger.external_prior_stop_locked || opts.hosted?.hasStopLock);
+    if (!hasAnyExternalFlag) return false;
+    // Fail closed unless an authoritative hosted body (or the supplied body with no uninspected hosted/ledger lock) proves the lock came solely from a bare PR_ROUND_CAP stop.
+    if (ledger.external_prior_stop_locked && !opts.hosted?.prBody) return true;
+    if (opts.hosted?.hasStopLock && !opts.hosted?.prBody) return true;
+    return !allBodyRuns.some(r => r.mark === 'stop');
+  }
   return Boolean(
     summary.external_prior_stop_locked
     || ledger.external_prior_stop_locked
     || opts.hosted?.hasStopLock
-    || (effPrBody && receiptRuns(effPrBody).some(bodyMatch)),
+    || allBodyRuns.some(r => isReceiptStopPermanentWithLedger(r, ledger.stops, summary.records)),
   );
 }
 
@@ -1053,7 +1067,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
           hostedError: opts.hosted?.hostedError,
         }).allowed
       : false;
-    if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume })) return { allowed: true, mode: 'resume', summary, lines: [] };
+    const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized);
+    if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume, admittedInProgress })) return { allowed: true, mode: 'resume', summary, lines: [] };
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
   }
@@ -1543,8 +1558,8 @@ function absorbExternalPrior(
   if (nextExtF > (ledger.external_prior_full ?? 0)) { ledger.external_prior_full = nextExtF; dirty = true; }
   return dirty;
 }
-export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; hasStopLock?: boolean; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { ok: true } | { ok: false; error: string } {
-  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0 || (opts.unmatchedRounds ?? 0) > 0 || (opts.unmatchedFull ?? 0) > 0 || opts.hasStopLock === true)) return { ok: true };
+export function recordExternalPrHistory(cwd: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; hasStopLock?: boolean; hasHardStopLock?: boolean; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { ok: true } | { ok: false; error: string } {
+  if (!((opts.priorRounds ?? 0) > 0 || (opts.priorFull ?? 0) > 0 || (opts.unmatchedRounds ?? 0) > 0 || (opts.unmatchedFull ?? 0) > 0 || opts.hasStopLock === true || opts.hasHardStopLock === true)) return { ok: true };
   try {
     const held = withGateLock(cwd, () => {
       claimSlugForWrite(cwd, env);
@@ -1552,10 +1567,8 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
       if (!s) return { ok: false as const, error: 'unable to resolve exact branch revision' };
       const l = readBranchRoundLedger(s.file, s.branch, s.slug);
       let dirty = absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last, unmatchedRounds: opts.unmatchedRounds, unmatchedFull: opts.unmatchedFull });
-      if (opts.hasStopLock === true && !l.external_prior_stop_locked) {
-        l.external_prior_stop_locked = true;
-        dirty = true;
-      }
+      if (opts.hasStopLock === true && !l.external_prior_stop_locked) { l.external_prior_stop_locked = true; dirty = true; }
+      if (opts.hasHardStopLock === true && !l.external_prior_hard_stop_locked) { l.external_prior_hard_stop_locked = true; dirty = true; }
       if (dirty) writeBranchRoundLedger(s.file, l);
       return { ok: true as const };
     });
@@ -1565,7 +1578,7 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
 function setReconciledExternalPrior(
   cwd: string,
   env: Env,
-  opts: { unmatchedRounds: number; unmatchedFull: number; hasStopLock?: boolean; clearLegacyStopLock?: boolean; branch?: string },
+  opts: { unmatchedRounds: number; unmatchedFull: number; hasStopLock?: boolean; hasHardStopLock?: boolean; clearLegacyStopLock?: boolean; branch?: string },
 ): { ok: true } | { ok: false; error: string } {
   try {
     const held = withGateLock(cwd, () => {
@@ -1577,8 +1590,8 @@ function setReconciledExternalPrior(
       const nextExtR = Math.max(0, opts.unmatchedRounds, nextExtF);
       const prevR = l.external_prior_rounds ?? 0;
       const prevF = l.external_prior_full ?? 0;
-      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && l.external_prior_stop_locked === true;
-      const stopDirty = (opts.hasStopLock === true && !l.external_prior_stop_locked) || clearStop;
+      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && opts.hasHardStopLock !== true && l.external_prior_stop_locked === true && !l.external_prior_hard_stop_locked;
+      const stopDirty = (opts.hasStopLock === true && !l.external_prior_stop_locked) || (opts.hasHardStopLock === true && !l.external_prior_hard_stop_locked) || clearStop;
       if (nextExtR !== prevR || nextExtF !== prevF || stopDirty) {
         if (nextExtR > 0) l.external_prior_rounds = nextExtR;
         else delete l.external_prior_rounds;
@@ -1586,6 +1599,7 @@ function setReconciledExternalPrior(
         else delete l.external_prior_full;
         if (opts.hasStopLock === true) l.external_prior_stop_locked = true;
         else if (clearStop) delete l.external_prior_stop_locked;
+        if (opts.hasHardStopLock === true) l.external_prior_hard_stop_locked = true;
         writeBranchRoundLedger(s.file, l);
       }
       return { ok: true as const };
@@ -1727,6 +1741,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
     prNumber: found.prNumber,
     prBody: found.prBody,
     hasStopLock: found.hasStopLock,
+    hasHardStopLock: found.hasHardStopLock,
     queried: true,
   };
   const prevExtR = ledger.external_prior_rounds ?? 0;
@@ -1745,15 +1760,15 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const effPriorR = Math.max(prR, found.unmatchedRounds);
   const effPriorF = Math.max(prF, found.unmatchedFull);
   const clearLegacyStopLock = Boolean(
-    found.authoritative && !found.hasStopLock && ledger.external_prior_stop_locked === true
+    found.authoritative && !found.hasStopLock && !found.hasHardStopLock && ledger.external_prior_stop_locked === true && !ledger.external_prior_hard_stop_locked
     && found.prBody && receiptRuns(found.prBody).some(r => r.mark === 'stop' && isLegacyReasonlessCapStopReconciled(r, ledger.stops, fixRecords)),
   );
   const persisted = (canAuthoritativelyReconcile || clearLegacyStopLock)
-    ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, clearLegacyStopLock, branch: opts.branch })
+    ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, hasHardStopLock: found.hasHardStopLock, clearLegacyStopLock, branch: opts.branch })
     : recordExternalPrHistory(cwd, env, {
         priorRounds: effPriorR, priorFull: effPriorF,
         unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull,
-        hasStopLock: found.hasStopLock,
+        hasStopLock: found.hasStopLock, hasHardStopLock: found.hasHardStopLock,
         pass: opts.pass, last: opts.last, branch: opts.branch,
       });
   const nextR = fixRecords.length > 0 ? Math.max(prR, found.unmatchedRounds) : Math.max(prR, found.priorRounds);

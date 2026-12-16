@@ -212,6 +212,15 @@ export function computeMatchedVoiceTrend(
   };
 }
 
+const REVERSIBLE_TWO_ROUND_CAP_RE = /(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
+
+export function pinStep9FindingsVoiceClass(findings: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return findings.map((f) => {
+    const rb = typeof f.raised_by === "string" && normalizeVoiceClass(f.raised_by) === "targeted" ? "targeted" : "step9";
+    return { ...f, _voice_class: rb };
+  });
+}
+
 export interface LocalStopMatchLike extends PermanentStopLike {
   head?: string;
   tree?: string;
@@ -221,16 +230,20 @@ export interface LocalStopMatchLike extends PermanentStopLike {
 export function isLegacyReasonlessCapStopReconciled(
   entry: LocalStopMatchLike,
   localStops?: readonly LocalStopMatchLike[],
-  localRecords?: readonly { head?: string; tree?: string; run?: string }[],
+  _localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
   if (!localStops || localStops.length === 0) return false;
   if (entry.explicit_human_stop === true) return false;
   const raw = typeof entry.reason === "string" ? entry.reason.trim() : "";
   if (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw)) return false;
   if (localStops.some((s) => isHardPermanentStopLock(s))) return false;
-  const reversibleCaps = localStops.filter(
-    (s) => (s.source === "cap-refusal" || s.reversible_opt_out === true) && isTransientOrReversibleStop(s),
-  );
+  const isGenuineReversibleCap = (s: LocalStopMatchLike): boolean => {
+    if (s.source !== "cap-refusal" && s.reversible_opt_out !== true) return false;
+    if (!isTransientOrReversibleStop(s)) return false;
+    if (s.reversible_opt_out === true) return true;
+    return typeof s.reason === "string" && REVERSIBLE_TWO_ROUND_CAP_RE.test(s.reason);
+  };
+  const reversibleCaps = localStops.filter(isGenuineReversibleCap);
   if (reversibleCaps.length === 0) return false;
   const eHead = typeof entry.head === "string" ? entry.head.toLowerCase() : "";
   const eTree = typeof entry.tree === "string" ? entry.tree.toLowerCase() : "";
@@ -239,9 +252,7 @@ export function isLegacyReasonlessCapStopReconciled(
     (Boolean(eHead) && typeof x.head === "string" && x.head.toLowerCase() === eHead)
     || (Boolean(eTree) && typeof x.tree === "string" && x.tree.toLowerCase() === eTree)
     || (Boolean(eRun) && typeof x.run === "string" && x.run === eRun);
-  if (reversibleCaps.some(matches)) return true;
-  if (localStops.some((s) => s !== entry && s.source === "stop" && matches(s))) return true;
-  return Boolean(localRecords && localRecords.some(matches));
+  return reversibleCaps.some(matches);
 }
 
 export function isStopPermanentWithLedger(

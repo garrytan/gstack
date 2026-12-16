@@ -9,7 +9,7 @@ import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
 import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, DEFAULT_MAX_CUMULATIVE_COST_USD, clampLiveCosts, computeActiveReviewSeconds, parseEnvUsdStrict, resolveElapsedCapPolicy, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
-import { inferRawFindingVoiceClass, normalizeVoiceClass } from "./review-convergence-voices";
+import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
 
@@ -184,7 +184,7 @@ export function isPersistedRollbackActive(env: Env, slug: string, branch: string
 
 interface LogScanOpts {
   expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string>; fixKeys?: ReadonlySet<string>;
-  fixCommits?: ReadonlySet<string>; fixTrees?: ReadonlySet<string>; roStartByKey?: ReadonlyMap<string, number>; env?: Env;
+  fixCommits?: ReadonlySet<string>; fixTrees?: ReadonlySet<string>; roWindowByKey?: ReadonlyMap<string, { startMs: number; completedMs?: number }>; env?: Env;
 }
 function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: LogScanOpts): void {
   if (!opts?.readOnlyKeys || !opts?.fixKeys) return;
@@ -195,17 +195,16 @@ function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: L
   }
   for (const [k, idxs] of byKey.entries()) {
     if (idxs.length < 2 || idxs.some((i) => shipRounds[i]!.readOnly)) continue;
-    const roStartMs = opts.roStartByKey?.get(k);
+    const win = opts.roWindowByKey?.get(k);
     let pick: ScannedReviewRound | null = null;
-    if (roStartMs !== undefined) {
-      let bestDelta = Infinity;
-      for (const idx of idxs) {
-        const cand = shipRounds[idx]!;
-        if (cand.bindingState === "changed") continue;
-        const tsMs = parseIsoUtcMsStrict(cand.timestamp);
-        if (tsMs === null || tsMs < roStartMs - FUTURE_CLOCK_SKEW_MS) continue;
-        const delta = Math.abs(tsMs - roStartMs);
-        if (delta <= bestDelta) { bestDelta = delta; pick = cand; }
+    if (win) {
+      const cands = idxs.map((idx) => shipRounds[idx]!).filter((c) => c.bindingState !== "changed").map((c) => ({ c, ts: parseIsoUtcMsStrict(c.timestamp) }));
+      const post = cands.filter((x) => x.ts !== null && x.ts >= win.startMs);
+      if (post.length > 0) {
+        pick = win.completedMs !== undefined ? post.reduce((b, x) => (Math.abs(x.ts! - win.completedMs!) <= Math.abs(b.ts! - win.completedMs!) ? x : b)).c : post[post.length - 1]!.c;
+      } else {
+        const skew = cands.filter((x) => x.ts !== null && x.ts >= win.startMs - FUTURE_CLOCK_SKEW_MS);
+        if (skew.length > 0) pick = skew[skew.length - 1]!.c;
       }
     } else {
       const last = shipRounds[idxs[idxs.length - 1]!]!;
@@ -319,7 +318,7 @@ export function scanAuthoritativeReviewLog(
       const readOnly = explicitRo !== null ? explicitRo : (bindingState === "changed" ? false : (keyHasRo && !keyHasFix));
       const legacyPreUpgrade = Boolean((isLegacyNullVia || typeof parsed.findings === "number") && (!binding || typeof parsed.findings === "number"));
       const completedVoices = new Set<string>(["step9", ...(Array.isArray(parsed.review_roles_completed) ? parsed.review_roles_completed.map(normalizeVoiceClass) : [])]);
-      const entry: ScannedReviewRound = { pass: passNum ?? 0, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: resolved.findings };
+      const entry: ScannedReviewRound = { pass: passNum ?? 0, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: pinStep9FindingsVoiceClass(resolved.findings) };
       if (isShipVia) {
         shipReviewKeys.add(k1);
         indexedShipRounds.push({ idx: lineIdx, round: entry });
@@ -735,18 +734,18 @@ export function deriveAuthoritativeConvergenceInput(
   const stateRoot = resolveStateRoot(env);
   const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
   const readOnlyKeys = new Set<string>();
-  const roStartByKey = new Map<string, number>();
+  const roWindowByKey = new Map<string, { startMs: number; completedMs?: number }>();
   for (const r of summary.records) {
     if (!r.read_only) continue;
     const k = `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`;
     readOnlyKeys.add(k);
-    const ms = Date.parse(r.started_at);
-    if (Number.isFinite(ms) && (!roStartByKey.has(k) || ms < roStartByKey.get(k)!)) roStartByKey.set(k, ms);
+    const sMs = Date.parse(r.started_at), cMs = r.completed_at ? Date.parse(r.completed_at) : NaN;
+    if (Number.isFinite(sMs) && (!roWindowByKey.has(k) || sMs >= roWindowByKey.get(k)!.startMs)) roWindowByKey.set(k, { startMs: sMs, ...(Number.isFinite(cMs) ? { completedMs: cMs } : {}) });
   }
   const fixKeys = new Set(fixRecords.map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
   const fixCommits = new Set(fixRecords.map((r) => r.head.toLowerCase()));
   const fixTrees = new Set(fixRecords.map((r) => r.tree.toLowerCase()));
-  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, fixKeys, fixCommits, fixTrees, roStartByKey, env });
+  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env });
   if (!scan.ok) return { ok: false, reason: scan.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;
