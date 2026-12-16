@@ -521,10 +521,11 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
   const isNativeSrc = (s?: string | null) => s === "in-host" || s === "claude";
   const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
   const sameChannel = (uv: ReconcileVoiceLike, v: ReconcileVoiceLike) => {
-    if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured" || v.outsideStatus === "unavailable") return false;
+    if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured") return false;
     const uvOut = isOutsideVoice(uv), vOut = isOutsideVoice(v);
     if (uvOut !== vOut) return false;
-    if (vOut && v.outsideStatus && v.outsideStatus !== "completed") return false;
+    if (vOut && (v.source === "none" || (v.outsideStatus ? v.outsideStatus !== "completed" : Boolean(uv.outsideStatus)))) return false;
+    if (vOut && uv.outsideProvider && v.outsideProvider && uv.outsideProvider !== v.outsideProvider) return false;
     if (!uvOut && (uv.source ? uv.source !== v.source : Boolean(v.source))) return false;
     return !(uv.phase && v.phase && uv.phase !== v.phase);
   };

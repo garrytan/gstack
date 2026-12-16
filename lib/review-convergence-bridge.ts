@@ -21,6 +21,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
+  isPermanentReceiptStop,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   type ConvergenceDecision,
@@ -252,12 +253,12 @@ export function hasAuthoritativePriorStopLock(
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const activeStop = (s: ShadowBranchStop): boolean => {
-    if (s.source === "stop") return true;
     if (isTransientOrReversibleStop(s)) return false;
+    if (s.source === "stop") return true;
     return isSupersededStop ? !isSupersededStop(s) : true;
   };
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
-  if (prBody && receiptRuns(prBody).some((r) => r.mark === "stop")) return true;
+  if (prBody && receiptRuns(prBody).some(isPermanentReceiptStop)) return true;
   return false;
 }
 

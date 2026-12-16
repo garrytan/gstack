@@ -18,10 +18,18 @@ export function isTransientOrReversibleStopReason(reason: string | undefined): b
   if (/invalid_fail_closed|persisted_rollback_active/i.test(sanitized)) return false;
   return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
 }
+const PERMANENT_CONVERGENCE_STOP_RE = /(?:convergence\s+(?:stop|fail-closed)|stop_[a-z0-9_]+|persisted_rollback_active|invalid_fail_closed|stop_retroactive_unlock_forbidden)/i;
 export function isTransientOrReversibleStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true }): boolean {
-  if (stop.source === "stop") return false;
-  if (stop.reversible_opt_out === true || stop.transient_refusal === true) return true;
-  return isTransientOrReversibleStopReason(stop.reason);
+  return stop.reversible_opt_out === true || stop.transient_refusal === true || isTransientOrReversibleStopReason(stop.reason);
+}
+export function isPermanentConvergenceStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true }): boolean {
+  return !isTransientOrReversibleStop(stop) && (stop.source === "stop" || PERMANENT_CONVERGENCE_STOP_RE.test(stop.reason ?? ""));
+}
+export function isPermanentReceiptStop(r: { mark?: string; reason?: string; review_loop?: { passes?: number; rounds?: number; blocking_found?: number } }): boolean {
+  if (r.mark !== "stop") return false;
+  if (typeof r.reason === "string" && r.reason.trim()) return !isTransientOrReversibleStopReason(r.reason);
+  const loop = r.review_loop;
+  return Boolean(loop && ((loop.passes ?? 0) >= 2 || (loop.rounds ?? 0) >= 2 || (loop.blocking_found ?? 0) > 0));
 }
 export const DEFAULT_MAX_ROUNDS = 4 as const;
 export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;

@@ -45,6 +45,7 @@ import {
 import { isOpenFinding } from "./headless-artifacts";
 import {
   buildShadowFindings,
+  isPermanentReceiptStop,
   isTransientOrReversibleStop,
   parseIsoUtcMs,
   TELEMETRY_CUTOVER,
@@ -171,11 +172,11 @@ function hasPriorLockedStop(
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = ledger.stops.length > 0 ? ledger.stops : summaryStops;
   for (const s of stops) {
-    if (s.source === "stop") return true;
     if (isTransientOrReversibleStop(s)) continue;
+    if (s.source === "stop") return true;
     if (!opts.isSupersededStop?.(s)) return true;
   }
-  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => r.mark === "stop");
+  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some(isPermanentReceiptStop);
 }
 
 function defaultIsAncestor(cwd: string, ancestor: string, descendant: string): boolean {

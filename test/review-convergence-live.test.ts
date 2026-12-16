@@ -24,6 +24,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { branchKey } from "../lib/approval-record";
+import { bunIsolationArgs } from "../lib/bun-isolation";
 import { slugFromEnvironment } from "../lib/bin-context";
 import * as branchRounds from "../lib/branch-review-rounds";
 import * as branchStarts from "../lib/branch-review-starts";
@@ -4239,6 +4240,180 @@ EOF`);
     } finally {
       fs.rmSync(siblingDir, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  test("Bucket A production fixes: stopped-PR reversible fixed2->convergence + read-only verify, sticky permanent stop locks, derived FindingRow & voice rows, and native voice retry recovery", () => {
+    const tA = new Date(Date.now() - 120_000).toISOString();
+    const tB = new Date(Date.now() - 60_000).toISOString();
+    const tC = new Date(Date.now() - 10_000).toISOString();
+
+    // A1a: Bare legacy stop marker & transient PR_HISTORY_UNAVAILABLE stop marker on open PR do NOT brick 0/2 normal rounds or voices in convergence or fixed2
+    const fxBare = makeLiveRepo("feat/a1-bare-stop-marker");
+    const bareBody = [
+      "Open PR.",
+      "",
+      "```gstack-receipt-runs",
+      JSON.stringify({ run: "legacy-bare", head: "a".repeat(40), mark: "stop" }),
+      JSON.stringify({ run: "transient-gh", head: "b".repeat(40), mark: "stop", reason: "PR_HISTORY_UNAVAILABLE: gh auth failed", review_loop: { passes: 0, blocking_found: 0, deferred: 0 } }),
+      "```",
+    ].join("\n");
+    for (const extraEnv of [{}, { GSTACK_REVIEW_CAP_MODE: "fixed2" }] as const) {
+      const gBare = branchRounds.evaluateDispatchGate(fxBare.repoDir, { ...fxBare.env, ...extraEnv }, {
+        base: "main", kind: "plan", nextStep: "full", prBody: bareBody,
+      });
+      expect(gBare?.allowed).toBe(true);
+      expect(gBare?.mode).toBe("normal");
+    }
+
+    // A1b (paired stopped-PR regression): Real gstack-ship-receipt stop under fixed2 writes reversible stop marker on open PR;
+    // rolling back fixed2 -> convergence admits Round 3 AND Captain-authorized read-only verification succeeds against the stopped open PR
+    const fxRevPr = make12To3Fixture("feat/a1-stopped-pr-reversible");
+    const fixed2Env = { ...fxRevPr.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" };
+    const rFixedStop = fxRevPr.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxRevPr.fx.root, "out-fixed2-stop"), "--pass", "p3-fixed2", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], fixed2Env);
+    expect(rFixedStop.status).toBe(3);
+    const prBodyPath = path.join(fxRevPr.fx.root, "open-pr-body.md");
+    fs.writeFileSync(prBodyPath, "## Summary\n\nOpen PR body.\n");
+    const stopCli = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), path.join(ROOT, "bin", "gstack-ship-receipt"), "stop", "--body", prBodyPath, "--run", "ship-fixed2-stop-1", "--since", new Date(Date.now() - 3_600_000).toISOString()],
+      { cwd: fxRevPr.fx.repoDir, env: fixed2Env, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(stopCli.status, String(stopCli.stdout) + String(stopCli.stderr)).toBe(0);
+    const stoppedOpenPrBody = fs.readFileSync(prBodyPath, "utf8");
+    expect(stoppedOpenPrBody).toContain('"mark":"stop"');
+    // Rollback fixed2 -> convergence with the stopped open PR body present admits Round 3 convergence continuation
+    const gRollbackConv = branchRounds.evaluateDispatchGate(fxRevPr.fx.repoDir, fxRevPr.fx.env, {
+      base: "main", kind: "pass", nextStep: "full", pass: 2, last: "full", prBody: stoppedOpenPrBody,
+    });
+    expect(gRollbackConv?.allowed, `reason=${gRollbackConv?.reason} body=${stoppedOpenPrBody}`).toBe(true);
+    expect(gRollbackConv?.mode).toBe("convergence-continue");
+    // Captain-authorized read-only verification succeeds against the same stopped open PR (when blockers are clear on current head)
+    const fxRo = makeLiveRepo("feat/a1-stopped-pr-readonly");
+    const ro1 = fxRo.commitFile("ro.ts", "export const r = 1;\n", "ro1");
+    const ro2 = fxRo.commitFile("ro.ts", "export const r = 2;\n", "ro2");
+    fxRo.appendReviewRow({ skill: "review", via: "ship", pass: 1, commit_full: ro1.head, tree: ro1.tree, status: "clean", converged: true, completed: true, findings: [], review_binding: { state: "verified", start_wtree: ro1.tree, end_wtree: ro1.tree }, timestamp: tA });
+    fxRo.appendReviewRow({ skill: "review", via: "ship", pass: 2, commit_full: ro1.head, tree: ro1.tree, status: "clean", converged: true, completed: true, findings: [], review_binding: { state: "verified", start_wtree: ro1.tree, end_wtree: ro1.tree }, timestamp: tB });
+    const roBodyPath = path.join(fxRo.root, "ro-pr-body.md");
+    fs.writeFileSync(roBodyPath, "## Summary\n\nStopped open PR.\n");
+    const roStopCli = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), path.join(ROOT, "bin", "gstack-ship-receipt"), "stop", "--body", roBodyPath, "--run", "ship-ro-fixed2", "--since", new Date(Date.now() - 300_000).toISOString()],
+      { cwd: fxRo.repoDir, env: { ...fxRo.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(roStopCli.status, String(roStopCli.stdout) + String(roStopCli.stderr)).toBe(0);
+    const roStoppedBody = fs.readFileSync(roBodyPath, "utf8");
+    const roAuth = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "read-only verify", "--words", "approve read-only verify", "--by", "Maintainer", "--scope", `read_only_review ${ro2.head}`, "--outcome", "approved"],
+      { cwd: fxRo.repoDir, env: fxRo.env, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(roAuth.status, String(roAuth.stdout) + String(roAuth.stderr)).toBe(0);
+    const gRo = branchRounds.evaluateDispatchGate(fxRo.repoDir, fxRo.env, {
+      base: "main", kind: "pass", nextStep: "full", readOnly: true, prBody: roStoppedBody,
+    });
+    expect(gRo?.allowed).toBe(true);
+    expect(gRo?.mode).toBe("read-only-verify");
+
+    // A4: Genuine permanent convergence stop (even with empty unresolved_blockers) stays sticky across mode=normal, read-only-verify, isSupersededCapRefusal, and unresolvedCapStopAt
+    const fxPerm = makeLiveRepo("feat/a4-permanent-stop-sticky");
+    const pm1 = fxPerm.commitFile("pm.ts", "export const p = 1;\n", "pm1");
+    const pmLedPath = fxPerm.ledgerPath();
+    fs.mkdirSync(path.dirname(pmLedPath), { recursive: true });
+    fs.writeFileSync(pmLedPath, JSON.stringify({
+      v: 1, branch: fxPerm.branch, slug: fxPerm.slug, updated_at: tC,
+      rounds: [
+        { id: "d1", round_kind: "full", source: "dispatch", head: pm1.head, tree: pm1.tree, wtree: pm1.tree, started_at: tA, completed_at: tA, status: "issues_found", blocking_open: [], evidence_paths: [] },
+        { id: "d2", round_kind: "full", source: "dispatch", head: pm1.head, tree: pm1.tree, wtree: pm1.tree, started_at: tB, completed_at: tB, status: "clean", read_only: true, blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [
+        { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "PR_ROUND_CAP: convergence stop (stop_objective_cost_ceiling)", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
+      ],
+    }, null, 2) + "\n");
+    const pmAuth = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "read-only verify", "--words", "approve read-only", "--by", "Maintainer", "--scope", `read_only_review ${pm1.head}`, "--outcome", "approved"],
+      { cwd: fxPerm.repoDir, env: fxPerm.env, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(pmAuth.status, String(pmAuth.stdout) + String(pmAuth.stderr)).toBe(0);
+    const gPermNorm = branchRounds.evaluateDispatchGate(fxPerm.repoDir, fxPerm.env, { base: "main", kind: "pass", nextStep: "full" });
+    expect(gPermNorm?.allowed).toBe(false);
+    expect(gPermNorm?.reason).toContain("stop_retroactive_unlock_forbidden");
+    const gPermRo = branchRounds.evaluateDispatchGate(fxPerm.repoDir, fxPerm.env, { base: "main", kind: "pass", nextStep: "full", readOnly: true });
+    expect(gPermRo?.allowed).toBe(false);
+    expect(gPermRo?.reason).toContain("stop_retroactive_unlock_forbidden");
+    const permCapCheck = branchRounds.unresolvedCapStopAt(fxPerm.repoDir, fxPerm.env, { branch: fxPerm.branch, head: pm1.head, tree: pm1.tree, base: "main" });
+    expect(permCapCheck.blocked).toBe(true);
+    if (permCapCheck.blocked) expect(permCapCheck.reason).toContain("stop_retroactive_unlock_forbidden");
+
+    // A2a: Derived findings_file round with resolved canonical FindingRow (disposition:'fixed', no action) stays clean with evidence.valid=true
+    const fxDerClean = makeLiveRepo("feat/a2-derived-findingrow-clean");
+    const dc1 = fxDerClean.commitFile("dc.ts", "export const dc = 1;\n", "dc1");
+    const dcFile = path.join(fxDerClean.stateRoot, "dc-findings.jsonl");
+    const dcRaw = JSON.stringify({ schema_version: 1, run: "r1", id: "F-1", phase: "review", voice: "specialist", severity: "Critical", title: "Fixed bug", file: "dc.ts", line: 1, disposition: "fixed" }) + "\n";
+    fs.writeFileSync(dcFile, dcRaw);
+    fxDerClean.appendReviewRow({
+      skill: "review", via: "ship", pass: 1, commit_full: dc1.head, tree: dc1.tree, status: "clean", converged: true, completed: true,
+      status_source: "derived", issues_found: 1, findings_total: 1, findings_open: 0, unresolved: 0, critical_gaps: 0,
+      findings_file: dcFile, findings_sha256: createHash("sha256").update(dcRaw).digest("hex"),
+      review_binding: { state: "verified", start_wtree: dc1.tree, end_wtree: dc1.tree }, timestamp: tA,
+    });
+    const sumDc = branchRounds.readBranchRoundSummary(fxDerClean.repoDir, fxDerClean.env, { base: "main" })!;
+    expect(sumDc.records[0]?.status).toBe("clean");
+    expect(sumDc.unresolved_blockers).toEqual([]);
+    expect(sumDc.evidence.valid).toBe(true);
+
+    // A2b: Derived Step-11 voice row with open blocking finding OR tampered findings_sha256 surfaces blockers and invalidates clean Step-9 evidence
+    const fxDerVoice = makeLiveRepo("feat/a2-derived-voice-open");
+    const dv1 = fxDerVoice.commitFile("dv.ts", "export const dv = 1;\n", "dv1");
+    fxDerVoice.appendReviewRow({
+      skill: "review", via: "ship", pass: 1, commit_full: dv1.head, tree: dv1.tree, status: "clean", converged: true, completed: true, findings: [],
+      review_binding: { state: "verified", start_wtree: dv1.tree, end_wtree: dv1.tree }, timestamp: tA,
+    });
+    const dvFile = path.join(fxDerVoice.stateRoot, "dv-voice.jsonl");
+    const dvRaw = JSON.stringify({ schema_version: 1, run: "r1", id: "dv.ts:1:security", phase: "adversarial", voice: "outside", severity: "CRITICAL", title: "Open voice bug", file: "dv.ts", line: 1, action: "open", blocking: true }) + "\n";
+    fs.writeFileSync(dvFile, dvRaw);
+    fxDerVoice.appendReviewRow({
+      skill: "adversarial-review", via: "ship", pass: 1, source: "codex", outside_status: "completed", commit_full: dv1.head, tree: dv1.tree,
+      status: "issues_open", completed: true, status_source: "derived", issues_found: 1, findings_total: 1, findings_open: 1, unresolved: 1, critical_gaps: 1,
+      findings_file: dvFile, findings_sha256: createHash("sha256").update(dvRaw).digest("hex"),
+      review_binding: { state: "verified", start_wtree: dv1.tree, end_wtree: dv1.tree }, timestamp: tB,
+    });
+    const sumDv = branchRounds.readBranchRoundSummary(fxDerVoice.repoDir, fxDerVoice.env, { base: "main" })!;
+    expect(sumDv.unresolved_blockers).toContain("dv.ts:1:security");
+    expect(sumDv.evidence.valid).toBe(false);
+    // Tampered findings_sha256 on derived Step-11 voice row also fails closed as unlocated blocking
+    const fxDerVoiceTamp = makeLiveRepo("feat/a2-derived-voice-tamper");
+    const dvt1 = fxDerVoiceTamp.commitFile("dvt.ts", "export const t = 1;\n", "dvt1");
+    fxDerVoiceTamp.appendReviewRow({
+      skill: "review", via: "ship", pass: 1, commit_full: dvt1.head, tree: dvt1.tree, status: "clean", converged: true, completed: true, findings: [],
+      review_binding: { state: "verified", start_wtree: dvt1.tree, end_wtree: dvt1.tree }, timestamp: tA,
+    });
+    fxDerVoiceTamp.appendReviewRow({
+      skill: "adversarial-review", via: "ship", pass: 1, source: "codex", outside_status: "completed", commit_full: dvt1.head, tree: dvt1.tree,
+      status: "clean", completed: true, status_source: "derived", findings_file: dcFile, findings_sha256: "0".repeat(64),
+      review_binding: { state: "verified", start_wtree: dvt1.tree, end_wtree: dvt1.tree }, timestamp: tB,
+    });
+    const sumDvt = branchRounds.readBranchRoundSummary(fxDerVoiceTamp.repoDir, fxDerVoiceTamp.env, { base: "main" })!;
+    expect(sumDvt.records[0]?.unlocated_blocking).toBe(true);
+    expect(sumDvt.evidence.valid).toBe(false);
+
+    // A3: Native in-host retry carrying outside_status=unavailable recovers cleanly; source=none or omitted outside_status cannot supersede failed outside voice
+    const hA3 = "c".repeat(40), tA3 = "d".repeat(40);
+    expect(reconcileScannedVoiceRows(
+      [{ pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, findings: [] }],
+      [{ skill: "adversarial-review", idx: 2, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "in-host", outsideStatus: "unavailable", completed: true, findings: [] }],
+      [{ skill: "adversarial-review", idx: 1, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "in-host", outsideStatus: "unavailable", completed: false }],
+    )).toEqual({ ok: true });
+    expect(reconcileScannedVoiceRows(
+      [{ pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, findings: [] }],
+      [{ skill: "adversarial-review", idx: 2, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "none", completed: true, findings: [] }],
+      [{ skill: "adversarial-review", idx: 1, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "codex", outsideStatus: "unavailable", completed: false }],
+    )).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
+    expect(reconcileScannedVoiceRows(
+      [{ pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, findings: [] }],
+      [{ skill: "codex-review", idx: 2, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "codex", completed: true, findings: [] }],
+      [{ skill: "codex-review", idx: 1, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "codex", outsideStatus: "unavailable", completed: false }],
+    )).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
   }, 60_000);
 });
 
