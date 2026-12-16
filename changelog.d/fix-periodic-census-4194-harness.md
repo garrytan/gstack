@@ -1,2 +1,0 @@
-### Fixed
-- **Periodic eval harness stability:** Fixed three deterministic test-harness defects behind recurring Monday eval failures — context-skill fixtures now initialize project slug ownership through `bin/gstack-slug` before seeding checkpoints, recommendation-substance grading handles closing Markdown emphasis around choice punctuation, and the design-review focus picker handles inline `PLAN.md` openings and description-narrowed subset options.

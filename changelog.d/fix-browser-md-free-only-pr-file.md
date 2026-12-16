@@ -1,1 +1,0 @@
-- **Avoid full paid eval fallbacks when editing `BROWSER.md`:** Registered `BROWSER.md` as a free-only PR file so pull requests that update browser documentation stay in the narrow PR profile instead of running the full paid test suite.
