@@ -30,7 +30,8 @@ function fixture() {
     put(path.join(out, subdir, 'skills', 'gstack-review', 'SKILL.md'), skill('gstack-review', `${host} native outside provider`));
     put(path.join(out, subdir, 'skills', 'gstack-review', 'sections', 'gate.md'), `${banner}\n${host} native gate`);
     put(path.join(out, subdir, 'skills', 'gstack', 'SKILL.md'), skill('gstack', host));
-    put(path.join(out, subdir, 'skills', 'gstack-office-hours', 'SKILL.md'), skill('gstack-office-hours', `${host} native consultation`));
+    put(path.join(out, subdir, 'skills', 'gstack', 'references', 'preamble.md'), `${banner}\n# gstack shared preamble (${host})\n`);
+    put(path.join(out, subdir, 'skills', 'gstack-office-hours', 'SKILL.md'), skill('gstack-office-hours', host + ' native consultation\nRead `../gstack/references/preamble.md` relative to this SKILL.md.'));
     put(path.join(out, subdir, 'skills', 'gstack-upgrade', 'SKILL.md'), skill('gstack-upgrade', `./setup --host ${host}`));
   };
   const run = (overrides: Partial<Parameters<typeof migrateClaudeCodeSkills>[0]> = {}) => migrateClaudeCodeSkills({
@@ -221,5 +222,22 @@ describe('Claude wrapper installed-name migration', () => {
     const version = path.join(ROOT, 'gstack-upgrade/migrations/v1.86.0.0.sh');
     expect(fs.statSync(version).mode & 0o111).not.toBe(0);
     expect(fs.readFileSync(version, 'utf8')).toContain('gstack-migrate-claude-code');
+  });
+
+  test('migration installs host references/preamble.md and rewrites runtime-nested alias pointers', () => {
+    const f = fixture();
+    try {
+      put(path.join(f.codex, 'gstack-claude', 'SKILL.md'), skill('gstack-claude'));
+      put(path.join(f.codex, 'gstack', 'office-hours', 'SKILL.md'), skill('gstack-office-hours'));
+      expect(f.run({ copy: true })).toEqual({ migrated: 1, pending: [] });
+      const migratedPreamble = path.join(f.codex, 'gstack', 'references', 'preamble.md');
+      expect(fs.existsSync(migratedPreamble)).toBe(true);
+      expect(fs.readFileSync(migratedPreamble, 'utf8')).toContain('# gstack shared preamble (codex)');
+      const runtimeAlias = path.join(f.codex, 'gstack', 'office-hours', 'SKILL.md');
+      expect(fs.readFileSync(runtimeAlias, 'utf8')).toContain('Read `../references/preamble.md`');
+      expect(fs.readFileSync(runtimeAlias, 'utf8')).not.toContain('../gstack/references/preamble.md');
+    } finally {
+      fs.rmSync(f.dir, { recursive: true, force: true });
+    }
   });
 });

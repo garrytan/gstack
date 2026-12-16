@@ -161,18 +161,26 @@ _dc_check_patch() {
     _dc_fail_or_skip patch "no review skill in the Codex render at $_dc_hs_dest" "$fix" COMPONENT_MISSING "not needed; no Codex review render"
     return
   fi
-  # A tier 2+ render keeps the patch in the shared references/preamble.md (or legacy sections/preamble.md) its SKILL.md points to.
+  # A tier 2+ render keeps the patch in the shared references/preamble.md or per-skill sections/preamble.md that SKILL.md actually points to.
   _dc_shared_preamble="$_dc_hs_dest/gstack/references/preamble.md"
   _dc_legacy_preamble="${file%/SKILL.md}/sections/preamble.md"
-  for f in "$file" "$_dc_shared_preamble" "$_dc_legacy_preamble"; do
+  if grep -Fq '../gstack/references/preamble.md' "$file" 2>/dev/null; then
+    _dc_preamble="$_dc_shared_preamble"
+    set -- "$file" "$_dc_shared_preamble"
+  elif grep -Fq 'sections/preamble.md' "$file" 2>/dev/null; then
+    _dc_preamble="$_dc_legacy_preamble"
+    set -- "$file" "$_dc_legacy_preamble"
+  elif [ -f "$_dc_shared_preamble" ]; then
+    _dc_preamble="$_dc_shared_preamble"
+    set -- "$file" "$_dc_shared_preamble" "$_dc_legacy_preamble"
+  else
+    _dc_preamble="$_dc_legacy_preamble"
+    set -- "$file" "$_dc_legacy_preamble"
+  fi
+  for f in "$@"; do
     model=$(grep -F 'Model-Specific Behavioral Patch (' "$f" 2>/dev/null | sed 's/.*Model-Specific Behavioral Patch (\([^)]*\)).*/\1/' | clamp 'A-Za-z0-9._:/-' 60)
     [ -n "$model" ] && { file="$f"; break; }
   done
-  if [ -f "$_dc_shared_preamble" ]; then
-    _dc_preamble="$_dc_shared_preamble"
-  else
-    _dc_preamble="$_dc_legacy_preamble"
-  fi
   _dc_codex_cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
   _dc_has_codex_pin=0
   if [ -n "${GSTACK_CODEX_MODEL:-}" ]; then

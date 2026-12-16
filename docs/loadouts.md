@@ -40,7 +40,7 @@ bin/gstack-modules install --full-root "$HOME/.claude/skills" --model claude-opu
 
 ## Opt-in `lite` and `full` loadouts
 
-`lean` is the default for every model rung (frontier, strong, mid, light, unknown) and replaces the 23 KB eager `sections/preamble.md` with a lean hot-path stub (<= 1,400 bytes on Claude, <= 1,800 bytes on fresh-shell external hosts, <= 3,000 bytes on Gemini CLI with its model overlay; token counts are estimates) pointing to `references/preamble-full.md` on demand.
+`lean` is the default for every model rung (frontier, strong, mid, light, unknown) and replaces the 23 KB eager `references/preamble.md` with a lean hot-path stub (<= 1,400 bytes on Claude, <= 1,800 bytes on fresh-shell external hosts, <= 3,000 bytes on Gemini CLI with its model overlay; token counts are estimates) pointing to `references/preamble-full.md` on demand.
 
 `lite` is an opt-in middle loadout (`./setup --loadout lite`): `full` minus ten coaching pieces of the shared preamble (voice, writing style, completeness, confusion, context health, question tuning, search before building, repo mode, brain health and context recovery), keeping the full inline sections for Ground Rules, Claims Need Evidence, upgrade check and brain sync. `full` (`./setup --loadout full`) restores the complete 23 KB eager preamble. Two skills point at a preamble section `lite` drops: office-hours and plan-ceo-review name ETHOS.md through the "Search Before Building" section, so under `lite` they find ETHOS.md in the gstack checkout instead.
 

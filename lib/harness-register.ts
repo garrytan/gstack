@@ -454,6 +454,13 @@ export function planPayload(opts: RegisterOptions, dest: string, mode: SkillsMod
     copyDir(s.dir, to);
     return { name: s.name, use: s.use, path: path.join(to, 'SKILL.md') };
   });
+  if (mode === 'hybrid' && t.render === 'host') {
+    const rootDir = skills.find(s => path.basename(s.dir) === 'gstack')?.dir
+      ?? (skills[0] ? path.join(path.dirname(skills[0].dir), 'gstack') : undefined);
+    if (rootDir && fs.existsSync(path.join(rootDir, 'references'))) {
+      copyDir(path.join(rootDir, 'references'), path.join(routerDir, 'references'));
+    }
+  }
   const router = path.join(routerDir, 'SKILL.md');
   files.set(router, Buffer.from(routerSkill(entries, t, direct)));
   return { files, router, visible: ['gstack', ...direct], direct, skills: skills.length };

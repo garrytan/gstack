@@ -827,4 +827,23 @@ describe('GSTA-135: upgrades from ledgers and blocks gstack did not write this w
     register(opts(d, 'hermes', { env, context: ctx }));
     expect(fs.readFileSync(ctx, 'utf8')).toContain(BLOCK_BEGIN);
   }, 120_000);
+
+  test('OpenClaw hybrid exposes gstack/references/preamble.md so every direct skill preamble pointer resolves', () => {
+    const d = tmp();
+    const env = { OPENCLAW_STATE_DIR: path.join(d, 'oc') };
+    const r = register(opts(d, 'openclaw', { env, mode: 'hybrid' }));
+    expect(r.mode).toBe('hybrid');
+    const sharedPreamble = path.join(r.dest, 'gstack', 'references', 'preamble.md');
+    expect(fs.existsSync(sharedPreamble)).toBe(true);
+    expect(fs.readFileSync(sharedPreamble, 'utf8')).toContain('# gstack shared preamble');
+    for (const dirName of ['gstack-plan-eng-review', 'gstack-qa', 'gstack-review', 'gstack-ship']) {
+      const skillMd = path.join(r.dest, dirName, 'SKILL.md');
+      expect(fs.existsSync(skillMd), dirName).toBe(true);
+      const text = fs.readFileSync(skillMd, 'utf8');
+      const match = text.match(/Read `([^`]*preamble\.md)`/);
+      expect(match, dirName).not.toBeNull();
+      const target = path.resolve(path.dirname(skillMd), match![1]);
+      expect(fs.existsSync(target), dirName + ' -> ' + target).toBe(true);
+    }
+  }, 120_000);
 });

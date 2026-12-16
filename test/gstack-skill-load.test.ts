@@ -627,6 +627,7 @@ describe('load-time injection in renders', () => {
       expect(text, skill).toMatch(/^preamble-tier:\s*0$/m);
       expect(text, skill).not.toContain('gstack-skill-load');
       expect(text, skill).not.toContain('Shared preamble (load first)');
+      expect(text, skill).not.toContain('references/preamble.md');
       expect(fs.existsSync(path.join(ROOT, skill, 'sections', 'preamble.md')), skill).toBe(false);
     }
   });

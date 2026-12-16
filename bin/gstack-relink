@@ -405,6 +405,18 @@ _serve_rendered_assets() {
       ln -snf "$asset" "$t"
     fi
   done
+  if [ ! -e "$INSTALL_DIR/$skill/sections" ]; then
+    t="$target/sections"
+    if [ -L "$t" ] && _target_is_ours "$(_link_target_abs "$t")"; then
+      rm -f "$t"
+    elif [ -d "$t" ] && [ ! -L "$t" ] && _dir_only_links "$t"; then
+      rm -rf "$t"
+    fi
+  elif [ ! -e "$INSTALL_DIR/$skill/sections/preamble.md" ] && [ -L "$target/sections/preamble.md" ]; then
+    if _target_is_ours "$(_link_target_abs "$target/sections/preamble.md")"; then
+      rm -f "$target/sections/preamble.md"
+    fi
+  fi
 }
 
 _link_root_skill_alias() {

@@ -13,6 +13,7 @@ import {
   buildContextBillTableData,
   contextBillMain,
   DEFAULT_CORE_SKILLS,
+  exactSendSet,
   exactSendSetForMarkdown,
   firstDiffLine,
   loadMeasuredLedger,
@@ -1204,5 +1205,54 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(sentReals).not.toContain(fs.realpathSync(path.join(repo, "sections", "preamble.md")));
       expect(sentReals).not.toContain(fs.realpathSync(path.join(alphaDir, "tests", "private.md")));
     });
+  });
+
+  it("exactSendSet includes canonical references/preamble.md and refuses symlink escapes outside billedRoot", () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-bill-canon-"));
+      try {
+        const installed = path.join(dir, "skills");
+        const outside = path.join(dir, "outside-secret.md");
+        fs.writeFileSync(outside, "# SECRET OUTSIDE FILE\n".repeat(40));
+        fs.mkdirSync(path.join(installed, "gstack", "references"), { recursive: true });
+        fs.mkdirSync(path.join(installed, "review"), { recursive: true });
+        fs.writeFileSync(path.join(installed, "gstack", "references", "preamble.md"), "# gstack shared preamble (claude)\n".repeat(12));
+        fs.writeFileSync(
+          path.join(installed, "review", "SKILL.md"),
+          [
+            "---",
+            "name: review",
+            "description: Installed skill pointing to canonical preamble.",
+            "---",
+            "",
+            "### Shared preamble (load first)",
+            "Read `../gstack/references/preamble.md` relative to this SKILL.md before continuing.",
+            "",
+          ].join("\n"),
+        );
+
+        const bill = buildBill(installed);
+        const review = bill.skills.find((s) => s.name === "review")!;
+        expect(review.forcedPreamble).not.toBeNull();
+        expect(review.forcedPreamble!.missing).toBe(false);
+        expect(review.forcedPreamble!.bytes).toBeGreaterThan(100);
+
+        const send = exactSendSet(installed);
+        const sentReals = send.files.map((f) => f.real);
+        expect(sentReals).toContain(fs.realpathSync(path.join(installed, "gstack", "references", "preamble.md")));
+        expect(send.refused).toEqual([]);
+
+        if (process.platform !== "win32") {
+          fs.rmSync(path.join(installed, "gstack", "references", "preamble.md"));
+          fs.symlinkSync(outside, path.join(installed, "gstack", "references", "preamble.md"));
+          const escapedBill = buildBill(installed);
+          const escapedReview = escapedBill.skills.find((s) => s.name === "review")!;
+          expect(escapedReview.forcedPreamble?.missing ?? true).toBe(true);
+          const escapedSend = exactSendSet(installed);
+          expect(escapedSend.files.map((f) => f.real)).not.toContain(fs.realpathSync(outside));
+          expect(escapedSend.refused.map((f) => f.real)).toContain(fs.realpathSync(outside));
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
   });
 });

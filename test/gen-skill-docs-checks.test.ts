@@ -440,4 +440,37 @@ describe('shared content validators', () => {
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0].message).toContain('Unknown snapshot flag');
   });
+
+  test('per-skill-preamble emits sections/preamble.md and default mode safely prunes only generated regular files', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preamble-mode-'));
+    try {
+      const perSkill = await runGeneration({ host: 'codex', outputRoot: path.join(tmp, 'per-skill'), contentLinkRoot: null, perSkillSharedPreamble: true });
+      expect(perSkill.exitCode, JSON.stringify(perSkill.diagnostics)).toBe(0);
+      const perSkillReview = path.join(tmp, 'per-skill', '.agents/skills/gstack-review/SKILL.md');
+      const perSkillPreamble = path.join(tmp, 'per-skill', '.agents/skills/gstack-review/sections/preamble.md');
+      expect(fs.readFileSync(perSkillReview, 'utf8')).toContain('Read `sections/preamble.md`');
+      expect(fs.existsSync(perSkillPreamble)).toBe(true);
+
+      const cleanDir = path.join(tmp, 'clean');
+      const staleFile = path.join(cleanDir, '.agents/skills/gstack-review/sections/preamble.md');
+      fs.mkdirSync(path.dirname(staleFile), { recursive: true });
+      fs.writeFileSync(staleFile, '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble (codex)\n');
+
+      const outside = path.join(tmp, 'outside');
+      fs.mkdirSync(outside, { recursive: true });
+      const outsidePreamble = path.join(outside, 'preamble.md');
+      fs.writeFileSync(outsidePreamble, '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble (codex)\n');
+      const symSections = path.join(cleanDir, '.agents/skills/gstack-qa/sections');
+      fs.mkdirSync(path.dirname(symSections), { recursive: true });
+      if (process.platform !== 'win32') fs.symlinkSync(outside, symSections);
+
+      const canon = await runGeneration({ host: 'codex', outputRoot: cleanDir, contentLinkRoot: null });
+      expect(canon.exitCode, JSON.stringify(canon.diagnostics)).toBe(0);
+      expect(fs.existsSync(staleFile)).toBe(false);
+      expect(fs.existsSync(path.join(cleanDir, '.agents/skills/gstack/references/preamble.md'))).toBe(true);
+      expect(fs.existsSync(outsidePreamble)).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

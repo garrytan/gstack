@@ -109,13 +109,14 @@ function brokenSectionPointers(dest: string, runtimeRoot: string, home: string):
     for (const file of files) {
       for (const line of readFileSync(file, 'utf8').split('\n')) {
         const stop = line.includes('**STOP.**');
-        for (const [, tok, rel] of line.matchAll(/Read `([^` ]*(?:sections\/[A-Za-z0-9._-]+\.md|\/SKILL\.md))`((?: relative to the installed (?:`[^`]+`\/?)+)?)/g)) {
+        for (const [, tok, rel] of line.matchAll(/Read `([^` ]*(?:sections\/[A-Za-z0-9._-]+\.md|references\/preamble\.md|\/SKILL\.md))`((?: relative to (?:the installed (?:`[^`]+`\/?)+|this SKILL\.md))?)/g)) {
           const names = [...rel.matchAll(/`([^`]+)`/g)].map(m => m[1]);
+          const relThis = rel.includes('relative to this SKILL.md');
           let targets: string[];
           if (tok.startsWith('sections/')) {
             if (file !== join(dir, 'SKILL.md')) continue;
             if (names.length) targets = names.map(n => join(dest, n, tok));
-            else if ((existsSync(join(dir, 'sections')) && readdirSync(join(dir, 'sections'), { withFileTypes: true }).some(e => e.name.endsWith('.md') && e.name !== SHARED_PREAMBLE_FILE)) || stop) targets = [join(dir, tok)];
+            else if (relThis || (existsSync(join(dir, 'sections')) && readdirSync(join(dir, 'sections'), { withFileTypes: true }).some(e => e.name.endsWith('.md') && e.name !== SHARED_PREAMBLE_FILE)) || stop) targets = [join(dir, tok)];
             else continue;
           } else if (tok.startsWith('$GSTACK_ROOT/')) targets = [join(runtimeRoot, tok.slice('$GSTACK_ROOT/'.length))];
           else if (tok.startsWith('~/')) targets = [join(home, tok.slice(2))];

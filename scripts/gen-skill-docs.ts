@@ -70,6 +70,8 @@ export interface GenerationOptions {
   modules?: ModuleFilter | null;
   /** Explicit --link-root path (final serving root for swap-in renders, never a scratch --out-dir). */
   explicitLinkRoot?: string | null;
+  /** External hosts: force per-skill sections/preamble.md instead of ../gstack/references/preamble.md (for repo-local in-place installs). */
+  perSkillSharedPreamble?: boolean;
 }
 
 interface RenderOptions {
@@ -192,6 +194,7 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
     installRoot: installRoot ?? null,
     disabledSkills,
     modules,
+    perSkillSharedPreamble: args.includes('--per-skill-preamble'),
   };
 }
 
@@ -1239,6 +1242,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
     planMode: settings.planMode ?? true,
     operationalLearnings: settings.operationalLearnings ?? true,
     modules: settings.modules ?? null,
+    perSkillSharedPreamble: settings.perSkillSharedPreamble ?? false,
   };
   const hosts = settings.host === 'all' ? ALL_HOST_NAMES as Host[] : [settings.host ?? 'claude'];
   const log = settings.log ?? (() => {});
@@ -1312,7 +1316,8 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
     try {
       const hostConfig = getHostConfig(host);
       const perSkillSharedPreamble = host !== 'claude' && (
-        Boolean(options.modules?.excluded.has('skill:gstack'))
+        Boolean(options.perSkillSharedPreamble)
+        || Boolean(options.modules?.excluded.has('skill:gstack'))
         || hasExternalRootSymlinkLoop(hostConfig, options.outputRoot)
       );
       const hostOptions: RenderOptions = perSkillSharedPreamble
@@ -1552,16 +1557,25 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         }
         // Remove stale per-skill sections/preamble.md copies superseded by references/preamble.md.
         if (!perSkillSharedPreamble && renderedNames.has('gstack')) for (const name of renderedNames) {
-          const secDir = path.join(skillsRoot, name, 'sections');
+          const skillOutDir = path.join(skillsRoot, name);
+          const secDir = path.join(skillOutDir, 'sections');
           const legacy = path.join(secDir, SHARED_PREAMBLE_FILE);
-          if (fs.existsSync(legacy) && !fs.lstatSync(legacy).isSymbolicLink()) {
-            const raw = fs.readFileSync(legacy, 'utf-8');
-            if (raw.includes('<!-- AUTO-GENERATED from') && raw.includes('# gstack shared preamble ')) {
-              fs.rmSync(legacy, { force: true });
-              try {
-                if (fs.readdirSync(secDir).length === 0) fs.rmdirSync(secDir);
-              } catch { /* ignore */ }
-            }
+          try {
+            const skillStat = fs.lstatSync(skillOutDir);
+            if (skillStat.isSymbolicLink() || !skillStat.isDirectory()) continue;
+            const secStat = fs.lstatSync(secDir);
+            if (secStat.isSymbolicLink() || !secStat.isDirectory()) continue;
+            const legStat = fs.lstatSync(legacy);
+            if (legStat.isSymbolicLink() || !legStat.isFile()) continue;
+          } catch {
+            continue;
+          }
+          const raw = fs.readFileSync(legacy, 'utf-8');
+          if (raw.includes('<!-- AUTO-GENERATED from') && raw.includes('# gstack shared preamble ')) {
+            fs.rmSync(legacy, { force: true });
+            try {
+              if (fs.readdirSync(secDir).length === 0) fs.rmdirSync(secDir);
+            } catch { /* ignore */ }
           }
         }
       }

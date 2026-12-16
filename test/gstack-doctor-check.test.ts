@@ -422,4 +422,22 @@ describe('gstack-doctor --check', () => {
     expect(doctor(f, ['--check', '--project']).status).toBe(2);
     expect(doctor(f, ['--help']).out).toContain('--check');
   });
+
+  test('patch check follows SKILL.md pointer to canonical references/preamble.md and does not false-pass on a stale legacy sections/preamble.md', () => {
+    const f = makeFixture();
+    const dest = installCodex(f, false);
+    write(
+      path.join(dest, 'gstack-review/SKILL.md'),
+      '---\nname: gstack-review\n---\n# Review\nRead `../gstack/references/preamble.md` relative to this SKILL.md.\n',
+    );
+    write(path.join(dest, 'gstack-review/sections/preamble.md'), '# gstack shared preamble (codex)\n## Model-Specific Behavioral Patch (gpt-6-astra)\n');
+    write(path.join(dest, 'gstack/references/preamble.md'), '# gstack shared preamble (codex)\n');
+    const missingInCanonical = row(f, ['--for', 'autoplan']);
+    expect(missingInCanonical.rows.patch.status, missingInCanonical.out).toBe('FAIL');
+
+    fs.rmSync(path.join(dest, 'gstack-review/sections/preamble.md'));
+    write(path.join(dest, 'gstack/references/preamble.md'), '# gstack shared preamble (codex)\n## Model-Specific Behavioral Patch (gpt-6-astra)\n');
+    const presentInCanonical = row(f, ['--for', 'autoplan']);
+    expect(presentInCanonical.rows.patch.status, presentInCanonical.out).toBe('PASS');
+  });
 });

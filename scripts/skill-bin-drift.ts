@@ -411,7 +411,16 @@ function subdirs(root: string): string[] {
 export function listInputs(root: string, skill?: string): string[] {
   const out: string[] = [];
   const add = (rel: string) => { if (isFile(path.join(root, rel))) out.push(rel); };
-  if (!skill) { add('SKILL.md.tmpl'); add('SKILL.md'); }
+  if (!skill) {
+    add('SKILL.md.tmpl');
+    add('SKILL.md');
+    const topRefs = path.join(root, 'references');
+    if (fs.existsSync(topRefs) && fs.statSync(topRefs).isDirectory()) {
+      for (const name of fs.readdirSync(topRefs).sort()) {
+        if (name.endsWith('.md.tmpl') || name.endsWith('.md')) add(`references/${name}`);
+      }
+    }
+  }
   for (const dir of skill ? [skill] : subdirs(root)) {
     add(`${dir}/SKILL.md.tmpl`);
     add(`${dir}/SKILL.md`);

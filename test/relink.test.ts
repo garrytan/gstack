@@ -1341,4 +1341,26 @@ describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () =
     const saved = fs.readdirSync(root).map((ts) => path.join(root, ts, 'gstack-connect-chrome', 'SKILL.md')).filter((f) => fs.existsSync(f));
     expect(saved.map((f) => fs.readFileSync(f, 'utf-8'))).toEqual([expect.stringContaining('my edit')]);
   });
+
+  test('relink removes obsolete owned sections/preamble.md symlinks from rendered skills after canonical preamble move', () => {
+    const renderedDir = path.join(tmpDir, 'rendered-claude');
+    fs.mkdirSync(path.join(renderedDir, 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(renderedDir, 'qa', 'SKILL.md'), '---\nname: qa\ndescription: test\n---\n# qa\n');
+    fs.mkdirSync(path.join(installDir, 'qa', 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'qa', 'sections', 'scope.md'), '# scope\n');
+    const targetSections = path.join(skillsDir, 'qa', 'sections');
+    fs.mkdirSync(targetSections, { recursive: true });
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(installDir, 'qa', 'sections', 'preamble.md'), path.join(targetSections, 'preamble.md'));
+    }
+    run('bash "' + path.join(installDir, 'bin', 'gstack-relink') + '"', {
+      GSTACK_SKILLS_DIR: skillsDir,
+      GSTACK_INSTALL_DIR: installDir,
+      GSTACK_RENDER_DIR: renderedDir,
+      HOME: path.join(tmpDir, 'home'),
+    });
+    expect(fs.existsSync(path.join(targetSections, 'preamble.md'))).toBe(false);
+    expect(() => fs.lstatSync(path.join(targetSections, 'preamble.md'))).toThrow();
+    expect(fs.existsSync(path.join(targetSections, 'scope.md'))).toBe(true);
+  });
 });
