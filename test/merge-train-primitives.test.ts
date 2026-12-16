@@ -1555,10 +1555,18 @@ describe('Metrics lineage, divergence, and Pass-2 primitive fixes', () => {
     for (const pair of [[idFailEndOnly, idGreenLaterStart], [idGreenLaterStart, idFailEndOnly]]) {
       expect(selectLatestCheckRunsByName(pair, head).get('CI')!.conclusion).toBe('success');
     }
-    // Pure ID-only rerun (neither has timestamps) resolves to higher checkRunId
-    for (const pair of [[idFailNoTs, idGreenNoStart], [idGreenNoStart, idFailNoTs]]) {
-      expect(selectLatestCheckRunsByName(pair, head).get('CI')!.conclusion).toBe('success');
+    // p1/red-team#1: untimestamped ID-bearing failure/pending fails closed against higher-ID green (with or without startedAtMs)
+    const idPendingNoTs: CheckStatusRecord = { name: 'CI', conclusion: 'pending', integrationId: ID, headSha: head, checkRunId: 100 };
+    for (const bad of [idFailNoTs, idPendingNoTs]) {
+      for (const green of [idGreenNoStart, idGreenLaterStart]) {
+        expect(selectLatestCheckRunsByName([bad, green], head, ID).get('CI')!.conclusion).toBe(bad.conclusion);
+        expect(selectLatestCheckRunsByName([green, bad], head, ID).get('CI')!.conclusion).toBe(bad.conclusion);
+      }
     }
+    // Positive control: strictly newer startedAtMs green rerun supersedes timestamped ID-bearing failure
+    const idFailEarlierStart: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: head, checkRunId: 100, startedAtMs: 1000, completedAtMs: 2000 };
+    expect(selectLatestCheckRunsByName([idFailEarlierStart, idGreenLaterStart], head, ID).get('CI')!.conclusion).toBe('success');
+    expect(selectLatestCheckRunsByName([idGreenLaterStart, idFailEarlierStart], head, ID).get('CI')!.conclusion).toBe('success');
 
     // Coverage hardening: computeRequiredChecksDigest cross-integration isolation & evaluateDepthController threshold invariants
     const d1 = computeRequiredChecksDigest(
@@ -1582,6 +1590,194 @@ describe('Metrics lineage, divergence, and Pass-2 primitive fixes', () => {
       ...makeState(),
       consecutiveCleanLandings: -1,
     })).toMatchObject({ nextDepth: 1, reason: 'invalid_controller_thresholds' });
+  });
+
+  test('Pass-1 review fixes: RFC 3986/WHATWG repo-key boundary, required freeze timestamps, TrainState admission latches, Git :(glob) wildmatch parity, and branch-coverage regressions', () => {
+    // p1/specialist-batched#1: query, fragment, and backslash @github.com URLs cannot spoof repo identity keys
+    const gstackKey = computeRepoIdentityKey('garrytan/gstack');
+    for (const spoof of [
+      'https://evil.com?x=@github.com/garrytan/gstack',
+      'https://evil.com#x=@github.com/garrytan/gstack',
+      'https://evil.com\\@github.com/garrytan/gstack',
+    ]) {
+      expect(computeRepoIdentityKey(spoof)).not.toBe(gstackKey);
+      expect(normalizeRepoRemoteUrl(spoof)).not.toBe('https://github.com/garrytan/gstack');
+    }
+
+    // p1/specialist-batched#2: validateFreezeRecord fails closed when created_at/updated_at missing or inverted
+    const recMissingCreated = {
+      schema: 1, kind: 'freeze', repo_key: gstackKey, train: 't1', main: { sha: BASE_SHA }, reason: 'red',
+      cleared_at: '1970-01-01T00:00:00Z', cleared_by: 'op', updated_at: '2026-12-15T12:00:00Z',
+    };
+    expect(validateFreezeRecord(recMissingCreated).ok).toBe(false);
+    expect(isFreezeRecordActive(recMissingCreated)).toBe(true);
+    const recMissingUpdated = {
+      schema: 1, kind: 'freeze', repo_key: gstackKey, train: 't1', main: { sha: BASE_SHA }, reason: 'red',
+      created_at: '2026-12-15T12:00:00Z', cleared_at: '2026-12-15T13:00:00Z', cleared_by: 'op',
+    };
+    expect(validateFreezeRecord(recMissingUpdated).ok).toBe(false);
+    expect(isFreezeRecordActive(recMissingUpdated)).toBe(true);
+    const recInvertedUpdated = {
+      ...recMissingUpdated, updated_at: '2026-12-15T11:00:00Z',
+    };
+    expect(validateFreezeRecord(recInvertedUpdated).ok).toBe(false);
+    expect(isFreezeRecordActive(recInvertedUpdated)).toBe(true);
+
+    // p1/red-team#2: evaluateAdmission and validateLiveCandidateAdmission enforce TrainState safety latches
+    const readyCand = makeCandidate({ pr: 880, headSha: deterministicGitSha('latch-cand') });
+    const baseState = makeState();
+    const activeFreeze = {
+      schema: 1 as const, kind: 'freeze' as const, repo_key: gstackKey, train: 't1',
+      merged: [], unmerged: [], main: { sha: BASE_SHA }, reason: 'mismatch', backstop: null, repair: null,
+      created_at: '2026-12-15T10:00:00Z', cleared_at: null, cleared_by: null, updated_at: '2026-12-15T10:00:00Z',
+    };
+    const frozenLockState: TrainState = { ...baseState, writerLock: { ...baseState.writerLock, phase: 'freeze' } };
+    const frozenRecState: TrainState = { ...baseState, freezeRecord: activeFreeze };
+    const uncertainState: TrainState = { ...baseState, identityUncertain: true };
+    const haltedState: TrainState = { ...baseState, halted: true };
+    const disabledState: TrainState = makeState({ trainEnabled: false });
+    expect(evaluateAdmission(readyCand, frozenLockState, [])).toMatchObject({ admitted: false, mode: 'refused', code: 'TRAIN_LOCK_FROZEN' });
+    expect(evaluateAdmission(readyCand, frozenRecState, [])).toMatchObject({ admitted: false, mode: 'refused', code: 'TRAIN_LOCK_FROZEN' });
+    expect(evaluateAdmission(readyCand, uncertainState, [])).toMatchObject({ admitted: false, mode: 'serial_fallback', code: 'TRAIN_IDENTITY_UNCERTAIN' });
+    expect(evaluateAdmission(readyCand, haltedState, [])).toMatchObject({ admitted: false, mode: 'refused', code: 'TRAIN_ADMISSION_REFUSED' });
+    expect(evaluateAdmission(readyCand, disabledState, [])).toMatchObject({ admitted: false, mode: 'serial_fallback', code: 'TRAIN_ADMISSION_REFUSED' });
+    expect(validateLiveCandidateAdmission(880, readyCand, frozenLockState, false)).toBe('live_candidate_train_frozen');
+    expect(validateLiveCandidateAdmission(880, readyCand, frozenRecState, false)).toBe('live_candidate_train_frozen');
+    expect(validateLiveCandidateAdmission(880, readyCand, uncertainState, false)).toBe('live_candidate_identity_uncertain');
+    expect(validateLiveCandidateAdmission(880, readyCand, haltedState, false)).toBe('live_candidate_train_halted');
+    expect(validateLiveCandidateAdmission(880, readyCand, disabledState, false)).toBe('live_candidate_train_disabled');
+
+    // p1/red-team#3 & Auto-Review 01M9Y0DTRPKT61QMR4N8KB2BX1: Git :(glob) wildmatch(WM_PATHNAME) & pathspec parity
+    expect(matchGitGlobPathspec('src/app.ts', '.')).toBe(true);
+    expect(matchGitGlobPathspec('src/app.ts', './')).toBe(true);
+    expect(matchGitGlobPathspec('src/app.ts', 'src/.')).toBe(true);
+    expect(matchGitGlobPathspec('solo', 'solo/.')).toBe(false);
+    expect(matchGitGlobPathspec('a/b/c.txt', 'a/./b/c.txt')).toBe(true);
+    expect(matchGitGlobPathspec('a/b/c.txt', 'a//b//c.txt')).toBe(true);
+    expect(matchGitGlobPathspec('eval-2026/sub/f.json', 'eval-**/*.json')).toBe(true);
+    expect(matchGitGlobPathspec('eval-x.json', 'eval-**/*.json')).toBe(true);
+    expect(matchGitGlobPathspec('eval-2026/f.json', 'eval-**')).toBe(true);
+    expect(matchGitGlobPathspec('eval-2026/f.json', 'eval-**.json')).toBe(false);
+    expect(matchGitGlobPathspec('eval-x.json', 'eval-**.json')).toBe(true);
+    expect(matchGitGlobPathspec('a/b1/d/e.txt', 'a/b**')).toBe(true);
+    expect(matchGitGlobPathspec('a/b1/d/e.txt', 'a/b**/e.txt')).toBe(true);
+    expect(matchGitGlobPathspec('a/be.txt', 'a/b**/e.txt')).toBe(true);
+    expect(matchGitGlobPathspec('a/b1e.txt', 'a/b**/e.txt')).toBe(false);
+    expect(matchGitGlobPathspec('dir/file]1.txt', 'dir/file[\\]]1.txt')).toBe(true);
+    expect(matchGitGlobPathspec('dir/file-1.txt', 'dir/file[a\\-z]1.txt')).toBe(true);
+    expect(matchGitGlobPathspec('dir/filem1.txt', 'dir/file[a\\-z]1.txt')).toBe(false);
+    expect(matchGitGlobPathspec('dir/filez1.txt', 'dir/file[z-a]1.txt')).toBe(true);
+    expect(matchGitGlobPathspec('dir/file.txt', 'dir/file\\.txt')).toBe(true);
+    expect(matchGitGlobPathspec('a/b.txt', 'a[!x]b.txt')).toBe(false);
+    expect(matchGitGlobPathspec('solo', 'solo**/')).toBe(true);
+    expect(matchGitGlobPathspec('dir/a.txt', 'dir/*.txt/')).toBe(false);
+    expect(resolveMergeMethod({ touchedFiles: ['src/app.ts'] }, { ...DEFAULT_REPO_POLICY, mergeCommitPaths: ['.'] })).toBe('merge');
+    expect(resolveMergeMethod({ touchedFiles: ['eval-2026/sub/f.json'] }, { ...DEFAULT_REPO_POLICY, mergeCommitPaths: ['eval-**/*.json'] })).toBe('merge');
+    expect(resolveMergeMethod({ touchedFiles: ['dir/file.txt'] }, { ...DEFAULT_REPO_POLICY, mergeCommitPaths: ['dir/file\\.txt'] })).toBe('merge');
+
+    // Test-only branch-coverage regressions (specialist-batched#3..#6)
+    const covHead = deterministicGitSha('cov-head');
+    const covTree = deterministicGitSha('cov-tree');
+    const covChecks = makeChecks(DEFAULT_RULESET_24519255_CHECKS, covHead);
+    const covTierB = makeChecks(DEFAULT_TIER_B_CHECKS, covHead);
+    const covDigest = computeRequiredChecksDigest(DEFAULT_RULESET_24519255_CHECKS, ID, covChecks, DEFAULT_TIER_B_CHECKS, covTierB, covHead);
+    const covProof = {
+      baseSha: BASE_SHA, orderedAncestors: [], prHeadSha: covHead, expectedLandedTreeSha: covTree,
+      mergeMethod: 'squash' as const, workflowEnvDigest: WF_DIGEST, requiredChecksDigest: covDigest,
+    };
+    const covLive = {
+      baseSha: BASE_SHA, orderedAncestors: [], prHeadSha: covHead, expectedLandedTreeSha: covTree,
+      mergeMethod: 'squash' as const, workflowEnvDigest: WF_DIGEST, requiredChecks: covChecks,
+      tierBChecks: covTierB, paginationComplete: true, joblessFailedWorkflowRuns: 0,
+      openReviewFindingsCount: 0, speculativeOutcome: 'pass' as const, reviewApproved: true,
+    };
+    expect(verifySixTupleBinding(covProof, covLive, DEFAULT_REPO_POLICY).ok).toBe(true);
+    expect(verifySixTupleBinding(covProof, { ...covLive, orderedAncestors: [{ pr: 1, headSha: covHead, expectedLandedTreeSha: covTree, mergeMethod: 'squash' }] }, DEFAULT_REPO_POLICY).ok).toBe(false);
+    expect(verifySixTupleBinding(covProof, { ...covLive, prHeadSha: deterministicGitSha('other-head') }, DEFAULT_REPO_POLICY).ok).toBe(false);
+    expect(verifySixTupleBinding(covProof, { ...covLive, reviewApproved: false }, DEFAULT_REPO_POLICY).ok).toBe(false);
+    expect(verifySixTupleBinding(covProof, { ...covLive, openReviewFindingsCount: 2 }, DEFAULT_REPO_POLICY).ok).toBe(false);
+    expect(verifySixTupleBinding(covProof, { ...covLive, mergeMethod: 'merge' }, DEFAULT_REPO_POLICY).ok).toBe(false);
+    expect(verifySixTupleBinding(covProof, { ...covLive, paginationComplete: false }, DEFAULT_REPO_POLICY).code).toBe('TRAIN_IDENTITY_UNCERTAIN');
+    expect(verifySixTupleBinding(covProof, { ...covLive, joblessFailedWorkflowRuns: 1 }, DEFAULT_REPO_POLICY).code).toBe('TRAIN_REQUIRED_CHECK_MISSING');
+    expect(verifySixTupleBinding({ ...covProof, requiredChecksDigest: 'f'.repeat(64) }, covLive, DEFAULT_REPO_POLICY).code).toBe('TRAIN_REQUIRED_CHECK_MISSING');
+    expect(verifySixTupleBinding(covProof, { ...covLive, speculativeOutcome: 'fail' }, DEFAULT_REPO_POLICY).ok).toBe(false);
+
+    // Multi-failure selection helpers (moreConstrainingOtherFailure & moreRecentBadStart)
+    const gLate: CheckStatusRecord = { name: 'CI', conclusion: 'success', integrationId: ID, headSha: covHead, checkRunId: 300, startedAtMs: 5000 };
+    const fEnd3: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: covHead, completedAtMs: 3000 };
+    const fEnd4: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: covHead, completedAtMs: 4000 };
+    const fNoTs: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: covHead };
+    const fStart2: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: covHead, startedAtMs: 2000 };
+    const fStart6: CheckStatusRecord = { name: 'CI', conclusion: 'failure', integrationId: ID, headSha: covHead, startedAtMs: 6000 };
+    expect(selectLatestCheckRunsByName([fEnd3, fNoTs, gLate], covHead, ID).get('CI')!.conclusion).toBe('failure');
+    expect(selectLatestCheckRunsByName([fNoTs, fEnd3, gLate], covHead, ID).get('CI')!.conclusion).toBe('failure');
+    expect(selectLatestCheckRunsByName([fEnd3, fEnd4, gLate], covHead, ID).get('CI')!.conclusion).toBe('success');
+    expect(selectLatestCheckRunsByName([fStart2, fStart6, gLate], covHead, ID).get('CI')!.conclusion).toBe('failure');
+    expect(selectLatestCheckRunsByName([fStart6, fStart2, gLate], covHead, ID).get('CI')!.conclusion).toBe('failure');
+
+    // Authority proof-vs-serial mismatch, epoch lane/handoff mismatch, and out-of-bounds recommended_slot_index
+    const lin = makeLineage();
+    const rcpt = buildLiveShadowEventReceipt({
+      repository: 'garrytan/gbrain', prNumber: 12700, observedAtUtc: '2026-12-15T12:00:00Z',
+      flakeRegime: 'existing_flake', actualSpeculativeDepth: 1,
+      prRequiredRunnerMin: 50, prRetryRunnerMin: 0, speculativeUsefulRunnerMin: 10, speculativeDiscardedRunnerMin: 0,
+      postMergeMasterRunnerMin: 20, uniqueJobIds: 4, ciReuseStatus: 'hit', ciReuseMissedReason: null,
+      soleProtectedWriter: 'LANE-102', writerIssue: 'ISS-202', serialAction: 'merged',
+      actualOutcome: 'landed_clean', landed: true, landedCommitSha: deterministicGitSha('cov-c'),
+      actualLandedTreeSha: covTree, mergeMethod: 'squash', decidedAtUtc: '2026-12-15T12:00:00Z',
+      predictedOutcome: 'would_land_clean', recommendedSlotIndex: 0, speculativeCiExecuted: true,
+      speculativeCiOutcome: 'pass', expectedSquashTreeSha: covTree, failClosedReason: null,
+      divergenceClassification: 'exact_match', writerLineage: lin,
+    });
+    expect(validateLiveShadowEventReceipt(rcpt, { defaultLineage: lin })).toEqual({ ok: true, errors: [] });
+    expect(validateLiveShadowEventReceipt({
+      ...rcpt,
+      zero_shadow_merge_authority_proof: { ...rcpt.zero_shadow_merge_authority_proof, sole_protected_writer: 'LANE-101' },
+    }, { defaultLineage: lin }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({
+      ...rcpt,
+      serial_decision: { ...rcpt.serial_decision, lane_number: 1, handoff_receipt_file: 'wrong.json' },
+    }, { defaultLineage: lin }).ok).toBe(false);
+    expect(validateLiveShadowEventReceipt({
+      ...rcpt,
+      shadow_recommendation: { ...rcpt.shadow_recommendation, recommended_slot_index: 1 },
+    }, { defaultLineage: lin }).ok).toBe(false);
+
+    // Churn >50% & >35% throttles, evicted/spec_unknown/invalidated_author rolling kinds, and depth2-only missing_matched_serial
+    const mMix = computeRollingMetrics([
+      { seq: 1, pr: 1, kind: 'landed', mergedChecksMinutes: 100, speculativeDepth: 2 },
+      { seq: 2, pr: 2, kind: 'evicted_failed', mergedChecksMinutes: 10, speculativeDepth: 2 },
+      { seq: 3, pr: 3, kind: 'spec_unknown', mergedChecksMinutes: 5, speculativeDepth: 2 },
+      { seq: 4, pr: 4, kind: 'invalidated_author', mergedChecksMinutes: 5, speculativeDepth: 2 },
+    ], defaultTrainConfig({ sampleFloor: 1 }));
+    expect(mMix.evictedCount).toBe(1);
+    expect(mMix.unknownCount).toBe(1);
+    expect(mMix.wastedSpecCiMinutes).toBe(20);
+    expect(evaluateDepthController({
+      ...makeState({ configuredMaxDepth: 3, shadowOnly: false, sampleFloor: 1, wastedComputeCapRatio: 10 }),
+      effectiveDepth: 3,
+      rollingWindow: [
+        { seq: 1, pr: 1, kind: 'landed', mergedChecksMinutes: 10, speculativeDepth: 3 },
+        { seq: 2, pr: 2, kind: 'invalidated_churn', mergedChecksMinutes: 1, speculativeDepth: 3 },
+        { seq: 3, pr: 3, kind: 'evicted_conflict', mergedChecksMinutes: 1, speculativeDepth: 3 },
+      ],
+    })).toMatchObject({ nextDepth: 1, reason: 'churn_rate_above_50pct' });
+    expect(evaluateDepthController({
+      ...makeState({ configuredMaxDepth: 3, shadowOnly: false, sampleFloor: 1, wastedComputeCapRatio: 10 }),
+      effectiveDepth: 3,
+      rollingWindow: [
+        { seq: 1, pr: 1, kind: 'landed', mergedChecksMinutes: 10, speculativeDepth: 3 },
+        { seq: 2, pr: 2, kind: 'landed', mergedChecksMinutes: 10, speculativeDepth: 3 },
+        { seq: 3, pr: 3, kind: 'landed', mergedChecksMinutes: 10, speculativeDepth: 3 },
+        { seq: 4, pr: 4, kind: 'invalidated_churn', mergedChecksMinutes: 1, speculativeDepth: 3 },
+        { seq: 5, pr: 5, kind: 'evicted_failed', mergedChecksMinutes: 1, speculativeDepth: 3 },
+      ],
+    })).toMatchObject({ nextDepth: 2, reason: 'churn_rate_above_35pct' });
+    const unmatched = evaluateCostAndFactorialAttribution([
+      { prNumber: 1, prSideRunnerMin: 100, postMergePushRunnerMin: 10, ciReuseHitOnMasterPush: true, flakeRegime: 'existing_flake', arm: 'depth2', latencyMinutes: 5 },
+    ]);
+    expect(unmatched.byFlakeRegime.existing_flake.status).toBe('missing_matched_serial');
+    expect(unmatched.withinEndToEndCeiling).toBe(false);
   });
 });
 

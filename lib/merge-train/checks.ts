@@ -37,6 +37,7 @@ function findBracketEnd(pat: string, start: number): number {
   if (end < m && (pat[end] === '!' || pat[end] === '^')) end += 1;
   if (end < m && pat[end] === ']') end += 1;
   while (end < m && pat[end] !== ']') {
+    if (pat[end] === '\\' && end + 1 < m) { end += 2; continue; }
     if (pat[end] === '[' && end + 1 < m && (pat[end + 1] === ':' || pat[end + 1] === '.' || pat[end + 1] === '=')) {
       const closeSeq = pat[end + 1] + ']';
       const innerEnd = pat.indexOf(closeSeq, end + 2);
@@ -47,91 +48,127 @@ function findBracketEnd(pat: string, start: number): number {
   return end;
 }
 
+function readBracketAtom(body: string, idx: number): { readonly ch: string; readonly next: number } | null {
+  if (idx >= body.length) return null;
+  if (body[idx] === '\\') return idx + 1 < body.length ? { ch: body[idx + 1], next: idx + 2 } : null;
+  return { ch: body[idx], next: idx + 1 };
+}
+
 function matchBracketBody(body: string, c: string): boolean {
   let hit = false;
-  for (let bi = 0; bi < body.length; bi++) {
+  let bi = 0;
+  while (bi < body.length) {
     if (body[bi] === '[' && bi + 1 < body.length && body[bi + 1] === ':') {
       const innerEnd = body.indexOf(':]', bi + 2);
       if (innerEnd !== -1) {
         const className = body.slice(bi + 2, innerEnd);
         const re = Object.prototype.hasOwnProperty.call(POSIX_CLASSES, className) ? POSIX_CLASSES[className] : undefined;
         if (re && re.test(c)) hit = true;
-        bi = innerEnd + 1;
+        bi = innerEnd + 2;
         continue;
       }
     }
-    if (bi + 2 < body.length && body[bi + 1] === '-') { if (c >= body[bi] && c <= body[bi + 2]) hit = true; bi += 2; }
-    else if (c === body[bi]) hit = true;
+    const lo = readBracketAtom(body, bi);
+    if (!lo) break;
+    bi = lo.next;
+    if (c === lo.ch) hit = true;
+    if (bi < body.length && body[bi] === '-' && bi + 1 < body.length) {
+      const hi = readBracketAtom(body, bi + 1);
+      if (hi) {
+        if (c >= lo.ch && c <= hi.ch) hit = true;
+        bi = hi.next;
+        continue;
+      }
+    }
   }
   return hit;
 }
 
-/** Linear-time O(N*M) wildcard matcher for a single path segment (*, ?, [...], POSIX [:class:], escapes). */
-function matchSegmentGlob(seg: string, pat: string): boolean {
-  const n = seg.length, m = pat.length;
-  const dp: boolean[] = Array(n + 1).fill(false);
-  dp[0] = true;
+/** Linear-space O(N*M) Git wildmatch(WM_PATHNAME) matcher over full canonical paths. */
+function wildmatchPathname(text: string, pat: string): boolean {
+  const n = text.length, m = pat.length;
+  let dp = new Uint8Array(n + 1);
+  dp[0] = 1;
   let pi = 0;
   while (pi < m) {
     const ch = pat[pi];
-    if (ch === '*') { for (let si = 1; si <= n; si++) dp[si] = dp[si] || dp[si - 1]; pi += 1; continue; }
-    const next = Array<boolean>(n + 1).fill(false);
-    if (ch === '?') { for (let si = 1; si <= n; si++) next[si] = dp[si - 1]; pi += 1; }
-    else if (ch === '[') {
-      const end = findBracketEnd(pat, pi);
-      if (end >= m) { for (let si = 1; si <= n; si++) next[si] = dp[si - 1] && seg[si - 1] === '['; pi += 1; }
-      else {
-        const negated = pat[pi + 1] === '!' || pat[pi + 1] === '^';
-        const body = pat.slice(pi + (negated ? 2 : 1), end);
-        for (let si = 1; si <= n; si++) {
-          if (!dp[si - 1]) continue;
-          const hit = matchBracketBody(body, seg[si - 1]);
-          if (negated ? !hit : hit) next[si] = true;
-        }
-        pi = end + 1;
+    if (ch === '*') {
+      let endStar = pi;
+      while (endStar < m && pat[endStar] === '*') endStar += 1;
+      const isDouble = endStar - pi >= 2;
+      if (isDouble && endStar === m) {
+        for (let ti = 0; ti <= n; ti++) if (dp[ti]) return true;
+        return false;
       }
+      if (isDouble && pat[endStar] === '/') {
+        const next = new Uint8Array(n + 1);
+        let seen = false;
+        for (let ti = 0; ti <= n; ti++) {
+          if (dp[ti]) { next[ti] = 1; seen = true; }
+          if (seen && ti < n && text[ti] === '/') next[ti + 1] = 1;
+        }
+        dp = next;
+        pi = endStar + 1;
+        continue;
+      }
+      for (let ti = 1; ti <= n; ti++) if (text[ti - 1] !== '/' && dp[ti - 1]) dp[ti] = 1;
+      pi = endStar;
+      continue;
+    }
+    const next = new Uint8Array(n + 1);
+    if (ch === '?') {
+      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] !== '/') next[ti] = 1;
+      pi += 1;
+    } else if (ch === '[') {
+      const end = findBracketEnd(pat, pi);
+      if (end >= m) return false;
+      const negated = pat[pi + 1] === '!' || pat[pi + 1] === '^';
+      const body = pat.slice(pi + (negated ? 2 : 1), end);
+      for (let ti = 1; ti <= n; ti++) {
+        if (!dp[ti - 1] || text[ti - 1] === '/') continue;
+        const hit = matchBracketBody(body, text[ti - 1]);
+        if (negated ? !hit : hit) next[ti] = 1;
+      }
+      pi = end + 1;
+    } else if (ch === '\\') {
+      if (pi + 1 >= m) return false;
+      const lit = pat[pi + 1];
+      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] === lit) next[ti] = 1;
+      pi += 2;
     } else {
-      const lit = ch === '\\' && pi + 1 < m ? pat[++pi] : ch;
-      for (let si = 1; si <= n; si++) next[si] = dp[si - 1] && seg[si - 1] === lit;
+      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] === ch) next[ti] = 1;
       pi += 1;
     }
-    for (let si = 0; si <= n; si++) dp[si] = next[si];
+    dp = next;
   }
-  return dp[n];
+  return dp[n] === 1;
+}
+
+function normalizeGitPathspec(rawPattern: string): { readonly pat: string; readonly requireDir: boolean } | null {
+  const raw = rawPattern.trim().replace(/^:\(glob\)/, '');
+  if (!raw || raw.startsWith('/') || raw.includes('\0')) return null;
+  const rawSegs = raw.split('/');
+  const lastRaw = rawSegs[rawSegs.length - 1];
+  const requireDir = lastRaw === '' || lastRaw === '.';
+  const segs: string[] = [];
+  for (const s of rawSegs) {
+    if (s === '' || s === '.') continue;
+    if (s === '..') return null;
+    segs.push(s);
+  }
+  return { pat: segs.join('/'), requireDir };
 }
 
 /** Matches a canonical path against a git :(glob) pathspec matching lib/squash-message.ts landMethod(). */
 export function matchGitGlobPathspec(filePath: string, rawPattern: string): boolean {
   const cleanFile = filePath.replace(/^\.\//, '');
   if (!isCanonicalRepoPath(cleanFile)) return false;
-  const pat = rawPattern.trim().replace(/^:\(glob\)/, '').replace(/^\.\//, '');
-  if (!pat) return false;
-  if (!/[*?[\]]/.test(pat)) {
-    if (pat.endsWith('/')) { const dir = pat.slice(0, -1); return dir.length > 0 && cleanFile.startsWith(`${dir}/`); }
-    return cleanFile === pat || cleanFile.startsWith(`${pat}/`);
-  }
-  if (pat.endsWith('/')) return false;
-  const fileSegs = cleanFile.split('/');
-  const patSegs = pat.split('/').filter((s, idx, arr) => s.length > 0 || idx === arr.length - 1);
-  if (patSegs.length === 0) return false;
-  const n = fileSegs.length;
-  const dp: boolean[] = Array(n + 1).fill(false);
-  dp[0] = true;
-  for (let pi = 0; pi < patSegs.length; pi++) {
-    const pSeg = patSegs[pi];
-    if (pSeg === '**') {
-      if (pi === patSegs.length - 1 && patSegs.length > 1) {
-        const next = Array<boolean>(n + 1).fill(false);
-        for (let fi = 1; fi <= n; fi++) next[fi] = dp[fi - 1] || next[fi - 1];
-        for (let fi = 0; fi <= n; fi++) dp[fi] = next[fi];
-      } else for (let fi = 1; fi <= n; fi++) dp[fi] = dp[fi] || dp[fi - 1];
-      continue;
-    }
-    const next = Array<boolean>(n + 1).fill(false);
-    for (let fi = 1; fi <= n; fi++) if (dp[fi - 1] && matchSegmentGlob(fileSegs[fi - 1], pSeg)) next[fi] = true;
-    for (let fi = 0; fi <= n; fi++) dp[fi] = next[fi];
-  }
-  return dp[n];
+  const norm = normalizeGitPathspec(rawPattern);
+  if (!norm) return false;
+  if (norm.pat === '') return true;
+  if (cleanFile.startsWith(`${norm.pat}/`)) return true;
+  if (!norm.requireDir && cleanFile === norm.pat) return true;
+  return wildmatchPathname(cleanFile, norm.requireDir ? `${norm.pat}/` : norm.pat);
 }
 
 /** Returns the first touched file matching any configured land.merge_commit_paths pathspec. */
@@ -175,14 +212,15 @@ export function validateFreezeRecord(
   const main = r.main as Record<string, unknown> | undefined;
   if (!main || typeof main !== 'object' || Array.isArray(main) || !isValidNonZeroSha40(main.sha)) return { ok: false, cause: 'freeze_record main.sha invalid' };
   if (main.tree !== undefined && !isValidNonZeroSha40(main.tree)) return { ok: false, cause: 'freeze_record main.tree invalid' };
-  if (r.created_at !== undefined && !isStrictUtcIso(r.created_at)) return { ok: false, cause: 'freeze_record created_at invalid' };
-  if (r.updated_at !== undefined && !isStrictUtcIso(r.updated_at)) return { ok: false, cause: 'freeze_record updated_at invalid' };
+  if (!isStrictUtcIso(r.created_at)) return { ok: false, cause: 'freeze_record created_at missing or invalid' };
+  if (!isStrictUtcIso(r.updated_at)) return { ok: false, cause: 'freeze_record updated_at missing or invalid' };
+  if (Date.parse(r.updated_at) < Date.parse(r.created_at)) return { ok: false, cause: 'freeze_record updated_at precedes created_at' };
   if (!('cleared_at' in r)) return { ok: false, cause: 'freeze_record cleared_at missing (fail closed)' };
   if (r.cleared_at === null) return { ok: true, active: true, record: raw as SharedFreezeRecord };
   if (!isStrictUtcIso(r.cleared_at)) {
     return { ok: false, cause: 'freeze_record cleared_at must be null or a valid UTC ISO-8601 timestamp string' };
   }
-  if (typeof r.created_at === 'string' && Date.parse(r.cleared_at) < Date.parse(r.created_at)) {
+  if (Date.parse(r.cleared_at) < Date.parse(r.created_at)) {
     return { ok: false, cause: 'freeze_record cleared_at precedes created_at' };
   }
   if (typeof r.cleared_by !== 'string' || !r.cleared_by.trim()) return { ok: false, cause: 'freeze_record cleared_by required when cleared_at is set' };
@@ -331,6 +369,10 @@ export function isEligibleForTrainSlot(
 export function evaluateAdmission(pr: PullRequestCandidate, state: TrainState, activePrefixFiles: readonly string[]): AdmissionResult {
   const policy = state.policy;
   const deny = (mode: 'refused' | 'serial_fallback', code: TrainErrorCode, reason: string): AdmissionResult => ({ admitted: false, mode, code, reason });
+  if (isTrainFrozen(state)) return deny('refused', 'TRAIN_LOCK_FROZEN', 'train_frozen');
+  if (state.identityUncertain !== false) return deny('serial_fallback', 'TRAIN_IDENTITY_UNCERTAIN', 'identity_uncertain');
+  if (state.halted !== false) return deny('refused', 'TRAIN_ADMISSION_REFUSED', 'train_halted');
+  if (state.config.trainEnabled !== true) return deny('serial_fallback', 'TRAIN_ADMISSION_REFUSED', 'train_disabled');
   const elig = isEligibleForTrainSlot(pr, policy);
   if (!elig.eligible) return deny('refused', elig.code!, elig.reason!);
   if (!isValidSha256Hex(state.currentWorkflowEnvDigest) || !isValidSha256Hex(pr.workflowEnvDigest)) return deny('refused', 'TRAIN_BINDING_MISMATCH', 'workflow_env_digest_invalid');
@@ -365,6 +407,10 @@ export function validateLiveCandidateAdmission(
   pr: number, live: PullRequestCandidate, state: TrainState, liveIsRelease: boolean, liveWorkflowEnvDigest?: string,
 ): string | null {
   const policy = state.policy;
+  if (isTrainFrozen(state)) return 'live_candidate_train_frozen';
+  if (state.identityUncertain !== false) return 'live_candidate_identity_uncertain';
+  if (state.halted !== false) return 'live_candidate_train_halted';
+  if (state.config.trainEnabled !== true) return 'live_candidate_train_disabled';
   if (!Number.isInteger(pr) || pr <= 0) return 'live_candidate_invalid_pr_number';
   if (!live || live.pr !== pr) return `live_candidate_pr_mismatch:${live?.pr}!=${pr}`;
   const elig = isEligibleForTrainSlot(live, policy);

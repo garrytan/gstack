@@ -56,8 +56,8 @@ const BARE_GITHUB_SLUG_RE = /^([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/*$
 /** Normalizes GitHub and non-GitHub remote URLs matching crew/lib/ship-queue-train-record.ts:normalizeRemoteUrl. */
 export function normalizeRepoRemoteUrl(repoOrUrl: string): string {
   const raw = repoOrUrl.trim();
-  const stripped = raw.replace(/^([a-z+]+:\/\/)[^/?#]+@/i, '$1');
-  const urlMatch = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/*$/i.exec(stripped);
+  const stripped = raw.replace(/^([a-z+]+:\/\/)[^/?#\\]+@/i, '$1');
+  const urlMatch = /^(?:[a-z+]+:\/\/)?(?:[^@/?#\\]+@)?([^/:?#\\]+)(?::\d+)?[:/]+([^/?#\\]+)\/([^/?#\\]+?)(?:\.git)?\/*$/i.exec(stripped);
   if (urlMatch && GITHUB_HOSTS.has(urlMatch[1].toLowerCase())) {
     return `https://github.com/${urlMatch[2].toLowerCase()}/${urlMatch[3].toLowerCase()}`;
   }
@@ -152,14 +152,14 @@ function moreRecentBadStart(prev: CheckStatusRecord | undefined, next: CheckStat
 function selectGroupWinner(recs: readonly CheckStatusRecord[]): CheckStatusRecord | undefined {
   let withId: CheckStatusRecord | undefined, withStart: CheckStatusRecord | undefined;
   let latestBadAnonStart: CheckStatusRecord | undefined, latestBadIdStart: CheckStatusRecord | undefined;
-  let latestBadIdEndOnly: CheckStatusRecord | undefined;
+  let latestBadIdOther: CheckStatusRecord | undefined;
   let other: CheckStatusRecord | undefined, blockingOther: CheckStatusRecord | undefined;
   for (const c of recs) {
     if (finiteNum(c.checkRunId) !== null) {
       if (!withId || isNewerCheckRun(withId, c)) withId = c;
       if (c.conclusion !== 'success') {
         if (finiteNum(c.startedAtMs) !== null) latestBadIdStart = moreRecentBadStart(latestBadIdStart, c);
-        else if (finiteNum(c.completedAtMs) !== null) latestBadIdEndOnly = moreConstrainingOtherFailure(latestBadIdEndOnly, c);
+        else latestBadIdOther = moreConstrainingOtherFailure(latestBadIdOther, c);
       }
     } else if (finiteNum(c.startedAtMs) !== null) {
       if (!withStart || isNewerCheckRun(withStart, c)) withStart = c;
@@ -174,7 +174,7 @@ function selectGroupWinner(recs: readonly CheckStatusRecord[]): CheckStatusRecor
     if (blockingOther && !isProvenNewerThanFailure(withId, blockingOther)) return blockingOther;
     if (latestBadAnonStart && !isProvenNewerThanFailure(withId, latestBadAnonStart)) return latestBadAnonStart;
     if (latestBadIdStart && !isProvenNewerThanFailure(withId, latestBadIdStart)) return latestBadIdStart;
-    if (latestBadIdEndOnly && !isProvenNewerThanFailure(withId, latestBadIdEndOnly)) return latestBadIdEndOnly;
+    if (latestBadIdOther && !isProvenNewerThanFailure(withId, latestBadIdOther)) return latestBadIdOther;
     return withId;
   }
   if (withStart) {
