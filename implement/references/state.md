@@ -87,6 +87,10 @@ is written **and validates**.
   only when `slop-scan` actually ran and returned valid output with zero findings
   on the changed files. A gate role the project genuinely lacks is `n/a` with the
   reason, recorded in every receipt — never silent, never a vacuous pass.
+- `red_commit` is the committed frozen-test state: its tree contains the test
+  file(s), no implementation, and fails. `green_commit` is the implementation
+  commit. The two commits are the task's unit — one combined commit cannot
+  satisfy both fields, so never fold them.
 - `verified` stays `null` until the receipt verifier re-checks it; it then records
   `pass` or the finding.
 

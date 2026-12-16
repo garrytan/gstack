@@ -72,6 +72,12 @@ does not validate blocks the run like a red gate (hard rule 4).
    `pass` or `n/a` with the reason; `negative_control` with `recipe`,
    `red_confirmed: true`, `restored: true`.
 3. **The shas exist** — `git cat-file -e <sha>` for each recorded commit.
+4. **The red commit carries the tests** — `git ls-tree <red_commit> -- <test
+   file>` lists the frozen test file(s), and the implementation is not in it
+   (`git diff --stat <red_commit> <green_commit>` shows implementation, not
+   tests, changing). A red sha whose tree lacks the tests — the combined
+   single-commit pattern — fails validation: the red phase must be
+   checkout-able and failing on its own.
 
 A receipt that drifts from this contract (renamed fields, prose where a result
 belongs) fails validation — fix the receipt, do not relax the check.

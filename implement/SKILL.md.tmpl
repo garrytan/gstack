@@ -95,7 +95,10 @@ task; do not reorder or skip one.
 1. **SPEC — freeze the test (RED).** From the task's acceptance criteria, write the
    failing test **and** a negative-control mutation recipe ("perturb the contract so
    behavior Y breaks" — implementation-agnostic, since the spec phase never sees the
-   code). Watch the test fail. The test file is now frozen: the test-edit gate is on.
+   code). Watch the test fail, then **commit the frozen tests as the RED commit** —
+   the failing state must be git-verifiable (`git checkout <red>` + the test command
+   fails there). A later SPEC correction amends this commit, noted in the receipt.
+   The test file is now frozen: the test-edit gate is on.
 2. **IMPL — green + gates.** Implement until the test passes. Then run the
    deterministic gates below. A gate failure sends you back to fix **code**, never
    the test. **Green means every frozen test passes** — a frozen test failing
@@ -105,10 +108,14 @@ task; do not reorder or skip one.
    confirm the frozen test goes RED, restore to green. Record the red-confirmation in
    the receipt. A test that stays green under mutation is a rubber stamp — fix it in
    the SPEC phase, the only place tests change.
-4. **COMMIT — atomic + receipt.** Craft check (does it belong here: closest-analog
-   naming, single responsibility, no smell; a task that adds an abstraction records
-   a one-line complexity note — the simpler alternative it beat — in its receipt),
-   then one atomic commit. Write the receipt and **validate it** (parses; required
+4. **COMMIT — green + receipt.** Craft check (does it belong here: closest-analog
+   naming, single responsibility, no smell, **no stray files** — the commit's file
+   list stays inside the task's declared scope; a task that adds an abstraction
+   records a one-line complexity note — the simpler alternative it beat — in its
+   receipt), then the **GREEN commit**: atomic and task-scoped, implementation —
+   the frozen tests already live in the RED commit; the two commits are the
+   task's unit, never one combined commit. Write the receipt (`red_commit` = the
+   SPEC commit, `green_commit` = this one) and **validate it** (parses; required
    fields per `sections/validation.md`) — an invalid receipt blocks the next task.
    Tick the task in `tasks.json`, append a line to `run-log.md`.
 
@@ -160,24 +167,30 @@ orchestration is a later phase; v1 writes state a future session can read.
 
 ## Run reporting (phases and results)
 
-The run reports itself in two phases. Each phase ends with a **Result** line
-tallied from evidence — receipts, `git log`, the test runner — never from the
-plan's intent.
+The run reports itself in two phases. **Announce each phase by name — the
+headline is part of the contract, never just the result** — and close it with
+a **Result** line tallied from evidence (receipts, `git log`, the test
+runner), never from the plan's intent.
 
 **Phase 1 — task generation.** Decompose, plan-lint, the decomposition gate,
-then:
+then announce:
 
+> **Phase 1 — task generation**
 > Result: N tasks generated for implementation — M acceptance criteria total,
 > K bounced back to the plan (named, each with its sharpening question).
+> Excluded from the automated run: each excluded task with its reason (omit
+> the line when none).
 
-**Phase 2 — task implementation.** The per-task cycle; every task emits its
-rhythm as it runs, so the RED/GREEN loop is visible without opening a receipt:
+**Phase 2 — task implementation.** Announce the phase, then run the per-task
+cycle; every task emits its rhythm as it runs, so the RED/GREEN loop is
+visible without opening a receipt:
 
+> **Phase 2 — task implementation**
 > T1 SPEC: <test file> frozen (<x> tests) — RED observed (<failing> failing,
-> <guards> guard)
+> <guards> guard) — red commit <sha>
 > T1 IMPL: GREEN (<passed>/<total>) · T1 CONTROL: mutation → RED confirmed →
 > restored
-> T1 COMMIT: <sha> — receipt validated
+> T1 COMMIT: green commit <sha> — receipt validated
 
 The run's final line is the honest tally. Before stating it, verify each
 receipt's shas exist and run the test suite once more:
