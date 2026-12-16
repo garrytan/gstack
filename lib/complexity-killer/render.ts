@@ -197,6 +197,18 @@ function sanitizeCandidateForPublic(c: Candidate, repoRoot: string): Candidate {
     ...c,
     id: s(c.id),
     title: s(c.title),
+    ...(c.original_failure_context ? { original_failure_context: s(c.original_failure_context) } : {}),
+    ...(c.fence_axes
+      ? {
+          fence_axes: {
+            worst_credible_harm: s(c.fence_axes.worst_credible_harm),
+            observed_frequency: s(c.fence_axes.observed_frequency),
+            downstream_detection: s(c.fence_axes.downstream_detection),
+            reversibility: s(c.fence_axes.reversibility),
+            recurring_cost_of_prevention: s(c.fence_axes.recurring_cost_of_prevention),
+          },
+        }
+      : {}),
     cost: { ...c.cost, summary: s(c.cost.summary) },
     harm: { ...c.harm, summary: s(c.harm.summary), backstops: c.harm.backstops.map(s) },
     action: {
@@ -233,22 +245,26 @@ export function sanitizeReportForPublic(report: ComplexityKillerReport): Complex
 }
 
 function renderCandidateBlock(c: Candidate, indexLabel: string, markdown: boolean): string[] {
-  const h = markdown ? '### ' + indexLabel + '. ' + oneLine(c.title) : indexLabel + '. ' + oneLine(c.title);
+  const dispBadge = c.fence_disposition ?? (c.bucket === 'protected' ? 'KEEP' : c.bucket === 'safe_to_simplify' ? (c.action.disposition === 'remove' ? 'REMOVE' : 'NARROW') : 'UNKNOWN');
+  const h = markdown ? '### [' + dispBadge + '] ' + indexLabel + '. ' + oneLine(c.title) : '[' + dispBadge + '] ' + indexLabel + '. ' + oneLine(c.title);
   const b = (k: string) => (markdown ? '- **' + k + ':** ' : '   - ' + k + ': ');
   const backstopText = c.harm.backstops.length > 0 ? c.harm.backstops.map(oneLine).join('; ') : 'none verified';
   const savingsTag = c.cost.savings_kind && c.cost.savings_kind !== 'none' ? ' / ' + c.cost.savings_kind : '';
-  const actionText = c.action.disposition + ' — ' + oneLine(c.action.target) + ' (' + oneLine(c.action.recipe) + ')'
+  const freqText = c.fence_axes ? oneLine(c.fence_axes.observed_frequency) : 'unknown';
+  const origText = c.original_failure_context ? ' | Original failure history: ' + oneLine(c.original_failure_context) : '';
+  const actionText = dispBadge + ' (' + c.action.disposition + ') — ' + oneLine(c.action.target) + ' (' + oneLine(c.action.recipe) + ')'
     + (c.action.lock_reason ? ' [' + oneLine(c.action.lock_reason) + ']' : '');
-  const revText = 'Check (' + c.reversal.check_provenance + '): ' + oneLine(c.reversal.focused_check)
+  const revText = (c.fence_axes ? oneLine(c.fence_axes.reversibility.split(' — ')[0]!) + ' | ' : '')
+    + 'Check (' + c.reversal.check_provenance + '): ' + oneLine(c.reversal.focused_check)
     + ' | Pre-commit undo: ' + oneLine(c.reversal.pre_commit_rollback)
     + ' | Post-commit undo: ' + oneLine(c.reversal.post_commit_rollback)
     + (c.reversal.branch_protection_note ? ' | Note: ' + oneLine(c.reversal.branch_protection_note) : '');
   return [
     h,
-    b('1. What costs money or time') + '[' + c.cost.provenance + savingsTag + '] ' + oneLine(c.cost.summary),
-    b('2. What harm it uniquely prevents') + '[' + c.harm.tier + ' / ' + c.harm.failure_class + ' / catch=' + c.harm.catch_signal + '] ' + oneLine(c.harm.summary) + ' Backstops: ' + backstopText + '.',
-    b('3. What can be removed safely') + actionText,
-    b('4. How to reverse the change') + revText,
+    b('1. What costs money or time (recurring cost)') + '[' + c.cost.provenance + savingsTag + '] ' + oneLine(c.cost.summary),
+    b('2. What harm it uniquely prevents (harm · frequency · downstream)') + '[' + c.harm.tier + ' / ' + c.harm.failure_class + ' / catch=' + c.harm.catch_signal + '] ' + oneLine(c.harm.summary) + ' | Observed frequency: ' + freqText + ' | Downstream detection: ' + backstopText + origText + '.',
+    b('3. What can be removed safely (Chesterton\'s Fence)') + actionText,
+    b('4. How to reverse the change (reversibility)') + revText,
   ];
 }
 
@@ -257,7 +273,9 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   const srcBanner = report.data_sources
     .map((s) => s.name + '=' + s.status + (s.reason ? '(' + oneLine(s.reason) + ')' : ''))
     .join(', ');
+  const ft = report.fence_totals ?? { KEEP: report.totals.protected, NARROW: 0, REMOVE: 0, UNKNOWN: report.totals.needs_evidence };
   lines.push(markdown ? '# Complexity Killer Audit' : 'Complexity Killer Audit');
+  lines.push('Chesterton\'s Fence dispositions (read-only; all 4 first-class): KEEP=' + ft.KEEP + ' | NARROW=' + ft.NARROW + ' | REMOVE=' + ft.REMOVE + ' | UNKNOWN=' + ft.UNKNOWN);
   lines.push('Data sources: ' + srcBanner);
   const unlocks = report.data_sources.filter((s) => s.unlockHint).map((s) => oneLine(s.unlockHint!));
   if (unlocks.length > 0) lines.push('Unlock full history: ' + unlocks.join(' | '));
@@ -278,9 +296,9 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   lines.push('');
 
   const sections: Array<{ heading: string; list: Candidate[] }> = [
-    { heading: 'Safe to Simplify Now (' + report.totals.safe_to_simplify + ')', list: report.buckets.safe_to_simplify },
-    { heading: 'Needs Evidence First — unknown / locked (' + report.totals.needs_evidence + ')', list: report.buckets.needs_evidence },
-    { heading: 'Protected Guards — keep protected (' + report.totals.protected + ')', list: report.buckets.protected },
+    { heading: 'Protected Guards — KEEP (' + report.totals.protected + ')', list: report.buckets.protected },
+    { heading: 'Actionable Simplifications — NARROW / REMOVE (' + report.totals.safe_to_simplify + ')', list: report.buckets.safe_to_simplify },
+    { heading: 'Hold in Place — UNKNOWN / Needs Evidence (' + report.totals.needs_evidence + ')', list: report.buckets.needs_evidence },
   ];
   for (const sec of sections) {
     lines.push(markdown ? '## ' + sec.heading : sec.heading);
@@ -295,8 +313,11 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   }
 
   lines.push(
-    'COMPLEXITY_KILLER: safe=' + report.totals.safe_to_simplify
-    + ' unknown=' + report.totals.needs_evidence
+    'COMPLEXITY_KILLER: keep=' + ft.KEEP
+    + ' narrow=' + ft.NARROW
+    + ' remove=' + ft.REMOVE
+    + ' unknown=' + ft.UNKNOWN
+    + ' safe=' + report.totals.safe_to_simplify
     + ' protected=' + report.totals.protected
     + ' mode=' + report.mode
     + ' coverage=' + report.coverage,
@@ -337,14 +358,16 @@ function recordCrashWithEnv(
   env?: Record<string, string | undefined>,
 ): ReturnType<typeof recordRedactedCrash> {
   if (!env) return recordRedactedCrash(err, cwd);
-  const keys = ['GSTACK_STATE_ROOT', 'GSTACK_HOME', 'GSTACK_STATE_DIR', 'CLAUDE_PLUGIN_DATA'] as const;
+  const keys = [
+    'GSTACK_STATE_ROOT', 'GSTACK_HOME', 'GSTACK_STATE_DIR', 'CLAUDE_PLUGIN_DATA',
+    'CLAUDE_PLUGIN_ROOT', 'GSTACK_PROJECT_SLUG', 'HOME', 'USERPROFILE',
+  ] as const;
   const saved: Record<string, string | undefined> = {};
   for (const k of keys) {
     saved[k] = process.env[k];
-    if (k in env) {
-      if (env[k] === undefined) delete process.env[k];
-      else process.env[k] = env[k];
-    }
+    const next = env[k];
+    if (next === undefined) delete process.env[k];
+    else process.env[k] = next;
   }
   try {
     return recordRedactedCrash(err, cwd);
@@ -452,7 +475,7 @@ export async function complexityKillerMain(
       emitError(mapped, jsonMode, io, { publicSafe, repoRoot });
       return mapped.exitCode;
     }
-    const crash = recordCrashWithEnv(err, io.cwd(), io.env);
+    const crash = recordCrashWithEnv(err, repoRoot, io.env);
     const msg = 'incident_id=' + crash.incidentId
       + (crash.stateRelativePath ? ' (redacted trace at ' + crash.stateRelativePath + ')' : '')
       + ' — ' + crash.fallbackSummary;

@@ -591,7 +591,9 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
       expect(rep.buckets.safe_to_simplify.some((c: any) => c.action.target.includes('release-cut.yml'))).toBe(false);
       expect(rep.buckets.protected.some((c: any) => c.action.target.includes('release-cut.yml'))).toBe(true);
       const lintCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.action.target.includes('lint-fetch.yml'));
-      if (lintCi10) expect(lintCi10.cost.savings_kind).toBe('cache_effect');
+      expect(lintCi10).toBeDefined();
+      expect(lintCi10.fence_disposition).toBe('NARROW');
+      expect(lintCi10.cost.savings_kind).toBe('cache_effect');
     });
   });
 
@@ -635,7 +637,9 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
     const rep = JSON.parse(run.out());
     expect(rep.buckets.safe_to_simplify.some((c: any) => c.id.includes('DUPLICATE_HOST_PROSE'))).toBe(false);
     const dupHost = rep.buckets.needs_evidence.find((c: any) => c.id.includes('DUPLICATE_HOST_PROSE'));
-    if (dupHost) expect(dupHost.action.disposition).toBe('keep_unknown');
+    expect(dupHost).toBeDefined();
+    expect(dupHost.action.disposition).toBe('keep_unknown');
+    expect(dupHost.fence_disposition).toBe('UNKNOWN');
   });
 
   test('remote --live --repo uses remote sources without mixing local files and surfaces live-only telemetry', async () => {
@@ -746,6 +750,263 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
     const crashJson = JSON.parse(crashIo.err());
     expect(crashJson.code).toBe('COMPLEXITY_KILLER_INTERNAL');
     expect(typeof crashJson.verbose_stack).toBe('string');
+  });
+});
+
+describe('FENCE-282926 4 outcomes, opaque workflow UNKNOWN lock, job-equiv & Pass 2 security regressions', () => {
+  test('FENCE-282926: demonstrates all 4 first-class outcomes (KEEP, REMOVE, NARROW, UNKNOWN) with 5 axes & zero invented rates', async () => {
+    const repo = makeTempDir('ck-fence-4-');
+    // (a) Rare severe -> KEEP (unique secret/OIDC guard, even with 0 recent catches)
+    writeFile(repo, '.github/workflows/secret-scan.yml', [
+      'name: Secret Scan Guard',
+      'on: [pull_request]',
+      'permissions:',
+      '# column-0 comment inside top-level permissions must not drop id-token: write',
+      '  id-token: write',
+      'jobs:',
+      '  gitleaks:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: gitleaks detect --no-git',
+    ].join('\n'));
+
+    // (b) Rare cosmetic with later catch -> REMOVE (duplicate formatting check covered by canonical lint-a.yml)
+    const fmtWorkflow = [
+      'name: Prettier Formatting',
+      'on: [pull_request]',
+      'jobs:',
+      '  fmt:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: prettier --check .',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/fmt-canonical.yml', fmtWorkflow);
+    writeFile(repo, '.github/workflows/fmt-duplicate.yml', fmtWorkflow);
+
+    // (c) Narrow contextual case -> NARROW (proven pure-lint workflow with fetch-depth: 0 -> cache_effect + RESTATED_SCRIPTS -> deletion_only)
+    writeFile(repo, '.github/workflows/lint-narrow.yml', [
+      'name: Pure Lint Contextual',
+      'on: [pull_request]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:',
+      '          fetch-depth: 0',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    writeFile(repo, 'package.json', JSON.stringify({
+      name: 'fence-demo',
+      scripts: { test: 'bun test', build: 'bun build', lint: 'bun lint', typecheck: 'tsc --noEmit', check: 'bun check', dev: 'bun dev', fmt: 'prettier --check .' },
+    }));
+    writeFile(repo, 'AGENTS.md', [
+      '# Fence Demo Guide',
+      '- `bun run test`', '- `bun run build`', '- `bun run lint`',
+      '- `bun run typecheck`', '- `bun run check`', '- `bun run dev`', '- `bun run fmt`',
+    ].join('\n') + '\n');
+
+    // (d) Insufficient evidence / opaque workflow -> UNKNOWN (calls opaque script ./scripts/check-history.sh with fetch-depth: 0, NO Tier-1 keyword)
+    writeFile(repo, '.github/workflows/history-check.yml', [
+      'name: History Check',
+      'on: [pull_request]',
+      'jobs:',
+      '  history-check:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:',
+      '          fetch-depth: 0',
+      '      - run: ./scripts/check-history.sh',
+    ].join('\n'));
+    writeFile(repo, 'scripts/check-history.sh', '#!/bin/sh\necho checking history\n');
+
+    initGitRepo(repo, { commitDate: '2026-12-15T00:00:00Z' });
+    const runJson = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], runJson.io)).toBe(0);
+    const rep = JSON.parse(runJson.out());
+
+    // All 4 first-class fence_totals > 0
+    expect(rep.fence_totals.KEEP).toBeGreaterThanOrEqual(1);
+    expect(rep.fence_totals.REMOVE).toBeGreaterThanOrEqual(1);
+    expect(rep.fence_totals.NARROW).toBeGreaterThanOrEqual(1);
+    expect(rep.fence_totals.UNKNOWN).toBeGreaterThanOrEqual(1);
+
+    // (a) rare severe -> KEEP
+    const keepCand = rep.buckets.protected.find((c: any) => c.action.target.includes('secret-scan.yml'));
+    expect(keepCand).toBeDefined();
+    expect(keepCand.fence_disposition).toBe('KEEP');
+    expect(keepCand.action.disposition).toBe('keep_protected');
+    expect(keepCand.fence_axes.worst_credible_harm).toContain('tier1_irreversible');
+    expect(keepCand.fence_axes.observed_frequency).toContain('unknown');
+
+    // (b) rare cosmetic with later catch -> REMOVE (deletion_only), canonical fmt-canonical.yml retained
+    const removeCand = rep.buckets.safe_to_simplify.find((c: any) => c.action.target === '.github/workflows/fmt-duplicate.yml');
+    expect(removeCand).toBeDefined();
+    expect(removeCand.fence_disposition).toBe('REMOVE');
+    expect(removeCand.action.disposition).toBe('remove');
+    expect(removeCand.cost.savings_kind).toBe('deletion_only');
+    expect(rep.buckets.safe_to_simplify.some((c: any) => c.action.target === '.github/workflows/fmt-canonical.yml' && c.action.disposition === 'remove')).toBe(false);
+
+    // (c) narrow contextual -> NARROW (cache_effect for CI-10 on pure lint + deletion_only for RESTATED_SCRIPTS)
+    const narrowCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.action.target.includes('lint-narrow.yml'));
+    expect(narrowCi10).toBeDefined();
+    expect(narrowCi10.fence_disposition).toBe('NARROW');
+    expect(narrowCi10.cost.savings_kind).toBe('cache_effect');
+    const narrowProse = rep.buckets.safe_to_simplify.find((c: any) => c.id.includes('RESTATED_SCRIPTS'));
+    expect(narrowProse).toBeDefined();
+    expect(narrowProse.fence_disposition).toBe('NARROW');
+    expect(narrowProse.cost.savings_kind).toBe('deletion_only');
+
+    // (d) opaque workflow (history-check.yml) stays UNKNOWN across BOTH workflow-level AND static CI-10/CI-06/CI-14!
+    expect(rep.buckets.safe_to_simplify.some((c: any) => c.action.target.includes('history-check.yml'))).toBe(false);
+    const opaqueStatic = rep.buckets.needs_evidence.find((c: any) => c.id.startsWith('ci-static:') && c.action.target.includes('history-check.yml'));
+    const opaqueWf = rep.buckets.needs_evidence.find((c: any) => c.id === 'workflow:.github/workflows/history-check.yml');
+    expect(opaqueStatic).toBeDefined();
+    expect(opaqueStatic.fence_disposition).toBe('UNKNOWN');
+    expect(opaqueStatic.action.disposition).toBe('keep_unknown');
+    expect(opaqueWf).toBeDefined();
+    expect(opaqueWf.fence_disposition).toBe('UNKNOWN');
+    expect(opaqueWf.action.disposition).toBe('keep_unknown');
+
+    // Every candidate has all 5 Chesterton's Fence axes populated
+    for (const c of [...rep.buckets.protected, ...rep.buckets.safe_to_simplify, ...rep.buckets.needs_evidence]) {
+      expect(c.fence_axes).toBeDefined();
+      expect(typeof c.fence_axes.worst_credible_harm).toBe('string');
+      expect(typeof c.fence_axes.observed_frequency).toBe('string');
+      expect(typeof c.fence_axes.downstream_detection).toBe('string');
+      expect(typeof c.fence_axes.reversibility).toBe('string');
+      expect(typeof c.fence_axes.recurring_cost_of_prevention).toBe('string');
+    }
+
+    // Text output displays all 4 first-class outcomes clearly
+    const runTxt = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--today', '2026-12-16'], runTxt.io)).toBe(0);
+    const txt = runTxt.out();
+    expect(txt).toContain('KEEP=');
+    expect(txt).toContain('NARROW=');
+    expect(txt).toContain('REMOVE=');
+    expect(txt).toContain('UNKNOWN=');
+    expect(txt).toContain('[KEEP]');
+    expect(txt).toContain('[REMOVE]');
+    expect(txt).toContain('[NARROW]');
+    expect(txt).toContain('[UNKNOWN]');
+  });
+
+  test('job equivalence refuses backstop when needs, services, container, permissions, working-directory, step continue-on-error, negated paths, schedule cron, or compound lint commands differ', () => {
+    const baseLint = parseWorkflowYaml('.github/workflows/a-base.yml', [
+      'name: Base', 'on:', '  pull_request:', '    paths: ["**"]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4', '      - run: bun run typecheck',
+    ].join('\n'));
+    const withNeeds = parseWorkflowYaml('.github/workflows/b-needs.yml', [
+      'name: Needs', 'on:', '  pull_request:', '    paths: ["**"]',
+      'jobs:', '  lint:', '    needs: [codegen]', '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4', '      - run: bun run typecheck',
+    ].join('\n'));
+    const withWorkdir = parseWorkflowYaml('.github/workflows/c-workdir.yml', [
+      'name: Workdir', 'on:', '  pull_request:', '    paths: ["**"]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4', '      - run: bun run typecheck', '        working-directory: packages/api',
+    ].join('\n'));
+    const withContinue = parseWorkflowYaml('.github/workflows/d-continue.yml', [
+      'name: Continue', 'on:', '  pull_request:', '    paths: ["**"]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4', '      - run: bun run typecheck', '        continue-on-error: true',
+    ].join('\n'));
+    const withNegatedPaths = parseWorkflowYaml('.github/workflows/e-neg.yml', [
+      'name: Neg', 'on:', '  pull_request:', '    paths: ["**", "!packages/api/**"]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4', '      - run: bun run typecheck',
+    ].join('\n'));
+    const schedA = parseWorkflowYaml('.github/workflows/s1.yml', [
+      'name: S1', 'on:', '  schedule:', '    - cron: "0 0 1 1 *"',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    const schedB = parseWorkflowYaml('.github/workflows/s2.yml', [
+      'name: S2', 'on:', '  schedule:', '    - cron: "*/15 * * * *"',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    const compoundCmd = parseWorkflowYaml('.github/workflows/f-compound.yml', [
+      'name: Compound', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:', '      - run: bun test && eslint .',
+    ].join('\n'));
+
+    expect(detectWorkflowBackstops(withNeeds, [baseLint, withNeeds])).toEqual([]);
+    expect(detectWorkflowBackstops(withWorkdir, [baseLint, withWorkdir])).toEqual([]);
+    expect(detectWorkflowBackstops(baseLint, [withContinue, baseLint])).toEqual([]);
+    expect(detectWorkflowBackstops(baseLint, [withNegatedPaths, baseLint])).toEqual([]);
+    expect(detectWorkflowBackstops(schedB, [schedA, schedB])).toEqual([]);
+    expect(classifyWorkflowHarm(compoundCmd).tier).toBe('unknown');
+    expect(classifyWorkflowHarm(withContinue).tier).toBe('unknown');
+  });
+
+  test('deriveReadOnlySlug rejects dot-segments and untrusted .gstack-project contents, honors GSTACK_PROJECT_SLUG, and review logs filter by --days window', async () => {
+    const dir = makeTempDir('ck-slug-win-');
+    writeFile(dir, '.gstack-project', '..\n');
+    expect(deriveReadOnlySlug(dir, {})).not.toBe('..');
+    writeFile(dir, '.gstack-project', 'other-project\n');
+    expect(deriveReadOnlySlug(dir, {})).not.toBe('other-project');
+    expect(deriveReadOnlySlug(dir, { GSTACK_PROJECT_SLUG: '..' })).not.toBe('..');
+    expect(deriveReadOnlySlug(dir, { GSTACK_PROJECT_SLUG: 'Custom-Slug' })).toBe('Custom-Slug');
+
+    const stateRoot = makeTempDir('ck-win-state-');
+    writeFile(dir, 'AGENTS.md', '# Guide\n');
+    const slug = deriveReadOnlySlug(fs.realpathSync(dir), {});
+    writeFile(stateRoot, path.join('projects', slug, 'feat-reviews.jsonl'), [
+      JSON.stringify({ skill: 'review', pass: 1, status: 'stopped', issues_found: 2, timestamp: '2026-01-01T00:00:00Z' }),
+      JSON.stringify({ skill: 'review', pass: 1, status: 'stopped', issues_found: 1, timestamp: '2026-12-15T12:00:00Z' }),
+      JSON.stringify({ skill: 'review', pass: 2, status: 'clean', issues_found: 0, timestamp: Date.parse('2026-12-16T08:00:00Z') }),
+    ].join('\n') + '\n');
+    const run = makeIo(dir, { env: { GSTACK_STATE_ROOT: stateRoot } });
+    expect(await complexityKillerMain(['--root', dir, '--offline', '--days', '7', '--json', '--today', '2026-12-16'], run.io)).toBe(0);
+    const rep = JSON.parse(run.out());
+    const revCand = rep.buckets.needs_evidence.find((c: any) => c.id === 'review:local-review-churn');
+    expect(revCand).toBeDefined();
+    expect(revCand.cost.summary).toContain('2 passes');
+    expect(revCand.cost.summary).toContain('1 stopped passes');
+    expect(revCand.cost.provenance).toBe('estimated');
+    expect(revCand.cost.human_delay_minutes).toBeNull();
+  });
+
+  test('non-GitHub local origin with same owner/name isolates remote GitHub target (forceRemote) and recordCrashWithEnv honors io.env.GSTACK_HOME over process.env.GSTACK_STATE_ROOT', async () => {
+    const repo = makeTempDir('ck-gitlab-');
+    writeFile(repo, '.github/workflows/local-secret.yml', 'name: Local\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo local\n');
+    writeFile(repo, 'AGENTS.md', '# Local GitLab repo\n');
+    initGitRepo(repo, { origin: 'git@gitlab.com:acme/app.git', commitDate: '2026-12-15T00:00:00Z' });
+    const transport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/app') return { status: 200, data: { private: true, visibility: 'private', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/app/contents/') || apiPath.startsWith('repos/acme/app/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const r = makeIo(repo, { transport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--json', '--no-cache', '--today', '2026-12-16'], r.io)).toBe(0);
+    const rep = JSON.parse(r.out());
+    expect(rep.data_sources.find((s: any) => s.name === 'prose').status).toBe('skipped');
+    expect(rep.data_sources.find((s: any) => s.name === 'git').status).toBe('skipped');
+    expect(JSON.stringify(rep)).not.toContain('local-secret.yml');
+
+    // Crash isolation: io.env.GSTACK_HOME wins even when ambient process.env.GSTACK_STATE_ROOT is set
+    const sentinel = makeTempDir('ck-sentinel-');
+    const isolated = makeTempDir('ck-isolated-home-');
+    const prevSr = process.env.GSTACK_STATE_ROOT;
+    process.env.GSTACK_STATE_ROOT = sentinel;
+    try {
+      const crashIo = makeIo(repo, {
+        transport: { async getJson() { throw new Error('forced crash'); } },
+        env: { GSTACK_HOME: isolated },
+      });
+      expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--json', '--no-cache', '--today', '2026-12-16'], crashIo.io)).toBe(70);
+      expect(fs.readdirSync(sentinel)).toEqual([]);
+      expect(fs.readdirSync(isolated).length).toBeGreaterThan(0);
+    } finally {
+      if (prevSr === undefined) delete process.env.GSTACK_STATE_ROOT;
+      else process.env.GSTACK_STATE_ROOT = prevSr;
+    }
   });
 });
 

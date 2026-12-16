@@ -1,5 +1,6 @@
 /**
- * Complexity Killer analysis engine — fail-closed harm classification,
+ * Complexity Killer analysis engine — Chesterton's Fence 5-axis evaluation
+ * (KEEP / NARROW / REMOVE / UNKNOWN), fail-closed harm classification,
  * verified independent-backstop detection, strict allowlist safety locks,
  * unit-separated lexicographic ranking, and 4-field reversal recipes.
  */
@@ -16,6 +17,8 @@ import {
   type ComplexityKillerReport,
   type Disposition,
   type FailureClass,
+  type FenceAxes,
+  type FenceDisposition,
   type HarmTier,
   type LiveWorkflowCatchStats,
   type Provenance,
@@ -41,13 +44,15 @@ const ACTIONABLE_DISPOSITIONS = new Set<Disposition>([
 ]);
 
 const STRUCTURAL_ZERO_HARM_CI_IDS = new Set(['CI-04', 'CI-06', 'CI-10', 'CI-14']);
-// Only deterministic lossless prose findings qualify (heuristic 50% overlap DUPLICATE_HOST_PROSE stays needs_evidence).
+// Only deterministic lossless prose findings qualify (heuristic 50% overlap DUPLICATE_HOST_PROSE stays UNKNOWN / needs_evidence).
 const STRUCTURAL_ZERO_HARM_PROSE_CODES = new Set(['DUPLICATE_BLOCK', 'STALE_REPO_PATH', 'RESTATED_SCRIPTS']);
 const CACHE_EFFECT_CI_IDS = new Set(['CI-06', 'CI-10']);
 
 const SAFE_LINT_SETUP_ACTION_RE = /^(?:actions\/checkout|oven-sh\/setup-bun|actions\/setup-node|actions\/setup-python|actions\/cache|pnpm\/action-setup|astral-sh\/setup-uv)(?:@|$)/i;
 const TEST_JOB_RE = /\b(?:test|spec|jest|vitest|pytest|playwright|cypress|e2e|unit|shard)\b/i;
-const LINT_CMD_RE = /\b(?:eslint|biome|prettier|ruff|flake8|shellcheck|actionlint|yamllint|markdownlint|tsc\s+--noEmit|typecheck)\b/i;
+const SHELL_CHAIN_RE = /(?:&&|\|\||[;|`]|\$\(|\$\{)/;
+const PURE_LINT_LINE_RE = /^(?:(?:bun|npm|pnpm|yarn|npx|uv)\s+(?:run\s+)?)?(?:eslint|biome|prettier|ruff|flake8|shellcheck|actionlint|yamllint|markdownlint|tsc\s+--noEmit|typecheck)(?:\s|$)/i;
+const EXACT_TRIGGER_EVENTS = new Set(['schedule', 'workflow_run', 'workflow_call', 'workflow_dispatch']);
 
 const TIER1_PATTERNS: ReadonlyArray<{ re: RegExp; failureClass: FailureClass; label: string }> = [
   { re: /\b(?:gitleaks|trufflehog|gstack-redact|secret[-_ ]?scan|credential[-_ ]?scan|pii|privacy|redact|detect-secrets|talisman)\b/i, failureClass: 'secret_pii_leak', label: 'secret or privacy scanning' },
@@ -77,16 +82,20 @@ function formatPermissions(perms: unknown): string[] {
   return [];
 }
 
-function extractTopLevelPermissionsLines(rawText: string): string[] {
+function extractTopLevelBlockLines(rawText: string, keyName: string): string[] {
   const out: string[] = [];
-  let inTopPerms = false;
-  for (const line of rawText.split(/\r?\n/)) {
-    if (/^permissions\s*:/.test(line)) {
+  const clean = rawText.startsWith(String.fromCharCode(0xfeff)) ? rawText.slice(1) : rawText;
+  const keyRe = new RegExp('^["\\x27]?' + keyName + '["\\x27]?\\s*:');
+  const emptyValRe = new RegExp('^["\\x27]?' + keyName + '["\\x27]?\\s*:\\s*(?:#.*)?$');
+  let inBlock = false;
+  for (const line of clean.split(/\r?\n/)) {
+    if (keyRe.test(line)) {
       out.push(line.trim());
-      inTopPerms = /^permissions\s*:\s*(?:#.*)?$/.test(line);
-    } else if (inTopPerms) {
+      inBlock = emptyValRe.test(line);
+    } else if (inBlock) {
+      if (/^\s*(?:#.*)?$/.test(line)) continue;
       if (/^[ \t]+\S/.test(line)) out.push(line.trim());
-      else if (/^\S/.test(line)) inTopPerms = false;
+      else inBlock = false;
     }
   }
   return out;
@@ -105,11 +114,43 @@ function jobInspectionBlob(wf: ParsedWorkflow, job: WorkflowJob, topPerms: strin
   return parts.join('\n');
 }
 
-/** Fail-closed harm classification: matches Tier-1 signals across workflow/job permissions, uses, and steps; unmatched defaults to unknown. */
+function rawStepOf(job: WorkflowJob, index: number): Record<string, unknown> {
+  const rawSteps = Array.isArray(job.raw?.steps) ? job.raw.steps : [];
+  const item = rawSteps[index];
+  return item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
+}
+
+export function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
+  const jobs = Object.values(wf.jobs);
+  if (jobs.length === 0) return false;
+  let sawLintCmd = false;
+  for (const job of jobs) {
+    if (job.uses || job.continueOnError || job.steps.length === 0) return false;
+    for (const step of job.steps) {
+      const rawStep = rawStepOf(job, step.index);
+      if (rawStep['continue-on-error'] !== undefined && rawStep['continue-on-error'] !== false) return false;
+      if (step.uses) {
+        if (!SAFE_LINT_SETUP_ACTION_RE.test(step.uses.trim()) || step.run) return false;
+        continue;
+      }
+      if (!step.run) return false;
+      const lines = step.run.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+      if (lines.length === 0) return false;
+      for (const line of lines) {
+        const noComment = line.replace(/\s+#.*$/, '').trim();
+        if (!noComment || SHELL_CHAIN_RE.test(noComment) || !PURE_LINT_LINE_RE.test(noComment)) return false;
+        sawLintCmd = true;
+      }
+    }
+  }
+  return sawLintCmd;
+}
+
+/** Fail-closed harm classification: Tier-1 signals -> tier1_irreversible; proven pure-lint -> tier2_reversible; all else -> unknown. */
 export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
   const reasons: string[] = [];
   let firstClass: FailureClass = 'unproven_or_unknown';
-  const topPerms = extractTopLevelPermissionsLines(wf.rawText);
+  const topPerms = extractTopLevelBlockLines(wf.rawText, 'permissions');
   const jobList = Object.values(wf.jobs);
 
   for (const job of jobList) {
@@ -126,6 +167,13 @@ export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
     }
   }
   if (reasons.length > 0) return { tier: 'tier1_irreversible', failureClass: firstClass, reasons };
+  if (isPureLintWorkflow(wf)) {
+    return {
+      tier: 'tier2_reversible',
+      failureClass: 'flow_efficiency',
+      reasons: ['positively verified pure lint/typecheck/formatting workflow (no opaque scripts or Tier-1 guards)'],
+    };
+  }
   const hasReusable = jobList.some((j) => Boolean(j.uses));
   return {
     tier: 'unknown',
@@ -144,8 +192,8 @@ function stableJson(val: unknown): string {
   return '{' + Object.keys(rec).sort(compareAscii).map((k) => JSON.stringify(k) + ':' + stableJson(rec[k])).join(',') + '}';
 }
 
-function extractStepSignature(step: WorkflowStep): string {
-  const rawStep = step as unknown as Record<string, unknown>;
+function extractStepSignature(job: WorkflowJob, step: WorkflowStep): string {
+  const rawStep = rawStepOf(job, step.index);
   return stableJson({
     uses: step.uses ? step.uses.trim().toLowerCase() : null,
     with: step.with ?? null,
@@ -154,19 +202,29 @@ function extractStepSignature(step: WorkflowStep): string {
     env: step.env ?? null,
     continueOnError: rawStep['continue-on-error'] ?? null,
     workingDirectory: rawStep['working-directory'] ?? null,
+    shell: rawStep['shell'] ?? null,
   });
 }
 
-function extractJobSignature(job: WorkflowJob): string {
+function extractJobSignature(wf: ParsedWorkflow, job: WorkflowJob): string {
   return stableJson({
     uses: job.uses ? job.uses.trim().toLowerCase() : null,
+    needs: [...job.needs].sort(compareAscii),
     runsOn: job.runsOnRaw ?? null,
     strategy: job.strategyRaw ?? null,
     if: job.if ? job.if.trim() : null,
-    continueOnError: Boolean(job.continueOnError),
+    continueOnError: job.continueOnError ?? null,
     env: job.env ?? null,
     defaults: job.raw?.defaults ?? null,
-    steps: job.steps.map(extractStepSignature),
+    container: job.raw?.container ?? null,
+    services: job.raw?.services ?? null,
+    permissions: job.raw?.permissions ?? null,
+    with: job.raw?.with ?? null,
+    secrets: job.raw?.secrets ?? null,
+    wfEnv: extractTopLevelBlockLines(wf.rawText, 'env'),
+    wfDefaults: extractTopLevelBlockLines(wf.rawText, 'defaults'),
+    wfPerms: extractTopLevelBlockLines(wf.rawText, 'permissions'),
+    steps: job.steps.map((s) => extractStepSignature(job, s)),
   });
 }
 
@@ -178,18 +236,24 @@ function normStringList(val: unknown): string[] | null {
 }
 
 function listCovers(other: string[] | null, target: string[] | null): boolean {
+  if (other?.some((s) => s.startsWith('!')) || target?.some((s) => s.startsWith('!'))) {
+    return stableJson(other) === stableJson(target);
+  }
   if (other === null) return true;
   if (target === null) return false;
   const set = new Set(other);
   return target.every((item) => set.has(item));
 }
 
-function triggerConfigCovers(otherRaw: unknown, targetRaw: unknown): boolean {
+function triggerConfigCovers(ev: string, otherRaw: unknown, targetRaw: unknown): boolean {
+  if (EXACT_TRIGGER_EVENTS.has(ev) || Array.isArray(otherRaw) || Array.isArray(targetRaw)) {
+    return stableJson(otherRaw ?? null) === stableJson(targetRaw ?? null);
+  }
   const o = otherRaw && typeof otherRaw === 'object' ? (otherRaw as Record<string, unknown>) : {};
   const t = targetRaw && typeof targetRaw === 'object' ? (targetRaw as Record<string, unknown>) : {};
   if (!listCovers(normStringList(o.paths), normStringList(t.paths))) return false;
   if (!listCovers(normStringList(o.branches), normStringList(t.branches))) return false;
-  for (const key of ['paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'cron']) {
+  for (const key of ['paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'workflows', 'inputs', 'secrets']) {
     if (stableJson(normStringList(o[key])) !== stableJson(normStringList(t[key]))) return false;
   }
   return true;
@@ -198,12 +262,12 @@ function triggerConfigCovers(otherRaw: unknown, targetRaw: unknown): boolean {
 function workflowCoversTarget(other: ParsedWorkflow, target: ParsedWorkflow): boolean {
   if (other.file === target.file || target.triggerNames.length === 0) return false;
   for (const ev of target.triggerNames) {
-    if (!other.triggerNames.includes(ev) || !triggerConfigCovers(other.triggers?.[ev], target.triggers?.[ev])) return false;
+    if (!other.triggerNames.includes(ev) || !triggerConfigCovers(ev, other.triggers?.[ev], target.triggers?.[ev])) return false;
   }
   const targetJobs = Object.values(target.jobs);
   if (targetJobs.length === 0) return false;
-  const otherSigs = new Set(Object.values(other.jobs).map(extractJobSignature));
-  return targetJobs.every((tj) => otherSigs.has(extractJobSignature(tj)));
+  const otherSigs = new Set(Object.values(other.jobs).map((j) => extractJobSignature(other, j)));
+  return targetJobs.every((tj) => otherSigs.has(extractJobSignature(target, tj)));
 }
 
 /** Deterministic backstop rule: another active workflow covering EVERY trigger, filter, job, action, and step of target. */
@@ -217,87 +281,82 @@ export function detectWorkflowBackstops(target: ParsedWorkflow, allWorkflows: Pa
   return backstops.sort(compareAscii);
 }
 
-function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
-  const jobs = Object.values(wf.jobs);
-  if (jobs.length === 0) return false;
-  let sawLintCmd = false;
-  for (const job of jobs) {
-    if (job.uses || job.continueOnError || job.steps.length === 0) return false;
-    for (const step of job.steps) {
-      if (step.uses) {
-        if (!SAFE_LINT_SETUP_ACTION_RE.test(step.uses.trim()) || step.run) return false;
-        continue;
-      }
-      if (!step.run) return false;
-      const lines = step.run.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-      if (lines.length === 0 || !lines.every((l) => LINT_CMD_RE.test(l))) return false;
-      sawLintCmd = true;
-    }
-  }
-  return sawLintCmd;
+export function deriveFenceDisposition(c: Candidate): FenceDisposition {
+  if (c.bucket === 'protected' || c.harm.tier === 'tier1_irreversible' || c.action.disposition === 'keep_protected') return 'KEEP';
+  if (c.bucket === 'safe_to_simplify') return c.action.disposition === 'remove' ? 'REMOVE' : 'NARROW';
+  return 'UNKNOWN';
 }
 
-/** Strict allowlist safety lock: ONLY positively verified Tier-2 reversible items may emit cut dispositions. */
-export function enforceSafetyLocks(candidate: Candidate): Candidate {
+function buildFenceAxes(c: Candidate, observedFreq: string): FenceAxes {
+  const savingsTag = c.cost.savings_kind && c.cost.savings_kind !== 'none' ? ' / ' + c.cost.savings_kind : '';
+  const revClass = c.harm.tier === 'tier1_irreversible' ? 'irreversible / high blast radius' : c.harm.tier === 'tier2_reversible' ? 'reversible' : 'unknown';
+  return {
+    worst_credible_harm: c.harm.tier + ' (' + c.harm.failure_class + ') — ' + c.harm.summary,
+    observed_frequency: observedFreq,
+    downstream_detection: c.harm.backstops.length > 0 ? c.harm.backstops.join('; ') : 'none_verified (no independent downstream check proven)',
+    reversibility: revClass + ' — ' + c.reversal.pre_commit_rollback,
+    recurring_cost_of_prevention: '[' + c.cost.provenance + savingsTag + '] ' + c.cost.summary,
+  };
+}
+
+function lookupHistoryContext(ev: CollectedEvidence | null, targetPath: string): string {
+  if (!ev || ev.git.provenance !== 'measured') return 'unknown (no full git/incident history available)';
+  const cleanPath = targetPath.split(':')[0]!;
+  const commits = ev.git.recentCommitsByPath[cleanPath];
+  if (!commits || commits.length === 0) return 'unknown (no recent git commits in window for ' + cleanPath + ')';
+  return commits.slice(0, 3).join(' | ');
+}
+
+/** Strict allowlist safety lock + Chesterton's Fence disposition & 5-axis binding. */
+export function enforceSafetyLocks(candidate: Candidate, ev: CollectedEvidence | null = null, observedFreq?: string): Candidate {
+  let locked: Candidate;
   if (candidate.harm.tier === 'tier1_irreversible') {
     const backstopNote = candidate.harm.backstops.length > 0
       ? ' Overlapping backstop(s) noted for manual human verification only: ' + candidate.harm.backstops.join('; ') + '.'
       : '';
-    return {
-      ...candidate,
-      bucket: 'protected',
-      cost: { ...candidate.cost, savings_kind: 'none' },
-      action: {
-        ...candidate.action,
-        disposition: 'keep_protected',
-        recipe: 'Keep protected (unique irreversible harm guard).' + backstopNote,
-        lock_reason: 'Unique or irreversible Tier-1 protection locked by code.' + backstopNote,
-      },
+    locked = {
+      ...candidate, bucket: 'protected', cost: { ...candidate.cost, savings_kind: 'none' },
+      action: { ...candidate.action, disposition: 'keep_protected', recipe: 'KEEP protected (unique irreversible harm guard).' + backstopNote, lock_reason: 'Unique or irreversible Tier-1 protection locked by code.' + backstopNote },
     };
+  } else {
+    const allowedCut =
+      candidate.harm.tier === 'tier2_reversible'
+      && ACTIONABLE_DISPOSITIONS.has(candidate.action.disposition)
+      && (candidate.evidence_kind === 'structural_zero_harm' || candidate.action.disposition === 'delegate_test_audit' || (candidate.evidence_kind === 'measured' && candidate.harm.backstops.length > 0));
+    locked = allowedCut
+      ? { ...candidate, bucket: 'safe_to_simplify' }
+      : {
+          ...candidate, bucket: 'needs_evidence', cost: { ...candidate.cost, savings_kind: 'none' },
+          action: {
+            ...candidate.action, disposition: 'keep_unknown',
+            lock_reason: candidate.harm.tier === 'unknown'
+              ? 'Harm tier is unknown (unknown != harmless); hold in place until catch history or backstop is proven.'
+              : 'Insufficient measured history or unverified independent backstop; hold in place until evidenced.',
+          },
+        };
   }
-  const allowedCut =
-    candidate.harm.tier === 'tier2_reversible'
-    && ACTIONABLE_DISPOSITIONS.has(candidate.action.disposition)
-    && (
-      candidate.evidence_kind === 'structural_zero_harm'
-      || candidate.action.disposition === 'delegate_test_audit'
-      || (candidate.evidence_kind === 'measured' && candidate.harm.backstops.length > 0)
-    );
-  if (!allowedCut) {
-    return {
-      ...candidate,
-      bucket: 'needs_evidence',
-      cost: { ...candidate.cost, savings_kind: 'none' },
-      action: {
-        ...candidate.action,
-        disposition: 'keep_unknown',
-        lock_reason: candidate.harm.tier === 'unknown'
-          ? 'Harm tier is unknown (unknown != harmless); collect catch history or prove a backstop before removing.'
-          : 'Insufficient measured history or unverified independent backstop; locked until evidenced.',
-      },
-    };
-  }
-  return { ...candidate, bucket: 'safe_to_simplify' };
+  const freq = observedFreq ?? (locked.cost.churn_commits !== null && locked.cost.churn_commits > 0
+    ? locked.cost.churn_commits + ' git edits in window; catch rate unknown'
+    : 'unknown (no measured incident/catch rate in window)');
+  return {
+    ...locked,
+    fence_disposition: deriveFenceDisposition(locked),
+    original_failure_context: locked.original_failure_context ?? lookupHistoryContext(ev, locked.action.target),
+    fence_axes: buildFenceAxes(locked, freq),
+  };
 }
 
 function buildReversal(
-  targetPath: string,
-  auditedSha: string | null,
-  focusedCheck: string,
-  checkProvenance: 'verified_command' | 'suggested_check',
-  isWorkflow: boolean,
+  targetPath: string, auditedSha: string | null, focusedCheck: string,
+  checkProvenance: 'verified_command' | 'suggested_check', isWorkflow: boolean,
 ): CandidateReversal {
   const preCommit = auditedSha
     ? 'git restore --source=' + auditedSha.slice(0, 12) + ' -- ' + shellQuote(targetPath)
     : 'Restore the backed-up copy of ' + shellQuote(targetPath) + ' before committing';
   return {
-    focused_check: focusedCheck,
-    check_provenance: checkProvenance,
-    pre_commit_rollback: preCommit,
-    post_commit_rollback: 'Commit the change alone, then run git revert COMMIT_SHA',
-    ...(isWorkflow
-      ? { branch_protection_note: 'Check repository branch-protection/ruleset required status checks and .gstack/ship-policy.json before removing or renaming any workflow job; git revert alone does not update GitHub branch protection.' }
-      : {}),
+    focused_check: focusedCheck, check_provenance: checkProvenance,
+    pre_commit_rollback: preCommit, post_commit_rollback: 'Commit the change alone, then run git revert COMMIT_SHA',
+    ...(isWorkflow ? { branch_protection_note: 'Check repository branch-protection/ruleset required status checks and .gstack/ship-policy.json before removing or renaming any workflow job; git revert alone does not update GitHub branch protection.' } : {}),
   };
 }
 
@@ -307,46 +366,40 @@ function buildStaticCiCandidates(ev: CollectedEvidence): Candidate[] {
     if (f.status !== 'open' || !STRUCTURAL_ZERO_HARM_CI_IDS.has(f.id)) continue;
     const wf = ev.worktree.workflows.find((w) => w.file === f.file);
     const wfHarm = wf ? classifyWorkflowHarm(wf) : null;
+    // Fail closed: ONLY positively proven tier2_reversible workflows (and non-info CI-10) qualify for safe NARROW cuts.
     const isTier1 = wfHarm?.tier === 'tier1_irreversible';
-    const isInfoOnly = f.id === 'CI-10' && f.severity === 'info';
+    const isProvenTier2 = wfHarm?.tier === 'tier2_reversible' && !(f.id === 'CI-10' && f.severity === 'info');
     const live = ev.liveCi.workflowStats[f.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[f.file] ?? 0) : null;
     const estUsd = f.estimated_delta_usd ?? f.savings_usd ?? (live ? live.estimatedUsd : null);
     const estMin = f.estimated_delta_runner_min ?? f.savings_minutes ?? (live ? live.avoidableWasteMinutes : null);
     const billing = live ? (live.isPaidOnRepo ? 'paid_runner' : live.isStandardFreeOnPublic ? 'public_free' : 'unknown') : 'unknown (run --live for runner billing)';
     const disp: Disposition = f.id === 'CI-04' ? 'move_off_critical_path' : 'narrow';
-    const savingsKind: SavingsKind = isTier1 || isInfoOnly ? 'none' : CACHE_EFFECT_CI_IDS.has(f.id) ? 'cache_effect' : 'mixed';
+    const savingsKind: SavingsKind = !isProvenTier2 ? 'none' : CACHE_EFFECT_CI_IDS.has(f.id) ? 'cache_effect' : 'mixed';
     const costBits: string[] = [];
     if (estUsd !== null) costBits.push('$' + estUsd.toFixed(2) + ' (' + billing + ')');
     if (estMin !== null && estMin > 0) costBits.push(estMin.toFixed(1) + ' runner min');
     if (costBits.length === 0) costBits.push('structural CI overhead (' + f.id + '; exact minutes/USD unknown offline)');
     if (churn !== null && churn > 0) costBits.push(churn + ' git edits in window');
+    const freq = live ? (live.totalRuns + ' runs, ' + live.suspectedCatches + ' suspected catches, ' + live.sameShaFlakes + ' same-SHA flakes') : undefined;
 
     out.push(enforceSafetyLocks({
-      id: 'ci-static:' + f.fingerprint,
-      title: f.title + ' (' + f.id + ')',
-      surface: 'ci_workflow',
-      bucket: isTier1 ? 'protected' : isInfoOnly ? 'needs_evidence' : 'safe_to_simplify',
-      evidence_kind: isTier1 || isInfoOnly ? 'unknown' : 'structural_zero_harm',
+      id: 'ci-static:' + f.fingerprint, title: f.title + ' (' + f.id + ')', surface: 'ci_workflow',
+      bucket: isTier1 ? 'protected' : isProvenTier2 ? 'safe_to_simplify' : 'needs_evidence',
+      evidence_kind: isProvenTier2 ? 'structural_zero_harm' : 'unknown',
       cost: {
-        provenance: live ? 'measured' : isTier1 || isInfoOnly ? 'estimated' : 'structural_zero_harm',
-        savings_kind: savingsKind,
-        estimated_usd: estUsd,
-        billing_basis: billing,
-        machine_minutes: estMin,
-        human_delay_minutes: null,
-        always_on_tokens: null,
-        churn_commits: churn,
+        provenance: live ? 'measured' : isProvenTier2 ? 'structural_zero_harm' : 'estimated', savings_kind: savingsKind,
+        estimated_usd: estUsd, billing_basis: billing, machine_minutes: estMin, human_delay_minutes: null, always_on_tokens: null, churn_commits: churn,
         summary: costBits.join('; '),
       },
       harm: isTier1 && wfHarm
-        ? { tier: 'tier1_irreversible', failure_class: wfHarm.failureClass, catch_signal: 'unknown', backstops: [], summary: wfHarm.reasons.join('; ') + ' — static ' + f.id + ' suggestion stays locked on Tier-1 workflow.' }
-        : isInfoOnly
-          ? { tier: 'unknown', failure_class: 'unproven_or_unknown', catch_signal: 'unknown', backstops: [], summary: 'Informational ' + f.id + ' hint requires verifying whether scripts depend on full git history before narrowing.' }
-          : { tier: 'tier2_reversible', failure_class: 'flow_efficiency', catch_signal: 'structural_zero_harm', backstops: ['zero safety coverage removed (' + f.id + ' optimizes execution without dropping assertions)'], summary: 'Removes redundant runner overhead only; preserves every test and security assertion in ' + (wf?.file ?? f.file) + '.' },
-      action: { disposition: isTier1 ? 'keep_protected' : isInfoOnly ? 'keep_unknown' : disp, target: f.file + (f.line ? ':' + f.line : ''), recipe: f.recommendation },
+        ? { tier: 'tier1_irreversible', failure_class: wfHarm.failureClass, catch_signal: 'unknown', backstops: [], summary: wfHarm.reasons.join('; ') + ' — static ' + f.id + ' suggestion stays KEEP on Tier-1 workflow.' }
+        : isProvenTier2
+          ? { tier: 'tier2_reversible', failure_class: 'flow_efficiency', catch_signal: 'structural_zero_harm', backstops: ['zero safety coverage removed (' + f.id + ' optimizes execution on proven pure-lint workflow without dropping assertions)'], summary: 'Removes redundant runner overhead only; preserves every check assertion in ' + (wf?.file ?? f.file) + '.' }
+          : { tier: 'unknown', failure_class: 'unproven_or_unknown', catch_signal: 'unknown', backstops: [], summary: 'Workflow harm is unproven (unknown != harmless); static ' + f.id + ' suggestion stays UNKNOWN until script/check dependencies are verified.' },
+      action: { disposition: isTier1 ? 'keep_protected' : isProvenTier2 ? disp : 'keep_unknown', target: f.file + (f.line ? ':' + f.line : ''), recipe: f.recommendation },
       reversal: buildReversal(f.file, ev.git.auditedSha, 'gstack-ci-audit static --root . && actionlint ' + shellQuote(f.file), 'suggested_check', true),
-    }));
+    }, ev, freq));
   }
   return out;
 }
@@ -358,33 +411,23 @@ function buildRemoteLiveOnlyCandidates(ev: CollectedEvidence, seenFiles: Set<str
     const live = ev.liveCi.workflowStats[wfPath]!;
     if (live.totalMinutes < 1 && live.estimatedUsd <= 0 && live.failedRuns === 0) continue;
     const billing = live.isPaidOnRepo ? 'paid_runner' : live.isStandardFreeOnPublic ? 'public_free' : 'unknown';
+    const freq = live.totalRuns + ' runs, ' + live.suspectedCatches + ' suspected catches, ' + live.sameShaFlakes + ' same-SHA flakes';
     out.push(enforceSafetyLocks({
-      id: 'workflow-live-only:' + wfPath,
-      title: wfPath + ' (live telemetry only; workflow YAML not fetched)',
-      surface: 'ci_workflow',
-      bucket: 'needs_evidence',
-      evidence_kind: 'measured',
+      id: 'workflow-live-only:' + wfPath, title: wfPath + ' (live telemetry only; workflow YAML not fetched)', surface: 'ci_workflow',
+      bucket: 'needs_evidence', evidence_kind: 'measured',
       cost: {
-        provenance: 'measured',
-        savings_kind: 'none',
-        estimated_usd: Math.round(live.estimatedUsd * 100) / 100,
-        billing_basis: billing,
-        machine_minutes: Math.round(live.totalMinutes * 10) / 10,
-        human_delay_minutes: null,
-        always_on_tokens: null,
-        churn_commits: null,
+        provenance: 'measured', savings_kind: 'none', estimated_usd: Math.round(live.estimatedUsd * 100) / 100, billing_basis: billing,
+        machine_minutes: Math.round(live.totalMinutes * 10) / 10, human_delay_minutes: null, always_on_tokens: null, churn_commits: null,
         summary: '$' + live.estimatedUsd.toFixed(2) + ' (' + billing + '); ' + live.totalMinutes.toFixed(1) + ' total min (' + live.avoidableWasteMinutes.toFixed(1) + ' min avoidable)',
       },
       harm: {
-        tier: 'unknown',
-        failure_class: 'unproven_or_unknown',
+        tier: 'unknown', failure_class: 'unproven_or_unknown',
         catch_signal: live.suspectedCatches > 0 ? 'suspected_catch_unverified' : live.sameShaFlakes > 0 ? 'flake_same_sha' : 'unknown',
-        backstops: [],
-        summary: 'Workflow YAML was not available for harm classification; locked until inspected.',
+        backstops: [], summary: 'Workflow YAML was not available for harm classification; hold in place until inspected.',
       },
       action: { disposition: 'keep_unknown', target: wfPath, recipe: 'Inspect ' + wfPath + ' on the target repository default branch before simplifying.' },
       reversal: buildReversal(wfPath, ev.git.auditedSha, 'Inspect workflow YAML and branch protection rules before editing', 'suggested_check', true),
-    }));
+    }, ev, freq));
   }
   return out;
 }
@@ -407,7 +450,6 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
     const live: LiveWorkflowCatchStats | undefined = ev.liveCi.workflowStats[wf.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[wf.file] ?? 0) : null;
     const isTestHeavy = Object.values(wf.jobs).some((j) => TEST_JOB_RE.test(j.id + ' ' + (j.name ?? '')));
-    const isPureLint = isPureLintWorkflow(wf);
 
     let catchSignal: CatchSignal = 'unknown';
     let evidenceKind: Candidate['evidence_kind'] = 'unknown';
@@ -418,10 +460,10 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
     }
     const isNotable = harmCls.tier === 'tier1_irreversible' || backstops.length > 0
       || (live !== undefined && (live.avoidableWasteMinutes >= 5 || live.totalMinutes >= 15 || live.estimatedUsd >= 0.5))
-      || (churn !== null && churn >= 4);
+      || (churn !== null && churn >= 4)
+      || harmCls.tier === 'unknown';
     if (!isNotable) continue;
 
-    // Require a RETAINED canonical backstop (strict superset or lexicographically earlier peer) so duplicate groups never self-destruct.
     const retainedBackstop = backstopFiles.find((otherFile) => {
       if (markedForRemoval.has(otherFile)) return false;
       const mutual = coverMap.get(otherFile)?.has(wf.file) ?? false;
@@ -432,18 +474,17 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
     let failureClass: FailureClass = harmCls.failureClass;
     let disposition: Disposition = 'keep_unknown';
     let savingsKind: SavingsKind = 'none';
-    let recipe = 'Collect live CI catch history with `gstack-complexity-killer --live` before simplifying.';
+    let recipe = 'Hold in place (UNKNOWN): collect live CI catch history with `gstack-complexity-killer --live` before simplifying.';
 
-    if (harmCls.tier !== 'tier1_irreversible' && retainedBackstop && isPureLint) {
-      tier = 'tier2_reversible'; failureClass = 'flow_efficiency';
+    if (harmCls.tier === 'tier2_reversible' && retainedBackstop) {
       evidenceKind = 'structural_zero_harm'; catchSignal = 'structural_zero_harm';
       disposition = 'remove'; savingsKind = 'deletion_only';
       markedForRemoval.add(wf.file);
-      recipe = 'Remove duplicate workflow ' + wf.file + ' (retained canonical backstop: ' + retainedBackstop + ').';
+      recipe = 'REMOVE duplicate reversible check ' + wf.file + ' (caught later by retained canonical backstop: ' + retainedBackstop + ').';
     } else if (harmCls.tier !== 'tier1_irreversible' && isTestHeavy && live && live.topSlowJobMinutes >= 10) {
       tier = 'tier2_reversible'; failureClass = 'flow_efficiency';
       disposition = 'delegate_test_audit'; savingsKind = 'mixed';
-      recipe = 'Slow test job "' + (live.topSlowJobName ?? 'test') + '" (' + live.topSlowJobMinutes + ' min): run /test-audit (`bin/gstack-test-knockout`) to prune low-value or duplicate tests rather than deleting the workflow.';
+      recipe = 'NARROW slow test job "' + (live.topSlowJobName ?? 'test') + '" (' + live.topSlowJobMinutes + ' min): run /test-audit (`bin/gstack-test-knockout`) to prune low-value or duplicate tests rather than deleting the workflow.';
     }
 
     const billing = live ? (live.isPaidOnRepo ? 'paid_runner' : live.isStandardFreeOnPublic ? 'public_free' : 'unknown') : 'unknown (offline)';
@@ -451,22 +492,15 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
       ? ['$' + live.estimatedUsd.toFixed(2) + ' (' + billing + ')', live.totalMinutes.toFixed(1) + ' total min (' + live.avoidableWasteMinutes.toFixed(1) + ' min avoidable retry/cancel)', ...(live.sameShaFlakes > 0 ? [live.sameShaFlakes + ' same-SHA flake reruns'] : [])]
       : ['CI runtime minutes/USD unknown (offline)'];
     if (churn !== null && churn > 0) costParts.push(churn + ' git edits in window');
+    const freq = live ? (live.totalRuns + ' runs, ' + live.suspectedCatches + ' suspected catches, ' + live.sameShaFlakes + ' same-SHA flakes') : undefined;
 
     out.push(enforceSafetyLocks({
-      id: 'workflow:' + wf.file,
-      title: wf.name ? wf.name + ' (' + wf.file + ')' : wf.file,
-      surface: 'ci_workflow',
-      bucket: 'needs_evidence',
-      evidence_kind: evidenceKind,
+      id: 'workflow:' + wf.file, title: wf.name ? wf.name + ' (' + wf.file + ')' : wf.file, surface: 'ci_workflow',
+      bucket: 'needs_evidence', evidence_kind: evidenceKind,
       cost: {
-        provenance: live ? 'measured' : churn !== null ? 'estimated' : 'unknown',
-        savings_kind: savingsKind,
-        estimated_usd: live ? Math.round(live.estimatedUsd * 100) / 100 : null,
-        billing_basis: billing,
-        machine_minutes: live ? Math.round(live.totalMinutes * 10) / 10 : null,
-        human_delay_minutes: null,
-        always_on_tokens: null,
-        churn_commits: churn,
+        provenance: live ? 'measured' : churn !== null ? 'estimated' : 'unknown', savings_kind: savingsKind,
+        estimated_usd: live ? Math.round(live.estimatedUsd * 100) / 100 : null, billing_basis: billing,
+        machine_minutes: live ? Math.round(live.totalMinutes * 10) / 10 : null, human_delay_minutes: null, always_on_tokens: null, churn_commits: churn,
         summary: costParts.join('; '),
       },
       harm: {
@@ -475,7 +509,7 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
       },
       action: { disposition, target: wf.file, recipe },
       reversal: buildReversal(wf.file, ev.git.auditedSha, isTestHeavy ? 'Run /test-audit or the workflow test command locally before modifying' : 'gstack-ci-audit static --root . && actionlint ' + shellQuote(wf.file), 'suggested_check', true),
-    }));
+    }, ev, freq));
   }
   return [...out, ...buildRemoteLiveOnlyCandidates(ev, seenFiles)];
 }
@@ -492,29 +526,22 @@ function buildProseCandidates(ev: CollectedEvidence): Candidate[] {
     const tokens = f.wastedTokens ?? null;
     const targetPath = f.sourceFile ?? f.file;
     out.push(enforceSafetyLocks({
-      id: 'prose:' + f.code + ':' + f.file + ':' + (f.line ?? i),
-      title: f.code + ' in ' + f.file + (f.line ? ':' + f.line : ''),
-      surface: 'agent_prose',
-      bucket: isStructural ? 'safe_to_simplify' : 'needs_evidence',
-      evidence_kind: isStructural ? 'structural_zero_harm' : 'unknown',
+      id: 'prose:' + f.code + ':' + f.file + ':' + (f.line ?? i), title: f.code + ' in ' + f.file + (f.line ? ':' + f.line : ''), surface: 'agent_prose',
+      bucket: isStructural ? 'safe_to_simplify' : 'needs_evidence', evidence_kind: isStructural ? 'structural_zero_harm' : 'unknown',
       cost: {
-        provenance: tokens !== null ? 'measured' : isStructural ? 'structural_zero_harm' : 'estimated',
-        savings_kind: isStructural ? 'deletion_only' : 'none',
-        estimated_usd: null,
-        billing_basis: 'agent_context_tokens (TOKEN_DIVISOR=' + ev.prose.tokenDivisor + ')',
+        provenance: tokens !== null ? 'measured' : isStructural ? 'structural_zero_harm' : 'estimated', savings_kind: isStructural ? 'deletion_only' : 'none',
+        estimated_usd: null, billing_basis: 'agent_context_tokens (TOKEN_DIVISOR=' + ev.prose.tokenDivisor + ')',
         machine_minutes: null, human_delay_minutes: null, always_on_tokens: tokens, churn_commits: churn,
         summary: (tokens !== null ? '~' + tokens + ' always-on tokens/turn' : 'always-on prose overhead') + (churn ? '; ' + churn + ' edits in window' : ''),
       },
       harm: {
-        tier: isStructural ? 'tier2_reversible' : 'unknown',
-        failure_class: isStructural ? 'flow_efficiency' : 'unproven_or_unknown',
-        catch_signal: isStructural ? 'structural_zero_harm' : 'unknown',
+        tier: isStructural ? 'tier2_reversible' : 'unknown', failure_class: isStructural ? 'flow_efficiency' : 'unproven_or_unknown', catch_signal: isStructural ? 'structural_zero_harm' : 'unknown',
         backstops: isStructural ? [f.relatedFile ? 'canonical copy in ' + f.relatedFile : 'deterministic prose-bill check (' + f.code + ')'] : [],
-        summary: f.code === 'DUPLICATE_HOST_PROSE' ? f.message + ' Heuristic overlap may omit host-unique rules; verify unique instructions before merging.' : f.message,
+        summary: f.code === 'DUPLICATE_HOST_PROSE' ? f.message + ' Heuristic overlap may omit host-unique rules; hold UNKNOWN until verified.' : f.message,
       },
       action: { disposition: isStructural ? (f.code === 'DUPLICATE_BLOCK' ? 'merge' : 'narrow') : 'keep_unknown', target: targetPath + (f.sourceLine ? ':' + f.sourceLine : f.line ? ':' + f.line : ''), recipe: f.suggestion },
       reversal: buildReversal(targetPath, ev.git.auditedSha, 'gstack-prose-bill --repo .', 'suggested_check', false),
-    }));
+    }, ev));
   }
   return out;
 }
@@ -526,11 +553,8 @@ function buildHookAndReviewCandidates(ev: CollectedEvidence): Candidate[] {
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[hook.relPath] ?? 0) : null;
     if (!isTier1 && (churn === null || churn < 3) && hook.bytes < 2048) continue;
     out.push(enforceSafetyLocks({
-      id: 'hook:' + hook.relPath,
-      title: 'Git hook ' + hook.relPath,
-      surface: 'git_hook',
-      bucket: isTier1 ? 'protected' : 'needs_evidence',
-      evidence_kind: 'unknown',
+      id: 'hook:' + hook.relPath, title: 'Git hook ' + hook.relPath, surface: 'git_hook',
+      bucket: isTier1 ? 'protected' : 'needs_evidence', evidence_kind: 'unknown',
       cost: {
         provenance: churn !== null ? 'measured' : 'unknown', savings_kind: 'none',
         estimated_usd: null, billing_basis: 'local_commit_hook', machine_minutes: null, human_delay_minutes: null, always_on_tokens: null, churn_commits: churn,
@@ -540,26 +564,22 @@ function buildHookAndReviewCandidates(ev: CollectedEvidence): Candidate[] {
         tier: isTier1 ? 'tier1_irreversible' : 'unknown', failure_class: isTier1 ? 'secret_pii_leak' : 'unproven_or_unknown', catch_signal: 'unknown', backstops: [],
         summary: isTier1 ? 'Local pre-commit/pre-push hook enforces a Tier-1 safety or secret check.' : 'Hook catch history is unmeasured locally (unknown != harmless).',
       },
-      action: { disposition: isTier1 ? 'keep_protected' : 'keep_unknown', target: hook.relPath, recipe: isTier1 ? 'Keep protected.' : 'Measure hook catch rate and confirm CI backstop before removing.' },
+      action: { disposition: isTier1 ? 'keep_protected' : 'keep_unknown', target: hook.relPath, recipe: isTier1 ? 'KEEP protected.' : 'Measure hook catch rate and confirm CI backstop before removing.' },
       reversal: buildReversal(hook.relPath, ev.git.auditedSha, 'Run ' + shellQuote(hook.relPath) + ' on a test commit', 'suggested_check', false),
-    }));
+    }, ev));
   }
 
   const frictionCount = ev.reviews.friction.reduce((acc, s) => acc + s.errors + s.aborts + s.questions, 0);
   if (ev.reviews.available && (ev.reviews.stoppedPasses > 0 || ev.reviews.multiRoundBranchCount > 0 || frictionCount > 0)) {
     const summaryParts = [
-      ev.reviews.reviewPassCount + ' passes',
-      ev.reviews.multiRoundBranchCount + ' multi-round branches',
-      ev.reviews.stoppedPasses + ' stopped passes',
-      ev.reviews.zeroFindingSpecialistPasses + ' zero-finding passes',
+      ev.reviews.reviewPassCount + ' passes', ev.reviews.multiRoundBranchCount + ' multi-round branches',
+      ev.reviews.stoppedPasses + ' stopped passes', ev.reviews.zeroFindingSpecialistPasses + ' zero-finding passes',
       ...(frictionCount > 0 ? [frictionCount + ' logged skill-friction events'] : []),
     ];
+    const freq = ev.reviews.reviewPassCount + ' review passes, ' + ev.reviews.stoppedPasses + ' stops, ' + frictionCount + ' friction events';
     out.push(enforceSafetyLocks({
-      id: 'review:local-review-churn',
-      title: 'Recurring local review stops and multi-round churn',
-      surface: 'review_process',
-      bucket: 'needs_evidence',
-      evidence_kind: 'estimated',
+      id: 'review:local-review-churn', title: 'Recurring local review stops and multi-round churn', surface: 'review_process',
+      bucket: 'needs_evidence', evidence_kind: 'estimated',
       cost: {
         provenance: 'estimated', savings_kind: 'none',
         estimated_usd: null, billing_basis: 'local_review_logs', machine_minutes: null, human_delay_minutes: null, always_on_tokens: null, churn_commits: null,
@@ -568,12 +588,12 @@ function buildHookAndReviewCandidates(ev: CollectedEvidence): Candidate[] {
       harm: { tier: 'unknown', failure_class: 'review_integrity', catch_signal: 'unknown', backstops: [], summary: 'Local review logs show recurring stops/rounds; verify whether stopped findings prevented real defects before relaxing any review check.' },
       action: { disposition: 'keep_unknown', target: 'local review logs (' + (ev.reviews.slug ?? 'repo') + ')', recipe: 'Inspect recurring stopped review findings before narrowing any checklist rule.' },
       reversal: buildReversal('review-policy', ev.git.auditedSha, 'Verify review catches on prior bug-fix diffs before editing review prompts', 'suggested_check', false),
-    }));
+    }, ev, freq));
   }
   return out;
 }
 
-/** Strict unit-separated lexicographic ranking (never sums minutes + tokens + commits). */
+/** Strict unit-separated lexicographic ranking (never sums minutes + tokens + commits; no blanket composite score). */
 export function compareCandidates(a: Candidate, b: Candidate): number {
   const pDiff = PROVENANCE_RANK[b.cost.provenance] - PROVENANCE_RANK[a.cost.provenance];
   if (pDiff !== 0) return pDiff;
@@ -599,13 +619,14 @@ export function analyzeEvidence(ev: CollectedEvidence, opts: ComplexityKillerOpt
   ];
   const seen = new Set<string>();
   const unique: Candidate[] = [];
-  for (const c of all) {
-    if (!seen.has(c.id)) { seen.add(c.id); unique.push(c); }
-  }
+  for (const c of all) { if (!seen.has(c.id)) { seen.add(c.id); unique.push(c); } }
   const byBucket = (bucket: CandidateBucket): Candidate[] => unique.filter((c) => c.bucket === bucket).sort(compareCandidates);
   const safeAll = byBucket('safe_to_simplify');
   const unknownAll = byBucket('needs_evidence');
   const protectedAll = byBucket('protected');
+
+  const fenceTotals: Record<FenceDisposition, number> = { KEEP: 0, NARROW: 0, REMOVE: 0, UNKNOWN: 0 };
+  for (const c of unique) fenceTotals[c.fence_disposition ?? deriveFenceDisposition(c)]++;
 
   const warnings: string[] = [];
   if (ev.liveCi.cacheWarning) warnings.push(ev.liveCi.cacheWarning);
@@ -627,6 +648,7 @@ export function analyzeEvidence(ev: CollectedEvidence, opts: ComplexityKillerOpt
     ranking_policy: { unit_separation: 'strict_lexicographic_no_mixed_sums', keys: [...RANKING_KEYS] },
     headline: safeAll[0] ?? null,
     buckets: { safe_to_simplify: safeAll.slice(0, opts.top), needs_evidence: unknownAll.slice(0, opts.top), protected: protectedAll.slice(0, opts.top) },
+    fence_totals: fenceTotals,
     totals: { safe_to_simplify: safeAll.length, needs_evidence: unknownAll.length, protected: protectedAll.length, total_candidates: unique.length },
     warnings,
   };

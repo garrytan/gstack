@@ -38,6 +38,14 @@ const GIT_TIMEOUT_MS = 15_000;
 
 export type Provenance = 'measured' | 'structural_zero_harm' | 'estimated' | 'unknown';
 export type SavingsKind = 'deletion_only' | 'cache_effect' | 'mixed' | 'none';
+export type FenceDisposition = 'KEEP' | 'NARROW' | 'REMOVE' | 'UNKNOWN';
+export interface FenceAxes {
+  worst_credible_harm: string;
+  observed_frequency: string;
+  downstream_detection: string;
+  reversibility: string;
+  recurring_cost_of_prevention: string;
+}
 export type HarmTier = 'tier1_irreversible' | 'tier2_reversible' | 'unknown';
 export type CandidateBucket = 'safe_to_simplify' | 'needs_evidence' | 'protected';
 export type CatchSignal =
@@ -228,6 +236,9 @@ export interface Candidate {
   title: string;
   surface: 'ci_workflow' | 'agent_prose' | 'git_hook' | 'review_process';
   bucket: CandidateBucket;
+  fence_disposition?: FenceDisposition;
+  original_failure_context?: string;
+  fence_axes?: FenceAxes;
   evidence_kind: 'measured' | 'structural_zero_harm' | 'estimated' | 'unknown';
   cost: CandidateCost;
   harm: CandidateHarm;
@@ -253,6 +264,7 @@ export interface ComplexityKillerReport {
     needs_evidence: Candidate[];
     protected: Candidate[];
   };
+  fence_totals: Record<FenceDisposition, number>;
   totals: {
     safe_to_simplify: number;
     needs_evidence: number;
@@ -378,27 +390,33 @@ function collectHooks(repoRoot: string): HookEntry[] {
   return entries;
 }
 
-/** Pure in-memory slug derivation (matches gstack-slug / lib/remote-identity without writing cache files). */
+function sanitizeSafeSlug(raw: string): string | null {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (!cleaned || cleaned === '.' || cleaned === '..' || /^\.+$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+/** Pure in-memory slug derivation (matches gstack-slug / lib/remote-identity without reading untrusted marker text). */
 export function deriveReadOnlySlug(repoRoot: string, env?: Record<string, string | undefined>): string {
   const e = env ?? process.env;
-  const override = (e.GSTACK_PROJECT_SLUG ?? '').trim();
-  if (override) return override.replace(/[^A-Za-z0-9._-]+/g, '-');
+  const override = sanitizeSafeSlug(e.GSTACK_PROJECT_SLUG ?? '');
+  if (override) return override;
+  // Match bin/gstack-slug: regular .gstack-project marker selects folder basename without trusting file contents.
+  let hasProjectMarker = false;
   try {
-    const markerPath = path.join(repoRoot, '.gstack-project');
-    if (fs.existsSync(markerPath) && !fs.lstatSync(markerPath).isSymbolicLink()) {
-      const first = fs.readFileSync(markerPath, 'utf8').split(/\r?\n/)[0]?.trim() ?? '';
-      if (first) return first.replace(/[^A-Za-z0-9._-]+/g, '-');
+    const st = fs.lstatSync(path.join(repoRoot, '.gstack-project'));
+    hasProjectMarker = st.isFile() && !st.isSymbolicLink();
+  } catch { /* absent */ }
+  if (!hasProjectMarker) {
+    const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-C', repoRoot, 'remote', 'get-url', 'origin'], {
+      encoding: 'utf8', timeout: GIT_TIMEOUT_MS, env: offlineGitEnv(),
+    });
+    if (res.status === 0 && res.stdout.trim()) {
+      const slug = sanitizeSafeSlug(remoteSlug(res.stdout.trim()));
+      if (slug) return slug;
     }
-  } catch { /* fall through */ }
-  const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-C', repoRoot, 'remote', 'get-url', 'origin'], {
-    encoding: 'utf8', timeout: GIT_TIMEOUT_MS, env: offlineGitEnv(),
-  });
-  if (res.status === 0 && res.stdout.trim()) {
-    const slug = remoteSlug(res.stdout.trim());
-    if (slug) return slug;
   }
-  const base = path.basename(repoRoot) || 'repo';
-  return base.replace(/[^A-Za-z0-9._-]+/g, '-');
+  return sanitizeSafeSlug(path.basename(repoRoot) || 'repo') ?? 'repo';
 }
 
 function collectLocalReviewLogs(
@@ -568,6 +586,8 @@ async function collectLiveCi(
   opts: ComplexityKillerOptions,
   io: CliIo,
   commitSubjectsBySha: Record<string, string>,
+  forceRemote: boolean,
+  normalizedRepo: string | null,
 ): Promise<LiveCiEvidence> {
   const wantsLive = !opts.offline && (opts.live || Boolean(opts.repo));
   if (!wantsLive) {
@@ -578,7 +598,7 @@ async function collectLiveCi(
     };
   }
 
-  const repoSlug = opts.repo ? validateRepoSlug(opts.repo) : inferLocalGitHubOriginRepo(repoRoot);
+  const repoSlug = normalizedRepo ?? inferLocalGitHubOriginRepo(repoRoot);
   if (!repoSlug) {
     throw new ComplexityKillerError(
       'COMPLEXITY_KILLER_USAGE', 2,
@@ -613,7 +633,7 @@ async function collectLiveCi(
     const runtime = await collectRepoRuntimeData({
       repo: repoSlug, repoRoot, startIso, endIso, client, cache,
       maxListCalls: opts.maxListCalls, maxJobCalls: opts.maxJobCalls,
-      deadlineMs, nowMs,
+      deadlineMs, forceRemote, nowMs,
     });
     const subjects = runtime.localCheckout ? commitSubjectsBySha : {};
     return {
@@ -645,16 +665,17 @@ export async function collectEvidence(
     );
   }
 
+  const normalizedRepo = !opts.offline && opts.repo ? validateRepoSlug(opts.repo) : null;
   const localOrigin = inferLocalGitHubOriginRepo(realRoot);
-  const preRemote = Boolean(!opts.offline && opts.repo && (!localOrigin || localOrigin.toLowerCase() !== opts.repo.toLowerCase()));
+  const preRemote = Boolean(normalizedRepo && (!localOrigin || localOrigin.toLowerCase() !== normalizedRepo.toLowerCase()));
   const emptyGit: GitHistoryEvidence = {
     insideWorkTree: false, shallow: false, auditedSha: null, revertsCount: null,
     churnByPath: {}, recentCommitsByPath: {}, commitSubjectsBySha: {},
     provenance: 'unknown', reason: 'remote_repo_target',
   };
   const localGit = preRemote ? emptyGit : collectGitHistory(realRoot, opts.gitDays, opts.today);
-  const liveCi = await collectLiveCi(realRoot, opts, io, localGit.commitSubjectsBySha);
-  const isRemote = Boolean(liveCi.runtime && !liveCi.runtime.localCheckout);
+  const liveCi = await collectLiveCi(realRoot, opts, io, localGit.commitSubjectsBySha, preRemote, normalizedRepo);
+  const isRemote = Boolean(preRemote || (liveCi.runtime && !liveCi.runtime.localCheckout));
   const git = isRemote ? emptyGit : localGit;
   const worktree = isRemote && liveCi.runtime ? liveCi.runtime.sources : discoverWorktreeSources(realRoot);
 
