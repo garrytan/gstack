@@ -1934,7 +1934,7 @@ export function unresolvedCapStopAt(
         && summary.unresolved_blockers.length === 0 && !summary.revision.dirty
         && summary.records.some(r => r.head === head && (!tree || r.tree === tree) && (r.status === 'clean' || r.status === 'issues_found'));
       const exactEvidenceValid = summary.evidence.valid && summary.evidence.head.toLowerCase() === head;
-      if (latestIsPermanent && stopRealBlockers.length === 0 && !allStopBlockersDispositioned) {
+      if (latestIsPermanent && !allStopBlockersDispositioned) {
         return {
           blocked: true,
           reason: `permanent stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${latestStop.reason}; stop_retroactive_unlock_forbidden)`,
@@ -1982,6 +1982,7 @@ export function unresolvedCapStopAt(
   if (opts.body) {
     const runs = receiptRuns(opts.body);
     const current = extractReceipt(opts.body).receipt;
+    const permBodyStop = runs.filter(isPermanentReceiptStop).at(-1);
     const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
       const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
@@ -1991,6 +1992,16 @@ export function unresolvedCapStopAt(
         return {
           blocked: true,
           reason: `PR body carries an unresolved stop record at ${head.slice(0, 12)} (run=${stopAtHead.run ?? 'unknown'}, blocking_found=${stopAtHead.review_loop?.blocking_found})`,
+          blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+        };
+      }
+    } else if (permBodyStop) {
+      const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
+        && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== permBodyStop.run;
+      if (!hasCleanReceiptAtHead) {
+        return {
+          blocked: true,
+          reason: `permanent PR stop lock on ${effectiveBranch ?? 'PR'} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${permBodyStop.reason ?? 'PR stop'}; stop_retroactive_unlock_forbidden)`,
           blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
         };
       }

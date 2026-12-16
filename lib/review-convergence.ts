@@ -21,7 +21,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   DEFAULT_MAX_LATENCY_RATIO_WITHOUT_COMPLETION_GAIN,
-  DEFAULT_MAX_ROUNDS,
+  DEFAULT_MAX_ROUNDS, FUTURE_CLOCK_SKEW_MS,
   emptyDedupSummary,
   emptyGateResults,
   hasForbiddenHindsightKey,
@@ -102,19 +102,19 @@ function checkAntiHindsight(input: DecisionPointInput): boolean {
   if (decisionMs === null) return false;
   if (input.lineage?.objective_started_at_utc !== undefined) {
     const startMs = parseIsoUtcMs(input.lineage.objective_started_at_utc);
-    if (startMs === null || startMs > decisionMs) return false;
+    if (startMs === null || startMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   for (const p of input.lineage?.predecessor_attempts ?? []) {
     const stopMs = parseIsoUtcMs(p?.stopped_at_utc);
-    if (stopMs === null || stopMs > decisionMs) return false;
+    if (stopMs === null || stopMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   for (const round of input.rounds ?? []) {
     const evalMs = parseIsoUtcMs(round?.evaluated_at_utc);
-    if (evalMs === null || evalMs > decisionMs) return false;
+    if (evalMs === null || evalMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   if (input.captain_authorization) {
     const authMs = parseIsoUtcMs(input.captain_authorization.authorized_at_utc);
-    if (authMs === null || authMs > decisionMs) return false;
+    if (authMs === null || authMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   return true;
 }

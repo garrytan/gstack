@@ -22,6 +22,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   isPermanentReceiptStop,
+  isPermanentStopLock,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   type ConvergenceDecision,
@@ -252,11 +253,8 @@ export function hasAuthoritativePriorStopLock(
   isSupersededStop?: (s: ShadowBranchStop) => boolean,
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
-  const activeStop = (s: ShadowBranchStop): boolean => {
-    if (isTransientOrReversibleStop(s)) return false;
-    if (s.source === "stop") return true;
-    return isSupersededStop ? !isSupersededStop(s) : true;
-  };
+  const activeStop = (s: ShadowBranchStop): boolean =>
+    isPermanentStopLock(s) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
   if (prBody && receiptRuns(prBody).some(isPermanentReceiptStop)) return true;
   return false;

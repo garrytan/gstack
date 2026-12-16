@@ -45,8 +45,9 @@ import {
 import { isOpenFinding } from "./headless-artifacts";
 import {
   buildShadowFindings,
+  FUTURE_CLOCK_SKEW_MS,
   isPermanentReceiptStop,
-  isTransientOrReversibleStop,
+  isPermanentStopLock,
   parseIsoUtcMs,
   TELEMETRY_CUTOVER,
   type ShadowReviewLogMeta,
@@ -83,7 +84,6 @@ export {
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
 const MAX_SHADOW_READ_BYTES = 4 * 1024 * 1024;
 const MAX_SHADOW_ROTATE_BYTES = 2 * 1024 * 1024;
-const FUTURE_CLOCK_SKEW_MS = 5_000;
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const THREAD_ID_ENV = "GSTACK_THREAD_ID";
 const MULTI_PR_SHARED_THREAD_ENV = "GSTACK_MULTI_PR_SHARED_THREAD";
@@ -163,7 +163,7 @@ function isSupersededStopForR171Lock(
   return stop.source === "cap-refusal" && !stop.unresolved_blockers.some((b) => Boolean(b && b !== "?::")) && summary.rounds < summary.cap;
 }
 
-function hasPriorLockedStop(
+export function hasPriorLockedStop(
   ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked">,
   summaryStops: readonly ShadowBranchStop[],
   prBody?: string,
@@ -172,9 +172,7 @@ function hasPriorLockedStop(
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = ledger.stops.length > 0 ? ledger.stops : summaryStops;
   for (const s of stops) {
-    if (isTransientOrReversibleStop(s)) continue;
-    if (s.source === "stop") return true;
-    if (!opts.isSupersededStop?.(s)) return true;
+    if (isPermanentStopLock(s) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
   }
   return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some(isPermanentReceiptStop);
 }
@@ -290,19 +288,20 @@ function bindShadowDecisionInput(
   if (hasForbiddenHindsightKey(raw)) return { ok: false, reason: "anti_hindsight_violation" };
   const decisionMs = parseIsoUtcMs(raw.decision_timestamp_utc);
   if (decisionMs === null || decisionMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "anti_hindsight_violation" };
+  const maxAllowedMs = decisionMs + FUTURE_CLOCK_SKEW_MS;
   const objStartMs = parseIsoUtcMs(raw.lineage.objective_started_at_utc);
-  if (objStartMs === null || objStartMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+  if (objStartMs === null || objStartMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   for (const p of raw.lineage.predecessor_attempts ?? []) {
     const pMs = parseIsoUtcMs(p.stopped_at_utc);
-    if (pMs === null || pMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+    if (pMs === null || pMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   for (const r of raw.rounds) {
     const rMs = parseIsoUtcMs(r.evaluated_at_utc);
-    if (rMs === null || rMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+    if (rMs === null || rMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   if (raw.captain_authorization) {
     const authMs = parseIsoUtcMs(raw.captain_authorization.authorized_at_utc);
-    if (authMs === null || authMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+    if (authMs === null || authMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop });
   const resolvedCap = resolveReviewCapMode(env);
