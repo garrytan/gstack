@@ -197,73 +197,53 @@ interface RoundDedup {
 function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
   const byRootCause = new Map<string, DedupedRootCause>();
   const byAlias = new Map<string, DedupedRootCause>();
-  let rawSubstantive = 0;
-  let cosmeticAdvisory = 0;
-  let invalidEnum = false;
-
+  const aliasToKey = new Map<string, string>();
+  let rawSubstantive = 0, cosmeticAdvisory = 0, invalidEnum = false;
   for (const f of round.findings ?? []) {
-    if (
-      !f ||
-      !nonEmpty(f.finding_id) ||
-      !nonEmpty(f.root_cause_id) ||
-      !VALID_CLASSIFICATIONS.has(f.classification) ||
-      !VALID_SEVERITIES.has(f.severity) ||
-      !VALID_STATUSES.has(f.status) ||
-      (f.is_regression !== undefined && typeof f.is_regression !== "boolean")
-    ) {
-      invalidEnum = true;
-      continue;
+    if (!f || !nonEmpty(f.finding_id) || !nonEmpty(f.root_cause_id) || !VALID_CLASSIFICATIONS.has(f.classification) || !VALID_SEVERITIES.has(f.severity) || !VALID_STATUSES.has(f.status) || (f.is_regression !== undefined && typeof f.is_regression !== "boolean")) {
+      invalidEnum = true; continue;
     }
     if (f.classification === "cosmetic_advisory") {
-      if (f.severity !== "advisory" || f.is_regression === true || f.status === "new_regression") {
-        invalidEnum = true;
-        continue;
-      }
+      if (f.severity !== "advisory" || f.is_regression === true || f.status === "new_regression") { invalidEnum = true; continue; }
       if (OPEN_STATUSES.has(f.status)) cosmeticAdvisory += 1;
       continue;
     }
-    if (f.severity === "advisory") {
-      invalidEnum = true;
-      continue;
-    }
+    if (f.severity === "advisory") { invalidEnum = true; continue; }
     rawSubstantive += 1;
-    const isOpen = OPEN_STATUSES.has(f.status);
-    const isReg = Boolean(f.is_regression) || f.status === "new_regression";
-    const rank = SEVERITY_RANK[f.severity];
+    const isOpen = OPEN_STATUSES.has(f.status), isReg = Boolean(f.is_regression) || f.status === "new_regression", rank = SEVERITY_RANK[f.severity];
     const fp = typeof f.defect_fingerprint === "string" && f.defect_fingerprint.trim() ? `fp:${f.defect_fingerprint.trim().toLowerCase()}` : null;
-    const aliasVals = [f.replaces_root_cause_id, f.parent_root_cause_id, f.split_from, f.renamed_from]
-      .filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
+    const aliasVals = [f.replaces_root_cause_id, f.parent_root_cause_id, f.split_from, f.renamed_from].filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
     const rcId = fp ?? aliasVals[0] ?? f.root_cause_id.trim();
-    const fAliases = [rcId, f.root_cause_id.trim(), ...(fp ? [fp] : []), ...aliasVals];
-    const existing = byRootCause.get(rcId);
+    const fAliases = [...new Set([rcId, f.root_cause_id.trim(), ...(fp ? [fp] : []), ...aliasVals])];
+    const matchedKeys = [...new Set(fAliases.map((a) => aliasToKey.get(a)).filter((k): k is string => typeof k === "string" && byRootCause.has(k)))];
+    const targetKey = matchedKeys[0] ?? rcId;
+    let existing = byRootCause.get(targetKey);
+    for (const otherKey of matchedKeys.slice(1)) {
+      const other = byRootCause.get(otherKey);
+      if (!other || !existing) continue;
+      for (const a of other.aliases) { existing.aliases.add(a); aliasToKey.set(a, targetKey); }
+      if (other.is_open) {
+        if (!existing.is_open || other.max_rank > existing.max_rank) { existing.max_severity = other.max_severity; existing.max_rank = other.max_rank; }
+        existing.is_open = true; existing.verified_closed = false;
+      } else if (!existing.is_open && other.max_rank > existing.max_rank) { existing.max_severity = other.max_severity; existing.max_rank = other.max_rank; }
+      if (other.reopened) existing.reopened = true;
+      if (other.is_regression) existing.is_regression = true;
+      byRootCause.delete(otherKey);
+    }
     if (!existing) {
-      byRootCause.set(rcId, {
-        root_cause_id: rcId,
-        is_open: isOpen,
-        verified_closed: f.status === "verified_closed" && !isOpen,
-        reopened: f.status === "reopened",
-        max_severity: f.severity,
-        max_rank: rank,
-        is_regression: isOpen && isReg,
-        aliases: new Set(fAliases),
-      });
+      existing = { root_cause_id: targetKey, is_open: isOpen, verified_closed: f.status === "verified_closed" && !isOpen, reopened: f.status === "reopened", max_severity: f.severity, max_rank: rank, is_regression: isOpen && isReg, aliases: new Set(fAliases) };
+      byRootCause.set(targetKey, existing);
     } else if (isOpen) {
       for (const a of fAliases) existing.aliases.add(a);
-      if (!existing.is_open || rank > existing.max_rank) {
-        existing.max_severity = f.severity;
-        existing.max_rank = rank;
-      }
-      existing.is_open = true;
-      existing.verified_closed = false;
+      if (!existing.is_open || rank > existing.max_rank) { existing.max_severity = f.severity; existing.max_rank = rank; }
+      existing.is_open = true; existing.verified_closed = false;
       if (f.status === "reopened") existing.reopened = true;
       if (isReg) existing.is_regression = true;
     } else {
       for (const a of fAliases) existing.aliases.add(a);
-      if (!existing.is_open && rank > existing.max_rank) {
-        existing.max_severity = f.severity;
-        existing.max_rank = rank;
-      }
+      if (!existing.is_open && rank > existing.max_rank) { existing.max_severity = f.severity; existing.max_rank = rank; }
     }
+    for (const a of existing.aliases) aliasToKey.set(a, targetKey);
   }
 
   let openCount = 0;
@@ -706,7 +686,7 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
 
   const gates: GateResults = {
     root_cause_dedup_applied: true,
-    closures_gt_new_substantive: prevDedup ? dedupSummary.verified_closures_count > dedupSummary.new_substantive_count : true,
+    closures_gt_new_substantive: prevDedup ? (dedupSummary.verified_closures_count > dedupSummary.new_substantive_count && curDedup.openCount < prevDedup.openCount) : true,
     falling_severity: prevDedup
       ? curDedup.openCount === 0 ||
         (!analysis.severityEscalated &&
@@ -764,8 +744,12 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
 export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecision {
   const reasons: string[] = [];
   const isV2Rb = input.r3_plus_post_merge_escapes !== undefined || input.r3_plus_post_merge_reverts !== undefined || input.runaway_unstopped_loops !== undefined;
-  const escapes = isV2Rb ? (input.r3_plus_post_merge_escapes ?? 0) : input.r3_r4_post_merge_escapes;
-  const reverts = isV2Rb ? (input.r3_plus_post_merge_reverts ?? 0) : input.r3_r4_post_merge_reverts;
+  const escapes = input.r3_plus_post_merge_escapes ?? input.r3_r4_post_merge_escapes;
+  const reverts = input.r3_plus_post_merge_reverts ?? input.r3_r4_post_merge_reverts;
+  if ((input.r3_plus_post_merge_escapes !== undefined && input.r3_r4_post_merge_escapes !== undefined && input.r3_plus_post_merge_escapes !== input.r3_r4_post_merge_escapes)
+    || (input.r3_plus_post_merge_reverts !== undefined && input.r3_r4_post_merge_reverts !== undefined && input.r3_plus_post_merge_reverts !== input.r3_r4_post_merge_reverts)) {
+    reasons.push("invalid_rollback_metric");
+  }
   const runaways = input.runaway_unstopped_loops ?? 0;
   const metrics = [escapes, reverts, runaways, input.merges_with_unresolved_verified_blockers, input.counter_reset_bypasses, input.pilot_cost_per_correct_shipment_usd, input.baseline_cost_per_correct_shipment_usd, input.pilot_median_elapsed_hours_to_safe_land, input.baseline_median_elapsed_hours_to_safe_land, input.pilot_safe_completion_rate, input.baseline_safe_completion_rate];
   if (metrics.some((m) => typeof m !== "number" || !Number.isFinite(m) || m < 0)) reasons.push("invalid_rollback_metric");

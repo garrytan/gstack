@@ -27,9 +27,9 @@ import { branchKey } from "../lib/approval-record";
 import { slugFromEnvironment } from "../lib/bin-context";
 import * as branchRounds from "../lib/branch-review-rounds";
 import * as branchStarts from "../lib/branch-review-starts";
-import { evaluateConvergence } from "../lib/review-convergence";
+import { evaluateConvergence, evaluateRollback } from "../lib/review-convergence";
 import { verifyR4ApprovalMirror } from "../lib/review-convergence-approvals";
-import { evaluateLiveConvergenceGate, resolveReviewCapMode } from "../lib/review-convergence-bridge";
+import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, hasAuthoritativePriorStopLock, resolveReviewCapMode } from "../lib/review-convergence-bridge";
 import { deriveAuthoritativeConvergenceInput, resolveAuthoritativeRowFindings } from "../lib/review-convergence-log";
 import { CONVERGENCE_ROLLBACK_ENV, CONVERGENCE_TOGGLE_ENV } from "../lib/review-convergence-types";
 import {
@@ -345,13 +345,20 @@ function mkVerifiedReviewRow(opts: {
   ts: string;
   findings: FindingSpec[];
   completed?: boolean;
-  bindingState?: "verified" | "changed" | "incomplete";
+  bindingState?: "verified" | "changed" | "incomplete" | "failed";
   status?: "clean" | "issues_found";
   skill?: string;
   issuesFoundOverride?: number;
   scopeDriftDetected?: boolean;
 }): Record<string, unknown> {
-  const openCount = opts.findings.filter((f) => (f.action ?? "open") === "open" && f.blocking !== false).length;
+  const closedDisp = new Set(["resolved", "fixed", "accepted", "partially_accepted", "rejected", "deferred"]);
+  const openCount = opts.findings.filter((f) => {
+    const rec = f as Record<string, unknown>;
+    const disp = typeof rec.disposition === "string" ? rec.disposition.toLowerCase() : "";
+    const st = typeof rec.status === "string" ? rec.status.toLowerCase() : "";
+    if (closedDisp.has(disp) || st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed") return false;
+    return (f.action ?? "open") === "open" && f.blocking !== false;
+  }).length;
   return {
     skill: opts.skill ?? "review",
     via: "ship",
@@ -705,13 +712,13 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(res.stdout).toMatch(/resolved_defect_recurred|reopen/i);
     expect(fs.existsSync(path.join(outP3, "pass-manifest.json"))).toBe(false);
 
-    // 4b: Explicit reopened flag on a Round 2 finding also stops
+    // 4b: Explicit reopened flag on a Round 2 finding also stops (with fresh h2 evidence on every sibling finding)
     const fx2 = setupTwoRoundFixture(
       "feat/case4-reopened-explicit",
       (h1) => makeFindings(12, "rx", h1, { severities: ["high", "medium", "low"] }),
       (h2, r1) => [
-        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed" })),
-        ...r1.slice(9, 11).map((f) => ({ ...f, action: "open" })),
+        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/rx.test.ts", revision_sha: h2 } })),
+        ...r1.slice(9, 11).map((f) => ({ ...f, action: "open", evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/rx.test.ts", revision_sha: h2 } })),
         {
           ...r1[11]!,
           action: "open",
@@ -740,6 +747,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     ]);
     expect(res2.status).toBe(3);
     expect(res2.stdout).toContain("PR_ROUND_CAP:");
+    expect(res2.stdout).toMatch(/resolved_defect_recurred|stop_reopened_defect|serious_regression_detected/i);
     expect(fs.existsSync(path.join(out2, "pass-manifest.json"))).toBe(false);
   }, 60_000);
 
@@ -767,12 +775,15 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(r5a.status).toBe(3);
     expect(r5a.stdout).toContain("PR_ROUND_CAP:");
 
-    // 5b: Round 2 review_binding.state === "changed" (ambiguous / unverified)
+    // 5b: Round 2 unverified review_binding.state === "failed" fails closed even with fresh h2 findings
     const c5b = setupTwoRoundFixture(
-      "feat/case5b-binding-changed",
+      "feat/case5b-binding-failed",
       (h1) => makeFindings(12, "bc", h1),
-      (h2, r1) => [...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed" })), ...r1.slice(9, 12)],
-      { r2RowOverrides: { bindingState: "changed" } },
+      (h2, r1) => [
+        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/bc.test.ts", revision_sha: h2 } })),
+        ...r1.slice(9, 12).map((f) => ({ ...f, evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/bc.test.ts", revision_sha: h2 } })),
+      ],
+      { r2RowOverrides: { bindingState: "failed" } },
     );
     const r5b = c5b.fx.runDispatch([
       "pass",
@@ -793,6 +804,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     ]);
     expect(r5b.status).toBe(3);
     expect(r5b.stdout).toContain("PR_ROUND_CAP:");
+    expect(r5b.stdout).toContain("unverified_review_binding");
 
     // 5c: Dirty working tree when dispatching Round 3
     const c5c = make12To3Fixture("feat/case5c-dirty-tree");
@@ -817,13 +829,13 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(r5c.status).toBe(3);
     expect(r5c.stdout).toContain("PR_ROUND_CAP:");
 
-    // 5d: Finding explicitly missing evidence (evidence: null)
+    // 5d: Finding explicitly missing evidence (evidence: null) with fresh h2 on siblings halts specifically on missing_evidence_or_reproducer
     const c5d = setupTwoRoundFixture(
       "feat/case5d-null-evidence",
       (h1) => makeFindings(12, "ne", h1),
-      (_h2, r1) => [
-        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed" })),
-        ...r1.slice(9, 11),
+      (h2, r1) => [
+        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/ne.test.ts", revision_sha: h2 } })),
+        ...r1.slice(9, 11).map((f) => ({ ...f, evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/ne.test.ts", revision_sha: h2 } })),
         { ...r1[11]!, action: "open", evidence: null },
       ],
     );
@@ -846,6 +858,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     ]);
     expect(r5d.status).toBe(3);
     expect(r5d.stdout).toContain("PR_ROUND_CAP:");
+    expect(r5d.stdout).toContain("missing_evidence_or_reproducer");
   }, 45_000);
 
   test("Case 6: explicit opt-out restores hard 2-round cap (env fixed2, pilot=0, rollback=1, and gstack-config)", () => {
@@ -2520,14 +2533,15 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(planStop.stdout).toContain("NEXT: stop");
     }
 
-    // D4 stateless: --pass 4/7/12 with BOTH --fixed-blocking and --blocking-open continue in convergence mode and stop under every opt-out
+    // D4 stateless: --pass 2/4/7/12 with BOTH --fixed-blocking and --blocking-open continue (non-read-only) in convergence mode and stop under opt-out
     const fxStateless = makeLiveRepo("feat/rc2-d4-stateless");
     fxStateless.commitFile("st.ts", "export const st = 1;\n", "stateless edit");
-    for (const pNum of ["4", "7", "12"]) {
+    for (const pNum of ["2", "4", "7", "12"]) {
       for (const fl of ["--fixed-blocking", "--blocking-open"]) {
         const ok = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
         expect(ok.status).toBe(0);
         expect(ok.stdout, `pass=${pNum} ${fl}`).toContain("NEXT: full");
+        expect(ok.stdout, `pass=${pNum} ${fl} not read-only`).not.toContain("READ_ONLY:");
         const off = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
         expect(off.stdout, `disabled pass=${pNum} ${fl}`).toContain("NEXT: stop");
       }
@@ -3134,6 +3148,230 @@ EOF`);
     });
     expect(gStop?.allowed).toBe(false);
   }, 90_000);
+
+  test("Pass-1 hardening regressions: alias-split dedup, transient->permanent stop-lock, active guard boundaries, severity_tier advisory override, non-JSON gh fail-closed, and rollback mixed fields", () => {
+    // S1: Alias split with newly added defect_fingerprint cannot fabricate closure on flat 1->1 branch
+    const h1 = "1".repeat(40), h2 = "2".repeat(40);
+    const s1 = evaluateConvergence({
+      schema_version: "2.0.0",
+      decision_timestamp_utc: "2026-12-16T08:30:00Z",
+      current_head_sha: h2,
+      current_tree_sha: "b".repeat(40),
+      lineage: {
+        objective_id: "obj-s1", owner_captain: "captain", current_pr_ref: "pr#1", supersedes_ref: null,
+        objective_started_at_utc: "2026-12-16T08:00:00Z", current_pr_elapsed_wall_seconds: 600,
+        current_pr_review_cost_usd: 10, current_pr_implementation_cost_usd: 10, predecessor_attempts: [],
+        material_redesign_declared: false, material_redesign_rationale: null, architectural_delta_summary: null,
+        inherited_reproducers: [], prior_r171_stop_locked: false,
+      },
+      rounds: [
+        {
+          round_number: 1, pr_ref: "pr#1", evaluated_head_sha: h1, evaluated_tree_sha: "a".repeat(40),
+          evaluated_at_utc: "2026-12-16T08:10:00Z", scope_drift_detected: false,
+          findings: [{ finding_id: "f1", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "medium", status: "open", is_regression: false, evidence: { revision_sha: h1, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "r1" } }],
+        },
+        {
+          round_number: 2, pr_ref: "pr#1", evaluated_head_sha: h2, evaluated_tree_sha: "b".repeat(40),
+          evaluated_at_utc: "2026-12-16T08:20:00Z", scope_drift_detected: false,
+          findings: [
+            { finding_id: "f2c", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "medium", status: "verified_closed", is_regression: false, evidence: { revision_sha: h2, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "r2" } },
+            { finding_id: "f2o", root_cause_id: "rc-renamed", replaces_root_cause_id: "rc-1", defect_fingerprint: "FP-NEW", classification: "substantive_blocker", severity: "medium", status: "open", is_regression: false, evidence: { revision_sha: h2, reproducer_type: "deterministic_command", reproducer_ref: "t2", verification_receipt: "r2" } },
+          ],
+        },
+      ],
+      captain_authorization: null,
+      ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+    });
+    expect(s1.allow_continue).toBe(false);
+    expect(s1.dedup_summary.verified_closures_count).toBe(0);
+    expect(s1.dedup_summary.deduped_open_substantive_count).toBe(1);
+
+    // R7: evaluateRollback never zeroes v1 r3_r4_post_merge_escapes/reverts when runaway_unstopped_loops=0 is present, and rejects disagreeing mixed fields
+    const r7Mixed = evaluateRollback({
+      r3_r4_post_merge_escapes: 2, r3_r4_post_merge_reverts: 1, runaway_unstopped_loops: 0,
+      merges_with_unresolved_verified_blockers: 0, counter_reset_bypasses: 0,
+      pilot_safe_completion_rate: 0.95, baseline_safe_completion_rate: 0.9,
+      pilot_cost_per_correct_shipment_usd: 10, baseline_cost_per_correct_shipment_usd: 10,
+      pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
+    });
+    expect(r7Mixed.rollback_triggered).toBe(true);
+    expect(r7Mixed.triggered_reasons).toContain("r3_plus_post_merge_escape_or_revert");
+    const r7Conflict = evaluateRollback({
+      r3_r4_post_merge_escapes: 2, r3_plus_post_merge_escapes: 0, r3_r4_post_merge_reverts: 0, r3_plus_post_merge_reverts: 0,
+      merges_with_unresolved_verified_blockers: 0, counter_reset_bypasses: 0,
+      pilot_safe_completion_rate: 0.95, baseline_safe_completion_rate: 0.9,
+      pilot_cost_per_correct_shipment_usd: 10, baseline_cost_per_correct_shipment_usd: 10,
+      pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
+    });
+    expect(r7Conflict.rollback_triggered).toBe(true);
+    expect(r7Conflict.triggered_reasons).toContain("invalid_rollback_metric");
+
+    // S2: Permanent convergence stop after transient working_tree_dirty stop on same (head, tree) still persists durable stop-lock
+    const fxS2 = make12To3Fixture("feat/hardening-s2-dirty-then-stop");
+    branchRounds.recordCapRefusal(fxS2.fx.repoDir, fxS2.fx.env, { reason: "PR_ROUND_CAP: working_tree_dirty" });
+    branchRounds.recordCapRefusal(fxS2.fx.repoDir, fxS2.fx.env, { reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: closures_not_greater_than_new)" });
+    const ledS2 = JSON.parse(fs.readFileSync(fxS2.fx.ledgerPath(), "utf8"));
+    expect(ledS2.stops.length).toBe(2);
+    expect(hasAuthoritativePriorStopLock(ledS2, ledS2.stops)).toBe(true);
+
+    // S3: checkActiveConvergenceGuard fails closed on persisted prior_r171_stop_locked, negative cap, invalid review_cap_mode, and exact $150 / 24h ceilings
+    const fxS3 = make12To3Fixture("feat/hardening-s3-active-guard");
+    const stS3 = convergenceStatePath(fxS3.fx.env, fxS3.fx.slug, fxS3.fx.branch);
+    fs.mkdirSync(path.dirname(stS3), { recursive: true });
+    const sumS3 = branchRounds.readBranchRoundSummary(fxS3.fx.repoDir, fxS3.fx.env, { base: "main" })!;
+    for (const payload of [
+      { lineage: { prior_r171_stop_locked: true } },
+      { pilot_config: { max_cumulative_cost_usd: -1 } },
+      { pilot_config: { review_cap_mode: "bogus" } },
+      { lineage: { current_pr_review_cost_usd: 150, current_pr_implementation_cost_usd: 0 } },
+      { lineage: { current_pr_elapsed_wall_seconds: 24 * 3600 } },
+    ]) {
+      fs.writeFileSync(stS3, JSON.stringify(payload) + "\n");
+      const g = checkActiveConvergenceGuard(fxS3.fx.repoDir, fxS3.fx.env, { summary: sumS3, effectiveRound: 3, cleanUnchangedTree: true });
+      expect(g.allowed, JSON.stringify(payload)).toBe(false);
+    }
+    // Also verify invalid persisted review_cap_mode fails closed in evaluateLiveConvergenceGate
+    fs.writeFileSync(stS3, JSON.stringify({ pilot_config: { review_cap_mode: "bogus" } }) + "\n");
+    const ledS3 = JSON.parse(fs.readFileSync(fxS3.fx.ledgerPath(), "utf8"));
+    expect(evaluateLiveConvergenceGate(fxS3.fx.repoDir, fxS3.fx.env, { summary: sumS3, ledger: ledS3 }).allowed).toBe(false);
+
+    // S4: Blocking finding with severity:"INFORMATIONAL" and severity_tier:"critical" stays open critical blocker (zero synthetic closure)
+    const fxS4 = setupTwoRoundFixture(
+      "feat/hardening-s4-sev-tier",
+      (h1) => makeFindings(12, "s4", h1),
+      (h2, r1) => [
+        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: f.evidence?.reproducer_type ?? "test_case", reference: f.evidence?.reference ?? "test/s4.test.ts", revision_sha: h2 } })),
+        { root_cause_id: r1[9]!.root_cause_id, severity: "INFORMATIONAL" as unknown as "high", severity_tier: "critical", blocking: true, action: "open", path: "app.ts", line: 10, evidence: { reproducer_type: "test_case", reference: "test/s4.test.ts", revision_sha: h2 } } as unknown as FindingSpec,
+      ],
+    );
+    const sumS4 = branchRounds.readBranchRoundSummary(fxS4.fx.repoDir, fxS4.fx.env, { base: "main" })!;
+    const ledS4 = JSON.parse(fs.readFileSync(fxS4.fx.ledgerPath(), "utf8"));
+    const gateS4 = evaluateLiveConvergenceGate(fxS4.fx.repoDir, fxS4.fx.env, { summary: sumS4, ledger: ledS4 });
+    expect(gateS4.allowed).toBe(false);
+    expect(gateS4.decision?.decision).toBe("stop_critical_defect");
+
+    // S5: discoverOpenPrHistory fails closed when gh pr list exits 0 with non-JSON / HTML stdout
+    const fxS5 = makeLiveRepo("feat/hardening-s5-gh-html", { hostedUrl: "https://github.com/owner/live-converge.git" });
+    const ghHtml = fxS5.wireHostedGh("printf '<html>502 Bad Gateway</html>\n'");
+    const histS5 = branchStarts.discoverOpenPrHistory(fxS5.repoDir, "main", ghHtml.env);
+    expect(histS5?.hostedError).toBeTruthy();
+  }, 60_000);
+
+  test("Red-team cross-cutting regressions: voice moved-head/drift attachment, partial inline counts, transient rounds<cap recovery, fixed2 stop-lock label, dispositions/aliases, and chronological same-head snapshots", () => {
+    // R1: Moved-head Step 11 voice row (start_wtree===t2, commit_full===h3) with critical defect AND same-head voice risk_escalation_detected BOTH halt convergence; orphan voice row fails closed
+    const fxR1 = make12To3Fixture("feat/hardening-r1-voice");
+    const c3 = fxR1.fx.commitFile("v3.ts", "export const v3 = 3;\n", "post-fix commit");
+    fxR1.fx.appendReviewRow({
+      skill: "adversarial-review", via: "ship", pass: 2, commit_full: c3.head, tree: c3.tree, status: "issues_found", completed: true,
+      timestamp: new Date(Date.now() + 2_000).toISOString(),
+      review_binding: { state: "changed", start_wtree: fxR1.t2, end_wtree: c3.tree },
+      findings: [{ root_cause_id: "voice-crit-moved", severity: "critical", blocking: true, action: "open", path: "v3.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/v3.test.ts", revision_sha: fxR1.h2 } }],
+    });
+    const sumR1 = branchRounds.readBranchRoundSummary(fxR1.fx.repoDir, fxR1.fx.env, { base: "main" })!;
+    const ledR1 = JSON.parse(fs.readFileSync(fxR1.fx.ledgerPath(), "utf8"));
+    const gateR1 = evaluateLiveConvergenceGate(fxR1.fx.repoDir, fxR1.fx.env, { summary: sumR1, ledger: ledR1 });
+    expect(gateR1.allowed).toBe(false);
+    expect(gateR1.decision?.decision).toBe("stop_critical_defect");
+
+    const fxR1Drift = make12To3Fixture("feat/hardening-r1-voice-drift");
+    fxR1Drift.fx.appendReviewRow({
+      skill: "edge-case-audit", via: "ship", pass: 2, commit_full: fxR1Drift.h2, tree: fxR1Drift.t2, status: "clean", completed: true,
+      timestamp: new Date(Date.now() + 2_000).toISOString(),
+      review_binding: { state: "verified", start_wtree: fxR1Drift.t2, end_wtree: fxR1Drift.t2 },
+      risk_escalation_detected: true, findings: [],
+    });
+    const sumR1D = branchRounds.readBranchRoundSummary(fxR1Drift.fx.repoDir, fxR1Drift.fx.env, { base: "main" })!;
+    const ledR1D = JSON.parse(fs.readFileSync(fxR1Drift.fx.ledgerPath(), "utf8"));
+    const gateR1D = evaluateLiveConvergenceGate(fxR1Drift.fx.repoDir, fxR1Drift.fx.env, { summary: sumR1D, ledger: ledR1D });
+    expect(gateR1D.allowed).toBe(false);
+    expect(gateR1D.decision?.decision).toBe("stop_risk_escalation");
+
+    // R2: Claimed row declaring issues_found=3, critical=2, blocking_count=2 with only 1 medium + 1 advisory fails closed
+    const r2Bad = resolveAuthoritativeRowFindings({
+      status: "issues_found", issues_found: 3, critical: 2, blocking_count: 2, findings_open: 2, unresolved: 2,
+      findings: [
+        { root_cause_id: "m1", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 1 },
+        { root_cause_id: "i1", severity: "INFORMATIONAL", blocking: false, action: "open", path: "a.ts", line: 2 },
+      ],
+    }, fxR1.fx.stateRoot, fxR1.fx.repoDir);
+    expect(r2Bad.ok).toBe(false);
+
+    // R3: Transient PR_HISTORY_UNAVAILABLE cap-refusal at rounds=1/2 with an open blocker does NOT deadlock Round 2 once hosted history recovers
+    const fxR3 = makeLiveRepo("feat/hardening-r3-transient-r1");
+    const c1 = fxR3.commitFile("r3a.ts", "export const r3 = 1;\n", "r1");
+    const ts1 = new Date(Date.now() - 60_000).toISOString();
+    fxR3.appendReviewRow(mkVerifiedReviewRow({ pass: 1, head: c1.head, tree: c1.tree, ts: ts1, findings: makeFindings(2, "r3b", c1.head), status: "issues_found" }));
+    const c2 = fxR3.commitFile("r3a.ts", "export const r3 = 2;\n", "r2");
+    fs.mkdirSync(path.dirname(fxR3.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxR3.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxR3.branch, slug: fxR3.slug, updated_at: ts1,
+      rounds: [{ id: "r1", round_kind: "full", source: "dispatch", head: c1.head, tree: c1.tree, started_at: ts1, completed_at: ts1, status: "issues_found", blocking_open: ["r3b-rc-1"], evidence_paths: [] }],
+      stops: [{ at: new Date(Date.now() - 30_000).toISOString(), head: c2.head, tree: c2.tree, rounds: 1, cap: 2, reason: "PR_HISTORY_UNAVAILABLE: transient gh timeout", unresolved_blockers: ["r3b-rc-1"], evidence_paths: [], source: "cap-refusal" }],
+    }, null, 2) + "\n");
+    const gateR3 = branchRounds.evaluateDispatchGate(fxR3.repoDir, fxR3.env, { kind: "pass", out: path.join(fxR3.root, "out-p2"), passId: "p2", base: "main" });
+    expect(gateR3?.allowed).toBe(true);
+    expect(gateR3?.mode).toBe("normal");
+
+    // R4: Under GSTACK_REVIEW_CAP_MODE=fixed2 with hosted stop-lock, recorded refusal MUST NOT get reversible_opt_out:true; persisted_rollback_active is NOT treated as transient
+    const fxR4 = make12To3Fixture("feat/hardening-r4-fixed2-stoplock");
+    const recR4 = branchRounds.recordDispatchedRound(fxR4.fx.repoDir, { ...fxR4.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, {
+      out: path.join(fxR4.fx.root, "out-p3"), passId: "p3", ledger: path.join(fxR4.fx.root, "out-p3", "review-ledger.jsonl"),
+      merged: path.join(fxR4.fx.root, "out-p3", "merged.jsonl"), base: "main",
+      hosted: { prNumber: 99, hasStopLock: true, queried: true },
+    });
+    expect(recR4.ok).toBe(false);
+    const ledR4 = JSON.parse(fs.readFileSync(fxR4.fx.ledgerPath(), "utf8"));
+    const lastStopR4 = ledR4.stops[ledR4.stops.length - 1];
+    expect(lastStopR4.reversible_opt_out).toBeUndefined();
+    expect(hasAuthoritativePriorStopLock(ledR4, ledR4.stops)).toBe(true);
+    expect(hasAuthoritativePriorStopLock({ ...ledR4, stops: [{ source: "cap-refusal", reason: "convergence fail-closed: persisted_rollback_active" }] }, [])).toBe(true);
+
+    // R5: disposition:"fixed" and previous_root_cause_id + Round-1 alias carried onto Round-2 implicit closure all map cleanly without false unaccounted_prior_blocker
+    const fxR5 = setupTwoRoundFixture(
+      "feat/hardening-r5-disp-alias",
+      (h1) => [
+        { root_cause_id: "rc-new-1", renamed_from: "rc-old-1", severity: "high", blocking: true, action: "open", path: "a.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/a1.test.ts", revision_sha: h1 } },
+        { root_cause_id: "rc-2", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/a2.test.ts", revision_sha: h1 } },
+        { root_cause_id: "rc-3", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 3, evidence: { reproducer_type: "test_case", reference: "test/a3.test.ts", revision_sha: h1 } },
+      ],
+      (h2) => [
+        { root_cause_id: "rc-2-renamed", previous_root_cause_id: "rc-2", severity: "low", blocking: true, action: "open", path: "a.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/a2.test.ts", revision_sha: h2 } },
+        { root_cause_id: "rc-3", severity: "medium", blocking: true, disposition: "fixed", path: "a.ts", line: 3, evidence: { reproducer_type: "test_case", reference: "test/a3.test.ts", revision_sha: h2 } },
+      ],
+    );
+    const sumR5 = branchRounds.readBranchRoundSummary(fxR5.fx.repoDir, fxR5.fx.env, { base: "main" })!;
+    const ledR5 = JSON.parse(fs.readFileSync(fxR5.fx.ledgerPath(), "utf8"));
+    const gateR5 = evaluateLiveConvergenceGate(fxR5.fx.repoDir, fxR5.fx.env, { summary: sumR5, ledger: ledR5 });
+    expect(gateR5.allowed).toBe(true);
+    expect(gateR5.convergenceRound).toBe(3);
+
+    // R6: Two rounds sharing (head, tree) stay in strict chronological order (latest risk_escalation_detected is NOT swapped into earlier round)
+    const fxR6 = makeLiveRepo("feat/hardening-r6-same-head-order");
+    const r6c1 = fxR6.commitFile("r6.ts", "export const x = 1;\n", "c1");
+    const r6c2 = fxR6.commitFile("r6.ts", "export const x = 2;\n", "c2");
+    const tA = new Date(Date.now() - 180_000).toISOString();
+    const tB = new Date(Date.now() - 120_000).toISOString();
+    const tC = new Date(Date.now() - 60_000).toISOString();
+    fxR6.appendReviewRow(mkVerifiedReviewRow({ pass: 1, head: r6c1.head, tree: r6c1.tree, ts: tA, findings: makeFindings(6, "r6f", r6c1.head, { severities: ["high", "medium", "low"] }), status: "issues_found" }));
+    fxR6.appendReviewRow(mkVerifiedReviewRow({ pass: 2, head: r6c2.head, tree: r6c2.tree, ts: tB, findings: makeFindings(3, "r6f", r6c2.head, { severities: ["medium", "low"] }), status: "issues_found" }));
+    fxR6.appendReviewRow({ ...mkVerifiedReviewRow({ pass: 3, head: r6c2.head, tree: r6c2.tree, ts: tC, findings: makeFindings(3, "r6f", r6c2.head, { severities: ["medium", "low"] }), status: "issues_found" }), risk_escalation_detected: true });
+    fs.mkdirSync(path.dirname(fxR6.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxR6.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxR6.branch, slug: fxR6.slug, updated_at: tC,
+      rounds: [
+        { id: "r1", round_kind: "full", source: "dispatch", head: r6c1.head, tree: r6c1.tree, started_at: tA, completed_at: tA, status: "issues_found", blocking_open: ["r6f-rc-1"], evidence_paths: [] },
+        { id: "r2", round_kind: "full", source: "dispatch", head: r6c2.head, tree: r6c2.tree, started_at: tB, completed_at: tB, status: "issues_found", blocking_open: ["r6f-rc-1"], evidence_paths: [] },
+        { id: "r3", round_kind: "full", source: "dispatch", head: r6c2.head, tree: r6c2.tree, started_at: tC, completed_at: tC, status: "issues_found", blocking_open: ["r6f-rc-1"], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+    const sumR6 = branchRounds.readBranchRoundSummary(fxR6.repoDir, fxR6.env, { base: "main" })!;
+    const ledR6 = JSON.parse(fs.readFileSync(fxR6.ledgerPath(), "utf8"));
+    const gateR6 = evaluateLiveConvergenceGate(fxR6.repoDir, fxR6.env, { summary: sumR6, ledger: ledR6 });
+    expect(gateR6.allowed).toBe(false);
+    expect(gateR6.decision?.decision).toBe("stop_risk_escalation");
+  }, 60_000);
 });
 
 

@@ -611,8 +611,8 @@ describe('persisted write/stop round history separates run-local executions from
       const renderedAdv = generateAdversarialStep({ host, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host] }).replace(/\s+/g, ' ');
       const finish = renderedAdv.slice(renderedAdv.indexOf('### Finish the adversarial phase'));
       expect(finish, host).not.toContain('three-cycle');
-      expect(finish, host).toContain('on `NEXT: stop` (`PR_ROUND_CAP` on churn/ceiling or `fixed2` at 2 rounds), STOP for Captain/human disposition instead of scheduling another Step 9 pass.');
-      expect(finish, host).toContain("Returning here never resets Step 9's convergence/cap gate (`PR_ROUND_CAP` across all scopes).");
+      expect(finish, host).toContain('on `NEXT: stop` (churn, regression, budget ceiling, or explicit `fixed2` opt-out), STOP for Captain/human disposition instead of scheduling another Step 9 pass.');
+      expect(finish, host).toContain("Returning here or handing off never resets prior review history, cumulative cost/budget, or Step 9's convergence/cap gate.");
     }
 
     // Exercise actual mechanical plan + dispatch refusal after round-2 fixes under EVERY review_scope mode.

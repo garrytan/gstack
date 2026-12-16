@@ -589,7 +589,7 @@ export function isSupersededCapRefusal(
     || (typeof stop.reason === 'string' && TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(stop.reason));
   if (!isReversible && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
-  if (!isReversible && state.rounds < state.cap) return true;
+  if (state.rounds < state.cap) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
@@ -949,9 +949,10 @@ export function discoverOpenPrHistory(
       return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: 'unparseable gh pr list JSON' };
     }
   } else {
-    // Compatibility fallback for stubbed gh pr list returning bare PR number(s)
+    // Compatibility fallback for stubbed gh pr list returning bare PR number(s); fail closed on unexpected non-JSON output
     for (const line of rawOut.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
       if (/^\d+$/.test(line)) entries.push({ number: Number(line), state: 'OPEN' });
+      else return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: null, hasStopLock: false, hostedError: 'unexpected non-JSON gh pr list output' };
     }
   }
   if (entries.length === 0) return null;

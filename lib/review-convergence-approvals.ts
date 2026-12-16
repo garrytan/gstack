@@ -485,6 +485,43 @@ function matchDerivedFindings(
   return null;
 }
 
+const CLAIMED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed", "accepted", "partially_accepted", "rejected", "deferred"]);
+function isClaimedFindingOpen(item: Record<string, unknown>): boolean {
+  const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
+  const st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+  const disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
+  if (item.reopened === true || st === "reopened" || act === "reopened" || item.is_regression === true || st === "new_regression") return true;
+  if (st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed" || CLAIMED_CLOSED_DISPOSITIONS.has(disp)) return false;
+  if (act === "auto-fixed" || act === "fixed" || act === "open") return true;
+  if (act === "closed" || act === "resolved") return false;
+  return true;
+}
+
+function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array<Record<string, unknown>>): boolean {
+  let openTotal = 0;
+  let openBlocking = 0;
+  let openCrit = 0;
+  for (const item of list) {
+    if (!isClaimedFindingOpen(item)) continue;
+    openTotal += 1;
+    const sev = mapSeverity(item.severity, item.severity_tier);
+    const blocking = item.blocking !== false && sev !== "advisory";
+    if (!blocking) continue;
+    openBlocking += 1;
+    const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
+    if (sev === "critical" || rawTrim === "CRITICAL") openCrit += 1;
+  }
+  if (typeof row.findings_total === "number" && row.findings_total > list.length) return false;
+  if (typeof row.issues_found === "number" && row.issues_found > openTotal) return false;
+  if (typeof row.findings_open === "number" && row.findings_open > openTotal) return false;
+  if (typeof row.unresolved === "number" && row.unresolved > openTotal) return false;
+  if (typeof row.blocking_count === "number" && row.blocking_count > openBlocking) return false;
+  if (typeof row.critical === "number" && row.critical > openCrit) return false;
+  if (typeof row.critical_gaps === "number" && row.critical_gaps > openCrit) return false;
+  if (row.status !== "clean" && openBlocking === 0) return false;
+  return true;
+}
+
 function validateRowNumericFields(row: Record<string, unknown>): boolean {
   if (typeof row.status !== "string" || !row.status.trim()) return false;
   for (const key of NUMERIC_COUNT_KEYS) {
@@ -514,6 +551,7 @@ export function resolveAuthoritativeRowFindings(
         if (!matched) return { ok: false, reason: "review_row_derived_mismatch" };
         return { ok: true, findings: matched };
       }
+      if (!validateClaimedInlineFindings(row, list)) return { ok: false, reason: "review_row_claimed_counts_mismatch" };
       return { ok: true, findings: list };
     }
   }

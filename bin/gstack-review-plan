@@ -326,14 +326,17 @@ function main(): number {
         reason: `${plan.next.reason} (convergence-authorized round ${branchGate.convergenceRound}: ${branchGate.convergenceDecision?.decision ?? branchGate.mode})`,
       };
     }
-  } else if (plan.next.step === 'stop' && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
+  } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
     const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
     if (stateless.allowed) {
       plan = planReview({
         ...planBaseInput,
         history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false },
       });
-      plan.next = { ...plan.next, reason: stateless.reason };
+      plan.next = { ...plan.next, readOnly: undefined, reason: stateless.reason };
+    } else {
+      plan.next = { step: 'stop', reason: stateless.reason };
+      plan.dispatches = [];
     }
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
