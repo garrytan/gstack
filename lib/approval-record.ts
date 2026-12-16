@@ -37,6 +37,7 @@ import { slugFromEnvironment } from './bin-context';
 import { firstTitle } from './markdown-sections';
 import { scan, type Finding } from './redact-engine';
 import type { ResultCodeName } from './result-codes';
+import { isLabSession, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 
@@ -51,6 +52,9 @@ export interface ApprovalRow {
   words_by?: string;
   /** Set by gstack-approvals gate only: lib/gate-dispositions.ts's checksum over the row's canonical fields (catches an edit; not authentication). */
   digest?: string;
+  tool_channel?: ToolChannel;
+  lab_name?: string;
+  tool_sha?: string;
 }
 export type MirrorSource = 'GSTACK_APPROVALS_DIR' | 'captain drive' | 'project-user drive';
 /** `mirror` is written and read; `read_also` are the other mirror roots' copies, read so a row mirrored under an earlier rule stays visible. */
@@ -226,7 +230,7 @@ const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40} pr=[1-9]\d* k
  * a finding of those two rules that starts inside that stamp part of the id, at that offset, is skipped. Anything else
  * in the field, the rest of the directory name included, and the same id typed anywhere else, is scanned as usual.
  */
-export function buildRow(input: NewRow, branch: string, now = new Date(), runId?: { id: string; at: Partial<Record<'ask' | 'source', number>> }): ApprovalRow | RecordError {
+export function buildRow(input: NewRow, branch: string, now = new Date(), runId?: { id: string; at: Partial<Record<'ask' | 'source', number>> }, env: Env = process.env): ApprovalRow | RecordError {
   const fields = { ask: input.ask, words: input.words, by: input.by, scope: input.scope, pending: input.pending ?? 'none', source: input.source ?? 'manual' };
   for (const [k, v] of Object.entries(fields)) {
     if (typeof v !== 'string' || !v.trim()) return { code: 'APPROVAL_RECORD_INVALID', message: `--${k} is required` };
@@ -249,7 +253,7 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const id = 'a-' + createHash('sha256').update([fields.source, date, fields.ask, fields.words, fields.by].join('\u0000')).digest('hex').slice(0, 12);
-  return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString() };
+  return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...stampToolProvenance(env) };
 }
 
 function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | undefined {
@@ -267,9 +271,10 @@ function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | und
 export interface AppendResult { added: ApprovalRow[]; skipped: number; mirrorError?: RecordError }
 
 /** Append rows not already present (by id) as single-line appends, then mirror the merged record. */
-export function appendRows(loc: StoreLocation, rows: ApprovalRow[]): AppendResult | RecordError {
+export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = process.env): AppendResult | RecordError {
   const have = new Set(readRecord(loc).rows.map(r => r.id));
-  const fresh = rows.filter(r => !have.has(r.id));
+  const labProv = isLabSession(env) ? stampToolProvenance(env) : null;
+  const fresh = rows.filter(r => !have.has(r.id)).map(r => (labProv ? { ...r, ...labProv } : r));
   try {
     fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
     for (const r of fresh) fs.appendFileSync(loc.file, JSON.stringify(r) + '\n', { encoding: 'utf8', mode: 0o600 });

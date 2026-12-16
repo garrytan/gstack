@@ -14,6 +14,7 @@ import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
+import { guardBranchLedgerWrite } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop } from './review-convergence-types';
@@ -157,7 +158,14 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
   } as unknown as T;
 }
 
-export function writeLedgerFileJson(file: string, ledger: { updated_at: string }): void {
+export function writeLedgerFileJson<
+  T extends { updated_at: string; v?: unknown; rounds?: unknown[]; stops?: unknown[]; external_prior_stop_locked?: unknown },
+>(
+  file: string,
+  ledger: T,
+  env: Env = process.env,
+): void {
+  guardBranchLedgerWrite(file, ledger, env);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   ledger.updated_at = new Date().toISOString();
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -326,7 +334,7 @@ export function readShipReviewRows(
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
       const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
       const incompleteOrStopped = rawStatus === 'stopped' || r.completed === false;
-      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus, r.tool_channel ?? null, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);

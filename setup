@@ -268,10 +268,12 @@ HOST_FLAG_SET=0
 YES_INSTALL_BUN=0
 INIT_NOTES_DIR=""; INIT_NOTES_SET=0; NO_BROWSER_SET=0; HARNESS_AUTO_FLAG_SET=0
 HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
+LAB_MODE=0; [ "${GSTACK_LAB_SETUP:-0}" = 1 ] && LAB_MODE=1
+CLAUDE_INSTALL_ROOT_ARG="${GSTACK_CLAUDE_INSTALL_ROOT:-}"
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
   local bad="$1" next="${2:-}" best="" best_d=99 flag d value=""
-  for flag in --host --model --claude-model --loadout --pack --include --add-include --init-notes --global --local --prefix --no-prefix --team --no-team \
+  for flag in --host --model --claude-model --loadout --pack --include --add-include --init-notes --claude-install-root --lab-mode --global --local --prefix --no-prefix --team --no-team \
     --plan-tune-hooks --no-plan-tune-hooks --timeline-stop-hook --no-timeline-stop-hook \
     --skill-routing --no-skill-routing --skill-contracts --no-skill-contracts --destructive-guard --no-destructive-guard \
     --ceo-review-gate --no-ceo-review-gate --autoplan-gate --no-autoplan-gate \
@@ -289,7 +291,7 @@ _setup_unknown_option() {
     if [ "$d" -lt "$best_d" ]; then best_d="$d"; best="$flag"; fi
   done
   echo "Unknown option: $bad — nothing was installed or changed." >&2
-  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include|--add-include|--init-notes) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
+  case "$best" in --host|--model|--claude-model|--loadout|--pack|--include|--add-include|--init-notes|--claude-install-root) case "$next" in ''|-*) ;; *) value=" $next" ;; esac ;; esac
   if [ "$best_d" -le 3 ]; then
     echo "Did you mean: ./setup $best$value" >&2
   fi
@@ -340,6 +342,9 @@ while [ $# -gt 0 ]; do
     --autoplan-gate=*)     AUTOPLAN_GATE_MODE="${1#--autoplan-gate=}"; shift ;;
     --init-notes) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --init-notes (expected a project directory)" >&2 && exit 1; INIT_NOTES_DIR="$2"; INIT_NOTES_SET=1; shift 2 ;;
     --init-notes=*) INIT_NOTES_DIR="${1#--init-notes=}"; [ -z "$INIT_NOTES_DIR" ] && echo "Missing value for --init-notes (expected a project directory)" >&2 && exit 1; INIT_NOTES_SET=1; shift ;;
+    --claude-install-root) [ "$#" -lt 2 ] || [ -z "$2" ] && echo "Missing value for --claude-install-root (expected an absolute Claude skills directory)" >&2 && exit 1; CLAUDE_INSTALL_ROOT_ARG="$2"; shift 2 ;;
+    --claude-install-root=*) CLAUDE_INSTALL_ROOT_ARG="${1#--claude-install-root=}"; [ -z "$CLAUDE_INSTALL_ROOT_ARG" ] && echo "Missing value for --claude-install-root (expected an absolute Claude skills directory)" >&2 && exit 1; shift ;;
+    --lab-mode) LAB_MODE=1; export GSTACK_LAB_SETUP=1; shift ;;
     --refresh-registered) REFRESH_REGISTERED=1; shift ;;
     --no-browser) export GSTACK_SKIP_PLAYWRIGHT=1 GSTACK_SKIP_FONTS=1; NO_BROWSER_SET=1; shift ;;
     --no-harness-auto) HARNESS_AUTO=0; HARNESS_AUTO_FLAG_SET=1; shift ;;
@@ -1026,6 +1031,33 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+if [ -n "$CLAUDE_INSTALL_ROOT_ARG" ]; then
+  case "$CLAUDE_INSTALL_ROOT_ARG" in
+    /*) ;;
+    *) echo "gstack setup: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must be an absolute path: $CLAUDE_INSTALL_ROOT_ARG" >&2; exit 1 ;;
+  esac
+  case "/$CLAUDE_INSTALL_ROOT_ARG/" in
+    */../*) echo "gstack setup: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must not contain '..' segments: $CLAUDE_INSTALL_ROOT_ARG" >&2; exit 1 ;;
+  esac
+  if printf '%s' "$CLAUDE_INSTALL_ROOT_ARG" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    echo "gstack setup: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT contains control characters" >&2; exit 1
+  fi
+  export GSTACK_CLAUDE_INSTALL_ROOT="${CLAUDE_INSTALL_ROOT_ARG%/}"
+fi
+if [ "$LAB_MODE" -eq 1 ]; then
+  _lab_default_sr="${HOME}/.gstack"
+  _lab_sr_norm="${GSTACK_STATE_ROOT%/}"
+  _lab_def_norm="${_lab_default_sr%/}"
+  _lab_sr_real="$(cd "$GSTACK_STATE_ROOT" 2>/dev/null && pwd -P || printf '%s' "$_lab_sr_norm")"
+  _lab_def_real="$(cd "$_lab_default_sr" 2>/dev/null && pwd -P || printf '%s' "$_lab_def_norm")"
+  if [ "$_lab_sr_norm" = "$_lab_def_norm" ] || [ "$_lab_sr_real" = "$_lab_def_real" ]; then
+    echo "gstack setup: --lab-mode requires an isolated GSTACK_STATE_ROOT (not $_lab_default_sr) so stable tool metadata is never overwritten." >&2
+    exit 1
+  fi
+  export GSTACK_LAB_SETUP=1
+  [ -n "$PLAN_TUNE_HOOKS_MODE" ] || PLAN_TUNE_HOOKS_MODE="no"
+  [ -n "$TIMELINE_STOP_HOOK_MODE" ] || TIMELINE_STOP_HOOK_MODE="no"
+fi
 _setup_run_notes_init() {
   [ -f "$SOURCE_GSTACK_DIR/bin/gstack-notes-init" ] || return 0
   local _na=(--from-setup); [ "$INIT_NOTES_SET" -eq 1 ] && _na+=(--project "$INIT_NOTES_DIR"); [ "$QUIET" -eq 1 ] && _na+=(--quiet)
@@ -2222,15 +2254,23 @@ export GSTACK_SETUP_RUNNING=1  # Prevent gstack-config post-set hook from trigge
 # A fresh state root records stable for a user's checkout (or the
 # GSTACK_UPDATE_CHANNEL value); a contributor checkout and every existing
 # install keep auto. Read before anything below writes config.yaml.
-_UC_INITIAL="$(bash "$SOURCE_GSTACK_DIR/bin/gstack-update-channel.sh" --initial "$GSTACK_STATE_ROOT" "$SOURCE_GSTACK_DIR" 2>/dev/null || true)"
-case "$_UC_INITIAL" in
-  stable\ *|main\ *)
-    "$GSTACK_CONFIG" set update_channel "${_UC_INITIAL%% *}" >/dev/null || {
-      echo "Update channel: could not record ${_UC_INITIAL%% *} (gstack-config failed); fix: $INSTALL_GSTACK_DIR/bin/gstack-config set update_channel ${_UC_INITIAL%% *}" >&2
-      _UC_INITIAL=""
-    } ;;
-esac
-if [ "$SKILL_PREFIX_FLAG" -eq 0 ]; then
+if [ "$LAB_MODE" -eq 1 ]; then
+  _UC_INITIAL=""
+else
+  _UC_INITIAL="$(bash "$SOURCE_GSTACK_DIR/bin/gstack-update-channel.sh" --initial "$GSTACK_STATE_ROOT" "$SOURCE_GSTACK_DIR" 2>/dev/null || true)"
+  case "$_UC_INITIAL" in
+    stable\ *|main\ *)
+      "$GSTACK_CONFIG" set update_channel "${_UC_INITIAL%% *}" >/dev/null || {
+        echo "Update channel: could not record ${_UC_INITIAL%% *} (gstack-config failed); fix: $INSTALL_GSTACK_DIR/bin/gstack-config set update_channel ${_UC_INITIAL%% *}" >&2
+        _UC_INITIAL=""
+      } ;;
+  esac
+fi
+if [ "$LAB_MODE" -eq 1 ] && [ "$SKILL_PREFIX_FLAG" -eq 0 ]; then
+  # Lab setups pin skill_prefix=false unless --prefix is explicitly passed,
+  # avoiding shared config reads, 10s TTY prompts, and tracked-file mutation.
+  SKILL_PREFIX=0
+elif [ "$SKILL_PREFIX_FLAG" -eq 0 ]; then
   _saved_prefix="$("$GSTACK_CONFIG" get skill_prefix 2>/dev/null || true)"
   if [ "$_saved_prefix" = "true" ]; then
     SKILL_PREFIX=1
@@ -3037,27 +3077,35 @@ if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
   _IS_CUSTOM_CODEX_GLOBAL=0
   if [ "$CODEX_REPO_LOCAL" -eq 0 ] && ! _is_default_codex_root "$CODEX_GSTACK"; then
     _IS_CUSTOM_CODEX_GLOBAL=1
-    _DEFAULT_CODEX_MODEL_OUTPUT="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run scripts/resolve-codex-generation-model.ts --codex-home "$HOME/.codex")"
-    IFS=$'\t' read -r _SHARED_AGENTS_MODEL _SHARED_AGENTS_SOURCE <<< "$_DEFAULT_CODEX_MODEL_OUTPUT"
-    if [ -z "$_SHARED_AGENTS_MODEL" ]; then
-      echo "gstack setup failed: Codex model resolver returned no model" >&2
-      exit 1
-    fi
-    _SHARED_AGENTS_IMPLICIT_ARG=""
-    case "$_SHARED_AGENTS_SOURCE" in
-      "default ("*) _SHARED_AGENTS_IMPLICIT_ARG="--implicit-model" ;;
-    esac
   fi
-  log "Generating .agents/ skill docs..."
-  (
-    cd "$SOURCE_GSTACK_DIR"
-    install_runtime_deps
-    bun_cmd run gen:skill-docs --host codex --model "$_SHARED_AGENTS_MODEL" ${_SHARED_AGENTS_IMPLICIT_ARG:+"$_SHARED_AGENTS_IMPLICIT_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
-  )
-  if [ "$_IS_CUSTOM_CODEX_GLOBAL" -eq 1 ]; then
-    _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR"
+  if [ "$LAB_MODE" -eq 1 ] && [ "$_IS_CUSTOM_CODEX_GLOBAL" -eq 1 ]; then
+    # Lab isolated Codex installs render strictly out-of-tree via _render_install
+    # without reading $HOME/.codex or writing into $SOURCE_GSTACK_DIR/.agents/.
+    :
   else
-    _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
+    if [ "$_IS_CUSTOM_CODEX_GLOBAL" -eq 1 ]; then
+      _DEFAULT_CODEX_MODEL_OUTPUT="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run scripts/resolve-codex-generation-model.ts --codex-home "$HOME/.codex")"
+      IFS=$'\t' read -r _SHARED_AGENTS_MODEL _SHARED_AGENTS_SOURCE <<< "$_DEFAULT_CODEX_MODEL_OUTPUT"
+      if [ -z "$_SHARED_AGENTS_MODEL" ]; then
+        echo "gstack setup failed: Codex model resolver returned no model" >&2
+        exit 1
+      fi
+      _SHARED_AGENTS_IMPLICIT_ARG=""
+      case "$_SHARED_AGENTS_SOURCE" in
+        "default ("*) _SHARED_AGENTS_IMPLICIT_ARG="--implicit-model" ;;
+      esac
+    fi
+    log "Generating .agents/ skill docs..."
+    (
+      cd "$SOURCE_GSTACK_DIR"
+      install_runtime_deps
+      bun_cmd run gen:skill-docs --host codex --model "$_SHARED_AGENTS_MODEL" ${_SHARED_AGENTS_IMPLICIT_ARG:+"$_SHARED_AGENTS_IMPLICIT_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"}
+    )
+    if [ "$_IS_CUSTOM_CODEX_GLOBAL" -eq 1 ]; then
+      _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR"
+    else
+      _prune_stale_generated "$SOURCE_GSTACK_DIR" "$AGENTS_DIR" "$CODEX_SKILLS"
+    fi
   fi
 fi
 
@@ -3322,7 +3370,11 @@ elif [ -z "$_PW_FAIL_REASON" ]; then
 fi
 
 # 3. Ensure ~/.gstack global state directory exists
-mkdir -p "$HOME/.gstack/projects"
+if [ "$LAB_MODE" -eq 1 ]; then
+  mkdir -p "$GSTACK_STATE_ROOT/projects"
+else
+  mkdir -p "$HOME/.gstack/projects"
+fi
 
 # OpenClaw and Hermes: gstack-harness copies this checkout's render for the
 # harness into the harness's own skills folder, records every file in a ledger
@@ -4623,6 +4675,10 @@ link_gemini_skill_dirs() {
 # _claude_scope SKILLS_DIR — "global" for the user's Claude skills dir, else
 # "project <root>".
 _claude_scope() {
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ "${1%/}" = "${GSTACK_CLAUDE_INSTALL_ROOT%/}" ]; then
+    echo "global -"
+    return 0
+  fi
   case "$1" in
     "$HOME/.claude/skills"|"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills") echo "global -" ;;
     *) echo "project $(dirname "$(dirname "$1")")" ;;
@@ -4676,9 +4732,14 @@ EOF
     log "  browse: $BROWSE_BIN"
     _browser_hint
   else
-    # Not inside a skills/ directory — would symlink the source into
-    # ~/.claude/skills/gstack/ and register from there.
-    CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+    # Not inside a skills/ directory — defaults to ~/.claude/skills/gstack/
+    # (preserving #3180 canonical hook paths for per-session CLAUDE_CONFIG_DIR).
+    # Opt-in isolated installs pass --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT.
+    if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+      CLAUDE_SKILLS_DIR="${GSTACK_CLAUDE_INSTALL_ROOT%/}"
+    else
+      CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+    fi
     CLAUDE_GSTACK_LINK="$CLAUDE_SKILLS_DIR/gstack"
 
     # Conductor worktree guard: if ~/.claude/skills/gstack is already a real
@@ -4745,12 +4806,18 @@ EOF
       else
         cleanup_prefixed_claude_symlinks "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
       fi
-      "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
+      _render_claude_install "$INSTALL_GSTACK_DIR" || true
+      # When serving an out-of-tree per-install render (e.g. --claude-install-root / --lab-mode),
+      # _render_claude_install already patches names inside the render dir; skip mutating tracked
+      # SKILL.md files in $SOURCE_GSTACK_DIR so lab checkouts stay clean for --ff-only reloads.
+      if [ "$LAB_MODE" -eq 0 ] && [ -z "$_CLAUDE_INSTALL_RENDER" ]; then
+        "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
+      fi
       link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
       link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
       _CLAUDE_SKILLS_LINKED=1
       GSTACK_RELINK="$SOURCE_GSTACK_DIR/bin/gstack-relink"
-      if [ -x "$GSTACK_RELINK" ]; then
+      if [ "$LAB_MODE" -eq 0 ] && [ -x "$GSTACK_RELINK" ]; then
         _run_relink_quiet
       fi
       # Rewritten copy, not a symlink: a symlinked alias re-serves the
@@ -4763,8 +4830,10 @@ EOF
         _OGB_LINK="$INSTALL_SKILLS_DIR/gstack-connect-chrome"
         _OGB_ALIAS_NAME="gstack-connect-chrome"
       fi
-      _install_alias_skill_md "$SOURCE_GSTACK_DIR/open-gstack-browser/SKILL.md" "$_OGB_LINK" "$_OGB_ALIAS_NAME"
-      _setup_arm_publish claude global - "$INSTALL_SKILLS_DIR" "$INSTALL_GSTACK_DIR" "$(_claude_prefix_setting)"
+      _OGB_SRC="$SOURCE_GSTACK_DIR/open-gstack-browser/SKILL.md"
+      [ -n "$_CLAUDE_INSTALL_RENDER" ] && [ -f "$_CLAUDE_INSTALL_RENDER/open-gstack-browser/SKILL.md" ] && _OGB_SRC="$_CLAUDE_INSTALL_RENDER/open-gstack-browser/SKILL.md"
+      _install_alias_skill_md "$_OGB_SRC" "$_OGB_LINK" "$_OGB_ALIAS_NAME"
+      _setup_arm_publish claude global - "$INSTALL_SKILLS_DIR" "$INSTALL_GSTACK_DIR" "$(_claude_prefix_setting)" "${_CLAUDE_INSTALL_RENDER:-committed}"
       log "gstack ready (claude)."
       log "  browse: $BROWSE_BIN"
       _browser_hint
@@ -5095,8 +5164,10 @@ fi
 # on every run, so each install converges on its own recorded hosts even when
 # several installs share one state root. Generated files go to the state
 # root's backups; anything not proven generated stays in place.
-if ! gstack_prune_host_renders "$SOURCE_GSTACK_DIR"; then
-  echo "  warning: some generated host renders could not be backed up, so they were left in place; the next ./setup retries" >&2
+if [ "$LAB_MODE" -eq 0 ]; then
+  if ! gstack_prune_host_renders "$SOURCE_GSTACK_DIR"; then
+    echo "  warning: some generated host renders could not be backed up, so they were left in place; the next ./setup retries" >&2
+  fi
 fi
 
 # 8. Run pending version migrations
@@ -5111,7 +5182,9 @@ MIGRATIONS_DIR="$SOURCE_GSTACK_DIR/gstack-upgrade/migrations"
 CURRENT_VERSION="$SETUP_VERSION"
 MIGRATION_MARKER="$GSTACK_STATE_ROOT/.last-setup-version"
 _LEGACY_MARKER="$HOME/.gstack/.last-setup-version"
-if [ -f "$MIGRATION_MARKER" ]; then
+if [ "$LAB_MODE" -eq 1 ]; then
+  LAST_SETUP_VERSION=""
+elif [ -f "$MIGRATION_MARKER" ]; then
   LAST_SETUP_VERSION="$(cat "$MIGRATION_MARKER" 2>/dev/null || echo 0.0.0.0)"
 elif [ -f "$_LEGACY_MARKER" ]; then
   LAST_SETUP_VERSION="$(cat "$_LEGACY_MARKER" 2>/dev/null || echo 0.0.0.0)"
@@ -5120,7 +5193,7 @@ else
 fi
 _MIGRATED_TO="$LAST_SETUP_VERSION"
 _MIGRATION_FAILED=""
-if [ -d "$MIGRATIONS_DIR" ] && [ "$CURRENT_VERSION" != "unknown" ] && [ -n "$LAST_SETUP_VERSION" ] && [ "$LAST_SETUP_VERSION" != "$CURRENT_VERSION" ]; then
+if [ "$LAB_MODE" -eq 0 ] && [ -d "$MIGRATIONS_DIR" ] && [ "$CURRENT_VERSION" != "unknown" ] && [ -n "$LAST_SETUP_VERSION" ] && [ "$LAST_SETUP_VERSION" != "$CURRENT_VERSION" ]; then
   while IFS= read -r migration; do
     [ -n "$migration" ] || continue
     m_ver="$(basename "$migration" .sh | sed 's/^v//')"
@@ -5152,10 +5225,12 @@ if [ -n "$_MIGRATION_FAILED" ]; then
 elif [ "$CURRENT_VERSION" != "unknown" ]; then
   echo "$CURRENT_VERSION" > "$MIGRATION_MARKER"
 fi
-_setup_run_notes_init || exit 1
+if [ "$LAB_MODE" -eq 0 ] || [ "$INIT_NOTES_SET" -eq 1 ]; then
+  _setup_run_notes_init || exit 1
+fi
 
 # 9. First-time welcome + legacy cleanup
-if [ ! -f "$HOME/.gstack/.welcome-seen" ]; then
+if [ "$LAB_MODE" -eq 0 ] && [ ! -f "$HOME/.gstack/.welcome-seen" ]; then
   log ""
   log "  gstack is ready. First move:"
   log "    New idea / empty repo?   /office-hours  or  /spec"
@@ -5174,8 +5249,19 @@ rm -f /tmp/gstack-latest-version
 SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 # Claude Code hooks belong to the Claude install. A setup that did not select
 # Claude (--host codex, kiro, …) never heals, registers or removes them (#2347).
+# In --lab-mode, never touch the default $HOME/.claude/settings.json (unless an
+# explicitly isolated CLAUDE_CONFIG_DIR is in effect).
 if [ "$INSTALL_CLAUDE" -ne 1 ]; then
   SETTINGS_HOOK=""
+elif [ "$LAB_MODE" -eq 1 ]; then
+  _lab_cc_norm="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  _lab_cc_norm="${_lab_cc_norm%/}"
+  _lab_cc_def="${HOME%/}/.claude"
+  _lab_cc_real="$(cd "$_lab_cc_norm" 2>/dev/null && pwd -P || printf '%s' "$_lab_cc_norm")"
+  _lab_cc_def_real="$(cd "$_lab_cc_def" 2>/dev/null && pwd -P || printf '%s' "$_lab_cc_def")"
+  if [ "$_lab_cc_norm" = "$_lab_cc_def" ] || [ "$_lab_cc_real" = "$_lab_cc_def_real" ]; then
+    SETTINGS_HOOK=""
+  fi
 fi
 
 # ─── Canonical hook paths + self-heal (phantom-hooks fix) ─────────────────────
@@ -5511,7 +5597,11 @@ if [ "$IS_WINDOWS" -eq 1 ]; then
   [ -n "$PLAN_TUNE_PREF_HOOK" ] && PLAN_TUNE_PREF_HOOK="bash $PLAN_TUNE_PREF_HOOK"
   [ -n "$AUQ_ERROR_FALLBACK_HOOK" ] && AUQ_ERROR_FALLBACK_HOOK="bash $AUQ_ERROR_FALLBACK_HOOK"
 fi
-PLAN_TUNE_INSTALL_MARKER="$HOME/.gstack/.plan-tune-hooks-prompted"
+if [ "$LAB_MODE" -eq 1 ]; then
+  PLAN_TUNE_INSTALL_MARKER="$GSTACK_STATE_ROOT/.plan-tune-hooks-prompted"
+else
+  PLAN_TUNE_INSTALL_MARKER="$HOME/.gstack/.plan-tune-hooks-prompted"
+fi
 
 # Canonical-only: an ephemeral tree with no stable install gets a visible skip,
 # never a baked worktree path.
@@ -5907,14 +5997,23 @@ CODEX_HOOKS_MIN="0.170.0"
 CODEX_SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 _CODEX_HOOKS_CHANGED=0
 if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_SETTINGS_HOOK" ]; then
-  CODEX_HOOKS_FILE="$(dirname "$CODEX_SKILLS")/hooks.json"
-  _CODEX_VERSION="$(codex --version 2>/dev/null | sed -n 's/^codex-cli \([0-9][0-9.]*\).*/\1/p' | head -1 || true)"
-  if [ -z "$_CODEX_VERSION" ]; then
-    log "  Codex hooks not registered: no codex on PATH to check (gstack's hooks need Codex $CODEX_HOOKS_MIN or newer). Install Codex, then re-run ./setup --host codex"
-  elif [ "$(printf '%s\n%s\n' "$CODEX_HOOKS_MIN" "$_CODEX_VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" != "$CODEX_HOOKS_MIN" ]; then
-    log "  Codex hooks not registered: Codex $_CODEX_VERSION is older than $CODEX_HOOKS_MIN, the first version they are tested on. Upgrade (npm install -g @openai/codex), then re-run ./setup --host codex"
+  _lab_cx_dir="$(dirname "$CODEX_SKILLS")"
+  _lab_cx_dir="${_lab_cx_dir%/}"
+  _lab_cx_def="${HOME%/}/.codex"
+  if [ "$LAB_MODE" -eq 1 ] && [ "$_lab_cx_dir" = "$_lab_cx_def" ]; then
+    CODEX_HOOKS_FILE=""
   else
-    CODEX_HOOKS_READY=1
+    CODEX_HOOKS_FILE="$_lab_cx_dir/hooks.json"
+  fi
+  if [ -n "$CODEX_HOOKS_FILE" ]; then
+    _CODEX_VERSION="$(codex --version 2>/dev/null | sed -n 's/^codex-cli \([0-9][0-9.]*\).*/\1/p' | head -1 || true)"
+    if [ -z "$_CODEX_VERSION" ]; then
+      log "  Codex hooks not registered: no codex on PATH to check (gstack's hooks need Codex $CODEX_HOOKS_MIN or newer). Install Codex, then re-run ./setup --host codex"
+    elif [ "$(printf '%s\n%s\n' "$CODEX_HOOKS_MIN" "$_CODEX_VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" != "$CODEX_HOOKS_MIN" ]; then
+      log "  Codex hooks not registered: Codex $_CODEX_VERSION is older than $CODEX_HOOKS_MIN, the first version they are tested on. Upgrade (npm install -g @openai/codex), then re-run ./setup --host codex"
+    else
+      CODEX_HOOKS_READY=1
+    fi
   fi
 fi
 CODEX_ROUTE_HOOK="$(_hook_command_path hosts/codex/hooks/codex-skill-route-hook "$CODEX_GSTACK" || true)"

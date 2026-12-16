@@ -18,6 +18,7 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
+import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, retainStableOpenBlockers, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
@@ -50,6 +51,7 @@ export interface BranchReviewRound {
   head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; at: string; reason: string }>;
+  tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
 }
 
 export interface BranchRoundStop {
@@ -57,6 +59,7 @@ export interface BranchRoundStop {
   unresolved_blockers: string[]; evidence_paths: string[]; source: 'stop' | 'cap-refusal';
   reversible_opt_out?: true;
   transient_refusal?: true;
+  tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
 }
 
 export interface BranchRoundLedger {
@@ -201,7 +204,7 @@ export function branchRoundsPath(cwd: string, env: Env = process.env, explicitBr
 
 export const readBranchRoundLedger = (file: string, branch: string, slug: string): BranchRoundLedger =>
   readLedgerFileJson<BranchRoundLedger>(file, branch, slug);
-const writeBranchRoundLedger = (file: string, ledger: BranchRoundLedger): void => writeLedgerFileJson(file, ledger);
+const writeBranchRoundLedger = (file: string, ledger: BranchRoundLedger, env: Env = process.env): void => writeLedgerFileJson(file, ledger, env);
 
 type DispatchState = 'completed' | 'incomplete_retryable' | 'in_progress' | 'cancelled_zero_readers';
 
@@ -356,7 +359,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       return st !== 'incomplete_retryable' && st !== 'cancelled_zero_readers';
     };
     const eligible = (r: BranchReviewRound, idx: number) =>
-      eligibleAny(r, idx) && Boolean(r.voices_only) === isVoiceRow;
+      eligibleAny(r, idx) && Boolean(r.voices_only) === isVoiceRow && isLabOriginatedRecord(r) === isLabOriginatedRecord(row);
 
     let match = -1;
     if (!isChangedStart) {
@@ -401,6 +404,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else delete target.ruled_certifiable;
       target.completed_at = rowAt;
       target.wtree = wtree;
+      Object.assign(target, extractRoundProvenance(row));
       if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
     } else {
       const coveredIdx = isVoiceRow
@@ -417,6 +421,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       const dupPassIdx = coveredIdx < 0 && rowPass !== undefined
         ? baseRecords.findLastIndex((r, idx) => {
             if (Boolean(r.voices_only) !== isVoiceRow) return false;
+            if (isLabOriginatedRecord(r) !== isLabOriginatedRecord(row)) return false;
             if (extractPassNumber(r.pass_id) !== rowPass) return false;
             const samePoint = r.head === commitFull && r.tree === tree;
             const sameChangedStart = isChangedStart && branchBindingOk && !!startWtree
@@ -450,6 +455,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         else delete target.ruled_certifiable;
         target.completed_at = rowAt;
         target.wtree = wtree;
+        if (isLabOriginatedRecord(row)) Object.assign(target, extractRoundProvenance(row));
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else {
         baseRecords.push({
@@ -466,6 +472,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           blocking_open: mergedOpen,
           ...(hasUnlocatedBlocking ? { unlocated_blocking: true as const } : {}),
           ...(rowRuledCertifiable ? { ruled_certifiable: true as const } : {}),
+          ...extractRoundProvenance(row),
           evidence_paths: [reviewLogPath],
         });
         matchedIdx.add(baseRecords.length - 1);
@@ -526,6 +533,7 @@ export function readAuthorizedReadOnlyReview(
   const target = head.toLowerCase();
   let match: { id: string; by: string; head: string; words: string } | null = null;
   for (const r of readRecord(loc).rows) {
+    if (!isAuthoritativeForChannel(r, env)) continue;
     if (r.outcome !== 'approved') continue;
     if (!r.by?.trim() || isGstackActor(r.by)) continue;
     if (!r.words?.trim() || r.words_by) continue;
@@ -544,15 +552,19 @@ function buildExactEvidence(
   preserved: string[],
   hasUnlocatedOpen = false,
   isRuledAtHead: (r: BranchReviewRound) => boolean = () => false,
+  env: Env = process.env,
 ): ExactRevisionEvidence {
   const exactIdx = completed.findLastIndex(
-    r => r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+    r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
   );
   const exactRecord = exactIdx >= 0 ? completed[exactIdx]! : undefined;
+  const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
+    r => isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+  );
   const exactClean = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
   const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
-  const lastValid = completed.findLast(r => r.status === 'clean' || isRuledAtHead(r));
+  const lastValid = completed.findLast(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || isRuledAtHead(r)));
   const invalidated = !valid && !!lastValid && (
     lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree)
   );
@@ -566,7 +578,9 @@ function buildExactEvidence(
           ? `unresolved blocking findings remain on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}: ${unresolved.join(', ')}`
           : hasUnlocatedOpen
             ? `unresolved unlocated blocking finding(s) remain on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}`
-            : 'no completed clean review bound to this exact HEAD and tree';
+            : labOnlyExactClean
+              ? 'lab-originated review evidence cannot certify a stable checkout; run a stable review pass'
+              : 'no completed clean review bound to this exact HEAD and tree';
   return {
     valid, reason, head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
     reviewed_head: exactRecord?.head ?? lastValid?.head ?? completed.at(-1)?.head ?? null,
@@ -627,15 +641,18 @@ export function readBranchRoundSummary(
     : (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase() || rev.tree;
   for (const stop of ledger.stops) {
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
-    const clearedLater = latestCompleted && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
+    const clearedLater = latestCompleted && isAuthoritativeForChannel(latestCompleted, env)
+      && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
       && (isCleanWithoutOpen(latestCompleted) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
+  const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, latestSubstantive, blockerCandidates, targetHead, targetTree, env);
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx)) blockerCandidates.add(b);
   const hasUnlocatedOpen = Boolean(
-    (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
+    hasStableUnlocatedOpen
+    || (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
     || (latestCompleted && latestCompleted.unlocated_blocking && latestCompleted.head === targetHead && latestCompleted.tree === targetTree)
     || hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx),
   );
@@ -661,6 +678,7 @@ export function readBranchRoundSummary(
     preserved_evidence,
     hasUnlocatedOpen,
     r => canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated()),
+    env,
   );
 
   const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
@@ -1516,7 +1534,7 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
         l.external_prior_stop_locked = true;
         dirty = true;
       }
-      if (dirty) writeBranchRoundLedger(s.file, l);
+      if (dirty) writeBranchRoundLedger(s.file, l, env);
       return { ok: true as const };
     });
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
@@ -1544,7 +1562,7 @@ function setReconciledExternalPrior(
         if (nextExtF > 0) l.external_prior_full = nextExtF;
         else delete l.external_prior_full;
         if (opts.hasStopLock === true) l.external_prior_stop_locked = true;
-        writeBranchRoundLedger(s.file, l);
+        writeBranchRoundLedger(s.file, l, env);
       }
       return { ok: true as const };
     });
@@ -1596,7 +1614,7 @@ export function reconcileExternalPrHistoryFromBody(
         else delete l.external_prior_rounds;
         if (nextF > 0) l.external_prior_full = nextF;
         else delete l.external_prior_full;
-        writeBranchRoundLedger(s.file, l);
+        writeBranchRoundLedger(s.file, l, env);
         return { ok: true as const, updated: true };
       }
       return { ok: true as const, updated: false };
@@ -1649,7 +1667,7 @@ export function retireCancelledZeroReaderRound(
       }
       if (retired > 0) {
         l.rounds = kept;
-        writeBranchRoundLedger(loc.file, l);
+        writeBranchRoundLedger(loc.file, l, env);
       }
       return { ok: true as const, retired };
     });
@@ -1728,7 +1746,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
     const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last });
     const reversibleOptOut = opts.reversibleOptOut !== undefined ? opts.reversibleOptOut === true : isExplicitReversibleOptOut(env, opts.reason);
     if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason, reversibleOptOut) || extDirty) {
-      writeBranchRoundLedger(summary.file, ledger);
+      writeBranchRoundLedger(summary.file, ledger, env);
     }
     return summary;
   });
@@ -1763,7 +1781,7 @@ export function recordDispatchedRound(
         && !rev.dirty;
       const reversibleOptOut = gate.reversibleOptOut === true;
       if ((!skipPoisonOnValidHead && appendCapRefusalStop(ledger, summary, run, gate.reason, reversibleOptOut)) || extDirty) {
-        writeBranchRoundLedger(summary.file, ledger);
+        writeBranchRoundLedger(summary.file, ledger, env);
       }
       return { ok: false as const, gate };
     }
@@ -1774,10 +1792,10 @@ export function recordDispatchedRound(
         const existingSlot = ledger.voice_slots.find(v => v.head === rev.head && v.tree === rev.tree);
         if (!existingSlot) {
           ledger.voice_slots.push({ head: rev.head, tree: rev.tree, out: outCanon, pass_id: opts.passId, started_at: new Date().toISOString() });
-          writeBranchRoundLedger(summary.file, ledger);
+          writeBranchRoundLedger(summary.file, ledger, env);
         } else if (!fs.existsSync(path.join(existingSlot.out, 'pass-manifest.json'))) {
           existingSlot.out = outCanon; existingSlot.pass_id = opts.passId; existingSlot.started_at = new Date().toISOString();
-          writeBranchRoundLedger(summary.file, ledger);
+          writeBranchRoundLedger(summary.file, ledger, env);
         }
       }
       return { ok: true as const, gate };
@@ -1806,7 +1824,7 @@ export function recordDispatchedRound(
           if (gate.convergenceApprovalId) existing.convergence_r4_approval = gate.convergenceApprovalId;
         }
         for (const p of evidence) if (!existing.evidence_paths.includes(p)) existing.evidence_paths.push(p);
-        writeBranchRoundLedger(summary.file, ledger);
+        writeBranchRoundLedger(summary.file, ledger, env);
         return { ok: true as const, gate, round: existing };
       }
     }
@@ -1822,7 +1840,7 @@ export function recordDispatchedRound(
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,
     };
     ledger.rounds.push(round);
-    writeBranchRoundLedger(summary.file, ledger);
+    writeBranchRoundLedger(summary.file, ledger, env);
     return { ok: true as const, gate, round };
   });
 
@@ -1852,7 +1870,7 @@ export function recordBranchStop(
         ledger.rounds.push({ id: `stop:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: opts.unresolvedBlockers.length ? 'stopped' : 'clean', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths });
       }
       ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}) });
-      writeBranchRoundLedger(summary.file, ledger);
+      writeBranchRoundLedger(summary.file, ledger, env);
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     });
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
@@ -1876,7 +1894,7 @@ export function recordBranchReceiptRounds(
       for (let i = already + 1; i <= opts.passes; i++) {
         ledger.rounds.push({ id: `receipt:${opts.run ?? 'anon'}:${head.slice(0, 12)}:${i}`, round_kind: 'full', source: 'receipt', ...(opts.run ? { run: opts.run } : {}), head, tree, base: opts.base, started_at: now, completed_at: now, status: 'clean', blocking_open: [], evidence_paths: [summary.file] });
       }
-      writeBranchRoundLedger(summary.file, ledger);
+      writeBranchRoundLedger(summary.file, ledger, env);
       return { ok: true as const };
     });
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;

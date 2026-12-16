@@ -8,6 +8,7 @@ import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
+import { isAuthoritativeForChannel, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { thisRunOwner } from './ship-run-record';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
@@ -349,6 +350,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
       rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
+  for (const key of PROVENANCE_SPOOF_KEYS) delete rec[key];
+  Object.assign(rec, stampToolProvenance(env));
   if (!DIFF_REVIEWS.has(rec.skill)) {
     if (env.GSTACK_STAMP_WTREE) rec.wtree = env.GSTACK_STAMP_WTREE;
     return rec;
@@ -546,9 +549,13 @@ export function rulingGap(
  */
 export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
   baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
-  hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
+  hasEmptyPrDiff?: (path: string) => boolean,
+  env: Record<string, string | undefined> = process.env): { status: string; reason: string } | undefined {
   if (!DIFF_REVIEWS.has(rec.skill)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
+  if (!isAuthoritativeForChannel(rec, env)) {
+    return { status: 'UNVERIFIED', reason: 'lab-originated review pass cannot certify a stable checkout; run a stable review pass' };
+  }
   const binding = rec.review_binding;
   if (binding?.state === 'changed') {
     const short = (w: unknown) => typeof w === 'string' ? w.slice(0, 12) : 'unknown';

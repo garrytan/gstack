@@ -16,6 +16,12 @@
 # effects; safe under set -u.
 
 gstack_canonical_claude_root() {
+  # Explicit opt-in isolated install root (e.g. gstack-lab --claude-install-root):
+  # never silently fall back to $HOME/.claude/skills/gstack.
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+    printf '%s\n' "${GSTACK_CLAUDE_INSTALL_ROOT%/}/gstack"
+    return 0
+  fi
   local root="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/gstack"
   local home_root="$HOME/.claude/skills/gstack"
   if [ -x "$home_root/bin/gstack-session-update" ]; then
