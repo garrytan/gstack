@@ -48,6 +48,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { ghSpawnSync } from './gh-poll';
+import { resolveAndPreflightIsolation, runIsolatedBashSync, type IsolationConfig } from './pregate/isolation';
 import { runBashSync } from './script-invocation';
 
 /**
@@ -413,8 +414,20 @@ export function runChanged(deps: RunDeps, id: number, attempt: number): string |
 }
 
 /** The remote gate's inventory (or skipped list, with PREGATE_FILES_FILE in `env`): `command`'s non-empty output lines under pipefail, so a pipeline whose producer fails refuses instead of listing part of the gate. */
-export function runInventory(command: string, cwd: string, env?: Record<string, string>): string[] | { error: string } {
-  const r = runBashSync(`set -o pipefail\n${command}`, { cwd, encoding: 'utf8', timeout: 300_000, maxBuffer: 64 * 1024 * 1024, ...(env && { env: { ...process.env, ...env } }) });
+export function runInventory(command: string, cwd: string, env?: Record<string, string>, isolation?: IsolationConfig): string[] | { error: string } {
+  const mergedEnv = env ? { ...process.env, ...env } : process.env;
+  const iso = isolation
+    ? { ok: true as const, enabled: true as const, config: isolation }
+    : resolveAndPreflightIsolation(false, mergedEnv, { repoRoot: cwd });
+  if (!iso.ok) return { error: `${iso.code}: ${iso.detail}` };
+  if (iso.enabled) {
+    const extraAllowed = env?.PREGATE_FILES_FILE ? { PREGATE_FILES_FILE: env.PREGATE_FILES_FILE } : undefined;
+    const r = runIsolatedBashSync(`set -o pipefail\n${command}`, { cwd, timeoutMs: 300_000, maxBuffer: 64 * 1024 * 1024, env: mergedEnv, isolation: iso.config, extraAllowedEnv: extraAllowed });
+    if (r.isolationError) return { error: `${r.isolationError.code}: ${r.isolationError.detail}` };
+    if (r.status !== 0 || r.error) return { error: `${command} exited ${r.status ?? r.error}: ${(r.stderr ?? '').trim().slice(0, 200)}` };
+    return [...new Set(r.stdout.split('\n').map(l => l.trim()).filter(Boolean))];
+  }
+  const r = runBashSync(`set -o pipefail\n${command}`, { cwd, encoding: 'utf8', timeout: 300_000, maxBuffer: 64 * 1024 * 1024, ...(env && { env: mergedEnv }) });
   if (r.status !== 0 || r.error) return { error: `${command} exited ${r.status ?? r.error}: ${(r.stderr ?? '').trim().slice(0, 200)}` };
   return [...new Set(r.stdout.split('\n').map(l => l.trim()).filter(Boolean))];
 }

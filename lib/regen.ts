@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { type ResultCodeName } from './result-codes';
+import { IsolationAbortError, isSafeTmpChild, isolatedTmpParent, prepareIsolatedScratchDir, restoreHostScratchDir, runIsolatedBashSync, type IsolationConfig } from './pregate/isolation';
 import { runBashSync, wtreeFingerprint } from './script-invocation';
 import { containedRelative, globToRegExp, matchesAny } from './ship-policy';
 
@@ -136,16 +137,49 @@ export interface Scratch { dir: string; wtree: string; remove: () => void }
  * symlink, never a copy). The caller removes it; a failure to create it is an
  * Error naming the step.
  */
-export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-'): Scratch {
+export function scratchWorktree(repoRoot: string, prefix = 'gstack-regen-', tmpBase?: string, opts?: { nestUnderHostParent?: boolean; isolation?: IsolationConfig }): Scratch {
   const fp = wtreeFingerprint({ cwd: repoRoot });
   if ('error' in fp) throw new Error(`cannot fingerprint the working tree (${fp.error})`);
   const wtree = fp.tree;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  fs.rmSync(dir, { recursive: true, force: true });
+  const outer = fs.mkdtempSync(path.join(tmpBase ?? os.tmpdir(), prefix));
+  let dir: string;
+  if (opts?.nestUnderHostParent) {
+    fs.chmodSync(outer, 0o755);
+    dir = path.join(outer, 'work');
+  } else {
+    fs.rmSync(outer, { recursive: true, force: true });
+    dir = outer;
+  }
   const add = git(repoRoot, ['worktree', 'add', '--detach', '-q', dir, 'HEAD']);
-  if (!add.ok) throw new Error(`cannot create the scratch worktree: ${add.err}`);
-  const remove = () => { git(repoRoot, ['worktree', 'remove', '--force', dir]); fs.rmSync(dir, { recursive: true, force: true }); git(repoRoot, ['worktree', 'prune']); };
-  const seed = git(dir, ['read-tree', '--reset', '-u', wtree]);
+  if (!add.ok) {
+    if (opts?.nestUnderHostParent) try { fs.rmSync(outer, { recursive: true, force: true }); } catch {}
+    throw new Error(`cannot create the scratch worktree: ${add.err}`);
+  }
+  const remove = () => {
+    const target = opts?.nestUnderHostParent ? outer : dir;
+    try {
+      const isSym = (() => { try { return fs.lstatSync(dir).isSymbolicLink(); } catch { return false; } })();
+      if (!isSym) gitScratch(repoRoot, ['worktree', 'remove', '--force', dir]);
+      if (opts?.isolation?.enabled) {
+        try {
+          fs.rmSync(target, { recursive: true, force: true });
+        } catch {
+          if (isSafeTmpChild(target, prefix)) {
+            spawnSync(opts.isolation.bins.sudo, ['-n', '--', opts.isolation.bins.rm, '-rf', '--', target], {
+              encoding: 'utf8',
+              timeout: 15_000,
+              stdio: ['ignore', 'ignore', 'ignore'],
+            });
+          }
+        }
+      } else {
+        fs.rmSync(target, { recursive: true, force: true });
+      }
+    } finally {
+      try { git(repoRoot, ['worktree', 'prune']); } catch { /* best-effort prune */ }
+    }
+  };
+  const seed = gitScratch(dir, ['read-tree', '--reset', '-u', wtree]);
   if (!seed.ok) { remove(); throw new Error(`cannot seed the scratch worktree: ${seed.err}`); }
   const nm = path.join(repoRoot, 'node_modules');
   if (fs.existsSync(nm) && !fs.existsSync(path.join(dir, 'node_modules')) && git(repoRoot, ['check-ignore', '-q', 'node_modules']).ok) {
@@ -168,11 +202,40 @@ export interface EntryResult {
   proven?: string[];
 }
 
-/** Working tree vs the seeded index in a scratch worktree: modified tracked files plus new untracked ones. */
+const SAFE_SCRATCH_GIT_ARGS = [
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'submodule.recurse=false',
+  '-c', 'diff.ignoreSubmodules=all',
+  '-c', 'core.quotePath=false',
+] as const;
+
+function gitScratch(cwd: string, args: string[]): { ok: boolean; out: string; err: string } {
+  const r = spawnSync('git', [...SAFE_SCRATCH_GIT_ARGS, ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 60_000,
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' },
+  });
+  return { ok: r.status === 0, out: r.stdout ?? '', err: (r.stderr ?? r.error?.message ?? '').trim() };
+}
+
+function hasSymlinkWithin(baseDir: string, relPath: string): boolean {
+  const parts = relPath.split('/').filter(Boolean);
+  let cur = baseDir;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch { return false; }
+  }
+  return false;
+}
+
+/** Working tree vs the seeded index in a scratch worktree: modified tracked files plus new untracked ones (hardened against planted submodule/fsmonitor hooks). */
 function changedPaths(dir: string): string[] {
-  const modified = git(dir, ['diff', '--name-only', '-z']).out.split('\0');
-  const deleted = git(dir, ['ls-files', '--deleted', '-z']).out.split('\0');
-  const untracked = git(dir, ['ls-files', '--others', '--exclude-standard', '-z']).out.split('\0');
+  const modified = gitScratch(dir, ['diff', '--name-only', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '-z']).out.split('\0');
+  const deleted = gitScratch(dir, ['ls-files', '--deleted', '-z']).out.split('\0');
+  const untracked = gitScratch(dir, ['ls-files', '--others', '--exclude-standard', '-z']).out.split('\0');
   return [...new Set([...modified, ...deleted, ...untracked])].filter(p => p && p !== 'node_modules').sort();
 }
 
@@ -205,9 +268,35 @@ export function missingDependencies(repoRoot: string): string | null {
   return lockfiles.find(([file]) => fs.existsSync(path.join(repoRoot, file)))?.[1] ?? 'bun install';
 }
 
-function runCommand(cwd: string, command: string, env: NodeJS.ProcessEnv, timeoutMs: number): { exit: number | null; stderr: string } {
-  const r = runBashSync(`set -o pipefail; ${command}`, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...env, GSTACK_REGEN_SCRATCH: cwd } });
-  return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
+function runCommand(cwd: string, command: string, env: NodeJS.ProcessEnv, timeoutMs: number, isolation?: IsolationConfig): { exit: number | null; stderr: string } {
+  if (!isolation?.enabled) {
+    const r = runBashSync(`set -o pipefail; ${command}`, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...env, GSTACK_REGEN_SCRATCH: cwd } });
+    return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
+  }
+  let prep: { origDotGit: Buffer | null } | null = null;
+  try {
+    prep = prepareIsolatedScratchDir(cwd, isolation);
+    const r = runIsolatedBashSync(`set -o pipefail; ${command}`, { cwd, timeoutMs, maxBuffer: 64 * 1024 * 1024, env, isolation, extraAllowedEnv: { GSTACK_REGEN_SCRATCH: cwd } });
+    const isSymlink = (() => { try { return fs.lstatSync(cwd).isSymbolicLink(); } catch { return true; } })();
+    const restored = isSymlink ? { dotGitTampered: true } : restoreHostScratchDir(cwd, isolation, prep);
+    if (isSymlink || restored.dotGitTampered) {
+      throw new IsolationAbortError({
+        code: 'ISOLATION_EXIT',
+        detail: 'isolated regen command tampered with scratch worktree or .git metadata',
+        fix: 'inspect the generator script for scratch worktree or .git tampering and rerun',
+      });
+    }
+    if (r.isolationError) throw new IsolationAbortError(r.isolationError);
+    return { exit: r.status, stderr: ((r.stderr ?? '') + (r.error ? `\n${r.error.message}` : '')).trim().slice(-4000) };
+  } catch (e: any) {
+    if (e instanceof IsolationAbortError) throw e;
+    if (prep) restoreHostScratchDir(cwd, isolation, prep);
+    throw new IsolationAbortError({
+      code: 'ISOLATION_EXIT',
+      detail: `isolated regen execution failed: ${e?.message ?? e}`,
+      fix: 'verify sudo -n isolation host readiness and rerun',
+    });
+  }
 }
 
 export interface RunRegenOptions {
@@ -219,6 +308,8 @@ export interface RunRegenOptions {
   /** `check`: outputs to prove on a fresh entry: a second run with each one deleted first, the ones it recreates byte-identically come back as `proven`. The verdict comes from the first run alone. */
   prove?: readonly string[];
   env?: NodeJS.ProcessEnv; timeoutMs?: number;
+  /** Opt-in Linux unshare/setpriv isolation config (check mode only). */
+  isolation?: IsolationConfig;
 }
 
 /**
@@ -231,6 +322,13 @@ export interface RunRegenOptions {
  * the bin enforces --allow-repo-commands before calling this.
  */
 export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: string | null } {
+  if (o.isolation?.enabled && o.mode === 'write') {
+    throw new IsolationAbortError({
+      code: 'ISOLATION_UNSUPPORTED',
+      detail: 'runRegen isolation applies only to check mode in scratch worktrees',
+      fix: 'run gstack-regen write without --isolate-tests',
+    });
+  }
   const entries = selectEntries(o.registry, o.touched).filter(e => !o.only || o.only.includes(e.id));
   const timeout = o.timeoutMs ?? 600_000;
   const results: EntryResult[] = [];
@@ -238,13 +336,13 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
   const install = o.mode === 'check' ? missingDependencies(o.repoRoot) : null;
   const fixFor = (e: RegenEntry) => e.command ? `${e.command}  # then commit ${e.outputs.join(' ')}` : `regenerate by hand: ${e.outputs.join(' ')}${e.note ? ` (${e.note})` : ''}`;
   try {
-    if (o.mode === 'check' && entries.some(e => e.command)) scratch = scratchWorktree(o.repoRoot);
+    if (o.mode === 'check' && entries.some(e => e.command)) scratch = scratchWorktree(o.repoRoot, 'gstack-regen-', o.isolation?.enabled ? isolatedTmpParent() : undefined, o.isolation?.enabled ? { nestUnderHostParent: true, isolation: o.isolation } : undefined);
     for (const e of entries) {
       const started = Date.now();
       if (!e.command) { results.push({ id: e.id, command: null, status: 'listed', changed: [], outside: [], ms: 0, fix: fixFor(e) }); continue; }
       const cwd = o.mode === 'check' ? scratch!.dir : o.repoRoot;
       const before = o.mode === 'write' ? snapshotFiles(o.repoRoot) : null;
-      const run = runCommand(cwd, e.command, o.env ?? process.env, timeout);
+      const run = runCommand(cwd, e.command, o.env ?? process.env, timeout, o.isolation);
       const after = before ? diffSnapshots(before, snapshotFiles(o.repoRoot)) : changedPaths(cwd);
       const changed = after.filter(p => matchesAny(e.outputs, p));
       const outside = after.filter(p => !matchesAny(e.outputs, p) && !matchesAny(o.registry.entries.flatMap(x => x.outputs), p));
@@ -253,7 +351,7 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
       if (o.mode === 'check') {
         const differs = changed.length > 0 || outside.length > 0;
         // Reset the scratch so the next entry's diff is its own.
-        const reset = () => { git(cwd, ['checkout', '-q', '--', '.']); git(cwd, ['clean', '-fdq']); };
+        const reset = () => { gitScratch(cwd, ['checkout', '-q', '--', '.']); gitScratch(cwd, ['clean', '-fdq']); };
         reset();
         if (differs && install) { results.push({ id: e.id, command: e.command, status: 'deps-missing', changed, outside, exit: 0, ms, fix: `run ${install}, then rerun the check` }); continue; }
         // The proof is a second run apart from the verdict: each touched output deleted first, the ones recreated
@@ -261,8 +359,16 @@ export function runRegen(o: RunRegenOptions): { results: EntryResult[]; wtree: s
         const probe = differs ? [] : (o.prove ?? []).filter(p => matchesAny(e.outputs, p) && fs.existsSync(path.join(cwd, p)));
         let proven: string[] | undefined;
         if (probe.length) {
-          for (const p of probe) fs.rmSync(path.join(cwd, p), { force: true });
-          const proof = runCommand(cwd, e.command, o.env ?? process.env, timeout);
+          for (const p of probe) {
+            if (hasSymlinkWithin(cwd, p)) {
+              if (o.isolation?.enabled) {
+                throw new IsolationAbortError({ code: 'ISOLATION_EXIT', detail: `isolated regen probe path traverses symlink: ${p}`, fix: 'inspect the generator script for symlink tampering and rerun' });
+              }
+              continue;
+            }
+            fs.rmSync(path.join(cwd, p), { force: true });
+          }
+          const proof = runCommand(cwd, e.command, o.env ?? process.env, timeout, o.isolation);
           const redo = changedPaths(cwd);
           proven = proof.exit === 0 ? probe.filter(p => !redo.includes(p)) : [];
           reset();

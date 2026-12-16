@@ -29,6 +29,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PregateFile } from './headless-artifacts';
 import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
+import { resolveIsolationMode } from './pregate/isolation';
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import type { ResultCodeName } from './result-codes';
@@ -369,10 +370,13 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   // waiting on a remote receipt another checkout holds; a record whose own checks failed or stayed incomplete (the diff's doing
   // or the environment's) is final.
   let useMirror = true;
+  const isoMode = resolveIsolationMode(false, process.env);
+  if (!isoMode.ok) return fail({ code: 'QUEUE_NOT_READY', message: `${isoMode.code}: ${isoMode.detail}` }, [], run);
+  const verifyOpts = { requireIsolated: isoMode.enabled };
   if (fs.existsSync(pregateFile)) {
     const read = readPregateFile(pregateFile);
     if (read.file) {
-      const v = verifyPregate(ctx.repoRoot, read.file, treeNow, ctx.base);
+      const v = verifyPregate(ctx.repoRoot, read.file, treeNow, ctx.base, verifyOpts);
       pregateOk = v.ok;
       if (v.ok) accepted = read.file;
       useMirror = !v.ok && v.code !== 'PREGATE_LANE_FAILED' && v.code !== 'PREGATE_INCOMPLETE' && v.code !== 'PREGATE_ENVIRONMENT';
@@ -383,7 +387,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     const mirror = pregateMirrorPath(treeNow.tree);
     const read = fs.existsSync(mirror) ? readPregateFile(mirror) : null;
     const gap = read?.file ? mirrorGap(read.file, ctx.base) : null;
-    const v = read?.file && !gap ? verifyPregate(ctx.repoRoot, read.file, treeNow) : null;
+    const v = read?.file && !gap ? verifyPregate(ctx.repoRoot, read.file, treeNow, undefined, verifyOpts) : null;
     if (read?.file && v?.ok) {
       pregateOk = true;
       accepted = read.file;

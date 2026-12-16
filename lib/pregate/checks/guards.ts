@@ -26,6 +26,7 @@ import { matchesAny } from '../../ship-policy';
 import type { Guard } from '../config';
 import { baseInputs, sha256 } from '../context';
 import { classifyCommandEnvironment, classifyEnvironment, environmentLine, environmentResult, launchCause } from '../environment';
+import { isIsolatedBinaryAvailable, isolatedProbeEnv } from '../isolation';
 import { launchRuntime } from '../runtime';
 import { checkScratch } from '../run-scratch';
 import { readRange, STALL_IDLE, supervise } from '../supervise';
@@ -43,14 +44,15 @@ const EVIDENCE = path.resolve(import.meta.dir, '..', '..', '..', 'bin', 'gstack-
  */
 function priorPass(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv): { prior?: string; carryNone?: string } {
   const evidence = (args: string[]) => runScriptSync(EVIDENCE, args, { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 600_000 });
+  const isoFlag = ctx.isolation?.enabled ? ['--isolate-tests'] : [];
   let carryNone: string | undefined;
   if (laneMapping(ctx.config.ship_lanes_from, guard.command)) {
-    const ci = evidence(['record-ci', '--label', `guard-${guard.id}`, '--base', ctx.base, '--', guard.command]);
+    const ci = evidence(['record-ci', ...isoFlag, '--label', `guard-${guard.id}`, '--base', ctx.base, '--', guard.command]);
     const got = recordCiResult(String(ci.stderr ?? ''));
     if (ci.status === 0 && got.runs) return { prior: got.notOwed ? `not owed: ${got.notOwed} runs=${got.runs}` : `carried runs=${got.runs}` };
     carryNone = got.none ?? `record-ci exit ${ci.status}`;
   }
-  const local = evidence(['passed', '--', guard.command]);
+  const local = evidence(['passed', ...isoFlag, '--', guard.command]);
   const hit = /^PASSED: (.+)$/m.exec(String(local.stdout ?? ''))?.[1];
   return local.status === 0 && hit ? { prior: `reused ${hit}`, carryNone } : { carryNone };
 }
@@ -59,11 +61,11 @@ async function runGuard(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEn
   const timeoutMs = guard.timeout_s ? guard.timeout_s * 1000 : ctx.timeoutMs;
   const log = path.join(dir, `${guard.id}.log`);
   fs.writeFileSync(log, '');
-  const r = await supervise({ command: guard.command, cwd: ctx.repoRoot, env: { ...env, CI: env.CI ?? '1' }, log, deadline: Date.now() + timeoutMs, stallMs: ctx.stallTimeoutMs, label: `guard ${guard.id}`, progress: ctx.progress });
+  const r = await supervise({ command: guard.command, cwd: ctx.repoRoot, env: { ...env, CI: env.CI ?? '1' }, log, deadline: Date.now() + timeoutMs, stallMs: ctx.stallTimeoutMs, label: `guard ${guard.id}`, progress: ctx.progress, ...(ctx.isolation ? { isolation: ctx.isolation } : {}) });
   const output = readRange(log, r.start, r.end).trim();
   // A guard that could not start, or whose own binary is off PATH (exit 127), is the machine's failure; a guard that ran and said no is the diff's,
   // whatever its output mentions (a test about rate limits must not read as a quota refusal, and a `bun run lint` whose script names a missing tool is the diff's).
-  const environment = r.outcome === 'spawn-failed' ? { ...(classifyEnvironment(r.error ?? '', null) ?? launchCause('missing-binary', r.error ?? 'the guard could not be started')), proof: 'launch' as const } : r.outcome === 'exited' && r.exit === 127 ? classifyCommandEnvironment(guard.command, output, r.exit, env) : null;
+  const environment = r.outcome === 'spawn-failed' ? { ...(classifyEnvironment(r.error ?? '', null) ?? launchCause('missing-binary', r.error ?? 'the guard could not be started')), proof: 'launch' as const } : r.outcome === 'exited' && r.exit === 127 ? classifyCommandEnvironment(guard.command, output, r.exit, ctx.isolation?.enabled ? isolatedProbeEnv(env) : env, ctx.isolation?.enabled ? { hasBinary: b => isIsolatedBinaryAvailable(b, env, ctx.repoRoot) } : undefined) : null;
   return { guard, exit: r.exit, timedOut: r.outcome !== 'exited' && r.outcome !== 'spawn-failed', stalled: r.outcome === 'stalled', tail: output ? output.split('\n').slice(-15) : [], log, environment };
 }
 
@@ -78,7 +80,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   if (!ctx.allowRepoCommands) {
     return { ...base, status: 'incomplete', code: 'REPO_COMMANDS_NOT_ALLOWED', lines: listed, detail: `${selected.length} guard(s) not run (pass --allow-repo-commands): ${selected.map(g => g.id).join(', ')}`, fix: 'rerun with --allow-repo-commands (what a lane runs before reporting done, and what /ship passes)' };
   }
-  const runtime = launchRuntime(ctx.repoRoot, ctx.env);
+  const runtime = launchRuntime(ctx.repoRoot, ctx.env, { isolation: ctx.isolation });
   if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];

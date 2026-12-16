@@ -14,6 +14,7 @@ import { fragmentSlug } from './changelog-fragments';
 import { laneMapping, recordCiResult, type ShipLaneMapping } from './ci-carry';
 import { isConfigUnavailable, loadConfigFromBase, loadConfigFromUser } from './pregate/config';
 import { defaultUserConfigPath, userConfigRejection } from './pregate/context';
+import { ISOLATION_ENV_VAR } from './pregate/isolation';
 import { groupAlive, killGroup, killPidTree, killTree, waitWhileAlive } from './pregate/supervise';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides, stampOnlyLine } from './stamp-only';
@@ -403,6 +404,7 @@ export interface BinAsyncOptions {
   parentGuard?: boolean;
   maxBytes?: number;
   graceMs?: number;
+  env?: NodeJS.ProcessEnv;
 }
 
 /** A sibling bin run without blocking, detached under parentGuard and PID-tree reaped otherwise so timeouts and cancellation leave no orphans. */
@@ -414,9 +416,10 @@ export function binAsync(cwd: string, name: string, args: string[], timeout = 3_
   const graceMs = opts.graceMs ?? 2500;
   const detached = !!opts.parentGuard && process.platform !== 'win32';
   return new Promise(resolve => {
+    const baseEnv = opts.env ?? process.env;
     const child = spawn(inv.cmd, inv.argv, {
       cwd,
-      env: opts.parentGuard ? { ...process.env, GSTACK_PARENT_GUARD: String(process.pid) } : process.env,
+      env: opts.parentGuard ? { ...baseEnv, GSTACK_PARENT_GUARD: String(process.pid) } : baseEnv,
       stdio: [opts.parentGuard ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       detached,
       windowsHide: true,
@@ -596,11 +599,13 @@ export function mappedLanes(cwd: string, base: string, list: { label: string; co
  * and records the CI-sourced ledger row; or, when the lane's inventory refuses this tree, the cleared remote gate for this exact
  * tree stands in (`remoteGate`, lib/remote-gate-stand-in.ts, GST-1688); or why neither held (`carryNone`), so the caller runs it.
  */
-export async function carryLane(cwd: string, base: string, l: { label: string; command: string }, timeoutS = recordCiTimeout(shipPolicy(cwd, base), base).seconds): Promise<LaneResult> {
-  const inv = scriptInvocation(path.join(BIN_DIR, 'gstack-evidence'), ['record-ci', '--label', l.label, '--base', base, '--remote-gate-stands-in', '--', l.command]);
+export async function carryLane(cwd: string, base: string, l: { label: string; command: string }, timeoutS = recordCiTimeout(shipPolicy(cwd, base), base).seconds, opts: { isolateTests?: boolean } = {}): Promise<LaneResult> {
+  const isoArgs = opts.isolateTests ? ['--isolate-tests'] : [];
+  const childEnv = opts.isolateTests ? { ...process.env, [ISOLATION_ENV_VAR]: '1' } : process.env;
+  const inv = scriptInvocation(path.join(BIN_DIR, 'gstack-evidence'), ['record-ci', ...isoArgs, '--label', l.label, '--base', base, '--remote-gate-stands-in', '--', l.command]);
   if (!inv.ok) return { label: l.label, exit: null, testsRan: 'unknown', log: '-', carryNone: `record_failed: ${inv.error}` };
   const rec = await new Promise<{ status: number | null; stderr: string; bound: boolean }>(resolve => {
-    const child = spawn(inv.cmd, inv.argv, { cwd, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    const child = spawn(inv.cmd, inv.argv, { cwd, env: childEnv, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     if (child.pid) trackShipChild(child.pid, false);
     let stderr = '', local = false, bound = false, stopped = false, settled = false;
     let killed: KilledTargets = { pids: new Set(), groups: new Set() };
@@ -703,17 +708,30 @@ export function pregateTimeLimit(what: string, step: StepBudget, pg: Run, base: 
  * per_file remainder or exception preflight here; only the refused lanes go to record-ci, for a cleared remote gate. Every other
  * lane runs through gstack-evidence run --reuse (a pass at this tree, command and runtime is reused; `reuse: false` forces a run).
  */
-export async function runLanes(cwd: string, list: { label: string; command: string }[], concurrency = Infinity, opts: { base?: string; reuse?: boolean; hold?: boolean; recordCiTimeoutS?: number; timeoutMs?: number } = {}): Promise<LaneResult[]> {
+/** Classify a gstack-pregate subprocess outcome; fails closed with ISOLATION_EXIT when isolated and exit !== 0. */
+export function classifyPregateVerdict(pg: Run, opts: { isolated?: boolean } = {}): { verdict: string; blocking: boolean; isolationExit?: boolean } {
+  const refusal = pg.status === 3 ? /\((PREGATE_[A-Z_]+|POLICY_[A-Z_]+|ISOLATION_[A-Z_]+|WTREE_UNAVAILABLE|BASE_CONTAINS_HEAD|REGEN_REGISTRY_INVALID)[;)]/.exec(pg.stderr)?.[1] : undefined;
+  let verdict = refusal ? `refused (${refusal})` : /^PREGATE: (.+?) tree=/m.exec(pg.stdout + pg.stderr)?.[1] ?? `unreadable (exit ${pg.status})`;
+  if (opts.isolated && pg.status !== 0 && !/^(fail|incomplete|unreadable|refused)/.test(verdict)) {
+    verdict = `refused (ISOLATION_EXIT: gstack-pregate exited ${pg.status ?? 'signal'} after printing ${verdict})`;
+    return { verdict, blocking: true, isolationExit: true };
+  }
+  return { verdict, blocking: /^(fail|incomplete|unreadable|refused)/.test(verdict) };
+}
+
+export async function runLanes(cwd: string, list: { label: string; command: string }[], concurrency = Infinity, opts: { base?: string; reuse?: boolean; hold?: boolean; recordCiTimeoutS?: number; timeoutMs?: number; isolateTests?: boolean } = {}): Promise<LaneResult[]> {
   const out: LaneResult[] = [];
+  const isoArgs = opts.isolateTests ? ['--isolate-tests'] : [];
+  const isoEnv = opts.isolateTests ? { ...process.env, [ISOLATION_ENV_VAR]: '1' } : undefined;
   const mapped = opts.base ? mappedLanes(cwd, opts.base, list) : new Map<string, ShipLaneMapping>();
   const bound = mapped.size ? opts.recordCiTimeoutS ?? recordCiTimeout(shipPolicy(cwd, opts.base!), opts.base!).seconds : 0;
-  const refused = list.map(l => !!opts.hold && mapped.has(l.label) && bin(cwd, 'gstack-ci-carry', ['find', '--base', opts.base!, '--command', l.command, '--allow-repo-commands']).status !== 0);
+  const refused = list.map(l => !!opts.hold && mapped.has(l.label) && bin(cwd, 'gstack-ci-carry', ['find', ...isoArgs, '--base', opts.base!, '--command', l.command, '--allow-repo-commands']).status !== 0);
   const carries: (LaneResult | null)[] = [];
-  for (const [i, l] of list.entries()) carries.push(refused[i] ? await carryLane(cwd, opts.base!, l, bound) : null);
+  for (const [i, l] of list.entries()) carries.push(refused[i] ? await carryLane(cwd, opts.base!, l, bound, { isolateTests: opts.isolateTests }) : null);
   const done = (c: LaneResult | null) => !!(c?.carried || c?.remoteGate);
   const held = () => list.map((l, i) => { const c = carries[i]; return c && done(c) ? c : { ...(c ?? { label: l.label, exit: null, testsRan: 'unknown', log: '-' }), held: true as const }; });
   if (opts.hold && carries.some(c => c && !done(c))) return held();
-  for (const [i, l] of list.entries()) if (!carries[i] && mapped.has(l.label)) carries[i] = await carryLane(cwd, opts.base!, l, bound);
+  for (const [i, l] of list.entries()) if (!carries[i] && mapped.has(l.label)) carries[i] = await carryLane(cwd, opts.base!, l, bound, { isolateTests: opts.isolateTests });
   if (opts.hold && carries.some(c => c && !done(c))) return held();
   let next = 0;
   const worker = async () => {
@@ -722,7 +740,7 @@ export async function runLanes(cwd: string, list: { label: string; command: stri
       const l = list[i]!;
       const carry = carries[i];
       if (carry && done(carry)) { out[i] = carry; continue; }
-      const r = await binAsync(cwd, 'gstack-evidence', ['run', ...(opts.reuse === false ? [] : ['--reuse']), '--label', l.label, '--', l.command], opts.timeoutMs);
+      const r = await binAsync(cwd, 'gstack-evidence', ['run', ...isoArgs, ...(opts.reuse === false ? [] : ['--reuse']), '--label', l.label, '--', l.command], opts.timeoutMs, isoEnv ? { env: isoEnv } : {});
       const rec = /gstack-evidence: recorded label=\S+ exit=(\S+) tests_ran=(\S+) log=(\S+)/.exec(r.stderr);
       const reused = /gstack-evidence: reused label=\S+ tree=\S+ from=(\S+)/.exec(r.stderr)?.[1];
       out[i] = { label: l.label, exit: r.status, testsRan: rec?.[2] ?? 'unknown', log: rec?.[3] ?? '-', ...(reused ? { reused } : {}), ...(carry?.carryNone ? { carryNone: carry.carryNone } : {}) };

@@ -7,6 +7,7 @@
  */
 import { renderEntry, runRegen, selectEntries } from '../../regen';
 import { baseInputs } from '../context';
+import { IsolationAbortError } from '../isolation';
 import type { CheckDef, CheckResult, PregateContext } from '../types';
 
 function run(ctx: PregateContext): CheckResult {
@@ -23,7 +24,13 @@ function run(ctx: PregateContext): CheckResult {
       fix: 'rerun with --allow-repo-commands (what /ship passes)', lines: commands.map(c => `COMMAND: ${c.id}=${JSON.stringify(c.command)} outputs=${c.outputs.join(',')}`),
     };
   }
-  const { results } = runRegen({ repoRoot: ctx.repoRoot, registry: ctx.registry, mode: 'check', only: selected.map(e => e.id), prove: ctx.touched.map(t => t.path), env: ctx.env, timeoutMs: ctx.timeoutMs });
+  let results: ReturnType<typeof runRegen>['results'];
+  try {
+    ({ results } = runRegen({ repoRoot: ctx.repoRoot, registry: ctx.registry, mode: 'check', only: selected.map(e => e.id), prove: ctx.touched.map(t => t.path), env: ctx.env, timeoutMs: ctx.timeoutMs, ...(ctx.isolation ? { isolation: ctx.isolation } : {}) }));
+  } catch (e) {
+    if (e instanceof IsolationAbortError) return { id: 'regen', stage: 'preflight', status: 'incomplete', inputs, code: e.code, detail: e.detail, fix: e.fix };
+    throw e;
+  }
   const lines = results.map(renderEntry);
   const stale = results.filter(r => r.status === 'stale');
   const failed = results.filter(r => r.status === 'failed');

@@ -10,11 +10,15 @@
 import * as path from 'node:path';
 import { REMOTE_GATE_LANE } from './pregate/checks/lanes';
 import { PREGATE_OUT_REL, readPregateFile, verifyPregate } from './pregate/index';
+import { resolveIsolationMode } from './pregate/isolation';
 import { DEFAULT_MAX_AGE_HOURS } from './run-evidence';
 
 export type RemoteGateStandIn = { ok: true; receipt: string; tests: number; clearedAt: string } | { ok: false; why: string };
 
-export function remoteGateStandIn(repoRoot: string, tree: string, base: string, now = Date.now()): RemoteGateStandIn {
+export function remoteGateStandIn(repoRoot: string, tree: string, base: string, now = Date.now(), opts?: { requireIsolated?: boolean }): RemoteGateStandIn {
+  const isoMode = resolveIsolationMode(false, process.env);
+  if (!isoMode.ok) return { ok: false, why: `${isoMode.code}: ${isoMode.detail}` };
+  const requireIsolated = opts?.requireIsolated ?? isoMode.enabled;
   const short = tree.slice(0, 12);
   const baseRef = `origin/${base.replace(/^origin\//, '')}`;
   const { file } = readPregateFile(path.join(repoRoot, PREGATE_OUT_REL));
@@ -22,7 +26,7 @@ export function remoteGateStandIn(repoRoot: string, tree: string, base: string, 
   if (file.tree !== tree) return { ok: false, why: `${PREGATE_OUT_REL} was recorded for tree ${file.tree.slice(0, 12)}, not HEAD's tree ${short}` };
   if (!file.base?.startsWith(`${baseRef}@`)) return { ok: false, why: `${PREGATE_OUT_REL} was recorded against ${file.base ?? 'no base'}, not ${baseRef}` };
   if (!file.policy?.startsWith(`${baseRef}@`)) return { ok: false, why: `${PREGATE_OUT_REL} ran under policy ${file.policy ?? 'unrecorded'}, not ${baseRef}'s .gstack/pregate.json` };
-  const verified = verifyPregate(repoRoot, file);
+  const verified = verifyPregate(repoRoot, file, undefined, undefined, { requireIsolated });
   if (!verified.ok) return { ok: false, why: `gstack-pregate verify refuses it (${verified.code}: ${verified.message})` };
   const gate = file.requires_remote?.find(r => r.lane === REMOTE_GATE_LANE);
   if (!gate?.receipt) return { ok: false, why: `${PREGATE_OUT_REL} holds no cleared ${REMOTE_GATE_LANE}` };

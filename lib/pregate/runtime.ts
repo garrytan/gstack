@@ -26,6 +26,8 @@ import { admittedVerdict, findInstallVerdict, installProject, readInstallVerdict
 import { resultCodeSuffix } from '../result-codes';
 import { collectPins, evaluatePins, exactPlan, parseVersion, satisfies } from '../runtime-pins';
 import { resolveStateRoot } from '../state-root';
+import { runIsolatedCommandSync, type IsolationConfig } from './isolation';
+import { canonicalPathVariants, DEFAULT_SAFE_PATH, isBlockedPathOrReal } from './isolation-scratch';
 
 type Env = NodeJS.ProcessEnv;
 
@@ -68,7 +70,36 @@ function isShim(file: string): boolean {
   } catch { return false; }
 }
 
-function bunVersionOf(bin: string, env: Env): string {
+function isTrustedRootBin(real: string): boolean {
+  try {
+    const st = fs.statSync(real);
+    if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0) return false;
+    const dirSt = fs.statSync(path.dirname(real));
+    return dirSt.uid === 0 && (dirSt.mode & 0o022) === 0;
+  } catch { return false; }
+}
+
+function isTrustedHostBun(real: string, store: string, env: Env, repoRoots: readonly string[]): boolean {
+  if (repoRoots.length && isBlockedPathOrReal(real, repoRoots)) return false;
+  if (isTrustedRootBin(real)) return true;
+  const storeRoots = canonicalPathVariants(store);
+  if (storeRoots.length && isBlockedPathOrReal(real, storeRoots)) return true;
+  for (const cand of [env.BUN_INSTALL ? path.join(env.BUN_INSTALL, "bin", "bun") : "", env.HOME ? path.join(env.HOME, ".bun", "bin", "bun") : ""]) {
+    if (!cand) continue;
+    try { if (fs.realpathSync(cand) === real) return true; } catch { /* ignore */ }
+  }
+  return false;
+}
+
+function bunVersionOf(bin: string, env: Env, opts: { isolation?: IsolationConfig; cwd?: string; trusted?: boolean } = {}): string {
+  if (opts.isolation?.enabled) {
+    if (opts.trusted) {
+      const r = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 15_000, env: { PATH: DEFAULT_SAFE_PATH } });
+      return r.status === 0 ? (r.stdout ?? '').split('\n')[0].replace(/[^A-Za-z0-9.+-]/g, '') : '';
+    }
+    const r = runIsolatedCommandSync(bin, ['--version'], { cwd: opts.cwd ?? process.cwd(), env, timeoutMs: 15_000, isolation: opts.isolation });
+    return !r.isolationError && !r.timedOut && r.status === 0 ? r.stdout.split('\n')[0].replace(/[^A-Za-z0-9.+-]/g, '') : '';
+  }
   const r = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 15_000, env });
   return r.status === 0 ? (r.stdout ?? '').split('\n')[0].replace(/[^A-Za-z0-9.+-]/g, '') : '';
 }
@@ -77,8 +108,9 @@ function bunVersionOf(bin: string, env: Env): string {
  * The resolution contract. `accept` is the caller's project-pin check;
  * `judged` lists the candidates that ran and were refused.
  */
-export function resolveBun(opts: { store: string; env: Env; pinExact?: string | null; accept?: (version: string, bin: string) => boolean }): { resolution: BunResolution | null; judged: string[] } {
-  const { store, env } = opts;
+export function resolveBun(opts: { store: string; env: Env; pinExact?: string | null; accept?: (version: string, bin: string) => boolean; isolation?: IsolationConfig; repoRoot?: string }): { resolution: BunResolution | null; judged: string[] } {
+  const { store, env, isolation } = opts;
+  const repoRoots = opts.repoRoot ? canonicalPathVariants(opts.repoRoot) : [];
   const installVersion = bunInstallVersion(env);
   const candidates: [BunRule, string][] = [];
   if (opts.pinExact) candidates.push(['pin', path.join(store, opts.pinExact, 'bun')]);
@@ -96,9 +128,11 @@ export function resolveBun(opts: { store: string; env: Env; pinExact?: string | 
       if (isShim(file)) continue;
       real = fs.realpathSync(file);
     } catch { continue; }
+    if (isolation?.enabled && repoRoots.length && (isBlockedPathOrReal(file, repoRoots) || isBlockedPathOrReal(real, repoRoots))) continue;
     if (seen.has(real)) continue;
     seen.add(real);
-    const version = bunVersionOf(real, env);
+    const trusted = !isolation?.enabled || isTrustedHostBun(real, store, env, repoRoots);
+    const version = bunVersionOf(real, env, { isolation, cwd: opts.repoRoot, trusted });
     if (!bunStatusOk(version) || (opts.accept && !opts.accept(version, real))) { judged.push(`bun ${version || 'unknown'} at ${real} (${rule})`); continue; }
     return { resolution: { bin: real, version, rule }, judged };
   }
@@ -156,7 +190,7 @@ export interface LaunchRuntime {
  * recorded Bun is the one launched; the gstack checkout itself binds the
  * 'none' verdict (installProject).
  */
-export function launchRuntime(repoRoot: string, env: NodeJS.ProcessEnv): LaunchRuntime {
+export function launchRuntime(repoRoot: string, env: NodeJS.ProcessEnv, opts: { isolation?: IsolationConfig } = {}): LaunchRuntime {
   const checkout = sourceRoot(GSTACK_ROOT);
   const project = installProject(checkout, repoRoot);
   const admitted = admittedVerdict('ship', checkout, findInstallVerdict(checkout, project, env), project, '', '');
@@ -178,7 +212,10 @@ export function launchRuntime(repoRoot: string, env: NodeJS.ProcessEnv): LaunchR
     if (problem) return refuse('INSTALL_UNVERIFIED', problem.detail, problem.fix ?? installer);
     verdict = 'ok';
     if (recorded!.bun_path) {
-      const now = fs.existsSync(recorded!.bun_path) ? bunVersionOf(recorded!.bun_path, env) : '';
+      const store = bunStore(resolveStateRoot(env));
+      const repoRoots = canonicalPathVariants(repoRoot);
+      const trusted = !opts.isolation?.enabled || isTrustedHostBun(recorded!.bun_path, store, env, repoRoots);
+      const now = fs.existsSync(recorded!.bun_path) ? bunVersionOf(recorded!.bun_path, env, { isolation: opts.isolation, cwd: repoRoot, trusted }) : '';
       const why = !now ? 'is gone' : now !== recorded!.bun_version ? `now reports ${now}` : !accept(now) ? 'no longer satisfies the project pins' : '';
       if (why) return refuse('BUN_RESOLUTION_DRIFT', `recorded bun ${recorded!.bun_version} at ${recorded!.bun_path} ${why}`, 're-run the Capy skill installer with --check (scripts/install.sh --check --for ship) and follow its fix');
       let launchBun = '';
@@ -187,7 +224,7 @@ export function launchRuntime(repoRoot: string, env: NodeJS.ProcessEnv): LaunchR
       return result(launch, now, `bun ${now} at ${recorded!.bun_path} (recorded by the install verdict)`, 'ok', '');
     }
   }
-  const { resolution } = resolveBun({ store: bunStore(resolveStateRoot(env)), env, pinExact, accept });
+  const { resolution } = resolveBun({ store: bunStore(resolveStateRoot(env)), env, pinExact, accept, isolation: opts.isolation, repoRoot });
   if (resolution) return result(path.dirname(resolution.bin), resolution.version, `bun ${resolution.version} at ${resolution.bin} (resolved: ${resolution.rule})`, verdict, verdictLine);
   return result(null, null, 'PATH (no eligible Bun in the runtime store, $BUN_INSTALL/bin, ~/.bun/bin or PATH)', verdict, verdictLine);
 }

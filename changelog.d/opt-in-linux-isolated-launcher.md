@@ -1,0 +1,1 @@
+- Add opt-in Linux test isolation (`--isolate-tests` / `GSTACK_PREGATE_ISOLATE=1`) running repo commands as uid/gid 65534 inside a private PID and loopback-only network namespace with an allowlisted environment, private scratch `HOME`/`TMPDIR`, fail-closed preflight self-proof, and strict isolation provenance checks across pregate, regen, evidence, and ship workflows.

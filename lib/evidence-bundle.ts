@@ -30,6 +30,8 @@ export interface ExecutionIdentity {
   /** Runtime pin files and package.json engines/packageManager, hashed. */
   runtime_pins: Record<string, string>;
   runner_image: string | null;
+  /** Present and true only when produced under opt-in Linux isolation (--isolate-tests / GSTACK_PREGATE_ISOLATE=1). */
+  isolated?: true;
 }
 export interface LaneRecord {
   label: string; command: string; cmd_sha256: string; exit: number; ts: string; duration_s?: number;
@@ -81,7 +83,12 @@ function blobAt(repoRoot: string, treeish: string, rel: string): string | null {
 }
 
 /** The identity a gate ran (or would run) under for a committed tree, on this machine. */
-export function executionIdentity(repoRoot: string, treeish: string, env: NodeJS.ProcessEnv = process.env): ExecutionIdentity {
+export function executionIdentity(
+  repoRoot: string,
+  treeish: string,
+  env: NodeJS.ProcessEnv = process.env,
+  isolation?: import('./pregate/isolation').IsolationConfig,
+): ExecutionIdentity {
   const lockfiles: Record<string, string> = {};
   for (const name of LOCKFILES) {
     const text = blobAt(repoRoot, treeish, name);
@@ -100,10 +107,25 @@ export function executionIdentity(repoRoot: string, treeish: string, env: NodeJS
     } catch { pins['package.json#engines'] = 'unparsable'; }
   }
   const workflows = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${treeish}:.github/workflows`]);
+  let bunVer: string | null;
+  let nodeVer: string | null;
+  if (isolation?.enabled) {
+    const { IsolationAbortError, probeIsolatedRuntimeVersions } = require('./pregate/isolation') as typeof import('./pregate/isolation');
+    const probed = probeIsolatedRuntimeVersions(isolation, env, repoRoot);
+    if (!probed.ok) {
+      throw new IsolationAbortError({ code: 'ISOLATION_EXIT', detail: 'isolated runtime version probe failed while building execution identity', fix: 'verify sudo -n Linux isolation remains available and rerun' });
+    }
+    bunVer = probed.bun;
+    nodeVer = probed.node;
+  } else {
+    bunVer = versionOf('bun');
+    nodeVer = versionOf('node');
+  }
   return {
-    runtime: { bun: versionOf('bun'), node: versionOf('node'), os: process.platform, arch: process.arch },
+    runtime: { bun: bunVer, node: nodeVer, os: process.platform, arch: process.arch },
     lockfiles, ci_workflows: workflows || null, runtime_pins: pins,
     runner_image: env.GSTACK_RUNNER_IMAGE || (env.ImageOS && env.ImageVersion ? `${env.ImageOS}/${env.ImageVersion}` : null),
+    ...(isolation?.enabled ? { isolated: true as const } : {}),
   };
 }
 
@@ -117,6 +139,7 @@ export function compareIdentity(gated: ExecutionIdentity, current: ExecutionIden
   const pinKeys = new Set([...Object.keys(gated.runtime_pins), ...Object.keys(current.runtime_pins)]);
   for (const k of pinKeys) if (gated.runtime_pins[k] !== current.runtime_pins[k]) diffs.push(`runtime pin ${k} changed`);
   if ((gated.runner_image || current.runner_image) && gated.runner_image !== current.runner_image) diffs.push(`runner image ${gated.runner_image ?? 'unknown'} -> ${current.runner_image ?? 'unknown'}`);
+  if (Boolean(gated.isolated) !== Boolean(current.isolated)) diffs.push(`isolation ${gated.isolated ? 'isolated' : 'standard'} -> ${current.isolated ? 'isolated' : 'standard'}`);
   return diffs;
 }
 
@@ -124,6 +147,8 @@ export interface BuildBundleOptions {
   repoRoot: string; ledgerRecords: Array<Record<string, unknown>>; labels?: string[]; required?: string[];
   selections?: Record<string, string>; runUrls?: Record<string, string>; imported?: Array<Record<string, unknown>>;
   comparison: EvidenceBundle['comparison']; env?: NodeJS.ProcessEnv; now?: Date; gstackVersion?: string | null;
+  /** Opt-in Linux unshare/setpriv isolation config so runtime version probes stay sandboxed. */
+  isolation?: import('./pregate/isolation').IsolationConfig;
 }
 
 /** Build a bundle for HEAD from the ledger's latest record per label. */
@@ -145,9 +170,11 @@ export function buildBundle(o: BuildBundleOptions): { bundle: EvidenceBundle; er
       log_sha256: typeof latest.log_path === 'string' && fs.existsSync(latest.log_path) ? sha256Text(fs.readFileSync(latest.log_path)) : null,
       selection: o.selections?.[label] ?? null, run_url: o.runUrls?.[label] ?? null, verified: true,
     };
+    const needsIso = latest.source === undefined || latest.source === 'remote_gate' || (latest.source === 'ci' && (latest.skipped_here !== undefined || latest.exception !== undefined));
     if (!lane.cmd_sha256 || !lane.tree || !lane.commit) { lane.verified = false; lane.reason = 'record lacks commit, tree or command hash'; }
     else if (lane.dirty || !lane.wtree) { lane.verified = false; lane.reason = 'ran on a dirty or unfingerprinted tree (committed heads only)'; }
     else if (lane.commit !== commit) { lane.verified = false; lane.reason = `ran on ${lane.commit.slice(0, 12)}, HEAD is ${commit.slice(0, 12)}`; }
+    else if (o.isolation?.enabled && needsIso && latest.isolated !== true) { lane.verified = false; lane.reason = 'recorded without --isolate-tests'; }
     lanes.push(lane);
   }
   const imported: LaneRecord[] = (o.imported ?? []).map(r => ({
@@ -158,7 +185,7 @@ export function buildBundle(o: BuildBundleOptions): { bundle: EvidenceBundle; er
     schema_version: 1, kind: BUNDLE_KIND, produced_at: (o.now ?? new Date()).toISOString(),
     producer: { host: os.hostname(), user: os.userInfo().username ?? null, pid: process.pid, machine_id: (o.env ?? process.env).GSTACK_MACHINE_ID ?? null, gstack: o.gstackVersion ?? null },
     repo: { branch: git(o.repoRoot, ['branch', '--show-current']) || null, commit, tree, dirty },
-    identity: executionIdentity(o.repoRoot, commit, o.env), comparison: o.comparison,
+    identity: executionIdentity(o.repoRoot, commit, o.env, o.isolation), comparison: o.comparison,
     required_lanes: o.required ?? labels, lanes, imported,
   };
   return { bundle, errors };
@@ -194,40 +221,71 @@ export interface BundleVerification {
   schema_version: 1; bundle: string; at: string; host: string; mode: 'rerun' | 'ledger';
   tree: { bundle: string; current: string | null; same: boolean };
   claims: ClaimVerification[]; verified: number; unverified: number; required_unverified: string[];
+  isolation_error?: { code: string; detail: string };
 }
 export interface VerifyOptions {
   repoRoot: string; bundle: EvidenceBundle; bundlePath: string; rerun?: boolean; ledgerRecords?: Array<Record<string, unknown>>;
   now?: Date; timeoutMs?: number; env?: NodeJS.ProcessEnv;
+  /** Opt-in Linux unshare/setpriv isolation config for --rerun commands. */
+  isolation?: import('./pregate/isolation').IsolationConfig;
+  /** Require matched local/skipped ledger records to have been recorded under --isolate-tests. */
+  requireIsolated?: boolean;
   /** Test seam: runs one lane command and returns its exit code. */
   runCommand?: (command: string, cwd: string) => number;
 }
 
-function defaultRun(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv): number {
+type RunOutcome = { exit: number | null; isolationError?: { code: string; detail: string } };
+
+function defaultRun(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv, isolation?: import('./pregate/isolation').IsolationConfig): RunOutcome {
+  if (isolation?.enabled) {
+    const { runIsolatedBashSync } = require('./pregate/isolation') as typeof import('./pregate/isolation');
+    const r = runIsolatedBashSync(command, { cwd, timeoutMs, env, isolation });
+    if (r.stdout) process.stdout.write(r.stdout);
+    if (r.stderr) process.stderr.write(r.stderr);
+    if (r.isolationError) return { exit: null, isolationError: { code: r.isolationError.code, detail: r.isolationError.detail } };
+    return { exit: r.status ?? (r.signal ? 128 : 1) };
+  }
   const r = spawnSync('bash', ['-lc', command], { cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: timeoutMs, env });
-  return r.status ?? (r.signal ? 128 : 1);
+  return { exit: r.status ?? (r.signal ? 128 : 1) };
 }
 
 /** Each lane claim is `verified` only by a rerun on the bundle's tree, or by this machine's own ledger record and log. */
 export function verifyBundle(o: VerifyOptions): BundleVerification {
   const current = git(o.repoRoot, ['rev-parse', 'HEAD^{tree}']);
   const same = current === o.bundle.repo.tree;
-  const run = o.runCommand ?? ((c: string, cwd: string) => defaultRun(c, cwd, o.timeoutMs ?? 3_600_000, o.env ?? process.env));
+  const run = o.runCommand
+    ? ((c: string, cwd: string): RunOutcome => ({ exit: o.runCommand!(c, cwd) }))
+    : ((c: string, cwd: string): RunOutcome => defaultRun(c, cwd, o.timeoutMs ?? 3_600_000, o.env ?? process.env, o.isolation));
   const required = new Set(o.bundle.required_lanes);
   const claims: ClaimVerification[] = [];
+  let isolationError: { code: string; detail: string } | undefined;
   const all = [...o.bundle.lanes.map(l => ({ l, imported: false })), ...o.bundle.imported.map(l => ({ l, imported: true }))];
   for (const { l, imported } of all) {
     const base = { label: l.label, imported, required: required.has(l.label) };
     if (!l.command) { claims.push({ ...base, verdict: 'unverified', reason: 'no command recorded' }); continue; }
     if (o.rerun) {
       if (!same) { claims.push({ ...base, verdict: 'unverified', reason: `HEAD tree ${current?.slice(0, 12) ?? 'unknown'} differs from bundle tree ${o.bundle.repo.tree.slice(0, 12)}; check out ${o.bundle.repo.commit.slice(0, 12)} first` }); continue; }
-      const exit = run(l.command, o.repoRoot);
+      const res = run(l.command, o.repoRoot);
+      if (res.isolationError) {
+        isolationError ??= res.isolationError;
+        claims.push({ ...base, verdict: 'unverified', reason: `${res.isolationError.code}: ${res.isolationError.detail}` });
+        continue;
+      }
+      const exit = res.exit ?? 1;
       const ok = exit === l.exit;
       claims.push({ ...base, verdict: ok ? 'verified' : 'unverified', rerun_exit: exit, reason: ok ? `rerun exited ${exit} as recorded` : `rerun exited ${exit}, bundle recorded ${l.exit}` });
       continue;
     }
     if (imported) { claims.push({ ...base, verdict: 'unverified', reason: l.reason ?? 'imported assertion; rerun to verify' }); continue; }
-    const record = (o.ledgerRecords ?? []).find(r => r.label === l.label && r.cmd_sha256 === l.cmd_sha256 && r.commit === l.commit);
+    const record = (o.ledgerRecords ?? []).findLast(r => r.label === l.label && r.cmd_sha256 === l.cmd_sha256 && r.commit === l.commit);
     if (!record) { claims.push({ ...base, verdict: 'unverified', reason: 'no matching record in this machine’s evidence ledger (produced elsewhere); rerun to verify' }); continue; }
+    if (o.requireIsolated) {
+      const needsIso = record.source === undefined || record.source === 'remote_gate' || (record.source === 'ci' && (record.skipped_here !== undefined || record.exception !== undefined));
+      if (needsIso && record.isolated !== true) {
+        claims.push({ ...base, verdict: 'unverified', reason: 'ledger record was recorded without --isolate-tests; rerun with --isolate-tests to verify' });
+        continue;
+      }
+    }
     const logPath = typeof record.log_path === 'string' ? record.log_path : null;
     if (!logPath || !fs.existsSync(logPath)) { claims.push({ ...base, verdict: 'unverified', reason: 'ledger record found but its log is gone' }); continue; }
     const logSha = sha256Text(fs.readFileSync(logPath));
@@ -240,6 +298,7 @@ export function verifyBundle(o: VerifyOptions): BundleVerification {
     schema_version: 1, bundle: o.bundlePath, at: (o.now ?? new Date()).toISOString(), host: os.hostname(), mode: o.rerun ? 'rerun' : 'ledger',
     tree: { bundle: o.bundle.repo.tree, current, same }, claims, verified: claims.length - unverified.length, unverified: unverified.length,
     required_unverified: unverified.filter(c => c.required).map(c => c.label),
+    ...(isolationError ? { isolation_error: isolationError } : {}),
   };
 }
 

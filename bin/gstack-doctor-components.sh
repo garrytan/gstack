@@ -517,6 +517,10 @@ gstack_result_anchor() {
     PREGATE_CONFIG_INVALID) printf '%s' 'pregate-config-invalid' ;;
     PREGATE_SECRETS) printf '%s' 'pregate-secrets' ;;
     PREGATE_PIN_REFUSED) printf '%s' 'pregate-pin-refused' ;;
+    ISOLATION_UNSUPPORTED) printf '%s' 'isolation-unsupported' ;;
+    ISOLATION_UNAVAILABLE) printf '%s' 'isolation-unavailable' ;;
+    ISOLATION_PROOF) printf '%s' 'isolation-proof' ;;
+    ISOLATION_EXIT) printf '%s' 'isolation-exit' ;;
     E2E_USAGE) printf '%s' 'e2e-usage' ;;
     E2E_INPUT_VERSION) printf '%s' 'e2e-input-version' ;;
     E2E_SECRET_DETECTED) printf '%s' 'e2e-secret-detected' ;;
@@ -1014,6 +1018,10 @@ gstack_result_doc() {
     PREGATE_CONFIG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_SECRETS) printf '%s' 'crew/docs/troubleshooting.md' ;;
     PREGATE_PIN_REFUSED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    ISOLATION_UNSUPPORTED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    ISOLATION_UNAVAILABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    ISOLATION_PROOF) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    ISOLATION_EXIT) printf '%s' 'crew/docs/troubleshooting.md' ;;
     E2E_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
     E2E_INPUT_VERSION) printf '%s' 'docs/troubleshooting.md' ;;
     E2E_SECRET_DETECTED) printf '%s' 'docs/troubleshooting.md' ;;
