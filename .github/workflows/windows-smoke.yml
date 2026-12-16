@@ -74,7 +74,10 @@ jobs:
           if [ -d .docs-scope-base ]; then
             chmod -R u+w .docs-scope-base 2>/dev/null || true
             for _ in 1 2 3; do
-              rm -rf .docs-scope-base 2>/dev/null && break || sleep 1
+              if rm -rf .docs-scope-base 2>/dev/null; then
+                break
+              fi
+              sleep 1
             done
             if [ -d .docs-scope-base ]; then
               echo "::warning::Could not remove .docs-scope-base on Windows; excluding it from git status"

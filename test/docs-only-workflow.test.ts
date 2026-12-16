@@ -112,6 +112,39 @@ test('windows-smoke always runs in one job (no duplicate docs-scope runner), cla
         });
         expect([outcome, only, r.status, fs.readFileSync(ghEnv, 'utf8').trim()]).toEqual([outcome, only, 0, expected]);
       }
+      // Exercise read-only .docs-scope-base removal and info/exclude fallback when rm fails (Windows file lock).
+      const gitRepo = path.join(tmp, 'repo');
+      fs.mkdirSync(gitRepo, { recursive: true });
+      spawnSync('git', ['init', '-q'], { cwd: gitRepo, timeout: 15_000 });
+      const baseDir = path.join(gitRepo, '.docs-scope-base');
+      fs.mkdirSync(baseDir, { recursive: true });
+      fs.writeFileSync(path.join(baseDir, 'ro.txt'), 'x', { mode: 0o444 });
+      const ghEnvRo = path.join(tmp, 'env-ro');
+      fs.writeFileSync(ghEnvRo, '');
+      const rRo = spawnSync('bash', ['-euo', 'pipefail', '-c', job.steps[gateIdx].run], {
+        cwd: gitRepo,
+        env: { ...process.env, GITHUB_ENV: ghEnvRo, DOCS_SCOPE_OUTCOME: 'success', DOCS_SCOPE_ONLY: 'false' },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect([rRo.status, fs.existsSync(baseDir), fs.readFileSync(ghEnvRo, 'utf8').trim()]).toEqual([0, false, 'DOCS_ONLY=false']);
+      if (process.platform !== 'win32') {
+        fs.mkdirSync(baseDir, { recursive: true });
+        const fakeBin = path.join(tmp, 'fake-bin');
+        fs.mkdirSync(fakeBin, { recursive: true });
+        fs.writeFileSync(path.join(fakeBin, 'rm'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        fs.writeFileSync(path.join(fakeBin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const ghEnvLocked = path.join(tmp, 'env-locked');
+        fs.writeFileSync(ghEnvLocked, '');
+        const rLocked = spawnSync('bash', ['-euo', 'pipefail', '-c', job.steps[gateIdx].run], {
+          cwd: gitRepo,
+          env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}`, GITHUB_ENV: ghEnvLocked, DOCS_SCOPE_OUTCOME: 'success', DOCS_SCOPE_ONLY: 'false' },
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        const excludeFile = path.join(gitRepo, '.git/info/exclude');
+        expect([rLocked.status, fs.readFileSync(ghEnvLocked, 'utf8').trim(), fs.readFileSync(excludeFile, 'utf8').includes('/.docs-scope-base/')]).toEqual([0, 'DOCS_ONLY=false', true]);
+      }
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   }
 });

@@ -134,11 +134,36 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
   return false;
 }
 
+function pregateFilesHaveVeto(
+  files: readonly (import('../../headless-artifacts').PregateFile | null | undefined)[],
+  tree: string,
+  head: string,
+  base: string,
+  passTs: number,
+): boolean {
+  for (const cand of files) {
+    if (!cand || cand.tree !== tree || cand.head !== head || cand.base !== base) continue;
+    for (const guard of cand.checks) {
+      if (guard.id !== 'guards' || guard.status === 'pass') continue;
+      const rawTs = guard.inputs?.executed_at ?? cand.generated_at;
+      const ts = rawTs ? Date.parse(rawTs) : NaN;
+      if (!Number.isFinite(ts) || ts >= passTs) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The pass that already covers this guard's exact command at this tree (GST-1186): a CI carry (or a CI skip the unchanged gate
- * decided, printed as not owed), else a same-tree local ledger pass under the runtime the guard would launch with.
+ * decided, printed as not owed), else a same-tree local ledger pass under the runtime the guard would launch with,
+ * gated on the same fail-closed veto boundary as whole-check reuse.
  */
-function priorPass(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv): { prior?: string; source?: 'local' | 'ci'; carryNone?: string } {
+function priorPass(
+  ctx: PregateContext,
+  guard: Guard,
+  env: NodeJS.ProcessEnv,
+  localVeto?: { blocked: boolean; baseLabel: string; allFiles: readonly import('../../headless-artifacts').PregateFile[] },
+): { prior?: string; source?: 'local' | 'ci'; carryNone?: string } {
   const evidence = (args: string[]) => runScriptSync(EVIDENCE, args, { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 600_000 });
   let carryNone: string | undefined;
   if (laneMapping(ctx.config.ship_lanes_from, guard.command)) {
@@ -147,9 +172,23 @@ function priorPass(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv): {
     if (ci.status === 0 && got.runs) return { prior: got.notOwed ? `not owed: ${got.notOwed} runs=${got.runs}` : `carried runs=${got.runs}`, source: 'ci' };
     carryNone = got.none ?? `record-ci exit ${ci.status}`;
   }
+  if (localVeto?.blocked) return { carryNone };
   const local = evidence(['passed', '--', guard.command]);
   const hit = /^PASSED: (.+)$/m.exec(String(local.stdout ?? ''))?.[1];
-  return local.status === 0 && hit ? { prior: `reused ${hit}`, source: 'local', carryNone } : { carryNone };
+  if (local.status !== 0 || !hit) return { carryNone };
+  if (localVeto) {
+    const rawTs = /\bts=(\S+)/.exec(hit)?.[1];
+    const priorTs = rawTs ? Date.parse(rawTs) : NaN;
+    if (!Number.isFinite(priorTs) || priorTs > Date.now()) return { carryNone };
+    if (
+      guardVetoLedgerHit(ctx, localVeto.baseLabel, priorTs) ||
+      pregateFilesHaveVeto(localVeto.allFiles, ctx.wtree, ctx.head, localVeto.baseLabel, priorTs) ||
+      evidenceLedgerVeto(ctx, [guard], env, priorTs)
+    ) {
+      return { carryNone };
+    }
+  }
+  return { prior: `reused ${hit}`, source: 'local', carryNone };
 }
 
 async function runGuard(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv, dir: string): Promise<GuardRun> {
@@ -222,9 +261,10 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const startedAtIso = new Date().toISOString();
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];
+  const localVeto = { blocked: reuseBlocked, baseLabel, allFiles: [...priorFiles, ...vetoFiles] };
   try {
     for (const g of selected) {
-      const p = ctx.ciCarry !== false ? priorPass(ctx, g, runtime.env) : {};
+      const p = ctx.ciCarry !== false ? priorPass(ctx, g, runtime.env, localVeto) : {};
       runs.push(p.prior ? { guard: g, exit: 0, timedOut: false, stalled: false, tail: [], log: '-', environment: null, prior: p.prior, source: p.source ?? 'local', carryNone: p.carryNone } : { ...(await runGuard(ctx, g, runtime.env, dir)), carryNone: p.carryNone });
     }
   } catch (err) {

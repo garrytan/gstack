@@ -291,8 +291,9 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     fs.rmSync(failFlagPath, { force: true });
     fs.rmSync(gitGuardsOut, { force: true });
 
-    // 7. priorPass (gstack-evidence passed) stamps source='evidence' so T1 evidence pass -> T2 pregate fail -> T3 default pregate cannot launder a fresh local pass; --no-ci-carry bypasses priorPass.
-    const tEvidence = new Date(Date.now() - 5_000).toISOString();
+    // 7. priorPass (gstack-evidence passed) obeys the same veto boundary: an evidence pass older than Step 6's guard-vetoes.jsonl failure is vetoed,
+    //    while a newer counted evidence pass is reused with source='evidence' (and bypassed by --no-ci-carry).
+    const tOlderEvidence = new Date(Date.now() - 60_000).toISOString();
     fs.writeFileSync(ledgerFile, JSON.stringify({
       label: 'guard-marker',
       cmd_sha256: cmdSha,
@@ -300,7 +301,26 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
       exit: 0,
       tests_ran: 1,
       identity: evidenceRuntimeIdentity(process.env),
-      ts: tEvidence,
+      ts: tOlderEvidence,
+    }) + '\n');
+    const runsBeforeOlderPrior = runs();
+    const rVetoedPrior = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rVetoedPrior.status).toBe(EXIT.ok);
+    expect(rVetoedPrior.out).not.toContain('reused label=guard-marker');
+    expect(runs()).toBe(runsBeforeOlderPrior + 1);
+
+    // Clear local pregate files so only a strictly newer counted evidence pass exists (ts > Step 6's veto).
+    fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate.json'), { force: true });
+    fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate-guards.json'), { force: true });
+    const tFreshEvidence = new Date(Date.now() - 1).toISOString();
+    fs.writeFileSync(ledgerFile, JSON.stringify({
+      label: 'guard-marker',
+      cmd_sha256: cmdSha,
+      wtree: outJson.tree,
+      exit: 0,
+      tests_ran: 1,
+      identity: evidenceRuntimeIdentity(process.env),
+      ts: tFreshEvidence,
     }) + '\n');
     const runsBeforePrior = runs();
     const rPriorPass = pregate(['--allow-repo-commands', '--stage', 'preflight']);
@@ -312,32 +332,78 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     const rNoCarryPrior = pregate(['--allow-repo-commands', '--stage', 'guards', '--no-ci-carry']);
     expect(rNoCarryPrior.status).toBe(EXIT.ok);
     expect(runs()).toBe(runsBeforePrior + 1);
+    // Evidence recovery allow-path: a failure superseded by a strictly newer matching counted pass allows GUARD_TREE_REUSE.
+    const tLedgerFail = new Date(Date.now() - 2_000).toISOString();
+    const tLedgerRecover = new Date(Date.now() - 500).toISOString();
+    fs.writeFileSync(ledgerFile, [
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: tLedgerFail }),
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 0, tests_ran: 1, identity: evidenceRuntimeIdentity(process.env), ts: tLedgerRecover }),
+    ].join('\n') + '\n');
+    const rRecoveredReuse = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rRecoveredReuse.status).toBe(EXIT.ok);
+    expect(rRecoveredReuse.out).toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(runsBeforePrior + 1);
     fs.rmSync(ledgerFile, { force: true });
 
-    // 8. Mirror-only pass never grants reuse, while mirror-only fail vetoes; --out pointing to external/veto-only path never grants reuse.
+    // Corrupt guard-vetoes.jsonl fails closed even when a fresh local pass exists.
+    const vetoLedgerFile = path.join(repo.work, '.git/gstack/guard-vetoes.jsonl');
+    const savedVetoLedger = fs.readFileSync(vetoLedgerFile, 'utf8');
+    fs.appendFileSync(vetoLedgerFile, '{truncated\n');
+    const runsBeforeCorruptVeto = runs();
+    const rCorruptVeto = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rCorruptVeto.status).toBe(EXIT.ok);
+    expect(rCorruptVeto.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(runsBeforeCorruptVeto + 1);
+    fs.writeFileSync(vetoLedgerFile, savedVetoLedger);
+
+    // 8. Mirror-only pass never grants reuse, mirror-only fail vetoes a valid local pass, and external or in-repo veto-only --out never grants reuse.
     const mirrorFile = pregateMirrorPath(outJson.tree, { ...process.env, GSTACK_HOME: repo.home, GSTACK_STATE_ROOT: repo.home });
     expect(fs.existsSync(mirrorFile)).toBe(true);
+    const localPassRec = JSON.parse(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8')) as PregateFile;
+    const mirrorFailRec = structuredClone(localPassRec);
+    const mg = mirrorFailRec.checks.find(c => c.id === 'guards')!;
+    mg.status = 'fail';
+    mg.inputs = { ...(mg.inputs ?? {}), executed_at: new Date(Date.now() + 60_000).toISOString() };
+    fs.writeFileSync(mirrorFile, JSON.stringify(mirrorFailRec, null, 2) + '\n');
+    const runsBeforeMirrorFail = runs();
+    const rMirrorFail = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rMirrorFail.status).toBe(EXIT.ok);
+    expect(rMirrorFail.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(runsBeforeMirrorFail + 1);
+
     fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate.json'), { force: true });
     fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate-guards.json'), { force: true });
-    const runsBeforeMirror = runs();
+    const runsBeforeMirrorPass = runs();
     const rMirrorOnly = pregate(['--allow-repo-commands', '--stage', 'preflight']);
     expect(rMirrorOnly.status).toBe(EXIT.ok);
     expect(rMirrorOnly.out).not.toContain('GUARD_TREE_REUSE:');
-    expect(runs()).toBe(runsBeforeMirror + 1);
+    expect(runs()).toBe(runsBeforeMirrorPass + 1);
+
     const externalOut = path.join(tmp, 'external-pregate.json');
     fs.copyFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), externalOut);
+    fs.copyFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), gitGuardsOut);
     fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate.json'), { force: true });
     const rExternalOut = pregate(['--allow-repo-commands', '--stage', 'preflight', '--out', externalOut]);
     expect(rExternalOut.status).toBe(EXIT.ok);
     expect(rExternalOut.out).not.toContain('GUARD_TREE_REUSE:');
-    expect(runs()).toBe(runsBeforeMirror + 2);
+    expect(runs()).toBe(runsBeforeMirrorPass + 2);
+    const rVetoOnlyOut = pregate(['--allow-repo-commands', '--stage', 'preflight', '--out', gitGuardsOut]);
+    expect(rVetoOnlyOut.status).toBe(EXIT.ok);
+    expect(rVetoOnlyOut.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(runsBeforeMirrorPass + 3);
+    fs.rmSync(gitGuardsOut, { force: true });
 
-    // 9. --allow-repo-commands stays fail-closed, and 1-byte working-tree edit invalidates reuse.
+    // 9. Re-establish an active reusable local pass before proving --allow-repo-commands stays fail-closed and 1-byte working-tree edit invalidates reuse.
+    expect(pregate(['--allow-repo-commands', '--stage', 'guards']).status).toBe(EXIT.ok);
+    const rConfirmedReuse = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rConfirmedReuse.status).toBe(EXIT.ok);
+    expect(rConfirmedReuse.out).toContain('GUARD_TREE_REUSE:');
     const runsBeforeNoAllow = runs();
-    const rNoAllow = pregate(['--stage', 'guards']);
+    const rNoAllow = pregate(['--stage', 'guards', '--out', path.join(repo.work, '.gstack/tmp/no-allow.json')]);
     expect(rNoAllow.status).toBe(EXIT.fail);
     expect(rNoAllow.out).toContain('REPO_COMMANDS_NOT_ALLOWED');
     expect(runs()).toBe(runsBeforeNoAllow);
+    fs.rmSync(path.join(repo.work, '.gstack/tmp/no-allow.json'), { force: true });
     fs.writeFileSync(path.join(repo.work, 'lib/app.js'), 'export const value = 3;\n');
     const rEdit = pregate(['--allow-repo-commands', '--stage', 'guards']);
     expect(rEdit.status).toBe(EXIT.ok);

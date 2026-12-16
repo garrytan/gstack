@@ -220,22 +220,34 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   if (ctx.ciCarry !== false) {
+    const realish = (p: string): string => {
+      const abs = path.resolve(p);
+      const tail: string[] = [];
+      let cur = abs;
+      while (!fs.existsSync(cur)) {
+        const parent = path.dirname(cur);
+        if (parent === cur) return abs;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+      }
+      try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { return abs; }
+    };
     const loadGuardReuseFiles = () => {
       let blocked = false;
-      const vetoPaths = new Set<string>([path.resolve(pregateMirrorPath(ctx.wtree, ctx.env))]);
+      const vetoPaths = new Set<string>([realish(pregateMirrorPath(ctx.wtree, ctx.env))]);
       for (const rel of ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json']) {
         const gp = spawnSync('git', ['rev-parse', '--git-path', rel], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
         if (gp.status !== 0 || !gp.stdout.trim()) { blocked = true; continue; }
-        vetoPaths.add(path.resolve(root, gp.stdout.trim()));
+        vetoPaths.add(realish(path.resolve(root, gp.stdout.trim())));
       }
-      const rootAbs = path.resolve(root);
+      const rootAbs = realish(root);
       const passPaths = new Set<string>([
-        path.resolve(root, PREGATE_OUT_REL),
-        path.resolve(root, PREGATE_GUARDS_OUT_REL),
+        realish(path.join(root, PREGATE_OUT_REL)),
+        realish(path.join(root, PREGATE_GUARDS_OUT_REL)),
       ]);
-      const outAbs = path.resolve(out);
+      const outAbs = realish(out);
       const relOut = path.relative(rootAbs, outAbs);
-      if (relOut && !relOut.startsWith('..') && !path.isAbsolute(relOut) && !vetoPaths.has(outAbs)) {
+      if (relOut && relOut !== '..' && !relOut.startsWith('..' + path.sep) && !path.isAbsolute(relOut) && !vetoPaths.has(outAbs)) {
         passPaths.add(outAbs);
       }
       const loadFiles = (paths: Set<string>): PregateFile[] => {
