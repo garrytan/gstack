@@ -21,8 +21,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { findReusableGuardCheck, guardRuntimeIdentity, laneMapping, recordCiResult } from '../../ci-carry';
+import { evidenceRuntimeIdentity, findReusableGuardCheck, guardRuntimeIdentity, laneMapping, recordCiResult } from '../../ci-carry';
 import { wtreeFingerprint } from '../../script-invocation';
+import { spawnSync } from '../../spawn-sync';
 import { resolveStateRoot } from '../../state-root';
 import { matchesAny } from '../../ship-policy';
 import type { Guard } from '../config';
@@ -39,14 +40,59 @@ interface GuardRun { guard: Guard; exit: number | null; timedOut: boolean; stall
 
 const EVIDENCE = path.resolve(import.meta.dir, '..', '..', '..', 'bin', 'gstack-evidence');
 const SLUG_BIN = path.resolve(import.meta.dir, '..', '..', '..', 'bin', 'gstack-slug');
+const GUARD_VETO_LEDGER_REL = 'gstack/guard-vetoes.jsonl';
+
+function guardVetoLedgerPath(ctx: PregateContext): string | null {
+  const gp = spawnSync('git', ['rev-parse', '--git-path', GUARD_VETO_LEDGER_REL], { cwd: ctx.repoRoot, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
+  if (gp.status !== 0 || !gp.stdout.trim()) return null;
+  return path.resolve(ctx.repoRoot, gp.stdout.trim());
+}
 
 /**
- * Return true if the per-command local evidence ledger has a newest local row at `ctx.wtree` for any selected guard
- * whose exit code is non-zero at or after `passTs` (or has an unparseable timestamp). Runs only on a cache hit.
+ * Append one immutable veto row to this checkout's .git/gstack/guard-vetoes.jsonl on any non-pass guard run.
+ * Survives pregate.json overwrites, by-tree mirror clobbers (--only secrets / clear), and prepushGuards rmSync.
+ */
+function recordGuardVeto(ctx: PregateContext, baseLabel: string, status: string, ts: string): void {
+  const ledger = guardVetoLedgerPath(ctx);
+  if (!ledger) return;
+  try {
+    fs.mkdirSync(path.dirname(ledger), { recursive: true });
+    fs.appendFileSync(ledger, JSON.stringify({ ts, tree: ctx.wtree, head: ctx.head, base: baseLabel, status }) + '\n');
+  } catch { /* best-effort append; pregate.json itself still records the failure */ }
+}
+
+/**
+ * Fail-closed check against this checkout's append-only guard veto ledger. Returns true on unreadable/corrupt
+ * ledger lines, git-path resolution error, or any non-pass row at (wtree, head, base) at or after passTs.
+ */
+function guardVetoLedgerHit(ctx: PregateContext, baseLabel: string, passTs: number): boolean {
+  const ledger = guardVetoLedgerPath(ctx);
+  if (!ledger) return true;
+  if (!fs.existsSync(ledger)) return false;
+  let text: string;
+  try { text = fs.readFileSync(ledger, 'utf8'); } catch { return true; }
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(trimmed); } catch { return true; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+    const rec = parsed as { tree?: unknown; head?: unknown; base?: unknown; ts?: unknown };
+    if (rec.tree !== ctx.wtree || rec.head !== ctx.head || rec.base !== baseLabel) continue;
+    const ts = typeof rec.ts === 'string' && rec.ts ? Date.parse(rec.ts) : NaN;
+    if (!Number.isFinite(ts) || ts >= passTs) return true;
+  }
+  return false;
+}
+
+/**
+ * Return true if the per-command local evidence ledger is corrupt/unreadable or has a non-pass local row
+ * (exit !== 0 or tests_ran <= 0 ZERO-RUN) at `ctx.wtree` for any selected guard at or after `passTs`
+ * not superseded by a strictly newer counted pass under the same runtime identity. Runs only on a cache hit.
  */
 function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env: NodeJS.ProcessEnv, passTs: number): boolean {
-  const home = resolveStateRoot(env);
-  if (home === '.gstack') return false;
+  const rawHome = resolveStateRoot(env);
+  const home = path.isAbsolute(rawHome) ? rawHome : path.resolve(ctx.repoRoot, rawHome);
   const slugOut = runScriptSync(SLUG_BIN, [], { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 15_000 });
   if (slugOut.status !== 0) return true;
   const slug = /^SLUG=(.+)$/m.exec(String(slugOut.stdout ?? ''))?.[1]?.trim() || 'unknown';
@@ -54,30 +100,36 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
   const ledgerFile = path.join(home, 'projects', slug, `${branch}-evidence.jsonl`);
   if (!fs.existsSync(ledgerFile)) return false;
   const cmdHashes = new Set(selected.map(g => sha256(g.command)));
-  const latestFiniteByCmd = new Map<string, { exit: number; ts: number }>();
+  const expectedIdentity = evidenceRuntimeIdentity(env);
+  const byCmd = new Map<string, { latestFailTs?: number; latestValidPassTs?: number }>();
   let text: string;
   try { text = fs.readFileSync(ledgerFile, 'utf8'); } catch { return true; }
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let parsed: unknown;
-    try { parsed = JSON.parse(trimmed); } catch { continue; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-    const rec = parsed as { cmd_sha256?: unknown; wtree?: unknown; source?: unknown; exit?: unknown; ts?: unknown };
+    try { parsed = JSON.parse(trimmed); } catch { return true; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+    const rec = parsed as { cmd_sha256?: unknown; wtree?: unknown; source?: unknown; exit?: unknown; tests_ran?: unknown; identity?: unknown; ts?: unknown };
     if (rec.wtree !== ctx.wtree || rec.source !== undefined || typeof rec.cmd_sha256 !== 'string' || !cmdHashes.has(rec.cmd_sha256)) continue;
     const ts = typeof rec.ts === 'string' && rec.ts ? Date.parse(rec.ts) : NaN;
     const exit = typeof rec.exit === 'number' ? rec.exit : 1;
-    if (!Number.isFinite(ts)) {
-      if (exit !== 0) return true;
-      continue;
+    const testsRan = typeof rec.tests_ran === 'number' && Number.isFinite(rec.tests_ran) ? rec.tests_ran : null;
+    const isZeroRun = testsRan !== null && testsRan <= 0;
+    const validPass = exit === 0 && testsRan !== null && testsRan > 0 && rec.identity === expectedIdentity;
+    const entry = byCmd.get(rec.cmd_sha256) ?? {};
+    if (exit !== 0 || isZeroRun) {
+      const failTs = Number.isFinite(ts) ? ts : Number.POSITIVE_INFINITY;
+      if (entry.latestFailTs === undefined || failTs > entry.latestFailTs) entry.latestFailTs = failTs;
+    } else if (validPass && Number.isFinite(ts)) {
+      if (entry.latestValidPassTs === undefined || ts > entry.latestValidPassTs) entry.latestValidPassTs = ts;
     }
-    const prev = latestFiniteByCmd.get(rec.cmd_sha256);
-    if (!prev || ts > prev.ts || (ts === prev.ts && exit !== 0)) {
-      latestFiniteByCmd.set(rec.cmd_sha256, { exit, ts });
-    }
+    byCmd.set(rec.cmd_sha256, entry);
   }
-  for (const row of latestFiniteByCmd.values()) {
-    if (row.exit !== 0 && row.ts >= passTs) return true;
+  for (const row of byCmd.values()) {
+    if (row.latestFailTs !== undefined && row.latestFailTs >= passTs && !(row.latestValidPassTs !== undefined && row.latestValidPassTs > row.latestFailTs)) {
+      return true;
+    }
   }
   return false;
 }
@@ -123,16 +175,24 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   if (!ctx.allowRepoCommands) {
     return { ...base, status: 'incomplete', code: 'REPO_COMMANDS_NOT_ALLOWED', lines: listed, detail: `${selected.length} guard(s) not run (pass --allow-repo-commands): ${selected.map(g => g.id).join(', ')}`, fix: 'rerun with --allow-repo-commands (what a lane runs before reporting done, and what /ship passes)' };
   }
+  const baseLabel = `${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}`;
   const runtime = launchRuntime(ctx.repoRoot, ctx.env);
-  if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
+  if (runtime.refusal) {
+    recordGuardVeto(ctx, baseLabel, 'incomplete', new Date().toISOString());
+    return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
+  }
   const runtimeIdentity = guardRuntimeIdentity(runtime.env, runtime.label);
-  if (ctx.ciCarry !== false && !ctx.guardReuseBlocked && ctx.priorPregateFiles?.length) {
+  const liveFiles = ctx.ciCarry !== false && ctx.loadGuardReuseFiles ? ctx.loadGuardReuseFiles() : null;
+  const reuseBlocked = liveFiles ? liveFiles.blocked : Boolean(ctx.guardReuseBlocked);
+  const priorFiles = liveFiles ? liveFiles.prior : (ctx.priorPregateFiles ?? []);
+  const vetoFiles = liveFiles ? liveFiles.veto : (ctx.vetoPregateFiles ?? []);
+  if (ctx.ciCarry !== false && !reuseBlocked && priorFiles.length) {
     const hit = findReusableGuardCheck(
-      ctx.priorPregateFiles,
+      priorFiles,
       {
         tree: ctx.wtree,
         head: ctx.head,
-        base: `${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}`,
+        base: baseLabel,
         policy: ctx.configLabel,
         policyDigest: ctx.configDigest,
         policyUserPath: ctx.absentUserPolicy,
@@ -142,8 +202,8 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
         runtimeIdentity,
       },
       () => { const fp = wtreeFingerprint({ cwd: ctx.repoRoot, env: ctx.env }); return 'tree' in fp ? fp.tree : null; },
-      passTs => evidenceLedgerVeto(ctx, selected, runtime.env, passTs),
-      ctx.vetoPregateFiles ?? [],
+      passTs => guardVetoLedgerHit(ctx, baseLabel, passTs) || evidenceLedgerVeto(ctx, selected, runtime.env, passTs),
+      vetoFiles,
     );
     if (hit) {
       return {
@@ -159,11 +219,17 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
       };
     }
   }
+  const startedAtIso = new Date().toISOString();
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];
-  for (const g of selected) {
-    const p = ctx.ciCarry !== false ? priorPass(ctx, g, runtime.env) : {};
-    runs.push(p.prior ? { guard: g, exit: 0, timedOut: false, stalled: false, tail: [], log: '-', environment: null, prior: p.prior, source: p.source ?? 'local', carryNone: p.carryNone } : { ...(await runGuard(ctx, g, runtime.env, dir)), carryNone: p.carryNone });
+  try {
+    for (const g of selected) {
+      const p = ctx.ciCarry !== false ? priorPass(ctx, g, runtime.env) : {};
+      runs.push(p.prior ? { guard: g, exit: 0, timedOut: false, stalled: false, tail: [], log: '-', environment: null, prior: p.prior, source: p.source ?? 'local', carryNone: p.carryNone } : { ...(await runGuard(ctx, g, runtime.env, dir)), carryNone: p.carryNone });
+    }
+  } catch (err) {
+    recordGuardVeto(ctx, baseLabel, 'incomplete', new Date().toISOString());
+    throw err;
   }
   const lines = [`runtime: ${runtime.label}`];
   for (const r of runs) {
@@ -176,12 +242,25 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const blocked = runs.filter(r => r.environment);
   const failed = runs.filter(r => !r.timedOut && !r.environment && r.exit !== 0);
   const timedOut = runs.filter(r => r.timedOut);
-  const allLocal = runs.every(r => r.source === 'local');
-  const withRuns = { ...base, lines, inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: allLocal ? 'local' : 'ci', executed_at: new Date().toISOString() } };
+  const allExecutedLocally = runs.every(r => !r.prior && r.source === 'local');
+  const anyCi = runs.some(r => r.source === 'ci');
+  const source = anyCi ? 'ci' : allExecutedLocally ? 'local' : 'evidence';
+  const nonPass = failed.length > 0 || blocked.length > 0 || timedOut.length > 0;
+  const executedAt = nonPass ? new Date().toISOString() : startedAtIso;
+  const withRuns = { ...base, lines, inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source, executed_at: executedAt } };
   const fixOf = (rs: GuardRun[]) => rs.map(r => `${r.guard.id}: ${r.guard.fix ?? `read ${r.log}, fix the failure, rerun gstack-pregate --only guards`}`).join('; ');
-  if (failed.length) return { ...withRuns, status: 'fail', cause: 'diff', code: 'PREGATE_GUARD_FAILED', detail: `${failed.length} guard(s) failed: ${failed.map(r => r.guard.id).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}${blocked.length ? `; blocked by the environment: ${blocked.map(r => r.guard.id).join(', ')}` : ''}`, fix: fixOf(failed) };
-  if (blocked.length) return environmentResult(withRuns, blocked[0]!.environment!, `${blocked.length} guard(s) could not run on this machine: ${blocked.map(r => `${r.guard.id} (${r.environment!.kind})`).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}`);
-  if (timedOut.length) return { ...withRuns, status: 'incomplete', code: timedOut.some(r => r.stalled) ? 'PREGATE_STALLED' : 'PREGATE_INCOMPLETE', detail: `${timedOut.length} guard(s) did not finish: ${timedOut.map(r => `${r.guard.id} (${r.stalled ? 'stalled' : 'timed out'})`).join(', ')}`, fix: 'fix the hang, or raise the guard\'s timeout_s, --timeout or --stall-timeout; an unfinished guard never passes' };
+  if (failed.length) {
+    recordGuardVeto(ctx, baseLabel, 'fail', executedAt);
+    return { ...withRuns, status: 'fail', cause: 'diff', code: 'PREGATE_GUARD_FAILED', detail: `${failed.length} guard(s) failed: ${failed.map(r => r.guard.id).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}${blocked.length ? `; blocked by the environment: ${blocked.map(r => r.guard.id).join(', ')}` : ''}`, fix: fixOf(failed) };
+  }
+  if (blocked.length) {
+    recordGuardVeto(ctx, baseLabel, 'incomplete', executedAt);
+    return environmentResult(withRuns, blocked[0]!.environment!, `${blocked.length} guard(s) could not run on this machine: ${blocked.map(r => `${r.guard.id} (${r.environment!.kind})`).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}`);
+  }
+  if (timedOut.length) {
+    recordGuardVeto(ctx, baseLabel, 'incomplete', executedAt);
+    return { ...withRuns, status: 'incomplete', code: timedOut.some(r => r.stalled) ? 'PREGATE_STALLED' : 'PREGATE_INCOMPLETE', detail: `${timedOut.length} guard(s) did not finish: ${timedOut.map(r => `${r.guard.id} (${r.stalled ? 'stalled' : 'timed out'})`).join(', ')}`, fix: 'fix the hang, or raise the guard\'s timeout_s, --timeout or --stall-timeout; an unfinished guard never passes' };
+  }
   const prior = runs.filter(r => r.prior).length;
   return { ...withRuns, detail: `${runs.length} guard(s) passed: ${runs.map(r => r.guard.id).join(', ')}${prior ? ` (${prior} from an earlier pass at this tree)` : ''}` };
 }

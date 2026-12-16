@@ -74,6 +74,8 @@ export interface PregateContext {
   vetoPregateFiles?: PregateFile[];
   /** True when any existing prior/veto pregate file was unreadable or corrupt, disabling guard reuse fail-closed. */
   guardReuseBlocked?: boolean;
+  /** Live loader called inside guardsCheck right before reuse lookup so concurrent writes during earlier stage-1 checks are visible. */
+  loadGuardReuseFiles?: () => { prior: PregateFile[]; veto: PregateFile[]; blocked: boolean };
   /** `--remote`: run the declared remote gate now, under this spend cap. */
   remote: { spendCapUsd: number } | null;
   env: NodeJS.ProcessEnv;

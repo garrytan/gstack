@@ -89,6 +89,8 @@ test('windows-smoke always runs in one job (no duplicate docs-scope runner), cla
     DOCS_SCOPE_ONLY: '${{ steps.docs-scope.outputs.docs_only }}',
   });
   expect(job.steps[gateIdx].run).toContain('rm -rf .docs-scope-base');
+  expect(job.steps[gateIdx].run.indexOf('DOCS_ONLY=true')).toBeLessThan(job.steps[gateIdx].run.indexOf('rm -rf .docs-scope-base'));
+  expect(job.steps[gateIdx].run).toContain('info/exclude');
   expect(job.steps[gateIdx + 1].if).toBe("env.DOCS_ONLY == 'true'");
   for (const s of job.steps.slice(gateIdx + 2)) expect([s.name ?? s.uses, s.if]).toEqual([s.name ?? s.uses, expect.stringMatching(/(^|&& )env\.DOCS_ONLY != 'true'$/)]);
   if (Bun.which('bash')) {

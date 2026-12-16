@@ -1799,78 +1799,16 @@ per file inside a multi-file child and leaves the console stream unchanged.
 up to bun's own test count. Counts are evidence for comparing k values; they
 never decide a verdict.
 
-### Trunk Dynamic CI (learning only)
+### Trunk Dynamic CI (retired)
 
-Since GST-1400, free-tests.yml has a `trunk-dynamic-ci` job ("Trunk Dynamic CI
-(learning only)") that runs Trunk's `trunk-io/dynamic-ci` action on every
-pull request from a branch in this repository. For each run, Trunk records
-whether it would have run or skipped `free-suite` and
-`macos-named-regressions`, and why. It is one verdict per job, so the ten
-free-suite shards share one verdict. The verdicts show up in the job summary,
-on the pull request's Dynamic CI tab and at app.trunk.io/dynamic-ci.
-
-Trunk keys verdicts by workflow file, so it answers only for jobs in the
-workflow that ran the action. So since GST-1847, the other costly pull-request
-workflows carry the same observer job, each named "Trunk Dynamic CI (learning
-only, <workflow>)":
-
-| Workflow | Observed jobs |
-|---|---|
-| `free-tests.yml` | `free-suite`, `macos-named-regressions` |
-| `windows-smoke.yml` | `windows-smoke` |
-| `windows-scoped-tests.yml` | `windows-scoped-shard` |
-| `windows-setup-e2e.yml` | `windows-setup`, `windows-setup-recovery`, `held-install-journey`, `held-install-trial`, `held-install-later-release` |
-| `quality-gate.yml` | `quality` |
-| `evals.yml` | `build-image`, `eval-slices` |
-
-Everything below holds for every observer.
-
-It never skips anything. No job needs the observer, no condition reads its
-verdicts, and it exports no outputs. Switching Trunk to enforcement in its
-dashboard would still skip nothing, because nothing in its workflow reads
-the verdicts. Every test runs, and every required check keeps its name and
-its result. Merge evidence never reads Trunk: the `free-tests` aggregate,
-the CI reuse profile, `gstack-ci-carry`, the pregate, the train gate
-(evals.yml), the main backstop, the release gate and windows-smoke are
-unchanged.
-
-A Trunk problem never turns the run or any required check red. The action
-never fails its own step. The step also continues on error and has a 3-minute
-timeout, and the job continues on error, so the run's conclusion and the
-`free-tests` aggregate keep their own results. One case still shows red: if
-GitHub can't fetch the pinned action at "Set up job" (the action's repository
-or commit disappears), the observer's own check reports failure, and
-`gstack-ship-queue ready` counts every check at the head. Rerun it once;
-if it fails again, delete the job. Fork pull requests, pushes and dispatches
-skip the job. A missing token skips only its step, so the job still fetches
-the action. Its only secret is `TRUNK_API_TOKEN` (in free-tests.yml only it
-sees a secret, while evals.yml's other jobs hold their own), so
-it checks out nothing and runs none of the pull request's code. It holds no GITHUB_TOKEN scopes (`permissions: {}`). At the
-pinned commit (`src/config.ts`, `src/changed-files.ts`), the action makes one
-network call: a request for verdicts to
-`api.trunk.io/v2/dynamic-ci/generate-plan`, at most 3 attempts with a
-30-second budget each. Telemetry is off. With no checkout and an empty
-`github-token`, the action sends no file list, and Trunk reads the diff itself
-through its GitHub App.
-`test/free-tests-workflow-wiring.test.ts`,
-`test/ci-reuse-workflow-wiring.test.ts` and
-`test/trunk-dynamic-ci-observers.test.ts` lock that shape in place.
-
-**Review date: one week after it merges (2026-11-12 if it merges on
-2026-11-05).** Compare Trunk's would-skip verdicts with what the jobs it
-would have skipped actually found, and look hardest at any would-skip on a run
-where that job failed. Leave out runs where the workflow itself skipped the
-observed job, because Trunk still records a verdict there but there is no
-result to compare it with: `reuse` skipping the Free Tests suite,
-`windows-scope` skipping the scoped-test and setup Windows jobs on a pull
-request that touches no Windows path (`windows-smoke` always runs), and `eval-slices` on pull-request pushes, which run evals.yml
-in its screening-summary mode and plan no slices.
-In free-tests.yml, Trunk's `required-check` vote treats both observed jobs as
-not required, because branch protection names the `free-tests` aggregate and
-not the jobs under it. But `free-tests` needs both jobs and every shard
-receipt, so discount that vote when you judge their would-skip rate. Any skip
-added there later also has to pass the aggregate's receipt check. Turning on
-skipping is a separate decision for Garry, made after that review.
+The six learning-only `trunk-dynamic-ci` observer jobs previously wired across
+`free-tests.yml`, `windows-smoke.yml`, `windows-scoped-tests.yml`,
+`windows-setup-e2e.yml`, `quality-gate.yml`, and `evals.yml` (GST-1400 /
+GST-1847) were retired after they proved zero consumer reads, zero skip wiring,
+and wasted runner checks on every pull request. `test/trunk-dynamic-ci-observers.test.ts`,
+`test/free-tests-workflow-wiring.test.ts`, `test/ci-reuse-workflow-wiring.test.ts`,
+and `test/evals-train-workflow.test.ts` assert that no workflow re-introduces
+`trunk-dynamic-ci` or `trunk-io/dynamic-ci`.
 
 No workflow uploads JUnit test spans to Trunk: the unused Trunk flaky-test
 uploader workflow and its per-shard JUnit artifact uploads were removed, and

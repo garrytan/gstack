@@ -66,12 +66,22 @@ jobs:
           DOCS_SCOPE_OUTCOME: ${{ steps.docs-scope.outcome }}
           DOCS_SCOPE_ONLY: ${{ steps.docs-scope.outputs.docs_only }}
         run: |
-          chmod -R u+w .docs-scope-base 2>/dev/null || true
-          rm -rf .docs-scope-base
           if [ "$DOCS_SCOPE_OUTCOME" = success ] && [ "$DOCS_SCOPE_ONLY" = true ]; then
             echo 'DOCS_ONLY=true' >> "$GITHUB_ENV"
           else
             echo 'DOCS_ONLY=false' >> "$GITHUB_ENV"
+          fi
+          if [ -d .docs-scope-base ]; then
+            chmod -R u+w .docs-scope-base 2>/dev/null || true
+            for _ in 1 2 3; do
+              rm -rf .docs-scope-base 2>/dev/null && break || sleep 1
+            done
+            if [ -d .docs-scope-base ]; then
+              echo "::warning::Could not remove .docs-scope-base on Windows; excluding it from git status"
+              EXCLUDE=$(git rev-parse --git-path info/exclude)
+              mkdir -p "$(dirname "$EXCLUDE")"
+              printf '\n/.docs-scope-base/\n' >> "$EXCLUDE"
+            fi
           fi
         shell: bash
 

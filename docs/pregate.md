@@ -1374,7 +1374,7 @@ shortens the remainder too; a profile whose run is red, missing or on another
 tree adds nothing. On a small machine a selection the runs cover records no
 remote gate obligation. It prints `CI_CARRY: accepted <receipt> + <receipt>…`
 (one receipt per carried run) or `CI_CARRY: none (<reason>)` on stderr;
-`--no-ci-carry` skips the lookup.
+`--no-ci-carry` skips both that lookup and same-tree guard reuse.
 
 When files are left over, the remote gate obligation still clears from the
 carried run under the profile the base's `remote_gate_runs` names (a
@@ -1837,9 +1837,10 @@ lists every tracked file. `DOCS_READER_TESTS` in `lib/docs-only.ts` names them (
 `test/docs-config-keys.test.ts`), and the docs lane runs the ones whose tree the change touches.
 `test/docs-only.test.ts` fails on a new reader that is in neither `DOCS_READER_TESTS` nor `DOCS_READER_EXEMPT`.
 
-**CI.** In `free-tests.yml` and `windows-smoke.yml`, a `docs-scope` job checks out the merge ref
-with `fetch-depth: 2` and runs the base branch's classifier (`.github/actions/docs-scope`) on
-`HEAD^1..HEAD`. That is the exact tree CI tests, and a branch can't change the classifier that judges it.
+**CI.** In `free-tests.yml`, a `docs-scope` job checks out the merge ref with `fetch-depth: 2`
+and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`; `windows-smoke.yml`
+runs `.github/actions/docs-scope` in-job on its own checkout so it does not spin up a duplicate Linux runner.
+That is the exact tree CI tests, and a branch can't change the classifier that judges it.
 Each suite job skips only when `docs-scope` succeeded and said docs-only, so a crashed classifier runs
 everything. A required check that is itself the suite, `windows-smoke`, always runs and skips its steps
 instead (`env.DOCS_ONLY`), because gstack's land counts only a check that concluded success, never a skipped

@@ -121,7 +121,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --no-mirror                   do not mirror pregate.json under the shared state root
   --no-ci-carry                 without --from-run, the tests stage looks up the newest verified CI run at HEAD's clean tree under
                                 those profiles itself and uses it (CI_CARRY: accepted <receipt> or CI_CARRY: none (<reason>);
-                                docs/pregate.md#ci-carry); this flag skips that lookup
+                                docs/pregate.md#ci-carry), and guards reuse verified same-tree passes; this flag skips both
   --explain                     print each selected test's provenance and each uncertain mapping
   --json                        one JSON object on stdout; a refusal before any check runs (unavailable base, invalid pin
                                 file, WTREE_UNAVAILABLE) is {ok:false,status:'refused',code,detail,fix,docs} with exit 3,
@@ -220,30 +220,37 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   if (ctx.ciCarry !== false) {
-    const passPaths = new Set([out, path.join(root, PREGATE_OUT_REL), path.join(root, PREGATE_GUARDS_OUT_REL)]);
-    const vetoPaths = new Set<string>();
-    for (const rel of ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json']) {
-      const gp = spawnSync('git', ['rev-parse', '--git-path', rel], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
-      if (gp.status !== 0 || !gp.stdout.trim()) { ctx.guardReuseBlocked = true; continue; }
-      const abs = path.resolve(root, gp.stdout.trim());
-      if (!passPaths.has(abs)) vetoPaths.add(abs);
-    }
-    const mirror = pregateMirrorPath(ctx.wtree, ctx.env);
-    if (!passPaths.has(mirror)) vetoPaths.add(mirror);
-    const loadFiles = (paths: Set<string>): PregateFile[] => {
-      const outFiles: PregateFile[] = [];
-      for (const p of paths) {
-        if (!fs.existsSync(p)) continue;
-        const parsed = readPregateFile(p).file;
-        if (!parsed) { ctx.guardReuseBlocked = true; continue; }
-        outFiles.push(parsed);
+    const loadGuardReuseFiles = () => {
+      let blocked = false;
+      const vetoPaths = new Set<string>([path.resolve(pregateMirrorPath(ctx.wtree, ctx.env))]);
+      for (const rel of ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json']) {
+        const gp = spawnSync('git', ['rev-parse', '--git-path', rel], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
+        if (gp.status !== 0 || !gp.stdout.trim()) { blocked = true; continue; }
+        vetoPaths.add(path.resolve(root, gp.stdout.trim()));
       }
-      return outFiles;
+      const rootAbs = path.resolve(root);
+      const passPaths = new Set<string>([
+        path.resolve(root, PREGATE_OUT_REL),
+        path.resolve(root, PREGATE_GUARDS_OUT_REL),
+      ]);
+      const outAbs = path.resolve(out);
+      const relOut = path.relative(rootAbs, outAbs);
+      if (relOut && !relOut.startsWith('..') && !path.isAbsolute(relOut) && !vetoPaths.has(outAbs)) {
+        passPaths.add(outAbs);
+      }
+      const loadFiles = (paths: Set<string>): PregateFile[] => {
+        const outFiles: PregateFile[] = [];
+        for (const p of paths) {
+          if (!fs.existsSync(p)) continue;
+          const parsed = readPregateFile(p).file;
+          if (!parsed) { blocked = true; continue; }
+          outFiles.push(parsed);
+        }
+        return outFiles;
+      };
+      return { prior: loadFiles(passPaths), veto: loadFiles(vetoPaths), blocked };
     };
-    const candidates = loadFiles(passPaths);
-    const vetos = loadFiles(vetoPaths);
-    if (candidates.length) ctx.priorPregateFiles = candidates;
-    if (vetos.length) ctx.vetoPregateFiles = vetos;
+    ctx.loadGuardReuseFiles = loadGuardReuseFiles;
   }
   ensureTmpExcluded(root);
   let shuttingDown = false;
