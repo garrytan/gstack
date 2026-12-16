@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseReceipt, RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { codexCatalogOverrideArgs } from './codex-model-catalog';
+import { isOfflineEnv } from './default-base';
 import { CODEX_EFFORT_LEVELS } from './model-catalog';
 import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
 import { classifyOutsideReview, usageFromEvents, type OutsideGate, type OutsideReviewClassification, type TokenUsage } from './outside-review-result';
@@ -341,8 +342,7 @@ class ApiRunner implements OutsideRunner {
 
   available(req: Pick<RunnerRequest, 'env' | 'model'>): { ok: true } | { ok: false; reason: string } {
     const env = req.env ?? process.env;
-    const offline = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
-    if (offline === '1' || offline === 'true') return { ok: false, reason: 'GSTACK_OFFLINE=1 disables network API reviews' };
+    if (isOfflineEnv(env)) return { ok: false, reason: 'GSTACK_OFFLINE=1 disables network API reviews' };
     if (!req.model) return { ok: false, reason: '--model <id> is required for the api runner' };
     const resolved = expandModelAlias(req.model);
     const family = modelFamily(resolved);

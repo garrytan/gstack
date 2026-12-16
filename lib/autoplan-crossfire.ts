@@ -20,6 +20,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { diffStat, lineDiff } from './autoplan-confirm';
+import { isOfflineEnv } from './default-base';
 import type { FindingRow, Severity } from './headless-artifacts';
 import { modelFamily, type ModelFamily } from './outside-voice-runner';
 
@@ -165,10 +166,11 @@ export function parseAmbitionLevel(raw: string | undefined): AmbitionLevel | nul
   return (AMBITION_LEVELS as readonly string[]).includes(v) ? (v as AmbitionLevel) : null;
 }
 
-/** Extract the user's original goal from Owner's words / Goal / Problem section of plan-source.md. */
+const OWNER_WORDS_HEADING_RE = /^owner['’]?s?\s+words$/i;
+
+/** Extract the user's original goal from non-owner Goal / Problem / Context sections of plan-source.md (never verbatim Owner's words). */
 export function extractOriginalGoal(planText: string): string {
   const headings = [
-    /^#{1,3}\s+Owner['’]s words\b/im,
     /^#{1,3}\s+(?:Original\s+)?(?:User\s+)?Goal\b/im,
     /^#{1,3}\s+Problem\b/im,
     /^#{1,3}\s+Context\b/im,
@@ -181,8 +183,19 @@ export function extractOriginalGoal(planText: string): string {
     const body = (next === -1 ? after : after.slice(0, next)).trim();
     if (body) return body.slice(0, 1200);
   }
-  const firstLines = planText.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('<!--')).slice(0, 8).join('\n');
-  return firstLines.slice(0, 1200) || '(no explicit goal section in plan)';
+  const kept: string[] = [];
+  let inOwner = false;
+  for (const raw of planText.split('\n')) {
+    const line = raw.trim();
+    if (/^#{1,4}\s+/.test(line)) {
+      inOwner = OWNER_WORDS_HEADING_RE.test(line.replace(/^#{1,4}\s+/, '').trim());
+      if (inOwner) continue;
+    }
+    if (inOwner || !line || line.startsWith('<!--')) continue;
+    kept.push(line);
+    if (kept.length >= 8) break;
+  }
+  return kept.join('\n').slice(0, 1200) || '(no explicit goal section in plan)';
 }
 
 // ---------------------------------------------------------------------------
@@ -202,30 +215,25 @@ const RISK_RULES: readonly RiskRule[] = [
 ];
 
 const HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|oauth|security|rbac|permissions?|billing|payments?|stripe|invoices?|privacy|pii|gdpr|secrets?|crypto|kms|migrations?|schema|terraform|infra|\.github\/workflows)(?:\/|\.|$)/i;
-const LOCAL_NEGATION_RE = /\b(?:no|not|never|zero|non-|does\s+not\s+touch|doesn['’]t\s+touch|avoids?|excludes?|unrelated\s+to)\s+(?:[a-z0-9_./-]+\s+){0,4}$/i;
-const SCOPE_EXCLUSION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|never|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|edit|editing)|(?:unrelated\s+to|excludes?)\b)/i;
-const CLAUSE_NEGATION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|never|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|access|accessing|include|including|use|using|add|adding|edit|editing|need|require|hit|run|execute)|(?:avoids?|excludes?)\b)/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|(?:,\s*|\band\s+)(?:add|adds|adding|create|creates|update|updates|modify|modifies|change|changes|run|runs|call|calls|write|writes|delete|deletes|drop|drops|rotate|rotates|migrate|migrates|ship|ships|build|builds|implement|implements|enable|enables|send|sends|charge|charges|bill|bills|touch|touches|edit|edits)\b/i;
+const SCOPE_EXCLUSION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|edit|editing)|(?:unrelated\s+to|excludes?)\b)/i;
+const NO_CHANGE_BEFORE_RE = /\b(?:no|zero)\s+(?:[a-z0-9_./-]+\s+){0,2}$/i;
+const NO_CHANGE_AFTER_RE = /^\s+(?:[a-z0-9_./-]+\s+){0,2}(?:changes?|edits?|modifications?|updates?|impact|touching)\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*and\b|(?:,\s*|\band\s+)(?:add|adds|adding|create|creates|update|updates|modify|modifies|change|changes|run|runs|call|calls|write|writes|delete|deletes|drop|drops|remove|removes|export|exports|rotate|rotates|migrate|migrates|ship|ships|build|builds|implement|implements|enable|enables|send|sends|charge|charges|bill|bills|touch|touches|edit|edits|fix|fixes|refactor|refactors)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
-function isNegatedMatch(text: string, index: number, strictScopeOnly = false): boolean {
+function isNegatedMatch(text: string, index: number, matchLen = 0): boolean {
   const before = text.slice(Math.max(0, index - 100), index);
   const clause = before.split(/(?:[;!?\n]|\.(?=\s|$))/).at(-1) ?? before;
-  if (strictScopeOnly) {
-    const neg = SCOPE_EXCLUSION_RE.exec(clause);
-    if (!neg) return false;
-    return !CLAUSE_CONTRAST_RE.test(clause.slice(neg.index + neg[0].length));
-  }
-  if (LOCAL_NEGATION_RE.test(clause)) return true;
-  const neg = CLAUSE_NEGATION_RE.exec(clause);
+  if (NO_CHANGE_BEFORE_RE.test(clause) && NO_CHANGE_AFTER_RE.test(text.slice(index + matchLen, index + matchLen + 45))) return true;
+  const neg = SCOPE_EXCLUSION_RE.exec(clause);
   if (!neg) return false;
   return !CLAUSE_CONTRAST_RE.test(clause.slice(neg.index + neg[0].length));
 }
 
-function hasUnnegatedMatch(text: string, re: RegExp, strictScopeOnly = false): boolean {
+function hasUnnegatedMatch(text: string, re: RegExp): boolean {
   const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
   for (const m of text.matchAll(new RegExp(re.source, flags))) {
-    if (m.index !== undefined && !isNegatedMatch(text, m.index, strictScopeOnly)) return true;
+    if (m.index !== undefined && !isNegatedMatch(text, m.index, m[0].length)) return true;
   }
   return false;
 }
@@ -235,15 +243,15 @@ function extractPlanPaths(planText: string): string[] {
   for (const m of planText.matchAll(/(?:^|[\s(`'"\[])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:\.[A-Za-z0-9]{1,8})?)/gm)) {
     const p = m[1]!.replace(/[.,;:!?)\]]+$/, '');
     if (/^[a-z]+:\/\//i.test(p) || p.length <= 2 || p.startsWith('//')) continue;
-    if (isNegatedMatch(planText, m.index ?? 0)) continue;
+    const start = (m.index ?? 0) + (m[0].length - m[1]!.length);
+    if (isNegatedMatch(planText, start, p.length)) continue;
     out.push(p);
   }
   return [...new Set(out)];
 }
 
 export function isOffline(env: Record<string, string | undefined> = process.env): boolean {
-  const v = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true';
+  return isOfflineEnv(env);
 }
 
 /** Check candidate model against all already-bound models in a phase so no two seats share a model family. */
@@ -298,8 +306,7 @@ export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
     if (HIGH_RISK_PATH_RE.test(f)) riskSignals.add(`high_risk_path:${f}`);
   }
   for (const rule of RISK_RULES) {
-    const strictScopeOnly = rule.category === 'security_auth' || rule.category === 'privacy_pii';
-    if (hasUnnegatedMatch(inp.planText, rule.re, strictScopeOnly)) riskSignals.add(`${rule.category}:${rule.id}`);
+    if (hasUnnegatedMatch(inp.planText, rule.re)) riskSignals.add(`${rule.category}:${rule.id}`);
   }
   if (diffStats.changedLines.length) {
     const codeText = diffStats.changedLines.join('\n');
@@ -613,6 +620,9 @@ export function verifyFindingEvidence(row: FindingRow & { evidence?: FindingEvid
   if (!refPath || isSecretPath(refPath)) return false;
   const abs = safeRealpathInside(cwd, refPath);
   if (!abs) return false;
+  let relReal = abs;
+  try { relReal = path.relative(fs.realpathSync(cwd), abs); } catch {}
+  if (isSecretPath(abs) || isSecretPath(relReal)) return false;
   let content: string;
   try {
     const st = fs.statSync(abs);
@@ -722,7 +732,7 @@ export function buildWhatChanged(opts: {
     if (/^#{1,4}\s+/.test(op.text)) currentHeading = op.text.replace(/^#{1,4}\s+/, '').trim();
     if (op.op !== ' ') {
       changedSections.add(currentHeading);
-      if (highlights.length < 6 && op.text.trim()) highlights.push(`${op.op} ${op.text.trim().slice(0, 110)}`);
+      if (!OWNER_WORDS_HEADING_RE.test(currentHeading) && highlights.length < 6 && op.text.trim()) highlights.push(`${op.op} ${op.text.trim().slice(0, 110)}`);
     }
   }
   const keyChanges: string[] = (opts.amendments ?? []).map(a => `[${a.status}] ${a.title}`);

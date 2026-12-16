@@ -8,6 +8,7 @@
  * own environment variables (OPENAI_BASE_URL, ANTHROPIC_BASE_URL) so a test
  * can point them at a local server.
  */
+import { isOfflineEnv } from './default-base';
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { expandModelAlias, modelFamily, type ModelFamily } from './outside-voice-runner';
 
@@ -70,8 +71,7 @@ async function post(url: string, headers: Record<string, string>, body: string, 
 /** One call; throws with the provider's error text on a non-2xx status. */
 export async function callModel(req: ApiCallRequest): Promise<ApiCallResult> {
   const env = req.env ?? process.env;
-  const offline = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
-  if (offline === '1' || offline === 'true') throw new Error('GSTACK_OFFLINE=1 disables network API calls');
+  if (isOfflineEnv(env)) throw new Error('GSTACK_OFFLINE=1 disables network API calls');
   const expanded = expandModelAlias(req.model);
   const family = modelFamily(expanded);
   const auth = apiKeyFor(family, env);

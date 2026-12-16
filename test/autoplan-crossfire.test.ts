@@ -27,15 +27,19 @@ import {
   classifyAmbition,
   classifySizeRisk,
   crossfirePromptBlock,
+  extractOriginalGoal,
+  isOffline,
   planCrossfire,
   reconcileCrossfire,
   renderWhatChanged,
   verifyFindingEvidence,
   type FindingEvidence,
 } from '../lib/autoplan-crossfire';
+import { exportPublic, validatePublic } from '../lib/autoplan-public';
+import { shadowSwitch } from '../lib/autoplan-shadow';
 import type { FindingRow } from '../lib/headless-artifacts';
 import { callModel } from '../lib/outside-voice-api';
-import { modelFamily } from '../lib/outside-voice-runner';
+import { createRunner, modelFamily } from '../lib/outside-voice-runner';
 import { AUTOPLAN, ROOT, SMALL_PLAN, autoplan, env, readRun, recCarrying, resultOf, runPhase } from './helpers/autoplan-run-fixture';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-crossfire-'));
@@ -458,6 +462,9 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
     const calls: Array<{ url: string; headers: http.IncomingHttpHeaders; body: string }> = [];
     let inFlight = 0;
     let maxInFlight = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
+    const barrierTimer = setTimeout(() => releaseBarrier(), 2000);
 
     const srv = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -467,7 +474,8 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
         maxInFlight = Math.max(maxInFlight, inFlight);
         const body = Buffer.concat(chunks).toString('utf8');
         calls.push({ url: req.url ?? '', headers: req.headers, body });
-        await new Promise(r => setTimeout(r, 80));
+        if (inFlight >= 2) { clearTimeout(barrierTimer); releaseBarrier(); }
+        await barrier;
         inFlight--;
 
         const promptText = (() => {
@@ -549,6 +557,8 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
       expect(readRun(out).phases.eng.crossfire_coverage.status).toBe('full');
       expect(readRun(out).phases.eng.crossfire_coverage.distinct_families.length).toBe(3);
     } finally {
+      clearTimeout(barrierTimer);
+      releaseBarrier();
       srv.close();
     }
   }, 30_000);
@@ -1226,5 +1236,203 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(autoplan(['submit', '--out', outCap, '--phase', 'ceo', '--seat', 'seat-2', '--unavailable', 'roster_capped: no 3rd model configured'], { cwd: repo, env: isoEnv() }).status).toBe(0);
     const spend = JSON.parse(fs.readFileSync(path.join(outCap, 'spend.json'), 'utf8'));
     expect(spend.settled.filter((s: any) => s.usd === 'unknown').length).toBe(0);
+  }, 30_000);
+
+  test('coverage x reject (p1e) marks run incomplete without granting rounds or reopening; coverage x hold recovers after transient GSTACK_OFFLINE', () => {
+    // 1. coverage x reject (p1e)
+    const d1 = mk('s6-cov-reject');
+    const plan1 = path.join(d1, 'plan.md');
+    fs.writeFileSync(plan1, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
+    const out1 = path.join(d1, 'run');
+    expect(autoplan(['next', '--out', out1, '--plan', plan1, '--no-ui', '--kind', 'feature', '--crossfire', 'auto'], { env: isoEnv() }).status).toBe(0);
+    const pN1 = path.join(out1, 'eng-native-prompt.md');
+    const rN1 = resultOf(out1, 'eng', 'native');
+    fs.writeFileSync(rN1, makeReviewMd(promptInputSha(pN1), [], promptDraftSha(pN1)));
+    expect(autoplan(['submit', '--out', out1, '--phase', 'eng', '--seat', 'native', '--result', rN1, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out1).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out1, '--phase', 'eng', '--seat', 'outside', '--unavailable', 'provider down'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out1, '--phase', 'eng', '--seat', 'seat-2', '--unavailable', 'provider down'], { env: isoEnv() }).status).toBe(0);
+    const g1 = JSON.parse(fs.readFileSync(path.join(out1, 'gate.json'), 'utf8'));
+    const cov1 = g1.items.find((i: any) => i.item_class === 'coverage');
+    expect(cov1).toBeDefined();
+    expect(autoplan(['answer', '--out', out1, '--gate-rev', '1', '--by', 'human', '--reply', `${cov1.id}b p1e`], { env: isoEnv() }).status).toBe(0);
+    const st1 = readRun(out1);
+    expect(st1.status).toBe('incomplete');
+    expect(st1.round_grants).toBeUndefined();
+    expect(st1.phases.eng.closed_at).toBeTruthy();
+
+    // 2. coverage x hold recovers after transient GSTACK_OFFLINE=1 -> back online dispatches all 3 seats
+    const d2 = mk('s6-cov-offline-recover');
+    const plan2 = path.join(d2, 'plan.md');
+    fs.writeFileSync(plan2, '# Billing fix\n\n## Implementation plan\nUpdate Stripe billing webhook in src/billing.ts.\n\n## Review record\n');
+    const out2 = path.join(d2, 'run');
+    expect(autoplan(['next', '--out', out2, '--plan', plan2, '--no-ui', '--kind', 'feature', '--crossfire', 'auto'], { env: isoEnv({ GSTACK_OFFLINE: '1' }) }).status).toBe(0);
+    const pN2 = path.join(out2, 'eng-native-prompt.md');
+    const rN2 = resultOf(out2, 'eng', 'native');
+    fs.writeFileSync(rN2, makeReviewMd(promptInputSha(pN2), [], promptDraftSha(pN2)));
+    expect(autoplan(['submit', '--out', out2, '--phase', 'eng', '--seat', 'native', '--result', rN2, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out2).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv({ GSTACK_OFFLINE: '1' }) }).status).toBe(0);
+    const g2 = JSON.parse(fs.readFileSync(path.join(out2, 'gate.json'), 'utf8'));
+    const cov2 = g2.items.find((i: any) => i.item_class === 'coverage');
+    expect(cov2).toBeDefined();
+    expect(autoplan(['answer', '--out', out2, '--gate-rev', '1', '--by', 'human', '--reply', `${cov2.id}b p1a`], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['next', '--out', out2], { env: isoEnv() }).status).toBe(0);
+    const st2 = readRun(out2);
+    expect(st2.crossfire.planned_seats).toBe(3);
+    expect(st2.crossfire.disabled_reason).toBeUndefined();
+    expect(Object.keys(st2.phases.eng.seats)).toEqual(['native', 'outside', 'seat-2']);
+  }, 30_000);
+
+  test('public export strips Owner words from original_goal and plan_delta highlights; symlink to .env rejected in verifyFindingEvidence', () => {
+    const repo = mk('s6-pub-ow-symlink');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.env'), 'SECRET_VAL=top-secret-fixture-val\n');
+    fs.symlinkSync('../.env', path.join(repo, 'src/link.txt'));
+    const baseRow: FindingRow = { schema_version: 1, run: 'r1', phase: 'eng', voice: 'outside', id: 'O1', model: 'openai/gpt-5.4', severity: 'High', title: 'Leak', disposition: 'open' };
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/link.txt:1', quote: 'SECRET_VAL=top-secret-fixture-val' } }, repo)).toBe(false);
+
+    const secretQuote = 'Never mention ProjectZephyrSecretCodename in external materials';
+    const planText = `# Feature plan\n\n### Owner's words\n- "${secretQuote}" (Owner, 2026-12-16) -> does it\n\n## Goal\nCleanly update label copy in src/ui.ts.\n\n## Implementation plan\nUpdate button text in src/ui.ts.\n\n## Review record\n`;
+    expect(extractOriginalGoal(planText)).not.toContain('ProjectZephyrSecretCodename');
+    const planFile = path.join(repo, 'plan.md');
+    fs.writeFileSync(planFile, planText);
+    const out = path.join(repo, 'run');
+    expect(autoplan(['next', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', 'auto'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const pN = path.join(out, 'eng-native-prompt.md');
+    const rN = resultOf(out, 'eng', 'native');
+    fs.writeFileSync(rN, makeReviewMd(promptInputSha(pN), [], promptDraftSha(pN)));
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'native', '--result', rN, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['answer', '--out', out, '--gate-rev', '1', '--by', 'human', '--reply', 'p1a'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['export', '--out', out], { cwd: repo, env: isoEnv() }).status).toBe(0);
+
+    const pubDir = path.join(repo, 'public-copy');
+    const pub = exportPublic(readRun(out), pubDir, isoEnv());
+    expect(pub.files.length).toBeGreaterThan(0);
+    const val = validatePublic(pubDir, path.join(out, 'run.json'), isoEnv());
+    expect(val.valid).toBe(true);
+    for (const f of ['run.json', 'gate.json', 'review-record.md']) {
+      const full = path.join(pubDir, f);
+      if (fs.existsSync(full)) expect(fs.readFileSync(full, 'utf8')).not.toContain('ProjectZephyrSecretCodename');
+    }
+  }, 30_000);
+
+  test('defensive goal negation hardening, canonical GSTACK_OFFLINE truthiness, shadow Google support, emitClusterChallenges, active-phase boundSeats, and unset seat-2 spend cap', async () => {
+    // 1. Defensive goal statements and comma-joined verbs stay high_risk_irreversible
+    for (const text of [
+      'Fix webhook retry loop to avoid charging customers twice in Stripe billing.',
+      'Update migration script so we never cause data loss on production database.',
+      'Ensure worker avoids race condition in src/auth/login.ts.',
+      'Fix retry bug to avoid deleting user accounts in src/migrations/004_cleanup.sql.',
+      'Do not touch the login page, and drop table users.',
+      "Don't touch the login page, and remove the auth check.",
+    ]) {
+      const sr = classifySizeRisk({ planText: text });
+      expect(sr.size_risk, text).toBe('high_risk_irreversible');
+    }
+
+    // 2. Canonical GSTACK_OFFLINE truthiness (yes / on / enabled)
+    for (const val of ['yes', 'on', 'enabled', '1', 'true']) {
+      expect(isOffline({ GSTACK_OFFLINE: val })).toBe(true);
+      expect(createRunner('api').available({ model: 'openai/gpt-5.4', env: { GSTACK_OFFLINE: val, OPENAI_API_KEY: 'fake-oa' } }).ok).toBe(false);
+    }
+    expect(isOffline({ GSTACK_OFFLINE: 'off' })).toBe(false);
+    expect(isOffline({ GSTACK_OFFLINE: 'no' })).toBe(false);
+    await expect(callModel({ model: 'openai/gpt-5.4', prompt: 'hi', timeoutMs: 2000, env: { GSTACK_OFFLINE: 'yes', OPENAI_API_KEY: 'fake-oa' } })).rejects.toThrow(/GSTACK_OFFLINE/);
+
+    // 3. shadowSwitch names GEMINI_API_KEY or GOOGLE_API_KEY when google key is absent
+    const shCfg = mk('sh-cfg');
+    fs.writeFileSync(path.join(shCfg, 'config.yaml'), 'autoplan_shadow_model: gemini-2.5-pro\n');
+    const sh = shadowSwitch({ outsideEnabled: true, ceoOnly: false }, isoEnv({ GSTACK_AUTOPLAN_SHADOW: 'on', GSTACK_HOME: shCfg, GSTACK_STATE_ROOT: shCfg, GEMINI_API_KEY: '', GOOGLE_API_KEY: '' }));
+    expect(sh.shadow.enabled).toBe(false);
+    expect(sh.shadow.reason).toContain('GEMINI_API_KEY or GOOGLE_API_KEY');
+
+    // 4. emitClusterChallenges groups native + seat-2 user_challenge when outside is silent
+    const dC = mk('s6-emit-cluster');
+    const pC = path.join(dC, 'plan.md');
+    fs.writeFileSync(pC, '# Auth flow\n\n## Implementation plan\nUpdate auth policy in src/auth.ts.\n\n## Review record\n');
+    const outC = path.join(dC, 'run');
+    expect(autoplan(['next', '--out', outC, '--plan', pC, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { env: isoEnv() }).status).toBe(0);
+    const pNC = path.join(outC, 'eng-native-prompt.md');
+    const pOC = path.join(outC, 'eng-outside-prompt.md');
+    const pSC = path.join(outC, 'eng-seat-2-prompt.md');
+    const rNC = resultOf(outC, 'eng', 'native');
+    const rOC = resultOf(outC, 'eng', 'outside');
+    const rSC = resultOf(outC, 'eng', 'seat-2');
+    fs.writeFileSync(rNC, makeReviewMd(promptInputSha(pNC), [{ id: 'N1', severity: 'Medium', title: 'Rotate session cookie on login', file: 'src/auth.ts', line: 10, fix: 'regenerate session id', user_challenge: true, changes: 'direction' }], promptDraftSha(pNC)));
+    fs.writeFileSync(rOC, makeReviewMd(promptInputSha(pOC), [], promptDraftSha(pOC)));
+    fs.writeFileSync(rSC, makeReviewMd(promptInputSha(pSC), [{ id: 'S1', severity: 'Medium', title: 'Rotate session cookie on login', file: 'src/auth.ts', line: 10, fix: 'regenerate session id', user_challenge: true, changes: 'direction' }], promptDraftSha(pSC)));
+    expect(autoplan(['submit', '--out', outC, '--phase', 'eng', '--seat', 'native', '--result', rNC, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outC).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outC, '--phase', 'eng', '--seat', 'outside', '--result', rOC, '--model', 'openai/gpt-5.4', '--attempt', readRun(outC).phases.eng.outside.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outC, '--phase', 'eng', '--seat', 'seat-2', '--result', rSC, '--model', 'google/gemini-4-neon', '--attempt', readRun(outC).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    const gC = JSON.parse(fs.readFileSync(path.join(outC, 'gate.json'), 'utf8'));
+    expect(gC.items.filter((i: any) => i.item_class === 'challenge2').length).toBe(1);
+    expect(gC.items.filter((i: any) => i.item_class === 'challenge1').length).toBe(0);
+
+    // 5. Active-phase boundSeats allows reassigning freed family across phases (ceo -> eng)
+    const dPh = mk('s6-phase-reassign');
+    const pPh = path.join(dPh, 'plan.md');
+    fs.writeFileSync(pPh, '# Billing change\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
+    const outPh = path.join(dPh, 'run');
+    expect(autoplan(['next', '--out', outPh, '--plan', pPh, '--no-ui', '--full', '--crossfire', '3'], { env: isoEnv() }).status).toBe(0);
+    for (const [seat, model] of [['native', 'anthropic/claude-opus-5-5'], ['outside', 'openai/gpt-5.4'], ['seat-2', 'google/gemini-4-neon']] as const) {
+      const pf = path.join(outPh, seat === 'seat-2' ? 'ceo-seat-2-prompt.md' : `ceo-${seat}-prompt.md`);
+      const rf = resultOf(outPh, 'ceo', seat);
+      fs.writeFileSync(rf, makeReviewMd(promptInputSha(pf), []));
+      const att = seat === 'seat-2' ? readRun(outPh).phases.ceo.seats['seat-2'].attempt : readRun(outPh).phases.ceo[seat].attempt;
+      expect(autoplan(['submit', '--out', outPh, '--phase', 'ceo', '--seat', seat, '--result', rf, '--model', model, '--attempt', att, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    }
+    expect(autoplan(['next', '--out', outPh], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outPh, '--phase', 'eng', '--seat', 'seat-2', '--unavailable', 'openai down'], { env: isoEnv() }).status).toBe(0);
+    const pEngO = path.join(outPh, 'eng-outside-prompt.md');
+    const rEngO = resultOf(outPh, 'eng', 'outside');
+    fs.writeFileSync(rEngO, makeReviewMd(promptInputSha(pEngO), []));
+    expect(autoplan(['submit', '--out', outPh, '--phase', 'eng', '--seat', 'outside', '--result', rEngO, '--model', 'google/gemini-4-neon', '--attempt', readRun(outPh).phases.eng.outside.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+
+    // 6. gstack-autoplan run on high-risk plan with --spend-cap 2.00 and unset --seat2-model succeeds without phantom $5 SPEND_CAP_EXCEEDED
+    const srv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        let promptText = body;
+        try { const j = JSON.parse(body); promptText = j.messages?.[0]?.content ?? j.input ?? body; } catch {}
+        const inputLine = /(INPUT:\s*[a-z]+\s+[0-9a-f]{64})/i.exec(promptText)?.[1] ?? `INPUT: eng ${'0'.repeat(64)}`;
+        const draftSha = /DRAFT:\s*([0-9a-f]{64}|none)/i.exec(promptText)?.[1];
+        const reviewText = makeReviewMd(inputLine, [], draftSha);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if ((req.url ?? '').includes('messages')) {
+          res.end(JSON.stringify({ content: [{ type: 'text', text: reviewText }], usage: { input_tokens: 100, output_tokens: 40 }, stop_reason: 'end_turn' }));
+        } else {
+          res.end(JSON.stringify({ choices: [{ message: { content: reviewText }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 40 }, model: 'gpt-5.4' }));
+        }
+      });
+    });
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`;
+    try {
+      const dCap = mk('s6-unset-seat2-cap');
+      const pCap = path.join(dCap, 'plan.md');
+      fs.writeFileSync(pCap, '# Stripe retry\n\n## Implementation plan\nFix Stripe billing webhook retry in src/billing.ts.\n\n## Review record\n');
+      const outCap = path.join(dCap, 'run');
+      const rCap = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const cp = spawn('bun', [
+          AUTOPLAN, 'run', '--out', outCap, '--plan', pCap, '--no-ui', '--kind', 'feature', '--crossfire', 'auto',
+          '--native-runner', 'api', '--runner', 'api',
+          '--native-model', 'anthropic/claude-opus-5-5',
+          '--outside-model', 'openai/gpt-5.4',
+          '--spend-cap', '2.00', '--max-tokens', '4096',
+        ], {
+          cwd: dCap,
+          env: isoEnv({ ANTHROPIC_API_KEY: 'fake-ant', ANTHROPIC_BASE_URL: baseUrl, OPENAI_API_KEY: 'fake-oa', OPENAI_BASE_URL: baseUrl }),
+        });
+        let stdout = '', stderr = '';
+        cp.stdout.on('data', c => { stdout += c; });
+        cp.stderr.on('data', c => { stderr += c; });
+        cp.on('close', status => resolve({ status, stdout, stderr }));
+      });
+      expect(rCap.status, rCap.stderr + '\n' + rCap.stdout).toBe(0);
+      expect(readRun(outCap).status).toBe('gate_pending');
+      expect(readRun(outCap).phases.eng.seats['seat-2'].reason).toBe('roster_capped');
+    } finally {
+      srv.close();
+    }
   }, 30_000);
 });

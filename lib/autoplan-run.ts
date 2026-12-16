@@ -248,9 +248,17 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
   ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
   ps.sections = { loaded: sections.loaded, skipped: sections.skipped, checklist: !!sections.checklist };
   const offlineNow = isOffline(process.env);
-  if (offlineNow && state.crossfire && state.crossfire.planned_seats > 1) {
-    state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'offline' };
-    state.outside_enabled = false;
+  if (!offlineNow && state.crossfire && (state.crossfire.disabled_reason === 'offline' || state.crossfire.disabled_reason === 'consent_missing')) {
+    const cNow = outsideConsent({ userInvoked: false });
+    if (cNow.allowed) {
+      const desired = state.crossfire.mode === 'off' ? 1
+        : (state.crossfire.mode === '1' || state.crossfire.mode === '2' || state.crossfire.mode === '3') ? Number(state.crossfire.mode)
+        : state.crossfire.size_risk === 'high_risk_irreversible' ? 3 : state.crossfire.size_risk === 'small_reversible' ? 1 : 2;
+      const { disabled_reason: _dr, ...restCf } = state.crossfire;
+      state.crossfire = { ...restCf, planned_seats: desired, seats: seatsForCount(desired) };
+      state.outside_enabled = desired >= 2;
+      delete state.outside_not_run;
+    }
   }
   const notRun = offlineNow
     ? { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' }
@@ -459,9 +467,10 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   let conflict: string | undefined;
   const boundSeats: Array<{ seat: string; model: string }> = [];
   if (state.native_model && o.voice !== 'native') boundSeats.push({ seat: 'native', model: state.native_model });
-  if (state.outside_model && o.voice !== 'outside') boundSeats.push({ seat: 'outside', model: state.outside_model });
-  for (const [s, m] of Object.entries(state.seat_models ?? {})) {
-    if (s !== o.voice && m && !boundSeats.some(b => b.seat === s)) boundSeats.push({ seat: s, model: m });
+  for (const [s, vs] of Object.entries(ps.seats ?? { native: ps.native, outside: ps.outside })) {
+    if (s !== o.voice && vs?.status === 'completed' && vs.model && !boundSeats.some(b => b.seat === s)) {
+      boundSeats.push({ seat: s, model: vs.model });
+    }
   }
   if (o.voice === 'outside' && state.native_model && boundSeats.length === 1 && boundSeats[0]!.seat === 'native') {
     conflict = familyConflict(model, state.native_model);
