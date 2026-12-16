@@ -459,6 +459,9 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
 const isCleanWithoutOpen = (r: BranchReviewRound): boolean =>
   r.status === 'clean' && !r.unlocated_blocking && (!r.wtree || r.wtree === r.tree) && !r.blocking_open.some(b => b && b !== '?::');
 
+const isCommittedSubstantive = (r: BranchReviewRound): boolean =>
+  r.status === 'issues_found' || (r.status === 'clean' && (!r.wtree || r.wtree === r.tree));
+
 /** True ONLY when an issues_found round had concrete blocking findings and EVERY one is closed by a verified owner ruling/gate disposition at head. */
 function isRuledDispositionedRound(
   cwd: string,
@@ -584,7 +587,7 @@ export function readBranchRoundSummary(
 
   const completed = records.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped');
   const latestCompleted = completed.at(-1);
-  const latestSubstantive = completed.findLast(r => r.status === 'clean' || r.status === 'issues_found');
+  const latestSubstantive = completed.findLast(isCommittedSubstantive);
   const blockerCandidates = new Set<string>();
   if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
     for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
@@ -599,9 +602,10 @@ export function readBranchRoundSummary(
   for (const stop of ledger.stops) {
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     if (isUnderCapAmbiguousStop(stop, { rounds, cap: BRANCH_ROUND_CAP, records })) continue;
-    const clearedLater = latestCompleted && isCleanWithoutOpen(latestCompleted)
+    const clearedLater = (latestCompleted && isCleanWithoutOpen(latestCompleted)
       && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
-      && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at);
+      && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at))
+      || capRefusalSupersededAt(stop, { head: targetHead, tree: targetTree }, records);
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''))) blockerCandidates.add(b);
@@ -710,6 +714,24 @@ function cleanAfterStopAt(
   return Number.isFinite(rMs) && rMs >= stopMs;
 }
 
+function capRefusalSupersededAt(
+  stop: BranchRoundStop,
+  target: { head: string; tree: string },
+  records: readonly BranchReviewRound[],
+): boolean {
+  if (stop.source !== 'cap-refusal' || stop.head !== target.head || (target.tree && stop.tree !== target.tree)) return false;
+  if (stop.unresolved_blockers.includes('?::')) return false;
+  const stopMs = Date.parse(stop.at);
+  if (!Number.isFinite(stopMs)) return false;
+  return records.some(r =>
+    r.source === 'dispatch' && !r.voices_only && r.pass_id !== 'codex-review'
+    && r.head === target.head && (!target.tree || r.tree === target.tree)
+    && (!r.wtree || r.wtree === r.tree) && !r.unlocated_blocking
+    && (r.status === 'clean' || r.status === 'issues_found')
+    && !!r.completed_at && Date.parse(r.completed_at) > stopMs,
+  );
+}
+
 const isActiveCapRefusalAt = (
   s: BranchRoundStop,
   rev: { head: string; tree: string },
@@ -719,7 +741,8 @@ const isActiveCapRefusalAt = (
   && s.head === rev.head
   && s.tree === rev.tree
   && !isSupersededCapRefusal(s, rev, summary)
-  && !isUnderCapAmbiguousStop(s, summary);
+  && !isUnderCapAmbiguousStop(s, summary)
+  && !capRefusalSupersededAt(s, rev, summary.records);
 
 function isInFlightFreshRoundStart(summary: BranchRoundSummary, rev: ExactRevision, opts: DispatchGateOptions): boolean {
   if (opts.kind !== 'plan' || summary.rounds >= summary.cap) return false;
@@ -777,9 +800,7 @@ function canAdmitDescendantReadOnlyReview(
 
   const latestRound = summary.records.at(-1);
   if (latestRound && (!SHA40.test(latestRound.head) || latestRound.head === rev.head || latestRound.tree === rev.tree || !isAncestor(cwd, latestRound.head, rev.head))) return false;
-  if (summary.unresolved_blockers.length === 0 && !blockerCapRefusalAtHead) return true;
-
-  const latestSubstantive = completed.findLast(r => r.status === 'clean' || r.status === 'issues_found');
+  const latestSubstantive = completed.findLast(isCommittedSubstantive);
   const priorSources: Array<{ head: string; tree: string; blockers: string[] }> = [];
   if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0 || latestSubstantive.unlocated_blocking)) {
     priorSources.push({ head: latestSubstantive.head, tree: latestSubstantive.tree, blockers: latestSubstantive.blocking_open });
@@ -801,14 +822,14 @@ function canAdmitDescendantReadOnlyReview(
     verifiedStrictAncestor = true;
     for (const b of src.blockers) if (b && b !== '?::' && !closedAtHead(b)) ancestorBlockers.add(b);
   }
-  if (!verifiedStrictAncestor || summary.unresolved_blockers.some(b => !ancestorBlockers.has(b))) return false;
   for (const s of ledger.stops) {
     if (s.head !== rev.head && s.tree !== rev.tree) continue;
-    if (isSupersededCapRefusal(s, rev, summary) || isUnderCapAmbiguousStop(s, summary) || cleanAfterStopAt(s, rev, completed)) continue;
+    if (isSupersededCapRefusal(s, rev, summary) || isUnderCapAmbiguousStop(s, summary) || cleanAfterStopAt(s, rev, completed) || capRefusalSupersededAt(s, rev, summary.records)) continue;
     if (s.source !== 'cap-refusal' || s.unresolved_blockers.includes('?::')) return false;
     if (s.unresolved_blockers.some(b => b && !closedAtHead(b) && !ancestorBlockers.has(b))) return false;
   }
-  return true;
+  if (summary.unresolved_blockers.length === 0 && !blockerCapRefusalAtHead) return true;
+  return verifiedStrictAncestor && !summary.unresolved_blockers.some(b => !ancestorBlockers.has(b));
 }
 
 type RuledEditsCheck =
@@ -830,7 +851,7 @@ function evaluateRuledEditsAt(
   }
   const completedNonVoice = summary.records.filter(
     r => !r.voices_only && r.pass_id !== 'codex-review'
-      && (r.status === 'clean' || r.status === 'issues_found')
+      && isCommittedSubstantive(r)
       && SHA40.test(r.head) && isAncestor(cwd, r.head, head),
   );
   if (completedNonVoice.length === 0) {
@@ -1094,7 +1115,9 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at));
   const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
   const matchedFinalized = !!matched && ((!!matchedRecord && !!matchedRecord.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(matchedRecord.completed_at) >= matchedStartMs) && (matchedRecord.status === 'clean' || matchedRecord.status === 'issues_found' || matchedRecord.status === 'stopped')) || matchedVoiceLogged);
-  const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+  const step9AtHead = summary.records.filter(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+  const sameStep9 = step9AtHead.length > 0;
+  const readOnlyOnlyStep9 = sameStep9 && step9AtHead.every(r => r.read_only === true);
   const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
   const matchedVoice = !!activeVoice && matchesAdmittedOut(mfDir, activeVoice.out) && (!meta.out || matchesAdmittedOut(meta.out, activeVoice.out));
   const activeVoiceLive = !!activeVoice && fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'));
@@ -1120,7 +1143,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const getManifestGated = () => (manifestGated ??= canCheckManifestApprovals ? readGateDispositions(cwd, env, summary.branch) : []);
   const stopClearedForVoices = (s: BranchRoundStop): boolean => {
     if (isSelfDeadlockCapRefusal(s, rev)) return true;
-    if (s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && cleanAfterStopAt(s, rev, summary.records)) return true;
+    if (s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && (cleanAfterStopAt(s, rev, summary.records) || capRefusalSupersededAt(s, rev, summary.records))) return true;
     const real = s.unresolved_blockers.filter(b => b && b !== '?::');
     if (real.length === 0) return s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree;
     return canCheckManifestApprovals && real.every(b => isFindingClosed(cwd, rev.head, b, getManifestRuled(), getManifestGated()));
@@ -1170,7 +1193,9 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       || (opts.kind === 'pass' && !opts.voicesOnly)
       || (opts.kind === 'render' && opts.role === 'targeted'))
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
-  if ((matched && !matchedFinalized) || sharedVoicesContinue || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (summary.rounds < summary.cap && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
+  const voicesManifestAllowed = meta.voices_only && matchedVoice && sameStep9 && !voiceDone
+    && (!readOnlyOnlyStep9 || (cleanUnchangedTree && !!readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head)));
+  if ((matched && !matchedFinalized) || sharedVoicesContinue || voicesManifestAllowed || targetedManifestAllowed || (summary.rounds < summary.cap && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
   const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
     ? `working tree changed after round ${matched!.pass_id ?? matched!.id} finished (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices on mutated tree at ${summary.rounds}/${summary.cap}`
     : matchedFinalized
@@ -1220,7 +1245,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     return { allowed: true, mode: 'non-round', summary, lines: [] };
   }
   if ((opts.voicesOnly || opts.nextStep === 'voices') && opts.kind !== 'stage') {
-    const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+    const step9AtHead = summary.records.filter(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+    const hasStep9 = step9AtHead.length > 0;
+    const readOnlyVoicesAuth = !(hasStep9 && step9AtHead.every(r => r.read_only === true))
+      || (!rev.dirty && rev.wtree === rev.tree && !!readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
     const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
     const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
     const sharedPending = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out && hasPendingManifestVoices(readManifestMeta(path.join(r.out, 'pass-manifest.json'))));
@@ -1230,7 +1258,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     let voiceGated: readonly GateDisposition[] | null = null;
     const stopClearedHere = (s: BranchRoundStop): boolean => {
       if (isSelfDeadlockCapRefusal(s, rev)) return true;
-      if (s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && cleanAfterStopAt(s, rev, summary.records)) return true;
+      if (s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && (cleanAfterStopAt(s, rev, summary.records) || capRefusalSupersededAt(s, rev, summary.records))) return true;
       const real = s.unresolved_blockers.filter(b => b && b !== '?::');
       if (real.length === 0) return s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree;
       if (!canCheckVoiceApprovals) return false;
@@ -1248,7 +1276,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       isActiveCapRefusalAt(s, rev, summary)
       && !(exactValidVoiceHead && (!!sharedPending || hasStep9) && !voiceDone && stopClearedHere(s)),
     );
-    if (!capRefusedHere && hasStep9 && !voiceDone) {
+    if (!capRefusedHere && hasStep9 && !voiceDone && readOnlyVoicesAuth) {
       if (sharedStarted && opts.kind !== 'plan' && (!opts.out || !matchesAdmittedOut(opts.out, sharedStarted.out))) {
         const why = `an active Step-11 voices stage (${sharedStarted.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
         return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
@@ -1737,7 +1765,7 @@ export function unresolvedCapStopAt(
   if (summary) {
     const stopRev = { head, tree: tree || summary.revision.tree };
     const latestStop = summary.stops
-      .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary) && !isUnderCapAmbiguousStop(s, summary))
+      .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary) && !isUnderCapAmbiguousStop(s, summary) && !capRefusalSupersededAt(s, stopRev, summary.records))
       .at(-1);
     const cleanAfterStop = latestStop && summary.records.some(
       r => isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
@@ -1772,7 +1800,7 @@ export function unresolvedCapStopAt(
       }
     }
     if (summary.rounds >= summary.cap) {
-      const latestAtHead = summary.records.filter(r => r.head === head || (tree && r.tree === tree)).at(-1);
+      const latestAtHead = summary.records.filter(r => (r.head === head || (tree && r.tree === tree)) && (r.status !== 'clean' || isCleanWithoutOpen(r))).at(-1);
       const openAtHead = (latestAtHead?.blocking_open ?? [])
         .filter(b => b && b !== '?::')
         .filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()));
