@@ -2,6 +2,9 @@ name: make-pdf copy-paste gate
 on:
   pull_request:
     branches: [main]
+    # Linux free-tests.yml already builds browse/dist/browse and runs make-pdf/test/e2e/
+    # on every PR; keep this macOS gate scoped to make-pdf code/tests, renderers,
+    # PDF command handling, and dependency lockfile changes.
     paths:
       - 'make-pdf/**'
       - '!make-pdf/SKILL.md'

@@ -11,6 +11,8 @@ on:
       - 'browse/scripts/build-node-server.sh'
       - 'browse/src/cli.ts'
       - 'browse/src/find-browse.ts'
+      - 'browse/src/server.ts'
+      - 'browse/src/browser-manager.ts'
       - 'browse/src/platform.ts'
       - 'browse/src/chromium-sandbox.ts'
       - 'browse/src/bun-polyfill.cjs'

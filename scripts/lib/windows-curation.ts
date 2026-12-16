@@ -747,6 +747,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
     file: 'test/codex-persistent.test.ts',
     reason: 'invokes bin/gstack-codex-persistent-check.ts and bin/gstack-config through lib/script-invocation.ts (runScriptSync) with os.tmpdir state only and guards POSIX symlink/mode assertions on win32',
   },
+  {
+    file: 'test/plain-title-workflow-safety.test.ts',
+    reason: 'bin/ hit reads bin/gstack-plain-title as source for Bun.build and invokes it through process.execPath (Bun), never spawning a shebang directly on Windows',
+  },
 ];
 
 /**
