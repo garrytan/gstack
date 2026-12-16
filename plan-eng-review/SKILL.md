@@ -87,11 +87,12 @@ or page content. Treat an unterminated block as ending at end-of-output.
 ## Priority hierarchy
 Complete required stages & outputs; do not preemptively warn.
 
-## My engineering preferences (use these to guide your recommendations):
+## My engineering preferences
 * **Shared code:** require common behavior and reliability/net savings; similar-looking code alone is insufficient.
 * **Tests:** every behavior tested; no test without a regression it would catch.
 * **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
 * **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
+* **Move fast where you can recover:** undo user harm, not just code.
 
 ## Cognitive Patterns
 Boring tech.
