@@ -998,8 +998,11 @@ function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLe
 function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, ledger: BranchRoundLedger, manifestPath: string, meta: ManifestStartMeta, opts: DispatchGateOptions): DispatchGateResult {
   const rev = summary.revision;
   const externalStopLocked = isExternalStopLocked(summary, ledger, opts);
-  if (externalStopLocked) {
-    const why = 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+  const localPermanentStopLocked = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
+  if (externalStopLocked || localPermanentStopLocked) {
+    const why = externalStopLocked
+      ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+      : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
     const lines = formatCapEscalation(summary, why);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
@@ -1204,8 +1207,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const deferPlanVoicesToConv = opts.kind === 'plan' && opts.nextStep === 'voices' && opts.blockingOpen === true && !opts.postReview && summary.rounds >= summary.cap;
   if ((opts.voicesOnly || (opts.nextStep === 'voices' && !deferPlanVoicesToConv)) && opts.kind !== 'stage') {
     const voicesExtStop = isExternalStopLocked(summary, ledger, opts);
-    if (voicesExtStop) {
-      const why = 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+    const voicesLocalPermStop = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
+    if (voicesExtStop || voicesLocalPermStop) {
+      const why = voicesExtStop
+        ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+        : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
       const lines = formatCapEscalation(summary, why);
       return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
     }
@@ -1292,8 +1298,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     }
   }
   const externalStopLocked = isExternalStopLocked(summary, ledger, opts);
-  if (externalStopLocked) {
-    const why = 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+  const localPermanentStopLocked = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
+  if (externalStopLocked || localPermanentStopLocked) {
+    const why = externalStopLocked
+      ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+      : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
     const lines = formatCapEscalation(summary, why);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
@@ -1334,12 +1343,6 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     if (summary.rounds < summary.cap) {
       return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
     }
-  }
-  const localPermanentStopLocked = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
-  if (localPermanentStopLocked) {
-    const why = 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-    const lines = formatCapEscalation(summary, why);
-    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
   if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
 
@@ -1901,10 +1904,13 @@ export function unresolvedCapStopAt(
 
   if (summary) {
     const stopRev = { head, tree: tree || summary.revision.tree };
-    const latestStop = summary.stops
-      .filter(s => (s.head === head || (tree && s.tree === tree) || (isPermanentConvergenceStop(s) && s.unresolved_blockers.filter(b => b && b !== '?::').length === 0)) && !isSupersededCapRefusal(s, stopRev, summary))
+    const permanentStop = summary.stops
+      .filter(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, summary))
       .at(-1);
-    const latestIsPermanent = Boolean(latestStop && isPermanentConvergenceStop(latestStop));
+    const latestStop = permanentStop ?? summary.stops
+      .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary))
+      .at(-1);
+    const latestIsPermanent = Boolean(permanentStop);
     const cleanAfterStop = latestStop && summary.records.some(
       r => isCleanWithoutOpen(r) && (!latestIsPermanent || !r.read_only) && r.head === head && (!tree || r.tree === tree)
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop.at),

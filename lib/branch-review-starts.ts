@@ -53,11 +53,14 @@ export function findingBlocks(f: Record<string, any>): boolean {
   return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
+const CLOSED_BLOCKER_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 function isFindingOpenLocal(f: Record<string, any>): boolean {
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-  if (act === 'open') return true;
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
-  if (st === 'verified_closed' && !f.reopened) return false;
+  const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+  if (f.reopened === true || f.is_regression === true || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
+  const present = [act, st, disp].filter(Boolean);
+  if (present.length > 0) return !present.every(t => CLOSED_BLOCKER_TOKENS.has(t));
   return isOpenFinding(f);
 }
 

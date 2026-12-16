@@ -18,12 +18,12 @@ export function isTransientOrReversibleStopReason(reason: string | undefined): b
   if (/invalid_fail_closed|persisted_rollback_active/i.test(sanitized)) return false;
   return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
 }
-const PERMANENT_CONVERGENCE_STOP_RE = /(?:convergence\s+(?:stop|fail-closed)|stop_[a-z0-9_]+|persisted_rollback_active|invalid_fail_closed|stop_retroactive_unlock_forbidden)/i;
+const PERMANENT_CONVERGENCE_STOP_RE = /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|stop_retroactive_unlock_forbidden|persisted_rollback_active|invalid_fail_closed|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|exceeds persisted max_rounds|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|invalid GSTACK_OBJECTIVE_)/i;
 export function isTransientOrReversibleStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true }): boolean {
   return stop.reversible_opt_out === true || stop.transient_refusal === true || isTransientOrReversibleStopReason(stop.reason);
 }
 export function isPermanentConvergenceStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true }): boolean {
-  return !isTransientOrReversibleStop(stop) && (stop.source === "stop" || PERMANENT_CONVERGENCE_STOP_RE.test(stop.reason ?? ""));
+  return !isTransientOrReversibleStop(stop) && PERMANENT_CONVERGENCE_STOP_RE.test(stop.reason ?? "");
 }
 export function isPermanentReceiptStop(r: { mark?: string; reason?: string; review_loop?: { passes?: number; rounds?: number; blocking_found?: number } }): boolean {
   if (r.mark !== "stop") return false;

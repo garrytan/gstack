@@ -4344,6 +4344,19 @@ EOF`);
     const permCapCheck = branchRounds.unresolvedCapStopAt(fxPerm.repoDir, fxPerm.env, { branch: fxPerm.branch, head: pm1.head, tree: pm1.tree, base: "main" });
     expect(permCapCheck.blocked).toBe(true);
     if (permCapCheck.blocked) expect(permCapCheck.reason).toContain("stop_retroactive_unlock_forbidden");
+    // Active-convergence cost ceiling halt is permanent and unshadowed by a later transient refusal
+    const ledShadow = JSON.parse(fs.readFileSync(pmLedPath, "utf8"));
+    ledShadow.stops = [
+      { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
+      { at: tB, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "working_tree_dirty", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal", transient_refusal: true },
+    ];
+    fs.writeFileSync(pmLedPath, JSON.stringify(ledShadow, null, 2) + "\n");
+    expect(branchRounds.unresolvedCapStopAt(fxPerm.repoDir, fxPerm.env, { branch: fxPerm.branch, head: pm1.head, tree: pm1.tree, base: "main" }).blocked).toBe(true);
+    // CRITICAL deferred or reopened findings stay open in rowOpenBlockers
+    expect(branchStarts.rowOpenBlockers({ findings: [
+      { severity: "CRITICAL", path: "a.ts", line: 1, blocking: true, disposition: "deferred" },
+      { severity: "CRITICAL", path: "b.ts", line: 2, status: "closed", reopened: true },
+    ] })).toHaveLength(2);
 
     // A2a: Derived findings_file round with resolved canonical FindingRow (disposition:'fixed', no action) stays clean with evidence.valid=true
     const fxDerClean = makeLiveRepo("feat/a2-derived-findingrow-clean");
