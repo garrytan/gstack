@@ -1286,6 +1286,60 @@ describe('Pass 3 safety-lock, YAML-parser, shell, backstop & public-safe regress
     expect(sec.original_failure_context).toContain('`@secretuser`');
     expect(sec.fence_axes.worst_credible_harm).toBeDefined();
   });
+
+  test('needs dependency resolution refuses REMOVE when backstop needed job is gated on push or differs, and handles cyclic needs safely', async () => {
+    const repo = makeTempDir('ck-needs-dep-');
+    writeFile(repo, '.github/workflows/lint-a.yml', [
+      'name: PR Lint',
+      'on: [pull_request]',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint .',
+      '  lint:',
+      '    needs: build',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint src/',
+    ].join('\n'));
+    writeFile(repo, '.github/workflows/lint-b.yml', [
+      'name: Deploy And Lint',
+      'on: [pull_request, push]',
+      'jobs:',
+      '  alpha:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint .',
+      '  build:',
+      "    if: github.event_name == 'push'",
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: ./deploy.sh',
+      '  lint:',
+      '    needs: build',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint src/',
+    ].join('\n'));
+    const r = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], r.io)).toBe(0);
+    const rep = JSON.parse(r.out());
+    expect(rep.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/lint-a.yml')).toBe(false);
+
+    // Cycle-guard smoke test (must terminate cleanly without stack overflow)
+    const cyc = parseWorkflowYaml('.github/workflows/cyc.yml', [
+      'name: Cycle', 'on: [pull_request]', 'jobs:',
+      '  a:', '    needs: b', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+      '  b:', '    needs: a', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    expect(detectWorkflowBackstops(cyc, [cyc])).toEqual([]);
+  });
 });
 
 describe('analyzeEvidence empty-state contract', () => {

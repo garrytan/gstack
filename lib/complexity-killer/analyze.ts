@@ -209,10 +209,29 @@ function extractStepSignature(job: WorkflowJob, step: WorkflowStep): string {
   });
 }
 
-function extractJobSignature(wf: ParsedWorkflow, job: WorkflowJob): string {
-  return stableJson({
+function extractJobSignature(
+  wf: ParsedWorkflow,
+  job: WorkflowJob,
+  visiting: Set<string> = new Set(),
+  memo: Map<string, string> = new Map(),
+): string {
+  const cached = memo.get(job.id);
+  if (cached !== undefined && visiting.size === 0) return cached;
+  const nextVisiting = new Set(visiting);
+  nextVisiting.add(job.id);
+  let sawCycle = false;
+  const resolvedNeeds = [...job.needs].sort(compareAscii).map((depId) => {
+    const dep = wf.jobs[depId];
+    if (!dep) return { id: depId, missing: true };
+    if (nextVisiting.has(depId)) {
+      sawCycle = true;
+      return { id: depId, cycle: true };
+    }
+    return { id: depId, sig: extractJobSignature(wf, dep, nextVisiting, memo) };
+  });
+  const sig = stableJson({
     uses: job.uses ? job.uses.trim().toLowerCase() : null,
-    needs: [...job.needs].sort(compareAscii),
+    needs: resolvedNeeds,
     runsOn: job.runsOnRaw ?? null,
     strategy: job.strategyRaw ?? null,
     if: job.if ? job.if.trim() : null,
@@ -223,6 +242,7 @@ function extractJobSignature(wf: ParsedWorkflow, job: WorkflowJob): string {
     container: job.raw?.container ?? null,
     services: job.raw?.services ?? null,
     permissions: job.raw?.permissions ?? null,
+    outputs: job.raw?.outputs ?? null,
     with: job.raw?.with ?? null,
     secrets: job.raw?.secrets ?? null,
     wfEnv: wf.env ?? null,
@@ -230,6 +250,8 @@ function extractJobSignature(wf: ParsedWorkflow, job: WorkflowJob): string {
     wfPerms: wf.permissions ?? null,
     steps: job.steps.map((s) => extractStepSignature(job, s)),
   });
+  if (!sawCycle && visiting.size === 0) memo.set(job.id, sig);
+  return sig;
 }
 
 function normStringList(val: unknown): string[] | null {
@@ -283,8 +305,10 @@ function workflowCoversTarget(other: ParsedWorkflow, target: ParsedWorkflow): bo
   }
   const targetJobs = Object.values(target.jobs);
   if (targetJobs.length === 0) return false;
-  const otherSigs = new Set(Object.values(other.jobs).map((j) => extractJobSignature(other, j)));
-  return targetJobs.every((tj) => otherSigs.has(extractJobSignature(target, tj)));
+  const otherMemo = new Map<string, string>();
+  const targetMemo = new Map<string, string>();
+  const otherSigs = new Set(Object.values(other.jobs).map((j) => extractJobSignature(other, j, new Set(), otherMemo)));
+  return targetJobs.every((tj) => otherSigs.has(extractJobSignature(target, tj, new Set(), targetMemo)));
 }
 
 /** Deterministic backstop rule: another active workflow covering EVERY trigger, filter, job, action, and step of target. */
