@@ -540,7 +540,7 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     const vc = voiceClassFromLogRow(v);
     for (const target of hits) {
       (target.completedVoices ??= new Set(["step9"])).add(vc);
-      if (v.findings) target.findings.push(...v.findings.map((f) => ({ ...f, _voice_class: f._voice_class ?? vc })));
+      if (v.findings) target.findings.push(...v.findings.map((f) => ({ ...f, _voice_class: vc })));
       if (v.scopeDriftDetected) target.scopeDriftDetected = true;
       if (v.riskEscalationDetected) target.riskEscalationDetected = true;
     }
@@ -656,25 +656,27 @@ export function resolveAuthoritativeRowFindings(
     }
     const matched = matchDerivedFindings(row, rows);
     if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
-    return { ok: true, findings: matched };
+    return { ok: true, findings: matched.map(({ _voice_class: _drop, ...rest }) => rest) };
   }
   if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: "orphan_findings_sha256" };
   if (typeof row.findings === "number" && Number.isInteger(row.findings) && row.findings >= 0 && row.findings <= 200 && row.status_source !== "derived" && (row.via === null || row.via === undefined || row.via === "ship")) {
     const stLow = typeof row.status === "string" ? row.status.trim().toLowerCase() : "";
+    const gateLow = typeof row.gate === "string" ? row.gate.trim().toLowerCase() : "";
     const critClaim = Math.max(Number(row.critical ?? 0), Number(row.critical_gaps ?? 0));
-    const hasBlockingClaim = critClaim > 0 || Number(row.issues_found ?? 0) > 0 || Number(row.findings_open ?? 0) > 0 || Number(row.unresolved ?? 0) > 0 || Number(row.blocking_count ?? 0) > 0;
-    const isCleanScalar = !hasBlockingClaim && (stLow === "clean" || stLow === "passed" || (typeof row.gate === "string" && row.gate.trim().toLowerCase() === "passed") || row.converged === true);
+    const claimedMinOpen = Math.max(critClaim, Number(row.findings_open ?? 0), Number(row.unresolved ?? 0), Number(row.blocking_count ?? 0));
+    const hasBlockingClaim = claimedMinOpen > 0 || Number(row.issues_found ?? 0) > 0 || Number(row.issues_open ?? 0) > 0 || Number(row.findings_total ?? 0) > 0;
+    const isCleanScalar = !hasBlockingClaim && (stLow === "clean" || stLow === "passed" || (stLow === "completed" && (gateLow === "passed" || row.converged === true)));
     if (isCleanScalar) return { ok: true, findings: [] };
     const fixed = typeof row.findings_fixed === "number" && Number.isInteger(row.findings_fixed) && row.findings_fixed >= 0 ? Math.min(row.findings_fixed, row.findings) : 0;
     const openCount = row.findings - fixed;
-    const isLegacyReviewRow = row.skill === undefined || row.skill === "review";
-    if (isLegacyReviewRow && openCount > 0 && critClaim <= openCount) return { ok: true, findings: Array.from({ length: openCount }, (_, i) => ({ finding_id: `legacy-preupgrade-${i + 1}`, root_cause_id: `legacy-preupgrade-finding-${i + 1}`, path: "legacy-preupgrade", severity: i < critClaim ? "critical" : "high", blocking: true, status: "open", action: "open", summary: `legacy pre-upgrade blocking finding #${i + 1}` })) };
+    if (row.via !== "ship" && (row.skill === undefined || row.skill === "review") && openCount > 0 && openCount >= claimedMinOpen && critClaim <= openCount) return { ok: true, findings: Array.from({ length: openCount }, (_, i) => ({ finding_id: `legacy-preupgrade-${i + 1}`, root_cause_id: `legacy-preupgrade-finding-${i + 1}`, path: "legacy-preupgrade", severity: i < critClaim ? "critical" : "high", blocking: true, status: "open", action: "open", _legacy_scalar: true, summary: `legacy pre-upgrade blocking finding #${i + 1}` })) };
   } else if (row.findings !== undefined) {
     if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
     const list: Array<Record<string, unknown>> = [];
     for (const item of row.findings) {
       if (!isPlainObjLocal(item)) return { ok: false, reason: "review_row_finding_not_object" };
-      list.push(item);
+      const { _voice_class: _drop, ...clean } = item;
+      list.push(clean);
     }
     if (list.length > 0) {
       if (row.status_source === "derived") {
@@ -690,7 +692,7 @@ export function resolveAuthoritativeRowFindings(
     const matched = matchDerivedFindings(row, []);
     if (!matched) return { ok: false, reason: "review_row_derived_mismatch" };
   }
-  const claimedOpen = Number(row.issues_found ?? 0) > 0 || Number(row.findings_open ?? 0) > 0 || Number(row.unresolved ?? 0) > 0 || Number(row.critical ?? 0) > 0 || Number(row.critical_gaps ?? 0) > 0 || Number(row.findings_total ?? 0) > 0 || Number(row.blocking_count ?? 0) > 0
+  const claimedOpen = Number(row.issues_found ?? 0) > 0 || Number(row.issues_open ?? 0) > 0 || Number(row.findings_open ?? 0) > 0 || Number(row.unresolved ?? 0) > 0 || Number(row.critical ?? 0) > 0 || Number(row.critical_gaps ?? 0) > 0 || Number(row.findings_total ?? 0) > 0 || Number(row.blocking_count ?? 0) > 0
     || (typeof row.status !== "string" || !["clean", "passed"].includes(row.status.trim().toLowerCase()));
   if (claimedOpen) return { ok: false, reason: "review_row_missing_findings_payload" };
   return { ok: true, findings: [] };

@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
+import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
@@ -21,8 +22,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
-  isPermanentReceiptStop,
-  isPermanentStopLock,
+
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
@@ -254,10 +254,11 @@ export function hasAuthoritativePriorStopLock(
   isSupersededStop?: (s: ShadowBranchStop) => boolean,
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
+  const allStops = ledger.stops.length > 0 ? ledger.stops : stops;
   const activeStop = (s: ShadowBranchStop): boolean =>
-    isPermanentStopLock(s) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
+    isStopPermanentWithLedger(s, allStops, ledger.rounds) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
-  if (prBody && receiptRuns(prBody).some(isPermanentReceiptStop)) return true;
+  if (prBody && receiptRuns(prBody).some((r) => isReceiptStopPermanentWithLedger(r, allStops, ledger.rounds))) return true;
   return false;
 }
 

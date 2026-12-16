@@ -46,8 +46,7 @@ import { isOpenFinding } from "./headless-artifacts";
 import {
   buildShadowFindings,
   FUTURE_CLOCK_SKEW_MS,
-  isPermanentReceiptStop,
-  isPermanentStopLock,
+  type ShadowBranchRound,
   parseIsoUtcMs,
   TELEMETRY_CUTOVER,
   type ShadowReviewLogMeta,
@@ -58,6 +57,7 @@ import {
   isValidSkippedVoiceRow,
 } from "./review-convergence-approvals";
 import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
+import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
 import { resolveAuthoritativeRowFindings } from "./review-convergence-log";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
@@ -164,7 +164,7 @@ function isSupersededStopForR171Lock(
 }
 
 export function hasPriorLockedStop(
-  ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked">,
+  ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked"> & { rounds?: readonly ShadowBranchRound[] },
   summaryStops: readonly ShadowBranchStop[],
   prBody?: string,
   opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean } = {},
@@ -172,9 +172,9 @@ export function hasPriorLockedStop(
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = ledger.stops.length > 0 ? ledger.stops : summaryStops;
   for (const s of stops) {
-    if (isPermanentStopLock(s) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
+    if (isStopPermanentWithLedger(s, stops, ledger.rounds) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
   }
-  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some(isPermanentReceiptStop);
+  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => isReceiptStopPermanentWithLedger(r, stops, ledger.rounds));
 }
 
 function defaultIsAncestor(cwd: string, ancestor: string, descendant: string): boolean {

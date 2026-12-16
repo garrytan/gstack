@@ -16,7 +16,8 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -304,13 +305,16 @@ export function readShipReviewRows(
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
-  const deduped = new Map<string, Record<string, any>>();
+  const deduped = new Map<string, { idx: number; row: Record<string, any> }>();
   const coveringReviews = new Map<string, CoveringReviewEntry>();
   const shipReviewCommits = new Set<string>();
   const shipReviewTrees = new Set<string>();
-  const legacyReviewCandidates: Array<{ row: Record<string, any>; key: string; commit: string; commitTree: string; tree: string; startWtree: string; endWtree: string; rowPass?: number; incompleteOrStopped: boolean; movedCommit: boolean }> = [];
+  const hasDispatched = Boolean((opts.dispatchedCommits && opts.dispatchedCommits.size > 0) || (opts.dispatchedTrees && opts.dispatchedTrees.size > 0));
+  const legacyReviewCandidates: Array<{ idx: number; row: Record<string, any>; key: string; commit: string; commitTree: string; tree: string; startWtree: string; endWtree: string; rowPass?: number; incompleteOrStopped: boolean; movedCommit: boolean }> = [];
   const voiceRows: ParsedVoiceRow[] = [];
-  for (const line of text.split('\n')) {
+  const rawLines = text.split('\n');
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    const line = rawLines[lineIdx]!;
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
@@ -336,19 +340,20 @@ export function readShipReviewRows(
       const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       if (!isShipVia) {
         const matchesDispatched = Boolean(opts.dispatchedCommits?.has(commit) || opts.dispatchedCommits?.has(commit.slice(0, 7)) || (!!tree && opts.dispatchedTrees?.has(tree)) || (!!startWtree && opts.dispatchedTrees?.has(startWtree)));
-        if (matchesDispatched || r.via === null || typeof r.findings === 'number') {
-          legacyReviewCandidates.push({ row: r, key, commit, commitTree, tree, startWtree, endWtree, rowPass, incompleteOrStopped, movedCommit });
+        if (matchesDispatched || (!hasDispatched && r.via === null)) {
+          legacyReviewCandidates.push({ idx: lineIdx, row: r, key, commit, commitTree, tree, startWtree, endWtree, rowPass, incompleteOrStopped, movedCommit });
         }
         continue;
       }
       shipReviewCommits.add(commit);
+      shipReviewCommits.add(commit.slice(0, 7));
       if (commitTree || tree) shipReviewTrees.add(commitTree || tree);
       if (startWtree) shipReviewTrees.add(startWtree);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);
       }
-      deduped.set(key, r);
+      deduped.set(key, { idx: lineIdx, row: r });
       if (!incompleteOrStopped && !movedCommit) {
         coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedCommit });
       }
@@ -368,9 +373,9 @@ export function readShipReviewRows(
     }
   }
   for (const cand of legacyReviewCandidates) {
-    if (shipReviewCommits.has(cand.commit) || (cand.tree && shipReviewTrees.has(cand.tree)) || (cand.startWtree && shipReviewTrees.has(cand.startWtree))) continue;
+    if (shipReviewCommits.has(cand.commit) || shipReviewCommits.has(cand.commit.slice(0, 7)) || (cand.tree && shipReviewTrees.has(cand.tree)) || (cand.startWtree && shipReviewTrees.has(cand.startWtree))) continue;
     if (deduped.has(cand.key)) { deduped.delete(cand.key); coveringReviews.delete(cand.key); }
-    deduped.set(cand.key, cand.row);
+    deduped.set(cand.key, { idx: cand.idx, row: cand.row });
     if (!cand.incompleteOrStopped && !cand.movedCommit) {
       coveringReviews.set(cand.key, { key: cand.key, commit: cand.commit, commitShort: cand.commit.slice(0, 7), tree: cand.commitTree || cand.tree, startWtree: cand.startWtree, endWtree: cand.endWtree, pass: cand.rowPass, movedCommit: cand.movedCommit });
     }
@@ -387,7 +392,7 @@ export function readShipReviewRows(
       : undefined)
       ?? coveringList.findLast(c => reviewCoversVoice(c, v));
     if (cov) {
-      const rawCov = deduped.get(cov.key);
+      const rawCov = deduped.get(cov.key)?.row;
       const covEff = rawCov ? resolveRowFindingsIfDerived(rawCov, findingsCtx).row : undefined;
       const closedInReview = new Set<string>();
       for (const f of Array.isArray(covEff?.findings) ? covEff.findings : []) {
@@ -420,7 +425,7 @@ export function readShipReviewRows(
     voiceGroups.set(gKey, list);
   }
   const out: Record<string, any>[] = [];
-  for (const [key, revRow] of deduped.entries()) {
+  for (const [key, { row: revRow }] of [...deduped.entries()].sort((a, b) => a[1].idx - b[1].idx)) {
     const extra = mergedVoiceBlockers.get(key);
     const hasAnon = mergedVoiceAnonBlocking.has(key);
     out.push(extra?.size || hasAnon
@@ -666,8 +671,8 @@ export function isSupersededCapRefusal(
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
   if (isPermanentConvergenceStop(stop)) return false;
-  const isReversible = isTransientOrReversibleStop(stop);
-  if (!isReversible && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
+  const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
+  if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
   if (state.rounds < state.cap) return true;
   const stopMs = Date.parse(stop.at);
@@ -675,7 +680,7 @@ export function isSupersededCapRefusal(
   return state.records.some(r => {
     if (r.source !== 'dispatch' || r.voices_only) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
-    const mustBeCompleted = Boolean(r.read_only) || isReversible;
+    const mustBeCompleted = Boolean(r.read_only) || isReversibleOrAttempt;
     if (mustBeCompleted && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
     const startMs = Date.parse(mustBeCompleted ? (r.completed_at ?? r.started_at) : r.started_at);
     return Number.isFinite(startMs) && startMs > stopMs;
@@ -984,7 +989,8 @@ export function discoverOpenPrHistory(
   opts: {
     activeRun?: string;
     passedInRun?: number;
-    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+    localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped' }[];
+    localStops?: readonly LocalStopMatchLike[];
   } = {},
 ): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
@@ -1089,7 +1095,7 @@ export function discoverOpenPrHistory(
   }
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody);
-  const hasStopLock = runs.some(isPermanentReceiptStop);
+  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;

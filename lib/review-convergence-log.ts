@@ -36,17 +36,13 @@ function isPlainObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function gitTreeOf(cwd: string, sha: string, env: Env): string | null {
-  if (!SHA40_RE.test(sha)) return null;
-  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${sha}^{tree}`], {
-    cwd,
-    encoding: "utf8",
-    timeout: 10_000,
-    env: { ...env, GIT_TERMINAL_PROMPT: "0" },
-  });
+function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
+  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
   const out = String(r.stdout ?? "").trim().toLowerCase();
   return r.status === 0 && SHA40_RE.test(out) ? out : null;
 }
+const gitTreeOf = (cwd: string, sha: string, env: Env): string | null => (SHA40_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{tree}`, env) : null);
+const gitResolveCommit = (cwd: string, sha: string, env: Env): string | null => (HEX_SHA_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{commit}`, env) : null);
 
 function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolean {
   if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return false;
@@ -199,10 +195,23 @@ function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: L
   }
   for (const [k, idxs] of byKey.entries()) {
     if (idxs.length < 2 || idxs.some((i) => shipRounds[i]!.readOnly)) continue;
-    const last = shipRounds[idxs[idxs.length - 1]!]!;
     const roStartMs = opts.roStartByKey?.get(k);
-    const lastTsMs = parseIsoUtcMsStrict(last.timestamp);
-    if (last.bindingState !== "changed" && (roStartMs === undefined || lastTsMs === null || lastTsMs >= roStartMs)) last.readOnly = true;
+    let pick: ScannedReviewRound | null = null;
+    if (roStartMs !== undefined) {
+      let bestDelta = Infinity;
+      for (const idx of idxs) {
+        const cand = shipRounds[idx]!;
+        if (cand.bindingState === "changed") continue;
+        const tsMs = parseIsoUtcMsStrict(cand.timestamp);
+        if (tsMs === null || tsMs < roStartMs - FUTURE_CLOCK_SKEW_MS) continue;
+        const delta = Math.abs(tsMs - roStartMs);
+        if (delta <= bestDelta) { bestDelta = delta; pick = cand; }
+      }
+    } else {
+      const last = shipRounds[idxs[idxs.length - 1]!]!;
+      if (last.bindingState !== "changed") pick = last;
+    }
+    if (pick) pick.readOnly = true;
   }
 }
 export function scanAuthoritativeReviewLog(
@@ -259,9 +268,10 @@ export function scanAuthoritativeReviewLog(
 
     const ts = typeof parsed.timestamp === "string" ? parsed.timestamp.trim() : "";
     const tsMs = parseIsoUtcMsStrict(ts);
+    const rawLegacyCommit = isLegacyNullVia && typeof parsed.commit === "string" ? parsed.commit.trim() : "";
     const head = typeof parsed.commit_full === "string" && SHA40_RE.test(parsed.commit_full.trim())
       ? parsed.commit_full.trim().toLowerCase()
-      : (isLegacyNullVia && typeof parsed.commit === "string" && SHA40_RE.test(parsed.commit.trim()) ? parsed.commit.trim().toLowerCase() : "");
+      : (rawLegacyCommit ? (SHA40_RE.test(rawLegacyCommit) ? rawLegacyCommit.toLowerCase() : (gitResolveCommit(cwd, rawLegacyCommit, opts?.env ?? process.env) ?? "")) : "");
     const tree = typeof parsed.tree === "string" && SHA40_RE.test(parsed.tree.trim())
       ? parsed.tree.trim().toLowerCase()
       : (isLegacyNullVia && head ? (gitTreeOf(cwd, head, opts?.env ?? process.env) ?? "") : "");
@@ -309,7 +319,7 @@ export function scanAuthoritativeReviewLog(
       const readOnly = explicitRo !== null ? explicitRo : (bindingState === "changed" ? false : (keyHasRo && !keyHasFix));
       const legacyPreUpgrade = Boolean((isLegacyNullVia || typeof parsed.findings === "number") && (!binding || typeof parsed.findings === "number"));
       const completedVoices = new Set<string>(["step9", ...(Array.isArray(parsed.review_roles_completed) ? parsed.review_roles_completed.map(normalizeVoiceClass) : [])]);
-      const entry: ScannedReviewRound = { pass: passNum ?? indexedShipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: resolved.findings };
+      const entry: ScannedReviewRound = { pass: passNum ?? 0, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: resolved.findings };
       if (isShipVia) {
         shipReviewKeys.add(k1);
         indexedShipRounds.push({ idx: lineIdx, round: entry });
@@ -326,7 +336,7 @@ export function scanAuthoritativeReviewLog(
     if (cand.tsMs !== null && (earliestTsMs === null || cand.tsMs < earliestTsMs)) earliestTsMs = cand.tsMs;
   }
   indexedShipRounds.sort((a, b) => a.idx - b.idx);
-  const shipRounds = indexedShipRounds.map((x) => x.round);
+  const shipRounds = indexedShipRounds.map((x, idx) => (x.round.pass > 0 ? x.round : { ...x.round, pass: idx + 1 }));
   markTrailingReadOnlyOverlaps(shipRounds, opts);
   const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
   if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
@@ -617,7 +627,7 @@ function buildAuthoritativeSnapshots(
     matchedIdx[i] = found;
     bound = found - 1;
   }
-  const matchedRows = matchedIdx.map((idx) => ({ ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings] }));
+  const matchedRows = matchedIdx.map((idx) => ({ ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings], completedVoices: new Set(fixScanned[idx]!.completedVoices ?? ["step9"]) }));
   const consumed = new Set<number>(matchedIdx);
   for (let j = 0; j < fixScanned.length; j += 1) {
     if (consumed.has(j)) continue;
@@ -628,6 +638,7 @@ function buildAuthoritativeSnapshots(
     consumed.add(j);
     const base = matchedRows[target]!;
     base.findings.push(...dup.findings);
+    if (dup.completedVoices) for (const vc of dup.completedVoices) base.completedVoices.add(vc);
     if (dup.scopeDriftDetected) base.scopeDriftDetected = true;
     if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
     if (dup.isScoped) base.isScoped = true;
@@ -640,6 +651,7 @@ function buildAuthoritativeSnapshots(
   let prevTree = "";
   let lastRowHead = "";
   let prevEvalTsMs = -Infinity;
+  let prevWasLegacyScalar = false;
   let earliestMs = initEarliestMs;
   for (let i = 0; i < matchedRows.length; i += 1) {
     const row = matchedRows[i]!;
@@ -648,10 +660,14 @@ function buildAuthoritativeSnapshots(
     const recTree = rec.tree.toLowerCase();
     const isStep94ChangedPass = row.bindingState === "changed";
     const isStep94CommitThenLog = isStep94ChangedPass && row.startWtree === recTree && row.startWtree !== row.tree;
+    const rowHasLegacyScalar = row.findings.some((f) => f._legacy_scalar === true);
+    if (i === matchedRows.length - 1 && (row.legacyPreUpgrade === true || rowHasLegacyScalar)) return { ok: false, reason: "legacy_scalar_latest_round_unverified" };
+    if (prevWasLegacyScalar && rowHasLegacyScalar) return { ok: false, reason: "consecutive_legacy_scalar_rounds_unverified" };
+    prevWasLegacyScalar = rowHasLegacyScalar;
     const isPriorLegacy = row.legacyPreUpgrade === true && i < matchedRows.length - 1;
     const missingBindingLegacy = isPriorLegacy && !row.bindingState;
     if (!row.completed || (!missingBindingLegacy && row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass)) return { ok: false, reason: "unverified_review_binding" };
-    if (rec.status === "stopped" && !isStep94ChangedPass && !(isPriorLegacy && row.status.toLowerCase() !== "stopped")) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
+    if ((rec.status === "stopped" && !isStep94ChangedPass && !(isPriorLegacy && row.status.toLowerCase() !== "stopped")) || (rec.unlocated_blocking === true && !(isPriorLegacy && rowHasLegacyScalar))) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
     const evalHead = isStep94CommitThenLog ? recHead : row.head;
     const evalTree = isStep94CommitThenLog ? recTree : row.tree;
     if (!SHA40_RE.test(row.head) || !SHA40_RE.test(row.tree) || !SHA40_RE.test(evalHead) || !SHA40_RE.test(evalTree)) return { ok: false, reason: "invalid_round_commit_or_tree" };
@@ -716,7 +732,6 @@ export function deriveAuthoritativeConvergenceInput(
 
   const fixRecords = summary.records.filter((r) => !r.read_only);
   if (fixRecords.length !== summary.rounds || fixRecords.length < 2) return { ok: false, reason: "authoritative_round_count_mismatch" };
-  if (fixRecords.some((r) => r.unlocated_blocking === true)) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
   const stateRoot = resolveStateRoot(env);
   const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
   const readOnlyKeys = new Set<string>();

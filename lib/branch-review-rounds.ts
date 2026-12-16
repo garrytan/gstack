@@ -22,7 +22,8 @@ import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
-import { isPermanentConvergenceStop, isPermanentReceiptStop, type ConvergenceDecision } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, type ConvergenceDecision } from './review-convergence-types';
+import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -57,6 +58,7 @@ export interface BranchRoundStop {
   unresolved_blockers: string[]; evidence_paths: string[]; source: 'stop' | 'cap-refusal';
   reversible_opt_out?: true;
   transient_refusal?: true;
+  explicit_human_stop?: true;
 }
 
 export interface BranchRoundLedger {
@@ -328,17 +330,21 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const isVoiceRow = row.skill !== 'review';
     let effectiveRow = row;
     let derivedFileFailed = false;
+    let scalarUnlocatedBlocking = false;
     if (row.status_source === 'derived' || (row.findings_file !== undefined && row.findings_file !== null) || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)) {
       const resolvedFile = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
       if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
       else if (!resolvedFile.ok) derivedFileFailed = true;
+    } else if (typeof row.findings === 'number' && row.findings > 0) {
+      const resolvedScalar = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
+      if (!resolvedScalar.ok || resolvedScalar.findings.length > 0) scalarUnlocatedBlocking = true;
     }
     const open = rowOpenBlockers(effectiveRow, outsideDiff);
     const voiceOpen = Array.isArray(row._voice_blocking_open)
       ? row._voice_blocking_open.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasUnlocatedBlocking = derivedFileFailed || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
+    const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
     const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
@@ -629,7 +635,7 @@ export function readBranchRoundSummary(
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     const clearedLater = latestCompleted && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
-      && (isCleanWithoutOpen(latestCompleted) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
+      && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
@@ -665,7 +671,7 @@ export function readBranchRoundSummary(
 
   const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
 
-  const bodyStopLock = Boolean(opts.prBody && receiptRuns(opts.prBody).some(isPermanentReceiptStop));
+  const bodyStopLock = Boolean(opts.prBody && receiptRuns(opts.prBody).some(r => isReceiptStopPermanentWithLedger(r, ledger.stops, records)));
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds, full, scoped, runs: runIds.size || (records.length > 0 ? 1 : 0),
@@ -719,7 +725,7 @@ const isActiveConvergenceSupersedingStop = (
   summary: BranchRoundSummary,
   retryable: readonly BranchReviewRound[],
 ): boolean => {
-  if (s.source !== 'cap-refusal' || !isTransientOrReversibleStop(s) || s.head !== rev.head || s.tree !== rev.tree) return false;
+  if (s.source !== 'cap-refusal' || (!isTransientOrReversibleStop(s) && !isAttemptScopedStopReason(s.reason)) || s.head !== rev.head || s.tree !== rev.tree) return false;
   const hasActiveOrRetryConv = (list: readonly BranchReviewRound[]) => list.some(r =>
     r.source === 'dispatch' && !r.voices_only && r.convergence_mode === true
     && r.head === rev.head && r.tree === rev.tree,
@@ -986,20 +992,25 @@ function checkRuledEditsCapClear(
   return { cleared: true };
 }
 
-function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions): boolean {
+function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false): boolean {
   const effPrBody = opts.prBody ?? opts.hosted?.prBody;
+  const bodyMatch = (r: ReturnType<typeof receiptRuns>[number]) => (hardOnly
+    ? r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop })
+    : isReceiptStopPermanentWithLedger(r, ledger.stops, summary.records));
+  if (hardOnly && effPrBody) return receiptRuns(effPrBody).some(bodyMatch);
   return Boolean(
     summary.external_prior_stop_locked
     || ledger.external_prior_stop_locked
     || opts.hosted?.hasStopLock
-    || (effPrBody && receiptRuns(effPrBody).some(isPermanentReceiptStop)),
+    || (effPrBody && receiptRuns(effPrBody).some(bodyMatch)),
   );
 }
 
 function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, ledger: BranchRoundLedger, manifestPath: string, meta: ManifestStartMeta, opts: DispatchGateOptions): DispatchGateResult {
   const rev = summary.revision;
-  const externalStopLocked = isExternalStopLocked(summary, ledger, opts);
-  const localPermanentStopLocked = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
+  const authorizedReadOnlyManifest = meta.read_only === true && !rev.dirty && rev.wtree === rev.tree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+  const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyManifest);
+  const localPermanentStopLocked = ledger.stops.some(s => (authorizedReadOnlyManifest ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, ledger.stops, summary.records)) && !isSupersededCapRefusal(s, rev, summary));
   if (externalStopLocked || localPermanentStopLocked) {
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
@@ -1091,7 +1102,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const capRefusedVoices = ledger.stops.some(s =>
     isActiveCapRefusalAt(s, rev, summary)
     && !(exactValidForVoices && hasPendingManifestVoices(meta) && !voiceDone && stopClearedForVoices(s))
-    && !(cleanUnchangedTree && hasPendingManifestVoices(meta) && !voiceDone && isTransientOrReversibleStop(s) && s.unresolved_blockers.filter(b => b && b !== '?::').length === 0),
+    && !(cleanUnchangedTree && hasPendingManifestVoices(meta) && !voiceDone && (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason)) && s.unresolved_blockers.filter(b => b && b !== '?::').length === 0),
   );
   const matchedRuledDispositioned = Boolean(
     matchedRecord
@@ -1207,8 +1218,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   const deferPlanVoicesToConv = opts.kind === 'plan' && opts.nextStep === 'voices' && opts.blockingOpen === true && !opts.postReview && summary.rounds >= summary.cap;
   if ((opts.voicesOnly || (opts.nextStep === 'voices' && !deferPlanVoicesToConv)) && opts.kind !== 'stage') {
-    const voicesExtStop = isExternalStopLocked(summary, ledger, opts);
-    const voicesLocalPermStop = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
+    const authorizedReadOnlyVoices = !rev.dirty && rev.wtree === rev.tree
+      && summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
+      && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+    const voicesExtStop = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyVoices);
+    const voicesLocalPermStop = ledger.stops.some(s => (authorizedReadOnlyVoices ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, ledger.stops, summary.records)) && !isSupersededCapRefusal(s, rev, summary));
     if (voicesExtStop || voicesLocalPermStop) {
       const why = voicesExtStop
         ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
@@ -1298,8 +1312,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
-  const externalStopLocked = isExternalStopLocked(summary, ledger, opts);
-  const localPermanentStopLocked = ledger.stops.some(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, rev, summary));
+  const authorizedReadOnlyHead = opts.readOnly === true && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+  const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyHead);
+  const localPermanentStopLocked = ledger.stops.some(s => (authorizedReadOnlyHead ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, ledger.stops, summary.records)) && !isSupersededCapRefusal(s, rev, summary));
   if (externalStopLocked || localPermanentStopLocked) {
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
@@ -1488,6 +1503,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     && last.source === 'cap-refusal'
     && Boolean(last.reversible_opt_out) === Boolean(reversibleOptOut)
     && lastTransient === nextTransient
+    && isAttemptScopedStopReason(last.reason) === isAttemptScopedStopReason(reason)
     && !isSupersededCapRefusal(last, rev, summary)
     && JSON.stringify(last.unresolved_blockers) === JSON.stringify(summary.unresolved_blockers)
   ) return false;
@@ -1549,7 +1565,7 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
 function setReconciledExternalPrior(
   cwd: string,
   env: Env,
-  opts: { unmatchedRounds: number; unmatchedFull: number; hasStopLock?: boolean; branch?: string },
+  opts: { unmatchedRounds: number; unmatchedFull: number; hasStopLock?: boolean; clearLegacyStopLock?: boolean; branch?: string },
 ): { ok: true } | { ok: false; error: string } {
   try {
     const held = withGateLock(cwd, () => {
@@ -1561,13 +1577,15 @@ function setReconciledExternalPrior(
       const nextExtR = Math.max(0, opts.unmatchedRounds, nextExtF);
       const prevR = l.external_prior_rounds ?? 0;
       const prevF = l.external_prior_full ?? 0;
-      const stopDirty = opts.hasStopLock === true && !l.external_prior_stop_locked;
+      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && l.external_prior_stop_locked === true;
+      const stopDirty = (opts.hasStopLock === true && !l.external_prior_stop_locked) || clearStop;
       if (nextExtR !== prevR || nextExtF !== prevF || stopDirty) {
         if (nextExtR > 0) l.external_prior_rounds = nextExtR;
         else delete l.external_prior_rounds;
         if (nextExtF > 0) l.external_prior_full = nextExtF;
         else delete l.external_prior_full;
         if (opts.hasStopLock === true) l.external_prior_stop_locked = true;
+        else if (clearStop) delete l.external_prior_stop_locked;
         writeBranchRoundLedger(s.file, l);
       }
       return { ok: true as const };
@@ -1695,7 +1713,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
     : 0;
   const passedInRun = openRun ? Math.min(rawPassed, localFullForOpenRun) : 0;
   // Single pass-scoped hosted PR sweep (--state all), ALWAYS outside withGateLock
-  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: fixRecords });
+  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: fixRecords, localStops: ledger.stops });
   if (!found) return { summary: s, priorRounds: prR, priorFull: prF };
   if (found.hostedError) {
     return {
@@ -1726,8 +1744,12 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   // Never feed total found.priorRounds (which includes locally matched rounds) back into absorbExternalPrior
   const effPriorR = Math.max(prR, found.unmatchedRounds);
   const effPriorF = Math.max(prF, found.unmatchedFull);
-  const persisted = canAuthoritativelyReconcile
-    ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: reconciledR, unmatchedFull: reconciledF, hasStopLock: found.hasStopLock, branch: opts.branch })
+  const clearLegacyStopLock = Boolean(
+    found.authoritative && !found.hasStopLock && ledger.external_prior_stop_locked === true
+    && found.prBody && receiptRuns(found.prBody).some(r => r.mark === 'stop' && isLegacyReasonlessCapStopReconciled(r, ledger.stops, fixRecords)),
+  );
+  const persisted = (canAuthoritativelyReconcile || clearLegacyStopLock)
+    ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, clearLegacyStopLock, branch: opts.branch })
     : recordExternalPrHistory(cwd, env, {
         priorRounds: effPriorR, priorFull: effPriorF,
         unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull,
@@ -1861,7 +1883,7 @@ export function recordDispatchedRound(
 
 export function recordBranchStop(
   cwd: string, env: Env,
-  opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; branch?: string },
+  opts: { run: string; head: string; tree: string; passes: number; unresolvedBlockers: string[]; evidencePaths?: string[]; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; explicitHumanStop?: boolean; branch?: string },
 ): { ok: true; summary: BranchRoundSummary } | { ok: false; error: string } {
   try {
     const held = withGateLock(cwd, () => {
@@ -1875,7 +1897,7 @@ export function recordBranchStop(
       for (let n = summary.rounds + 1; n <= totalRounds; n++) {
         ledger.rounds.push({ id: `stop:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: opts.unresolvedBlockers.length ? 'stopped' : 'clean', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths });
       }
-      ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}) });
+      ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}) });
       writeBranchRoundLedger(summary.file, ledger);
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     });
@@ -1931,15 +1953,15 @@ export function unresolvedCapStopAt(
   if (summary) {
     const stopRev = { head, tree: tree || summary.revision.tree };
     const permanentStop = summary.stops
-      .filter(s => Boolean(s.reason?.trim()) && !/^PR_ROUND_CAP$/i.test(s.reason!.trim()) && isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, summary))
+      .filter(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, stopRev, summary))
       .at(-1);
     const latestStop = permanentStop ?? summary.stops
       .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary))
       .at(-1);
     const latestIsPermanent = Boolean(permanentStop);
-    const cleanAfterStop = latestStop && summary.records.some(
-      r => isCleanWithoutOpen(r) && (!latestIsPermanent || !r.read_only) && r.head === head && (!tree || r.tree === tree)
-        && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop.at),
+    const cleanAfterStop = !latestIsPermanent && Boolean(latestStop) && summary.records.some(
+      r => isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
+        && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop!.at),
     );
     if (latestStop && !cleanAfterStop) {
       const stopRealBlockers = latestStop.unresolved_blockers.filter(b => b && b !== '?::');
@@ -2006,7 +2028,14 @@ export function unresolvedCapStopAt(
   if (opts.body) {
     const runs = receiptRuns(opts.body);
     const current = extractReceipt(opts.body).receipt;
-    const permBodyStop = runs.filter(r => Boolean(r.reason?.trim()) && !/^PR_ROUND_CAP$/i.test(r.reason!.trim()) && isPermanentReceiptStop(r)).at(-1);
+    const permBodyStop = runs.filter(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop })).at(-1);
+    if (permBodyStop) {
+      return {
+        blocked: true,
+        reason: `permanent PR stop lock on ${effectiveBranch ?? 'PR'} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${permBodyStop.reason ?? 'PR stop'}; stop_retroactive_unlock_forbidden)`,
+        blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+      };
+    }
     const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
       const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
@@ -2016,16 +2045,6 @@ export function unresolvedCapStopAt(
         return {
           blocked: true,
           reason: `PR body carries an unresolved stop record at ${head.slice(0, 12)} (run=${stopAtHead.run ?? 'unknown'}, blocking_found=${stopAtHead.review_loop?.blocking_found})`,
-          blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
-        };
-      }
-    } else if (permBodyStop) {
-      const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
-        && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== permBodyStop.run;
-      if (!hasCleanReceiptAtHead) {
-        return {
-          blocked: true,
-          reason: `permanent PR stop lock on ${effectiveBranch ?? 'PR'} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${permBodyStop.reason ?? 'PR stop'}; stop_retroactive_unlock_forbidden)`,
           blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
         };
       }

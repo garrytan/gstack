@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import type { Finding, FindingSeverity, RoundSnapshot } from "./review-convergence-types";
+import { isHardPermanentStopLock, isPermanentStopLock, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -43,13 +43,13 @@ export function voiceClassFromLogRow(v: {
 }
 
 export function inferRawFindingVoiceClass(raw: Record<string, unknown>, fallback: CanonicalVoiceClass = "step9"): CanonicalVoiceClass {
+  if (typeof raw._voice_class === "string" && raw._voice_class.trim()) {
+    return normalizeVoiceClass(raw._voice_class);
+  }
   for (const field of [raw.voice_class, raw.raised_by, raw.voice, raw.specialist]) {
     if (typeof field !== "string" || !field.trim()) continue;
     const norm = normalizeVoiceClass(field);
     if (norm !== "step9") return norm;
-  }
-  if (typeof raw._voice_class === "string" && raw._voice_class.trim()) {
-    return normalizeVoiceClass(raw._voice_class);
   }
   return fallback;
 }
@@ -210,4 +210,53 @@ export function computeMatchedVoiceTrend(
     reopenedSerious,
     severityEscalated,
   };
+}
+
+export interface LocalStopMatchLike extends PermanentStopLike {
+  head?: string;
+  tree?: string;
+  run?: string;
+}
+
+export function isLegacyReasonlessCapStopReconciled(
+  entry: LocalStopMatchLike,
+  localStops?: readonly LocalStopMatchLike[],
+  localRecords?: readonly { head?: string; tree?: string; run?: string }[],
+): boolean {
+  if (!localStops || localStops.length === 0) return false;
+  if (entry.explicit_human_stop === true) return false;
+  const raw = typeof entry.reason === "string" ? entry.reason.trim() : "";
+  if (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw)) return false;
+  if (localStops.some((s) => isHardPermanentStopLock(s))) return false;
+  const reversibleCaps = localStops.filter(
+    (s) => (s.source === "cap-refusal" || s.reversible_opt_out === true) && isTransientOrReversibleStop(s),
+  );
+  if (reversibleCaps.length === 0) return false;
+  const eHead = typeof entry.head === "string" ? entry.head.toLowerCase() : "";
+  const eTree = typeof entry.tree === "string" ? entry.tree.toLowerCase() : "";
+  const eRun = typeof entry.run === "string" ? entry.run : "";
+  const matches = (x: { head?: string; tree?: string; run?: string }): boolean =>
+    (Boolean(eHead) && typeof x.head === "string" && x.head.toLowerCase() === eHead)
+    || (Boolean(eTree) && typeof x.tree === "string" && x.tree.toLowerCase() === eTree)
+    || (Boolean(eRun) && typeof x.run === "string" && x.run === eRun);
+  if (reversibleCaps.some(matches)) return true;
+  if (localStops.some((s) => s !== entry && s.source === "stop" && matches(s))) return true;
+  return Boolean(localRecords && localRecords.some(matches));
+}
+
+export function isStopPermanentWithLedger(
+  stop: LocalStopMatchLike,
+  localStops?: readonly LocalStopMatchLike[],
+  localRecords?: readonly { head?: string; tree?: string; run?: string }[],
+): boolean {
+  if (!isPermanentStopLock(stop)) return false;
+  return !isLegacyReasonlessCapStopReconciled(stop, localStops, localRecords);
+}
+
+export function isReceiptStopPermanentWithLedger(
+  r: LocalStopMatchLike,
+  localStops?: readonly LocalStopMatchLike[],
+  localRecords?: readonly { head?: string; tree?: string; run?: string }[],
+): boolean {
+  return r.mark === "stop" && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
 }
