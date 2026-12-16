@@ -605,10 +605,10 @@ exit 1
 
   test('9. pass(), stage(), and pass() resume hydrate 2/2 PR history on --post-review, stale --prior-rounds 1, and fresh checkouts; --audit-only rejected on full manifest', () => {
     const { dir, env, workDir } = makeFixtureRepo('feat/hydrate-all-paths');
-    sh(dir, env, 'git remote add origin https://github.com/example/stage-cap.git');
     const p1Out = path.join(workDir, 'run/p1-local');
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const p1Mf = path.join(p1Out, 'pass-manifest.json');
+    sh(dir, env, 'git remote add origin https://github.com/example/stage-cap.git');
 
     // Fresh state root with fake gh reporting 2/2 PR history
     const freshState = path.join(workDir, 'gstack-hydrate-state');

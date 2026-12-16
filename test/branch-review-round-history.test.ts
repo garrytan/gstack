@@ -598,21 +598,21 @@ describe('persisted write/stop round history separates run-local executions from
       expect(text).not.toContain('three-cycle');
       expect(text).not.toContain('fourth fixing cycle');
     }
-    expect(decide).toContain('Other scopes (`diff-plus-blocking`, `all`) apply decisions 2–4 in order within the same two-round cap');
-    expect(decide).toContain('2. **Two-round cap reached (`CYCLES >= 2` or cumulative rounds `>= 2` with fixes applied or open blocking findings):** STOP');
-    expect(decide).toContain('do not run a third review pass or fixing cycle');
-    expect(decide).toContain('only when `prior_rounds + PASS < 2`');
-    expect(decide).toContain('A capped');
+    expect(decide).toContain('Other scopes (`diff-plus-blocking`, `all`) apply decisions 2–4 under the same convergence/cap gate');
+    expect(decide).toContain('2. **Convergence or cap stop reached (`NEXT: stop` / `PR_ROUND_CAP` on churn, ceiling, or `fixed2` `CYCLES >= 2`):** STOP');
+    expect(decide).toContain('do not run another fixing cycle past a stop');
+    expect(decide).toContain('or `prior_rounds + PASS < 2` under `fixed2`');
+    expect(decide).toContain('A stopped');
     expect(decide).toContain('decision 4.');
     expect(driver).toContain('queued fixes rerun Phases');
-    expect(driver).toContain('(<2/2; else stop)');
+    expect(driver).toContain('(unless stopped)');
 
     for (const { name: host } of ALL_HOST_CONFIGS) {
       const renderedAdv = generateAdversarialStep({ host, skillName: 'ship', tmplPath: '', paths: HOST_PATHS[host] }).replace(/\s+/g, ' ');
       const finish = renderedAdv.slice(renderedAdv.indexOf('### Finish the adversarial phase'));
       expect(finish, host).not.toContain('three-cycle');
-      expect(finish, host).toContain('if two cumulative review rounds are already spent (`PR_ROUND_CAP`: `prior_rounds + PASS >= 2` or `CYCLES >= 2`), STOP for Captain/human disposition instead of scheduling a third Step 9 pass.');
-      expect(finish, host).toContain("Returning here never resets Step 9's two-round cap (`PR_ROUND_CAP` across all scopes).");
+      expect(finish, host).toContain('on `NEXT: stop` (churn, regression, budget ceiling, or explicit `fixed2` opt-out), STOP for Captain/human disposition instead of scheduling another Step 9 pass.');
+      expect(finish, host).toContain("Returning here or handing off never resets prior review history, cumulative cost/budget, or Step 9's convergence/cap gate.");
     }
 
     // Exercise actual mechanical plan + dispatch refusal after round-2 fixes under EVERY review_scope mode.
