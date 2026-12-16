@@ -220,51 +220,80 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   if (ctx.ciCarry !== false) {
-    const realish = (p: string): string => {
+    const lstatKind = (p: string): 'missing' | 'exists' | 'error' => {
+      try { fs.lstatSync(p); return 'exists'; }
+      catch (e: any) { return e?.code === 'ENOENT' ? 'missing' : 'error'; }
+    };
+    const realish = (p: string): { path: string; dangling: boolean } => {
       const abs = path.resolve(p);
       const tail: string[] = [];
       let cur = abs;
-      while (!fs.existsSync(cur)) {
-        const parent = path.dirname(cur);
-        if (parent === cur) return abs;
-        tail.unshift(path.basename(cur));
-        cur = parent;
+      while (true) {
+        try {
+          const st = fs.lstatSync(cur);
+          if (st.isSymbolicLink()) {
+            try { return { path: path.join(fs.realpathSync.native(cur), ...tail), dangling: false }; }
+            catch { return { path: abs, dangling: true }; }
+          }
+          try { return { path: path.join(fs.realpathSync.native(cur), ...tail), dangling: false }; }
+          catch { return { path: abs, dangling: true }; }
+        } catch (e: any) {
+          if (e?.code !== 'ENOENT') return { path: abs, dangling: true };
+          const parent = path.dirname(cur);
+          if (parent === cur) return { path: abs, dangling: false };
+          tail.unshift(path.basename(cur));
+          cur = parent;
+        }
       }
-      try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { return abs; }
     };
     const loadGuardReuseFiles = () => {
       let blocked = false;
-      const vetoPaths = new Set<string>([realish(pregateMirrorPath(ctx.wtree, ctx.env))]);
+      const vetoPaths = new Set<string>();
+      const addVeto = (raw: string): void => {
+        const r = realish(raw);
+        if (r.dangling) { blocked = true; return; }
+        vetoPaths.add(r.path);
+      };
+      addVeto(pregateMirrorPath(ctx.wtree, ctx.env));
       for (const rel of ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json']) {
         const gp = spawnSync('git', ['rev-parse', '--git-path', rel], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
         if (gp.status !== 0 || !gp.stdout.trim()) { blocked = true; continue; }
-        vetoPaths.add(realish(path.resolve(root, gp.stdout.trim())));
+        addVeto(path.resolve(root, gp.stdout.trim()));
       }
       const norm = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
-      const rootNorm = norm(realish(root));
+      const rootCanon = realish(root);
+      if (rootCanon.dangling) blocked = true;
+      const rootNorm = norm(rootCanon.path);
       const vetoNorm = new Set([...vetoPaths].map(norm));
       const withinRoot = (canon: string): boolean => {
         const rel = path.relative(rootNorm, norm(canon));
         return Boolean(rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
       };
       const passPaths = new Set<string>();
-      const addPassPath = (rawPath: string, isDefault: boolean): void => {
-        const canon = realish(rawPath);
-        if (!withinRoot(canon) || vetoNorm.has(norm(canon))) {
-          if (isDefault) {
-            try { fs.lstatSync(rawPath); blocked = true; } catch { /* absent default file is fine */ }
-          }
-          return;
+      const passNorm = new Set<string>();
+      for (const rel of [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL]) {
+        const rawPath = path.join(root, rel);
+        const kind = lstatKind(rawPath);
+        if (kind === 'error') { blocked = true; continue; }
+        const r = realish(rawPath);
+        if (r.dangling || !withinRoot(r.path) || vetoNorm.has(norm(r.path))) {
+          if (kind === 'exists') blocked = true;
+          continue;
         }
-        passPaths.add(canon);
-      };
-      addPassPath(path.join(root, PREGATE_OUT_REL), true);
-      addPassPath(path.join(root, PREGATE_GUARDS_OUT_REL), true);
-      addPassPath(out, false);
+        passPaths.add(r.path);
+        passNorm.add(norm(r.path));
+      }
+      // Non-default --out paths (including .git/gstack/*, pregate-carry-* copies, or external files) are veto-only:
+      // they never grant guard reuse, while any newer failure or corrupt JSON at --out still vetoes stale passes.
+      const outCanon = realish(out);
+      if (outCanon.dangling) blocked = true;
+      else if (!passNorm.has(norm(outCanon.path))) vetoPaths.add(outCanon.path);
       const loadFiles = (paths: Set<string>): PregateFile[] => {
         const outFiles: PregateFile[] = [];
         for (const p of paths) {
-          if (!fs.existsSync(p)) continue;
+          const kind = lstatKind(p);
+          if (kind === 'missing') continue;
+          if (kind === 'error') { blocked = true; continue; }
           try { if (!fs.statSync(p).isFile()) { blocked = true; continue; } } catch { blocked = true; continue; }
           const parsed = readPregateFile(p).file;
           if (!parsed) { blocked = true; continue; }

@@ -314,6 +314,7 @@ export interface GuardReuseTarget {
   touchedHash: string;
   runtime: string;
   runtimeIdentity: string;
+  checkout: string;
 }
 
 export interface GuardReuseHit {
@@ -361,13 +362,14 @@ export function guardReuseKey(target: GuardReuseTarget): string {
     target.touchedHash,
     target.runtime,
     target.runtimeIdentity,
+    target.checkout,
   ].join('\0');
   return createHash('sha256').update(payload).digest('hex');
 }
 
 /**
  * Find the newest verified locally-executed passing `guards` check from prior pregate records at the exact same
- * working tree, head, base, policy, touched-file digest, selected guard commands, and execution runtime identity.
+ * checkout, working tree, head, base, policy, touched-file digest, selected guard commands, and execution runtime identity.
  * Excludes CI-derived or evidence-reused passes (`source !== 'local'`), enforces a non-future 24h max-age window,
  * lets any newer or un-timestamped non-pass record at the same working tree or external veto callback reject
  * older passes, and re-verifies the live working-tree fingerprint.
@@ -380,7 +382,7 @@ export function findReusableGuardCheck(
   vetoCandidates: readonly (PregateFile | null | undefined)[] = [],
   opts?: { nowMs?: number; maxAgeMs?: number },
 ): GuardReuseHit | null {
-  if (!target.tree || !target.head || !target.guardsHash || !target.runtime || !target.runtimeIdentity) return null;
+  if (!target.tree || !target.head || !target.base || !target.policy || !target.guardsHash || !target.touchedHash || !target.runtime || !target.runtimeIdentity || !target.checkout) return null;
   const nowMs = opts?.nowMs ?? Date.now();
   const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_GUARD_REUSE_MAX_AGE_MS;
   const samePassScope = (cand: PregateFile, guard: PregateCheck): boolean => Boolean(
@@ -388,7 +390,8 @@ export function findReusableGuardCheck(
     cand.policy === target.policy && cand.policy_digest === target.policyDigest && cand.policy_user_path === target.policyUserPath &&
     guard.inputs && guard.inputs.tree === target.tree && guard.inputs.head === target.head && guard.inputs.base === target.base &&
     guard.inputs.touched === target.touchedHash && guard.inputs.guards === target.guardsHash && guard.inputs.policy === target.policyDigest &&
-    guard.inputs.source === 'local' && guard.inputs.runtime === target.runtime && guard.inputs.runtime_identity === target.runtimeIdentity,
+    guard.inputs.source === 'local' && guard.inputs.runtime === target.runtime && guard.inputs.runtime_identity === target.runtimeIdentity &&
+    guard.inputs.checkout === target.checkout,
   );
   const sameVetoScope = (cand: PregateFile): boolean => Boolean(
     cand.tree === target.tree,
@@ -399,10 +402,11 @@ export function findReusableGuardCheck(
     for (const guard of cand.checks) {
       if (guard.id !== 'guards' || guard.status !== 'pass' || !samePassScope(cand, guard)) continue;
       const executedAt = guard.inputs?.executed_at;
-      const ts = executedAt ? Date.parse(executedAt) : NaN;
+      if (typeof executedAt !== 'string' || !executedAt) continue;
+      const ts = Date.parse(executedAt);
       const age = nowMs - ts;
       if (Number.isFinite(ts) && age >= 0 && age <= maxAgeMs && (!newestPass || ts > newestPass.ts)) {
-        newestPass = { check: guard, ts, recordedAt: executedAt! };
+        newestPass = { check: guard, ts, recordedAt: executedAt };
       }
     }
   }

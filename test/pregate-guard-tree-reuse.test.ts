@@ -40,6 +40,7 @@ function makeTarget(overrides: Partial<GuardReuseTarget> = {}): GuardReuseTarget
     touchedHash: 'e'.repeat(64),
     runtime: 'bun=1.4.4',
     runtimeIdentity: '1'.repeat(64),
+    checkout: '0'.repeat(64),
     ...overrides,
   };
 }
@@ -58,6 +59,7 @@ function makeRecord(
     touched: target.touchedHash,
     runtime: target.runtime,
     runtime_identity: target.runtimeIdentity,
+    checkout: target.checkout,
     source,
     ...(opts.omitGuardsHash ? {} : { guards: opts.guardsHash ?? target.guardsHash }),
     ...(executedAt ? { executed_at: executedAt } : {}),
@@ -109,6 +111,7 @@ describe('guardReuseKey & findReusableGuardCheck (unit)', () => {
       ['touchedHash', { touchedHash: 'f' + base.touchedHash.slice(1) }],
       ['runtime', { runtime: 'bun=1.4.5' }],
       ['runtimeIdentity', { runtimeIdentity: '2'.repeat(64) }],
+      ['checkout', { checkout: 'f' + base.checkout.slice(1) }],
     ];
     for (const [field, patch] of mutations) {
       const changed = makeTarget(patch);
@@ -294,7 +297,7 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     expect(rEdit.status).toBe(EXIT.ok);
     expect(rEdit.out).not.toContain('GUARD_TREE_REUSE:');
     expect(runs()).toBe(10);
-  }, 60_000);
+  }, 90_000);
 
   test('evidence ledger vetoes corrupt/zero-run/wrong-identity rows, allows recovery, and priorPass obeys wtree vetoes even after HEAD amend', () => {
     const { repo, failFlagPath, pregate, runs, ledgerFile, cmdSha } = setupHarness();
@@ -396,7 +399,7 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     expect(rAfterAmend.out).not.toContain('reused label=guard-marker');
     expect(runs()).toBe(runsBeforePrior + 3);
     fs.rmSync(failFlagPath, { force: true });
-  }, 60_000);
+  }, 90_000);
 
   test('mirror-only, veto-only --out, external --out, and symlinked .gstack/tmp/pregate.json never grant reuse while mirror fail vetoes', () => {
     const { tmp, repo, pregate, runs } = setupHarness();
@@ -442,7 +445,20 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     expect(runs()).toBe(5);
     fs.rmSync(gitGuardsOut, { force: true });
 
-    // 4. Symlink at default .gstack/tmp/pregate.json pointing to the by-tree mirror never grants reuse (fails closed).
+    // 4. Mirror copy staged under .gstack/tmp/pregate-carry-*/pregate.json (from another checkout) passed via --out never grants reuse.
+    const carryDir = path.join(repo.work, '.gstack/tmp/pregate-carry-test');
+    fs.mkdirSync(carryDir, { recursive: true });
+    const carryCopy = path.join(carryDir, 'pregate.json');
+    const foreignRec = structuredClone(outJson);
+    foreignRec.checks.find(c => c.id === 'guards')!.inputs!.checkout = 'f'.repeat(64);
+    fs.writeFileSync(carryCopy, JSON.stringify(foreignRec, null, 2) + '\n');
+    const rCarryOut = pregate(['--allow-repo-commands', '--stage', 'preflight', '--out', carryCopy]);
+    expect(rCarryOut.status).toBe(EXIT.ok);
+    expect(rCarryOut.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(6);
+    fs.rmSync(carryDir, { recursive: true, force: true });
+
+    // 5. Symlink at default .gstack/tmp/pregate.json (both to the by-tree mirror and dangling) never grants reuse (fails closed).
     if (process.platform !== 'win32') {
       const pregateOut = path.join(repo.work, '.gstack/tmp/pregate.json');
       fs.rmSync(pregateOut, { force: true });
@@ -450,8 +466,14 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
       const rSymlink = pregate(['--allow-repo-commands', '--stage', 'preflight', '--out', path.join(repo.work, '.gstack/tmp/alt-out.json')]);
       expect(rSymlink.status).toBe(EXIT.ok);
       expect(rSymlink.out).not.toContain('GUARD_TREE_REUSE:');
-      expect(runs()).toBe(6);
+      expect(runs()).toBe(7);
+      fs.rmSync(pregateOut, { force: true });
+      fs.symlinkSync(path.join(tmp, 'does-not-exist.json'), pregateOut);
+      const rDangling = pregate(['--allow-repo-commands', '--stage', 'preflight', '--out', path.join(repo.work, '.gstack/tmp/alt-out.json')]);
+      expect(rDangling.status).toBe(EXIT.ok);
+      expect(rDangling.out).not.toContain('GUARD_TREE_REUSE:');
+      expect(runs()).toBe(8);
       fs.rmSync(pregateOut, { force: true });
     }
-  }, 60_000);
+  }, 90_000);
 });
