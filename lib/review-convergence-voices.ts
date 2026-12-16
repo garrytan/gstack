@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isHardPermanentStopLock, isPermanentStopLock, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { isHardPermanentStopLock, isPermanentStopLock, isTransientOrReversibleStop, sanitizeStopReason, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -215,10 +215,36 @@ export function computeMatchedVoiceTrend(
 const REVERSIBLE_TWO_ROUND_CAP_RE = /(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
 
 export function pinStep9FindingsVoiceClass(findings: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-  return findings.map((f) => {
-    const rb = typeof f.raised_by === "string" && normalizeVoiceClass(f.raised_by) === "targeted" ? "targeted" : "step9";
-    return { ...f, _voice_class: rb };
-  });
+  return findings.map((f) => ({ ...f, _voice_class: "step9" }));
+}
+
+export function promoteCorroboratedStep9VoiceFindings(
+  targetFindings: Array<Record<string, unknown>>,
+  voiceFindings: ReadonlyArray<Record<string, unknown>>,
+  vc: CanonicalVoiceClass,
+  keyOf: (f: Record<string, unknown>) => string,
+): void {
+  if (vc === "step9" || voiceFindings.length === 0 || targetFindings.length === 0) return;
+  const voiceKeys = new Set<string>();
+  for (const vf of voiceFindings) {
+    const k = keyOf(vf);
+    if (k && k !== "?::") voiceKeys.add(k.toLowerCase());
+    if (typeof vf.root_cause_id === "string" && vf.root_cause_id.trim()) voiceKeys.add(vf.root_cause_id.trim().toLowerCase());
+    if (typeof vf.fingerprint === "string" && vf.fingerprint.trim()) voiceKeys.add(vf.fingerprint.trim().toLowerCase());
+    if (typeof vf.defect_fingerprint === "string" && vf.defect_fingerprint.trim()) voiceKeys.add(`fp:${vf.defect_fingerprint.trim().toLowerCase()}`);
+  }
+  if (voiceKeys.size === 0) return;
+  for (const tf of targetFindings) {
+    if (tf._voice_class !== "step9") continue;
+    if (typeof tf.raised_by !== "string" || normalizeVoiceClass(tf.raised_by) !== vc) continue;
+    const tk = keyOf(tf).toLowerCase();
+    const rc = typeof tf.root_cause_id === "string" ? tf.root_cause_id.trim().toLowerCase() : "";
+    const fp = typeof tf.fingerprint === "string" ? tf.fingerprint.trim().toLowerCase() : "";
+    const dfp = typeof tf.defect_fingerprint === "string" && tf.defect_fingerprint.trim() ? `fp:${tf.defect_fingerprint.trim().toLowerCase()}` : "";
+    if ((tk && voiceKeys.has(tk)) || (rc && voiceKeys.has(rc)) || (fp && voiceKeys.has(fp)) || (dfp && voiceKeys.has(dfp))) {
+      tf._voice_class = vc;
+    }
+  }
 }
 
 export interface LocalStopMatchLike extends PermanentStopLike {
@@ -236,22 +262,27 @@ export function isLegacyReasonlessCapStopReconciled(
   if (entry.explicit_human_stop === true) return false;
   const raw = typeof entry.reason === "string" ? entry.reason.trim() : "";
   if (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw)) return false;
+  const passes = entry.review_loop?.passes ?? entry.review_loop?.rounds ?? entry.rounds ?? 0;
+  if (passes > 2) return false;
   if (localStops.some((s) => isHardPermanentStopLock(s))) return false;
   const isGenuineReversibleCap = (s: LocalStopMatchLike): boolean => {
     if (s.source !== "cap-refusal" && s.reversible_opt_out !== true) return false;
     if (!isTransientOrReversibleStop(s)) return false;
     if (s.reversible_opt_out === true) return true;
-    return typeof s.reason === "string" && REVERSIBLE_TWO_ROUND_CAP_RE.test(s.reason);
+    return typeof s.reason === "string" && REVERSIBLE_TWO_ROUND_CAP_RE.test(sanitizeStopReason(s.reason));
   };
   const reversibleCaps = localStops.filter(isGenuineReversibleCap);
   if (reversibleCaps.length === 0) return false;
   const eHead = typeof entry.head === "string" ? entry.head.toLowerCase() : "";
   const eTree = typeof entry.tree === "string" ? entry.tree.toLowerCase() : "";
   const eRun = typeof entry.run === "string" ? entry.run : "";
-  const matches = (x: { head?: string; tree?: string; run?: string }): boolean =>
-    (Boolean(eHead) && typeof x.head === "string" && x.head.toLowerCase() === eHead)
-    || (Boolean(eTree) && typeof x.tree === "string" && x.tree.toLowerCase() === eTree)
-    || (Boolean(eRun) && typeof x.run === "string" && x.run === eRun);
+  const matches = (x: { head?: string; tree?: string; run?: string }): boolean => {
+    const xHead = typeof x.head === "string" ? x.head.toLowerCase() : "";
+    const xTree = typeof x.tree === "string" ? x.tree.toLowerCase() : "";
+    if (eHead && xHead) return eHead === xHead && (!eTree || !xTree || eTree === xTree);
+    if (eTree && xTree) return eTree === xTree;
+    return Boolean(eRun && typeof x.run === "string" && x.run === eRun);
+  };
   return reversibleCaps.some(matches);
 }
 

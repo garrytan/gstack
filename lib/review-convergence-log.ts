@@ -256,7 +256,8 @@ export function scanAuthoritativeReviewLog(
     const skill = typeof parsed.skill === "string" ? parsed.skill.trim() : "";
     const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
     const isShipVia = parsed.via === "ship";
-    const isLegacyNullVia = !isShipVia && (parsed.via === null || parsed.via === undefined) && skill === "review" && parsed.completed !== false
+    const isLegacyNullVia = !isShipVia && skill === "review" && parsed.completed !== false
+      && (parsed.via === null || (parsed.via === undefined && (!isPlainObj(parsed.review_binding) || typeof parsed.findings === "number")))
       && (parsed.completed === true || (typeof parsed.findings === "number" && Number.isInteger(parsed.findings) && parsed.findings >= 0) || ["clean", "passed", "issues_found"].includes(rawStatus));
     if (!isShipVia && !isLegacyNullVia) continue;
     if (skill !== "review" && !VOICE_SKILLS.has(skill)) continue;
@@ -316,7 +317,7 @@ export function scanAuthoritativeReviewLog(
       const keyHasFix = isChangedFix || Boolean(opts?.fixKeys?.has(k1));
       const keyHasRo = Boolean(opts?.readOnlyKeys?.has(k1) || (bindingState === "changed" && startWtree && opts?.readOnlyKeys?.has(`${head}:${startWtree}`)));
       const readOnly = explicitRo !== null ? explicitRo : (bindingState === "changed" ? false : (keyHasRo && !keyHasFix));
-      const legacyPreUpgrade = Boolean((isLegacyNullVia || typeof parsed.findings === "number") && (!binding || typeof parsed.findings === "number"));
+      const legacyPreUpgrade = Boolean(isLegacyNullVia || typeof parsed.findings === "number");
       const completedVoices = new Set<string>(["step9", ...(Array.isArray(parsed.review_roles_completed) ? parsed.review_roles_completed.map(normalizeVoiceClass) : [])]);
       const entry: ScannedReviewRound = { pass: passNum ?? 0, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: pinStep9FindingsVoiceClass(resolved.findings) };
       if (isShipVia) {
@@ -464,7 +465,7 @@ function mapLogFindingsForRound(
       if (seenIds.has(rcId) || prevInfo.aliases.some((a) => seenIds.has(a))) continue;
       if (allowedImplicitFiles !== null) {
         const exact = prevInfo.pathExact;
-        if (exact === "legacy-preupgrade") { if (allowedImplicitFiles.size === 0) continue; }
+        if (exact === "legacy-preupgrade") { if (Boolean(scanned.rangeBase) || scanned.reviewScope === "diff-plus-blocking" || allowedImplicitFiles.size === 0) continue; }
         else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
       mapped.push({

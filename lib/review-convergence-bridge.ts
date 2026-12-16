@@ -237,6 +237,10 @@ export function evaluateStatelessContinuationPolicy(
   if (envCost >= DEFAULT_MAX_CUMULATIVE_COST_USD) {
     return { allowed: false, step: "stop", reason: `cumulative objective cost ($${envCost.toFixed(2)}) reached ceiling ($${DEFAULT_MAX_CUMULATIVE_COST_USD.toFixed(2)})`, policy };
   }
+  const elapsedPolicy = resolveElapsedCapPolicy(env, null);
+  if (!elapsedPolicy.ok) {
+    return { allowed: false, step: "stop", reason: `invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting convergence continuation (${elapsedPolicy.reason})`, policy };
+  }
   return {
     allowed: true,
     step: "full",

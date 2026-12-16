@@ -131,7 +131,7 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: true }>(
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean }>(
   file: string,
   branch: string,
   slug: string,
@@ -155,7 +155,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
     ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
-    ...(parsed.external_prior_hard_stop_locked === true ? { external_prior_hard_stop_locked: true } : {}),
+    ...(typeof parsed.external_prior_hard_stop_locked === 'boolean' ? { external_prior_hard_stop_locked: parsed.external_prior_hard_stop_locked } : {}),
   } as unknown as T;
 }
 
@@ -203,7 +203,8 @@ function resolveRowFindingsIfDerived(
 ): { row: Record<string, any>; failed: boolean } {
   const needs = row.status_source === 'derived'
     || (row.findings_file !== undefined && row.findings_file !== null)
-    || (row.findings_sha256 !== undefined && row.findings_sha256 !== null);
+    || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)
+    || typeof row.findings === 'number';
   if (!needs || !findingsCtx) return { row, failed: false };
   const res = resolveAuthoritativeRowFindings(row, findingsCtx.stateRoot, findingsCtx.cwd);
   if (!res.ok) return { row, failed: true };
@@ -322,7 +323,9 @@ export function readShipReviewRows(
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.event === 'start') continue;
     const isShipVia = r.via === 'ship';
     const rawStatus0 = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
-    const isLegacyNullVia = !isShipVia && (r.via === null || r.via === undefined) && r.skill === 'review' && r.completed !== false
+    const hasBindingObj = Boolean(r.review_binding && typeof r.review_binding === 'object' && !Array.isArray(r.review_binding));
+    const isLegacyNullVia = !isShipVia && r.skill === 'review' && r.completed !== false
+      && (r.via === null || (r.via === undefined && (!hasBindingObj || typeof r.findings === 'number')))
       && (r.completed === true || (typeof r.findings === 'number' && Number.isInteger(r.findings) && r.findings >= 0) || ['clean', 'passed', 'issues_found'].includes(rawStatus0));
     if (!isShipVia && !isLegacyNullVia) continue;
     const commit = rowCommitKey(r);

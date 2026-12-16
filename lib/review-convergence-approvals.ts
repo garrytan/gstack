@@ -9,7 +9,7 @@ import { deriveReviewStatus } from "./headless-artifacts";
 import { stampGateFindings } from "./review-evidence";
 import { isVerifiedOutsideDeferred } from "./review-outside-defer";
 import { isGstackActor } from "./ruled-notes";
-import { voiceClassFromLogRow } from "./review-convergence-voices";
+import { promoteCorroboratedStep9VoiceFindings, voiceClassFromLogRow } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
 import type { CaptainRoundAuthorization, Evidence, FindingSeverity as Severity, ReproducerType } from "./review-convergence-types";
@@ -435,7 +435,7 @@ export function verifyR4ApprovalMirror(
 
 const MAX_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
 const DERIVED_CHECK_KEYS = ["status", "issues_found", "findings_open", "unresolved", "critical_gaps", "findings_total"] as const;
-const NUMERIC_COUNT_KEYS = ["issues_found", "findings_open", "unresolved", "critical", "critical_gaps", "informational", "findings_total", "blocking_count"] as const;
+const NUMERIC_COUNT_KEYS = ["issues_found", "issues_open", "findings_open", "findings_fixed", "unresolved", "critical", "critical_gaps", "informational", "findings_total", "blocking_count"] as const;
 const VALID_REPRO_TYPES = new Set<ReproducerType>(["failing_regression_test", "deterministic_command", "trace_or_diff_proof", "none"]);
 const GATE_STAMP_KINDS = new Set(["unattended", "spawned", "headless"]);
 
@@ -540,7 +540,7 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     const vc = voiceClassFromLogRow(v);
     for (const target of hits) {
       (target.completedVoices ??= new Set(["step9"])).add(vc);
-      if (v.findings) target.findings.push(...v.findings.map((f) => ({ ...f, _voice_class: vc })));
+      if (v.findings) { promoteCorroboratedStep9VoiceFindings(target.findings, v.findings, vc, canonicalRootCauseKey); target.findings.push(...v.findings.map((f) => ({ ...f, _voice_class: vc }))); }
       if (v.scopeDriftDetected) target.scopeDriftDetected = true;
       if (v.riskEscalationDetected) target.riskEscalationDetected = true;
     }
@@ -663,12 +663,12 @@ export function resolveAuthoritativeRowFindings(
     const stLow = typeof row.status === "string" ? row.status.trim().toLowerCase() : "";
     const gateLow = typeof row.gate === "string" ? row.gate.trim().toLowerCase() : "";
     const critClaim = Math.max(Number(row.critical ?? 0), Number(row.critical_gaps ?? 0));
-    const claimedMinOpen = Math.max(critClaim, Number(row.findings_open ?? 0), Number(row.unresolved ?? 0), Number(row.blocking_count ?? 0));
-    const hasBlockingClaim = claimedMinOpen > 0 || Number(row.issues_found ?? 0) > 0 || Number(row.issues_open ?? 0) > 0 || Number(row.findings_total ?? 0) > 0;
-    const isCleanScalar = !hasBlockingClaim && (stLow === "clean" || stLow === "passed" || (stLow === "completed" && (gateLow === "passed" || row.converged === true)));
-    if (isCleanScalar) return { ok: true, findings: [] };
+    const claimedMinOpen = Math.max(critClaim, Number(row.findings_open ?? 0), Number(row.issues_open ?? 0), Number(row.unresolved ?? 0), Number(row.blocking_count ?? 0));
     const fixed = typeof row.findings_fixed === "number" && Number.isInteger(row.findings_fixed) && row.findings_fixed >= 0 ? Math.min(row.findings_fixed, row.findings) : 0;
     const openCount = row.findings - fixed;
+    const hasBlockingClaim = claimedMinOpen > 0 || Number(row.issues_found ?? 0) > 0 || Number(row.findings_total ?? 0) > 0;
+    const isCleanScalar = !hasBlockingClaim && (stLow === "clean" || stLow === "passed" || (stLow === "completed" && (gateLow === "passed" || row.converged === true)));
+    if (isCleanScalar) return { ok: true, findings: [] };
     if (row.via !== "ship" && (row.skill === undefined || row.skill === "review") && openCount > 0 && openCount >= claimedMinOpen && critClaim <= openCount) return { ok: true, findings: Array.from({ length: openCount }, (_, i) => ({ finding_id: `legacy-preupgrade-${i + 1}`, root_cause_id: `legacy-preupgrade-finding-${i + 1}`, path: "legacy-preupgrade", severity: i < critClaim ? "critical" : "high", blocking: true, status: "open", action: "open", _legacy_scalar: true, summary: `legacy pre-upgrade blocking finding #${i + 1}` })) };
   } else if (row.findings !== undefined) {
     if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
