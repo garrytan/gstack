@@ -1294,6 +1294,12 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     fs.symlinkSync('../.env', path.join(repo, 'src/link.txt'));
     const baseRow: FindingRow = { schema_version: 1, run: 'r1', phase: 'eng', voice: 'outside', id: 'O1', model: 'openai/gpt-5.4', severity: 'High', title: 'Leak', disposition: 'open' };
     expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/link.txt:1', quote: 'SECRET_VAL=top-secret-fixture-val' } }, repo)).toBe(false);
+    fs.mkdirSync(path.join(repo, 'secrets'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'secrets/prod.json'), '{"key":"fake-prod-val-0001"}\n');
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'secrets/prod.json:1', quote: 'fake-prod-val-0001' } }, repo)).toBe(false);
+    fs.mkdirSync(path.join(repo, 'credentials'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'credentials/gcp.json'), '{"proj":"fake-gcp-val-0002"}\n');
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'credentials/gcp.json:1', quote: 'fake-gcp-val-0002' } }, repo)).toBe(false);
 
     const secretQuote = 'Never mention ProjectZephyrSecretCodename in external materials';
     const planText = `# Feature plan\n\n### Owner's words\n- "${secretQuote}" (Owner, 2026-12-16) -> does it\n\n## Goal\nCleanly update label copy in src/ui.ts.\n\n## Implementation plan\nUpdate button text in src/ui.ts.\n\n## Review record\n`;
@@ -1357,6 +1363,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       'Unrelated to frontend, this change edits src/billing/stripe.ts.',
       'This PR does not touch UI and will drop table users.',
       'This PR excludes frontend files and only modifies src/auth/login.ts.',
+      'Do not touch the login page, modifies the auth check in src/session.ts.',
     ]) {
       const sr = classifySizeRisk({ planText: text });
       expect(sr.size_risk, text).toBe('high_risk_irreversible');
@@ -1366,6 +1373,38 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(classifyAmbition({ planText: '## Goal\nDo not rethink the storage layer.' }).ambition).not.toBe('ambitious');
     expect(classifyAmbition({ planText: '## Goal\nNo moonshot or 10x rewrite here.' }).ambition).not.toBe('ambitious');
     expect(classifyAmbition({ planText: '## Goal\nNever reimagine the API; avoid moonshot ideas.' }).ambition).not.toBe('ambitious');
+    expect(classifyAmbition({ planText: '## Goal\nIt is not a patch but a moonshot for the engine.' }).ambition).toBe('ambitious');
+    expect(classifyAmbition({ planText: '## Goal\nAvoid the bloat and rethink the storage layer.' }).ambition).toBe('ambitious');
+
+    // End-to-end attachCrossfireConsensus: mid-run GSTACK_OFFLINE on standard plan -> disabled + warning; docs-only CEO -> single_seat
+    const dMid = mk('s6-mid-offline-docs');
+    const pStd = path.join(dMid, 'std-plan.md');
+    fs.writeFileSync(pStd, '# Standard service refactor\n\n## Implementation plan\n' + 'Refactor module pipeline and error handling across src/a.ts, src/b.ts, src/c.ts, src/d.ts.\n'.repeat(25) + '\n## Review record\n');
+    const outMid = path.join(dMid, 'run-mid');
+    expect(autoplan(['next', '--out', outMid, '--plan', pStd, '--no-ui', '--full', '--crossfire', 'auto'], { env: isoEnv() }).status).toBe(0);
+    for (const [seat, model] of [['native', 'anthropic/claude-opus-5-5'], ['outside', 'openai/gpt-5.4']] as const) {
+      const pf = path.join(outMid, `ceo-${seat}-prompt.md`);
+      const rf = resultOf(outMid, 'ceo', seat);
+      fs.writeFileSync(rf, makeReviewMd(promptInputSha(pf), []));
+      expect(autoplan(['submit', '--out', outMid, '--phase', 'ceo', '--seat', seat, '--result', rf, '--model', model, '--attempt', readRun(outMid).phases.ceo[seat].attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    }
+    expect(autoplan(['next', '--out', outMid], { env: isoEnv({ GSTACK_OFFLINE: '1' }) }).status).toBe(0);
+    const pMidEng = path.join(outMid, 'eng-native-prompt.md');
+    const rMidEng = resultOf(outMid, 'eng', 'native');
+    fs.writeFileSync(rMidEng, makeReviewMd(promptInputSha(pMidEng), []));
+    expect(autoplan(['submit', '--out', outMid, '--phase', 'eng', '--seat', 'native', '--result', rMidEng, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outMid).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv({ GSTACK_OFFLINE: '1' }) }).status).toBe(0);
+    expect(readRun(outMid).phases.eng.crossfire_coverage.status).toBe('disabled');
+    expect(readRun(outMid).phases.eng.crossfire_coverage.warning).toBeTruthy();
+
+    const pDoc = path.join(dMid, 'docs-plan.md');
+    fs.writeFileSync(pDoc, '# Docs update\n\n## Implementation plan\nUpdate docs/guide.md with examples.\n\n## Review record\n');
+    const outDoc = path.join(dMid, 'run-doc');
+    expect(autoplan(['next', '--out', outDoc, '--plan', pDoc, '--no-ui', '--full', '--crossfire', 'auto'], { env: isoEnv() }).status).toBe(0);
+    const pDocCeo = path.join(outDoc, 'ceo-native-prompt.md');
+    const rDocCeo = resultOf(outDoc, 'ceo', 'native');
+    fs.writeFileSync(rDocCeo, makeReviewMd(promptInputSha(pDocCeo), []));
+    expect(autoplan(['submit', '--out', outDoc, '--phase', 'ceo', '--seat', 'native', '--result', rDocCeo, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outDoc).phases.ceo.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outDoc).phases.ceo.crossfire_coverage.status).toBe('single_seat');
 
     // Mid-run GSTACK_OFFLINE on standard plan reports disabled coverage with explicit warning, never Full 1/2
     const stdPlan = planCrossfire({ planText: '## Implementation plan\n' + 'A'.repeat(3000), mode: 'auto', outsideEnabled: true, offline: false });

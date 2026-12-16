@@ -229,13 +229,13 @@ const COMMA_BOUNDED_EXCL_RE = /\b(?:without\s+(?:touching|modifying|changing|aff
 const AMBITION_NEG_RE = /\b(?:no|not|never|zero|non-|avoid(?:s|ing)?|without|do\s+not|don['’]t|doesn['’]t|does\s+not)\s+(?:[a-z0-9_./-]+\s+){0,5}$/i;
 const NO_CHANGE_BEFORE_RE = /\b(?:no|zero)\s+(?:[a-z0-9_./-]+\s+){0,2}$/i;
 const NO_CHANGE_AFTER_RE = /^\s+(?:[a-z0-9_./-]+\s+){0,2}(?:changes?|edits?|modifications?|updates?|impact|touching)\b/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:add|create|update|modify|change|run|call|write|delete|drop|remove|export|rotate|migrate|ship|build|implement|enable|send|charge|bill|touch|edit|fix|refactor)(?:s|es|ed|ing)?\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:add|create|update|change|run|call|write|delete|drop|remove|export|rotate|migrate|ship|build|implement|enable|send|charge|bill|touch|edit|fix|refactor)(?:s|es|ed|ing)?)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
 function isNegatedMatch(text: string, index: number, matchLen = 0, localNegation = false): boolean {
   const before = text.slice(Math.max(0, index - 100), index);
   const clause = before.split(/(?:[;!?\n]|\.(?=\s|$))/).at(-1) ?? before;
-  if (localNegation && AMBITION_NEG_RE.test(clause)) return true;
+  if (localNegation) { const am = AMBITION_NEG_RE.exec(clause); if (am && !/\b(?:but|however|except|though|although|yet|instead|and)\b/i.test(am[0])) return true; }
   if (NO_CHANGE_BEFORE_RE.test(clause) && NO_CHANGE_AFTER_RE.test(text.slice(index + matchLen, index + matchLen + 45))) return true;
   const neg = SCOPE_EXCLUSION_RE.exec(clause);
   if (!neg) return false;
@@ -610,7 +610,7 @@ export function crossfirePromptBlock(plan: CrossfirePlan, seat: SeatId, totalSea
 // ---------------------------------------------------------------------------
 // 5. Verified-Evidence Check & N-Seat Union-Find Reconciliation
 // ---------------------------------------------------------------------------
-const SECRET_PATH_RE = /(?:^|\/)(?:\.env(?:\..+)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[^/]*(?:secret|credential|private[_-]?key)[^/]*|[^/]+\.(?:pem|key|p12|pfx))$/i;
+const SECRET_PATH_RE = /(?:^|\/)(?:(?:\.env(?:\..+)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx))$|[^/]*(?:secret|credential|private[_-]?key)[^/]*(?:\/|$))/i;
 const isSecretPath = (p: string) => SECRET_PATH_RE.test(p.replace(/\\/g, '/'));
 
 function safeRealpathInside(cwd: string, relFile: string): { abs: string; rel: string } | null {
