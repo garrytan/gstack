@@ -1,5 +1,8 @@
 import { bucketClass, parseChecks, runCiGate, type CiGateResult, type GhRunner } from '../ci-gate';
 import { headCheckRows } from '../ci-head-checks';
+import type { ShipReceipt } from '../headless-artifacts';
+import type { ShipPolicy } from '../ship-policy';
+import { reviewPolicy } from '../ship-policy-review';
 
 export type GateCheckRow = { name: string; bucket: string; link: string };
 export type AuditedGateResult = CiGateResult & { headGreen?: boolean; rawChecks?: GateCheckRow[] };
@@ -152,6 +155,90 @@ export function classifyCollaboratorPermission(
   if (raw === 'read') return { permission: 'READ', authority: 'insufficient' };
   if (raw === 'none') return { permission: 'NONE', authority: 'insufficient' };
   return null;
+}
+
+const TARGETED_FAIL_CLOSED_ERRORS = new Set([
+  'error:scope_error',
+  'error:numstat_failed',
+  'error:consumer_scan_failed',
+  'error:gate_scan_unavailable',
+]);
+const RISK_REASON_RE = /^risk:(money|auth|secret)(?:\b|$)/;
+
+export function verifyUnfetchedReceiptDepth(
+  receipt: ShipReceipt,
+  rowHead: string,
+  policy: ShipPolicy | null | undefined,
+): string[] {
+  const problems: string[] = [];
+  if (receipt.gstack_version && !receipt.review_depth) {
+    problems.push('Run /gstack-ship: receipt records gstack_version without review_depth');
+  }
+  const rd = receipt.review_depth;
+  if (!rd) return problems;
+  if (!['light', 'standard', 'full', 'platform'].includes(rd.depth)) {
+    problems.push('Run /gstack-ship: receipt has invalid review_depth');
+  }
+  const scanHead = typeof rd.gate_scan?.head === 'string' ? rd.gate_scan.head.toLowerCase() : '';
+  if (!/^[0-9a-f]{40,64}$/.test(scanHead) || scanHead !== rowHead.toLowerCase()) {
+    problems.push('Run /gstack-ship: gate scan head does not match PR head');
+  }
+  if (rd.gate_scan?.tagged === null) {
+    problems.push('Run /gstack-ship: receipt gate scan is unavailable');
+  } else if (typeof rd.gate_scan?.tagged !== 'number' || !Number.isInteger(rd.gate_scan.tagged) || rd.gate_scan.tagged < 0) {
+    problems.push('Run /gstack-ship: receipt gate scan count is invalid');
+  }
+  const reasons = Array.isArray(rd.reasons) ? rd.reasons.map(String) : [];
+  const hasDepthError = reasons.some(r => r.startsWith('error:'));
+  const hasTargetedError = reasons.some(r => TARGETED_FAIL_CLOSED_ERRORS.has(r));
+  const riskList = Array.isArray(rd.risk) ? rd.risk.map(String) : [];
+  const hasRisk = riskList.length > 0 || reasons.some(r => r.startsWith('risk:'));
+  const gateTagged = typeof rd.gate_scan?.tagged === 'number' && Number.isInteger(rd.gate_scan.tagged) && rd.gate_scan.tagged > 0 ? rd.gate_scan.tagged : 0;
+  const requiresFull = rd.class === 'gate' || hasRisk || gateTagged > 0 || hasDepthError;
+  if (requiresFull && rd.depth !== 'full') {
+    problems.push('Run /gstack-ship: receipt review_depth is below required full depth');
+  }
+  if (rd.depth === 'platform') {
+    const pol = reviewPolicy(policy);
+    const pr = rd.platform_review;
+    const fits = (rd.class === 'docs' || rd.class === 'tests') && rd.runtime_lines === 0 && !requiresFull;
+    if (pol.platform !== 'on' || !fits || !pr || !pr.id || pr.head?.toLowerCase() !== rowHead.toLowerCase()) {
+      problems.push('Run /gstack-ship: platform review depth is invalid for this head or base policy');
+    }
+  }
+  const rt = receipt.review_targeted;
+  const impliedTargeted = new Set<string>();
+  if (hasTargetedError) {
+    for (const cls of ['money', 'gate', 'auth', 'secret']) impliedTargeted.add(cls);
+  }
+  if (gateTagged > 0) impliedTargeted.add('gate');
+  const detectedField = (rd as { detected?: unknown }).detected;
+  if (Array.isArray(detectedField)) {
+    for (const r of detectedField) {
+      const s = String(r);
+      if (s === 'money' || s === 'auth' || s === 'secret') impliedTargeted.add(s);
+    }
+  } else {
+    for (const r of riskList) {
+      if (r === 'money' || r === 'auth' || r === 'secret') impliedTargeted.add(r);
+    }
+    for (const reason of reasons) {
+      const m = RISK_REASON_RE.exec(reason);
+      if (m) impliedTargeted.add(m[1]!);
+    }
+  }
+  if (rt && rt.status !== 'done') {
+    problems.push('Run /gstack-ship: targeted review in receipt is not done');
+  } else if (impliedTargeted.size > 0) {
+    const covered = new Set(rt?.status === 'done' ? rt.classes : []);
+    for (const cls of impliedTargeted) {
+      if (!covered.has(cls as any)) {
+        problems.push(`Run /gstack-ship: receipt omits required targeted review class ${cls}`);
+        break;
+      }
+    }
+  }
+  return problems;
 }
 
 export function graphArgs(query: string, variables: Record<string, unknown>) {

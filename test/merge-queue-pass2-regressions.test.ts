@@ -11,6 +11,7 @@ import { evaluateCheckSuites } from '../lib/merge-queue/check-suites';
 import { inventory } from '../lib/merge-queue/inventory';
 import { noteBlobSha, readyHandoffEventsAsync, repoKeysFor, resolveNotesSource } from '../lib/merge-queue/notes';
 import { Failure, GitHub, gitRaw, mapConcurrent, runConcurrentPair, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
+import { verifyUnfetchedReceiptDepth } from '../lib/merge-queue/provider-helpers';
 import { DEFAULT_POLICY } from '../lib/ship-policy';
 import { orderReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { gitEnv } from './helpers/git-env';
@@ -1058,5 +1059,67 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     } catch (e) { rlErr = e; }
     expect(rlErr).toBeInstanceOf(Failure);
     expect((rlErr as Failure).code).toBe('MQ_RATE_LIMIT');
+  });
+
+  test('Pass-2 review fixes: verifyUnfetchedReceiptDepth enforces risk:auth/money/secret, declared vs detected risk, gate_scan.tagged>0 vs class:gate, classifier errors, depthFor parity, and platformFits', () => {
+    const baseRd = (over: Record<string, unknown> = {}) => ({
+      depth: 'full', class: 'code', runtime_lines: 10, rules: 'r', base: A, registry: A,
+      gate_scan: { tagged: 0, head: B }, reasons: ['runtime=10'], risk: [], mode: 'lean', ...over,
+    });
+    const mkReceipt = (over: Record<string, unknown> = {}) => orderReceipt({
+      schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+      review_depth: baseRd(), ...over,
+    } as any);
+
+    // 1. risk:auth (both via rd.risk and reasons without trailing space) requires targeted auth
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ reasons: ['risk:auth', 'runtime=10'], risk: ['auth'] }),
+    }), B, DEFAULT_POLICY).some(p => p.includes('required targeted review class auth'))).toBe(true);
+
+    // 2. --declare-risk sets risk:['auth'], declared:['auth'], detected:[] -> must NOT falsely require targeted auth
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ reasons: ['risk:auth', 'runtime=10'], risk: ['auth'], declared: ['auth'], detected: [] }),
+    }), B, DEFAULT_POLICY)).toEqual([]);
+
+    // 3. class:'gate' with gate_scan.tagged === 0 must NOT require targeted 'gate'
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ class: 'gate', gate_scan: { tagged: 0, head: B }, reasons: ['gate-class', 'runtime=10'] }),
+    }), B, DEFAULT_POLICY)).toEqual([]);
+
+    // 4. class:'gate' with gate_scan.tagged === 1 without review_targeted MUST block
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ class: 'gate', gate_scan: { tagged: 1, head: B }, reasons: ['gate-class', 'runtime=10'] }),
+    }), B, DEFAULT_POLICY).some(p => p.includes('required targeted review class gate'))).toBe(true);
+
+    // 5. Classifier error in rd.reasons (error:scope_error) forces all four targeted classes
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ reasons: ['error:scope_error', 'runtime=10'] }),
+      review_targeted: { status: 'done', classes: ['gate'] },
+    }), B, DEFAULT_POLICY).some(p => p.includes('required targeted review class'))).toBe(true);
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ reasons: ['error:scope_error', 'runtime=10'] }),
+      review_targeted: { status: 'done', classes: ['money', 'gate', 'auth', 'secret'] },
+    }), B, DEFAULT_POLICY)).toEqual([]);
+
+    // 6. depthFor parity: light/standard depth rejected whenever class==='gate', risk non-empty, gate_scan.tagged>0, or error:*
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ depth: 'light', class: 'gate', reasons: ['gate-class', 'runtime=10'] }),
+    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ depth: 'standard', risk: ['auth'], reasons: ['risk:auth', 'runtime=10'] }),
+      review_targeted: { status: 'done', classes: ['auth'] },
+    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ depth: 'light', reasons: ['error:binary_code_path', 'runtime=10'] }),
+    }), B, DEFAULT_POLICY).some(p => p.includes('below required full depth'))).toBe(true);
+
+    // 7. platform depth requires review.platform==='on', docs/tests class, runtime_lines===0, no risk/gate/errors, and matching platform_review
+    const platformOn = { ...DEFAULT_POLICY, review: { ...DEFAULT_POLICY.review, platform: 'on' as const } };
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ depth: 'platform', class: 'code', runtime_lines: 5, platform_review: { id: 'r1', head: B } }),
+    }), B, platformOn).some(p => p.includes('platform review depth is invalid'))).toBe(true);
+    expect(verifyUnfetchedReceiptDepth(mkReceipt({
+      review_depth: baseRd({ depth: 'platform', class: 'docs', runtime_lines: 0, reasons: ['runtime=0'], platform_review: { id: 'r1', head: B } }),
+    }), B, platformOn)).toEqual([]);
   });
 });
