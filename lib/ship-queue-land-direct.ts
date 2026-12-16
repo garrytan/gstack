@@ -37,7 +37,7 @@ import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt, type VerifiedEmergencyBinding } from './ship-receipt-depth';
 import { gateAcceptance } from './gate-dispositions';
 import { extractReceipt } from './ship-receipt';
-import { appendEmergencyAudit, assertSafeEmergencyMergeArgs, consumeEmergencyNonce, formatEmergencyShipLine, isEmergencyAuditRecorded, receiptEmergencyShip, resolveHostedRepo, verifyEmergencyApproval } from './emergency-ship';
+import { appendEmergencyAudit, assertSafeEmergencyMergeArgs, consumeEmergencyNonce, formatEmergencyShipLine, isEmergencyAuditRecorded, receiptEmergencyShip, resolveHostedRepo, verifyEmergencyApproval, verifyResumedEmergencyBlock } from './emergency-ship';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
 interface DirectPr { state: string; baseRefName?: string; headRefName: string; headRefOid: string; isCrossRepository: boolean; body: string; title?: string; mergeable?: string; mergeStateStatus?: string; mergeCommit?: { oid: string } | null }
@@ -185,7 +185,7 @@ function havePin(root: string, pr: string, pin: string, branch?: string): boolea
 }
 
 /** The merge commit's tree is the pin merged onto the merge commit's first parent: GitHub merged exactly the pin. A read that fails is "cannot verify", never a mismatch. */
-function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, merge: string, lines: string[], run: string, now: Date, stamped?: string | 'pin-parent', merged: { checks: string[]; on?: string; allow?: boolean; hold?: (reason: string | null) => boolean } = { checks: [] }): StepOutput {
+function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, merge: string, lines: string[], run: string, now: Date, stamped?: string | 'pin-parent', merged: { checks: string[]; on?: string; allow?: boolean; hold?: (reason: string | null) => boolean; pinnedBase?: string } = { checks: [] }): StepOutput {
   const cannot = (why: string): StepOutput => ({ ok: false, run, lines, failure: { code: 'QUEUE_NOT_READY', message: `#${pr} merged as ${merge.slice(0, 12)}, but land cannot verify it: ${why}`, fix: `fix the read named, then rerun gstack-ship-queue land --pr ${pr} --pin ${pin}; it goes straight to the tree check` } });
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return cannot(`git fetch origin ${ctx.base} failed`);
   if (!havePin(root, pr, pin)) return cannot(`the pin ${pin.slice(0, 12)} is not in this clone and refs/pull/${pr}/head did not fetch it`);
@@ -193,6 +193,9 @@ function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, m
   if (stampedOn !== undefined && !isSha(stampedOn)) return cannot(`cannot read the parent of the release pin ${pin.slice(0, 12)}, the ${ctx.base} commit it was stamped on`);
   if (!git(root, ['merge-base', '--is-ancestor', merge, `origin/${ctx.base}`]).ok) return { ok: false, run, lines, failure: { code: 'QUEUE_LAND_UNVERIFIED', message: `the merge commit ${merge.slice(0, 12)} is not on origin/${ctx.base}` } };
   const parent = git(root, ['rev-parse', `${merge}^1`]).out;
+  if (merged.pinnedBase && parent !== merged.pinnedBase) {
+    return { ok: false, run, lines, failure: { code: 'QUEUE_LAND_UNVERIFIED', message: `EMERGENCY_HEAD_MISMATCH: merged onto ${parent.slice(0, 12)}, not pinned base_sha ${merged.pinnedBase.slice(0, 12)}` } };
+  }
   if (!stampedOn && parent !== merged.on && !git(root, ['merge-base', '--is-ancestor', parent, pin]).ok) {
     const onto = `#${pr} merged as ${merge.slice(0, 12)} onto ${parent.slice(0, 12)}, which the pin ${pin.slice(0, 12)} does not contain`;
     const unverified = (why: string): StepOutput => ({ ok: false, run, lines, failure: { code: 'QUEUE_LAND_UNVERIFIED', message: `${onto}, so the checks at the pin never ran on the tree that landed, and ${why}`, fix: `run the free checks on origin/${ctx.base} at ${merge.slice(0, 12)} now; if one is red, fix forward or revert #${pr}, and report it to the Captain` } });
@@ -352,11 +355,13 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     }
     lines.push(`#${o.pr} is already merged as ${info.mergeCommit!.oid.slice(0, 12)}; checking the tree`);
     if (o.dryRun) return { ok: true, run, lines: [...lines, 'DRY-RUN: nothing verified (a rerun without --dry-run runs the tree check and writes the land note)'] };
-    const out = verifyMerge(ctx, root, o.pr, o.pin, info.mergeCommit!.oid, lines, run, now(), RELEASE_BRANCH.test(info.headRefName) ? 'pin-parent' : undefined, { checks: mergedChecksFor(root, policy.land, `origin/${ctx.base}`, o.pin), allow: o.allowRepoCommands });
-    const recEm = receiptEmergencyShip(extractReceipt(info.body ?? '').receipt);
-    if (recEm && !isEmergencyAuditRecorded(root, process.env, 'landed', recEm.approval_id, info.mergeCommit!.oid, info.headRefName)) {
-      const audited = appendEmergencyAudit(root, process.env, 'landed', recEm, { branch: info.headRefName, merge_sha: info.mergeCommit!.oid, verify_ok: out.ok, now: now() });
-      out.lines.push(audited.ok ? formatEmergencyShipLine(recEm, 'landed') : `EMERGENCY_SHIP: warn audit write failed: ${audited.error}`);
+    const rawRecEm = receiptEmergencyShip(extractReceipt(info.body ?? '').receipt);
+    const resumedEm = verifyResumedEmergencyBlock(root, process.env, rawRecEm, info.headRefName);
+    let out = verifyMerge(ctx, root, o.pr, o.pin, info.mergeCommit!.oid, lines, run, now(), RELEASE_BRANCH.test(info.headRefName) ? 'pin-parent' : undefined, { checks: mergedChecksFor(root, policy.land, `origin/${ctx.base}`, o.pin), allow: o.allowRepoCommands, ...(resumedEm ? { pinnedBase: resumedEm.pin.base_sha } : {}) });
+    if (resumedEm && !isEmergencyAuditRecorded(root, process.env, 'landed', resumedEm.receiptBlock.approval_id, info.mergeCommit!.oid, info.headRefName, out.ok)) {
+      const audited = appendEmergencyAudit(root, process.env, 'landed', resumedEm.receiptBlock, { branch: info.headRefName, merge_sha: info.mergeCommit!.oid, verify_ok: out.ok, now: now(), idempotent: true });
+      if (audited.ok) out.lines.push(formatEmergencyShipLine(resumedEm.receiptBlock, 'landed'));
+      else out = { ok: false, run, lines: [...out.lines, `EMERGENCY_SHIP: audit write failed: ${audited.error}`], failure: out.failure ?? { code: 'QUEUE_NOT_READY', message: `EMERGENCY_AUDIT_FAILED: ${audited.error}` } };
     }
     if (changedCheckouts.has(root)) return { ...out, lines: [...out.lines, unlock] };
     const left = readLock(root, remote);
@@ -518,17 +523,13 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     }
     if (!isSha(merge) && m.ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge accepted #${o.pr}, but GitHub does not show it merged yet; nothing is verified`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} in a minute; once GitHub shows the merge it goes straight to the tree check` });
     if (!isSha(merge)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge refused: ${(m.err ?? m.out).trim().slice(0, 200) || 'the PR is not merged'}`, fix: `read the refusal; rerun land --pr ${o.pr} --pin ${o.pin} once it is fixed` });
-    const verified = verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, hold: held && (reason => held!.hold(reason)) });
+    const verified = verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, hold: held && (reason => held!.hold(reason)), ...(emergency ? { pinnedBase: emergency.pin.base_sha } : {}) });
     if (emergency) {
-      const mergeParent = git(root, ['rev-parse', '--verify', '--quiet', `${merge!}^1^{commit}`]).out;
-      const parentOk = mergeParent === emergency.pin.base_sha;
-      const finalOk = verified.ok && parentOk;
-      const audited = appendEmergencyAudit(root, process.env, 'landed', emergency.receiptBlock, { branch: info.headRefName, merge_sha: merge!, verify_ok: finalOk, now: now() });
-      const auditLine = audited.ok ? formatEmergencyShipLine(emergency.receiptBlock, 'landed') : `EMERGENCY_SHIP: warn audit write failed: ${audited.error}`;
-      if (!parentOk && verified.ok) {
-        return { ok: false, run, lines: [...verified.lines, auditLine], failure: { code: 'QUEUE_LAND_UNVERIFIED', message: `EMERGENCY_HEAD_MISMATCH: merged onto ${mergeParent.slice(0, 12)}, not pinned base_sha ${emergency.pin.base_sha.slice(0, 12)}` } };
+      const audited = appendEmergencyAudit(root, process.env, 'landed', emergency.receiptBlock, { branch: info.headRefName, merge_sha: merge!, verify_ok: verified.ok, now: now() });
+      if (!audited.ok) {
+        return { ok: false, run, lines: [...verified.lines, `EMERGENCY_SHIP: audit write failed: ${audited.error}`], failure: verified.failure ?? { code: 'QUEUE_NOT_READY', message: `EMERGENCY_AUDIT_FAILED: ${audited.error}` } };
       }
-      return { ...verified, lines: [...verified.lines, auditLine] };
+      return { ...verified, lines: [...verified.lines, formatEmergencyShipLine(emergency.receiptBlock, 'landed')] };
     }
     return verified;
   };

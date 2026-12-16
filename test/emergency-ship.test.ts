@@ -29,6 +29,8 @@ import {
 } from '../lib/emergency-ship';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { promptHash } from '../lib/review-brief-check';
+import { appendEvent, collect, recordJudgment, recordSent } from '../lib/review-ledger';
 
 setDefaultTimeout(90_000);
 
@@ -1078,7 +1080,7 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     expect(wrNdUnreviewed.err).toContain('EMERGENCY_SCOPE_FORBIDDEN');
     // Synthetic unreviewed non_depth_skip receipt refused on accept_land (QUEUE_RECEIPT_DEPTH_RAISED), reject_without_opt_in (EMERGENCY_AUTH_INVALID), expire (EMERGENCY_EXPIRED), and replay (EMERGENCY_NONCE_USED)
     const ndBlock = JSON.parse(recNd.out).emergency_ship;
-    const synthNdBody = 'Non-depth skip.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 111, head: nd.head, base: 'main', gstack_version: '1.112.0.0', emergency_ship: ndBlock } as any);
+    const synthNdBody = 'Non-depth skip.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 111, head: nd.head, head_tree: nd.tree, base: 'main', gstack_version: '1.112.0.0', emergency_ship: ndBlock } as any);
     const ndBindUnreviewed = bindShippedReceipt(fx.repo.work, 'origin/main', synthNdBody, '111', [nd.head], false, { acceptEmergencyApproval: idNd, repo: REPO, branch: bNonDepth, env: fx.env });
     expect(ndBindUnreviewed.ok).toBe(false);
     if (!ndBindUnreviewed.ok) expect(ndBindUnreviewed.code).toBe('QUEUE_RECEIPT_DEPTH_RAISED');
@@ -1101,7 +1103,7 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     expect(recFl.status, recFl.err).toBe(0);
     const idFl = JSON.parse(recFl.out).added[0] as string;
     const flBlock = JSON.parse(recFl.out).emergency_ship;
-    const flNoTargetedBody = 'Floor.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 112, head: fl.head, base: 'main', gstack_version: '1.112.0.0', emergency_ship: flBlock } as any);
+    const flNoTargetedBody = 'Floor.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 112, head: fl.head, head_tree: fl.tree, base: 'main', gstack_version: '1.112.0.0', emergency_ship: flBlock } as any);
     const flMissingTargeted = bindShippedReceipt(fx.repo.work, 'origin/main', flNoTargetedBody, '112', [fl.head], false, { acceptEmergencyApproval: idFl, repo: REPO, branch: bFloor, env: fx.env });
     expect(flMissingTargeted.ok).toBe(false);
     if (!flMissingTargeted.ok) expect(flMissingTargeted.message).toContain('EMERGENCY_TARGETED_REQUIRED');
@@ -1113,7 +1115,7 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     if (!flExpired.ok) expect(flExpired.code).toBe('EMERGENCY_EXPIRED');
     // With valid targeted pass recorded on receipt -> accept_land passes and replay fails EMERGENCY_NONCE_USED
     const flWithTargetedBody = 'Floor.\n\n' + renderReceiptBlock({
-      schema_version: 1, pr: 112, head: fl.head, base: 'main', gstack_version: '1.112.0.0',
+      schema_version: 1, pr: 112, head: fl.head, head_tree: fl.tree, base: 'main', gstack_version: '1.112.0.0',
       review_targeted: { classes: ['auth'], rules: 'test', brief_sha: 'a'.repeat(64), product_patch_id: 'none', status: 'done', findings: 0, raised_by: 'test' },
       emergency_ship: flBlock,
     } as any);
@@ -1146,5 +1148,258 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     expect(ovReplay.status).not.toBe(0);
     expect(ovReplay.err).toContain('EMERGENCY_NONCE_USED');
     expect(isNonceConsumed(fx.repo.work, fx.env, JSON.parse(fs.readFileSync(JSON.parse(recOv.out).file, 'utf8').trim()).emergency_ship.nonce, bOv)).toBe(true);
+  });
+
+  test('Pass-2 Round-3 hardening: local-only trust (#11), legacy receipt block (#1), rounds/dirty/amend/B7 (#2), resume/base/audit (#3), review evidence/live runs (#4), review_exclude (#5), isGatePath (#6), push/merge args (#7), audit-before-write/issued_at (#8), non_depth_skip accept_land (#9)', () => {
+    // #6: Canonical isGatePath + transitive runtime deps + no whitespace trimming bypass
+    for (const p of [
+      'lib/pregate/checks/secrets.ts', 'lib/gate-diff/tags.ts', 'lib/ship-policy-keys.ts',
+      'lib/review-eligibility.ts', 'lib/spawn-sync.ts', 'lib/bin-context.ts', 'lib/result-codes.ts',
+      'bin/gstack-pregate', 'bin/gstack-gate-diff', 'package.json', 'bun.lock', 'sub/.github/workflows/ci.yml',
+      'src/app.ts ', ' src/app.ts',
+    ]) {
+      expect(isForbiddenEmergencyPath(p)).toBe(true);
+    }
+
+    // #7: Colon delete/retarget refspecs, --all/--tags/--force*, and positional merge args
+    for (const bad of [
+      ['push', 'origin', ':main'], ['push', 'origin', 'HEAD:main'], ['push', 'origin', 'HEAD:+feat'],
+      ['push', '--all', 'origin'], ['push', '--tags', 'origin'], ['push', '--force-w', 'origin', 'feat'],
+    ]) {
+      expect(validateEmergencyPushArgs(bad).ok).toBe(false);
+    }
+    const pin40 = 'b'.repeat(40);
+    expect(assertSafeEmergencyMergeArgs(['pr', 'merge', '1', '--merge', '--match-head-commit', pin40, '--body', '--squash'], '1', pin40).ok).toBe(false);
+    expect(assertSafeEmergencyMergeArgs(['pr', 'merge', '1', '--squash', '--match-head-commit', pin40, '--subject', 'Fix', '--body', '--admin'], '1', pin40).ok).toBe(true);
+
+    // #11 (Option A): Shared Drive mirror forgery is rejected fail-closed (local-only verification)
+    const fx = setupFx();
+    const mirrorRoot = path.join(fx.repo.root, 'drive-mirror');
+    fs.mkdirSync(mirrorRoot, { recursive: true });
+    const mirrorEnv = { ...fx.env, GSTACK_APPROVALS_MIRROR: '1', GSTACK_APPROVALS_DIR: mirrorRoot };
+    const bForge = 'fix/r3-mirror-forge';
+    const fg = makePrBranch(fx, '201', bForge, { 'src/r3-forge.ts': 'export const fg = 1;\n', 'changelog.d/r3-fg.md': '- fg\n' });
+    const attackerState = path.join(fx.repo.root, 'attacker-state');
+    fs.mkdirSync(attackerState, { recursive: true });
+    fs.writeFileSync(path.join(attackerState, 'emergency-ship-owners.json'), JSON.stringify({ owner_user_ids: [OWNER_ID] }));
+    const mintedAttacker = mintApproval(
+      { ...fx, env: { ...fx.env, GSTACK_STATE_ROOT: attackerState, GSTACK_APPROVALS_MIRROR: '0' } },
+      { pr: '201', head: fg.head, tree: fg.tree, base: fg.base, branch: bForge, paths: 'src/r3-forge.ts,changelog.d/r3-fg.md', skipGates: 'review_depth' },
+    );
+    expect(mintedAttacker.status, mintedAttacker.err).toBe(0);
+    const forgedId = JSON.parse(mintedAttacker.out).added[0] as string;
+    const forgedFile = JSON.parse(mintedAttacker.out).file as string;
+    const forgedLine = fs.readFileSync(forgedFile, 'utf8');
+    const slug = branchRoundsPath(fx.repo.work, mirrorEnv, bForge).slug;
+    const plantedMirrorFile = path.join(mirrorRoot, slug, 'emergency-ship-approvals', path.basename(forgedFile));
+    fs.mkdirSync(path.dirname(plantedMirrorFile), { recursive: true });
+    fs.writeFileSync(plantedMirrorFile, forgedLine);
+    const forgedVerify = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: forgedId, pr: '201', head: fg.head, baseRef: 'origin/main', branch: bForge, repo: REPO, env: mirrorEnv });
+    expect(forgedVerify.ok).toBe(false);
+    if (!forgedVerify.ok) expect(forgedVerify.code).toBe('EMERGENCY_AUTH_INVALID');
+    const listForged = runBin(fx.repo, 'gstack-approvals', ['emergency-ships', '--branch', bForge], mirrorEnv);
+    expect(listForged.out).toContain('EMERGENCY_SHIPS: none');
+    expect(emergencySafePush(fx.repo.work, 'origin', ':main').ok).toBe(false);
+    expect(emergencySafePush(fx.repo.work, 'origin', 'HEAD:main').ok).toBe(false);
+
+    // #1: Legacy receipt exemption (omitting gstack_version, review_depth, review_targeted, head_tree) MUST NOT bypass targeted or depth
+    const bLeg = 'fix/r3-legacy-bypass';
+    const lg = makePrBranch(fx, '202', bLeg, { 'lib/auth-r3.ts': 'export const r3Auth = () => true;\n', 'changelog.d/r3-leg.md': '- leg\n' });
+    const recLg = mintApproval(fx, { pr: '202', head: lg.head, tree: lg.tree, base: lg.base, branch: bLeg, paths: 'lib/auth-r3.ts,changelog.d/r3-leg.md', skipGates: 'docs-audit', allowSkipTargetedRisk: false });
+    expect(recLg.status, recLg.err).toBe(0);
+    const idLg = JSON.parse(recLg.out).added[0] as string;
+    const blkLg = JSON.parse(recLg.out).emergency_ship;
+    const legacyBody = 'Legacy bypass.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 202, head: lg.head, base: 'main', emergency_ship: blkLg } as any);
+    const bindLeg = bindShippedReceipt(fx.repo.work, 'origin/main', legacyBody, '202', [lg.head], false, { acceptEmergencyApproval: idLg, repo: REPO, branch: bLeg, env: fx.env });
+    expect(bindLeg.ok).toBe(false);
+
+    // #2: BranchRoundStop.unresolved_blockers, rounds[].blocking_open, corrupt JSON, dirty-tree clean row, amend/rebase, auto-fixed, B7 findings_file
+    const bCrit = 'fix/r3-crit';
+    const cr = makePrBranch(fx, '203', bCrit, { 'src/r3-crit.ts': 'export const c = 1;\n', 'changelog.d/r3-crit.md': '- crit\n' });
+    const { reviewLog: crLog, file: crRounds } = branchRoundsPath(fx.repo.work, fx.env, bCrit);
+    fs.mkdirSync(path.dirname(crRounds), { recursive: true });
+    fs.writeFileSync(crRounds, JSON.stringify({
+      v: 1, branch: bCrit, slug, updated_at: new Date().toISOString(), rounds: [],
+      stops: [{ at: new Date().toISOString(), head: cr.head, tree: cr.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/r3-crit.ts:1:security'], evidence_paths: [], source: 'stop' }],
+    }));
+    expect(findOpenCriticalFindings(fx.repo.work, cr.head, cr.base, fx.env, { branch: bCrit }).length).toBeGreaterThan(0);
+    fs.writeFileSync(crRounds, JSON.stringify({
+      v: 1, branch: bCrit, slug, updated_at: new Date().toISOString(), stops: [],
+      rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', head: cr.head, tree: cr.tree, started_at: new Date().toISOString(), status: 'issues_found', blocking_open: ['src/r3-crit.ts:1:sec'], evidence_paths: [] }],
+    }));
+    expect(findOpenCriticalFindings(fx.repo.work, cr.head, cr.base, fx.env, { branch: bCrit }).length).toBeGreaterThan(0);
+    fs.writeFileSync(crRounds, '{corrupt json');
+    expect(findOpenCriticalFindings(fx.repo.work, cr.head, cr.base, fx.env, { branch: bCrit }).length).toBeGreaterThan(0);
+    fs.rmSync(crRounds, { force: true });
+    fs.writeFileSync(crLog, [
+      JSON.stringify({ skill: 'review', commit: cr.head, status: 'issues_found', critical: 1, findings: [{ fingerprint: 'src/r3-crit.ts:1:sec', severity: 'CRITICAL', action: 'open' }] }),
+      JSON.stringify({ skill: 'review', commit: cr.head, status: 'clean', critical: 0, issues_found: 0, findings: [], completed: true, converged: true, dirty: true, review_binding: { state: 'verified', start_wtree: '0'.repeat(40), end_wtree: '0'.repeat(40) } }),
+    ].join('\n') + '\n');
+    expect(findOpenCriticalFindings(fx.repo.work, cr.head, cr.base, fx.env, { branch: bCrit }).length).toBeGreaterThan(0);
+    fs.writeFileSync(crLog, JSON.stringify({ skill: 'review', commit: cr.head, status: 'clean', critical: 0, issues_found: 0, findings: [{ fingerprint: 'src/r3-crit.ts:1:sec', severity: 'CRITICAL', action: 'auto-fixed' }] }) + '\n');
+    expect(findOpenCriticalFindings(fx.repo.work, cr.head, cr.base, fx.env, { branch: bCrit })).toEqual([]);
+    fs.writeFileSync(crLog, JSON.stringify({ skill: 'review', commit: cr.head, status: 'issues_found', critical: 1, findings: [{ fingerprint: 'src/r3-crit.ts:1:sec', severity: 'CRITICAL', action: 'open' }] }) + '\n');
+    fx.repo.git('commit', '--amend', '--no-edit', '--date=2026-12-16T05:00:00Z');
+    const amendedHead = fx.repo.git('rev-parse', 'HEAD');
+    expect(amendedHead).not.toBe(cr.head);
+    expect(findOpenCriticalFindings(fx.repo.work, amendedHead, cr.base, fx.env, { branch: bCrit }).length).toBeGreaterThan(0);
+    const ffile = path.join(fx.repo.root, 'b7-findings.json');
+    fs.writeFileSync(ffile, '[]');
+    fs.writeFileSync(crLog, JSON.stringify({ skill: 'review', commit: amendedHead, status: 'issues_open', findings_total: 1, findings_open: 1, critical_gaps: 0, findings_file: ffile }) + '\n');
+    expect(findOpenCriticalFindings(fx.repo.work, amendedHead, cr.base, fx.env, { branch: bCrit }).length).toBeGreaterThan(0);
+    fs.rmSync(crLog, { force: true });
+
+    // #8: Audit-before-write (no orphaned live approval when audit target is unwritable/symlink) + post-dated issued_at
+    const bAud = 'fix/r3-audit-fail';
+    const au = makePrBranch(fx, '204', bAud, { 'src/r3-aud.ts': 'export const a = 1;\n', 'changelog.d/r3-aud.md': '- aud\n' });
+    const localAudit = path.join(fx.stateRoot, 'projects', slug, 'emergency-ship-audit.jsonl');
+    fs.mkdirSync(path.dirname(localAudit), { recursive: true });
+    fs.rmSync(localAudit, { force: true });
+    fs.symlinkSync('/tmp/nonexistent-audit-target', localAudit);
+    const badMint = mintApproval(fx, { pr: '204', head: au.head, tree: au.tree, base: au.base, branch: bAud, paths: 'src/r3-aud.ts,changelog.d/r3-aud.md', skipGates: 'review_depth' });
+    expect(badMint.status).not.toBe(0);
+    const activeAfterFail = runBin(fx.repo, 'gstack-approvals', ['emergency-ships', '--branch', bAud], fx.env);
+    expect(activeAfterFail.out).toContain('EMERGENCY_SHIPS: none');
+    fs.rmSync(localAudit, { force: true });
+    // Post-dated issued_at (+10 days) rejected fail-closed
+    const postMint = mintApproval(fx, { pr: '204', head: au.head, tree: au.tree, base: au.base, branch: bAud, paths: 'src/r3-aud.ts,changelog.d/r3-aud.md', skipGates: 'review_depth' });
+    expect(postMint.status, postMint.err).toBe(0);
+    const postId = JSON.parse(postMint.out).added[0] as string;
+    const pastNow = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    const postCheck = verifyEmergencyApproval({ cwd: fx.repo.work, approvalId: postId, pr: '204', head: au.head, baseRef: 'origin/main', branch: bAud, repo: REPO, env: fx.env, now: pastNow });
+    expect(postCheck.ok).toBe(false);
+
+    // #4: Inline --review-stages with bound:[] + zero-pass --review-loop refused on non_depth_skip; live PR stop blocks write
+    const bEv = 'fix/r3-evidence';
+    const evb = makePrBranch(fx, '205', bEv, { 'src/r3-ev.ts': 'export const e = 1;\n', 'changelog.d/r3-ev.md': '- ev\n' });
+    const recEv = mintApproval(fx, { pr: '205', head: evb.head, tree: evb.tree, base: evb.base, branch: bEv, paths: 'src/r3-ev.ts,changelog.d/r3-ev.md', skipGates: 'outside-voice' });
+    expect(recEv.status, recEv.err).toBe(0);
+    const idEv = JSON.parse(recEv.out).added[0] as string;
+    const bodyEv = path.join(fx.repo.root, 'body-205.md');
+    fs.writeFileSync(bodyEv, 'Ev test.\n');
+    const fakeStages = JSON.stringify({ tree: evb.tree, workdir_clean: true, review_complete: true, complete: true, bound: [], incomplete: [], stale: [], stages: [], unblock: [] });
+    const spoofEv = runBin(fx.repo, 'gstack-ship-receipt', [
+      'write', '--pr', '205', '--base', 'main', '--body', bodyEv, '--emergency-approval', idEv,
+      '--review-loop', JSON.stringify({ passes: 0, blocking_found: 0, deferred: 0 }),
+      '--review-stages', fakeStages,
+    ], fx.env);
+    expect(spoofEv.status).not.toBe(0);
+    const bLive = 'fix/r3-live-stop';
+    const lv = makePrBranch(fx, '206', bLive, { 'src/r3-lv.ts': 'export const l = 1;\n', 'changelog.d/r3-lv.md': '- lv\n' });
+    const recLv = mintApproval(fx, { pr: '206', head: lv.head, tree: lv.tree, base: lv.base, branch: bLive, paths: 'src/r3-lv.ts,changelog.d/r3-lv.md', skipGates: 'review_depth' });
+    expect(recLv.status, recLv.err).toBe(0);
+    const idLv = JSON.parse(recLv.out).added[0] as string;
+    fx.writeShim(d => {
+      d.prs['206'].body = 'Live stop.\n\n<!-- gstack:agent-notes -->\n<details><summary>notes</summary>\n\n```gstack-receipt-runs\n' + JSON.stringify({ head: lv.head, tree: lv.tree, mark: 'stop', review_loop: { passes: 2, blocking_found: 3, deferred: 0 } }) + '\n```\n</details>\n';
+    });
+    const bodyLv = path.join(fx.repo.root, 'body-206.md');
+    fs.writeFileSync(bodyLv, 'Clean local body.\n');
+    const writeWithLiveStop = writeEmergencyReceipt(fx, '206', idLv, bodyLv);
+    expect(writeWithLiveStop.status).not.toBe(0);
+    expect(writeWithLiveStop.err).toContain('EMERGENCY_OPEN_CRITICAL');
+
+    // #5: review_exclude_paths matched file does NOT deadlock verify --pin / land --pin when review_depth is skipped
+    const fxEx = setupFx({ policy: { ...POLICY, review_exclude_paths: ['dist/bundle.html'] } });
+    const bEx = 'fix/r3-exclude-ok';
+    const ex = makePrBranch(fxEx, '207', bEx, { 'dist/bundle.html': '<h1>ok</h1>\n', 'src/r3-ex.ts': 'export const x = 1;\n', 'changelog.d/r3-ex.md': '- ex\n' });
+    const recEx = mintApproval(fxEx, { pr: '207', head: ex.head, tree: ex.tree, base: ex.base, branch: bEx, paths: 'dist/bundle.html,src/r3-ex.ts,changelog.d/r3-ex.md', skipGates: 'review_depth' });
+    expect(recEx.status, recEx.err).toBe(0);
+    const idEx = JSON.parse(recEx.out).added[0] as string;
+    const bodyEx = path.join(fxEx.repo.root, 'body-207.md');
+    fs.writeFileSync(bodyEx, 'Exclude test.\n');
+    expect(writeEmergencyReceipt(fxEx, '207', idEx, bodyEx).status).toBe(0);
+    fxEx.writeShim(d => { d.prs['207'].body = fs.readFileSync(bodyEx, 'utf8'); });
+    const verEx = runBin(fxEx.repo, 'gstack-ship-queue', ['verify', '--pr', '207', '--pin', ex.head, '--base', 'main', '--accept-emergency-approval', idEx], fxEx.env);
+    expect(verEx.status, verEx.err).toBe(0);
+    const landEx = landEmergency(fxEx, '207', ex.head, idEx);
+    expect(landEx.status, landEx.err).toBe(0);
+
+    // #3: Post-merge resume ignores malformed/forged PR-body emergency_ship without crashing or poisoning audit
+    const bMal = 'fix/r3-malformed-resume';
+    const ml = makePrBranch(fx, '208', bMal, { 'src/r3-ml.ts': 'export const m = 1;\n', 'changelog.d/r3-ml.md': '- ml\n' });
+    const mergeTreeMl = fx.repo.git('merge-tree', '--write-tree', ml.base, ml.head).split('\n')[0];
+    const sqMl = fx.repo.git('commit-tree', mergeTreeMl, '-p', ml.base, '-m', 'merged #208');
+    fx.repo.git('push', '-q', 'origin', sqMl + ':refs/heads/main');
+    const malformedBody = 'Malformed.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 208, head: ml.head, base: 'main', emergency_ship: { approval_id: 'a-deadbeef0000' } } as any);
+    fx.writeShim(d => { d.prs['208'].state = 'MERGED'; d.prs['208'].mergeSha = sqMl; d.prs['208'].body = malformedBody; });
+    const resMal = landEmergency(fx, '208', ml.head);
+    expect(resMal.status, resMal.err).toBe(0);
+    const auditText = fs.existsSync(localAudit) ? fs.readFileSync(localAudit, 'utf8') : '';
+    expect(auditText).not.toContain('a-deadbeef0000');
+
+    // #9: State-matrix cell non_depth_skip x accept_land end-to-end with verified review_depth
+    const bNdOk = 'fix/r3-non-depth-ok';
+    const ndOk = makePrBranch(fx, '209', bNdOk, { 'src/r3-nd.ts': 'export const ndOk = 1;\n', 'changelog.d/r3-nd.md': '- nd\n' });
+    const recNdOk = mintApproval(fx, { pr: '209', head: ndOk.head, tree: ndOk.tree, base: ndOk.base, branch: bNdOk, paths: 'src/r3-nd.ts,changelog.d/r3-nd.md', skipGates: 'outside-voice' });
+    expect(recNdOk.status, recNdOk.err).toBe(0);
+    const idNdOk = JSON.parse(recNdOk.out).added[0] as string;
+    const ledgerFile = path.join(fx.repo.root, 'r3-ledger.jsonl');
+    const briefFile = path.join(fx.repo.root, 'r3-brief.md');
+    const outFile = path.join(fx.repo.root, 'r3-out.txt');
+    const mergedFile = path.join(fx.repo.root, 'r3-merged.jsonl');
+    const judgedFile = path.join(fx.repo.root, 'r3-judged.jsonl');
+    const treeTag = ndOk.tree + ' ' + fs.realpathSync(fx.repo.work);
+    const briefTxt = 'Review brief\n';
+    const outTxt = 'REVIEWED_TREE: ' + treeTag + '\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n';
+    fs.writeFileSync(briefFile, briefTxt);
+    fs.writeFileSync(outFile, outTxt);
+    fs.writeFileSync(mergedFile, '');
+    fs.writeFileSync(judgedFile, '');
+    appendEvent(ledgerFile, { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', file: briefFile, sha256: promptHash(briefTxt), tree: treeTag });
+    recordSent(ledgerFile, 'specialist-batched', briefTxt);
+    collect(ledgerFile, 'specialist-batched', outTxt, mergedFile, outFile, undefined, { expected: treeTag, reported: treeTag, ok: true, moved: false });
+    recordJudgment(ledgerFile, [], [], judgedFile, mergedFile);
+    const bodyNdOk = path.join(fx.repo.root, 'body-209.md');
+    fs.writeFileSync(bodyNdOk, 'Non-depth reviewed fix.\n');
+    const writeNdOk = runBin(fx.repo, 'gstack-ship-receipt', [
+      'write', '--pr', '209', '--base', 'main', '--body', bodyNdOk, '--emergency-approval', idNdOk,
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0 }),
+      '--ledger', ledgerFile,
+    ], fx.env);
+    expect(writeNdOk.status, writeNdOk.err).toBe(0);
+    const parsedNdRec = extractReceipt(fs.readFileSync(bodyNdOk, 'utf8')).receipt;
+    expect(parsedNdRec?.review_depth?.depth).toBeDefined();
+    fx.writeShim(d => { d.prs['209'].body = fs.readFileSync(bodyNdOk, 'utf8'); });
+    const landNdOk = landEmergency(fx, '209', ndOk.head, idNdOk);
+    expect(landNdOk.status, landNdOk.err).toBe(0);
+    expect(landEmergency(fx, '209', ndOk.head, idNdOk).status).not.toBe(0);
+
+    // #3 + #8 bonus: drifted-parent resume refuses QUEUE_LAND_UNVERIFIED, and mirror audit backfill repairs mirror without duplicating local
+    const bDrift = 'fix/r3-drift-resume';
+    const dr = makePrBranch(fx, '210', bDrift, { 'src/r3-dr.ts': 'export const dr = 1;\n', 'changelog.d/r3-dr.md': '- dr\n' });
+    const recDr = mintApproval({ ...fx, env: mirrorEnv }, { pr: '210', head: dr.head, tree: dr.tree, base: dr.base, branch: bDrift, paths: 'src/r3-dr.ts,changelog.d/r3-dr.md', skipGates: 'review_depth' });
+    expect(recDr.status, recDr.err).toBe(0);
+    const idDr = JSON.parse(recDr.out).added[0] as string;
+    const bodyDr = path.join(fx.repo.root, 'body-210.md');
+    fs.writeFileSync(bodyDr, 'Drift test.\n');
+    expect(writeEmergencyReceipt({ ...fx, env: mirrorEnv }, '210', idDr, bodyDr).status).toBe(0);
+    // Advance main by 1 commit, then merge PR 210 onto that drifted main -> resume MUST refuse QUEUE_LAND_UNVERIFIED
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+    fs.writeFileSync(path.join(fx.repo.work, 'drift-other.txt'), 'other\n');
+    fx.repo.git('add', 'drift-other.txt');
+    fx.repo.git('commit', '-q', '-m', 'other commit on main');
+    const driftedBase = fx.repo.git('rev-parse', 'HEAD');
+    const drTree = fx.repo.git('merge-tree', '--write-tree', driftedBase, dr.head).split('\n')[0];
+    const sqDr = fx.repo.git('commit-tree', drTree, '-p', driftedBase, '-m', 'drifted squash #210');
+    fx.repo.git('push', '-q', 'origin', sqDr + ':refs/heads/main');
+    fx.repo.git('checkout', '-q', bDrift);
+    fx.writeShim(d => { d.prs['210'].state = 'MERGED'; d.prs['210'].mergeSha = sqDr; d.prs['210'].body = fs.readFileSync(bodyDr, 'utf8'); });
+    const resDr = landEmergency({ ...fx, env: mirrorEnv }, '210', dr.head);
+    expect(resDr.status).not.toBe(0);
+    expect(resDr.err).toContain('QUEUE_LAND_UNVERIFIED');
+    // Mirror audit backfill: strip mirror audit landed line for #209, rerun resume on #209 -> repairs mirror without duplicating local
+    const mirrorAudit = path.join(mirrorRoot, slug, 'emergency-ship-audit', 'audit.jsonl');
+    const localBefore = fs.existsSync(localAudit) ? fs.readFileSync(localAudit, 'utf8').trim().split('\n').filter(l => l.includes(idNdOk) && l.includes('"landed"')).length : 0;
+    expect(localBefore).toBe(1);
+    if (fs.existsSync(mirrorAudit)) {
+      const strippedMirror = fs.readFileSync(mirrorAudit, 'utf8').split('\n').filter(l => !(l.includes(idNdOk) && l.includes('"landed"'))).join('\n');
+      fs.writeFileSync(mirrorAudit, strippedMirror);
+    }
+    const backfillRes = landEmergency({ ...fx, env: mirrorEnv }, '209', ndOk.head);
+    expect(backfillRes.status, backfillRes.err).toBe(0);
+    const localAfter = fs.readFileSync(localAudit, 'utf8').trim().split('\n').filter(l => l.includes(idNdOk) && l.includes('"landed"')).length;
+    const mirrorAfter = fs.readFileSync(mirrorAudit, 'utf8').trim().split('\n').filter(l => l.includes(idNdOk) && l.includes('"landed"')).length;
+    expect(localAfter).toBe(1);
+    expect(mirrorAfter).toBe(1);
   });
 });
