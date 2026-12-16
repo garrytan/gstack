@@ -47,3 +47,30 @@ jobs:
         env:
           GSTACK_REQUIRE_CODEX: "1"
         run: bun test test/codex-hooks-real-codex.test.ts
+
+  trusted-windows-codex:
+    name: Trusted GStack hooks on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install native Windows Codex CLI
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'gstack-codex'
+          npm.cmd install --prefix $prefix --no-audit --no-fund @openai/codex@0.177.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Bun cannot pass the test's quoted arguments through the npm .cmd shim.
+          $bin = Join-Path $prefix 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+      - name: Exercise the three trusted hooks in one session
+        env:
+          GSTACK_REQUIRE_CODEX: "1"
+        run: |
+          if ((codex.exe --version) -ne 'codex-cli 0.177.4') { throw 'Expected native Codex CLI 0.177.4' }
+          bun test test/codex-hooks-real-codex.test.ts -t 'one fresh Windows Codex session'
