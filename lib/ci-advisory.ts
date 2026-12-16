@@ -6,17 +6,17 @@
  * Fail-closed invariants:
  * - Ruleset required checks, security/supply-chain workflows, and bot checks
  *   stay blocking.
- * - build-image stays blocking whenever it runs, fails, or has not yet
- *   registered in an in-progress pull_request evals.yml run (sole PR gate for
+ * - build-image stays blocking whenever it runs, fails, is pending, or is
+ *   absent from a pull_request evals.yml run (sole PR gate for
  *   .github/docker/Dockerfile.ci, bun.lock, and patches/**).
  * - Tier-1 paid evals.yml runs (every workflow_dispatch train/screen/bisect/
  *   dispatch run, and any pull_request run where a paid eval job is active or
  *   non-skipped) stay blocking.
  * - Only pull_request runs of .github/workflows/evals.yml whose latest attempt
  *   ran jobs with positive pr-summary evidence (non-skipped screen-summary,
- *   zero active/non-skipped paid eval jobs, and workflow completed or
- *   build-image already registered) classify their wrapper and skipped no-op
- *   jobs as advisory.
+ *   registered build-image, zero active/non-skipped paid eval jobs, and no
+ *   unexplained workflow-level failure) classify their wrapper jobs as
+ *   advisory.
  */
 
 export interface AdvisoryCheck {
@@ -33,6 +33,7 @@ export interface AdvisoryEntry {
 
 const LEARNING_OBSERVER_RE = /^Trunk Dynamic CI \(learning only(?:, [^)]+)?\)$/i;
 const EVALS_WORKFLOW_PATH_RE = /(?:^|\/)\.github\/workflows\/evals\.yml$/;
+const PASSING_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
 
 const EVALS_PAID_GATE_JOBS = [
   'plan-slices',
@@ -59,6 +60,9 @@ const suiteIdOf = (r: Record<string, unknown>): string =>
 const isSkipped = (r: Record<string, unknown>): boolean =>
   r.status === 'completed' && String(r.conclusion ?? '') === 'skipped';
 
+const isPassingCompleted = (r: Record<string, unknown>): boolean =>
+  r.status === 'completed' && PASSING_CONCLUSIONS.has(String(r.conclusion ?? ''));
+
 const runCompletedAt = (r: Record<string, unknown>): number =>
   typeof r.completed_at === 'string' ? Date.parse(r.completed_at) : NaN;
 
@@ -82,9 +86,8 @@ function isPaidEvalGateJob(name: string): boolean {
 /**
  * Identify pull_request-only evals.yml suites with zero non-skipped paid jobs
  * (prNoPaidEvalsSuites) and their ordinary pr-summary subset
- * (ordinaryPrEvalSuites, requiring non-skipped screen-summary and either
- * workflow completion or registered build-image so in-progress runs never
- * bypass build-image before it registers).
+ * (ordinaryPrEvalSuites, unconditionally requiring a registered build-image
+ * check run, non-skipped screen-summary, and no unexplained workflow failure).
  */
 function classifyPrEvalSuites(
   candidates: Array<Record<string, unknown>>,
@@ -93,14 +96,16 @@ function classifyPrEvalSuites(
 ): { ordinaryPrEvalSuites: Set<string>; prNoPaidEvalsSuites: Set<string> } {
   const evalsPrSuites = new Set<string>();
   const nonOrdinarySuites = new Set<string>();
-  const incompleteSuites = new Set<string>();
+  const failedWorkflowSuites = new Set<string>();
   for (const w of workflowRuns) {
     const suite = String(w.check_suite_id ?? '');
     if (!suite) continue;
     const isPrEvals = EVALS_WORKFLOW_PATH_RE.test(String(w.path ?? '')) && String(w.event ?? '') === 'pull_request';
     if (isPrEvals) {
       evalsPrSuites.add(suite);
-      if (String(w.status ?? '') !== 'completed') incompleteSuites.add(suite);
+      if (w.status === 'completed' && !PASSING_CONCLUSIONS.has(String(w.conclusion ?? ''))) {
+        failedWorkflowSuites.add(suite);
+      }
     } else {
       nonOrdinarySuites.add(suite);
     }
@@ -123,25 +128,35 @@ function classifyPrEvalSuites(
     prNoPaidEvalsSuites.add(suite);
     if (latestSuites && !latestSuites.has(suite)) continue;
     const hasPrSummary = runs.some(r => String(r.name ?? '') === 'screen-summary' && !isSkipped(r));
-    if (!hasPrSummary) continue;
-    const buildImageAccounted = !incompleteSuites.has(suite) || runs.some(r => String(r.name ?? '') === 'build-image');
-    if (buildImageAccounted) ordinaryPrEvalSuites.add(suite);
+    const buildImageRuns = runs.filter(r => String(r.name ?? '') === 'build-image');
+    if (!hasPrSummary || buildImageRuns.length === 0) continue;
+    if (failedWorkflowSuites.has(suite)) {
+      const buildImageRan = buildImageRuns.some(r => !isSkipped(r));
+      const hasExplainingFailure = runs.some(
+        r => (EVALS_PR_WRAPPER_JOBS.has(String(r.name ?? '')) || String(r.name ?? '') === 'build-image')
+          && r.status === 'completed'
+          && !PASSING_CONCLUSIONS.has(String(r.conclusion ?? '')),
+      );
+      if (!buildImageRan || !hasExplainingFailure) continue;
+    }
+    ordinaryPrEvalSuites.add(suite);
   }
   return { ordinaryPrEvalSuites, prNoPaidEvalsSuites };
 }
 
 /**
- * Partition raw check-run candidates before latestRunPerName so ordinary-PR
- * advisory wrappers and skipped no-op paid jobs cannot overwrite earlier
- * Tier-1 workflow_dispatch evals.yml runs on the same commit, while still
- * allowing a newer passing ordinary-PR evals.yml wrapper to supersede an
- * earlier failed or cancelled wrapper from a pull_request-only non-paid suite.
+ * Partition check runs before latestRunPerName so learning-only observers,
+ * ordinary-PR eval wrappers, and skipped/non-failing pull_request-only eval
+ * no-ops cannot overwrite earlier Tier-1 workflow_dispatch failures or hide
+ * earlier failed attempts, while still letting a strictly newer passing
+ * ordinary-PR wrapper supersede an earlier failed/cancelled pull_request-only
+ * wrapper.
  */
 export function partitionAdvisoryChecks(
   candidates: Array<Record<string, unknown>>,
   workflowRuns: Array<Record<string, unknown>>,
   latestSuites?: Set<string>,
-): { gating: Array<Record<string, unknown>>; advisory: AdvisoryEntry[] } {
+): { gating: Array<Record<string, unknown>>; advisory: AdvisoryEntry[]; ordinaryPrEvalSuites: Set<string> } {
   const { ordinaryPrEvalSuites, prNoPaidEvalsSuites } = classifyPrEvalSuites(candidates, workflowRuns, latestSuites);
   const newestPassingWrapper = new Map<string, { rank: number; id: number }>();
   for (const r of candidates) {
@@ -173,8 +188,8 @@ export function partitionAdvisoryChecks(
       continue;
     }
 
-    if (suite && ordinaryPrEvalSuites.has(suite)) {
-      if (EVALS_PR_WRAPPER_JOBS.has(name)) {
+    if (suite && prNoPaidEvalsSuites.has(suite)) {
+      if (ordinaryPrEvalSuites.has(suite) && EVALS_PR_WRAPPER_JOBS.has(name)) {
         advisory.push({ run: r, check: { name, status, conclusion, reason: 'ordinary-pr eval wrapper' } });
         continue;
       }
@@ -182,20 +197,23 @@ export function partitionAdvisoryChecks(
         advisory.push({ run: r, check: { name, status, conclusion, reason: 'ordinary-pr eval no-op' } });
         continue;
       }
-    }
-
-    if (suite && prNoPaidEvalsSuites.has(suite) && !ordinaryPrEvalSuites.has(suite) && EVALS_PR_WRAPPER_JOBS.has(name) && status === 'completed') {
-      const rank = runCompletedAt(r);
-      const key = wrapperCheckKey(r);
-      const win = key && !Number.isNaN(rank) ? newestPassingWrapper.get(key) : undefined;
-      if (win && (win.rank > rank || (win.rank === rank && win.id > runIdNum(r)))) {
-        advisory.push({ run: r, check: { name, status, conclusion, reason: 'superseded ordinary-pr eval wrapper' } });
+      if (EVALS_PR_WRAPPER_JOBS.has(name) && isPassingCompleted(r)) {
+        advisory.push({ run: r, check: { name, status, conclusion, reason: 'ordinary-pr eval no-op' } });
         continue;
+      }
+      if (EVALS_PR_WRAPPER_JOBS.has(name) && status === 'completed') {
+        const rank = runCompletedAt(r);
+        const key = wrapperCheckKey(r);
+        const win = key && !Number.isNaN(rank) ? newestPassingWrapper.get(key) : undefined;
+        if (win && (win.rank > rank || (win.rank === rank && win.id > runIdNum(r)))) {
+          advisory.push({ run: r, check: { name, status, conclusion, reason: 'superseded ordinary-pr eval wrapper' } });
+          continue;
+        }
       }
     }
 
     gating.push(r);
   }
 
-  return { gating, advisory };
+  return { gating, advisory, ordinaryPrEvalSuites };
 }

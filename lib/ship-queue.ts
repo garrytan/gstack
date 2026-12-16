@@ -235,9 +235,11 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   if ('error' in statuses) return { line: `unknown at ${at} (${statuses.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
   const workflowRuns = readAllPages(ctx, `repos/{owner}/{repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
   if ('error' in workflowRuns) return { line: `unknown at ${at} (${workflowRuns.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
-  const latestSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
+  const latestRawSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
+  const latestPart = partitionAdvisoryChecks(latest.items, workflowRuns.items, latestRawSuites);
+  const latestSuites = new Set([...latestPart.gating.map(suiteOf).filter(Boolean), ...latestPart.ordinaryPrEvalSuites]);
   const latestIds = new Set(latest.items.map(r => String(r.id ?? '')).filter(Boolean));
-  const candidates = [...latest.items, ...all.items.filter(r => suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id && !latestIds.has(String(r.id)))];
+  const candidates = [...latest.items, ...all.items.filter(r => !(r.id && latestIds.has(String(r.id))) && (suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id))];
   const { gating: gatingCandidates, advisory: advisoryEntries } = partitionAdvisoryChecks(candidates, workflowRuns.items, latestSuites);
   const gating = latestRunPerName(gatingCandidates);
   const latestAdvisoryRuns = new Set(latestRunPerName(advisoryEntries.map(e => e.run)));

@@ -509,7 +509,7 @@ describe('ci-advisory classification', () => {
       SHA,
     );
     expect(routeRed.green).toBe(false);
-    expect(routeRed.advisory).toEqual([]);
+    expect(routeRed.checks.some(c => c.name === 'route' && c.conclusion === 'failure')).toBe(true);
   });
 
   // Value: protects=Ruleset required checks, security workflows, and bot checks against accidental advisory classification; fails_when=any protected check name matches advisory patterns; why_new=CUT-B2 hard protection lock; seam=partitionAdvisoryChecks.
@@ -535,7 +535,210 @@ describe('ci-advisory classification', () => {
       expect(gating).toHaveLength(1);
     }
   });
+  // Value: protects=Tier-1 workflow_dispatch and failed build-image gates from being overwritten by skipped/non-failing jobs in cancelled or fork pull_request evals.yml suites; fails_when=non-ordinary prNoPaidEvalsSuites leave skipped paid/build-image jobs or non-failing wrappers in gating; why_new=CUT-B2 Pass 3 security finding; seam=ciAtHead -> partitionAdvisoryChecks.
+  test('cancelled or fork pull_request evals.yml skipped jobs and non-failing wrappers never overwrite failed workflow_dispatch or build-image gates', () => {
+    const dispatchFailThenCancelledPrAndPassingSummary = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+          mkRun(10, 'plan-slices', 'completed', 'failure', 300, '2026-12-16T10:01:00Z'),
+          mkRun(20, 'route', 'completed', 'cancelled', 200, '2026-12-16T10:03:00Z'),
+          mkRun(21, 'screen-summary', 'completed', 'skipped', 200, '2026-12-16T10:03:01Z'),
+          mkRun(22, 'plan-slices', 'completed', 'skipped', 200, '2026-12-16T10:03:02Z'),
+          mkRun(23, 'build-image', 'completed', 'skipped', 200, '2026-12-16T10:03:02Z'),
+          mkRun(30, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+          mkRun(31, 'build-image', 'completed', 'success', 201, '2026-12-16T10:05:10Z'),
+          mkRun(32, 'screen-summary', 'completed', 'success', 201, '2026-12-16T10:05:20Z'),
+          mkRun(33, 'plan-slices', 'completed', 'skipped', 201, '2026-12-16T10:05:25Z'),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(600, '.github/workflows/evals.yml', 'workflow_dispatch', 300, 'completed', 'failure', { createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(601, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'cancelled', { createdAt: '2026-12-16T10:02:30Z' }),
+          mkWorkflowRun(602, '.github/workflows/evals.yml', 'pull_request', 201, 'completed', 'success', { createdAt: '2026-12-16T10:04:30Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(dispatchFailThenCancelledPrAndPassingSummary.green).toBe(false);
+    expect(dispatchFailThenCancelledPrAndPassingSummary.checks.some(c => c.name === 'plan-slices' && c.conclusion === 'failure')).toBe(true);
+
+    const dispatchRouteFailThenForkPr = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+          mkRun(10, 'route', 'completed', 'failure', 300, '2026-12-16T10:01:00Z'),
+          mkRun(20, 'route', 'completed', 'success', 200, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'build-image', 'completed', 'success', 200, '2026-12-16T10:05:10Z'),
+          mkRun(22, 'screen-summary', 'completed', 'skipped', 200, '2026-12-16T10:05:15Z'),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(600, '.github/workflows/evals.yml', 'workflow_dispatch', 300, 'completed', 'failure', { createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(601, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'success', { createdAt: '2026-12-16T10:04:30Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(dispatchRouteFailThenForkPr.green).toBe(false);
+    expect(dispatchRouteFailThenForkPr.checks.some(c => c.name === 'route' && c.conclusion === 'failure')).toBe(true);
+  });
+
+  // Value: protects=failed workflows and earlier attempt failures from being hidden when latest.items contains only a stripped Trunk observer or advisory wrapper; fails_when=unfiltered latestSuites marks an observer-only suite as started or drops attempt-1 failures from all.items; why_new=CUT-B2 Pass 3 specialist + red-team security findings; seam=ciAtHead pre-partition of latest.items.
+  test('observer-only failed workflow or observer-only cancelled/in-progress rerun never hides failures', () => {
+    const observerOnlyFailedWorkflow = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(2, 'Trunk Dynamic CI (learning only, quality-gate)', 'completed', 'failure', 500),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(700, '.github/workflows/quality-gate.yml', 'pull_request', 500, 'completed', 'failure', { workflowId: 55 }),
+        ],
+      }),
+      SHA,
+    );
+    expect(observerOnlyFailedWorkflow.green).toBe(false);
+    expect(observerOnlyFailedWorkflow.checks.some(c => c.name.includes('run 700, no jobs'))).toBe(true);
+
+    for (const [trunkStatus, trunkConc, wfStatus, wfConc] of [
+      ['completed', 'cancelled', 'completed', 'cancelled'],
+      ['in_progress', null, 'in_progress', null],
+    ] as const) {
+      const attempt1FailThenObserverOnlyAttempt2 = ciAtHead(
+        mockCtx({
+          checkRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:00:00Z'),
+            mkRun(20, 'Trunk Dynamic CI (learning only, quality-gate)', trunkStatus, trunkConc, 500, '2026-12-16T10:05:00Z'),
+          ],
+          allCheckRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:00:00Z'),
+            mkRun(10, 'quality', 'completed', 'failure', 500, '2026-12-16T10:01:00Z'),
+            mkRun(20, 'Trunk Dynamic CI (learning only, quality-gate)', trunkStatus, trunkConc, 500, '2026-12-16T10:05:00Z'),
+          ],
+          workflowRuns: [
+            mkWorkflowRun(701, '.github/workflows/quality-gate.yml', 'pull_request', 500, wfStatus, wfConc, { workflowId: 55 }),
+          ],
+        }),
+        SHA,
+      );
+      expect(attempt1FailThenObserverOnlyAttempt2.green).toBe(false);
+      expect(attempt1FailThenObserverOnlyAttempt2.checks.some(c => c.name === 'quality' && c.conclusion === 'failure')).toBe(true);
+    }
+  });
+
+  // Value: protects=completed failed or cancelled pull_request evals.yml runs without build-image or with unexplained workflow failure from being classified as advisory; fails_when=classifyPrEvalSuites skips build-image presence on completed workflows; why_new=CUT-B2 Pass 3 red-team security finding; seam=ciAtHead -> partitionAdvisoryChecks.
+  test('completed failed or cancelled pull_request evals.yml without build-image or with unexplained failure stays blocking', () => {
+    const cancelledNoBuildImage = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'screen-summary', 'completed', 'cancelled', 200),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'cancelled'),
+        ],
+      }),
+      SHA,
+    );
+    expect(cancelledNoBuildImage.green).toBe(false);
+
+    const failedNoBuildImage = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'screen-summary', 'completed', 'success', 200),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure'),
+        ],
+      }),
+      SHA,
+    );
+    expect(failedNoBuildImage.green).toBe(false);
+    expect(failedNoBuildImage.checks.some(c => c.name.includes('run 501, no jobs'))).toBe(true);
+
+    const failedSkippedBuildImageUnexplained = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'skipped', 200),
+          mkRun(12, 'screen-summary', 'completed', 'success', 200),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(502, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure'),
+        ],
+      }),
+      SHA,
+    );
+    expect(failedSkippedBuildImageUnexplained.green).toBe(false);
+  });
+
+  // Value: protects=fail-closed boundaries of superseded wrapper retirement (pending, undated, cross-app, id tie-break, active-paid PR) plus advisory dedup, CI_SUPERSEDED exclusion, and workflow_dispatch startup_failure recovery; fails_when=retirement or dedup drifts from latestRunPerName semantics; why_new=CUT-B2 Pass 3 informational coverage gaps; seam=partitionAdvisoryChecks and ciAtHead.
+  test('superseded wrapper retirement fails closed on pending, undated, cross-app, tie-break, and paid-PR wrappers, while deduping advisory and preserving dispatch recovery', () => {
+    const newerPrSuite = 201;
+    const oldPrSuite = 200;
+    const baseNewerRuns = [
+      mkRun(20, 'route', 'completed', 'success', newerPrSuite, '2026-12-16T10:05:00Z'),
+      mkRun(21, 'build-image', 'completed', 'success', newerPrSuite, '2026-12-16T10:05:10Z'),
+      mkRun(22, 'screen-summary', 'completed', 'success', newerPrSuite, '2026-12-16T10:05:20Z'),
+    ];
+    const baseWfs = [
+      mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', oldPrSuite, 'completed', 'failure', { createdAt: '2026-12-16T10:00:00Z' }),
+      mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', newerPrSuite, 'completed', 'success', { createdAt: '2026-12-16T10:05:00Z' }),
+    ];
+
+    const pendingOld = partitionAdvisoryChecks([mkRun(10, 'route', 'in_progress', null, oldPrSuite), ...baseNewerRuns], baseWfs);
+    expect(pendingOld.gating.some(r => r.id === 10)).toBe(true);
+
+    const undatedOld = partitionAdvisoryChecks([{ ...mkRun(11, 'route', 'completed', 'failure', oldPrSuite), completed_at: null }, ...baseNewerRuns], baseWfs);
+    expect(undatedOld.gating.some(r => r.id === 11)).toBe(true);
+
+    const crossAppOld = partitionAdvisoryChecks([{ ...mkRun(12, 'route', 'completed', 'failure', oldPrSuite, '2026-12-16T10:00:30Z'), app: { id: 99999 } }, ...baseNewerRuns], baseWfs);
+    expect(crossAppOld.gating.some(r => r.id === 12)).toBe(true);
+
+    const higherIdSameTimestamp = partitionAdvisoryChecks([mkRun(25, 'route', 'completed', 'failure', oldPrSuite, '2026-12-16T10:05:00Z'), ...baseNewerRuns], baseWfs);
+    expect(higherIdSameTimestamp.gating.some(r => r.id === 25)).toBe(true);
+
+    const paidPrOld = partitionAdvisoryChecks(
+      [mkRun(13, 'route', 'completed', 'failure', oldPrSuite, '2026-12-16T10:00:30Z'), mkRun(14, 'plan-slices', 'completed', 'success', oldPrSuite, '2026-12-16T10:00:35Z'), ...baseNewerRuns],
+      baseWfs,
+    );
+    expect(paidPrOld.gating.some(r => r.id === 13)).toBe(true);
+
+    const dedupAndSuperseded = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+          mkRun(10, 'route', 'completed', 'failure', oldPrSuite, '2026-12-16T10:00:30Z'),
+          ...baseNewerRuns,
+        ],
+        workflowRuns: baseWfs,
+      }),
+      SHA,
+    );
+    expect(dedupAndSuperseded.green).toBe(true);
+    expect(dedupAndSuperseded.advisory.filter(a => a.name === 'route')).toHaveLength(1);
+    expect(dedupAndSuperseded.superseded).toEqual([]);
+
+    const dispatchRecovery = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+          mkRun(30, 'route', 'completed', 'success', 301, '2026-12-16T10:05:00Z'),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(600, '.github/workflows/evals.yml', 'workflow_dispatch', 300, 'completed', 'startup_failure', { workflowId: 99, createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(601, '.github/workflows/evals.yml', 'workflow_dispatch', 301, 'completed', 'success', { workflowId: 99, createdAt: '2026-12-16T10:05:00Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(dispatchRecovery.green).toBe(true);
+  });
 });
+
 
 describe('retired workflows', () => {
   // Value: protects=CUT-B2 retirement boundary so dead workflows stay removed while standalone helper scripts remain; fails_when=measure-journal-read.yml or pr-title-sync.yml is reintroduced or their helper scripts are accidentally deleted; why_new=CUT-B2 retires both workflows while keeping their CLIs; seam=filesystem workflow and script paths.
