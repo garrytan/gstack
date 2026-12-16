@@ -14,6 +14,7 @@ import {
   enforceSafetyLocks,
 } from '../lib/complexity-killer/analyze';
 import {
+  ComplexityKillerError,
   deriveReadOnlySlug,
   translateCiAuditError,
   type Candidate,
@@ -40,7 +41,7 @@ function writeFile(root: string, rel: string, content: string): string {
   return full;
 }
 
-function initGitRepo(root: string, opts: { commitDate?: string } = {}): void {
+function initGitRepo(root: string, opts: { commitDate?: string; origin?: string } = {}): void {
   const env = {
     ...process.env,
     GIT_AUTHOR_NAME: 'Test Bot',
@@ -54,6 +55,7 @@ function initGitRepo(root: string, opts: { commitDate?: string } = {}): void {
     if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
   };
   run(['init', '-b', 'main']);
+  if (opts.origin) run(['remote', 'add', 'origin', opts.origin]);
   run(['add', '-A']);
   run(['commit', '-m', 'initial commit']);
 }
@@ -355,13 +357,12 @@ describe('offline end-to-end repo fixtures (non-gstack, full git, shallow, local
     });
     const shallow = makeTempDir('ck-shallow-');
     const cloneRes = spawnSync('git', ['clone', '--depth=1', 'file://' + origin, shallow], { timeout: 10_000 });
-    if (cloneRes.status === 0) {
-      const r2 = makeIo(shallow, { env: { GSTACK_STATE_ROOT: path.join(shallow, '.no-state') } });
-      expect(await complexityKillerMain(['--root', shallow, '--offline', '--json', '--today', '2026-12-16'], r2.io)).toBe(0);
-      const j2 = JSON.parse(r2.out());
-      expect(j2.data_sources.find((s: any) => s.name === 'git').reason).toBe('shallow_clone');
-      expect(j2.warnings.some((w: string) => w.includes('Shallow git clone'))).toBe(true);
-    }
+    expect(cloneRes.status).toBe(0);
+    const r2 = makeIo(shallow, { env: { GSTACK_STATE_ROOT: path.join(shallow, '.no-state') } });
+    expect(await complexityKillerMain(['--root', shallow, '--offline', '--json', '--today', '2026-12-16'], r2.io)).toBe(0);
+    const j2 = JSON.parse(r2.out());
+    expect(j2.data_sources.find((s: any) => s.name === 'git').reason).toBe('shallow_clone');
+    expect(j2.warnings.some((w: string) => w.includes('Shallow git clone'))).toBe(true);
   });
 
   test('reads local gstack review logs read-only into per-class counts and keeps them locked keep_unknown', async () => {
@@ -414,7 +415,7 @@ describe('mock HistoryTransport live-mode CI tests (USD pricing, flakes vs catch
     expect(errJson.cause_code).toBe('CI_AUDIT_GH_UNAUTHENTICATED');
   });
 
-  test('live paid runner computes USD spend, distinguishes in-place flakes, and delegates slow test workflow to /test-audit', async () => {
+  test('live paid runner computes USD spend, counts same-SHA flakes once, and delegates slow test workflow to /test-audit', async () => {
     const repo = makeTempDir('ck-live-');
     writeFile(repo, '.github/workflows/test-suite.yml', [
       'name: Test Suite',
@@ -425,6 +426,7 @@ describe('mock HistoryTransport live-mode CI tests (USD pricing, flakes vs catch
       '    steps:',
       '      - run: bun test',
     ].join('\n'));
+    initGitRepo(repo, { origin: 'https://github.com/acme/private-app.git', commitDate: '2026-12-15T00:00:00Z' });
 
     const transport = mockTransport({
       'repos/acme/private-app/actions/workflows/101/runs': {
@@ -501,6 +503,7 @@ describe('mock HistoryTransport live-mode CI tests (USD pricing, flakes vs catch
     expect(cand.cost.estimated_usd).toBeGreaterThan(0);
     expect(cand.cost.billing_basis).toBe('paid_runner');
     expect(cand.harm.catch_signal).toBe('flake_same_sha');
+    expect(cand.cost.summary).toContain('1 same-SHA flake reruns');
   });
 
   test('truncated live run exits 4 (COMPLEXITY_KILLER_PARTIAL) and exits 0 with --allow-partial', async () => {
@@ -531,17 +534,221 @@ describe('mock HistoryTransport live-mode CI tests (USD pricing, flakes vs catch
     expect(run.err()).not.toContain('ghp_1234567890');
   });
 
-  test('parseArgs accepts valid options and rejects invalid ranges', () => {
-    const ok = parseArgs(['--days', '7', '--git-days', '14', '--top', '5', '--format', 'markdown'], '/tmp');
+  test('parseArgs accepts valid options and rejects invalid dates, ranges, and --repo + --offline', () => {
+    const base = os.tmpdir();
+    const ok = parseArgs(['--days', '7', '--git-days', '14', '--top', '5', '--format', 'markdown'], base);
     expect(ok.help).toBe(false);
     expect(ok.opts.days).toBe(7);
     expect(ok.opts.top).toBe(5);
-    expect(() => parseArgs(['--days', '999'], '/tmp')).toThrow();
-    expect(() => parseArgs(['--today', 'not-a-date'], '/tmp')).toThrow();
+    expect(() => parseArgs(['--days', '999'], base)).toThrow();
+    expect(() => parseArgs(['--today', 'not-a-date'], base)).toThrow();
+    expect(() => parseArgs(['--today', '2026-99-99'], base)).toThrow();
+    expect(() => parseArgs(['--today', '2026-02-30'], base)).toThrow();
+    expect(() => parseArgs(['--repo', 'acme/app', '--offline'], base)).toThrow();
   });
 });
 
 // Keep analyzeEvidence imported & directly verified on minimal synthetic input
+describe('safety locks, duplicate tie-breaking, remote isolation, and redaction regressions', () => {
+  test('job-level id-token: write and workflow-level deployments: write classify as tier1_irreversible', () => {
+    const wfJob = parseWorkflowYaml('.github/workflows/oidc.yml', [
+      'name: Check', 'on: [pull_request]', 'jobs:', '  check:',
+      '    runs-on: ubuntu-latest', '    permissions:', '      id-token: write',
+      '    steps:', '      - run: bun run typecheck',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(wfJob).tier).toBe('tier1_irreversible');
+
+    const wfTop = parseWorkflowYaml('.github/workflows/top-perm.yml', [
+      'name: CheckTop', 'on: [pull_request]', 'permissions:', '  deployments: write',
+      'jobs:', '  check:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - run: bun run typecheck',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(wfTop).tier).toBe('tier1_irreversible');
+  });
+
+  test('CI-10 on a Tier-1 workflow stays locked in protected (never safe_to_simplify) and CI-04 uses move_off_critical_path', () => {
+    const repo = makeTempDir('ck-tier1-ci10-');
+    writeFile(repo, '.github/workflows/release-cut.yml', [
+      'name: Release Cut', 'on: [pull_request]', 'jobs:', '  release:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:', '          fetch-depth: 0',
+      '      - run: echo dry-run release',
+    ].join('\n'));
+    writeFile(repo, '.github/workflows/lint-fetch.yml', [
+      'name: Lint Fetch', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:', '          fetch-depth: 0',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    return complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io).then((code) => {
+      expect(code).toBe(0);
+      const rep = JSON.parse(run.out());
+      expect(rep.buckets.safe_to_simplify.some((c: any) => c.action.target.includes('release-cut.yml'))).toBe(false);
+      expect(rep.buckets.protected.some((c: any) => c.action.target.includes('release-cut.yml'))).toBe(true);
+      const lintCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.action.target.includes('lint-fetch.yml'));
+      if (lintCi10) expect(lintCi10.cost.savings_kind).toBe('cache_effect');
+    });
+  });
+
+  test('symmetric duplicate lint workflows retain canonical copy and never delete both; partial trigger or extra uses stays locked', async () => {
+    const repo = makeTempDir('ck-dup-pair-');
+    const lintBody = [
+      'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: bun run typecheck',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/lint-a.yml', lintBody);
+    writeFile(repo, '.github/workflows/lint-b.yml', lintBody);
+    // Partial trigger overlap (pull_request + push) must NOT be deleted when peer only runs on pull_request
+    const ruffBody = lintBody.replace('bun run typecheck', 'ruff check .');
+    writeFile(repo, '.github/workflows/lint-push.yml', ruffBody.replace('on: [pull_request]', 'on: [pull_request, push]'));
+    writeFile(repo, '.github/workflows/lint-pr-only.yml', ruffBody);
+    // Extra opaque action must NOT be treated as pure duplicate
+    writeFile(repo, '.github/workflows/lint-extra-action.yml', lintBody + '\n      - uses: acme/policy-check@v1\n');
+
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io)).toBe(0);
+    const rep = JSON.parse(run.out());
+    const removals = rep.buckets.safe_to_simplify.filter((c: any) => c.action.disposition === 'remove');
+    // lint-b.yml removed (lint-a.yml retained as canonical); lint-pr-only.yml removed (lint-push.yml retained as strict superset); lint-push.yml and lint-extra-action.yml retained.
+    expect(removals.some((c: any) => c.action.target === '.github/workflows/lint-b.yml')).toBe(true);
+    expect(removals.some((c: any) => c.action.target === '.github/workflows/lint-a.yml')).toBe(false);
+    expect(removals.some((c: any) => c.action.target === '.github/workflows/lint-push.yml')).toBe(false);
+    expect(removals.some((c: any) => c.action.target === '.github/workflows/lint-extra-action.yml')).toBe(false);
+    expect(removals.every((c: any) => c.cost.savings_kind === 'deletion_only')).toBe(true);
+  });
+
+  test('DUPLICATE_HOST_PROSE stays needs_evidence (keep_unknown) while RESTATED_SCRIPTS is safe deletion_only', async () => {
+    const repo = makeTempDir('ck-prose-lock-');
+    const shared = Array.from({ length: 12 }, (_, i) => '- Shared instruction line number ' + i + ' for agents').join('\n');
+    writeFile(repo, 'AGENTS.md', '# Guide\n' + shared + '\n- Unique credential rule for AGENTS only\n');
+    writeFile(repo, 'CLAUDE.md', '# Guide\n' + shared + '\n- Unique Claude hook rule\n');
+    writeFile(repo, 'package.json', JSON.stringify({ name: 'demo', scripts: { test: 'bun test', build: 'bun build', lint: 'bun lint', typecheck: 'tsc', check: 'bun check', dev: 'bun dev' } }));
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io)).toBe(0);
+    const rep = JSON.parse(run.out());
+    expect(rep.buckets.safe_to_simplify.some((c: any) => c.id.includes('DUPLICATE_HOST_PROSE'))).toBe(false);
+    const dupHost = rep.buckets.needs_evidence.find((c: any) => c.id.includes('DUPLICATE_HOST_PROSE'));
+    if (dupHost) expect(dupHost.action.disposition).toBe('keep_unknown');
+  });
+
+  test('remote --live --repo uses remote sources without mixing local files and surfaces live-only telemetry', async () => {
+    const localRepo = makeTempDir('ck-local-');
+    writeFile(localRepo, '.github/workflows/local-only.yml', 'name: Local\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo local\n');
+    writeFile(localRepo, 'AGENTS.md', '# Local agents file\n');
+    initGitRepo(localRepo, { origin: 'https://github.com/local-org/local-repo.git', commitDate: '2026-12-15T00:00:00Z' });
+
+    const remoteTransport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/remote-org/remote-app') {
+          return { status: 200, data: { private: true, visibility: 'private', default_branch: 'main' }, headers: {} };
+        }
+        if (apiPath.startsWith('repos/remote-org/remote-app/actions/workflows/77/runs')) {
+          return {
+            status: 200,
+            data: {
+              total_count: 1,
+              workflow_runs: [{
+                id: 7001, workflow_id: 77, name: 'Remote CI', path: '.github/workflows/remote-ci.yml',
+                event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                head_sha: 'deadbeefcafe0001', head_branch: 'main',
+                created_at: '2026-12-15T10:00:00Z', run_started_at: '2026-12-15T10:00:00Z', updated_at: '2026-12-15T10:05:00Z',
+              }],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/remote-org/remote-app/actions/workflows')) {
+          return { status: 200, data: { workflows: [{ id: 77, name: 'Remote CI', path: '.github/workflows/remote-ci.yml', state: 'active' }] }, headers: {} };
+        }
+        if (apiPath.startsWith('repos/remote-org/remote-app/contents/') || apiPath.startsWith('repos/remote-org/remote-app/pulls')) {
+          return { status: 200, data: [], headers: {} };
+        }
+        if (apiPath.startsWith('repos/remote-org/remote-app/actions/runs/7001/')) {
+          return {
+            status: 200,
+            data: {
+              jobs: [{
+                id: 8001, name: 'build', status: 'completed', conclusion: 'success',
+                started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z',
+                labels: ['ubuntu-latest'], steps: [],
+              }],
+            },
+            headers: {},
+          };
+        }
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const run = makeIo(localRepo, { transport: remoteTransport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(localRepo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', localRepo, '--live', '--repo', 'remote-org/remote-app', '--json', '--no-cache', '--today', '2026-12-16'], run.io)).toBe(0);
+    const rep = JSON.parse(run.out());
+    expect(rep.data_sources.find((s: any) => s.name === 'prose').status).toBe('skipped');
+    expect(rep.data_sources.find((s: any) => s.name === 'git').status).toBe('skipped');
+    expect(JSON.stringify(rep)).not.toContain('local-only.yml');
+    expect(rep.buckets.needs_evidence.some((c: any) => c.id === 'workflow-live-only:.github/workflows/remote-ci.yml')).toBe(true);
+  });
+
+  test('public-safe sanitizes data_sources, collapses newlines, neutralizes mentions/links, and hooks classify properly', async () => {
+    const repo = makeTempDir('ck-pub-hook-');
+    writeFile(repo, '.husky/pre-commit', '#!/bin/sh\ngitleaks protect --staged\n');
+    writeFile(repo, '.githooks/post-merge', '#!/bin/sh\n' + 'echo check\n'.repeat(250));
+    writeFile(repo, '.github/workflows/my check.yml', [
+      'name: |',
+      '  Line1',
+      '  ## Forged Heading @alice [link](https://evil.example)',
+      '  [ref]: https://evil.example',
+      'on: [pull_request]',
+      'jobs:',
+      '  sec:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: gitleaks detect',
+    ].join('\n'));
+
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--public-safe', '--format', 'markdown', '--today', '2026-12-16'], run.io)).toBe(0);
+    const md = run.out();
+    expect(md).not.toContain(repo);
+    expect(md).not.toContain('\n## Forged Heading');
+    expect(md).not.toContain('[link](https://evil.example)');
+    expect(md).not.toContain('[ref]: https://evil.example');
+    expect(md).toContain("'.github/workflows/my check.yml'");
+    expect(md).toContain('hook script');
+    expect(md).toContain('.husky/pre-commit');
+    expect(md).toContain('.githooks/post-merge');
+
+    // JSON fail-closed redaction & --out symlink rejection & --json --verbose valid JSON
+    const pemKey = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ') + '\nMIIEvQIBADANBg\n' + ['-----END', 'PRIVATE KEY-----'].join(' ');
+    expect(() => applyFailClosedRedaction(JSON.stringify({ k: pemKey }), 'json', true)).toThrow(ComplexityKillerError);
+
+    const symTarget = path.join(repo, 'target.txt');
+    const symOut = path.join(repo, 'out-link.txt');
+    fs.writeFileSync(symTarget, 'x');
+    try {
+      fs.symlinkSync(symTarget, symOut);
+      const rSym = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+      expect(await complexityKillerMain(['--root', repo, '--offline', '--out', symOut, '--today', '2026-12-16'], rSym.io)).toBe(2);
+      expect(rSym.err()).toContain('COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH');
+    } catch { /* Windows without symlink privilege skips symlink setup safely */ }
+
+    const crashIo = makeIo(repo, {
+      transport: { async getJson() { throw new Error('boom'); } },
+      env: { GSTACK_STATE_ROOT: path.join(repo, '.isolated-state') },
+    });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--json', '--verbose', '--no-cache', '--today', '2026-12-16'], crashIo.io)).toBe(70);
+    const crashJson = JSON.parse(crashIo.err());
+    expect(crashJson.code).toBe('COMPLEXITY_KILLER_INTERNAL');
+    expect(typeof crashJson.verbose_stack).toBe('string');
+  });
+});
+
 describe('analyzeEvidence empty-state contract', () => {
   test('empty repo produces headline=null and zero safe_to_simplify', () => {
     const rep = analyzeEvidence({

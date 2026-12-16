@@ -24,9 +24,10 @@ import {
   type CliIo,
   type ComplexityKillerOptions,
   type ComplexityKillerReport,
+  type DataSourceStatus,
 } from './collect';
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export const USAGE = [
   'Usage: gstack-complexity-killer [options]',
@@ -70,9 +71,28 @@ function parsePositiveInt(flag: string, raw: string | undefined, min: number, ma
   return n;
 }
 
+function isValidCalendarDate(raw: string): boolean {
+  const m = ISO_DATE_RE.exec(raw);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
 function safeFlagLabel(raw: string): string {
   const clean = raw.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 48);
   return clean || '(empty)';
+}
+
+function detectJsonMode(argv: string[]): boolean {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--json') return true;
+    if (argv[i] === '--format' && argv[i + 1] === 'json') return true;
+  }
+  return false;
 }
 
 export function parseArgs(argv: string[], cwd: string): { help: boolean; opts: ComplexityKillerOptions } {
@@ -118,8 +138,8 @@ export function parseArgs(argv: string[], cwd: string): { help: boolean; opts: C
       sawFormat = true; opts.format = next; i++; continue;
     }
     if (arg === '--today') {
-      if (!next || !ISO_DATE_RE.test(next)) {
-        throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--today must be YYYY-MM-DD.');
+      if (!next || !isValidCalendarDate(next)) {
+        throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--today must be a valid YYYY-MM-DD calendar date.');
       }
       opts.today = next; i++; continue;
     }
@@ -133,13 +153,17 @@ export function parseArgs(argv: string[], cwd: string): { help: boolean; opts: C
     throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, 'Unknown flag: ' + safeFlagLabel(arg));
   }
 
-  if (opts.live && opts.offline) {
-    throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--live and --offline are mutually exclusive.');
+  if ((opts.live || Boolean(opts.repo)) && opts.offline) {
+    throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--live/--repo and --offline are mutually exclusive.');
   }
   if (sawJson && sawFormat && opts.format !== 'json') {
     throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--json conflicts with --format ' + opts.format + '.');
   }
   return { help: false, opts };
+}
+
+function oneLine(text: string): string {
+  return text.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
 function sanitizePathString(text: string, repoRoot: string): string {
@@ -150,14 +174,28 @@ function sanitizePathString(text: string, repoRoot: string): string {
   return out;
 }
 
+function neutralizeRefLinks(text: string): string {
+  return text.replace(/\[([^\]]+)\]:\s*(https?:\/\/\S+)/gi, '($1: $2)');
+}
+
 function sanitizeForPublic(text: string, repoRoot: string): string {
-  return neutralizeMarkdownLinks(escapePublicMarkdown(sanitizePathString(text, repoRoot), repoRoot));
+  const collapsed = oneLine(sanitizePathString(text, repoRoot));
+  return neutralizeRefLinks(neutralizeMarkdownLinks(escapePublicMarkdown(collapsed, repoRoot)));
+}
+
+function sanitizeSourceForPublic(s: DataSourceStatus, repoRoot: string): DataSourceStatus {
+  return {
+    ...s,
+    ...(s.reason ? { reason: sanitizeForPublic(s.reason, repoRoot) } : {}),
+    ...(s.unlockHint ? { unlockHint: sanitizeForPublic(s.unlockHint, repoRoot) } : {}),
+  };
 }
 
 function sanitizeCandidateForPublic(c: Candidate, repoRoot: string): Candidate {
   const s = (v: string) => sanitizeForPublic(v, repoRoot);
   return {
     ...c,
+    id: s(c.id),
     title: s(c.title),
     cost: { ...c.cost, summary: s(c.cost.summary) },
     harm: { ...c.harm, summary: s(c.harm.summary), backstops: c.harm.backstops.map(s) },
@@ -183,6 +221,7 @@ export function sanitizeReportForPublic(report: ComplexityKillerReport): Complex
   return {
     ...report,
     repo_root: '[repo]',
+    data_sources: report.data_sources.map((s) => sanitizeSourceForPublic(s, r)),
     headline: report.headline ? sanitizeCandidateForPublic(report.headline, r) : null,
     buckets: {
       safe_to_simplify: mapList(report.buckets.safe_to_simplify),
@@ -194,19 +233,20 @@ export function sanitizeReportForPublic(report: ComplexityKillerReport): Complex
 }
 
 function renderCandidateBlock(c: Candidate, indexLabel: string, markdown: boolean): string[] {
-  const h = markdown ? '### ' + indexLabel + '. ' + c.title : indexLabel + '. ' + c.title;
+  const h = markdown ? '### ' + indexLabel + '. ' + oneLine(c.title) : indexLabel + '. ' + oneLine(c.title);
   const b = (k: string) => (markdown ? '- **' + k + ':** ' : '   - ' + k + ': ');
-  const backstopText = c.harm.backstops.length > 0 ? c.harm.backstops.join('; ') : 'none verified';
-  const actionText = c.action.disposition + ' — ' + c.action.target + ' (' + c.action.recipe + ')'
-    + (c.action.lock_reason ? ' [' + c.action.lock_reason + ']' : '');
-  const revText = 'Check (' + c.reversal.check_provenance + '): ' + c.reversal.focused_check
-    + ' | Pre-commit undo: ' + c.reversal.pre_commit_rollback
-    + ' | Post-commit undo: ' + c.reversal.post_commit_rollback
-    + (c.reversal.branch_protection_note ? ' | Note: ' + c.reversal.branch_protection_note : '');
+  const backstopText = c.harm.backstops.length > 0 ? c.harm.backstops.map(oneLine).join('; ') : 'none verified';
+  const savingsTag = c.cost.savings_kind && c.cost.savings_kind !== 'none' ? ' / ' + c.cost.savings_kind : '';
+  const actionText = c.action.disposition + ' — ' + oneLine(c.action.target) + ' (' + oneLine(c.action.recipe) + ')'
+    + (c.action.lock_reason ? ' [' + oneLine(c.action.lock_reason) + ']' : '');
+  const revText = 'Check (' + c.reversal.check_provenance + '): ' + oneLine(c.reversal.focused_check)
+    + ' | Pre-commit undo: ' + oneLine(c.reversal.pre_commit_rollback)
+    + ' | Post-commit undo: ' + oneLine(c.reversal.post_commit_rollback)
+    + (c.reversal.branch_protection_note ? ' | Note: ' + oneLine(c.reversal.branch_protection_note) : '');
   return [
     h,
-    b('1. What costs money or time') + '[' + c.cost.provenance + '] ' + c.cost.summary,
-    b('2. What harm it uniquely prevents') + '[' + c.harm.tier + ' / ' + c.harm.failure_class + ' / catch=' + c.harm.catch_signal + '] ' + c.harm.summary + ' Backstops: ' + backstopText + '.',
+    b('1. What costs money or time') + '[' + c.cost.provenance + savingsTag + '] ' + oneLine(c.cost.summary),
+    b('2. What harm it uniquely prevents') + '[' + c.harm.tier + ' / ' + c.harm.failure_class + ' / catch=' + c.harm.catch_signal + '] ' + oneLine(c.harm.summary) + ' Backstops: ' + backstopText + '.',
     b('3. What can be removed safely') + actionText,
     b('4. How to reverse the change') + revText,
   ];
@@ -215,13 +255,13 @@ function renderCandidateBlock(c: Candidate, indexLabel: string, markdown: boolea
 export function renderFormattedReport(report: ComplexityKillerReport, markdown: boolean): string {
   const lines: string[] = [];
   const srcBanner = report.data_sources
-    .map((s) => s.name + '=' + s.status + (s.reason ? '(' + s.reason + ')' : ''))
+    .map((s) => s.name + '=' + s.status + (s.reason ? '(' + oneLine(s.reason) + ')' : ''))
     .join(', ');
   lines.push(markdown ? '# Complexity Killer Audit' : 'Complexity Killer Audit');
   lines.push('Data sources: ' + srcBanner);
-  const unlocks = report.data_sources.filter((s) => s.unlockHint).map((s) => s.unlockHint!);
+  const unlocks = report.data_sources.filter((s) => s.unlockHint).map((s) => oneLine(s.unlockHint!));
   if (unlocks.length > 0) lines.push('Unlock full history: ' + unlocks.join(' | '));
-  for (const w of report.warnings) lines.push('Warning: ' + w);
+  for (const w of report.warnings) lines.push('Warning: ' + oneLine(w));
   lines.push('');
 
   lines.push(markdown ? '## #1 Most Consequential Simplification' : '#1 Most Consequential Simplification');
@@ -230,7 +270,7 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   } else if (report.buckets.needs_evidence.length > 0) {
     const topUnknown = report.buckets.needs_evidence[0]!;
     lines.push('No verified safe simplification found yet (all executable checks stay locked until evidenced).');
-    lines.push('Highest-cost item needing evidence first: ' + topUnknown.title + ' — ' + topUnknown.cost.summary + '.');
+    lines.push('Highest-cost item needing evidence first: ' + oneLine(topUnknown.title) + ' — ' + oneLine(topUnknown.cost.summary) + '.');
     lines.push('Next step: run `gstack-complexity-killer --live` (requires `gh auth login` or `GH_TOKEN`) to measure real catch history.');
   } else {
     lines.push('No simplification candidates found in the audited surfaces.');
@@ -240,37 +280,37 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   const sections: Array<{ heading: string; list: Candidate[] }> = [
     { heading: 'Safe to Simplify Now (' + report.totals.safe_to_simplify + ')', list: report.buckets.safe_to_simplify },
     { heading: 'Needs Evidence First — unknown / locked (' + report.totals.needs_evidence + ')', list: report.buckets.needs_evidence },
-    { heading: 'Protected Guards — keep unique irreversible harm (' + report.totals.protected + ')', list: report.buckets.protected },
+    { heading: 'Protected Guards — keep protected (' + report.totals.protected + ')', list: report.buckets.protected },
   ];
   for (const sec of sections) {
     lines.push(markdown ? '## ' + sec.heading : sec.heading);
     if (sec.list.length === 0) {
       lines.push('(none)');
     } else {
-      sec.list.forEach((c, idx) => {
-        lines.push(...renderCandidateBlock(c, String(idx + 1), markdown));
-      });
+      for (let i = 0; i < sec.list.length; i++) {
+        lines.push(...renderCandidateBlock(sec.list[i]!, String(i + 1), markdown));
+      }
     }
     lines.push('');
   }
 
   lines.push(
     'COMPLEXITY_KILLER: safe=' + report.totals.safe_to_simplify
-      + ' unknown=' + report.totals.needs_evidence
-      + ' protected=' + report.totals.protected
-      + ' mode=' + report.mode
-      + ' coverage=' + report.coverage,
+    + ' unknown=' + report.totals.needs_evidence
+    + ' protected=' + report.totals.protected
+    + ' mode=' + report.mode
+    + ' coverage=' + report.coverage,
   );
   return lines.join('\n') + '\n';
 }
 
-/** Always-on fail-closed secret redaction across every output format. */
+/** Always-on fail-closed secret redaction across text, markdown, and json payloads. */
 export function applyFailClosedRedaction(
   payload: string,
   format: 'text' | 'markdown' | 'json',
   publicSafe: boolean,
 ): string {
-  const repoVisibility = publicSafe ? 'public' : 'unknown';
+  const repoVisibility = publicSafe ? 'public' : 'private';
   if (format === 'json') {
     const res = redactJsonFindingSpans(payload, { repoVisibility });
     if (res === null) {
@@ -291,15 +331,42 @@ export function applyFailClosedRedaction(
   return redacted.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
 }
 
+function recordCrashWithEnv(
+  err: unknown,
+  cwd: string,
+  env?: Record<string, string | undefined>,
+): ReturnType<typeof recordRedactedCrash> {
+  if (!env) return recordRedactedCrash(err, cwd);
+  const keys = ['GSTACK_STATE_ROOT', 'GSTACK_HOME', 'GSTACK_STATE_DIR', 'CLAUDE_PLUGIN_DATA'] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of keys) {
+    saved[k] = process.env[k];
+    if (k in env) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+  }
+  try {
+    return recordRedactedCrash(err, cwd);
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
 function emitError(
   err: ComplexityKillerError,
   jsonMode: boolean,
   io: CliIo,
-  extra?: { incidentId?: string; tracePath?: string | null },
+  ctx: { publicSafe: boolean; repoRoot?: string },
+  extra?: { incidentId?: string; tracePath?: string | null; verboseStack?: string },
 ): void {
-  const scrubbedMsg = redactStderrText(err.message);
+  const scrub = (t: string) => redactStderrText(t, { publicSafe: ctx.publicSafe, repoRoot: ctx.repoRoot });
+  const scrubbedMsg = scrub(err.message);
+  const scrubbedFix = err.fixOverride ? scrub(err.fixOverride) : undefined;
   const line = resultLineWithDocs('gstack-complexity-killer', err.code, scrubbedMsg);
-  const fix = err.fixOverride ? 'fix: ' + redactStderrText(err.fixOverride) : undefined;
   if (jsonMode) {
     io.stderr(JSON.stringify({
       error: true,
@@ -307,14 +374,16 @@ function emitError(
       exit_code: err.exitCode,
       message: scrubbedMsg,
       ...(err.causeCode ? { cause_code: err.causeCode } : {}),
-      ...(err.fixOverride ? { fix: err.fixOverride } : {}),
+      ...(scrubbedFix ? { fix: scrubbedFix } : {}),
       ...(extra?.incidentId ? { incident_id: extra.incidentId, trace_path: extra.tracePath ?? null } : {}),
+      ...(extra?.verboseStack ? { verbose_stack: scrub(extra.verboseStack) } : {}),
       side_effects: 'none',
     }) + '\n');
     return;
   }
   io.stderr(line + '\n');
-  if (fix) io.stderr(fix + '\n');
+  if (scrubbedFix) io.stderr('fix: ' + scrubbedFix + '\n');
+  if (extra?.verboseStack) io.stderr(scrub(extra.verboseStack) + '\n');
 }
 
 export async function complexityKillerMain(
@@ -325,8 +394,10 @@ export async function complexityKillerMain(
     cwd: () => process.cwd(),
   },
 ): Promise<number> {
-  let jsonMode = argv.includes('--json') || argv.includes('json');
+  let jsonMode = detectJsonMode(argv);
   let verbose = argv.includes('--verbose');
+  let publicSafe = argv.includes('--public-safe');
+  let repoRoot = io.cwd();
   try {
     const parsed = parseArgs(argv, io.cwd());
     if (parsed.help) {
@@ -336,8 +407,11 @@ export async function complexityKillerMain(
     const opts = parsed.opts;
     jsonMode = opts.format === 'json';
     verbose = opts.verbose;
+    publicSafe = opts.publicSafe;
+    repoRoot = opts.root;
 
     const evidence = await collectEvidence(opts, io);
+    repoRoot = evidence.repoRoot;
     const rawReport = analyzeEvidence(evidence, opts);
     const report = opts.publicSafe ? sanitizeReportForPublic(rawReport) : rawReport;
     const rawPayload = opts.format === 'json'
@@ -363,21 +437,22 @@ export async function complexityKillerMain(
         ),
         jsonMode,
         io,
+        { publicSafe, repoRoot },
       );
       return 4;
     }
     return 0;
   } catch (err) {
     if (err instanceof ComplexityKillerError) {
-      emitError(err, jsonMode, io);
+      emitError(err, jsonMode, io, { publicSafe, repoRoot });
       return err.exitCode;
     }
     if (err instanceof CiAuditError) {
       const mapped = translateCiAuditError(err);
-      emitError(mapped, jsonMode, io);
+      emitError(mapped, jsonMode, io, { publicSafe, repoRoot });
       return mapped.exitCode;
     }
-    const crash = recordRedactedCrash(err, io.cwd());
+    const crash = recordCrashWithEnv(err, io.cwd(), io.env);
     const msg = 'incident_id=' + crash.incidentId
       + (crash.stateRelativePath ? ' (redacted trace at ' + crash.stateRelativePath + ')' : '')
       + ' — ' + crash.fallbackSummary;
@@ -385,11 +460,13 @@ export async function complexityKillerMain(
       new ComplexityKillerError('COMPLEXITY_KILLER_INTERNAL', 70, msg),
       jsonMode,
       io,
-      { incidentId: crash.incidentId, tracePath: crash.stateRelativePath },
+      { publicSafe, repoRoot },
+      {
+        incidentId: crash.incidentId,
+        tracePath: crash.stateRelativePath,
+        ...(verbose && err instanceof Error && err.stack ? { verboseStack: err.stack } : {}),
+      },
     );
-    if (verbose && err instanceof Error && err.stack) {
-      io.stderr(redactStderrText(err.stack) + '\n');
-    }
     return 70;
   }
 }

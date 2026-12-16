@@ -345,6 +345,7 @@
     "test/codex-resume-flag-semantics.test.ts": 86,
     "test/codex-windows-hook-launch.test.ts": 17085,
     "test/compare-pr-version.test.ts": 32301,
+    "test/complexity-killer.test.ts": 1540,
     "test/conductor-env-shim.test.ts": 47,
     "test/conflict-markers.test.ts": 4046,
     "test/context-budget-ratchet.test.ts": 1072,

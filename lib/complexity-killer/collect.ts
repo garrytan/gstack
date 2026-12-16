@@ -24,6 +24,7 @@ import {
   resolveGitHubToken,
   type HistoryTransport,
 } from '../github-actions-history';
+import { remoteSlug } from '../remote-identity';
 import type { ComplexityKillerResultCode } from '../result-codes-complexity-killer';
 import { frictionBySkill, type SkillFriction } from '../retro-friction';
 import { readRegularFileBounded } from '../safe-report-root';
@@ -36,6 +37,7 @@ const MAX_REVIEW_LOG_BYTES = 4 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 15_000;
 
 export type Provenance = 'measured' | 'structural_zero_harm' | 'estimated' | 'unknown';
+export type SavingsKind = 'deletion_only' | 'cache_effect' | 'mixed' | 'none';
 export type HarmTier = 'tier1_irreversible' | 'tier2_reversible' | 'unknown';
 export type CandidateBucket = 'safe_to_simplify' | 'needs_evidence' | 'protected';
 export type CatchSignal =
@@ -168,6 +170,7 @@ export interface LiveCiEvidence {
   runtime: CollectedRepoRuntime | null;
   workflowStats: Record<string, LiveWorkflowCatchStats>;
   reason?: string;
+  cacheWarning?: string;
 }
 
 export interface CollectedEvidence {
@@ -187,6 +190,7 @@ export interface CollectedEvidence {
 
 export interface CandidateCost {
   provenance: Provenance;
+  savings_kind?: SavingsKind;
   estimated_usd: number | null;
   billing_basis: string;
   machine_minutes: number | null;
@@ -374,12 +378,27 @@ function collectHooks(repoRoot: string): HookEntry[] {
   return entries;
 }
 
-/** Pure in-memory slug derivation (matches gstack-slug without writing any cache files). */
-export function deriveReadOnlySlug(repoRoot: string): string {
-  const origin = inferLocalGitHubOriginRepo(repoRoot);
-  if (origin) return origin.replace(/[^A-Za-z0-9._-]+/g, '-').toLowerCase();
+/** Pure in-memory slug derivation (matches gstack-slug / lib/remote-identity without writing cache files). */
+export function deriveReadOnlySlug(repoRoot: string, env?: Record<string, string | undefined>): string {
+  const e = env ?? process.env;
+  const override = (e.GSTACK_PROJECT_SLUG ?? '').trim();
+  if (override) return override.replace(/[^A-Za-z0-9._-]+/g, '-');
+  try {
+    const markerPath = path.join(repoRoot, '.gstack-project');
+    if (fs.existsSync(markerPath) && !fs.lstatSync(markerPath).isSymbolicLink()) {
+      const first = fs.readFileSync(markerPath, 'utf8').split(/\r?\n/)[0]?.trim() ?? '';
+      if (first) return first.replace(/[^A-Za-z0-9._-]+/g, '-');
+    }
+  } catch { /* fall through */ }
+  const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-C', repoRoot, 'remote', 'get-url', 'origin'], {
+    encoding: 'utf8', timeout: GIT_TIMEOUT_MS, env: offlineGitEnv(),
+  });
+  if (res.status === 0 && res.stdout.trim()) {
+    const slug = remoteSlug(res.stdout.trim());
+    if (slug) return slug;
+  }
   const base = path.basename(repoRoot) || 'repo';
-  return base.replace(/[^A-Za-z0-9._-]+/g, '-').toLowerCase();
+  return base.replace(/[^A-Za-z0-9._-]+/g, '-');
 }
 
 function collectLocalReviewLogs(
@@ -398,7 +417,7 @@ function collectLocalReviewLogs(
   } catch {
     return empty('state_root_unavailable');
   }
-  const slug = deriveReadOnlySlug(repoRoot);
+  const slug = deriveReadOnlySlug(repoRoot, env);
   const projDir = path.join(stateRoot, 'projects', slug);
   let files: string[];
   try {
@@ -408,6 +427,10 @@ function collectLocalReviewLogs(
   } catch {
     return empty('no_local_review_logs', stateRoot, slug);
   }
+
+  const untilMs = Date.parse(today + 'T23:59:59Z');
+  const safeUntil = Number.isNaN(untilMs) ? Date.now() : untilMs;
+  const sinceMs = safeUntil - days * 86_400_000;
 
   let reviewPassCount = 0;
   let multiRoundBranchCount = 0;
@@ -424,6 +447,11 @@ function collectLocalReviewLogs(
         if (!line.trim()) continue;
         let rec: Record<string, unknown>;
         try { rec = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+        const tsRaw = rec.timestamp;
+        if (typeof tsRaw === 'string' || typeof tsRaw === 'number') {
+          const tsMs = typeof tsRaw === 'number' ? tsRaw : Date.parse(tsRaw);
+          if (!Number.isNaN(tsMs) && (tsMs < sinceMs || tsMs > safeUntil)) continue;
+        }
         reviewPassCount++;
         const passNum = typeof rec.pass === 'number' ? rec.pass : 0;
         if (passNum > maxPass) maxPass = passNum;
@@ -448,12 +476,10 @@ function collectLocalReviewLogs(
       return [];
     }
   };
-  const untilMs = Date.parse(today + 'T23:59:59Z');
-  const safeUntil = Number.isNaN(untilMs) ? Date.now() : untilMs;
   const friction = frictionBySkill({
     timelineLines: readLines('timeline.jsonl'),
     questionLines: readLines('question-log.jsonl'),
-    sinceMs: safeUntil - days * 86_400_000,
+    sinceMs,
     untilMs: safeUntil,
   });
 
@@ -491,13 +517,12 @@ function summarizeLiveWorkflowStats(
     if (m.isPaidOnRepo) entry.isPaidOnRepo = true;
     if (!m.isStandardFreeOnPublic) entry.isStandardFreeOnPublic = false;
     if (m.conclusion === 'failure' || m.conclusion === 'timed_out') entry.failedRuns++;
-    if (m.runAttempt > 1 && m.conclusion === 'success') entry.sameShaFlakes++;
 
     const durKey = m.workflowPath + '::' + m.jobName;
     const prev = jobDurations.get(durKey);
-    const weightedMin = m.minutes * m.weight;
-    if (!prev || weightedMin > prev.minutes) {
-      jobDurations.set(durKey, { wf: m.workflowPath, job: m.jobName, minutes: weightedMin });
+    // Use unweighted single-job duration m.minutes (sampling weight applies only to population totals).
+    if (!prev || m.minutes > prev.minutes) {
+      jobDurations.set(durKey, { wf: m.workflowPath, job: m.jobName, minutes: m.minutes });
     }
     if (m.conclusion === 'failure' || m.conclusion === 'success') {
       const key = m.workflowPath + '::' + m.jobName + '::' + m.headBranch;
@@ -564,27 +589,40 @@ async function collectLiveCi(
   }
 
   const nowMs = io.nowMs ?? (() => Date.now());
+  const deadlineMs = nowMs() + opts.deadlineSeconds * 1000;
   const endMs = Date.parse(opts.today + 'T23:59:59Z');
   const safeEnd = Number.isNaN(endMs) ? nowMs() : endMs;
   const startIso = new Date(safeEnd - opts.days * 86_400_000).toISOString();
   const endIso = new Date(safeEnd).toISOString();
 
+  let cache: HistoryDiskCache | null = null;
+  let cacheWarning: string | undefined;
+  if (!opts.noCache) {
+    try {
+      const sr = resolveStateRoot(io.env ?? process.env);
+      cache = new HistoryDiskCache({ repoRoot, stateRoot: sr });
+    } catch (err) {
+      cacheWarning = 'History cache unavailable (' + ((err as Error).message || 'state_root_error') + '); running uncached.';
+    }
+  }
+
   try {
     const transport: HistoryTransport = io.transport
-      ?? new FetchGitHubTransport({ token: resolveGitHubToken(), nowMs });
+      ?? new FetchGitHubTransport({ token: resolveGitHubToken(), deadlineMs, nowMs });
     const client = new GitHubActionsHistoryClient(transport);
-    const cache = opts.noCache ? null : new HistoryDiskCache({ repoRoot });
     const runtime = await collectRepoRuntimeData({
       repo: repoSlug, repoRoot, startIso, endIso, client, cache,
       maxListCalls: opts.maxListCalls, maxJobCalls: opts.maxJobCalls,
-      deadlineMs: nowMs() + opts.deadlineSeconds * 1000, nowMs,
+      deadlineMs, nowMs,
     });
+    const subjects = runtime.localCheckout ? commitSubjectsBySha : {};
     return {
       mode: runtime.truncated ? 'degraded' : 'live',
       repo: repoSlug, visibility: runtime.visibility, coverage: runtime.coverage,
       truncated: runtime.truncated, truncationFlags: runtime.truncationFlags, runtime,
-      workflowStats: summarizeLiveWorkflowStats(runtime, commitSubjectsBySha),
+      workflowStats: summarizeLiveWorkflowStats(runtime, subjects),
       reason: runtime.truncated ? 'truncated:' + (runtime.truncationFlags.join(',') || 'cap') : undefined,
+      cacheWarning,
     };
   } catch (err) {
     if (err instanceof CiAuditError) throw translateCiAuditError(err);
@@ -607,24 +645,45 @@ export async function collectEvidence(
     );
   }
 
-  const git = collectGitHistory(realRoot, opts.gitDays, opts.today);
-  const worktree = discoverWorktreeSources(realRoot);
-  const liveCi = await collectLiveCi(realRoot, opts, io, git.commitSubjectsBySha);
-  const staticSuite = runStaticCheckSuite({
-    repoRoot: realRoot, workflows: worktree.workflows, scriptFiles: worktree.scriptFiles,
-    repoVisibility: liveCi.visibility, thresholds: resolveThresholds(null), todayIsoDate: opts.today,
-  });
+  const localOrigin = inferLocalGitHubOriginRepo(realRoot);
+  const preRemote = Boolean(!opts.offline && opts.repo && (!localOrigin || localOrigin.toLowerCase() !== opts.repo.toLowerCase()));
+  const emptyGit: GitHistoryEvidence = {
+    insideWorkTree: false, shallow: false, auditedSha: null, revertsCount: null,
+    churnByPath: {}, recentCommitsByPath: {}, commitSubjectsBySha: {},
+    provenance: 'unknown', reason: 'remote_repo_target',
+  };
+  const localGit = preRemote ? emptyGit : collectGitHistory(realRoot, opts.gitDays, opts.today);
+  const liveCi = await collectLiveCi(realRoot, opts, io, localGit.commitSubjectsBySha);
+  const isRemote = Boolean(liveCi.runtime && !liveCi.runtime.localCheckout);
+  const git = isRemote ? emptyGit : localGit;
+  const worktree = isRemote && liveCi.runtime ? liveCi.runtime.sources : discoverWorktreeSources(realRoot);
+
+  const staticSuite = runStaticCheckSuite(
+    {
+      repoRoot: realRoot, workflows: worktree.workflows, scriptFiles: isRemote ? [] : worktree.scriptFiles,
+      repoVisibility: liveCi.visibility, thresholds: resolveThresholds(null), todayIsoDate: opts.today,
+    },
+    { includeLocalScripts: !isRemote },
+  );
 
   let prose: ProseBillReport | null = null;
-  let proseReason: string | undefined;
-  try {
-    prose = buildProseBill({ repo: realRoot, checkInvariants: false });
-  } catch (err) {
-    proseReason = (err as Error).message || 'prose_bill_failed';
+  let proseReason: string | undefined = isRemote ? 'remote_repo_target' : undefined;
+  if (!isRemote) {
+    try {
+      prose = buildProseBill({ repo: realRoot, checkInvariants: false });
+    } catch (err) {
+      proseReason = (err as Error).message || 'prose_bill_failed';
+    }
   }
 
-  const hooks = collectHooks(realRoot);
-  const reviews = collectLocalReviewLogs(realRoot, opts.days, opts.today, io.env);
+  const hooks = isRemote ? [] : collectHooks(realRoot);
+  const reviews: ReviewLogEvidence = isRemote
+    ? {
+        available: false, stateRoot: null, slug: null, reviewPassCount: 0,
+        multiRoundBranchCount: 0, zeroFindingSpecialistPasses: 0, stoppedPasses: 0,
+        friction: [], reason: 'remote_repo_target',
+      }
+    : collectLocalReviewLogs(realRoot, opts.days, opts.today, io.env);
 
   const sources: DataSourceStatus[] = [
     {
@@ -636,9 +695,9 @@ export async function collectEvidence(
           ? worktree.workflowsFailed.length + '_workflows_unparsed'
           : undefined,
     },
-    { name: 'prose', status: prose ? (prose.truncated ? 'partial' : 'ok') : 'unavailable', reason: prose?.truncated ? 'walk_truncated' : proseReason },
-    { name: 'git', status: git.provenance === 'measured' ? 'ok' : 'unavailable', reason: git.reason, unlockHint: git.shallow ? 'git fetch --unshallow' : undefined },
-    { name: 'review_logs', status: reviews.available ? 'ok' : 'unavailable', reason: reviews.reason },
+    { name: 'prose', status: isRemote ? 'skipped' : prose ? (prose.truncated ? 'partial' : 'ok') : 'unavailable', reason: prose?.truncated ? 'walk_truncated' : proseReason },
+    { name: 'git', status: isRemote ? 'skipped' : git.provenance === 'measured' ? 'ok' : 'unavailable', reason: git.reason, unlockHint: git.shallow ? 'git fetch --unshallow' : undefined },
+    { name: 'review_logs', status: isRemote ? 'skipped' : reviews.available ? 'ok' : 'unavailable', reason: reviews.reason },
     {
       name: 'github_ci',
       status: liveCi.mode === 'live' ? 'ok' : liveCi.mode === 'degraded' ? 'partial' : 'skipped',

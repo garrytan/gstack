@@ -1,6 +1,4 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
-// gstack-complexity-killer — read-only on-demand complexity & safety-lock auditor.
-// All logic lives in lib/complexity-killer/*; this file is a thin CLI shim.
 import { complexityKillerMain } from '../lib/complexity-killer/render';
 
-process.exit(await complexityKillerMain(process.argv.slice(2)));
+process.exitCode = await complexityKillerMain(process.argv.slice(2));
