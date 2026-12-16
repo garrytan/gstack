@@ -80,7 +80,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   if (!ctx.allowRepoCommands) {
     return { ...base, status: 'incomplete', code: 'REPO_COMMANDS_NOT_ALLOWED', lines: listed, detail: `${selected.length} guard(s) not run (pass --allow-repo-commands): ${selected.map(g => g.id).join(', ')}`, fix: 'rerun with --allow-repo-commands (what a lane runs before reporting done, and what /ship passes)' };
   }
-  const runtime = launchRuntime(ctx.repoRoot, ctx.env);
+  const runtime = launchRuntime(ctx.repoRoot, ctx.env, { isolation: ctx.isolation });
   if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];

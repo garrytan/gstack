@@ -3,10 +3,12 @@
  *
  * When explicitly enabled (--isolate-tests or GSTACK_PREGATE_ISOLATE=1), every
  * untrusted repo test, guard, regen, inventory, selection-manifest, or evidence
- * command runs inside a fresh Linux PID + network namespace as uid/gid 65534
- * (nobody:nogroup) with empty supplementary groups, CapEff=0, NoNewPrivs=1,
- * loopback-only networking, a strict environment allowlist, and a private 0700
- * 65534:65534 synthetic HOME/TMPDIR/GSTACK_STATE_ROOT cleaned up on exit.
+ * command runs inside a fresh Linux mount + PID + network namespace as uid/gid
+ * 65534 (nobody:nogroup) with empty supplementary groups, CapEff=0,
+ * NoNewPrivs=1, loopback-only networking, private tmpfs /tmp, /run, /var/tmp,
+ * and /dev/shm (eliminating host X11/D-Bus/daemon Unix sockets), a strict
+ * environment allowlist, and a private 0700 65534:65534 synthetic HOME/TMPDIR/
+ * GSTACK_STATE_ROOT inside PID 1's tmpfs.
  *
  * Cancellation uses a kernel-bound stdin control pipe to the root-owned PID 1
  * namespace init (TERM/KILL/EOF -> kill -KILL -1 inside the PID namespace),
@@ -24,9 +26,20 @@ import * as path from 'node:path';
 import { spawnSync } from '../spawn-sync';
 import { resolveStateRoot } from '../state-root';
 import {
+  collectTmpBindPaths,
+  discoverHostSockets,
+  PIPE_INIT_SCRIPT,
+  PROOF_SAFE_PATH,
+  PROOF_SCRIPT,
+  readHostNamespaces,
+  SANDBOX_ROOT_IN_NS,
+  SYNC_INIT_SCRIPT,
+} from './isolation-mount';
+import {
   blockedPathPrefixes,
   DEFAULT_SAFE_PATH,
-  isBlockedPath,
+  isAllowedPrivateBun,
+  isBlockedPathOrReal,
   isExecutableByOther,
   isGstackBunShim,
   isIsolatedBinaryAvailable,
@@ -39,10 +52,11 @@ import {
   resolveRealBun,
   restoreHostScratchDir,
   sanitizePath,
-  stagePinnedBun,
+  stageSharedBunDir,
 } from './isolation-scratch';
 
 export {
+  isAllowedPrivateBun,
   isExecutableByOther,
   isGstackBunShim,
   isIsolatedBinaryAvailable,
@@ -93,6 +107,8 @@ export interface IsolationBinaries {
   unshare: string;
   setpriv: string;
   ip: string;
+  mount: string;
+  find: string;
   timeout: string;
   chown: string;
   chmod: string;
@@ -115,6 +131,7 @@ export interface IsolationProofReport {
   sentinelAbsent: boolean;
   stateRootBlocked: boolean;
   driveBlocked: boolean;
+  socketsBlocked: boolean;
 }
 
 export interface IsolationConfig {
@@ -141,6 +158,8 @@ export type IsolationResolution =
 
 export interface IsolationSandbox {
   root: string;
+  stageRoot?: string;
+  pinnedBinSource?: string | null;
   home: string;
   tmp: string;
   bin: string;
@@ -162,7 +181,7 @@ export interface IsolatedChildHandle {
   cleanup: () => void;
 }
 
-const REQUIRED_BINS = ['sudo', 'unshare', 'setpriv', 'ip', 'timeout', 'chown', 'chmod', 'rm', 'env'] as const;
+const REQUIRED_BINS = ['sudo', 'unshare', 'setpriv', 'ip', 'mount', 'find', 'timeout', 'chown', 'chmod', 'rm', 'env'] as const;
 const SAFE_BIN_PATH = /^\/[A-Za-z0-9._\/+-]+$/;
 const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ALLOWED_PASSTHROUGH_ENV = [
@@ -170,43 +189,8 @@ const ALLOWED_PASSTHROUGH_ENV = [
   'CI', 'GITHUB_ACTIONS', 'GSTACK_BUN_CONFIG', 'PREGATE_FILES_FILE', 'GSTACK_REGEN_SCRATCH',
 ] as const;
 
-const ACTIVE_SANDBOXES = new Map<string, IsolationBinaries>();
+const ACTIVE_SANDBOXES = new Set<string>();
 const TRUSTED_SYSTEM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] as const;
-
-const SYNC_INIT_SCRIPT = [
-  'ip_bin=$1; setpriv_bin=$2; env_bin=$3; uid=$4; gid=$5; shift 5',
-  '"$ip_bin" link set lo up || exit 1',
-  '"$setpriv_bin" --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- "$env_bin" -i -- "$@" </dev/null &',
-  'child=$!',
-  'wait "$child"',
-  'rc=$?',
-  'kill -KILL -1 2>/dev/null || true',
-  'exit "$rc"',
-].join('\n');
-
-const PIPE_INIT_SCRIPT = [
-  'exec 3<&0 </dev/null',
-  'ip_bin=$1; setpriv_bin=$2; env_bin=$3; uid=$4; gid=$5; shift 5',
-  '"$ip_bin" link set lo up || exit 1',
-  '"$setpriv_bin" --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- "$env_bin" -i -- "$@" 3<&- </dev/null &',
-  'child=$!',
-  '(',
-  '  trap "" TERM',
-  '  while IFS= read -r cmd <&3; do',
-  '    case "$cmd" in',
-  '      TERM) kill -TERM -1 2>/dev/null || true ;;',
-  '      KILL) kill -KILL -1 2>/dev/null || true; exit 0 ;;',
-  '    esac',
-  '  done',
-  '  kill -KILL -1 2>/dev/null || true',
-  ') &',
-  'watcher=$!',
-  'wait "$child"',
-  'rc=$?',
-  'kill -KILL "$watcher" 2>/dev/null || true',
-  'kill -KILL -1 2>/dev/null || true',
-  'exit "$rc"',
-].join('\n');
 
 function refuse(code: IsolationRefusalCode, detail: string, fix: string): IsolationRefusal {
   return { ok: false, code, detail, fix };
@@ -324,20 +308,19 @@ export function buildIsolatedEnv(
 function resolveIsolatedExecutable(cmd: string, hostEnv: NodeJS.ProcessEnv, sandbox?: IsolationSandbox): string {
   if (!path.isAbsolute(cmd)) return cmd;
   const prefixes = blockedPathPrefixes(hostEnv);
-  if (!isGstackBunShim(cmd) && !isBlockedPath(cmd, prefixes) && isExecutableByOther(cmd)) return cmd;
+  if (!isGstackBunShim(cmd) && !isBlockedPathOrReal(cmd, prefixes) && isExecutableByOther(cmd)) return cmd;
   const base = path.basename(cmd);
-  if (sandbox?.hasPinnedBin) {
-    const staged = path.join(sandbox.bin, base);
-    if (fs.existsSync(staged)) return staged;
+  if (sandbox?.hasPinnedBin && base === 'bun') {
+    const hostDir = sandbox.pinnedBinSource ?? sandbox.bin;
+    if (fs.existsSync(path.join(hostDir, base))) return path.join(sandbox.bin, base);
   }
   return base;
 }
 
 /**
- * Build the sudo + unshare + setpriv + env -i argv array.
- * Every binary path, env assignment, target command, and target argument is
- * passed as a discrete argv slot with zero shell interpolation.
- * Pass controlPipe: true for async children spawned with stdio[0] === 'pipe'.
+ * Build the sudo + unshare (-m -n --pid --fork --mount-proc) + setpriv + env -i
+ * argv array. Every binary path, env assignment, target command, and argument
+ * is passed as a discrete argv slot with zero shell interpolation.
  */
 export function buildIsolatedArgv(
   cmd: string,
@@ -345,21 +328,41 @@ export function buildIsolatedArgv(
   sandbox: IsolationSandbox,
   hostEnv: NodeJS.ProcessEnv,
   config: IsolationConfig,
-  opts: { timeoutSeconds?: number; extraAllowedEnv?: Record<string, string>; controlPipe?: boolean } = {},
+  opts: {
+    timeoutSeconds?: number;
+    extraAllowedEnv?: Record<string, string>;
+    controlPipe?: boolean;
+    cwd?: string;
+    repoRoot?: string;
+    proofReadOnlyPaths?: string[];
+  } = {},
 ): { cmd: string; argv: string[]; outerEnv: NodeJS.ProcessEnv } {
   const isoEnv = buildIsolatedEnv(hostEnv, sandbox, opts.extraAllowedEnv);
   const envPairs = Object.entries(isoEnv).map(([k, v]) => `${k}=${v}`);
   const effectiveCmd = resolveIsolatedExecutable(cmd, hostEnv, sandbox);
+  const binds = collectTmpBindPaths({
+    cwd: opts.cwd,
+    repoRoot: opts.repoRoot,
+    env: hostEnv,
+    extraAllowedEnv: opts.extraAllowedEnv,
+    cmd: effectiveCmd,
+    proofReadOnlyPaths: opts.proofReadOnlyPaths,
+  });
   const timeoutPrefix = opts.timeoutSeconds && opts.timeoutSeconds > 0
     ? [config.bins.timeout, '--signal=TERM', '--kill-after=1', String(Math.max(1, Math.ceil(opts.timeoutSeconds)))]
     : [];
   const initScript = opts.controlPipe ? PIPE_INIT_SCRIPT : SYNC_INIT_SCRIPT;
+  const stageRoot = sandbox.stageRoot ?? sandbox.root;
+  const pinnedSource = sandbox.hasPinnedBin ? (sandbox.pinnedBinSource ?? '') : '';
+  const targetCwd = opts.cwd ? normalizePosixPath(opts.cwd) : '';
   const fullArgv = [
     '-n', '--',
     ...timeoutPrefix,
-    config.bins.unshare, '-n', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', '--',
+    config.bins.unshare, '-m', '-n', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', '--',
     '/bin/sh', '-c', initScript, '_',
-    config.bins.ip, config.bins.setpriv, config.bins.env, String(config.uid), String(config.gid),
+    config.bins.ip, config.bins.setpriv, config.bins.env, config.bins.mount, config.bins.chown, config.bins.chmod,
+    String(config.uid), String(config.gid),
+    stageRoot, pinnedSource, binds.rw.join('\n'), binds.ro.join('\n'), targetCwd,
     ...envPairs,
     '/bin/sh', '-c', 'exec "$@"', '_',
     effectiveCmd,
@@ -402,79 +405,70 @@ export function createIsolatedChildHandle(child: ChildProcess, sandbox: Isolatio
   return { child, signal, closePipe, alive, markExited, cleanup: () => sandbox.cleanup() };
 }
 
-function removeSandboxDir(root: string, bins: IsolationBinaries): void {
-  if (!isSafeTmpChild(root, 'gstack-iso-')) return;
-  const r = spawnSync(bins.sudo, ['-n', '--', bins.rm, '-rf', '--', root], {
-    encoding: 'utf8',
-    timeout: 15_000,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  if (r.status !== 0 && fs.existsSync(root)) {
-    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* best-effort fallback */ }
-  }
+function removeStageDir(stageRoot: string): void {
+  if (!isSafeTmpChild(stageRoot, 'gstack-iso-')) return;
+  try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
-/** Create a private 0700 65534:65534 synthetic HOME/TMPDIR/GSTACK_STATE_ROOT sandbox. */
-export function createSandbox(config: IsolationConfig, hostEnv?: NodeJS.ProcessEnv, cwd?: string): IsolationSandbox {
-  const root = fs.mkdtempSync(path.join(isolatedTmpParent(), 'gstack-iso-'));
-  const home = path.join(root, 'home');
-  const tmp = path.join(root, 'tmp');
-  const bin = path.join(root, 'bin');
-  const xdgConfig = path.join(root, 'xdg-config');
-  const xdgCache = path.join(root, 'xdg-cache');
-  const xdgState = path.join(root, 'xdg-state');
-  const gstackState = path.join(root, 'gstack');
-  const gitConfig = path.join(home, '.gitconfig');
-  let hasPinnedBin = false;
+/**
+ * Prepare a host-owned 0755 staging directory (never chowned to uid 65534)
+ * for PID 1's private tmpfs mount and reuse/populate any shared read-only bun
+ * binary directory. All 65534-owned sandbox dirs live strictly inside PID 1's
+ * private mount-namespace tmpfs (/tmp/.gstack-sb/*).
+ */
+export function createSandbox(
+  _config: IsolationConfig,
+  hostEnv?: NodeJS.ProcessEnv,
+  cwd?: string,
+  explicitBun?: string,
+): IsolationSandbox {
+  const stageRoot = fs.mkdtempSync(path.join(isolatedTmpParent(), 'gstack-iso-'));
+  let pinnedBinSource: string | null = null;
   try {
-    const ownedDirs = [home, tmp, xdgConfig, xdgCache, xdgState, gstackState];
-    for (const d of ownedDirs) fs.mkdirSync(d, { mode: 0o700 });
-    fs.writeFileSync(gitConfig, '[safe]\n\tdirectory = *\n', { mode: 0o600 });
-    hasPinnedBin = stagePinnedBun(bin, hostEnv, cwd);
-    fs.chmodSync(root, 0o700);
-    const topCh = spawnSync(
-      config.bins.sudo,
-      ['-n', '--', config.bins.chown, `${config.uid}:${config.gid}`, '--', root],
-      { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    if (topCh.status !== 0) {
-      throw new Error(`chown sandbox root failed (exit ${topCh.status}): ${(topCh.stderr ?? '').trim()}`);
-    }
-    const ch = spawnSync(
-      config.bins.sudo,
-      ['-n', '--', config.bins.chown, '-R', `${config.uid}:${config.gid}`, '--', ...ownedDirs],
-      { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    if (ch.status !== 0) {
-      throw new Error(`chown sandbox failed (exit ${ch.status}): ${(ch.stderr ?? '').trim()}`);
-    }
+    fs.chmodSync(stageRoot, 0o755);
+    fs.mkdirSync(path.join(stageRoot, 'newtmp'), { mode: 0o755 });
+    pinnedBinSource = stageSharedBunDir(hostEnv, cwd, explicitBun);
   } catch (e) {
-    removeSandboxDir(root, config.bins);
+    removeStageDir(stageRoot);
     throw e;
   }
-  ACTIVE_SANDBOXES.set(root, config.bins);
+  ACTIVE_SANDBOXES.add(stageRoot);
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    ACTIVE_SANDBOXES.delete(root);
-    removeSandboxDir(root, config.bins);
+    ACTIVE_SANDBOXES.delete(stageRoot);
+    removeStageDir(stageRoot);
   };
-  return { root, home, tmp, bin, hasPinnedBin, xdgConfig, xdgCache, xdgState, gstackState, gitConfig, cleanup };
+  return {
+    root: SANDBOX_ROOT_IN_NS,
+    stageRoot,
+    pinnedBinSource,
+    home: `${SANDBOX_ROOT_IN_NS}/home`,
+    tmp: `${SANDBOX_ROOT_IN_NS}/tmp`,
+    bin: `${SANDBOX_ROOT_IN_NS}/bin`,
+    hasPinnedBin: pinnedBinSource !== null,
+    xdgConfig: `${SANDBOX_ROOT_IN_NS}/xdg-config`,
+    xdgCache: `${SANDBOX_ROOT_IN_NS}/xdg-cache`,
+    xdgState: `${SANDBOX_ROOT_IN_NS}/xdg-state`,
+    gstackState: `${SANDBOX_ROOT_IN_NS}/gstack`,
+    gitConfig: `${SANDBOX_ROOT_IN_NS}/home/.gitconfig`,
+    cleanup,
+  };
 }
 
-/** Deterministically clean up any active synthetic sandboxes on signal/shutdown. */
+/** Deterministically clean up any active host staging directories on signal/shutdown. */
 export function cleanupActiveSandboxes(): void {
-  for (const [root, bins] of [...ACTIVE_SANDBOXES.entries()]) {
-    ACTIVE_SANDBOXES.delete(root);
-    removeSandboxDir(root, bins);
+  for (const stageRoot of [...ACTIVE_SANDBOXES]) {
+    ACTIVE_SANDBOXES.delete(stageRoot);
+    removeStageDir(stageRoot);
   }
 }
 
 /** Validate the structured self-proof emitted from inside the isolated child. */
 export function parseAndValidateProof(
   stdout: string,
-  opts: { expectedSentinel: string },
+  opts: { expectedSentinel: string; hostNamespaces?: { pid: string; net: string; mnt: string } },
 ): { ok: true; proof: IsolationProofReport } | IsolationRefusal {
   const fields = new Map<string, string>();
   const netRaw: string[] = [];
@@ -496,7 +490,7 @@ export function parseAndValidateProof(
   }
   const fail = (why: string) => refuse('ISOLATION_PROOF',
     `isolated sandbox self-proof failed: ${why}`,
-    'verify sudoers permits unshare/setpriv without user-namespace uid remapping and host state/drive directories stay 0700/0750',
+    'verify sudoers permits unshare -m -n --pid --fork --mount-proc and setpriv without user-namespace uid remapping, host sockets are isolated, and host state/drive directories stay 0700/0750',
   );
   const uidParts = (fields.get('uid') ?? '').trim().split(/\s+/).filter(Boolean);
   const gidParts = (fields.get('gid') ?? '').trim().split(/\s+/).filter(Boolean);
@@ -529,65 +523,38 @@ export function parseAndValidateProof(
   const homeWritable = fields.get('homeWritable')?.trim() === '1';
   const tmpWritable = fields.get('tmpWritable')?.trim() === '1';
   if (!homeWritable || !tmpWritable) return fail(`synthetic HOME/TMPDIR not writable (home=${homeWritable}, tmp=${tmpWritable})`);
+  if (!fields.has('sentinelValue')) return fail('self-proof output missing sentinelValue field');
   const sentinelVal = fields.get('sentinelValue') ?? '';
   if (sentinelVal !== '' || (opts.expectedSentinel && stdout.includes(opts.expectedSentinel))) {
     return fail('host sentinel env var leaked into isolated environment');
   }
   const stateRootBlocked = fields.get('stateRootBlocked')?.trim() === '1';
   const driveBlocked = fields.get('driveBlocked')?.trim() === '1';
+  const socketsBlocked = fields.get('socketsBlocked')?.trim() === '1';
   if (!stateRootBlocked) return fail('host GSTACK_STATE_ROOT is readable by uid 65534 (expected 0700/0750 protection)');
   if (!driveBlocked) return fail('host ~/.capy/drive is readable by uid 65534 (expected 0700/0750 protection)');
+  if (!socketsBlocked) return fail('host Unix domain sockets remain reachable under /tmp, /run, /var/tmp, or /dev/shm');
+  if (opts.hostNamespaces) {
+    const nsPid = (fields.get('nsPid') ?? '').trim();
+    const nsNet = (fields.get('nsNet') ?? '').trim();
+    const nsMnt = (fields.get('nsMnt') ?? '').trim();
+    if (!nsPid || nsPid === opts.hostNamespaces.pid) return fail('PID namespace inode matches host');
+    if (!nsNet || nsNet === opts.hostNamespaces.net) return fail('network namespace inode matches host');
+    if (!nsMnt || nsMnt === opts.hostNamespaces.mnt) return fail('mount namespace inode matches host');
+  }
   return {
     ok: true,
     proof: {
       uid: ISOLATION_UID, gid: ISOLATION_GID, groups, capEff, noNewPrivs, rootOwner, tmpOwner,
-      netLinks, pid, homeWritable, tmpWritable, sentinelAbsent: true, stateRootBlocked, driveBlocked,
+      netLinks, pid, homeWritable, tmpWritable, sentinelAbsent: true, stateRootBlocked, driveBlocked, socketsBlocked,
     },
   };
 }
 
-const PROOF_SAFE_PATH = '/usr/sbin:/usr/bin:/sbin:/bin';
-
-const PROOF_SCRIPT = `
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
-ip_bin=$1
-state_dir=$2
-drive_dir=$3
-repo_dir=$4
-uid_val=$(awk '/^Uid:/ {print $2"\t"$3"\t"$4"\t"$5}' /proc/self/status)
-gid_val=$(awk '/^Gid:/ {print $2"\t"$3"\t"$4"\t"$5}' /proc/self/status)
-grp_val=$(awk '/^Groups:/ {$1=""; sub(/^\t|^ /, ""); print}' /proc/self/status)
-cap_val=$(awk '/^CapEff:/ {print $2}' /proc/self/status)
-nnp_val=$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)
-root_own=$(stat -c '%u:%g' /)
-tmp_own=$(stat -c '%u:%g' /tmp)
-hw=0; ( : > "$HOME/.probe" && rm -f "$HOME/.probe" ) 2>/dev/null && hw=1
-tw=0; ( : > "$TMPDIR/.probe" && rm -f "$TMPDIR/.probe" ) 2>/dev/null && tw=1
-sb=1; if [ -n "$state_dir" ] && ( ls "$state_dir" >/dev/null 2>&1 || [ -x "$state_dir" ] || [ -r "$state_dir" ] ); then sb=0; fi
-db=1; if [ -n "$drive_dir" ] && ( ls "$drive_dir" >/dev/null 2>&1 || [ -x "$drive_dir" ] || [ -r "$drive_dir" ] ); then db=0; fi
-ro=1; if [ -n "$repo_dir" ] && ! ( [ -r "$repo_dir" ] && [ -x "$repo_dir" ] ); then ro=0; fi
-printf 'uid=%s\n' "$uid_val"
-printf 'gid=%s\n' "$gid_val"
-printf 'groups=%s\n' "$grp_val"
-printf 'capEff=%s\n' "$cap_val"
-printf 'noNewPrivs=%s\n' "$nnp_val"
-printf 'rootOwner=%s\n' "$root_own"
-printf 'tmpOwner=%s\n' "$tmp_own"
-printf 'pid=%s\n' "$$"
-printf 'homeWritable=%s\n' "$hw"
-printf 'tmpWritable=%s\n' "$tw"
-printf 'sentinelValue=%s\n' "$GSTACK_ISOLATION_SENTINEL"
-printf 'stateRootBlocked=%s\n' "$sb"
-printf 'driveBlocked=%s\n' "$db"
-printf 'repoReadable=%s\n' "$ro"
-printf 'netLinks='
-"$ip_bin" -o link show
-`;
-
 /**
- * Preflight and prove Linux unshare/setpriv isolation on this host before any
- * repo test or command runs. Fails closed with ISOLATION_UNSUPPORTED,
- * ISOLATION_UNAVAILABLE, or ISOLATION_PROOF.
+ * Preflight and prove Linux mount+PID+net unshare/setpriv isolation on this
+ * host before any repo test or command runs. Fails closed with
+ * ISOLATION_UNSUPPORTED, ISOLATION_UNAVAILABLE, or ISOLATION_PROOF.
  */
 export function preflightIsolation(opts: {
   env?: NodeJS.ProcessEnv;
@@ -612,7 +579,7 @@ export function preflightIsolation(opts: {
   if (missing.length) {
     return refuse('ISOLATION_UNAVAILABLE',
       `required Linux isolation binaries missing from PATH: ${missing.join(', ')}`,
-      'install util-linux (unshare, setpriv), iproute2 (ip), coreutils, and sudo, or run without --isolate-tests',
+      'install util-linux (unshare, setpriv, mount), iproute2 (ip), findutils (find), coreutils, and sudo, or run without --isolate-tests',
     );
   }
   const bins = resolved as IsolationBinaries;
@@ -624,26 +591,27 @@ export function preflightIsolation(opts: {
     proof: {
       uid: ISOLATION_UID, gid: ISOLATION_GID, groups: [], capEff: '0000000000000000',
       noNewPrivs: 1, rootOwner: '0:0', tmpOwner: '0:0', netLinks: ['lo'], pid: 2,
-      homeWritable: true, tmpWritable: true, sentinelAbsent: true, stateRootBlocked: true, driveBlocked: true,
+      homeWritable: true, tmpWritable: true, sentinelAbsent: true, stateRootBlocked: true, driveBlocked: true, socketsBlocked: true,
     },
   };
 
   let sandbox: IsolationSandbox;
   if (opts.execProbe) {
     sandbox = {
-      root: '/tmp/gstack-iso-probe', home: '/tmp/gstack-iso-probe/home', tmp: '/tmp/gstack-iso-probe/tmp',
-      bin: '/tmp/gstack-iso-probe/bin', hasPinnedBin: false,
-      xdgConfig: '/tmp/gstack-iso-probe/xdg-config', xdgCache: '/tmp/gstack-iso-probe/xdg-cache',
-      xdgState: '/tmp/gstack-iso-probe/xdg-state', gstackState: '/tmp/gstack-iso-probe/gstack',
-      gitConfig: '/tmp/gstack-iso-probe/home/.gitconfig', cleanup: () => {},
+      root: SANDBOX_ROOT_IN_NS, stageRoot: '/tmp/gstack-iso-probe', pinnedBinSource: null,
+      home: `${SANDBOX_ROOT_IN_NS}/home`, tmp: `${SANDBOX_ROOT_IN_NS}/tmp`,
+      bin: `${SANDBOX_ROOT_IN_NS}/bin`, hasPinnedBin: false,
+      xdgConfig: `${SANDBOX_ROOT_IN_NS}/xdg-config`, xdgCache: `${SANDBOX_ROOT_IN_NS}/xdg-cache`,
+      xdgState: `${SANDBOX_ROOT_IN_NS}/xdg-state`, gstackState: `${SANDBOX_ROOT_IN_NS}/gstack`,
+      gitConfig: `${SANDBOX_ROOT_IN_NS}/home/.gitconfig`, cleanup: () => {},
     };
   } else {
     try {
       sandbox = createSandbox(draftConfig, hostEnv, opts.repoRoot);
     } catch (e: any) {
       return refuse('ISOLATION_UNAVAILABLE',
-        `cannot prepare isolated sandbox directory via sudo -n: ${e?.message ?? e}`,
-        'ensure non-interactive sudo (sudo -n) is available on this Linux host, or run without --isolate-tests',
+        `cannot prepare isolated sandbox staging directory: ${e?.message ?? e}`,
+        'verify /tmp is writable and any pinned bun path is allowlisted, or run without --isolate-tests',
       );
     }
   }
@@ -655,16 +623,24 @@ export function preflightIsolation(opts: {
     const drivePath = hostEnv.HOME ? path.join(hostEnv.HOME, '.capy', 'drive') : '';
     const driveCheck = drivePath && fs.existsSync(drivePath) ? drivePath : '';
     const repoCheck = opts.repoRoot && fs.existsSync(opts.repoRoot) ? opts.repoRoot : '';
+    const hostSockets = opts.execProbe ? [] : discoverHostSockets();
+    const hostNamespaces = opts.execProbe ? undefined : readHostNamespaces();
     const probeEnv = { ...hostEnv, GSTACK_ISOLATION_SENTINEL: sentinel };
+    const probeCwd = isolatedTmpParent();
     const built = buildIsolatedArgv(
       '/bin/sh',
-      ['-c', PROOF_SCRIPT, '_', bins.ip, stateCheck, driveCheck, repoCheck],
+      ['-c', PROOF_SCRIPT, '_', bins.ip, bins.find, stateCheck, driveCheck, repoCheck, ...hostSockets],
       sandbox,
       probeEnv,
       draftConfig,
-      { timeoutSeconds: 10, extraAllowedEnv: { PATH: PROOF_SAFE_PATH } },
+      {
+        timeoutSeconds: 10,
+        extraAllowedEnv: { PATH: PROOF_SAFE_PATH },
+        cwd: probeCwd,
+        repoRoot: repoCheck || undefined,
+        proofReadOnlyPaths: [stateCheck, driveCheck].filter(Boolean),
+      },
     );
-    const probeCwd = isolatedTmpParent();
     const run = opts.execProbe
       ? opts.execProbe(built.cmd, built.argv, { cwd: probeCwd, env: { ...built.outerEnv, GSTACK_ISOLATION_SENTINEL: sentinel }, timeout: 15_000 })
       : spawnSync(built.cmd, built.argv, {
@@ -678,7 +654,7 @@ export function preflightIsolation(opts: {
       const errText = (run.stderr || run.error?.message || `exit ${run.status}`).trim().slice(0, 300);
       return refuse('ISOLATION_UNAVAILABLE',
         `sudo -n unshare/setpriv preflight failed: ${errText}`,
-        'verify non-interactive sudo permits unshare -n --pid --fork --mount-proc and setpriv on this host, or run without --isolate-tests',
+        'verify non-interactive sudo permits unshare -m -n --pid --fork --mount-proc and setpriv on this host, or run without --isolate-tests',
       );
     }
     if (/^repoReadable=0$/m.test(run.stdout)) {
@@ -687,7 +663,7 @@ export function preflightIsolation(opts: {
         'ensure the checkout directory and its ancestors are readable/traversable (0755) for uid 65534 (outside 0700/0750 home directories)',
       );
     }
-    const verified = parseAndValidateProof(run.stdout, { expectedSentinel: sentinel });
+    const verified = parseAndValidateProof(run.stdout, { expectedSentinel: sentinel, hostNamespaces });
     if (!verified.ok) return verified;
     return { ok: true, config: { ...draftConfig, proof: verified.proof } };
   } finally {
@@ -731,11 +707,12 @@ export function runIsolatedCommandSync(
   isolationError?: IsolationRefusal;
 } {
   const effectiveEnv = opts.env ?? process.env;
+  const explicitBun = path.isAbsolute(cmd) && path.basename(cmd) === 'bun' ? cmd : undefined;
   let sandbox: IsolationSandbox;
   try {
-    sandbox = createSandbox(opts.isolation, effectiveEnv, opts.cwd);
+    sandbox = createSandbox(opts.isolation, effectiveEnv, opts.cwd, explicitBun);
   } catch (e: any) {
-    const isolationError = refuse('ISOLATION_EXIT', `failed to create isolated sandbox: ${e?.message ?? e}`, 'verify sudo -n chown/rm remain available on this Linux host');
+    const isolationError = refuse('ISOLATION_EXIT', `failed to create isolated sandbox: ${e?.message ?? e}`, 'verify /tmp staging and allowlisted bun paths remain available on this Linux host');
     return { status: null, signal: null, stdout: '', stderr: isolationError.detail, error: e instanceof Error ? e : new Error(isolationError.detail), timedOut: false, isolationError };
   }
   try {
@@ -743,6 +720,7 @@ export function runIsolatedCommandSync(
     const built = buildIsolatedArgv(cmd, argv, sandbox, effectiveEnv, opts.isolation, {
       timeoutSeconds,
       extraAllowedEnv: opts.extraAllowedEnv,
+      cwd: opts.cwd,
     });
     const startedAt = Date.now();
     const r = spawnSync(built.cmd, built.argv, {
@@ -790,7 +768,8 @@ export function probeIsolatedRuntimeVersions(
   hostEnv: NodeJS.ProcessEnv,
   cwd: string,
 ): { ok: true; bun: string | null; node: string | null } | { ok: false } {
-  const r = runIsolatedCommandSync('/bin/sh', ['-c', 'bv=$(bun --version 2>/dev/null | head -n 1 || true); nv=$(node --version 2>/dev/null | head -n 1 || true); printf "bun=%s\nnode=%s\n" "$bv" "$nv"'], { cwd, env: hostEnv, isolation, timeoutMs: 15_000 });
+  const probeScript = 'bv=$(bun --version 2>/dev/null) && bv=$(printf "%s\n" "$bv" | head -n 1) || bv=""; nv=$(node --version 2>/dev/null) && nv=$(printf "%s\n" "$nv" | head -n 1) || nv=""; printf "bun=%s\nnode=%s\n" "$bv" "$nv"';
+  const r = runIsolatedCommandSync('/bin/sh', ['-c', probeScript], { cwd, env: hostEnv, isolation, timeoutMs: 15_000 });
   if (r.isolationError || r.timedOut || r.status !== 0) return { ok: false };
   const clean = (k: string) => { const m = new RegExp(`^${k}=(.*)$`, 'm').exec(r.stdout); return m?.[1]?.trim().replace(/^v/, '') || null; };
   return { ok: true, bun: clean('bun'), node: clean('node') };

@@ -33,7 +33,7 @@ import * as path from 'node:path';
 import { baseInputs, defaultScratchRoot, sha256 } from '../context';
 import { PREGATE_CONFIG_PATH } from '../config';
 import { classifyCommandEnvironment, classifyEnvironment, environmentLine, environmentResult, launchCause } from '../environment';
-import { IsolationAbortError, isIsolatedBinaryAvailable, isolatedProbeEnv, isolatedTmpParent, resolveRealBun, runIsolatedCommandSync, type IsolationConfig, type IsolationRefusal } from '../isolation';
+import { IsolationAbortError, isIsolatedBinaryAvailable, isolatedProbeEnv, isolatedTmpParent, runIsolatedCommandSync, type IsolationConfig, type IsolationRefusal } from '../isolation';
 import { checkScratch } from '../run-scratch';
 import { starterPolicy } from '../starter';
 import { isDeviceDart, listRepoFiles, readRepoFile } from '../import-graph';
@@ -67,7 +67,7 @@ export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'> & 
   if (jsts && deps.jest) return 'npx jest {files}';
   if (files.every(f => /\.py$/.test(f)) && files.length) return PYTEST;
   if (files.every(f => /\.[cm]?js$/.test(f)) && files.length) return 'node --test {files}';
-  const hasBun = ctx.isolation?.enabled ? !!resolveRealBun(ctx.env ?? process.env, ctx.repoRoot) : !!Bun.which('bun');
+  const hasBun = ctx.isolation?.enabled ? isIsolatedBinaryAvailable('bun', ctx.env ?? process.env, ctx.repoRoot) : !!Bun.which('bun');
   if (files.every(f => /\.[cm]?[jt]sx?$/.test(f)) && files.length && hasBun) return 'bun test {files}';
   return null;
 }
@@ -108,9 +108,9 @@ function fvmPinnedFor(repoRoot: string, files: readonly string[]): boolean {
   return files.some(f => { const root = f.endsWith('.dart') ? dartRoot(repoRoot, f, seen) : null; return root !== null && fvmPinned(repoRoot, root); });
 }
 
-/** Whether `bin` is on the PATH of `env` (or resolvable as a staged real bun under isolation). */
-const onPath = (bin: string, env: NodeJS.ProcessEnv, isolation?: IsolationConfig, hostEnv?: NodeJS.ProcessEnv) =>
-  isolation?.enabled && bin === 'bun' ? !!resolveRealBun(hostEnv ?? env) : !!Bun.which(bin, { PATH: env.PATH ?? '' });
+/** Whether `bin` is on the PATH of `env` (or executable by uid 65534 under isolation). */
+const onPath = (bin: string, env: NodeJS.ProcessEnv, isolation?: IsolationConfig, hostEnv?: NodeJS.ProcessEnv, cwd?: string) =>
+  isolation?.enabled ? isIsolatedBinaryAvailable(bin, hostEnv ?? env, cwd) : !!Bun.which(bin, { PATH: env.PATH ?? '' });
 
 /**
  * `flutter test` for a package on the Flutter SDK, else `dart test`; through fvm
@@ -118,12 +118,13 @@ const onPath = (bin: string, env: NodeJS.ProcessEnv, isolation?: IsolationConfig
  * neither fvm nor the SDK is on PATH, so the lane is incomplete rather than a
  * test failure (exit 127).
  */
-export function dartRunner(repoRoot: string, root: string, env: NodeJS.ProcessEnv): { runner: string } | { missing: string } {
+export function dartRunner(repoRoot: string, root: string, env: NodeJS.ProcessEnv, isolation?: IsolationConfig, hostEnv?: NodeJS.ProcessEnv): { runner: string } | { missing: string } {
   const pubspec = readRepoFile(repoRoot, path.posix.join(root, 'pubspec.yaml')) ?? '';
   // `sdk: flutter` (the key optionally quoted) under any dependency name (flutter, flutter_test, ...), block style or inside a flow mapping a key opens, comments stripped.
   const tool = /^[ \t]*(['"]?)sdk\1:[ \t]*['"]?flutter\b|^[ \t]*[\w-]+:[ \t]*\{(?:[^\n]*[{,])?[ \t]*(['"]?)sdk\2:[ \t]*['"]?flutter\b/m.test(pubspec.replace(/(^|\s)#.*$/gm, '$1')) ? 'flutter' : 'dart';
-  const fvm = fvmPinned(repoRoot, root) && onPath('fvm', env);
-  if (!fvm && !onPath(tool, env)) return { missing: tool };
+  const pkgCwd = path.join(repoRoot, root);
+  const fvm = fvmPinned(repoRoot, root) && onPath('fvm', env, isolation, hostEnv, pkgCwd);
+  if (!fvm && !onPath(tool, env, isolation, hostEnv, pkgCwd)) return { missing: tool };
   return { runner: `${fvm ? 'fvm ' : ''}${tool} test {files}` };
 }
 
@@ -139,10 +140,8 @@ function pytestMissing(repoRoot: string, env: NodeJS.ProcessEnv, isolation?: Iso
     const r = spawnSync(python, ['-c', 'import importlib.util, sys; sys.exit(3 if importlib.util.find_spec("pytest") is None else 0)'], { cwd: repoRoot, env, stdio: 'ignore', timeout: 10_000 });
     return r.status === 3 ? { missing: 'pytest' } : null;
   }
-  const probeEnv = isolatedProbeEnv(env);
-  const python = Bun.which('python3', { PATH: probeEnv.PATH ?? '' });
-  if (!python) return { missing: 'python3' };
-  const r = runIsolatedCommandSync(python, ['-I', '-c', 'import importlib.util, sys; sys.exit(3 if importlib.util.find_spec("pytest") is None else 0)'], { cwd: isolatedTmpParent(), env, timeoutMs: 10_000, isolation });
+  if (!isIsolatedBinaryAvailable('python3', env, repoRoot)) return { missing: 'python3' };
+  const r = runIsolatedCommandSync('python3', ['-I', '-c', 'import importlib.util, sys; sys.exit(3 if importlib.util.find_spec("pytest") is None else 0)'], { cwd: isolatedTmpParent(), env, timeoutMs: 10_000, isolation });
   if (r.isolationError) return { isolationError: r.isolationError };
   return r.status === 3 ? { missing: 'pytest' } : null;
 }
@@ -152,9 +151,9 @@ function pytestMissing(repoRoot: string, env: NodeJS.ProcessEnv, isolation?: Iso
  * not on PATH. The name comes from the repo's Cargo.toml and reaches a shell and the `{files}` expansion: a name outside
  * Cargo's grammar (letters, digits, `_`, `-`) gets no runner (null), and a valid one is still quoted like every file and cwd.
  */
-function cargoRunner(name: string, env: NodeJS.ProcessEnv): { runner: string } | { missing: string } | null {
+function cargoRunner(name: string, env: NodeJS.ProcessEnv, isolation?: IsolationConfig, hostEnv?: NodeJS.ProcessEnv, cwd?: string): { runner: string } | { missing: string } | null {
   if (!/^[\p{ID_Continue}-]+$/u.test(name)) return null;
-  return onPath('cargo', env) ? { runner: `cargo test -p ${quote(name)}` } : { missing: 'cargo' };
+  return onPath('cargo', env, isolation, hostEnv, cwd) ? { runner: `cargo test -p ${quote(name)}` } : { missing: 'cargo' };
 }
 
 type PackageJson = { packageManager?: string; devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> };
@@ -280,11 +279,11 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     add(dart, root, under(root, f));
   }
   for (const [root, list] of [...dart].sort(([a], [b]) => a.localeCompare(b))) {
-    const r = dartRunner(ctx.repoRoot, root, probeEnv);
+    const r = dartRunner(ctx.repoRoot, root, probeEnv, ctx.isolation, ctx.env);
     if ('missing' in r) { missing.add(r.missing); unclaimed.push(...list.map(f => (root ? `${root}/${f}` : f))); } else groups.push({ runner: r.runner, cwd: root, files: list });
   }
   for (const [, c] of [...cargo].sort(([a], [b]) => a.localeCompare(b))) {
-    const r = cargoRunner(c.name, probeEnv);
+    const r = cargoRunner(c.name, probeEnv, ctx.isolation, ctx.env, path.join(ctx.repoRoot, c.cwd));
     if (r && 'runner' in r) { groups.push({ runner: r.runner, cwd: c.cwd, files: c.files }); continue; }
     if (r) missing.add(r.missing);
     unclaimed.push(...c.files.map(f => (c.cwd ? `${c.cwd}/${f}` : f)));
@@ -325,7 +324,7 @@ function planGap(ctx: PregateContext, plan: RunPlan, total: number): Pick<CheckR
 
 export { parseSummary, type RunnerSummary };
 
-interface LocalRun { exit: number | null; outcome: Supervised['outcome']; signal: string | null; observedStart: boolean; executed: number | null; skipped: number | null; failed: number | null; emptyZero?: boolean; zeroCommand?: string; skippedParts?: Array<{ files: string[]; skipped: number }>; tail: string[]; start: number; end: number; runner: string; command: string; files: string[]; lastFile: string | null; ms: number; error?: string; noBrowsers?: string }
+interface LocalRun { exit: number | null; outcome: Supervised['outcome']; signal: string | null; observedStart: boolean; executed: number | null; skipped: number | null; failed: number | null; emptyZero?: boolean; zeroCommand?: string; skippedParts?: Array<{ files: string[]; skipped: number }>; tail: string[]; start: number; end: number; runner: string; cwd?: string; command: string; files: string[]; lastFile: string | null; ms: number; error?: string; noBrowsers?: string }
 
 const quote = (f: string) => `'${f.replace(/'/g, `'\\''`)}'`;
 
@@ -374,7 +373,7 @@ async function runOnce(ctx: PregateContext, env: NodeJS.ProcessEnv, g: RunGroup,
     const cmd = g.cwd ? `(cd ${quote(g.cwd)} && ${run})` : run;
     const emptyZero = summary.executed === 0 && (summary.skipped ?? 0) === 0;
     const skippedParts = summary.executed === 0 && (summary.skipped ?? 0) > 0 ? [{ files: shown, skipped: summary.skipped! }] : undefined;
-    parts.push({ ...(noBrowsers ? { noBrowsers } : {}), exit: r.exit, outcome: r.outcome, signal: r.signal, observedStart: r.observedStart, ...summary, ...(emptyZero ? { emptyZero: true, zeroCommand: cmd } : {}), ...(skippedParts ? { skippedParts } : {}), tail: readFailureExcerpt(log, r.start, r.end, 25), start: r.start, end: r.end, runner: g.runner, command: cmd, files: shown, lastFile: r.lastFile && g.cwd ? `${g.cwd}/${r.lastFile}` : r.lastFile, ms: r.ms, ...(r.error ? { error: r.error } : {}) });
+    parts.push({ ...(noBrowsers ? { noBrowsers } : {}), exit: r.exit, outcome: r.outcome, signal: r.signal, observedStart: r.observedStart, ...summary, ...(emptyZero ? { emptyZero: true, zeroCommand: cmd } : {}), ...(skippedParts ? { skippedParts } : {}), tail: readFailureExcerpt(log, r.start, r.end, 25), start: r.start, end: r.end, runner: g.runner, cwd: g.cwd, command: cmd, files: shown, lastFile: r.lastFile && g.cwd ? `${g.cwd}/${r.lastFile}` : r.lastFile, ms: r.ms, ...(r.error ? { error: r.error } : {}) });
     if (r.exit === null) break;
   }
   if (parts.length === 1) return parts[0]!;
@@ -384,7 +383,7 @@ async function runOnce(ctx: PregateContext, env: NodeJS.ProcessEnv, g: RunGroup,
   const sumExecuted = () => (parts.some(p => p.executed === null) ? null : parts.reduce((n, p) => n + (p.executed as number), 0));
   const skipped = parts.some(p => p.skipped !== null) ? parts.reduce((n, p) => n + (p.skipped ?? 0), 0) : null;
   const skippedParts = parts.flatMap(p => p.skippedParts ?? []);
-  return { ...(parts.every(p => p.noBrowsers) ? { noBrowsers: parts[0]!.noBrowsers } : {}), exit: bad.exit, outcome: bad.outcome, signal: bad.signal, observedStart: parts.some(p => p.observedStart), executed: !failedPart && emptyZeroPart ? 0 : sumExecuted(), skipped, failed: sumFailedCounts(parts), ...(!failedPart && emptyZeroPart ? { emptyZero: true, zeroCommand: emptyZeroPart.zeroCommand ?? emptyZeroPart.command } : {}), ...(skippedParts.length ? { skippedParts } : {}), tail: bad.tail, start: bad.start, end: bad.end, runner: g.runner, command: parts.map(p => p.command).join(' && '), files: parts.flatMap(p => p.files), lastFile: bad.lastFile, ms: parts.reduce((n, p) => n + p.ms, 0), ...(bad.error ? { error: bad.error } : {}) };
+  return { ...(parts.every(p => p.noBrowsers) ? { noBrowsers: parts[0]!.noBrowsers } : {}), exit: bad.exit, outcome: bad.outcome, signal: bad.signal, observedStart: parts.some(p => p.observedStart), executed: !failedPart && emptyZeroPart ? 0 : sumExecuted(), skipped, failed: sumFailedCounts(parts), ...(!failedPart && emptyZeroPart ? { emptyZero: true, zeroCommand: emptyZeroPart.zeroCommand ?? emptyZeroPart.command } : {}), ...(skippedParts.length ? { skippedParts } : {}), tail: bad.tail, start: bad.start, end: bad.end, runner: g.runner, cwd: g.cwd, command: parts.map(p => p.command).join(' && '), files: parts.flatMap(p => p.files), lastFile: bad.lastFile, ms: parts.reduce((n, p) => n + p.ms, 0), ...(bad.error ? { error: bad.error } : {}) };
 }
 
 /**
@@ -615,7 +614,7 @@ async function runSelected(ctx: PregateContext, sel: Selection, base: CheckResul
   if (!plan.groups.length) return { ...base, status: 'incomplete', ...gap, ...(gap?.environment ? { lines: [...lines, environmentLine(gap.environment)] } : {}) };
   const { groups } = plan;
   const total = groups.reduce((n, g) => n + g.files.length, 0);
-  const runtime = launchRuntime(ctx.repoRoot, ctx.env);
+  const runtime = launchRuntime(ctx.repoRoot, ctx.env, { isolation: ctx.isolation });
   if (runtime.refusal) return { ...base, ...withUnsupported, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
   const r = await runLocal(ctx, runtime.env, groups);
   const countedFailure = hasCountedFailure(r);
@@ -632,7 +631,8 @@ async function runSelected(ctx: PregateContext, sel: Selection, base: CheckResul
     // starting a test file (a test that exits the process before the summary cannot relabel itself), is read from its raw output; exit 127 counts
     // only when the runner's binary is off PATH.
     const rawTail = r.bad ? readRange(r.log, r.bad.start, r.bad.end).trim().split('\n').slice(-25).join('\n') : '';
-    const environment = r.executed === null && !countedFailure && r.bad && !r.bad.observedStart ? classifyCommandEnvironment(r.bad.runner, rawTail, r.exit, ctx.isolation?.enabled ? isolatedProbeEnv(runtime.env) : runtime.env, ctx.isolation?.enabled ? { hasBinary: b => isIsolatedBinaryAvailable(b, runtime.env, ctx.repoRoot) } : undefined) : null;
+    const badCwd = r.bad?.cwd ? path.resolve(ctx.repoRoot, r.bad.cwd) : ctx.repoRoot;
+    const environment = r.executed === null && !countedFailure && r.bad && !r.bad.observedStart ? classifyCommandEnvironment(r.bad.runner, rawTail, r.exit, ctx.isolation?.enabled ? isolatedProbeEnv(runtime.env) : runtime.env, ctx.isolation?.enabled ? { hasBinary: b => isIsolatedBinaryAvailable(b, runtime.env, badCwd) } : undefined) : null;
     if (environment) return environmentResult(withRun, environment, `the runner exited ${r.exit} before any test was counted (${total} files): ${environment.evidence}`);
     // Playwright counts a test whose browser is not installed as failed; when every test of every failed run failed and Playwright says so, the machine lacks the browsers.
     const failedRuns = r.runs.filter(x => x.exit !== 0);

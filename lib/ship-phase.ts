@@ -59,20 +59,116 @@ function writeJournal(file: string, j: Journal): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-function inlineIsolationEnv(cmd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const re = new RegExp(`(?:^|[;&|]\\s*|\\bexport\\s+)${ISOLATION_ENV_VAR}=(?:'([^']*)'|"([^"]*)"|([^\\s;|&)'"]+))`, 'g');
-  let last: string | undefined;
-  for (const m of cmd.matchAll(re)) {
-    const prefix = cmd.slice(0, m.index ?? 0);
-    if ((prefix.match(/'/g)?.length ?? 0) % 2 === 1 || (prefix.match(/"/g)?.length ?? 0) % 2 === 1) continue;
-    last = m[1] ?? m[2] ?? m[3];
+interface ShellToken { value: string; quoted: boolean; assignKey?: string; assignVal?: string }
+
+function splitSimpleShellCommands(cmd: string): ShellToken[][] {
+  const commands: ShellToken[][] = [];
+  let current: ShellToken[] = [];
+  let buf = '';
+  let hasTok = false;
+  let quoted = false;
+  let quote: 'none' | 'single' | 'double' = 'none';
+  let assignKey: string | undefined;
+  const flushTok = () => {
+    if (!hasTok) return;
+    const tok: ShellToken = { value: buf, quoted };
+    if (assignKey !== undefined) { tok.assignKey = assignKey; tok.assignVal = buf.slice(assignKey.length + 1); }
+    current.push(tok);
+    buf = ''; hasTok = false; quoted = false; assignKey = undefined;
+  };
+  const flushCmd = () => { flushTok(); if (current.length) { commands.push(current); current = []; } };
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    if (quote === 'single') {
+      if (ch === "'") quote = 'none'; else buf += ch;
+      continue;
+    }
+    if (quote === 'double') {
+      if (ch === '"') { quote = 'none'; continue; }
+      if (ch === '\\' && i + 1 < cmd.length && '"\\$`\n'.includes(cmd[i + 1]!)) { if (cmd[i + 1] !== '\n') buf += cmd[i + 1]; i++; continue; }
+      buf += ch; continue;
+    }
+    if (ch === '\\' && i + 1 < cmd.length) { hasTok = true; quoted = true; if (cmd[i + 1] !== '\n') buf += cmd[i + 1]; i++; continue; }
+    if (ch === "'") { hasTok = true; quoted = true; quote = 'single'; continue; }
+    if (ch === '"') { hasTok = true; quoted = true; quote = 'double'; continue; }
+    if (ch === '#' && !hasTok) { while (i < cmd.length && cmd[i] !== '\n') i++; flushCmd(); continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { flushTok(); continue; }
+    if (';&|()\n'.includes(ch)) {
+      flushCmd();
+      if ((ch === '&' || ch === '|') && cmd[i + 1] === ch) i++;
+      continue;
+    }
+    if (!hasTok) hasTok = true;
+    if (ch === '=' && assignKey === undefined && !quoted && /^[A-Za-z_][A-Za-z0-9_]*$/.test(buf)) assignKey = buf;
+    buf += ch;
   }
-  return last === undefined ? env : { ...env, [ISOLATION_ENV_VAR]: last };
+  flushCmd();
+  return commands;
+}
+
+function resolveCommandIsolation(cmd: string, env: NodeJS.ProcessEnv): { ok: true; enabled: boolean } | { ok: false } {
+  const commands = splitSimpleShellCommands(cmd);
+  let exportedVal: string | undefined = env[ISOLATION_ENV_VAR];
+  let anyIsolated = false;
+  let sawExec = false;
+  const checkVal = (v: string | undefined): { valid: boolean; on: boolean } => {
+    if (v === undefined || v === '' || v === '0') return { valid: true, on: false };
+    if (v === '1') return { valid: true, on: true };
+    return { valid: false, on: false };
+  };
+  for (const tokens of commands) {
+    if (!tokens.length) continue;
+    let idx = 0;
+    let perCmdVal: string | undefined;
+    let hasPerCmd = false;
+    if (!tokens[0]!.quoted && tokens[0]!.value === 'export') {
+      for (let j = 1; j < tokens.length; j++) {
+        if (tokens[j]!.assignKey === ISOLATION_ENV_VAR) {
+          const c = checkVal(tokens[j]!.assignVal);
+          if (!c.valid) return { ok: false };
+          exportedVal = tokens[j]!.assignVal;
+        }
+      }
+      continue;
+    }
+    if (!tokens[0]!.quoted && tokens[0]!.value === 'unset') {
+      if (tokens.slice(1).some(t => t.value === ISOLATION_ENV_VAR)) exportedVal = undefined;
+      continue;
+    }
+    while (idx < tokens.length && tokens[idx]!.assignKey) {
+      if (tokens[idx]!.assignKey === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = tokens[idx]!.assignVal; }
+      idx++;
+    }
+    if (idx < tokens.length && !tokens[idx]!.quoted && (tokens[idx]!.value === 'env' || tokens[idx]!.value === '/usr/bin/env')) {
+      idx++;
+      while (idx < tokens.length) {
+        const t = tokens[idx]!;
+        if (t.assignKey) { if (t.assignKey === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = t.assignVal; } idx++; continue; }
+        if (!t.quoted && (t.value === '-u' || t.value === '--unset')) { if (tokens[idx + 1]?.value === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = undefined; } idx += 2; continue; }
+        if (!t.quoted && (t.value === '-i' || t.value === '-')) { hasPerCmd = true; perCmdVal = undefined; idx++; continue; }
+        if (!t.quoted && t.value.startsWith('-') && t.value !== '--') { idx++; continue; }
+        if (!t.quoted && t.value === '--') { idx++; break; }
+        break;
+      }
+    }
+    sawExec = true;
+    const eff = hasPerCmd ? perCmdVal : exportedVal;
+    const c = checkVal(eff);
+    if (!c.valid) return { ok: false };
+    const cliFlag = tokens.slice(idx).some(t => !t.quoted && t.value === '--isolate-tests');
+    if (cliFlag || c.on) anyIsolated = true;
+  }
+  if (!sawExec) {
+    const c = checkVal(exportedVal);
+    if (!c.valid) return { ok: false };
+    if (c.on) anyIsolated = true;
+  }
+  const mode = resolveIsolationMode(anyIsolated, anyIsolated ? { ...env, [ISOLATION_ENV_VAR]: '1' } : { ...env, [ISOLATION_ENV_VAR]: '0' });
+  return mode.ok ? { ok: true, enabled: mode.enabled } : { ok: false };
 }
 
 function stepFivePin(cwd: string, env: NodeJS.ProcessEnv = process.env, cmd = ''): string | undefined {
-  const effectiveEnv = inlineIsolationEnv(cmd, env);
-  const isoMode = resolveIsolationMode(/(?:^|\s)--isolate-tests(?=\s|$)/.test(cmd), effectiveEnv);
+  const isoMode = resolveCommandIsolation(cmd, env);
   if (!isoMode.ok) return;
   const root = gitToplevel(cwd);
   if (!root) return;
@@ -87,7 +183,7 @@ function stepFivePin(cwd: string, env: NodeJS.ProcessEnv = process.env, cmd = ''
   if (refs.status !== 0 || head !== file.head || !base?.startsWith(match[2]!)) return;
   const verified = verifyPregate(root, file, undefined, undefined, { requireIsolated: isoMode.enabled });
   if (!verified.ok && verified.code !== 'PREGATE_REMOTE_UNCLEARED') return;
-  return sha256(`${head}\n${base}\n${file.tree}\n${file.generated_at}\n${isoMode.enabled ? 'isolated' : 'standard'}`);
+  return sha256(`${head}\n${base}\n${file.tree}\n${file.generated_at}${isoMode.enabled ? '\nisolated' : ''}`);
 }
 
 function settle(e: PhaseEntry) {

@@ -165,6 +165,8 @@ export interface ReceiptOptions {
   bundlePath?: string; gh?: (args: string[]) => { ok: boolean; out: string }; env?: NodeJS.ProcessEnv; rerunCommand?: string;
   /** Rerun the policy's release_tool (repo code: only under --allow-repo-commands) on the current head at its version; a release output it regenerates byte for byte is a stamp (GST-1176). */
   regenerate?: boolean;
+  /** Opt-in Linux unshare/setpriv isolation config: sandboxes identity probes and refuses in-place release_tool. */
+  isolation?: import('./pregate/isolation').IsolationConfig;
 }
 
 export function fromGateAhead(file: string): GateAheadRecord {
@@ -204,13 +206,23 @@ export function buildReceipt(o: ReceiptOptions): TreeReceipt | { error: string; 
   }
   const diffText = d.stdout.replace(/\n$/, '');
   const classified = classifyFiles(o.repoRoot, parseUnifiedDiff(diffText), gatedHead, currentHead, o.policy, versionRel, oldV, newV, o.baseRef && oldV ? branchSides(o.repoRoot, o.baseRef, gatedHead, oldV) : undefined);
-  const files = regenerateReleaseOutputs({ repoRoot: o.repoRoot, files: classified, head: currentHead, policy: o.policy, version: newV, run: !!o.regenerate }).files;
+  const regen = regenerateReleaseOutputs({ repoRoot: o.repoRoot, files: classified, head: currentHead, policy: o.policy, version: newV, run: !o.isolation?.enabled && !!o.regenerate });
+  if (o.isolation?.enabled && o.regenerate && regen.pending.length) {
+    return { error: `release_tool (${o.policy.release_tool}) for ${regen.pending.join(', ')} cannot run inside the read-only isolated sandbox`, code: 'ISOLATION_UNSUPPORTED' };
+  }
+  const files = regen.files;
   const residual = files.filter(f => f.verdict === 'changed').map(f => f.path);
   const stampFiles = files.filter(f => f.verdict === 'stamp').map(f => f.path);
   const stampDiff = stampFiles.length ? (git(o.repoRoot, ['diff', '--no-color', '--no-ext-diff', gatedHead, currentHead, '--', ...stampFiles]) ?? '') : '';
   const predecessor = resolvePredecessor(o);
 
-  const current = executionIdentity(o.repoRoot, currentHead, o.env);
+  let current: ExecutionIdentity;
+  try {
+    current = executionIdentity(o.repoRoot, currentHead, o.env, o.isolation);
+  } catch (e: any) {
+    if (e?.name === 'IsolationAbortError' && typeof e.code === 'string') return { error: e.detail ?? e.message, code: e.code };
+    throw e;
+  }
   let gated: ExecutionIdentity | null = null;
   let bundle: EvidenceBundle | null = null;
   let source = 'none (no evidence bundle; execution identity unknown)';

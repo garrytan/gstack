@@ -25,6 +25,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { bashCommandInvocation } from '../script-invocation';
 import { BUN_TEST } from '../test-paths';
@@ -149,6 +150,7 @@ export async function cancelActiveGraceful(graceMs = 1000, opts: { keepShutdown?
     }
     ACTIVE.delete(t.pid);
   }
+  if (targets.some(t => t.iso?.alive())) await waitWhileAlive(500, () => targets.some(t => t.iso?.alive() ?? false));
   cleanupActiveSandboxes();
   return pids.length;
 }
@@ -648,8 +650,9 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
     const isIsolated = !!o.isolation?.enabled;
     if (isIsolated && o.isolation) {
       try {
-        sandbox = createSandbox(o.isolation, o.env, o.cwd);
-        const built = buildIsolatedArgv(inv.cmd, inv.argv, sandbox, o.env, o.isolation, { controlPipe: true });
+        const explicitBun = path.isAbsolute(inv.cmd) && path.basename(inv.cmd) === 'bun' ? inv.cmd : undefined;
+        sandbox = createSandbox(o.isolation, o.env, o.cwd, explicitBun);
+        const built = buildIsolatedArgv(inv.cmd, inv.argv, sandbox, o.env, o.isolation, { controlPipe: true, cwd: o.cwd });
         spawnCmd = built.cmd;
         spawnArgv = built.argv;
         spawnEnv = built.outerEnv;

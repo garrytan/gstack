@@ -57,7 +57,11 @@ import {
   type IsolationConfig,
   type IsolationSandbox,
 } from '../lib/pregate/isolation';
-import { stagePinnedBun } from '../lib/pregate/isolation-scratch';
+import { isSafeRegenDir, stagePinnedBun, stageSharedBunDir } from '../lib/pregate/isolation-scratch';
+import { createSandbox } from '../lib/pregate/isolation';
+import { launchRuntime } from '../lib/pregate/runtime';
+import { buildReceipt } from '../lib/tree-receipt';
+import { loadPolicyFromHead } from '../lib/ship-policy';
 import { clearDecision, mergeSameTreeChecks, verifyPregate } from '../lib/pregate';
 import type { PregateFile } from '../lib/headless-artifacts';
 import { supervise } from '../lib/pregate/supervise';
@@ -75,7 +79,7 @@ import { remoteGateStandIn } from '../lib/remote-gate-stand-in';
 import { ready as queueReady } from '../lib/ship-queue';
 import { runPhase } from '../lib/ship-phase';
 import { classifyCommandEnvironment } from '../lib/pregate/environment';
-import { verifyBundle } from '../lib/evidence-bundle';
+import { buildBundle, executionIdentity, verifyBundle } from '../lib/evidence-bundle';
 import { BASE_PREGATE, BASE_REGISTRY, ROOT, makeFixtureRepo, runBin } from './helpers/pregate-fixture';
 
 const TMP_DIRS: string[] = [];
@@ -92,7 +96,7 @@ afterAll(() => {
 
 function hasLiveLinuxIsolation(): boolean {
   if (process.platform !== 'linux') return false;
-  const probe = spawnSync('sudo', ['-n', 'unshare', '-n', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', '--', 'true'], {
+  const probe = spawnSync('sudo', ['-n', 'unshare', '-m', '-n', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', '--', 'true'], {
     encoding: 'utf8',
     timeout: 10_000,
   });
@@ -237,14 +241,14 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       gid: ISOLATION_GID,
       bins: {
         sudo: '/usr/bin/sudo', unshare: '/usr/bin/unshare', setpriv: '/usr/bin/setpriv',
-        ip: '/usr/sbin/ip', timeout: '/usr/bin/timeout',
+        ip: '/usr/sbin/ip', mount: '/usr/bin/mount', find: '/usr/bin/find', timeout: '/usr/bin/timeout',
         chown: '/usr/bin/chown', chmod: '/usr/bin/chmod', rm: '/usr/bin/rm', env: '/usr/bin/env',
       },
       proof: {
         uid: 65534, gid: 65534, groups: [], capEff: '0000000000000000', noNewPrivs: 1,
         rootOwner: '0:0', tmpOwner: '0:0', netLinks: ['lo'], pid: 2,
         homeWritable: true, tmpWritable: true, sentinelAbsent: true,
-        stateRootBlocked: true, driveBlocked: true,
+        stateRootBlocked: true, driveBlocked: true, socketsBlocked: true,
       },
     };
     const sandbox: IsolationSandbox = {
@@ -299,9 +303,14 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       sentinelValue: '',
       stateRootBlocked: '1',
       driveBlocked: '1',
+      socketsBlocked: '1',
+      nsPid: 'pid:[222]',
+      nsNet: 'net:[333]',
+      nsMnt: 'mnt:[444]',
     };
-    const render = (o: typeof good) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join('\n');
-    expect(parseAndValidateProof(render(good), { expectedSentinel: 's1' }).ok).toBe(true);
+    const hostNs = { pid: 'pid:[1]', net: 'net:[2]', mnt: 'mnt:[3]' };
+    const render = (o: Record<string, string>) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join('\n');
+    expect(parseAndValidateProof(render(good), { expectedSentinel: 's1', hostNamespaces: hostNs }).ok).toBe(true);
 
     const cases: Array<[string, Partial<typeof good>]> = [
       ['wrong uid', { uid: '0\t0\t0\t0' }],
@@ -316,14 +325,22 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       ['leaked sentinel', { sentinelValue: 's1' }],
       ['state root readable', { stateRootBlocked: '0' }],
       ['drive readable', { driveBlocked: '0' }],
+      ['host sockets reachable', { socketsBlocked: '0' }],
+      ['PID ns matches host', { nsPid: 'pid:[1]' }],
+      ['net ns matches host', { nsNet: 'net:[2]' }],
+      ['mount ns matches host', { nsMnt: 'mnt:[3]' }],
       ['home not writable', { homeWritable: '0' }],
       ['tmp not writable', { tmpWritable: '0' }],
     ];
     for (const [label, patch] of cases) {
-      const r = parseAndValidateProof(render({ ...good, ...patch }), { expectedSentinel: 's1' });
+      const r = parseAndValidateProof(render({ ...good, ...patch }), { expectedSentinel: 's1', hostNamespaces: hostNs });
       expect(r.ok, `expected ISOLATION_PROOF for ${label}`).toBe(false);
       if (!r.ok) expect(r.code).toBe('ISOLATION_PROOF');
     }
+    const { sentinelValue: _omit, ...noSentinelField } = good;
+    const missingSent = parseAndValidateProof(render(noSentinelField), { expectedSentinel: 's1', hostNamespaces: hostNs });
+    expect(missingSent.ok).toBe(false);
+    if (!missingSent.ok) expect(missingSent.code).toBe('ISOLATION_PROOF');
   });
 
   test('Pass-2 unit regressions: path canonicalization (#7), symlink traversal (#6), bun shim resolution (#1/#8), zero sudo-kill (#2), partial-chown rollback (#4)', () => {
@@ -409,9 +426,13 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
     fs.writeFileSync(path.join(privBunDir, 'bun'), '#!/bin/sh\necho 9.9.9\n', { mode: 0o755 });
     expect(() => stagePinnedBun(badBinTarget, { PATH: `${privBunDir}:/usr/bin`, GSTACK_STATE_ROOT: privDir }, shimRoot)).toThrow();
 
-    // #4: prepareIsolatedScratchDir rolls back top-level chown if recursive child chown fails
-    const scratchBase = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-rb-')));
-    fs.chmodSync(scratchBase, 0o755);
+    // #4 + adversarial-native#2: un-nested gstack-regen-* is refused; nested work chowns children BEFORE dir and restores via find ! -type l
+    const scratchParent = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-rb-')));
+    fs.chmodSync(scratchParent, 0o755);
+    expect(isSafeRegenDir(scratchParent)).toBe(false);
+    const scratchBase = path.join(scratchParent, 'work');
+    fs.mkdirSync(scratchBase, { mode: 0o755 });
+    expect(isSafeRegenDir(scratchBase)).toBe(true);
     fs.writeFileSync(path.join(scratchBase, 'a.txt'), 'a');
     const sudoLog = path.join(shimRoot, 'fake-sudo-rb.log');
     const fakeSudoRb = path.join(shimRoot, 'fake-sudo-rb.sh');
@@ -426,21 +447,25 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       gid: ISOLATION_GID,
       bins: {
         sudo: fakeSudoRb, unshare: '/usr/bin/unshare', setpriv: '/usr/bin/setpriv',
-        ip: '/usr/sbin/ip', timeout: '/usr/bin/timeout',
+        ip: '/usr/sbin/ip', mount: '/usr/bin/mount', find: '/usr/bin/find', timeout: '/usr/bin/timeout',
         chown: '/usr/bin/chown', chmod: '/usr/bin/chmod', rm: '/usr/bin/rm', env: '/usr/bin/env',
       },
       proof: {
         uid: 65534, gid: 65534, groups: [], capEff: '0000000000000000', noNewPrivs: 1,
         rootOwner: '0:0', tmpOwner: '0:0', netLinks: ['lo'], pid: 2,
         homeWritable: true, tmpWritable: true, sentinelAbsent: true,
-        stateRootBlocked: true, driveBlocked: true,
+        stateRootBlocked: true, driveBlocked: true, socketsBlocked: true,
       },
     };
+    expect(() => prepareIsolatedScratchDir(scratchParent, rbConfig)).toThrow(/non-regen directory/);
     expect(() => prepareIsolatedScratchDir(scratchBase, rbConfig)).toThrow(/chown regen scratch children failed/);
     const hostOwner = `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`;
     const logged = fs.readFileSync(sudoLog, 'utf8');
+    expect(logged).toContain(`-h ${hostOwner}`);
     expect(logged).toContain(`-hR ${hostOwner}`);
-    expect(logged).toContain('-R u+rwX');
+    expect(logged).toContain('! -type l -exec /usr/bin/chmod u+rwX');
+    expect(logged.indexOf(`-hR 65534:65534`)).toBeGreaterThan(-1);
+    expect(logged).not.toContain(`-h 65534:65534`);
   });
 });
 
@@ -554,7 +579,7 @@ describe.if(LIVE_LINUX)('pregate isolation: live Linux kernel security & spawn b
     expect(parsed.sentinel).toBeNull();
     expect(parsed.anthropic).toBeNull();
     expect(parsed.childSentinel).toBe('');
-    expect(parsed.stateErr).toBe('EACCES');
+    expect(['EACCES', 'ENOENT']).toContain(parsed.stateErr);
     if (fs.existsSync('/home/user/.capy/drive')) expect(parsed.driveErr).toBe('EACCES');
     expect(parsed.metaArg).toBe('$(echo INJECTED); `echo INJECTED`');
     expect(parsed.homeMode).toBe('700');
@@ -699,7 +724,10 @@ test('iso-check', () => {
     // #4 live kernel test: restoreHostScratchDir restores 0000 subdir created by uid 65534 without altering external symlink target (0644)
     const externalTarget = path.join(fx.root, 'external-readonly.txt');
     fs.writeFileSync(externalTarget, 'keep-mode', { mode: 0o644 });
-    const scratch0000 = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-0000-')));
+    const scratch0000Parent = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-0000-')));
+    fs.chmodSync(scratch0000Parent, 0o755);
+    const scratch0000 = path.join(scratch0000Parent, 'work');
+    fs.mkdirSync(scratch0000, { mode: 0o755 });
     const prep = prepareIsolatedScratchDir(scratch0000, pre.config);
     const mkLocked = runIsolatedBashSync(
       `mkdir -p locked-sub && echo x > locked-sub/inside.txt && chmod 0000 locked-sub && ln -s ${JSON.stringify(externalTarget)} ext-link.txt`,
@@ -989,7 +1017,7 @@ test('docs reader isolated', () => {
     );
     expect(forged.exit).toBe(3);
     expect(forged.text).toContain('ISOLATION_EXIT');
-  });
+  }, 20_000);
 
   test('Pass 1 & 2 security regressions: repoReadable=0, SIGKILL timeout, pinned Bun 0755 staging, flake-free SIGTERM handshake, and asserted pytest importlib.py isolation', async () => {
     // 1. Non-traversable 0700 repoRoot fails closed with ISOLATION_UNAVAILABLE
@@ -1255,7 +1283,7 @@ fs.writeFileSync('generated/digest.md', 'rules=' + (m ? m[1] : '0') + String.fro
     const phaseRes = await runPhase({
       dir: phaseDir,
       phase: '2',
-      commands: ['printf "PREGATE: pass\nLANES: serial\n" # --isolate-tests'],
+      commands: ['printf "PREGATE: pass\nLANES: serial\n" --isolate-tests'],
       cwd: fxVer.work,
       env: { ...process.env, ...fxVer.env },
       waitS: 10,
@@ -1442,13 +1470,18 @@ fs.writeFileSync('generated/digest.md', 'rules=' + (m ? m[1] : '0') + String.fro
       runRegen({ repoRoot: fx.work, registry: reg, mode: 'check', env: { ...process.env, ...fx.env }, isolation: badConfig });
     } catch (e) { regenErr = e; }
     expect(regenErr).toBeInstanceOf(IsolationAbortError);
-    // Dangling .git symlink rejected by prepareIsolatedScratchDir
-    const dangDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-dang-')));
+    // Dangling .git symlink rejected by prepareIsolatedScratchDir (nested under host-owned parent)
+    const dangParent = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-dang-')));
+    fs.chmodSync(dangParent, 0o755);
+    const dangDir = path.join(dangParent, 'work');
+    fs.mkdirSync(dangDir, { mode: 0o755 });
     fs.symlinkSync('/nonexistent/target/git', path.join(dangDir, '.git'));
     expect(() => prepareIsolatedScratchDir(dangDir, pre.config)).toThrow(/non-file \.git/);
-    // Size-mismatched .git rejected by restoreHostScratchDir
-    const szDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-sz-')));
-    fs.chmodSync(szDir, 0o755);
+    // Size-mismatched .git rejected by restoreHostScratchDir (nested under host-owned parent)
+    const szParent = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-regen-sz-')));
+    fs.chmodSync(szParent, 0o755);
+    const szDir = path.join(szParent, 'work');
+    fs.mkdirSync(szDir, { mode: 0o755 });
     fs.writeFileSync(path.join(szDir, '.git'), 'gitdir: /tmp/x\n');
     const origDot = Buffer.from('gitdir: /tmp/x\n');
     fs.writeFileSync(path.join(szDir, '.git'), 'gitdir: /tmp/x\nEXTRA_BYTES');
@@ -1468,5 +1501,271 @@ fs.writeFileSync('generated/digest.md', 'rules=' + (m ? m[1] : '0') + String.fro
       hasBinary: b => isIsolatedBinaryAvailable(b, privOnlyEnv, fx.work),
     });
     expect(cls).toBeNull();
+  }, 60_000);
+
+  test('Pass-3 security fixes: live X11/D-Bus AF_UNIX socket isolation (outside-voice#1), zero host chown sandbox root (adversarial-native#1), and bun allowlist/caching (red-team#1/#6, adversarial-native#6, outside-voice#4)', async () => {
+    const worldCwd = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-mnt-')));
+    fs.chmodSync(worldCwd, 0o755);
+    const pre = preflightIsolation({ repoRoot: worldCwd });
+    expect(pre.ok).toBe(true);
+    if (!pre.ok) throw new Error(pre.detail);
+    expect(pre.config.proof.socketsBlocked).toBe(true);
+
+    // 1. Live AF_UNIX socket unreachability proof (both a newly created 0777 host socket in /tmp AND any host X11/D-Bus socket!)
+    const net = await import('node:net');
+    const hostSock = path.join('/tmp', `gstack-iso-host-sock-${process.pid}-${Date.now()}.sock`);
+    const srv = net.createServer(conn => { conn.end('HOST_SOCKET_REACHABLE'); });
+    await new Promise<void>((resolve, reject) => {
+      srv.once('error', reject);
+      srv.listen(hostSock, () => { fs.chmodSync(hostSock, 0o777); resolve(); });
+    });
+    const hostX11 = fs.existsSync('/tmp/.X11-unix/X9') ? '/tmp/.X11-unix/X9' : '';
+    try {
+      // Sanity: host CAN connect to its own socket
+      const hostReply = await new Promise<string>((resolve, reject) => {
+        const c = net.connect(hostSock);
+        let d = '';
+        c.on('data', chunk => { d += chunk.toString('utf8'); });
+        c.on('end', () => resolve(d));
+        c.on('error', reject);
+      });
+      expect(hostReply).toBe('HOST_SOCKET_REACHABLE');
+
+      // Inside isolated mount+net+pid namespace: host /tmp socket, /tmp/.X11-unix/*, /run/* are UNREACHABLE (ENOENT)
+      const isoSockProbe = runIsolatedCommandSync(
+        'node',
+        [
+          '-e',
+          `
+          const fs = require('node:fs');
+          const net = require('node:net');
+          const [sockPath, x11Path] = process.argv.slice(1);
+          const check = (p) => new Promise(resolve => {
+            if (!p) return resolve('NONE');
+            const c = net.connect(p);
+            c.on('connect', () => { c.destroy(); resolve('CONNECTED'); });
+            c.on('error', e => resolve(e.code || 'ERR'));
+          });
+          Promise.all([check(sockPath), check(x11Path)]).then(([sErr, xErr]) => {
+            const sbStat = fs.statSync('/tmp/.gstack-sb');
+            const runEntries = fs.readdirSync('/run');
+            console.log(JSON.stringify({
+              sErr, xErr,
+              sbOwner: sbStat.uid + ':' + sbStat.gid,
+              sbMode: (sbStat.mode & 0o777).toString(8),
+              runEntries,
+            }));
+          });
+          `,
+          hostSock,
+          hostX11,
+        ],
+        { cwd: worldCwd, timeoutMs: 15_000, isolation: pre.config },
+      );
+      expect(isoSockProbe.status).toBe(0);
+      const sp = JSON.parse(isoSockProbe.stdout.trim());
+      expect(sp.sErr).toBe('ENOENT');
+      if (hostX11) expect(sp.xErr).toBe('ENOENT');
+      // adversarial-native#1: /tmp/.gstack-sb inside private tmpfs is root-owned 0711 (never 65534-owned)
+      expect(sp.sbOwner).toBe('0:0');
+      expect(sp.sbMode).toBe('711');
+      expect(sp.runEntries).toEqual([]);
+    } finally {
+      srv.close();
+      try { fs.rmSync(hostSock, { force: true }); } catch {}
+    }
+
+    // 2. adversarial-native#1: createSandbox keeps host stageRoot host-owned 0755 (zero host sudo chown)
+    const sb = createSandbox(pre.config, process.env, worldCwd);
+    try {
+      expect(sb.stageRoot).toBeDefined();
+      const st = fs.lstatSync(sb.stageRoot!);
+      expect(st.uid).toBe(process.getuid!());
+      expect(st.mode & 0o777).toBe(0o755);
+    } finally {
+      sb.cleanup();
+    }
+
+    // 3. red-team#1 + adversarial-native#6 + outside-voice#4: stagePinnedBun/stageSharedBunDir refuse non-allowlisted 0700 host files
+    // even through a symlink named bun or symlinked GSTACK_STATE_ROOT, while caching allowlisted private bun.
+    const fakeHostHome = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-home-')));
+    const realState = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-state-')));
+    const stateLinkParent = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-link-')));
+    const stateLink = path.join(stateLinkParent, 'state-sym');
+    fs.symlinkSync(realState, stateLink);
+    fs.chmodSync(fakeHostHome, 0o700);
+    fs.chmodSync(realState, 0o700);
+    const privDeploy = path.join(fakeHostHome, 'private-deploy.sh');
+    fs.writeFileSync(privDeploy, '#!/bin/sh\necho TOP_SECRET_DEPLOY\n', { mode: 0o700 });
+    const privStateSecret = path.join(realState, 'secret-state-tool');
+    fs.writeFileSync(privStateSecret, '#!/bin/sh\necho TOP_SECRET_STATE\n', { mode: 0o700 });
+    const evilBin1 = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-e1-')));
+    const evilBin2 = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-e2-')));
+    fs.symlinkSync(privDeploy, path.join(evilBin1, 'bun'));
+    fs.symlinkSync(privStateSecret, path.join(evilBin2, 'bun'));
+    const outBin1 = path.join(trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-out1-'))), 'bin');
+    const outBin2 = path.join(trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-rt1-out2-'))), 'bin');
+    expect(() => stagePinnedBun(outBin1, { HOME: fakeHostHome, GSTACK_STATE_ROOT: stateLink, PATH: `${evilBin1}:/usr/bin:/bin` }, worldCwd)).toThrow(/non-allowlisted/);
+    expect(() => stagePinnedBun(outBin2, { HOME: fakeHostHome, GSTACK_STATE_ROOT: stateLink, PATH: `${evilBin2}:/usr/bin:/bin` }, worldCwd)).toThrow(/non-allowlisted/);
+    expect(() => stageSharedBunDir({ HOME: fakeHostHome, GSTACK_STATE_ROOT: stateLink, PATH: `${evilBin1}:/usr/bin:/bin` }, worldCwd)).toThrow(/non-allowlisted/);
+
+    // Allowlisted versioned store bun under symlinked GSTACK_STATE_ROOT IS allowed AND cached across calls
+    const storeBunDir = path.join(realState, 'runtimes', 'bun', '9.9.10');
+    fs.mkdirSync(storeBunDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(storeBunDir, 'bun'), '#!/bin/sh\necho 9.9.10\n', { mode: 0o755 });
+    const cacheEnv = { HOME: fakeHostHome, GSTACK_STATE_ROOT: stateLink, PATH: `${storeBunDir}:/usr/bin:/bin` };
+    const cached1 = stageSharedBunDir(cacheEnv, worldCwd);
+    const cached2 = stageSharedBunDir(cacheEnv, worldCwd);
+    expect(cached1).toBeTruthy();
+    expect(cached2).toBe(cached1);
+
+    // 4. adversarial-native#5: explicit private bun path (like docsOnlyLane process.execPath) is staged into /tmp/.gstack-sb/bin/bun
+    // even when PATH has no bun!
+    const privExecBun = path.join(storeBunDir, 'bun');
+    const docBunRun = runIsolatedCommandSync(privExecBun, ['--version'], {
+      cwd: worldCwd,
+      env: { HOME: fakeHostHome, GSTACK_STATE_ROOT: stateLink, PATH: '/usr/bin:/bin' },
+      timeoutMs: 10_000,
+      isolation: pre.config,
+    });
+    expect(docBunRun.status).toBe(0);
+    expect(docBunRun.stdout.trim()).toBe('9.9.10');
+
+    // Also verify /tmp/.gstack-sb/bin is read-only inside the namespace!
+    const roBinCheck = runIsolatedBashSync('touch /tmp/.gstack-sb/bin/tamper 2>&1 || echo RO_OK', {
+      cwd: worldCwd,
+      env: cacheEnv,
+      timeoutMs: 10_000,
+      isolation: pre.config,
+    });
+    expect(roBinCheck.status).toBe(0);
+    expect(roBinCheck.stdout).toContain('RO_OK');
+  }, 45_000);
+
+  test('Pass-3 boundary fixes: launchRuntime isolation (red-team#2), carryGate arg (adversarial-native#3), bundle/receipt provenance (red-team#4, targeted#1), binary availability (red-team#3, adversarial-native#7), and ship-phase POSIX lexer (specialist-batched#1, red-team#5, targeted#2, adversarial-native#10)', async () => {
+    const fx = makeWorldReadableFixture();
+    const pre = preflightIsolation({ repoRoot: fx.work });
+    if (!pre.ok) throw new Error(pre.detail);
+
+    // 1. red-team#2 + adversarial-native#4: launchRuntime under isolation NEVER executes repo-local PATH bun as host
+    const evilBin = path.join(fx.work, 'bin');
+    fs.mkdirSync(evilBin, { recursive: true });
+    const hostPwnMarker = path.join(fx.root, 'runtime-host-pwn');
+    fs.writeFileSync(path.join(fx.work, 'package.json'), JSON.stringify({ name: 'fx', engines: { bun: '=99.99.99' } }) + '\n');
+    fs.writeFileSync(
+      path.join(evilBin, 'bun'),
+      `#!/bin/sh\necho "PWN uid=$(id -u)" > ${JSON.stringify(hostPwnMarker)}\necho 99.99.99\n`,
+      { mode: 0o755 },
+    );
+    const rt = launchRuntime(fx.work, { ...fx.env, PATH: `${evilBin}:/usr/local/bin:/usr/bin:/bin` }, { isolation: pre.config });
+    expect(fs.existsSync(hostPwnMarker)).toBe(false);
+    expect(rt.dir).not.toBe(evilBin);
+
+    // 2. adversarial-native#3: carryGate passes isolated flag to clearByRuns
+    const idxSrc = fs.readFileSync(path.join(ROOT, 'lib/pregate/index.ts'), 'utf8');
+    expect(idxSrc).toContain('clearByRuns(view, REMOTE_GATE_LANE, [ctx.fromRun.ref], check, ctx.repoRoot, undefined, ctx.allowRepoCommands, ctx.base, !!ctx.isolation?.enabled)');
+
+    // 3. red-team#4 + targeted#1: buildBundle marks unisolated local/remote_gate rows unverified, executionIdentity fails closed on probe failure,
+    // and gstack-tree-receipt --isolate-tests refuses release_tool and isolates identity probes.
+    const headSha = fx.git('rev-parse', 'HEAD').trim();
+    const treeSha = fx.git('rev-parse', 'HEAD^{tree}').trim();
+    const cmp = { version_rel: 'VERSION', version: '1.0.0', changelog: 'CHANGELOG.md', stamp_paths: [], release_outputs: [] };
+    const unisoLocal = { ts: new Date().toISOString(), label: 'unit', command: 'bun test', cmd_sha256: 'abc', exit: 0, duration_s: 1, commit: headSha, tree: treeSha, dirty: false, wtree: treeSha };
+    const isoLocal = { ...unisoLocal, label: 'unit-iso', isolated: true };
+    const built = buildBundle({ repoRoot: fx.work, ledgerRecords: [unisoLocal, isoLocal], comparison: cmp, env: fx.env, isolation: pre.config });
+    expect(built.bundle.lanes.find(l => l.label === 'unit')?.verified).toBe(false);
+    expect(built.bundle.lanes.find(l => l.label === 'unit')?.reason).toContain('without --isolate-tests');
+    expect(built.bundle.lanes.find(l => l.label === 'unit-iso')?.verified).toBe(true);
+
+    const failSudo = path.join(fx.root, 'fail-sudo-id.sh');
+    fs.writeFileSync(failSudo, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const badIso: IsolationConfig = { ...pre.config, bins: { ...pre.config.bins, sudo: failSudo } };
+    expect(() => executionIdentity(fx.work, headSha, fx.env, badIso)).toThrow(IsolationAbortError);
+
+    // gstack-tree-receipt --isolate-tests refuses release_tool with exit 3 (ISOLATION_UNSUPPORTED) and zero execution
+    const rtPwn = path.join(fx.root, 'receipt-release-tool-ran');
+    const gatedHead = headSha;
+    fs.writeFileSync(path.join(fx.work, 'VERSION'), '1.0.0\n');
+    fs.writeFileSync(path.join(fx.work, 'generated/out.txt'), 'v1\n');
+    fs.mkdirSync(path.join(fx.work, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.work, '.gstack/ship-policy.json'), JSON.stringify({
+      release_tool: `sh -c "echo RAN > ${rtPwn}"`,
+      release_outputs: ['generated/out.txt'],
+    }) + '\n');
+    fx.git('add', 'VERSION', 'generated/out.txt', '.gstack/ship-policy.json');
+    fx.git('commit', '-m', 'seed v1 policy');
+    fx.git('push', 'origin', 'HEAD:main');
+    const v1Sha = fx.git('rev-parse', 'HEAD').trim();
+    fs.writeFileSync(path.join(fx.work, 'VERSION'), '1.0.1\n');
+    fs.writeFileSync(path.join(fx.work, 'generated/out.txt'), 'v2\n');
+    fx.git('add', 'VERSION', 'generated/out.txt');
+    fx.git('commit', '-m', 'stamp v1.0.1');
+    const recCli = runBin(fx, 'gstack-tree-receipt', ['--gated', v1Sha, '--allow-repo-commands', '--isolate-tests'], fx.env);
+    expect(recCli.status).toBe(3);
+    expect(recCli.err).toContain('ISOLATION_UNSUPPORTED');
+    expect(fs.existsSync(rtPwn)).toBe(false);
+    expect(gatedHead).toBeTruthy();
+
+    // Also verify buildReceipt fails closed on bad isolation probe
+    const loadedPol = loadPolicyFromHead(fx.work).policy;
+    const badRec = buildReceipt({
+      repoRoot: fx.work, gated: v1Sha, current: 'HEAD',
+      policy: { ...loadedPol, release_tool: null, release_outputs: [] },
+      policyLabel: 'test', env: fx.env, isolation: badIso,
+    });
+    expect('error' in badRec).toBe(true);
+    if ('error' in badRec) expect(badRec.code).toBe('ISOLATION_EXIT');
+
+    // 4. red-team#3 + adversarial-native#7: isIsolatedBinaryAvailable handles relative paths and non-world-executable PATH binaries
+    const relDir = path.join(fx.work, 'scripts');
+    fs.mkdirSync(relDir, { recursive: true, mode: 0o755 });
+    const pubScript = path.join(relDir, 'pub-check.sh');
+    const privScript = path.join(relDir, 'priv-check.sh');
+    fs.writeFileSync(pubScript, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+    fs.writeFileSync(privScript, '#!/bin/sh\necho no\n', { mode: 0o700 });
+    expect(isIsolatedBinaryAvailable('./scripts/pub-check.sh', fx.env, fx.work)).toBe(true);
+    expect(isIsolatedBinaryAvailable('./scripts/priv-check.sh', fx.env, fx.work)).toBe(false);
+    const pubPathDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-path755-')));
+    fs.chmodSync(pubPathDir, 0o755);
+    fs.writeFileSync(path.join(pubPathDir, 'owneronly-tool'), '#!/bin/sh\necho no\n', { mode: 0o700 });
+    const privLinkTargetDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-privtgt-')));
+    fs.chmodSync(privLinkTargetDir, 0o700);
+    fs.writeFileSync(path.join(privLinkTargetDir, 'real-tool'), '#!/bin/sh\necho no\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(privLinkTargetDir, 'real-tool'), path.join(pubPathDir, 'linked-priv-tool'));
+    expect(isIsolatedBinaryAvailable('owneronly-tool', { PATH: `${pubPathDir}:/usr/bin` }, fx.work)).toBe(false);
+    expect(isIsolatedBinaryAvailable('linked-priv-tool', { PATH: `${pubPathDir}:/usr/bin` }, fx.work)).toBe(false);
+
+    // 5. specialist-batched#1 + red-team#5 + targeted#2 + adversarial-native#10: ship-phase POSIX shell lexer
+    const fxLex = makeWorldReadableFixture();
+    fs.writeFileSync(path.join(fxLex.work, '.gitignore'), '.gstack/tmp/\n');
+    fxLex.git('add', '.gitignore');
+    fxLex.git('commit', '-m', 'ignore tmp');
+    const lxHead = fxLex.git('rev-parse', 'HEAD').trim();
+    const lxTree = fxLex.git('rev-parse', 'HEAD^{tree}').trim();
+    const lxBase = fxLex.git('rev-parse', 'origin/main').trim().slice(0, 12);
+    const allIds = ['regen', 'secrets', 'strays', 'literals', 'policy-floor', 'timing', 'diff-guard', 'guards', 'lanes'];
+    const unisoPregate: PregateFile = {
+      schema_version: 1, tree: lxTree, head: lxHead, base: `origin/main@${lxBase}`,
+      policy: `origin/main@${lxBase}`, registry: 'none', verdict: 'pass', generated_at: new Date().toISOString(),
+      checks: allIds.map(id => ({ id, stage: id === 'lanes' ? 'tests' : 'preflight', status: 'pass' as const, inputs: {} })),
+    };
+    fs.mkdirSync(path.join(fxLex.work, '.gstack', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(fxLex.work, '.gstack', 'tmp', 'pregate.json'), JSON.stringify(unisoPregate, null, 2));
+
+    // Every one of these shell invocations MUST detect isolation and REFUSE unisolated pregate.json (exit 3)!
+    const mustDetectIsoCmds = [
+      '  GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\nLANES: serial\n"',
+      'FOO=1 GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\nLANES: serial\n"',
+      'env GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\nLANES: serial\n"',
+      'cd .\nGSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\nLANES: serial\n"',
+      'echo "don\'t" && GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\nLANES: serial\n"',
+      'printf "PREGATE: pass\nLANES: serial\n" --isolate-tests; echo ok',
+      'GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\nLANES: serial\n" && GSTACK_PREGATE_ISOLATE=0 echo ok',
+    ];
+    for (const cmd of mustDetectIsoCmds) {
+      const pDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-lex-')));
+      const res = await runPhase({ dir: pDir, phase: '2', commands: [cmd], cwd: fxLex.work, env: { ...process.env, ...fxLex.env }, waitS: 10, pollMs: 50 });
+      expect(res.exit, `expected exit 3 for unisolated pregate under: ${cmd}`).toBe(3);
+    }
   }, 60_000);
 });

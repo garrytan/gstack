@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
+import { resolveAndPreflightIsolation } from '../lib/pregate/isolation';
 import { GATE_AHEAD_REL } from '../lib/restamp';
 import { resultLine } from '../lib/result-codes';
 import { isUnavailable, loadPolicyFromBase, loadPolicyFromHead, policyUnavailableLine, resolveBaseBranch, type LoadedPolicy } from '../lib/ship-policy';
@@ -35,6 +36,7 @@ const HELP = `gstack-tree-receipt — tree equality modulo stamps, per-gate reus
   --policy-from base|head    reviewed base copy (default) or the unreviewed working tree
   --rerun-command <cmd>      what the fix clause names for a rerun
   --allow-repo-commands      rerun the policy's release_tool on the current head; a release output it regenerates byte for byte is a stamp
+  --isolate-tests            opt-in Linux unshare/setpriv isolation for runtime probes (or GSTACK_PREGATE_ISOLATE=1); refuses release_tool
   --json                     the receipt as one JSON object
 
 ${exitTableHelp()}`;
@@ -75,12 +77,15 @@ function main(argv: string[]): number {
   }
   if (loaded.errors.length) { for (const e of loaded.errors) process.stderr.write(resultLine('gstack-tree-receipt', e.code, `${e.message} at ${e.path}`) + '\n'); return EXIT.refused; }
 
+  const iso = resolveAndPreflightIsolation(argv.includes('--isolate-tests'), process.env, { repoRoot });
+  if (!iso.ok) { process.stderr.write(resultLine('gstack-tree-receipt', iso.code, iso.detail) + '\n'); return EXIT.refused; }
   const receipt = buildReceipt({
     repoRoot, gated, current: flag(argv, '--current'), policy: loaded.policy, policyLabel: loaded.source.kind === 'head' ? 'head (unreviewed)' : loaded.source.label,
     predecessor, bundlePath: flag(argv, '--bundle'), rerunCommand: flag(argv, '--rerun-command'), baseRef: `origin/${base}`,
     regenerate: argv.includes('--allow-repo-commands'),
+    ...(iso.enabled ? { isolation: iso.config } : {}),
   });
-  if ('error' in receipt) { process.stderr.write(resultLine('gstack-tree-receipt', receipt.code, receipt.error) + '\n'); return EXIT.fail; }
+  if ('error' in receipt) { process.stderr.write(resultLine('gstack-tree-receipt', receipt.code, receipt.error) + '\n'); return receipt.code.startsWith('ISOLATION_') ? EXIT.refused : EXIT.fail; }
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : renderReceipt(receipt));
   return receipt.gate_reuse === 'eligible' ? EXIT.ok : EXIT.fail;
 }

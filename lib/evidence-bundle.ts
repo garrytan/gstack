@@ -108,10 +108,13 @@ export function executionIdentity(
   let bunVer: string | null;
   let nodeVer: string | null;
   if (isolation?.enabled) {
-    const { probeIsolatedRuntimeVersions } = require('./pregate/isolation') as typeof import('./pregate/isolation');
+    const { IsolationAbortError, probeIsolatedRuntimeVersions } = require('./pregate/isolation') as typeof import('./pregate/isolation');
     const probed = probeIsolatedRuntimeVersions(isolation, env, repoRoot);
-    bunVer = probed.ok ? probed.bun : null;
-    nodeVer = probed.ok ? probed.node : null;
+    if (!probed.ok) {
+      throw new IsolationAbortError({ code: 'ISOLATION_EXIT', detail: 'isolated runtime version probe failed while building execution identity', fix: 'verify sudo -n Linux isolation remains available and rerun' });
+    }
+    bunVer = probed.bun;
+    nodeVer = probed.node;
   } else {
     bunVer = versionOf('bun');
     nodeVer = versionOf('node');
@@ -163,9 +166,11 @@ export function buildBundle(o: BuildBundleOptions): { bundle: EvidenceBundle; er
       log_sha256: typeof latest.log_path === 'string' && fs.existsSync(latest.log_path) ? sha256Text(fs.readFileSync(latest.log_path)) : null,
       selection: o.selections?.[label] ?? null, run_url: o.runUrls?.[label] ?? null, verified: true,
     };
+    const needsIso = latest.source === undefined || latest.source === 'remote_gate' || (latest.source === 'ci' && (latest.skipped_here !== undefined || latest.exception !== undefined));
     if (!lane.cmd_sha256 || !lane.tree || !lane.commit) { lane.verified = false; lane.reason = 'record lacks commit, tree or command hash'; }
     else if (lane.dirty || !lane.wtree) { lane.verified = false; lane.reason = 'ran on a dirty or unfingerprinted tree (committed heads only)'; }
     else if (lane.commit !== commit) { lane.verified = false; lane.reason = `ran on ${lane.commit.slice(0, 12)}, HEAD is ${commit.slice(0, 12)}`; }
+    else if (o.isolation?.enabled && needsIso && latest.isolated !== true) { lane.verified = false; lane.reason = 'recorded without --isolate-tests'; }
     lanes.push(lane);
   }
   const imported: LaneRecord[] = (o.imported ?? []).map(r => ({

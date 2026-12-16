@@ -94,7 +94,7 @@
 import { spawn as spawnNode } from "node:child_process";
 import { openSync, writeSync, closeSync, readdirSync, statSync, unlinkSync, chmodSync, readFileSync } from "fs";
 import { mkdirpSync } from "../lib/fs-utils";
-import { join, dirname } from "path";
+import { join, dirname, basename } from "path";
 import { spawnSync } from "../lib/spawn-sync";
 import { appendJsonl, readJsonl } from "../lib/jsonl-store";
 import { resolveStateRoot } from "../lib/state-root";
@@ -108,7 +108,7 @@ import { carriedFromLine, findCarry, laneMapping, mappingCoverage, perFileComman
 import { DEFAULT_MAX_AGE_HOURS, rerunByRun, rerunMarker, runChanged } from "../lib/run-evidence";
 import { isConfigUnavailable, loadConfigFromBase } from "../lib/pregate/config";
 import { buildRunCheck } from "../lib/pregate/run-check";
-import { buildIsolatedArgv, cleanupActiveSandboxes, createIsolatedChildHandle, createSandbox, probeIsolatedRuntimeVersions, resolveAndPreflightIsolation, resolveIsolationMode, type IsolatedChildHandle, type IsolationConfig, type IsolationSandbox } from "../lib/pregate/isolation";
+import { buildIsolatedArgv, cleanupActiveSandboxes, createIsolatedChildHandle, createSandbox, IsolationAbortError, probeIsolatedRuntimeVersions, resolveAndPreflightIsolation, resolveIsolationMode, type IsolatedChildHandle, type IsolationConfig, type IsolationSandbox } from "../lib/pregate/isolation";
 import { readTestLaneExceptions, testLaneExceptionText, type BoundLaneException } from "../lib/test-lane-exception";
 
 const BIN_DIR = dirname(Bun.fileURLToPath(import.meta.url));
@@ -522,9 +522,12 @@ async function cmdRun(argv: string[]): Promise<number> {
     for (const [sig, fn] of sigHandlers) process.off(sig, fn);
     sigHandlers.length = 0;
   };
+  const preparedArgv = shell?.ok ? [shell.cmd, ...shell.argv] : cmdArgv;
   if (iso.enabled) {
     try {
-      sandbox = createSandbox(iso.config, process.env, process.cwd());
+      const rawFirst = preparedArgv[0] ?? "";
+      const explicitBun = rawFirst.startsWith("/") && basename(rawFirst) === "bun" ? rawFirst : undefined;
+      sandbox = createSandbox(iso.config, process.env, process.cwd(), explicitBun);
       process.on("exit", onExitCleanup);
       let exitingBySignal = false;
       for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
@@ -560,7 +563,7 @@ async function cmdRun(argv: string[]): Promise<number> {
     if (shell && !shell.ok) throw new Error(shell.error);
     const rawArgv = shell?.ok ? [shell.cmd, ...shell.argv] : cmdArgv;
     if (iso.enabled && sandbox) {
-      const built = buildIsolatedArgv(rawArgv[0]!, rawArgv.slice(1), sandbox, process.env, iso.config, { controlPipe: true });
+      const built = buildIsolatedArgv(rawArgv[0]!, rawArgv.slice(1), sandbox, process.env, iso.config, { controlPipe: true, cwd: process.cwd() });
       isoChild = spawnNode(built.cmd, built.argv, { stdio: ["pipe", "pipe", "pipe"], env: built.outerEnv });
       isoHandle = createIsolatedChildHandle(isoChild, sandbox);
     } else {
@@ -1241,7 +1244,13 @@ function cmdBundle(argv: string[]): number {
   };
   let gstackVersion: string | null = null;
   try { gstackVersion = readFileSync(join(BIN_DIR, "..", "VERSION"), "utf-8").trim(); } catch {}
-  const built = buildBundle({ repoRoot, ledgerRecords: records, labels, required, selections, runUrls, imported, comparison, gstackVersion, ...(iso.enabled ? { isolation: iso.config } : {}) });
+  let built: ReturnType<typeof buildBundle>;
+  try {
+    built = buildBundle({ repoRoot, ledgerRecords: records, labels, required, selections, runUrls, imported, comparison, gstackVersion, ...(iso.enabled ? { isolation: iso.config } : {}) });
+  } catch (e: any) {
+    if (e instanceof IsolationAbortError) { console.error(resultLine("gstack-evidence bundle", e.code, e.detail)); return 3; }
+    throw e;
+  }
   for (const e of built.errors) console.error(resultLine("gstack-evidence bundle", e.code, e.message));
   if (!built.bundle) return 1;
   mkdirpSync(dirname(out));
