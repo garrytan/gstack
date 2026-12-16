@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
+import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -38,14 +39,17 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 export const validGateId = (id: unknown): id is string => typeof id === 'string' && /^\S+$/.test(id) && !/^(?:undefined|null)$/i.test(id);
 /** The checksum over a disposition row's canonical fields: it catches an edited or hand-built row, and anyone can compute it. */
 export const gateDispositionDigest = (r: Record<string, unknown>) => 'sha256:' + createHash('sha256')
-  .update(JSON.stringify(['schema_version', 'id', 'date', 'ask', 'words', 'by', 'scope', 'pending', 'outcome', 'source', 'branch', 'recorded_at'].map(k => r[k] ?? null))).digest('hex');
+  .update(JSON.stringify([
+    ...['schema_version', 'id', 'date', 'ask', 'words', 'by', 'scope', 'pending', 'outcome', 'source', 'branch', 'recorded_at'].map(k => r[k] ?? null),
+    ...(isLabOriginatedRecord(r) ? ['lab'] : []),
+  ])).digest('hex');
 /** Whether a row has every field the writer writes, in the writer's shape, for the store's own branch. */
 function writerShaped(r: Record<string, any>, branch: string): boolean {
   const str = (v: unknown) => typeof v === 'string' && v.trim() === v && v !== '';
   return r.schema_version === 1 && typeof r.id === 'string' && APPROVAL_ID.test(r.id) && r.source === GATE_SOURCE && r.outcome === 'approved' &&
     r.pending === 'none' && str(r.by) && ONE_LINE.test(r.by) && !isGstackActor(r.by) && str(r.words) && ONE_LINE.test(r.words) && typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
     typeof r.recorded_at === 'string' && ISO_TIME.test(r.recorded_at) && r.branch === branch && typeof r.ask === 'string' && typeof r.scope === 'string' &&
-    r.id === 'a-' + createHash('sha256').update([r.source, r.date, r.ask, r.words, r.by].join('\u0000')).digest('hex').slice(0, 12) &&
+    r.id === 'a-' + createHash('sha256').update((isLabOriginatedRecord(r) ? ['lab', r.source, r.date, r.ask, r.words, r.by] : [r.source, r.date, r.ask, r.words, r.by]).join('\u0000')).digest('hex').slice(0, 12) &&
     r.digest === gateDispositionDigest(r);
 }
 /** The key a disposition and a gate finding share: the fingerprint and the hunk identity the gate scan gave it. */
@@ -72,7 +76,7 @@ export function gateDispositions(rows: readonly ApprovalRow[], branch: string): 
 /** The dispositions in the checked-out branch's approval record (and its mirror). */
 export function readGateDispositions(cwd: string, env: Env = process.env, branch?: string): GateDisposition[] {
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : gateDispositions(readRecord(loc).rows, loc.branch);
+  return 'code' in loc ? [] : gateDispositions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)), loc.branch);
 }
 
 /**
@@ -95,7 +99,8 @@ export function appliedGateDispositions(cwd: string, o: { branch?: string; pin: 
     if (r.status === 1 || git('cat-file', '-e', `${head}^{commit}`).status !== 0) return false;
     throw new Error(`git merge-base --is-ancestor ${head.slice(0, 12)} ${o.pin.slice(0, 12)} failed (${(r.stderr ?? r.error?.message ?? '').trim().slice(0, 120) || `exit ${r.status}`})`);
   };
-  const byId = new Map([...(o.noted ?? []), ...readRecord(loc).rows].map(r => [r.id, r]));
+  const effEnv = o.env ?? process.env;
+  const byId = new Map([...(o.noted ?? []), ...readRecord(loc).rows].filter(r => isAuthoritativeForChannel(r, effEnv)).map(r => [r.id, r]));
   const rows = [...byId.values()].sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
   const applied = gateDispositions(rows, loc.branch).filter(d => contains(d.head));
   return { applied, rows: applied.map(d => byId.get(d.approval)!), loc };

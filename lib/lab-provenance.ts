@@ -3,8 +3,9 @@
  *
  * Invariant: rolling back an experimental gstack ("lab") must NEVER roll back
  * user work or review history, and running a lab must NEVER silently overwrite
- * stable tool metadata, erase stable stop locks, demote stable CRITICALs, or
- * write unsupported schema versions into shared $HOME/.gstack ledgers.
+ * stable tool metadata, erase or mutate stable stop locks/rounds, demote stable
+ * CRITICALs, exhaust stable round caps, or write unsupported schema versions
+ * into shared $HOME/.gstack ledgers.
  */
 import * as fs from 'node:fs';
 
@@ -14,6 +15,8 @@ export const TOOL_SHA_ENV = 'GSTACK_TOOL_SHA';
 
 export const LAB_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const GIT_SHA40_RE = /^[0-9a-f]{40}$/;
+
+const FALSY_LAB_VALUES = new Set(['0', 'false', 'off', 'no']);
 
 export const SUPPORTED_APPROVAL_SCHEMA_VERSION = 1 as const;
 export const SUPPORTED_BRANCH_LEDGER_VERSION = 1 as const;
@@ -52,19 +55,24 @@ export function normalizeToolSha(value: unknown): string | undefined {
 
 /**
  * Resolve the active tool channel and commit SHA from environment variables.
- * Fail-closed: any non-empty GSTACK_LAB_ACTIVE marks channel="lab" (never
- * silently escalating a malformed lab env value to "stable" authority).
+ * Explicit falsy values ("0", "false", "off", "no") stay stable; any other
+ * non-empty GSTACK_LAB_ACTIVE fails closed as channel="lab" (malformed names
+ * become lab_name="invalid", never escalating to stable). GSTACK_LAB_HEAD is
+ * read ONLY when a lab session is active so stale env vars never leak into
+ * stable stamps after rollback.
  */
 export function resolveToolProvenance(env: ProvenanceEnv = process.env): ToolProvenance {
   const rawLab = typeof env[LAB_ACTIVE_ENV] === 'string' ? env[LAB_ACTIVE_ENV]!.trim() : '';
-  const toolSha = normalizeToolSha(env[LAB_HEAD_ENV]) ?? normalizeToolSha(env[TOOL_SHA_ENV]);
-  if (rawLab.length > 0) {
+  const activeLab = rawLab.length > 0 && !FALSY_LAB_VALUES.has(rawLab.toLowerCase());
+  if (activeLab) {
+    const toolSha = normalizeToolSha(env[LAB_HEAD_ENV]) ?? normalizeToolSha(env[TOOL_SHA_ENV]);
     return {
       channel: 'lab',
       lab_name: isValidLabName(rawLab) ? rawLab : 'invalid',
       ...(toolSha ? { tool_sha: toolSha } : {}),
     };
   }
+  const toolSha = normalizeToolSha(env[TOOL_SHA_ENV]);
   return {
     channel: 'stable',
     ...(toolSha ? { tool_sha: toolSha } : {}),
@@ -98,24 +106,32 @@ export function stampToolProvenance(env: ProvenanceEnv = process.env): StampedPr
   return {};
 }
 
-/** Parse flat or nested provenance fields from any persisted JSON record. */
+/**
+ * Parse flat or nested provenance fields from any persisted JSON record.
+ * Fails closed: any present channel field (top-level or nested) other than exact
+ * lowercase "stable", or any non-empty lab_name, classifies as channel="lab" so
+ * unknown channels or shadowed nested fields never gain stable authority.
+ */
 export function parseRecordProvenance(row: unknown): ToolProvenance | null {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const rec = row as Record<string, unknown>;
   const nested = rec.tool_provenance && typeof rec.tool_provenance === 'object' && !Array.isArray(rec.tool_provenance)
     ? (rec.tool_provenance as Record<string, unknown>)
     : null;
-  const rawChannel = rec.tool_channel ?? nested?.channel ?? nested?.tool_channel;
-  const rawLab = rec.lab_name ?? nested?.lab_name;
+
+  const channelCandidates = [rec.tool_channel, nested?.channel, nested?.tool_channel].filter(v => v !== undefined);
+  const labCandidates = [rec.lab_name, nested?.lab_name].filter(v => v !== undefined);
   const rawSha = rec.tool_sha ?? nested?.tool_sha;
 
-  if (rawChannel === undefined && rawLab === undefined && rawSha === undefined) return null;
-  const channel: ToolChannel = rawChannel === 'lab' || (typeof rawLab === 'string' && rawLab.trim().length > 0)
-    ? 'lab'
-    : 'stable';
-  const labName = typeof rawLab === 'string' && rawLab.trim().length > 0
-    ? (isValidLabName(rawLab.trim()) ? rawLab.trim() : 'invalid')
-    : undefined;
+  if (channelCandidates.length === 0 && labCandidates.length === 0 && rawSha === undefined) return null;
+
+  const hasNonStableChannel = channelCandidates.some(v => v !== 'stable');
+  const firstLabRaw = labCandidates.find(v => typeof v === 'string' && v.trim().length > 0) as string | undefined;
+  const hasNonEmptyLab = labCandidates.some(v => v !== null && v !== '' && (typeof v !== 'string' || v.trim().length > 0));
+  const channel: ToolChannel = hasNonStableChannel || hasNonEmptyLab ? 'lab' : 'stable';
+  const labName = firstLabRaw !== undefined
+    ? (isValidLabName(firstLabRaw.trim()) ? firstLabRaw.trim() : 'invalid')
+    : (hasNonEmptyLab ? 'invalid' : undefined);
   const toolSha = normalizeToolSha(rawSha);
   return {
     channel,
@@ -125,8 +141,9 @@ export function parseRecordProvenance(row: unknown): ToolProvenance | null {
 }
 
 /**
- * True iff a persisted record was produced by an experimental lab session.
- * Legacy rows carrying no provenance fields are treated as stable.
+ * True iff a persisted record was produced by an experimental lab session (or
+ * carries an unrecognized non-stable channel). Legacy rows carrying no
+ * provenance fields are treated as stable.
  */
 export function isLabOriginatedRecord(row: unknown): boolean {
   return parseRecordProvenance(row)?.channel === 'lab';
@@ -169,6 +186,8 @@ export interface GuardedLedgerShape {
   v?: unknown;
   rounds?: unknown[];
   stops?: unknown[];
+  external_prior_rounds?: unknown;
+  external_prior_full?: unknown;
   external_prior_stop_locked?: unknown;
 }
 
@@ -178,12 +197,25 @@ function stopIdentityKey(stop: unknown): string {
   return `${String(s.at ?? '')}|${String(s.head ?? '')}|${String(s.tree ?? '')}|${String(s.reason ?? '')}`;
 }
 
+function stripAndStamp(target: Record<string, unknown>, prov: StampedProvenanceFields): void {
+  for (const k of PROVENANCE_SPOOF_KEYS) delete target[k];
+  Object.assign(target, prov);
+}
+
+function sameRetryIdentity(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  return a.out === b.out && a.pass_id === b.pass_id && a.started_at === b.started_at;
+}
+
 /**
  * Enforce two-way ledger safety before persisting a shared branch round ledger:
  *  1. Reject unsupported ledger schema versions (v !== 1) fail-closed.
- *  2. Under a lab session, never erase an existing stable external_prior_stop_locked
- *     latch or delete existing stable-originated stop records, and stamp newly
- *     added unattributed round/stop entries with lab provenance.
+ *  2. Under a lab session:
+ *     - Fail closed if an existing ledger file is unreadable or corrupt (never overwrite).
+ *     - Preserve existing stable external_prior_stop_locked and max external prior counts.
+ *     - Deep-restore existing stable stops and completed/stopped stable rounds verbatim
+ *       in exact original chronological order (preventing deletion AND in-place mutation).
+ *     - Unconditionally stamp newly added stops/rounds and retried in-progress rounds
+ *       with lab provenance (preventing spoofed tool_channel='stable' under lab sessions).
  */
 export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
   file: string,
@@ -200,80 +232,118 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
 
   let existing: GuardedLedgerShape | null = null;
   if (fs.existsSync(file)) {
+    let raw: string;
     try {
-      const raw = fs.readFileSync(file, 'utf8').trim();
-      if (raw) existing = JSON.parse(raw) as GuardedLedgerShape;
-    } catch {
-      // Unreadable pre-existing file is handled by the caller's read path; do not mask here.
-      existing = null;
+      raw = fs.readFileSync(file, 'utf8').trim();
+    } catch (err) {
+      throw new Error(`LAB_LEDGER_UNREADABLE: refusing to overwrite unreadable ledger ${file}: ${(err as Error)?.message ?? String(err)}`);
+    }
+    if (raw) {
+      try {
+        existing = JSON.parse(raw) as GuardedLedgerShape;
+      } catch (err) {
+        throw new Error(`LAB_LEDGER_UNREADABLE: refusing to overwrite malformed ledger ${file}: ${(err as Error)?.message ?? String(err)}`);
+      }
+      if (!existing || typeof existing !== 'object' || Array.isArray(existing) || existing.v !== SUPPORTED_BRANCH_LEDGER_VERSION) {
+        throw new Error(`LAB_LEDGER_UNREADABLE: refusing to overwrite ledger ${file} with unsupported version v=${String((existing as GuardedLedgerShape | null)?.v)}`);
+      }
     }
   }
 
-  if (existing && existing.external_prior_stop_locked === true) {
-    nextLedger.external_prior_stop_locked = true;
+  if (existing) {
+    if (existing.external_prior_stop_locked === true) {
+      nextLedger.external_prior_stop_locked = true;
+    }
+    if (typeof existing.external_prior_rounds === 'number' && existing.external_prior_rounds > 0) {
+      const nextR = typeof nextLedger.external_prior_rounds === 'number' ? nextLedger.external_prior_rounds : 0;
+      nextLedger.external_prior_rounds = Math.max(nextR, existing.external_prior_rounds);
+    }
+    if (typeof existing.external_prior_full === 'number' && existing.external_prior_full > 0) {
+      const nextF = typeof nextLedger.external_prior_full === 'number' ? nextLedger.external_prior_full : 0;
+      nextLedger.external_prior_full = Math.max(nextF, existing.external_prior_full);
+    }
   }
 
-  const existingStopKeys = new Set<string>();
-  const preservedStableStops: unknown[] = [];
+  const existingStopsByKey = new Map<string, Record<string, unknown>>();
+  const preservedStableStops: Array<{ key: string; entry: Record<string, unknown> }> = [];
   if (existing && Array.isArray(existing.stops)) {
     for (const s of existing.stops) {
-      const key = stopIdentityKey(s);
-      if (key) existingStopKeys.add(key);
-      if (!isLabOriginatedRecord(s)) preservedStableStops.push(s);
+      if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
+      const rec = s as Record<string, unknown>;
+      const key = stopIdentityKey(rec);
+      if (key) existingStopsByKey.set(key, rec);
+      if (!isLabOriginatedRecord(rec)) preservedStableStops.push({ key, entry: structuredClone(rec) });
     }
   }
 
   if (Array.isArray(nextLedger.stops)) {
-    const nextKeys = new Set(nextLedger.stops.map(stopIdentityKey));
-    for (const stop of nextLedger.stops) {
-      if (stop && typeof stop === 'object' && !Array.isArray(stop)) {
-        const key = stopIdentityKey(stop);
-        if (!existingStopKeys.has(key) && parseRecordProvenance(stop) === null) {
-          Object.assign(stop, prov);
-        }
+    const stableStopByKey = new Map(preservedStableStops.map(x => [x.key, x.entry]));
+    const nextKeys = new Set<string>();
+    for (let i = 0; i < nextLedger.stops.length; i += 1) {
+      const stop = nextLedger.stops[i];
+      if (!stop || typeof stop !== 'object' || Array.isArray(stop)) continue;
+      const key = stopIdentityKey(stop);
+      if (key) nextKeys.add(key);
+      const stableOriginal = stableStopByKey.get(key);
+      if (stableOriginal) {
+        nextLedger.stops[i] = structuredClone(stableOriginal);
+      } else if (!existingStopsByKey.has(key)) {
+        stripAndStamp(stop as Record<string, unknown>, prov);
       }
     }
-    for (const stableStop of preservedStableStops) {
-      const key = stopIdentityKey(stableStop);
+    const missingStops: unknown[] = [];
+    for (const { key, entry } of preservedStableStops) {
       if (!nextKeys.has(key)) {
-        nextLedger.stops.unshift(stableStop);
+        missingStops.push(structuredClone(entry));
         nextKeys.add(key);
+      }
+    }
+    if (missingStops.length > 0) nextLedger.stops.unshift(...missingStops);
+  }
+
+  const existingRoundsById = new Map<string, Record<string, unknown>>();
+  const preservedStableRounds: Array<{ id: string; entry: Record<string, unknown> }> = [];
+  if (existing && Array.isArray(existing.rounds)) {
+    for (const r of existing.rounds) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      const rec = r as Record<string, unknown>;
+      if (typeof rec.id !== 'string') continue;
+      existingRoundsById.set(rec.id, rec);
+      if (!isLabOriginatedRecord(rec) && rec.status !== 'in_progress') {
+        preservedStableRounds.push({ id: rec.id, entry: structuredClone(rec) });
       }
     }
   }
 
-  const existingRoundIds = new Set<string>();
-  const preservedStableRounds: unknown[] = [];
-  if (existing && Array.isArray(existing.rounds)) {
-    for (const r of existing.rounds) {
-      if (r && typeof r === 'object' && typeof (r as Record<string, unknown>).id === 'string') {
-        existingRoundIds.add((r as Record<string, unknown>).id as string);
-        if (!isLabOriginatedRecord(r) && (r as Record<string, unknown>).status !== 'in_progress') {
-          preservedStableRounds.push(r);
-        }
-      }
-    }
-  }
   if (Array.isArray(nextLedger.rounds)) {
+    const stableRoundById = new Map(preservedStableRounds.map(x => [x.id, x.entry]));
     const nextRoundIds = new Set<string>();
-    for (const round of nextLedger.rounds) {
-      if (round && typeof round === 'object' && !Array.isArray(round)) {
-        const id = (round as Record<string, unknown>).id;
-        if (typeof id === 'string') {
-          nextRoundIds.add(id);
-          if (!existingRoundIds.has(id) && parseRecordProvenance(round) === null) {
-            Object.assign(round, prov);
-          }
-        }
+    for (let i = 0; i < nextLedger.rounds.length; i += 1) {
+      const round = nextLedger.rounds[i];
+      if (!round || typeof round !== 'object' || Array.isArray(round)) continue;
+      const rec = round as Record<string, unknown>;
+      if (typeof rec.id !== 'string') continue;
+      nextRoundIds.add(rec.id);
+      const stableOriginal = stableRoundById.get(rec.id);
+      if (stableOriginal) {
+        nextLedger.rounds[i] = structuredClone(stableOriginal);
+        continue;
+      }
+      const prev = existingRoundsById.get(rec.id);
+      if (!prev) {
+        stripAndStamp(rec, prov);
+      } else if (prev.status === 'in_progress' && !sameRetryIdentity(prev, rec)) {
+        stripAndStamp(rec, prov);
       }
     }
-    for (const stableRound of preservedStableRounds) {
-      const id = (stableRound as Record<string, unknown>).id as string;
+    const missingRounds: unknown[] = [];
+    for (const { id, entry } of preservedStableRounds) {
       if (!nextRoundIds.has(id)) {
-        nextLedger.rounds.unshift(stableRound);
+        missingRounds.push(structuredClone(entry));
         nextRoundIds.add(id);
       }
     }
+    if (missingRounds.length > 0) nextLedger.rounds.unshift(...missingRounds);
   }
 
   return nextLedger;
@@ -292,10 +362,11 @@ export interface BlockerRoundLike {
 
 /**
  * When a stable reader evaluates unresolved blockers after rolling back from a
- * lab session, retain open blockers from the latest stable substantive round if
- * only lab-originated rounds have run since (so a lab "clean" or demotion row
- * never silently clears a stable open CRITICAL/blocker), while still retaining
- * any newly discovered open blockers from lab rounds.
+ * lab session, retain open blockers and unlocated_blocking flags from both:
+ *  - the latest stable substantive round (clean/issues_found), AND
+ *  - any stable 'stopped' rounds after it (or from index 0 if no stable
+ *    substantive round exists),
+ * so a later lab round never silently clears stable open CRITICALs/blockers.
  */
 export function retainStableOpenBlockers(
   completed: readonly BlockerRoundLike[],
@@ -309,19 +380,30 @@ export function retainStableOpenBlockers(
   if (!latestSubstantive || !isLabOriginatedRecord(latestSubstantive)) {
     return { hasStableUnlocatedOpen: false };
   }
-  const lastStableSubstantive = completed.findLast(
+  const lastStableSubIdx = completed.findLastIndex(
     r => (r.status === 'clean' || r.status === 'issues_found') && !isLabOriginatedRecord(r),
   );
-  if (!lastStableSubstantive) return { hasStableUnlocatedOpen: false };
-  if (lastStableSubstantive.status !== 'clean' || lastStableSubstantive.blocking_open.length > 0) {
-    for (const b of lastStableSubstantive.blocking_open) {
-      if (b && b !== '?::') blockerCandidates.add(b);
+  let hasStableUnlocatedOpen = false;
+  if (lastStableSubIdx >= 0) {
+    const lastStableSubstantive = completed[lastStableSubIdx]!;
+    if (lastStableSubstantive.status !== 'clean' || lastStableSubstantive.blocking_open.length > 0) {
+      for (const b of lastStableSubstantive.blocking_open) {
+        if (b && b !== '?::') blockerCandidates.add(b);
+      }
+    }
+    if (lastStableSubstantive.unlocated_blocking && lastStableSubstantive.head === targetHead && lastStableSubstantive.tree === targetTree) {
+      hasStableUnlocatedOpen = true;
     }
   }
-  const hasStableUnlocatedOpen = Boolean(
-    lastStableSubstantive.unlocated_blocking
-    && lastStableSubstantive.head === targetHead
-    && lastStableSubstantive.tree === targetTree,
-  );
+  for (let i = lastStableSubIdx + 1; i < completed.length; i += 1) {
+    const r = completed[i]!;
+    if (isLabOriginatedRecord(r)) continue;
+    for (const b of r.blocking_open) {
+      if (b && b !== '?::') blockerCandidates.add(b);
+    }
+    if (r.unlocated_blocking && r.head === targetHead && r.tree === targetTree) {
+      hasStableUnlocatedOpen = true;
+    }
+  }
   return { hasStableUnlocatedOpen };
 }

@@ -18,7 +18,7 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
-import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, retainStableOpenBlockers, type ToolChannel } from './lab-provenance';
+import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
@@ -355,11 +355,12 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const passTag = rowPass !== undefined ? `p${rowPass}` : undefined;
     const eligibleAny = (r: BranchReviewRound, idx: number) => {
       if (matchedIdx.has(idx)) return false;
+      if (isLabOriginatedRecord(r) !== isLabOriginatedRecord(row)) return false;
       const st = inspectDispatchRound(r).state;
       return st !== 'incomplete_retryable' && st !== 'cancelled_zero_readers';
     };
     const eligible = (r: BranchReviewRound, idx: number) =>
-      eligibleAny(r, idx) && Boolean(r.voices_only) === isVoiceRow && isLabOriginatedRecord(r) === isLabOriginatedRecord(row);
+      eligibleAny(r, idx) && Boolean(r.voices_only) === isVoiceRow;
 
     let match = -1;
     if (!isChangedStart) {
@@ -411,6 +412,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         ? baseRecords.findIndex((r, idx) =>
             matchedIdx.has(idx)
             && !r.voices_only
+            && isLabOriginatedRecord(r) === isLabOriginatedRecord(row)
             && passIdMatchesRowPass(r.pass_id, rowPass, extPrior)
             && (
               (r.head === commitFull && r.tree === tree)
@@ -455,7 +457,6 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         else delete target.ruled_certifiable;
         target.completed_at = rowAt;
         target.wtree = wtree;
-        if (isLabOriginatedRecord(row)) Object.assign(target, extractRoundProvenance(row));
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else {
         baseRecords.push({
@@ -602,7 +603,7 @@ export function readBranchRoundSummary(
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
   const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base);
 
-  const fixRecords = records.filter(r => !r.read_only);
+  const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
   const extF = Math.max(0, ledger.external_prior_full ?? 0);
   const prh = opts.prBody ? prReviewHistory(opts.prBody) : null;
@@ -639,12 +640,13 @@ export function readBranchRoundSummary(
   const targetTree = targetHead === rev.head
     ? rev.tree
     : (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase() || rev.tree;
+  const latestAuthoritativeCompleted = completed.findLast(r => isAuthoritativeForChannel(r, env));
   for (const stop of ledger.stops) {
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
-    const clearedLater = latestCompleted && isAuthoritativeForChannel(latestCompleted, env)
-      && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
-      && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
-      && (isCleanWithoutOpen(latestCompleted) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
+    const clearedLater = latestAuthoritativeCompleted
+      && latestAuthoritativeCompleted.head === targetHead && latestAuthoritativeCompleted.tree === targetTree
+      && Date.parse(latestAuthoritativeCompleted.completed_at ?? latestAuthoritativeCompleted.started_at) >= Date.parse(stop.at)
+      && (isCleanWithoutOpen(latestAuthoritativeCompleted) || (isTransientOrReversibleStop(stop) && (latestAuthoritativeCompleted.status === 'clean' || latestAuthoritativeCompleted.status === 'issues_found')));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, latestSubstantive, blockerCandidates, targetHead, targetTree, env);
@@ -763,7 +765,7 @@ function evaluateRuledEditsAt(
     return { ok: false, reason: 'working tree has uncommitted edits' };
   }
   const completedNonVoice = summary.records.filter(
-    r => !r.voices_only && r.pass_id !== 'codex-review'
+    r => isAuthoritativeForChannel(r, env) && !r.voices_only && r.pass_id !== 'codex-review'
       && (r.status === 'clean' || r.status === 'issues_found')
       && SHA40.test(r.head) && isAncestor(cwd, r.head, head),
   );
@@ -788,7 +790,7 @@ function evaluateRuledEditsAt(
   for (const rc of rangeCommits) {
     for (const b of readVoiceOpenBlockersAt(summary.review_log, rc, c => resolveCommit(cwd, c, ''), fCtx)) reviewedBlockers.add(b);
     const recsAtC = summary.records.filter(r => r.head === rc.head && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
-    const lastCleanIdx = recsAtC.findLastIndex(r => !r.voices_only && isCleanWithoutOpen(r));
+    const lastCleanIdx = recsAtC.findLastIndex(r => isAuthoritativeForChannel(r, env) && !r.voices_only && isCleanWithoutOpen(r));
     const postCleanAtC = recsAtC.slice(Math.max(0, lastCleanIdx + 1));
     for (const r of postCleanAtC) {
       for (const b of r.blocking_open) if (b && b !== '?::') reviewedBlockers.add(b);
@@ -1818,6 +1820,8 @@ export function recordDispatchedRound(
         existing.pass_id = opts.passId; existing.out = outCanon; existing.ledger = ledgerCanon;
         existing.merged = mergedCanon; existing.run = run ?? existing.run;
         existing.started_at = now; existing.status = 'in_progress';
+        for (const k of PROVENANCE_SPOOF_KEYS) delete (existing as unknown as Record<string, unknown>)[k];
+        Object.assign(existing, stampToolProvenance(env));
         if (gate.convergenceRound) {
           existing.convergence_mode = true;
           existing.convergence_round = gate.convergenceRound;
@@ -1925,14 +1929,14 @@ export function unresolvedCapStopAt(
   if (summary) {
     const stopRev = { head, tree: tree || summary.revision.tree };
     const permanentStop = summary.stops
-      .filter(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, summary))
+      .filter(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);
     const latestStop = permanentStop ?? summary.stops
-      .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary))
+      .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);
     const latestIsPermanent = Boolean(permanentStop);
     const cleanAfterStop = latestStop && summary.records.some(
-      r => isCleanWithoutOpen(r) && (!latestIsPermanent || !r.read_only) && r.head === head && (!tree || r.tree === tree)
+      r => isAuthoritativeForChannel(r, env) && isCleanWithoutOpen(r) && (!latestIsPermanent || !r.read_only) && r.head === head && (!tree || r.tree === tree)
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop.at),
     );
     if (latestStop && !cleanAfterStop) {
@@ -1971,7 +1975,7 @@ export function unresolvedCapStopAt(
       }
     }
     if (summary.rounds >= summary.cap) {
-      const atHead = summary.records.filter(r => r.head === head || (tree && r.tree === tree));
+      const atHead = summary.records.filter(r => isAuthoritativeForChannel(r, env) && (r.head === head || (tree && r.tree === tree)));
       const latestAtHead = atHead.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped').at(-1) ?? atHead.at(-1);
       const openAtHead = (latestAtHead?.blocking_open ?? [])
         .filter(b => b && b !== '?::')

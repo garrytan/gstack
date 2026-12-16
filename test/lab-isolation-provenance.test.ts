@@ -33,19 +33,26 @@ import {
   isLabSession,
   parseRecordProvenance,
   resolveToolProvenance,
+  retainStableOpenBlockers,
   stampToolProvenance,
   validateApprovalSchemaVersion,
 } from '../lib/lab-provenance';
 import { bindReview, reviewFreshness } from '../lib/review-evidence';
 import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../lib/run-manifest';
-import { appendRows, buildRow, locate, readRecord } from '../lib/approval-record';
+import { appendRows, buildRow, locate, readRecord, syncRecord } from '../lib/approval-record';
 import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
-import { writeLedgerFileJson } from '../lib/branch-review-starts';
+import { isSupersededCapRefusal, writeLedgerFileJson } from '../lib/branch-review-starts';
 import {
   branchRoundsPath,
+  readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
   recordBranchStop,
 } from '../lib/branch-review-rounds';
+import { readRuledNotes, ruledNoteRow } from '../lib/ruled-notes';
+import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGateDispositions, recordGateDisposition } from '../lib/gate-dispositions';
+import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
+import { approvalGrants } from '../lib/pregate/flaky-exception';
+import { readStore } from '../lib/plan-record';
 import {
   cleanupFixtures,
   cleanupSeed,
@@ -145,6 +152,41 @@ describe('lib/lab-provenance core', () => {
     const badVer = validateApprovalSchemaVersion({ schema_version: 2 }, path.join(os.tmpdir(), 'ledger.jsonl'));
     expect(badVer.ok).toBe(false);
     if (!badVer.ok) expect(badVer.error).toContain('schema_version=2');
+
+    // Explicit falsy GSTACK_LAB_ACTIVE values stay stable and never inherit stale GSTACK_LAB_HEAD.
+    for (const falsy of ['0', 'false', 'FALSE', 'off', 'no', '']) {
+      const env = { GSTACK_LAB_ACTIVE: falsy, GSTACK_LAB_HEAD: LAB_SHA };
+      expect(isLabSession(env)).toBe(false);
+      expect(resolveToolProvenance(env)).toEqual({ channel: 'stable' });
+      expect(stampToolProvenance(env)).toEqual({});
+    }
+
+    // Unknown tool_channel or shadowed nested tool_provenance fails closed as lab.
+    expect(isLabOriginatedRecord({ tool_channel: 'canary' })).toBe(true);
+    expect(isLabOriginatedRecord({ tool_channel: 123 })).toBe(true);
+    expect(isLabOriginatedRecord({ tool_channel: 'stable', tool_provenance: { channel: 'lab' } })).toBe(true);
+    expect(isLabOriginatedRecord({ tool_channel: 'stable', lab_name: 'exp-sneaky' })).toBe(true);
+    expect(isAuthoritativeForChannel({ tool_channel: 'canary' }, {})).toBe(false);
+    expect(isAuthoritativeForChannel({ tool_channel: 'stable', tool_provenance: { channel: 'lab' } }, {})).toBe(false);
+
+    // retainStableOpenBlockers keeps blockers and unlocated_blocking from stable 'stopped' rounds after a later lab clean pass.
+    const labClean = { status: 'clean', blocking_open: [] as string[], head: HEAD_SHA, tree: STABLE_SHA, tool_channel: 'lab' as const };
+    const stableStopped = {
+      status: 'stopped',
+      blocking_open: ['src/sec.ts::stopped-blocker'],
+      unlocated_blocking: true,
+      head: HEAD_SHA,
+      tree: STABLE_SHA,
+    };
+    const candidates = new Set<string>();
+    const retained = retainStableOpenBlockers([stableStopped, labClean], labClean, candidates, HEAD_SHA, STABLE_SHA, {});
+    expect(retained.hasStableUnlocatedOpen).toBe(true);
+    expect([...candidates]).toEqual(['src/sec.ts::stopped-blocker']);
+    // Under a lab session, lab readers do not force stable rollback retention.
+    const labCandidates = new Set<string>();
+    const labRetained = retainStableOpenBlockers([stableStopped, labClean], labClean, labCandidates, HEAD_SHA, STABLE_SHA, { GSTACK_LAB_ACTIVE: 'exp-1' });
+    expect(labRetained.hasStableUnlocatedOpen).toBe(false);
+    expect([...labCandidates]).toEqual([]);
   });
 });
 
@@ -441,6 +483,56 @@ describe('runtime state two-way provenance & rollback safety', () => {
     expect(savedLab.tool_channel).toBe('lab');
     expect(savedLab.lab_name).toBe('exp-ledger');
     expect(savedLab.tool_sha).toBe(LAB_SHA);
+
+    // Multi-entry preservation keeps chronological order, blocks in-place mutation of stable
+    // stops/rounds, strips lab-spoofed tool_channel='stable', and fails closed on unreadable files.
+    const file2 = path.join(dir, 'branch-multi.json');
+    const sr1 = { ...stableRound, id: 'stable-1', started_at: '2026-12-16T20:00:00Z' };
+    const sr2 = { ...stableRound, id: 'stable-2', started_at: '2026-12-16T20:30:00Z', status: 'stopped' };
+    const ss1 = { ...stableStop, at: '2026-12-16T20:05:00Z', reason: 'STOP_1' };
+    const ss2 = { ...stableStop, at: '2026-12-16T20:35:00Z', reason: 'STOP_2' };
+    writeLedgerFileJson(file2, { v: 1, branch: 'feat/x', slug: 'owner-repo', updated_at: '', rounds: [sr1, sr2], stops: [ss1, ss2] }, {});
+
+    // Lab attempts to mutate sr1 to clean + empty blockers, drop sr2/ss2, and spoof tool_channel='stable' on lab-3.
+    writeLedgerFileJson(
+      file2,
+      {
+        v: 1,
+        branch: 'feat/x',
+        slug: 'owner-repo',
+        updated_at: '',
+        rounds: [
+          { ...sr1, status: 'clean', blocking_open: [] },
+          { ...labRound, id: 'lab-3', tool_channel: 'stable', tool_provenance: { channel: 'stable' } },
+        ],
+        stops: [{ ...ss1, unresolved_blockers: [] }],
+      },
+      labEnv,
+    );
+    const saved2 = JSON.parse(fs.readFileSync(file2, 'utf8'));
+    expect(saved2.stops.find((s: any) => s.reason === 'STOP_1').unresolved_blockers).toEqual(['src/auth.ts::sqli']);
+    expect(saved2.stops.find((s: any) => s.reason === 'STOP_2').unresolved_blockers).toEqual(['src/auth.ts::sqli']);
+    expect(saved2.rounds.find((r: any) => r.id === 'stable-1').status).toBe('issues_found');
+    expect(saved2.rounds.find((r: any) => r.id === 'stable-1').blocking_open).toEqual(['src/auth.ts::sqli']);
+    expect(saved2.rounds.find((r: any) => r.id === 'stable-2').status).toBe('stopped');
+    const savedLab3 = saved2.rounds.find((r: any) => r.id === 'lab-3');
+    expect(savedLab3.tool_channel).toBe('lab');
+    expect(savedLab3.tool_provenance).toBeUndefined();
+
+    // Preserving multiple dropped stable entries keeps exact original chronological order [s1, s2].
+    const file3 = path.join(dir, 'branch-order.json');
+    writeLedgerFileJson(file3, { v: 1, branch: 'feat/x', slug: 'owner-repo', updated_at: '', rounds: [sr1, sr2], stops: [ss1, ss2] }, {});
+    writeLedgerFileJson(file3, { v: 1, branch: 'feat/x', slug: 'owner-repo', updated_at: '', rounds: [{ ...labRound, id: 'lab-4' }], stops: [] }, labEnv);
+    const saved3 = JSON.parse(fs.readFileSync(file3, 'utf8'));
+    expect(saved3.rounds.map((r: any) => r.id)).toEqual(['stable-1', 'stable-2', 'lab-4']);
+    expect(saved3.stops.map((s: any) => s.reason)).toEqual(['STOP_1', 'STOP_2']);
+
+    // Unreadable / corrupt existing ledger fails closed under lab writes.
+    const corruptFile = path.join(dir, 'corrupt.json');
+    fs.writeFileSync(corruptFile, '{not valid json', 'utf8');
+    expect(() =>
+      writeLedgerFileJson(corruptFile, { v: 1, branch: 'feat/x', slug: 'owner-repo', updated_at: '', rounds: [], stops: [] }, labEnv),
+    ).toThrow('LAB_LEDGER_UNREADABLE');
   });
 
   test('branch review rounds: rolling back from lab to stable preserves history, keeps stable blockers open, and rejects lab-only clean certification', () => {
@@ -572,6 +664,182 @@ describe('runtime state two-way provenance & rollback safety', () => {
     fs.writeFileSync(loc3.reviewLog, JSON.stringify(stableClean3) + '\n' + JSON.stringify(labClean3) + '\n', 'utf8');
     const stableSummary3 = readBranchRoundSummary(repo3, stableEnv3, { branch: branch3 });
     expect(stableSummary3!.evidence.valid).toBe(true);
+
+    // Scenario D: lab fix passes do NOT consume stable's 2-round cap, and an already-cleared
+    // stable stop stays cleared even after a later lab pass.
+    const { repo: repo4, head: head4, treeSha: tree4, branch: branch4 } = makeGitRepo('gstack-rounds-cap-');
+    const stateRoot4 = makeTmp('gstack-rounds-state4-');
+    const stableEnv4 = { GSTACK_STATE_ROOT: stateRoot4, GSTACK_APPROVALS_MIRROR: '0', HOME: stateRoot4 };
+    const stopRes4 = recordBranchStop(repo4, stableEnv4, {
+      run: 'run-stop-4',
+      head: head4,
+      tree: tree4,
+      passes: 1,
+      unresolvedBlockers: ['app.ts::old-bug'],
+      reason: 'TRANSIENT_TIMEOUT',
+      branch: branch4,
+    });
+    expect(stopRes4.ok).toBe(true);
+    const loc4 = branchRoundsPath(repo4, stableEnv4, branch4);
+    fs.mkdirSync(path.dirname(loc4.reviewLog), { recursive: true });
+    // Stable clean pass AFTER stop clears the stop; then 2 lab passes run later.
+    const stableClearRow = {
+      ...stableClean3,
+      pass: 1,
+      commit: head4.slice(0, 7),
+      commit_full: head4,
+      tree: tree4,
+      wtree: tree4,
+      timestamp: '2026-12-17T01:00:00Z',
+      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: '2026-12-17T00:59:00Z' },
+    };
+    const labPassA = {
+      ...labRow,
+      pass: 2,
+      commit: head4.slice(0, 7),
+      commit_full: head4,
+      tree: tree4,
+      wtree: tree4,
+      timestamp: '2026-12-17T02:00:00Z',
+      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: '2026-12-17T01:59:00Z' },
+    };
+    const labPassB = {
+      ...labRow,
+      pass: 3,
+      commit: head4.slice(0, 7),
+      commit_full: head4,
+      tree: tree4,
+      wtree: tree4,
+      timestamp: '2026-12-17T03:00:00Z',
+      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: '2026-12-17T02:59:00Z' },
+    };
+    fs.writeFileSync(
+      loc4.reviewLog,
+      [stableClearRow, labPassA, labPassB].map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8',
+    );
+    const stableSummary4 = readBranchRoundSummary(repo4, stableEnv4, { branch: branch4 });
+    expect(stableSummary4).not.toBeNull();
+    // Only the 1 stable round counts against stable's round counter (not the 2 lab passes).
+    expect(stableSummary4!.rounds).toBe(1);
+    // The stop already cleared by stableClearRow must stay cleared after later lab passes.
+    expect(stableSummary4!.unresolved_blockers).not.toContain('app.ts::old-bug');
+    expect(stableSummary4!.evidence.valid).toBe(true);
+
+    // isSupersededCapRefusal ignores lab-only clean passes for stable readers.
+    const capStop = {
+      source: 'cap-refusal',
+      head: head4,
+      tree: tree4,
+      at: '2026-12-17T01:30:00Z',
+      unresolved_blockers: [] as string[],
+      reversible_opt_out: true as const,
+    };
+    const labOnlyState = {
+      rounds: 2,
+      cap: 2,
+      records: [
+        {
+          source: 'dispatch',
+          status: 'clean',
+          completed_at: '2026-12-17T02:00:00Z',
+          head: head4,
+          tree: tree4,
+          started_at: '2026-12-17T01:55:00Z',
+          tool_channel: 'lab' as const,
+        },
+      ],
+    };
+    expect(isSupersededCapRefusal(capStop, { head: head4, tree: tree4 }, labOnlyState, stableEnv4)).toBe(false);
+    expect(isSupersededCapRefusal(capStop, { head: head4, tree: tree4 }, labOnlyState, { ...stableEnv4, GSTACK_LAB_ACTIVE: 'exp-1' })).toBe(true);
+  }, 30_000);
+
+  test('same-day approval IDs do not collide across lab/stable, non-v1 lines survive sync, and all approval consumers reject lab rows on stable', () => {
+    const { repo, head, branch } = makeGitRepo('gstack-appr-consumers-');
+    const stateRoot = makeTmp('gstack-appr-consumers-state-');
+    const mirrorDir = makeTmp('gstack-appr-consumers-mirror-');
+    const stableEnv = { GSTACK_STATE_ROOT: stateRoot, GSTACK_APPROVALS_DIR: mirrorDir, HOME: stateRoot };
+    const labEnv = { ...stableEnv, GSTACK_LAB_ACTIVE: 'exp-appr', GSTACK_LAB_HEAD: LAB_SHA };
+    const loc = locate({ cwd: repo, branch, env: stableEnv });
+    expect('code' in loc).toBe(false);
+    if ('code' in loc) return;
+
+    // 1. Same-day lab + stable approvals with identical wording produce distinct IDs so stable reapproval succeeds.
+    const sameInput = {
+      ask: 'Approve rollout',
+      words: 'Ship it now',
+      by: 'Owner',
+      scope: 'read_only_review ' + head,
+    };
+    const now = new Date('2026-12-16T22:00:00Z');
+    const labRow = buildRow(sameInput, branch, now, undefined, labEnv);
+    const stableRow = buildRow(sameInput, branch, now, undefined, stableEnv);
+    expect('code' in labRow).toBe(false);
+    expect('code' in stableRow).toBe(false);
+    if ('code' in labRow || 'code' in stableRow) return;
+    expect(labRow.id).not.toBe(stableRow.id);
+    expect(appendRows(loc, [labRow], labEnv)).toMatchObject({ added: [expect.objectContaining({ id: labRow.id })] });
+
+    // Stable readAuthorizedReadOnlyReview rejects the lab-only authorization; lab sees it.
+    expect(readAuthorizedReadOnlyReview(repo, stableEnv, branch, head)).toBeNull();
+    expect(readAuthorizedReadOnlyReview(repo, labEnv, branch, head)?.id).toBe(labRow.id);
+
+    // Stable reapproval with identical wording appends cleanly (not skipped as duplicate!).
+    const reapprove = appendRows(loc, [stableRow], stableEnv);
+    expect('code' in reapprove).toBe(false);
+    if (!('code' in reapprove)) expect(reapprove.added.length).toBe(1);
+    expect(readAuthorizedReadOnlyReview(repo, stableEnv, branch, head)?.id).toBe(stableRow.id);
+
+    // 2. Lab ruled-note, gate-disposition, test-lane-exception, flaky-exception, and plan-record rows are rejected by stable readers.
+    const ruledFields = ruledNoteRow('app.ts::bug-1', head, 'Accepted in lab');
+    const labRuled = buildRow({ ...ruledFields, words: 'Waive in lab', by: 'Owner' }, branch, now, undefined, labEnv);
+    const gateFields = gateDispositionRow('app.ts::gate-1', 'gate-hunk-1', head, 'Lab gate test');
+    const labGate = buildRow({ ...gateFields, words: 'Allow gate in lab', by: 'Owner', source: 'gate' }, branch, now, undefined, labEnv);
+    const laneFields = testLaneExceptionRow(head, ['test/foo.test.ts'], 'Imported test');
+    const labLane = buildRow({ ...laneFields, words: 'Grant lane exception', by: 'Owner' }, branch, now, undefined, labEnv);
+    const labFlaky = buildRow({ ask: 'Flaky grant', words: 'Allow flaky', by: 'Owner', scope: 'flaky_exception:abc' }, branch, now, undefined, labEnv);
+    expect('code' in labRuled || 'code' in labGate || 'code' in labLane || 'code' in labFlaky).toBe(false);
+    if ('code' in labRuled || 'code' in labGate || 'code' in labLane || 'code' in labFlaky) return;
+
+    appendRows(loc, [labRuled, labLane, labFlaky], labEnv);
+    const prevLab = process.env.GSTACK_LAB_ACTIVE;
+    process.env.GSTACK_LAB_ACTIVE = 'exp-appr';
+    try {
+      const recGate = recordGateDisposition(repo, loc, labGate);
+      expect('code' in recGate).toBe(false);
+    } finally {
+      if (prevLab === undefined) delete process.env.GSTACK_LAB_ACTIVE;
+      else process.env.GSTACK_LAB_ACTIVE = prevLab;
+    }
+
+    // Stable readers reject all lab-originated rows; lab readers observe them.
+    expect(readRuledNotes(repo, stableEnv, branch)).toEqual([]);
+    expect(readRuledNotes(repo, labEnv, branch).length).toBe(1);
+    expect(readGateDispositions(repo, stableEnv, branch)).toEqual([]);
+    expect(readGateDispositions(repo, labEnv, branch).length).toBe(1);
+    expect(appliedGateDispositions(repo, { branch, pin: head, env: stableEnv }).applied).toEqual([]);
+    expect(appliedGateDispositions(repo, { branch, pin: head, env: labEnv }).applied.length).toBe(1);
+    expect(readTestLaneExceptions(repo, stableEnv)).toEqual([]);
+    expect(readTestLaneExceptions(repo, labEnv).length).toBe(1);
+    expect(approvalGrants(repo, stableEnv)(labFlaky.id)).toBeNull();
+    expect(approvalGrants(repo, labEnv)(labFlaky.id)?.id).toBe(labFlaky.id);
+    expect(readStore(repo, stableEnv)?.rows.some((r) => r.id === labRuled.id)).toBe(false);
+    expect(readStore(repo, labEnv)?.rows.some((r) => r.id === labRuled.id)).toBe(true);
+
+    // Stripping tool_channel='lab' from a persisted lab gate disposition invalidates id/digest.
+    const storedGate = readRecord(loc).rows.find((r) => r.id === labGate.id)!;
+    const tamperedGate = { ...storedGate };
+    delete (tamperedGate as any).tool_channel;
+    delete (tamperedGate as any).lab_name;
+    expect(gateDispositions([tamperedGate], branch)).toEqual([]);
+
+    // 3. Non-v1 future schema lines survive writeMirror and syncRecord untouched.
+    const futureLine = JSON.stringify({ schema_version: 2, id: 'a-future-v2', note: 'keep-me' });
+    fs.appendFileSync(loc.file, futureLine + '\n', 'utf8');
+    const synced = syncRecord(loc);
+    expect(synced.error).toBeUndefined();
+    expect(fs.readFileSync(loc.file, 'utf8')).toContain('"schema_version":2');
+    expect(fs.readFileSync(loc.mirror!, 'utf8')).toContain('"schema_version":2');
   });
 });
 
@@ -608,7 +876,72 @@ describe.skipIf(process.platform === 'win32')('setup --lab-mode & --claude-insta
     );
     expect(resDotDot.status).toBe(1);
     expect(resDotDot.stderr).toContain("must not contain '..'");
-    expect(tree(f.home)).toEqual(homeBefore);
+
+    // Filesystem root '/' and '///' refuse cleanly.
+    const resSlash = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--claude-install-root', '///', '--host', 'claude', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: path.join(f.dir, 'lab-state') }, encoding: 'utf8', timeout: 30_000, input: '' },
+    );
+    expect(resSlash.status).toBe(1);
+    expect(resSlash.stderr).toContain("must not be filesystem root '/'");
+
+    // bin/gstack-claude-root.sh directly validates GSTACK_CLAUDE_INSTALL_ROOT (rejecting '/', newlines, relative, '..').
+    for (const badRoot of ['/', '///', 'relative/dir', '/tmp/a/../b', '/tmp/bad\nline']) {
+      const check = spawnSync(
+        'bash',
+        ['-c', '. "$1/bin/gstack-claude-root.sh" && gstack_canonical_claude_root', '--', source],
+        { cwd: f.home, env: { ...f.env, GSTACK_CLAUDE_INSTALL_ROOT: badRoot }, encoding: 'utf8', timeout: 15_000 },
+      );
+      expect(check.status).toBe(1);
+    }
+
+    // --lab-mode refuses missing --claude-install-root (even under --host auto with $HOME/.codex present)
+    // and refuses pointing --claude-install-root at default $HOME/.claude/skills or --host cursor.
+    put(path.join(f.home, '.codex', 'hooks.json'), '{"ok":true}\n');
+    const homeWithCodex = tree(f.home);
+
+    const resDefaultNoRoot = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: path.join(f.dir, 'lab-state') }, encoding: 'utf8', timeout: 30_000, input: '' },
+    );
+    expect(resDefaultNoRoot.status).toBe(1);
+    expect(resDefaultNoRoot.stderr).toContain('requires --claude-install-root');
+
+    const resAutoNoRoot = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--host', 'auto', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: path.join(f.dir, 'lab-state') }, encoding: 'utf8', timeout: 30_000, input: '' },
+    );
+    expect(resAutoNoRoot.status).toBe(1);
+    expect(resAutoNoRoot.stderr).toContain('--lab-mode requires an isolated install destination');
+
+    const resHomeClaude = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--claude-install-root', f.home + '/.claude/skills/.', '--host', 'claude', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: path.join(f.dir, 'lab-state') }, encoding: 'utf8', timeout: 30_000, input: '' },
+    );
+    expect(resHomeClaude.status).toBe(1);
+    expect(resHomeClaude.stderr).toContain('requires --claude-install-root');
+
+    const resDefaultCodex = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--host', 'codex', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: path.join(f.dir, 'lab-state') }, encoding: 'utf8', timeout: 30_000, input: '' },
+    );
+    expect(resDefaultCodex.status).toBe(1);
+    expect(resDefaultCodex.stderr).toContain('requires an isolated CODEX_HOME');
+
+    const resCursor = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--host', 'cursor', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: path.join(f.dir, 'lab-state') }, encoding: 'utf8', timeout: 30_000, input: '' },
+    );
+    expect(resCursor.status).toBe(1);
+    expect(resCursor.stderr).toContain('only supports isolated Claude');
+
+    expect(tree(f.home)).toEqual(homeWithCodex);
   }, 60_000);
 
   test('isolated ./setup --lab-mode --claude-install-root leaves $HOME/.gstack, $HOME/.claude, $HOME/.codex, and source checkout SKILL.md untouched', () => {
@@ -670,5 +1003,32 @@ describe.skipIf(process.platform === 'win32')('setup --lab-mode & --claude-insta
 
     // 3. Tracked SKILL.md in source checkout was NOT mutated by gstack-patch-names!
     expect(fs.readFileSync(path.join(source, 'review', 'SKILL.md'), 'utf8')).toBe(sourceSkillBefore);
-  }, 120_000);
+
+    // 4. --claude-install-root is honored even when the source checkout sits inside a skills/ directory.
+    const nestedSource = makeSource(f, path.join(f.dir, 'nested', 'skills', 'gstack'));
+    const nestedTarget = path.join(f.dir, 'nested-isolated-claude');
+    const nestedState = path.join(f.dir, 'nested-isolated-state');
+    const resNested = spawnSync(
+      'bash',
+      [path.join(nestedSource, 'setup'), '--lab-mode', '--claude-install-root', nestedTarget, '--host', 'claude', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: nestedState }, encoding: 'utf8', timeout: 90_000, input: '' },
+    );
+    expect(resNested.status, resNested.stdout + '\n' + resNested.stderr).toBe(0);
+    expect(fs.existsSync(path.join(nestedTarget, 'gstack'))).toBe(true);
+    expect(fs.existsSync(path.join(nestedTarget, 'review', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(f.dir, 'nested', 'skills', 'review'))).toBe(false);
+
+    // 5. Isolated --lab-mode --host codex renders into isolated CODEX_HOME without touching $HOME/.codex or source/.agents.
+    const labCodexIsolated = path.join(f.dir, 'lab-codex-only');
+    const labCodexState = path.join(f.dir, 'lab-codex-state');
+    const resCodex = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--host', 'codex', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: labCodexState, CODEX_HOME: labCodexIsolated }, encoding: 'utf8', timeout: 90_000, input: '' },
+    );
+    expect(resCodex.status, resCodex.stdout + '\n' + resCodex.stderr).toBe(0);
+    expect(tree(path.join(f.home, '.codex'))).toEqual(homeCodexBefore);
+    expect(fs.existsSync(path.join(labCodexIsolated, 'skills', 'gstack-review', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(source, '.agents', 'skills'))).toBe(false);
+  }, 180_000);
 });

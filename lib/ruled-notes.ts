@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
@@ -116,7 +117,7 @@ function hasPossibleApprovalsStore(cwd: string, env: Env, explicitBranch?: strin
 export function readRuledNotes(cwd: string, env: Env = process.env, branch?: string): RuledNote[] {
   if (!hasPossibleApprovalsStore(cwd, env, branch)) return [];
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
-  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows);
+  return 'code' in loc ? [] : ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
 }
 
 /**

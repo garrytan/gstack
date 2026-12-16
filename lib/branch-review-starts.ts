@@ -14,7 +14,7 @@ import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
-import { guardBranchLedgerWrite } from './lab-provenance';
+import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop } from './review-convergence-types';
@@ -334,7 +334,7 @@ export function readShipReviewRows(
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
       const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
       const incompleteOrStopped = rawStatus === 'stopped' || r.completed === false;
-      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus, r.tool_channel ?? null, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus, isLabOriginatedRecord(r), (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);
@@ -365,10 +365,11 @@ export function readShipReviewRows(
   const mergedVoiceAnonBlocking = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
+    const sameChan = (c: CoveringReviewEntry) => isLabOriginatedRecord(deduped.get(c.key)) === isLabOriginatedRecord(v.row);
     const cov = (v.pass !== undefined
-      ? coveringList.findLast(c => c.pass === v.pass && reviewCoversVoice(c, v))
+      ? coveringList.findLast(c => c.pass === v.pass && sameChan(c) && reviewCoversVoice(c, v))
       : undefined)
-      ?? coveringList.findLast(c => reviewCoversVoice(c, v));
+      ?? coveringList.findLast(c => sameChan(c) && reviewCoversVoice(c, v));
     if (cov) {
       const rawCov = deduped.get(cov.key);
       const covEff = rawCov ? resolveRowFindingsIfDerived(rawCov, findingsCtx).row : undefined;
@@ -644,8 +645,9 @@ export function isSupersededCapRefusal(
   state: {
     rounds: number;
     cap: number;
-    records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string }[];
+    records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string; tool_channel?: 'stable' | 'lab' }[];
   },
+  env: Env = process.env,
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
   if (isPermanentConvergenceStop(stop)) return false;
@@ -657,6 +659,7 @@ export function isSupersededCapRefusal(
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
     if (r.source !== 'dispatch' || r.voices_only) return false;
+    if (!isAuthoritativeForChannel(r, env)) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
     const mustBeCompleted = Boolean(r.read_only) || isReversible;
     if (mustBeCompleted && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;

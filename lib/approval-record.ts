@@ -37,7 +37,7 @@ import { slugFromEnvironment } from './bin-context';
 import { firstTitle } from './markdown-sections';
 import { scan, type Finding } from './redact-engine';
 import type { ResultCodeName } from './result-codes';
-import { isLabSession, stampToolProvenance, type ToolChannel } from './lab-provenance';
+import { isLabOriginatedRecord, isLabSession, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 
@@ -187,7 +187,11 @@ export function readRecord(loc: StoreLocation): ReadResult {
   const local = readRows(loc.file);
   const mirrored = readRows(loc.mirror);
   const byId = new Map<string, ApprovalRow>();
-  for (const r of [...(loc.read_also ?? []).flatMap(readRows), ...mirrored, ...local]) byId.set(r.id, r);
+  for (const r of [...(loc.read_also ?? []).flatMap(readRows), ...mirrored, ...local]) {
+    const prev = byId.get(r.id);
+    if (prev && !isLabOriginatedRecord(prev) && isLabOriginatedRecord(r)) continue;
+    byId.set(r.id, r);
+  }
   const rows = [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
   const known = fs.existsSync(loc.file) || (loc.mirror !== undefined && fs.existsSync(loc.mirror));
   const state = rows.length ? 'present' : known || !loc.ephemeral || loc.mirror ? 'empty' : 'unavailable';
@@ -252,17 +256,37 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f));
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
-  const id = 'a-' + createHash('sha256').update([fields.source, date, fields.ask, fields.words, fields.by].join('\u0000')).digest('hex').slice(0, 12);
-  return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...stampToolProvenance(env) };
+  const prov = stampToolProvenance(env);
+  const idParts = prov.tool_channel === 'lab'
+    ? ['lab', fields.source, date, fields.ask, fields.words, fields.by]
+    : [fields.source, date, fields.ask, fields.words, fields.by];
+  const id = 'a-' + createHash('sha256').update(idParts.join('\u0000')).digest('hex').slice(0, 12);
+  return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...prov };
+}
+
+function readNonV1Lines(file: string | undefined): string[] {
+  if (!file || !fs.existsSync(file)) return [];
+  const kept: string[] = [];
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const r = JSON.parse(trimmed);
+      if (r && typeof r === 'object' && !Array.isArray(r) && r.schema_version !== 1) kept.push(trimmed);
+    } catch { /* torn lines are skipped */ }
+  }
+  return kept;
 }
 
 function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | undefined {
   if (loc.mirror_refused) return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: loc.mirror_refused };
   if (!loc.mirror) return undefined;
   try {
+    const extra = [...new Set([...readNonV1Lines(loc.mirror), ...readNonV1Lines(loc.file)])];
+    const lines = [...rows.map(r => JSON.stringify(r)), ...extra];
     fs.mkdirSync(path.dirname(loc.mirror), { recursive: true, mode: 0o700 });
     const tmp = `${loc.mirror}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''), { mode: 0o600 });
+    fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, loc.mirror);
     return undefined;
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `mirror ${loc.mirror}: ${e.code ?? e.message} (the local row is kept)` }; }
@@ -287,9 +311,11 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
 export function syncRecord(loc: StoreLocation): { rows: number; error?: RecordError } {
   const { rows } = readRecord(loc);
   try {
+    const extra = [...new Set([...readNonV1Lines(loc.file), ...readNonV1Lines(loc.mirror)])];
+    const lines = [...rows.map(r => JSON.stringify(r)), ...extra];
     fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
     const tmp = `${loc.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''), { mode: 0o600 });
+    fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, loc.file);
   } catch (e: any) { return { rows: rows.length, error: { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` } }; }
   const error = writeMirror(loc, rows);

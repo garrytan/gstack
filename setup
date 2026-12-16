@@ -1031,26 +1031,52 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
-if [ -n "$CLAUDE_INSTALL_ROOT_ARG" ]; then
-  case "$CLAUDE_INSTALL_ROOT_ARG" in
-    /*) ;;
-    *) echo "gstack setup: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must be an absolute path: $CLAUDE_INSTALL_ROOT_ARG" >&2; exit 1 ;;
-  esac
-  case "/$CLAUDE_INSTALL_ROOT_ARG/" in
-    */../*) echo "gstack setup: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must not contain '..' segments: $CLAUDE_INSTALL_ROOT_ARG" >&2; exit 1 ;;
-  esac
-  if printf '%s' "$CLAUDE_INSTALL_ROOT_ARG" | LC_ALL=C grep -q '[[:cntrl:]]'; then
-    echo "gstack setup: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT contains control characters" >&2; exit 1
+# Canonicalize a path even when leaf components do not exist yet, collapsing
+# trailing slashes, repeated slashes, '/.' segments, and symlinks on the nearest
+# existing ancestor so default-$HOME isolation checks cannot be bypassed.
+_gstack_canon_path() {
+  local p="$1" tail="" base cur parent
+  while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p="${p%/}"; done
+  while :; do
+    case "$p" in
+      */.) p="${p%/.}"; [ -n "$p" ] || p="/" ;;
+      *) break ;;
+    esac
+  done
+  cur="$p"
+  while [ -n "$cur" ] && [ ! -e "$cur" ]; do
+    base="${cur##*/}"
+    parent="${cur%/*}"
+    [ "$parent" = "$cur" ] && break
+    [ -n "$parent" ] || parent="/"
+    if [ "$base" != "." ] && [ -n "$base" ]; then
+      tail="/$base$tail"
+    fi
+    cur="$parent"
+  done
+  if [ -d "$cur" ]; then
+    cur="$(cd "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  elif [ -e "$cur" ]; then
+    parent="$(cd "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    cur="${parent%/}/${cur##*/}"
   fi
-  export GSTACK_CLAUDE_INSTALL_ROOT="${CLAUDE_INSTALL_ROOT_ARG%/}"
+  cur="${cur%/}"
+  printf '%s%s\n' "${cur:-/}" "$tail"
+}
+_gstack_same_path() {
+  local a b
+  a="$(_gstack_canon_path "$1")"
+  b="$(_gstack_canon_path "$2")"
+  [ "$a" = "$b" ]
+}
+if [ -n "$CLAUDE_INSTALL_ROOT_ARG" ]; then
+  . "$SOURCE_GSTACK_DIR/bin/gstack-claude-root.sh" || exit 1
+  _validated_claude_root="$(gstack_validate_claude_install_root "$CLAUDE_INSTALL_ROOT_ARG")" || exit 1
+  export GSTACK_CLAUDE_INSTALL_ROOT="$_validated_claude_root"
 fi
 if [ "$LAB_MODE" -eq 1 ]; then
   _lab_default_sr="${HOME}/.gstack"
-  _lab_sr_norm="${GSTACK_STATE_ROOT%/}"
-  _lab_def_norm="${_lab_default_sr%/}"
-  _lab_sr_real="$(cd "$GSTACK_STATE_ROOT" 2>/dev/null && pwd -P || printf '%s' "$_lab_sr_norm")"
-  _lab_def_real="$(cd "$_lab_default_sr" 2>/dev/null && pwd -P || printf '%s' "$_lab_def_norm")"
-  if [ "$_lab_sr_norm" = "$_lab_def_norm" ] || [ "$_lab_sr_real" = "$_lab_def_real" ]; then
+  if _gstack_same_path "$GSTACK_STATE_ROOT" "$_lab_default_sr"; then
     echo "gstack setup: --lab-mode requires an isolated GSTACK_STATE_ROOT (not $_lab_default_sr) so stable tool metadata is never overwritten." >&2
     exit 1
   fi
@@ -2085,6 +2111,7 @@ _render_install() {
     rm -rf "$tmp"
     echo "  warning: could not render $host skills for the install at $root (exit $rc); $( [ -d "$render" ] && echo 'the previous render stays in use' || echo 'they keep the default-install paths')" >&2
     printf '%s\n' "$out" | tail -3 | sed 's/^/    /' >&2
+    [ "$LAB_MODE" -eq 1 ] && return 1
     [ -d "$render" ] || return 1
   else
     gstack_render_lock "$render"
@@ -2440,6 +2467,41 @@ elif [ "$HOST" = "gemini" ]; then
   INSTALL_GEMINI=1
 elif [ "$HOST" = "openclaw" ] || [ "$HOST" = "hermes" ]; then
   INSTALL_HARNESS="$HOST"
+fi
+if [ "$LAB_MODE" -eq 1 ]; then
+  _lab_has_isolated_claude=0
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && ! _gstack_same_path "$GSTACK_CLAUDE_INSTALL_ROOT" "$HOME/.claude/skills"; then
+    _lab_has_isolated_claude=1
+  fi
+  _lab_has_isolated_codex=0
+  if [ -n "${CODEX_HOME:-}" ] && ! _gstack_same_path "$CODEX_HOME" "$HOME/.codex"; then
+    _lab_has_isolated_codex=1
+  fi
+  if [ "$HOST" = "auto" ]; then
+    # In --lab-mode, auto-detection ONLY selects hosts with explicitly isolated roots
+    # so default $HOME/.claude, $HOME/.codex, $HOME/.cursor, etc. are never touched.
+    INSTALL_CLAUDE=$_lab_has_isolated_claude
+    INSTALL_CODEX=$_lab_has_isolated_codex
+    INSTALL_KIRO=0; INSTALL_FACTORY=0; INSTALL_OPENCODE=0; INSTALL_CURSOR=0
+    INSTALL_COPILOT=0; INSTALL_AGY=0; INSTALL_GEMINI=0; INSTALL_HARNESS=""
+    if [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ]; then
+      echo "gstack setup: --lab-mode requires an isolated install destination (--claude-install-root <dir> not equal to $HOME/.claude/skills, and/or isolated CODEX_HOME not equal to $HOME/.codex)." >&2
+      exit 1
+    fi
+  else
+    if [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$_lab_has_isolated_claude" -eq 0 ]; then
+      echo "gstack setup: --lab-mode with --host claude requires --claude-install-root <dir> (distinct from $HOME/.claude/skills)." >&2
+      exit 1
+    fi
+    if [ "$INSTALL_CODEX" -eq 1 ] && [ "$LOCAL_INSTALL" -eq 0 ] && [ "$_lab_has_isolated_codex" -eq 0 ]; then
+      echo "gstack setup: --lab-mode with --host codex requires an isolated CODEX_HOME (distinct from $HOME/.codex)." >&2
+      exit 1
+    fi
+    if [ "$INSTALL_KIRO" -eq 1 ] || [ "$INSTALL_FACTORY" -eq 1 ] || [ "$INSTALL_OPENCODE" -eq 1 ] || [ "$INSTALL_CURSOR" -eq 1 ] || [ "$INSTALL_COPILOT" -eq 1 ] || [ "$INSTALL_AGY" -eq 1 ] || [ "$INSTALL_GEMINI" -eq 1 ] || [ -n "$INSTALL_HARNESS" ]; then
+      echo "gstack setup: --lab-mode only supports isolated Claude (--claude-install-root) and Codex (CODEX_HOME) installs; refusing host '$HOST' to protect global $HOME host directories." >&2
+      exit 1
+    fi
+  fi
 fi
 
 # A host that passes --host validation but sets no INSTALL_* flag would
@@ -2913,9 +2975,11 @@ fi
 # --host all later. On success, normal generation may prune orphan old renders.
 export GSTACK_DEFER_CLAUDE_RENAME_PRUNE=1
 export GSTACK_CODEX_GENERATION_MODEL="$CODEX_GENERATION_MODEL"
-if CODEX_HOME="$(dirname "$CODEX_SKILLS")" GSTACK_RENAME_COPY="$IS_WINDOWS" bun_cmd "$SOURCE_GSTACK_DIR/bin/gstack-migrate-claude-code" \
-  --install-dir "$SOURCE_GSTACK_DIR" --skills-dir "$INSTALL_SKILLS_DIR"; then
-  if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then unset GSTACK_DEFER_CLAUDE_RENAME_PRUNE; fi
+if [ "$LAB_MODE" -eq 0 ]; then
+  if CODEX_HOME="$(dirname "$CODEX_SKILLS")" GSTACK_RENAME_COPY="$IS_WINDOWS" bun_cmd "$SOURCE_GSTACK_DIR/bin/gstack-migrate-claude-code" \
+    --install-dir "$SOURCE_GSTACK_DIR" --skills-dir "$INSTALL_SKILLS_DIR"; then
+    if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then unset GSTACK_DEFER_CLAUDE_RENAME_PRUNE; fi
+  fi
 fi
 
 # 1. Build browse binary if needed (smart rebuild: stale sources, package.json, lock).
@@ -4686,7 +4750,7 @@ _claude_scope() {
 }
 _claude_prefix_setting() { [ "$SKILL_PREFIX" -eq 1 ] && echo true || echo false; }
 if [ "$INSTALL_CLAUDE" -eq 1 ]; then
-  if [ "$SKILLS_BASENAME" = "skills" ]; then
+  if [ "$SKILLS_BASENAME" = "skills" ] && { [ -z "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] || _gstack_same_path "$SKILLS_PARENT" "$GSTACK_CLAUDE_INSTALL_ROOT"; }; then
     read -r _CL_SCOPE _CL_PROJECT <<EOF
 $(_claude_scope "$INSTALL_SKILLS_DIR")
 EOF
@@ -4697,10 +4761,17 @@ EOF
     else
       cleanup_prefixed_claude_symlinks "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
     fi
-    # Patch name: fields BEFORE creating symlinks so link_claude_skill_dirs
-    # reads the correct (patched) name: values for symlink naming
-    "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
-    _render_claude_install "$INSTALL_GSTACK_DIR" || true
+    if [ "$LAB_MODE" -eq 1 ]; then
+      if ! _render_claude_install "$INSTALL_GSTACK_DIR" || [ -z "$_CLAUDE_INSTALL_RENDER" ]; then
+        echo "gstack setup: --lab-mode requires an out-of-tree Claude skill render for $INSTALL_GSTACK_DIR; refusing fallback to stable paths." >&2
+        exit 1
+      fi
+    else
+      # Patch name: fields BEFORE creating symlinks so link_claude_skill_dirs
+      # reads the correct (patched) name: values for symlink naming
+      "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
+      _render_claude_install "$INSTALL_GSTACK_DIR" || true
+    fi
     link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
     link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
     _CLAUDE_SKILLS_LINKED=1
@@ -4708,7 +4779,7 @@ EOF
     # names are consistent with the config. This catches cases where an interrupted
     # setup, stale git state, or gen:skill-docs left name: fields out of sync.
     GSTACK_RELINK="$SOURCE_GSTACK_DIR/bin/gstack-relink"
-    if [ -x "$GSTACK_RELINK" ]; then
+    if [ "$LAB_MODE" -eq 0 ] && [ -x "$GSTACK_RELINK" ]; then
       _run_relink_quiet
     fi
     # Backwards-compat alias: /connect-chrome → /open-gstack-browser
@@ -4721,7 +4792,9 @@ EOF
       _OGB_LINK="$INSTALL_SKILLS_DIR/gstack-connect-chrome"
       _OGB_ALIAS_NAME="gstack-connect-chrome"
     fi
-    _install_alias_skill_md "$SOURCE_GSTACK_DIR/open-gstack-browser/SKILL.md" "$_OGB_LINK" "$_OGB_ALIAS_NAME"
+    _OGB_SRC="$SOURCE_GSTACK_DIR/open-gstack-browser/SKILL.md"
+    [ -n "$_CLAUDE_INSTALL_RENDER" ] && [ -f "$_CLAUDE_INSTALL_RENDER/open-gstack-browser/SKILL.md" ] && _OGB_SRC="$_CLAUDE_INSTALL_RENDER/open-gstack-browser/SKILL.md"
+    _install_alias_skill_md "$_OGB_SRC" "$_OGB_LINK" "$_OGB_ALIAS_NAME"
     _setup_arm_publish claude "$_CL_SCOPE" "$_CL_PROJECT" "$INSTALL_SKILLS_DIR" "$INSTALL_GSTACK_DIR" "$(_claude_prefix_setting)" "${_CLAUDE_INSTALL_RENDER:-committed}"
     if [ "$LOCAL_INSTALL" -eq 1 ]; then
       log "gstack ready (project-local)."
@@ -4806,7 +4879,14 @@ EOF
       else
         cleanup_prefixed_claude_symlinks "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
       fi
-      _render_claude_install "$INSTALL_GSTACK_DIR" || true
+      if [ "$LAB_MODE" -eq 1 ]; then
+        if ! _render_claude_install "$INSTALL_GSTACK_DIR" || [ -z "$_CLAUDE_INSTALL_RENDER" ]; then
+          echo "gstack setup: --lab-mode requires an out-of-tree Claude skill render for $INSTALL_GSTACK_DIR; refusing fallback to stable paths." >&2
+          exit 1
+        fi
+      else
+        _render_claude_install "$INSTALL_GSTACK_DIR" || true
+      fi
       # When serving an out-of-tree per-install render (e.g. --claude-install-root / --lab-mode),
       # _render_claude_install already patches names inside the render dir; skip mutating tracked
       # SKILL.md files in $SOURCE_GSTACK_DIR so lab checkouts stay clean for --ff-only reloads.
@@ -4869,6 +4949,9 @@ if [ "$INSTALL_CODEX" -eq 1 ]; then
   if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then
     if _render_install codex "$CODEX_GSTACK" && [ -n "$_INSTALL_RENDER" ]; then
       _CODEX_RENDER_ROOT="$_INSTALL_RENDER"
+    elif [ "$LAB_MODE" -eq 1 ]; then
+      echo "gstack setup: --lab-mode requires an out-of-tree Codex skill render for $CODEX_SKILLS; refusing fallback to shared .agents/skills." >&2
+      exit 1
     elif ! _is_default_codex_root "$CODEX_GSTACK" && [ "${_SHARED_AGENTS_MODEL:-$CODEX_GENERATION_MODEL}" != "$CODEX_GENERATION_MODEL" ]; then
       echo "gstack setup failed: cannot activate custom CODEX_HOME ($CODEX_SKILLS) with model $CODEX_GENERATION_MODEL because its per-install render failed and shared .agents/skills targets $_SHARED_AGENTS_MODEL" >&2
       exit 1
@@ -5156,7 +5239,9 @@ fi
 # so the runtime assets must live there for both global and repo-local installs.
 if [ "$INSTALL_CODEX" -eq 1 ]; then
   _setup_arm_begin codex "$_CX_SCOPE" "$CODEX_SKILLS"
-  create_agents_sidecar "$SOURCE_GSTACK_DIR"
+  if [ "$LAB_MODE" -eq 0 ] || [ -z "$_CODEX_RENDER_ROOT" ]; then
+    create_agents_sidecar "$SOURCE_GSTACK_DIR"
+  fi
   _setup_arm_publish codex "$_CX_SCOPE" "$_CX_PROJECT" "$CODEX_SKILLS" "$CODEX_GSTACK" - "${_CODEX_RENDER_ROOT:-committed}"
 fi
 
@@ -5254,12 +5339,7 @@ SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 if [ "$INSTALL_CLAUDE" -ne 1 ]; then
   SETTINGS_HOOK=""
 elif [ "$LAB_MODE" -eq 1 ]; then
-  _lab_cc_norm="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  _lab_cc_norm="${_lab_cc_norm%/}"
-  _lab_cc_def="${HOME%/}/.claude"
-  _lab_cc_real="$(cd "$_lab_cc_norm" 2>/dev/null && pwd -P || printf '%s' "$_lab_cc_norm")"
-  _lab_cc_def_real="$(cd "$_lab_cc_def" 2>/dev/null && pwd -P || printf '%s' "$_lab_cc_def")"
-  if [ "$_lab_cc_norm" = "$_lab_cc_def" ] || [ "$_lab_cc_real" = "$_lab_cc_def_real" ]; then
+  if _gstack_same_path "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; then
     SETTINGS_HOOK=""
   fi
 fi
@@ -5998,12 +6078,10 @@ CODEX_SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 _CODEX_HOOKS_CHANGED=0
 if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_SETTINGS_HOOK" ]; then
   _lab_cx_dir="$(dirname "$CODEX_SKILLS")"
-  _lab_cx_dir="${_lab_cx_dir%/}"
-  _lab_cx_def="${HOME%/}/.codex"
-  if [ "$LAB_MODE" -eq 1 ] && [ "$_lab_cx_dir" = "$_lab_cx_def" ]; then
+  if [ "$LAB_MODE" -eq 1 ] && _gstack_same_path "$_lab_cx_dir" "$HOME/.codex"; then
     CODEX_HOOKS_FILE=""
   else
-    CODEX_HOOKS_FILE="$_lab_cx_dir/hooks.json"
+    CODEX_HOOKS_FILE="${_lab_cx_dir%/}/hooks.json"
   fi
   if [ -n "$CODEX_HOOKS_FILE" ]; then
     _CODEX_VERSION="$(codex --version 2>/dev/null | sed -n 's/^codex-cli \([0-9][0-9.]*\).*/\1/p' | head -1 || true)"
@@ -6288,7 +6366,7 @@ fi
 # of the resolved state root (the twin beside gstack-config).
 . "$(dirname "$GSTACK_CONFIG")/gstack-state-root.sh" 2>/dev/null && gstack_state_root_select
 _GSTACK_CFG_FILE="${_gstack_sr_root:-$GSTACK_STATE_ROOT}/config.yaml"
-if ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG_FILE" 2>/dev/null; then
+if [ "$LAB_MODE" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG_FILE" 2>/dev/null; then
   if [ "$QUIET" -ne 1 ] && [ -t 0 ] && [ -t 1 ]; then
     _REDACT_PROMPT_TIMEOUT=10
     log ""

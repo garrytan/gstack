@@ -25,6 +25,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { agentNotesOrBody } from './agent-notes';
 import { locate, type ApprovalRow, type Env } from './approval-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import type { ResultCodeName } from './result-codes';
 import { isUnavailable, loadPolicyFromBase, type ShipPolicy } from './ship-policy';
 import { readConfigKeyWithRoot, resolveStateRoot } from './state-root';
@@ -180,7 +181,7 @@ export function readStore(cwd: string, env: Env): { rows: ApprovalRow[]; dirs: s
       let text = '';
       try { text = fs.readFileSync(path.join(dir, name), 'utf8'); } catch { continue; }
       for (const l of text.split('\n')) {
-        try { const r = JSON.parse(l); if (isRow(r)) byId.set(r.id, r); } catch { /* a torn line is skipped */ }
+        try { const r = JSON.parse(l); if (isRow(r) && isAuthoritativeForChannel(r, env)) byId.set(r.id, r); } catch { /* a torn line is skipped */ }
       }
     }
   }

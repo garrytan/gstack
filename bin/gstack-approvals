@@ -28,6 +28,7 @@ import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
+import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { isGstackActor, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
@@ -271,12 +272,12 @@ function main(argv: string[]): number {
     return EXIT.ok;
   }
   if (cmd === 'rulings') {
-    const notes = repoRuledNotes(ruledNotes(readRecord(loc).rows), process.cwd());
+    const notes = repoRuledNotes(ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env))), process.cwd());
     process.stdout.write(notes.length ? notes.map(n => `Ruled note: ${ruledNoteText(n)}\n`).join('') : 'RULED_NOTES: none\n');
     return EXIT.ok;
   }
   if (cmd === 'dispositions') {
-    const ds = gateDispositions(readRecord(loc).rows, loc.branch);
+    const ds = gateDispositions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)), loc.branch);
     process.stdout.write(ds.length ? ds.map(d => `Gate disposition: ${gateDispositionText(d)}\n`).join('') : 'GATE_DISPOSITIONS: none\n');
     return EXIT.ok;
   }
