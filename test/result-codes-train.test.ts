@@ -454,7 +454,9 @@ describe('zero-echo regressions (all 6 prior security findings)', () => {
       expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: '\\\\?\\C:\\tmp' }, 'win32')).toBeUndefined();
       expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: '\\dir' }, 'win32')).toBeUndefined();
       // On win32 a leading POSIX slash path is drive-relative and MUST fail without creating files
-      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: base }, 'win32')).toBeUndefined();
+      const driveRelativePosix = process.platform === 'win32' ? base.replace(/^[A-Za-z]:/, '').replace(/\\/g, '/') : base;
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: '/train-win32-guard' }, 'win32')).toBeUndefined();
+      expect(writeRedactedTrace('shadow', 'TRAIN_USAGE', 'churn', { GSTACK_STATE_ROOT: driveRelativePosix }, 'win32')).toBeUndefined();
       expect(fs.existsSync(path.join(base, 'merge-train'))).toBe(false);
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
@@ -685,6 +687,40 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
     expect(badOverride.code).toBe('TRAIN_USAGE');
     expect(badOverride.fix).toBe('(fix text withheld: could not be redacted safely)');
     expect(badOverride.fix).not.toContain('secretPass');
+
+    // Non-string runtime code with custom toString() is coerced to TRAIN_USAGE without echoing object keys
+    const nonStringCode = { toString: () => 'TRAIN_USAGE', secret: 'leakedCodeObjVal' } as unknown as TrainEnvelopeCode;
+    const objCodeEnv = buildTrainErrorEnvelope({
+      code: nonStringCode,
+      context: {
+        version: 'dev',
+        command: 'shadow',
+        max_depth: 1,
+        merge_method: 'squash',
+        shadow_only: true,
+        authority_mode: 'shadow_zero_merge_authority',
+        env_var_names: [],
+        cause: 'churn',
+      },
+      env: {},
+    });
+    expect(objCodeEnv.code).toBe('TRAIN_USAGE');
+    expect(JSON.stringify(objCodeEnv)).not.toContain('leakedCodeObjVal');
+    const arrCodeEnv = buildTrainErrorEnvelope({
+      code: ['TRAIN_USAGE'] as unknown as TrainEnvelopeCode,
+      context: {
+        version: 'dev',
+        command: 'shadow',
+        max_depth: 1,
+        merge_method: 'squash',
+        shadow_only: true,
+        authority_mode: 'shadow_zero_merge_authority',
+        env_var_names: [],
+        cause: 'churn',
+      },
+      env: {},
+    });
+    expect(arrCodeEnv.code).toBe('TRAIN_USAGE');
   });
 
   test('writeRedactedTrace writes 0600 redacted log under resolveStateRoot() and refuses relative/symlinked dirs', () => {
@@ -708,6 +744,10 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
       expect(body).toContain(`cause=${CAUSE_WITHHELD}`);
       expect(body).not.toContain(FAKE_GHP);
       expect(body).not.toContain(FAKE_SK_ANT);
+      const nonStrRel = writeRedactedTrace('shadow', { toString: () => 'TRAIN_USAGE' } as unknown as TrainEnvelopeCode, 'churn', env);
+      expect(nonStrRel).toBeDefined();
+      expect(nonStrRel!).toMatch(REL_TRACE_RE);
+      expect(nonStrRel!.endsWith('-train_usage.log')).toBe(true);
       if (process.platform !== 'win32') {
         expect(fs.statSync(fullPath).mode & 0o777).toBe(0o600);
       }

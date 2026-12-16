@@ -128,7 +128,7 @@ const ALLOWED_ENV_VAR_NAMES: ReadonlySet<string> = new Set([
   'GSTACK_MERGE_TRAIN_REPO', 'GSTACK_MERGE_TRAIN_BASE', 'GSTACK_MERGE_TRAIN_METHOD',
   'GSTACK_TRAIN_UBI_RUNNER', 'GSTACK_SHIP_QUEUE_NOW', 'GSTACK_SHIP_QUEUE_POLL_MS',
   'GSTACK_SHIP_QUEUE_FAIL_AFTER', 'GSTACK_CAPY', 'GSTACK_CAPY_ROOT', 'GSTACK_CAPY_REPO',
-  'GSTACK_EPHEMERAL', 'GSTACK_SESSION_KIND', 'GSTACK_SESSION_ID', 'GSTACK_MODEL',
+  'GSTACK_EPHEMERAL', 'GSTACK_SESSION_ID', 'GSTACK_MODEL',
   'GSTACK_DEBUG', 'GSTACK_BIN', 'GSTACK_ACTIVE_HOST',
 ]);
 const SAFE_SUBCOMMANDS: ReadonlySet<string> = new Set(['replay', 'status', 'run', 'shadow', 'reconcile']);
@@ -175,7 +175,8 @@ const isSafeFlagValue = (flag: string, value: string, opts?: { processEnv: NodeJ
   return !!re && value.length <= MAX_COMMAND_CHARS && re.test(value) && isEngineClean(value, opts);
 };
 const resolveEnvelopeCode = (code: TrainEnvelopeCode): TrainEnvelopeCode =>
-  code === 'REPO_COMMANDS_NOT_ALLOWED' || Object.prototype.hasOwnProperty.call(TRAIN_RESULT_CODES, code) ? code : 'TRAIN_USAGE';
+  typeof code === 'string' && (code === 'REPO_COMMANDS_NOT_ALLOWED' || Object.prototype.hasOwnProperty.call(TRAIN_RESULT_CODES, code))
+    ? code : 'TRAIN_USAGE';
 
 function redactTrainVersion(version: string, env?: NodeJS.ProcessEnv): string {
   if (typeof version !== 'string' || version.length > 64) return VERSION_WITHHELD;
