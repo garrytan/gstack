@@ -58,7 +58,7 @@ export function handoff(p: Pull, source: string | undefined, events: Evidence[],
   const times = isLabel ? p.timelineItems?.filter(e =>
     e.__typename === 'LabeledEvent' && e.label?.name === source.slice(6)).map(e => instant(e.createdAt)) :
     events.filter(e => e.pr === p.number && e.kind === 'handoff').map(e => instant(e.at));
-  const upper = isLabel ? now + CLOCK_SKEW_MS : now;
+  const upper = isLabel || source.startsWith('notes') ? now + CLOCK_SKEW_MS : now;
   requireData(times?.every(t => Number.isFinite(t) && t >= instant(p.createdAt) && t <= upper), 'Invalid handoff time.');
   return times.length ? Math.min(...times) : null;
 }
@@ -196,10 +196,23 @@ export function retro(pulls: Pull[], range: Span, source: string | undefined, ev
     const known = [...attempts.values()].flatMap(e => e[k] === undefined ? [] : [e[k]]);
     return { subtotal: known.length ? known.reduce((a, b) => a + b, 0) : null, n: known.length };
   };
+  const total = measured + missingStarts.length + missingEnds.length;
+  const knownStarts = measured + missingEnds.length;
+  const usablePct = total > 0 ? Math.round((measured / total) * 1000) / 10 : null;
+  const timingCoverage = {
+    total,
+    knownStarts,
+    measured,
+    missingStarts: missingStarts.length,
+    missingEnds: missingEnds.length,
+    startCoverage: `${knownStarts}/${total}`,
+    usableCoverage: `${measured}/${total}`,
+    usablePct,
+  };
   return { source: source ?? 'unknown', since: new Date(start).toISOString(), until: new Date(end).toISOString(),
     flow, reconciled: !missingEnds.length && flow.opening + flow.arrivals + flow.reopens - flow.landed - flow.withdrawals === flow.survivors,
     landedMinutes: stats(waits), openMinutes: stats(survivors.map(s => s.minutes)),
-    survivors: survivors.sort((a, b) => b.minutes - a.minutes), missingStarts, missingEnds,
+    survivors: survivors.sort((a, b) => b.minutes - a.minutes), missingStarts, missingEnds, timingCoverage,
     observedDelay: Object.fromEntries(categories.map((name, i) => [name, sums[i]])), nonAdditive: overlap, measured,
     discarded: { attempts: attempts.size || null, runnerMinutes: cost('minutes'), billedUSD: cost('billedUSD') },
     verifiedReverts: reverted.size || null };

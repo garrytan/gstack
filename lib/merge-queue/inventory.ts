@@ -1,9 +1,15 @@
-import { createHash } from 'node:crypto';
-import { activeFreeze, listTrains, loadReady, noteName, NOTES_REF, NOTES_REMOTE_REF, repoIdentity, type FreezeRecord, type ReadyReceipt, type TrainRecord } from '../../crew/lib/ship-queue-train-record';
-import { gateAcceptance, type GateDisposition } from '../gate-dispositions';
+import { activeFreeze, listTrains, noteName, repoIdentity, type FreezeRecord, type ReadyReceipt, type TrainRecord } from '../../crew/lib/ship-queue-train-record';
+import { locate, readRecord } from '../approval-record';
+import { gateAcceptance, gateDispositions, type GateDisposition } from '../gate-dispositions';
+import type { ShipReceipt } from '../headless-artifacts';
 import { bindReceipt } from '../ship-receipt';
-import { bindShippedReceipt } from '../ship-receipt-depth';
-import { digest, git, GitHub, requireData, sha, type Check, type Pull, type Target } from './provider';
+import { bindShippedReceipt, exceptionProblems } from '../ship-receipt-depth';
+import { evaluateCheckSuites, gateOnlySuperseded, isCheckFailed, isCheckPending, isCheckSuccess, latestChecks, supersededDroppedChecks, type CheckSuitesConnection, type CheckSuitesVerdict } from './check-suites';
+export { latestChecks };
+import { repoKeysFor, resolveNotesSource, type NotesReader } from './notes';
+import { bucketClass } from '../ci-gate';
+import { digest, git, GitHub, runConcurrentPair, sha, type AuditedGateResult, type Authority, type Check, type Identity, type Pull, type Target } from './provider';
+import { verifyUnfetchedReceiptDepth } from './provider-helpers';
 import { handoff, type Evidence } from './retro';
 
 type State = 'draft' | 'hold' | 'conflict' | 'dependency' | 'review' | 'ci' | 'unknown' | 'queued' | 'eligible';
@@ -63,20 +69,41 @@ export function requirements(t: Target) {
   return { established, count, required, providerRequired, policyExactRequired, policyMatrixRequired, fresh,
     queue: rules.some(r => r.type === 'merge_queue') };
 }
-const isCheckPending = (c: Check) => (c.state ? ['PENDING', 'EXPECTED'].includes(c.state) : c.status !== 'COMPLETED');
-const isCheckFailed = (c: Check) => (c.state ? !['SUCCESS', 'PENDING', 'EXPECTED'].includes(c.state) :
-  c.status === 'COMPLETED' && !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion ?? ''));
-const isCheckSuccess = (c: Check) => (c.state ? c.state === 'SUCCESS' : c.status === 'COMPLETED' && c.conclusion === 'SUCCESS');
+export function resolveAuthority(
+  identity: Pick<Identity, 'permission'> & Partial<Pick<Identity, 'authority' | 'authoritySource'>>,
+  t: Target,
+): { authority: Authority; permission: string | null; source: string } {
+  if (t.access.update?.viewerCanPush === false) {
+    return { authority: 'insufficient', permission: identity.permission, source: 'graphql.refUpdateRule.viewerCanPush' };
+  }
+  const baseAuthority: Authority = identity.authority ?? (
+    ['ADMIN', 'MAINTAIN', 'WRITE'].includes(String(identity.permission)) ? 'verified'
+      : ['READ', 'TRIAGE', 'NONE'].includes(String(identity.permission)) ? 'insufficient'
+      : 'unknown'
+  );
+  if (baseAuthority === 'verified') {
+    return { authority: 'verified', permission: identity.permission, source: identity.authoritySource ?? 'identity' };
+  }
+  if (baseAuthority === 'insufficient') {
+    return { authority: 'insufficient', permission: identity.permission, source: identity.authoritySource ?? 'identity' };
+  }
+  if (t.access.update?.viewerCanPush === true) {
+    return { authority: 'verified', permission: 'WRITE', source: 'graphql.refUpdateRule.viewerCanPush' };
+  }
+  return { authority: 'unknown', permission: null, source: identity.authoritySource ?? 'none' };
+}
+
 export function evaluateChecks(req: ReturnType<typeof requirements>, checks: Check[]) {
+  const effective = latestChecks(checks);
   const missing: string[] = [];
   let failed: { name: string; link?: string } | undefined;
   let pending: { name: string; link?: string } | undefined;
   for (const name of req.providerRequired) {
-    if (!checks.some(c => c.name === name)) missing.push(name);
+    if (!effective.some(c => c.name === name)) missing.push(name);
   }
   const checkPolicy = (names: string[], matrix: boolean) => {
     for (const name of names) {
-      const matches = checks.filter(c => c.name === name || (matrix && !c.state && c.name.startsWith(`${name} (`)));
+      const matches = effective.filter(c => c.name === name || (matrix && !c.state && c.name.startsWith(`${name} (`)));
       if (!matches.length) {
         if (!missing.includes(name)) missing.push(name);
         continue;
@@ -89,32 +116,11 @@ export function evaluateChecks(req: ReturnType<typeof requirements>, checks: Che
   };
   checkPolicy(req.policyExactRequired, false);
   checkPolicy(req.policyMatrixRequired, true);
-  const anyFailed = checks.find(isCheckFailed);
+  const anyFailed = effective.find(isCheckFailed);
   if (anyFailed && !failed) failed = { name: anyFailed.name, link: anyFailed.link };
-  const anyPending = checks.find(isCheckPending);
+  const anyPending = effective.find(isCheckPending);
   if (anyPending && !pending) pending = { name: anyPending.name, link: anyPending.link };
-  return { missing, failed, pending };
-}
-const noteBlobSha = (name: string) =>
-  createHash('sha1').update(`blob ${Buffer.byteLength(name)}\0${name}`).digest('hex');
-interface NotesFreshness { ok: boolean; remoteSha: string | null; matchedRef: string | null }
-function checkTrainNotes(localRepo: boolean, needed: boolean): NotesFreshness {
-  if (!localRepo || !needed) return { ok: true, remoteSha: null, matchedRef: null };
-  const out = git('ls-remote', 'origin', NOTES_REF);
-  if (out === null) return { ok: false, remoteSha: null, matchedRef: null };
-  const remoteSha = out ? out.split('\n').map(l => l.split('\t')).find(([, name]) => name === NOTES_REF)?.[0] ?? '' : '';
-  if (remoteSha && !sha(remoteSha)) return { ok: false, remoteSha: null, matchedRef: null };
-  if (!remoteSha) return { ok: true, remoteSha: '', matchedRef: null };
-  const localOrigin = git('rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF) ?? '';
-  if (localOrigin === remoteSha) return { ok: true, remoteSha, matchedRef: NOTES_REMOTE_REF };
-  const localNotes = git('rev-parse', '--verify', '--quiet', NOTES_REF) ?? '';
-  if (localNotes === remoteSha) return { ok: true, remoteSha, matchedRef: NOTES_REF };
-  return { ok: false, remoteSha, matchedRef: null };
-}
-function remoteNoteJson<T>(notesRef: string, key: string): T | null {
-  const raw = git('notes', `--ref=${notesRef}`, 'show', noteBlobSha(key));
-  if (!raw) return null;
-  try { return JSON.parse(raw) as T; } catch { return null; }
+  return { missing, failed, pending, effective };
 }
 function trainRoutingState(tr: TrainRecord) {
   return {
@@ -133,12 +139,12 @@ function trainRoutingState(tr: TrainRecord) {
     verdict: tr.verdict ? { kind: tr.verdict.kind, landable: tr.verdict.landable, culprit: tr.verdict.culprit ?? null } : null,
   };
 }
-function verifyTrains(keys: readonly string[], notes: NotesFreshness): { trains: TrainRecord[]; divergedPrs: Set<string> } {
+function verifyTrains(keys: readonly string[], notes: NotesReader): { trains: TrainRecord[]; divergedPrs: Set<string> } {
   const trains: TrainRecord[] = [];
   const divergedPrs = new Set<string>();
-  if (!notes.ok || !notes.remoteSha || !notes.matchedRef) return { trains, divergedPrs };
+  if (!notes.ok || !notes.remoteSha) return { trains, divergedPrs };
   for (const tr of listTrains(keys)) {
-    const remote = remoteNoteJson<TrainRecord>(notes.matchedRef, noteName(tr));
+    const remote = notes.read<TrainRecord>(noteName(tr));
     if (!remote || remote.schema !== 1 || remote.kind !== 'train' || remote.nonce !== tr.nonce ||
       !keys.includes(remote.repo_key) || !remote.base || !Array.isArray(remote.held) ||
       !Array.isArray(remote.merged) || !Array.isArray(remote.slots)) continue;
@@ -151,8 +157,30 @@ function verifyTrains(keys: readonly string[], notes: NotesFreshness): { trains:
   return { trains, divergedPrs };
 }
 type Block = (state: State, reason: string, action: string) => void;
-function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType<typeof repoIdentity>,
-  localRepo: boolean, notes: NotesFreshness, classicQueueAvailable: boolean) {
+function isValidReadyReceipt(
+  r: ReadyReceipt | null,
+  repoKeys: readonly string[],
+  prNumber: number,
+  head: string,
+  routeKind: Route,
+  pin: string,
+): r is ReadyReceipt {
+  return Boolean(
+    r &&
+    r.schema === 1 &&
+    r.kind === 'ready' &&
+    typeof r.repo_key === 'string' && repoKeys.includes(r.repo_key) &&
+    r.pr === String(prNumber) &&
+    sha(r.head) && r.head === head &&
+    sha(r.base_sha) &&
+    !r.base_red &&
+    !r.gate_dispositions?.length &&
+    (routeKind !== 'stamp' || r.base_sha === pin) &&
+    (r.ready_at === undefined || Number.isFinite(Date.parse(r.ready_at))),
+  );
+}
+function review(t: Target, p: Pull, row: Row, block: Block, repoKeys: readonly string[],
+  localRepo: boolean, notes: NotesReader, classicQueueAvailable: boolean) {
   const req = requirements(t);
   if (!req.established || !t.policy) block('unknown', 'rules_unknown', 'Verify protection and base policy with a maintainer');
   if ((req.queue || classicQueueAvailable) && !p.isMergeQueueEnabled) block('unknown', 'queue_mismatch', 'Refresh queue requirements');
@@ -177,28 +205,32 @@ function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType
   if (!row.command) block('unknown', 'route_unknown', 'Verify the next train slot or stamp with /landing-report');
   if (configured(row.route)) {
     if (p.isMergeQueueEnabled || p.isCrossRepository !== false) block('unknown', 'incompatible_route', 'Check the configured lander with the maintainer');
-    const remoteMatches = localRepo && git('rev-parse', '--verify', `refs/remotes/origin/${t.base}`) === t.pin;
-    if (!remoteMatches) {
-      block('unknown', 'ready_stale', 'Verify the local origin checkout matches the target repo and base pin');
+    const localBaseMatches = localRepo && git('rev-parse', '--verify', `refs/remotes/origin/${t.base}`) === t.pin;
+    if (!notes.ok) {
+      block('unknown', 'ready_stale', 'Verify refs/notes/gstack-trains or a synced local checkout for the target repo and base pin');
     } else {
-      let freeze = activeFreeze(identity.keys);
-      if (!freeze && notes.ok && notes.matchedRef) {
-        for (const key of identity.keys) {
-          const rf = remoteNoteJson<FreezeRecord>(notes.matchedRef, `gstack-trains:freeze:${key}`);
+      let freeze = localRepo ? activeFreeze(repoKeys) : null;
+      if (!freeze && notes.remoteSha) {
+        for (const key of repoKeys) {
+          const rf = notes.read<FreezeRecord>(`gstack-trains:freeze:${key}`, true);
           if (rf && rf.kind === 'freeze' && !rf.cleared_at) { freeze = rf; break; }
         }
       }
       if (freeze) block('hold', 'hold', `Release queue freeze (${freeze.reason || 'active'}) before landing`);
-      const ready = sha(row.head) ? loadReady(identity.keys, String(p.number), row.head) : null;
-      const remoteReady = ready && notes.ok && notes.matchedRef
-        ? remoteNoteJson<ReadyReceipt>(notes.matchedRef, noteName(ready)) : null;
+      let remoteReady: ReadyReceipt | null = null;
+      if (sha(row.head) && notes.remoteSha) {
+        for (const key of repoKeys) {
+          const candidate = notes.read<ReadyReceipt>(`gstack-trains:ready:${key}:${p.number}:${row.head}`);
+          if (candidate) { remoteReady = candidate; break; }
+        }
+      }
+      const readyValid = Boolean(notes.remoteSha && isValidReadyReceipt(remoteReady, repoKeys, p.number, row.head, row.route, t.pin));
       let gatesApplied: GateDisposition[] = [];
       const bodyBound = bindReceipt(p.body ?? '', String(p.number), [row.head], { base: t.base });
+      const hasLocalHead = localBaseMatches && sha(row.head) && git('cat-file', '-e', `${row.head}^{commit}`) !== null;
       if (!bodyBound.ok) {
         block('review', 'ship_receipt', `Run /gstack-ship: ${bodyBound.code}`);
-      } else if (!sha(row.head) || git('cat-file', '-e', `${row.head}^{commit}`) === null) {
-        block('unknown', 'head_unfetched', `Fetch ${row.head} locally to verify the ship receipt`);
-      } else {
+      } else if (hasLocalHead) {
         const bound = bindShippedReceipt(process.cwd(), `origin/${t.base}`, p.body ?? '', String(p.number), [row.head]);
         if (!bound.ok) {
           block('review', 'ship_receipt', `Run /gstack-ship: ${bound.code}`);
@@ -206,13 +238,8 @@ function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType
           const branch = p.headRefName?.trim() ?? '';
           const gates = branch
             ? gateAcceptance({
-                cwd: process.cwd(),
-                branch,
-                pin: row.head,
-                body: p.body ?? '',
-                receipt: bound.receipt,
-                accepted: [],
-                noted: remoteReady?.gate_dispositions,
+                cwd: process.cwd(), branch, pin: row.head, body: p.body ?? '', receipt: bound.receipt,
+                accepted: [], noted: remoteReady?.gate_dispositions,
               })
             : { lines: [], applied: [], failure: { code: 'QUEUE_GATE_DISPOSITION' as const, message: 'missing PR head branch name', fix: '' } };
           gatesApplied = gates.applied;
@@ -222,32 +249,109 @@ function review(t: Target, p: Pull, row: Row, block: Block, identity: ReturnType
               : 'Accept applied owner gate dispositions explicitly before landing');
           }
         }
+      } else if (!readyValid || remoteReady!.base_sha !== t.pin) {
+        block('unknown', 'head_unfetched', `Fetch ${row.head} locally to verify the ship receipt`);
+      } else {
+        gatesApplied = verifyUnfetchedReady(t, p, row, bodyBound.receipt, remoteReady!, localRepo, block);
       }
-      const readyValid = Boolean(ready && notes.ok && notes.remoteSha && remoteReady &&
-        remoteReady.schema === 1 && remoteReady.kind === 'ready' &&
-        ready.head === row.head && ready.pr === String(p.number) && !ready.base_red && !ready.gate_dispositions?.length &&
-        identity.keys.includes(ready.repo_key) && (row.route !== 'stamp' || ready.base_sha === t.pin) &&
-        remoteReady.head === row.head && remoteReady.pr === String(p.number) && !remoteReady.base_red &&
-        !remoteReady.gate_dispositions?.length && remoteReady.repo_key === ready.repo_key &&
-        remoteReady.base_sha === ready.base_sha && (row.route !== 'stamp' || remoteReady.base_sha === t.pin));
       if (!readyValid)
         block('unknown', 'ready_stale', 'Sync refs/notes/gstack-trains and verify the pushed READY receipt and stamp via /gstack-ship');
-      row.evidence = digest([row.evidence, ready, remoteReady, freeze, gatesApplied]);
+      row.evidence = digest([row.evidence, remoteReady, freeze, gatesApplied]);
     }
   }
 }
-async function ci(api: GitHub, t: Target, p: Pull, row: Row, block: Block) {
-  const checks = row.checks = api.checks(p);
+function verifyUnfetchedReady(
+  t: Target,
+  p: Pull,
+  row: Row,
+  receipt: ShipReceipt,
+  remoteReady: ReadyReceipt,
+  localRepo: boolean,
+  block: Block,
+): GateDisposition[] {
+  const exProblems = exceptionProblems(p.body ?? '', receipt);
+  if (exProblems.length) block('review', 'ship_receipt', `Run /gstack-ship: ${exProblems[0]}`);
+  for (const problem of verifyUnfetchedReceiptDepth(receipt, row.head, t.policy)) {
+    block('review', 'ship_receipt', problem);
+  }
+  const branch = p.headRefName?.trim() ?? '';
+  if (!branch) {
+    block('unknown', 'gate_disposition', 'Review gate disposition: missing PR head branch name');
+    return [];
+  }
+  let storeUnreadable = false;
+  let localDispositions: GateDisposition[] = [];
+  let hasOtherHeadDispositions = false;
+  if (localRepo) {
+    try {
+      const loc = locate({ cwd: process.cwd(), env: process.env, branch });
+      if ('code' in loc) storeUnreadable = true;
+      else {
+        const all = gateDispositions(readRecord(loc).rows, loc.branch);
+        localDispositions = all.filter(d => !d.head || d.head === row.head);
+        hasOtherHeadDispositions = all.some(d => Boolean(d.head) && d.head !== row.head);
+      }
+    } catch {
+      storeUnreadable = true;
+    }
+  }
+  if (storeUnreadable || receipt.gate_dispositions?.length || remoteReady.gate_dispositions?.length || localDispositions.length > 0) {
+    block('unknown', 'gate_disposition', storeUnreadable
+      ? 'Approval store unreadable; verify owner gate dispositions locally'
+      : 'Accept applied owner gate dispositions explicitly before landing');
+  } else if (hasOtherHeadDispositions) {
+    block('unknown', 'head_unfetched', 'Fetch PR head to verify branch gate-disposition ancestry against local approval store');
+  }
+  return localDispositions;
+}
+function ciCheck(
+  t: Target,
+  _p: Pull,
+  row: Row,
+  block: Block,
+  checks: Check[],
+  suites?: CheckSuitesConnection | null,
+): { ev: ReturnType<typeof evaluateChecks>; suitesVerdict: CheckSuitesVerdict } {
+  row.checks = checks;
   const ev = evaluateChecks(requirements(t), checks);
+  const suitesVerdict = evaluateCheckSuites(suites, checks);
   if (ev.missing.length) block('ci', 'checks_missing', `Find missing checks: ${ev.missing.join(', ')}`);
   if (ev.failed) block('ci', 'failed', `Fix ${ev.failed.name} ${ev.failed.link ?? ''}`);
+  else if (suitesVerdict.kind === 'failed') block('ci', 'failed', `Fix ${suitesVerdict.name} ${suitesVerdict.link ?? ''}`.trim());
   else if (ev.pending) block('ci', 'pending', `Wait for ${ev.pending.name} ${ev.pending.link ?? ''}`);
   if (row.route === 'enqueue' && !checks.some(c => c.isRequired))
     block('ci', 'checks_missing', 'Verify required queue checks on this head');
-  if (row.reasons.length || p.mergeStateStatus !== 'CLEAN') return;
-  const gate = await api.gate(p);
+  return { ev, suitesVerdict };
+}
+function rawChecksOnlySuperseded(rawChecks: AuditedGateResult['rawChecks'], droppedKeys: ReadonlySet<string>): boolean {
+  if (!Array.isArray(rawChecks) || !rawChecks.length) return false;
+  let bad = 0;
+  for (const c of rawChecks) {
+    if (bucketClass(c.bucket) === 'pass') continue;
+    const link = c.link.trim();
+    if (!c.name || !c.bucket || !link || c.bucket === 'pending') return false;
+    if (!droppedKeys.has(`${c.name}\0${c.bucket}\0${link}`)) return false;
+    bad++;
+  }
+  return bad > 0;
+}
+function applyGateVerdict(
+  gate: AuditedGateResult,
+  checks: Check[],
+  ev: ReturnType<typeof evaluateChecks>,
+  row: Row,
+  block: Block,
+) {
+  const dropped = checks.length > 0 ? supersededDroppedChecks(checks, ev.effective) : new Set<string>();
+  const reconciled = gate.verdict === 'FAIL' && checks.length > 0 &&
+    !ev.missing.length && !ev.failed && !ev.pending &&
+    gate.headGreen === true &&
+    rawChecksOnlySuperseded(gate.rawChecks, dropped) &&
+    gateOnlySuperseded(gate.lines, dropped);
   if (gate.verdict === 'NO_CHECKS' && !checks.length && !ev.missing.length && row.route === 'land-and-deploy') {
     row.advisory.push('No checks configured. Keep the landing route’s explicit no-CI approval.');
+  } else if (reconciled) {
+    row.advisory.push('Superseded check run reconciled by latest run per workflow/app.');
   } else if (gate.verdict !== 'PASS' || !checks.length) {
     block(gate.verdict === 'ERROR' ? 'unknown' : 'ci', `gate_${gate.verdict.toLowerCase()}`, 'Verify CI on this head');
   }
@@ -277,7 +381,7 @@ export function order(rows: Row[], children: ReturnType<typeof stackContext>) {
   for (const r of rows) {
     const seen = new Set(downstream.get(r.pr));
     for (const n of seen) for (const child of downstream.get(n) ?? []) seen.add(child);
-    if (seen.has(r.pr)) { r.reasons.push('cycle'); r.next = 'Resolve the dependency cycle'; }
+    if (seen.has(r.pr)) { if (!r.reasons.includes('cycle')) r.reasons.push('cycle'); r.next = 'Resolve the dependency cycle'; }
     r.unblocks = seen.size - Number(seen.has(r.pr));
   }
   const group = (r: Row) => r.state === 'eligible' ? 0 :
@@ -291,8 +395,49 @@ export function order(rows: Row[], children: ReturnType<typeof stackContext>) {
     groups.push(roots.map(r => r.pr));
     for (const root of roots) { remaining.delete(root.pr); placed.add(root.pr); }
   }
+  const stateCounts: Record<State, number> = {
+    eligible: 0, draft: 0, hold: 0, conflict: 0, dependency: 0, review: 0, ci: 0, queued: 0, unknown: 0,
+  };
+  for (const r of rows) stateCounts[r.state]++;
   return { landNow: rows.filter(r => !group(r)).map(r => r.pr), finishNext: rows.filter(r => group(r) === 1).map(r => r.pr),
-    followUp: rows.filter(r => group(r) === 2).map(r => r.pr), groups, unsorted: [...remaining], rows, children };
+    followUp: rows.filter(r => group(r) === 2).map(r => r.pr), stateCounts, groups, unsorted: [...remaining], rows, children };
+}
+export interface DriftSummary { added: number[]; removed: number[]; headChanged: number[] }
+export interface ConfidenceSummary {
+  level: 'high' | 'degraded' | 'low';
+  verifiedAuthority: boolean;
+  unknownCount: number;
+  driftedCount: number;
+  reasons: string[];
+}
+export function buildConfidence(opts: {
+  authority: Authority;
+  unknownCount: number;
+  observed: number;
+  driftedCount: number;
+  baseMoved?: boolean;
+  filtered?: boolean;
+}): ConfidenceSummary {
+  const reasons: string[] = [];
+  if (opts.authority === 'unknown') reasons.push('authority_unknown');
+  else if (opts.authority === 'insufficient') reasons.push('authority_insufficient');
+  if (opts.baseMoved) reasons.push('base_moved');
+  if (opts.driftedCount > 0) reasons.push('membership_drift');
+  if (opts.unknownCount > 0) reasons.push('unknown_rows');
+  if (opts.filtered) reasons.push('filtered_view');
+  const level: ConfidenceSummary['level'] =
+    opts.authority !== 'verified' || opts.baseMoved || (opts.observed > 0 && opts.unknownCount === opts.observed)
+      ? 'low'
+      : opts.driftedCount > 0 || opts.unknownCount > 0 || opts.filtered
+        ? 'degraded'
+        : 'high';
+  return {
+    level,
+    verifiedAuthority: opts.authority === 'verified',
+    unknownCount: opts.unknownCount,
+    driftedCount: opts.driftedCount,
+    reasons,
+  };
 }
 export function drainPreview(t: Target, actor: string, report: ReturnType<typeof order>) {
   const steps = report.landNow.map(pr => {
@@ -340,19 +485,102 @@ export function prefixes(api: GitHub, t: Target, pulls: Pull[]) {
   }
   return { proof, stop: proof.length === 2 ? null : 'Discard unverified suffix; no reusable check credit.' };
 }
-export async function inventory(api: GitHub, t: Target, pulls: Pull[], identity: ReturnType<GitHub['identity']>,
-  events: Evidence[], source: string | undefined, now: number) {
+function reconcileDrift(
+  rows: Row[],
+  pullByPr: ReadonlyMap<number, Pull>,
+  all: readonly Pull[],
+  t: Target,
+  knownIds: ReadonlySet<string>,
+  filteredView: boolean,
+): DriftSummary {
+  const selected = all.filter(x => x.baseRefName === t.base);
+  const selectedById = new Map(selected.map(x => [x.id, x]));
+  const drift: DriftSummary = { added: [], removed: [], headChanged: [] };
+  for (const r of rows) {
+    const orig = pullByPr.get(r.pr);
+    const currentPull = orig ? selectedById.get(orig.id) : undefined;
+    if (!currentPull) {
+      r.state = 'unknown';
+      if (!r.reasons.includes('membership_changed')) r.reasons.push('membership_changed');
+      r.next = 'PR closed, merged, or retargeted during scan; refresh';
+      r.command = null;
+      drift.removed.push(r.pr);
+    } else if (currentPull.headRefOid !== r.head) {
+      r.state = 'unknown';
+      if (!r.reasons.includes('head_changed')) r.reasons.push('head_changed');
+      r.next = 'Refresh review and CI for the new head';
+      r.command = null;
+      drift.headChanged.push(r.pr);
+    }
+  }
+  for (const x of selected) {
+    if (knownIds.has(x.id)) continue;
+    drift.added.push(x.number);
+    if (filteredView) continue;
+    rows.push({
+      pr: x.number, head: x.headRefOid, url: x.url ?? `https://github.com/${t.repo}/pull/${x.number}`,
+      owner: x.author?.login ?? 'unknown', handoff: null, depends: [], state: 'unknown',
+      reasons: ['membership_changed'], next: 'PR opened or retargeted during scan; refresh',
+      advisory: [], unblocks: 0, route: 'unknown', command: null, checks: [], decision: null,
+      mergeStatus: 'UNKNOWN', evidence: digest([x]),
+    });
+  }
+  drift.added.sort((a, b) => a - b);
+  drift.removed.sort((a, b) => a - b);
+  drift.headChanged.sort((a, b) => a - b);
+  return drift;
+}
+export async function inventory(
+  api: GitHub,
+  t: Target,
+  pulls: Pull[],
+  identity: Pick<Identity, 'actor' | 'permission' | 'defaultBase'> & Partial<Pick<Identity, 'authority' | 'authoritySource' | 'authenticatedUser'>>,
+  events: Evidence[],
+  source: string | undefined,
+  now: number,
+  providedNotes?: NotesReader,
+  initialTargetIds?: ReadonlySet<string>,
+  isFiltered?: boolean,
+) {
   const rows: Row[] = [];
   const identityLocal = repoIdentity(process.cwd());
   const localRepo = identityLocal.url.toLowerCase() === `https://github.com/${t.repo}`;
+  const repoKeys = repoKeysFor(t.repo, localRepo ? identityLocal.keys : []);
   const needsNotes = Boolean(t.policy && (t.policy.merge === 'direct' || t.policy.train || t.policy.changelog_fragments));
-  const notes = checkTrainNotes(localRepo, needsNotes);
+  const notes = providedNotes ?? resolveNotesSource(api, localRepo, needsNotes);
+  const checkCandidates = pulls.filter(p => !p.isDraft && sha(p.headRefOid) && p.mergeable === 'MERGEABLE');
+  const batchedSuites = new Map<number, CheckSuitesConnection | null>();
+  const missingCommits = new Set<number>();
+  const [, batchedChecks] = await runConcurrentPair(
+    async signal => {
+      if (!needsNotes || notes.mode !== 'github') return;
+      const prefetchKeys: string[] = [];
+      for (const rk of repoKeys) prefetchKeys.push(`gstack-trains:freeze:${rk}`);
+      for (const p of pulls) {
+        if (!sha(p.headRefOid)) continue;
+        for (const rk of repoKeys) prefetchKeys.push(`gstack-trains:ready:${rk}:${p.number}:${p.headRefOid}`);
+      }
+      await notes.prefetchAsync(prefetchKeys, signal);
+    },
+    async signal => {
+      if (!checkCandidates.length) return null;
+      if (typeof api.checksBatchAsync === 'function') {
+        return api.checksBatchAsync(checkCandidates, { allowMissing: true, includeSuites: true, suitesOut: batchedSuites, missingOut: missingCommits, signal });
+      }
+      if (typeof api.checksBatch === 'function') {
+        return api.checksBatch(checkCandidates, { allowMissing: true, includeSuites: true, suitesOut: batchedSuites, missingOut: missingCommits });
+      }
+      return null;
+    },
+  );
   const { trains, divergedPrs } = t.policy?.train && localRepo
-    ? verifyTrains(identityLocal.keys, notes) : { trains: [] as TrainRecord[], divergedPrs: new Set<string>() };
+    ? verifyTrains(repoKeys, notes) : { trains: [] as TrainRecord[], divergedPrs: new Set<string>() };
+  const effectiveAuth = resolveAuthority(identity, t);
   const req = requirements(t);
   const classicQueueAvailable = !req.queue && t.access.protected === true && pulls.some(p => p.isMergeQueueEnabled)
     ? Boolean(api.queue(t.base)?.id) : false;
   const external = new Map<number, boolean>();
+  const pullByPr = new Map(pulls.map(p => [p.number, p]));
   for (const p of pulls) {
     const local = events.filter(e => e.pr === p.number);
     const { updatedAt: _updatedAt, ...stablePull } = p;
@@ -387,19 +615,43 @@ export async function inventory(api: GitHub, t: Target, pulls: Pull[], identity:
       else block('dependency', 'dependency', 'Verify the preceding stack entry');
     }
     if (row.depends.length) block('dependency', 'dependency', `Land or verify prerequisite ${row.depends.join(', ')}`);
-    if (!['ADMIN', 'MAINTAIN', 'WRITE'].includes(identity.permission) || t.access.update?.viewerCanPush === false)
+    if (effectiveAuth.authority === 'insufficient')
       block('unknown', 'permission', 'Ask a maintainer with write access');
-    review(t, p, row, block, identityLocal, localRepo, notes, classicQueueAvailable);
-    if (!p.isDraft && sha(row.head) && p.mergeable === 'MERGEABLE') await ci(api, t, p, row, block);
+    else if (effectiveAuth.authority === 'unknown')
+      block('unknown', 'permission_unknown', 'Verify repository write permission for this GitHub App or token');
+    review(t, p, row, block, repoKeys, localRepo, notes, classicQueueAvailable);
+    let ciRes: { ev: ReturnType<typeof evaluateChecks>; suitesVerdict: CheckSuitesVerdict } | null = null;
+    if (!p.isDraft && sha(row.head) && p.mergeable === 'MERGEABLE') {
+      if (missingCommits.has(p.number)) {
+        block('unknown', 'head_commit_missing', 'PR head commit unavailable from GitHub; refresh or inspect PR');
+        row.command = null;
+      } else {
+        const checks = batchedChecks?.has(p.number) ? batchedChecks.get(p.number)! : api.checks(p);
+        const suites = batchedSuites.has(p.number) ? batchedSuites.get(p.number) : undefined;
+        ciRes = ciCheck(t, p, row, block, checks, suites);
+      }
+    }
+    if (!row.reasons.length && p.mergeStateStatus === 'CLEAN' && p.mergeable === 'MERGEABLE' && ciRes) {
+      if (row.checks.length === 0 || !batchedChecks?.has(p.number) || ciRes.suitesVerdict.kind === 'fallback') {
+        const gate = await api.gate(p);
+        applyGateVerdict(gate, row.checks, ciRes.ev, row, block);
+      }
+    }
     if (p.mergeStateStatus !== 'CLEAN' || p.mergeable !== 'MERGEABLE') block('unknown', 'provider_block', `Check provider status: ${p.mergeStateStatus}`);
     rows.push(row);
   }
   const all: Pull[] = [];
   api.list('', false, all, true);
-  const selected = all.filter(x => x.baseRefName === t.base);
-  requireData(selected.length === pulls.length && selected.every(x => pulls.some(p => p.id === x.id)), 'Target membership changed; refresh.');
-  for (const r of rows) if (selected.find(p => p.number === r.pr)?.headRefOid !== r.head) {
-    r.state = 'unknown'; r.reasons.push('head_changed'); r.next = 'Refresh review and CI for the new head';
-  }
-  return order(rows, stackContext(pulls, all, t.repo));
+  const filteredView = Boolean(isFiltered ?? (initialTargetIds && initialTargetIds.size !== pulls.length));
+  const drift = reconcileDrift(rows, pullByPr, all, t, initialTargetIds ?? new Set(pulls.map(p => p.id)), filteredView);
+  const ordered = order(rows, stackContext(pulls, all, t.repo));
+  const driftedCount = drift.added.length + drift.removed.length + drift.headChanged.length;
+  const confidence = buildConfidence({
+    authority: effectiveAuth.authority,
+    unknownCount: ordered.stateCounts.unknown,
+    observed: ordered.rows.length,
+    driftedCount,
+    filtered: filteredView,
+  });
+  return { ...ordered, drift, confidence };
 }
