@@ -4857,19 +4857,10 @@ if [ "$INSTALL_CODEX" -eq 1 ]; then
   elif [ "$CODEX_RUNTIME_IN_PLACE" -eq 1 ]; then
     # Repo-local in-place Codex shares <project>/.agents/skills/gstack with the
     # tracked Claude checkout, so ../gstack/references/preamble.md would resolve
-    # to Claude's preamble. Render a per-skill Codex preamble into the install
-    # render dir while keeping dynamic repo-local $GSTACK_ROOT resolution.
-    _codex_inplace_render="$(gstack_install_render_dir codex "$CODEX_GSTACK")"
-    _codex_inplace_tmp="$_codex_inplace_render.tmp.$$"
-    rm -rf "$_codex_inplace_tmp"
-    if ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --per-skill-preamble --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} --out-dir "$_codex_inplace_tmp" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1 ); then
-      gstack_render_lock "$_codex_inplace_render"
-      _swap_in_render "$_codex_inplace_render" "$_codex_inplace_tmp"
-      gstack_render_unlock "$_codex_inplace_render"
-      _CODEX_RENDER_ROOT="$_codex_inplace_render"
-    else
-      rm -rf "$_codex_inplace_tmp"
-    fi
+    # to Claude's preamble. Render per-skill Codex preambles in-place inside
+    # the gitignored $SOURCE_GSTACK_DIR/.agents/skills/ tree so repo-local
+    # links stay self-contained inside the checkout and resolve Codex's preamble.
+    ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --per-skill-preamble --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1 ) || true
   fi
   if [ "$CODEX_RUNTIME_IN_PLACE" -eq 0 ]; then
     if [ "$CODEX_REPO_LOCAL" -eq 1 ] && _sidecar_root_user_owned "$CODEX_GSTACK"; then
