@@ -1,0 +1,2 @@
+### Changed
+- **Concise Capy factory instructions (`capy/skill/gstack/factory.md`):** Tightened `capy/skill/gstack/factory.md` from 8,017 bytes to 5,867 bytes (-26.8%, ~538 fewer estimated tokens per Capy session with zero added mandatory reads) while keeping all 22 operational rules, exact commit/tree/head SHA binding, blocking floor, READY handoff headers, daily flake ownership, pre-handoff UI visual-gate requirements, and live measurement/eval verification checks inline and self-contained for both checkout-present and fallback installs.
