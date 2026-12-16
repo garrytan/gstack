@@ -15,7 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
@@ -301,7 +301,7 @@ function resolveCommit(cwd: string, commit: string, fallbackTree: string): { hea
   return { head, tree: resolvedTree && SHA40.test(resolvedTree) ? resolvedTree : fallbackTree };
 }
 
-function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string) {
+function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string) {
   const baseRecords = ledger.rounds.map(r => ({
     ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths],
   }));
@@ -311,7 +311,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   for (const r of baseRecords) if (r.source === 'dispatch') { dispatchedCommits.add(r.head); dispatchedCommits.add(r.head.slice(0, 7)); if (r.tree) dispatchedTrees.add(r.tree); if (r.wtree) dispatchedTrees.add(r.wtree); }
   const expectedBranchId = createHash('sha256').update(rev.branch).digest('hex');
   const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
-  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd })) {
+  const outsideDiff = makeLazyOutsideDiff(cwd, base);
+  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rowTree || rev.tree);
@@ -332,13 +333,13 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
       else if (!resolvedFile.ok) derivedFileFailed = true;
     }
-    const open = rowOpenBlockers(effectiveRow);
+    const open = rowOpenBlockers(effectiveRow, outsideDiff);
     const voiceOpen = Array.isArray(row._voice_blocking_open)
       ? row._voice_blocking_open.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasUnlocatedBlocking = derivedFileFailed || rowHasAnonymousOpenBlocker(effectiveRow) || row._voice_unlocated_blocking === true;
-    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open);
+    const hasUnlocatedBlocking = derivedFileFailed || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
+    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
@@ -585,7 +586,7 @@ export function readBranchRoundSummary(
   if (!rev) return null;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env));
+  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base);
 
   const fixRecords = records.filter(r => !r.read_only);
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
@@ -631,7 +632,7 @@ export function readBranchRoundSummary(
       && (isCleanWithoutOpen(latestCompleted) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
-  const fCtx = { stateRoot: resolveStateRoot(env), cwd };
+  const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx)) blockerCandidates.add(b);
   const hasUnlocatedOpen = Boolean(
     (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
@@ -765,7 +766,7 @@ function evaluateRuledEditsAt(
   const gatedList = readGateDispositions(cwd, env, summary.branch);
   const rangeCommits = commitsInRange(cwd, reviewed.head, head);
   const reviewedBlockers = new Set<string>();
-  const fCtx = { stateRoot: resolveStateRoot(env), cwd };
+  const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   for (const rc of rangeCommits) {
     for (const b of readVoiceOpenBlockersAt(summary.review_log, rc, c => resolveCommit(cwd, c, ''), fCtx)) reviewedBlockers.add(b);
     const recsAtC = summary.records.filter(r => r.head === rc.head && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
@@ -1346,7 +1347,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
 
-  const gateFCtx = { stateRoot: resolveStateRoot(env), cwd };
+  const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const hasUnlocatedAtHead = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
     || hasUnlocatedVoiceBlockerAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx);
   const readOnlyAlreadyUsedHere = ledger.rounds.some(
@@ -1965,7 +1966,7 @@ export function unresolvedCapStopAt(
       }
       const unlocatedAtHead = Boolean(
         latestAtHead?.unlocated_blocking
-        || hasUnlocatedVoiceBlockerAt(summary.review_log, { head, tree: tree || summary.revision.tree }, c => resolveCommit(cwd, c, ''), { stateRoot: resolveStateRoot(env), cwd }),
+        || hasUnlocatedVoiceBlockerAt(summary.review_log, { head, tree: tree || summary.revision.tree }, c => resolveCommit(cwd, c, ''), { stateRoot: resolveStateRoot(env), cwd, base: opts.base }),
       );
       if (unlocatedAtHead) {
         return {

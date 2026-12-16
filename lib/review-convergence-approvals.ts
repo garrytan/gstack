@@ -7,6 +7,7 @@ import { branchKey } from "./approval-record";
 import { findingId } from "./branch-review-starts";
 import { deriveReviewStatus } from "./headless-artifacts";
 import { stampGateFindings } from "./review-evidence";
+import { isVerifiedOutsideDeferred } from "./review-outside-defer";
 import { isGstackActor } from "./ruled-notes";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
@@ -476,7 +477,7 @@ function matchDerivedFindings(
   return null;
 }
 
-const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
+const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed", "accepted", "partially_accepted", "rejected"]);
 
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
   const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
@@ -551,7 +552,7 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
   return { ok: true };
 }
 
-export function classifyFindingOpenState(item: Record<string, unknown>): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {
+export function classifyFindingOpenState(item: Record<string, unknown>, outsideDiff?: (p: string) => boolean): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {
   const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
   const st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
   const disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
@@ -559,10 +560,12 @@ export function classifyFindingOpenState(item: Record<string, unknown>): { isOpe
   const isReg = item.is_regression === true || st === "new_regression";
   const explicitOpen = st === "open" || act === "open" || disp === "open";
   const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
+  const isRestoredGate = act === "restored" && typeof item.gate === "string" && item.gate.trim().length > 0 && item.actor === "interactive" && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!st || st === "closed" || st === "resolved" || st === "verified_closed");
+  const isOutsideDef = act === "deferred" && (!disp || disp === "deferred") && (!st || st === "deferred") && isVerifiedOutsideDeferred(item, outsideDiff);
   const isClosed = !isReopened && !isReg && !explicitOpen && !inPassUnverifiedFix && (
     st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed"
     || VERIFIED_CLOSED_DISPOSITIONS.has(disp)
-    || act === "closed" || act === "resolved"
+    || act === "closed" || act === "resolved" || isRestoredGate || isOutsideDef
   );
   return { isOpen: !isClosed, isClosed, isReopened, isReg };
 }

@@ -15,6 +15,7 @@ import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
+import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop } from './review-convergence-types';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -53,29 +54,42 @@ export function findingBlocks(f: Record<string, any>): boolean {
   return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
-const CLOSED_BLOCKER_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
-function isFindingOpenLocal(f: Record<string, any>): boolean {
+export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) => boolean) | undefined {
+  if (!cwd) return undefined;
+  let loaded = false;
+  let fn: ((p: string) => boolean) | undefined;
+  return (p: string) => {
+    if (!loaded) { loaded = true; fn = prOutsideDiffChecker(cwd, base || 'main'); }
+    return fn ? fn(p) : false;
+  };
+}
+
+const CLOSED_BLOCKER_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed', 'accepted', 'partially_accepted', 'rejected']);
+function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   if (f.reopened === true || f.is_regression === true || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
+  if (act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive'
+    && (!disp || CLOSED_BLOCKER_TOKENS.has(disp)) && (!st || CLOSED_BLOCKER_TOKENS.has(st))) return false;
+  if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, outsideDiff)) return false;
   const present = [act, st, disp].filter(Boolean);
   if (present.length > 0) return !present.every(t => CLOSED_BLOCKER_TOKENS.has(t));
   return isOpenFinding(f);
 }
 
-export function rowHasOpenBlockingFinding(row: Record<string, any>): boolean {
+export function rowHasOpenBlockingFinding(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f)) return true;
+    if (isFindingOpenLocal(f, outsideDiff)) return true;
   }
   return false;
 }
 
-export function rowHasAnonymousOpenBlocker(row: Record<string, any>): boolean {
+export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f) && !findingId(f)) return true;
+    if (isFindingOpenLocal(f, outsideDiff) && !findingId(f)) return true;
   }
   return false;
 }
@@ -83,11 +97,12 @@ export function rowHasAnonymousOpenBlocker(row: Record<string, any>): boolean {
 export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
+  outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
     || (typeof row.unresolved === 'number' && row.unresolved > 0);
-  if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row)) return 'issues_found';
+  if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
   const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
   if (row.completed !== true || row.converged !== true || bindingState !== 'verified' || !cleanStatus) return 'stopped';
@@ -168,11 +183,11 @@ export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: nu
   };
 }
 
-export function rowOpenBlockers(row: Record<string, any>): string[] {
+export function rowOpenBlockers(row: Record<string, any>, outsideDiff?: (p: string) => boolean): string[] {
   const open: string[] = [];
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f)) {
+    if (isFindingOpenLocal(f, outsideDiff)) {
       const id = findingId(f);
       if (id) open.push(id);
     }
@@ -282,9 +297,10 @@ function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean
 
 export function readShipReviewRows(
   reviewLogPath: string,
-  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string } = {},
+  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string } = {},
 ): Record<string, any>[] {
   const findingsCtx = opts.stateRoot && opts.cwd ? { stateRoot: opts.stateRoot, cwd: opts.cwd } : undefined;
+  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base);
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
@@ -351,19 +367,19 @@ export function readShipReviewRows(
       const closedInReview = new Set<string>();
       for (const f of Array.isArray(covEff?.findings) ? covEff.findings : []) {
         if (!f || typeof f !== 'object') continue;
-        if (!isFindingOpenLocal(f)) {
+        if (!isFindingOpenLocal(f, outsideDiff)) {
           const fid = findingId(f);
           if (fid) closedInReview.add(fid);
         }
       }
       const vEff = resolveRowFindingsIfDerived(v.row, findingsCtx);
-      const openVoice = rowOpenBlockers(vEff.row).filter(b => !closedInReview.has(b));
+      const openVoice = rowOpenBlockers(vEff.row, outsideDiff).filter(b => !closedInReview.has(b));
       if (openVoice.length) {
         const set = mergedVoiceBlockers.get(cov.key) ?? new Set<string>();
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row)) mergedVoiceAnonBlocking.add(cov.key);
+      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row, outsideDiff)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -397,8 +413,8 @@ export function readShipReviewRows(
       const eff = resolveRowFindingsIfDerived(rawR, findingsCtx);
       const r = eff.row;
       if (eff.failed) { anyFailed = true; anyIssues = true; allClean = false; }
-      const open = rowOpenBlockers(r);
-      const cls = eff.failed ? 'issues_found' : classifyReviewLogRowStatus(r, open);
+      const open = rowOpenBlockers(r, outsideDiff);
+      const cls = eff.failed ? 'issues_found' : classifyReviewLogRowStatus(r, open, outsideDiff);
       if (cls === 'issues_found') anyIssues = true;
       if (cls !== 'clean') allClean = false;
       for (const f of Array.isArray(r.findings) ? r.findings : []) {
@@ -451,11 +467,12 @@ export function readVoiceOpenBlockersAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
-  findingsCtx?: { stateRoot: string; cwd: string },
+  findingsCtx?: { stateRoot: string; cwd: string; base?: string },
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base);
   const out = new Set<string>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -468,7 +485,7 @@ export function readVoiceOpenBlockersAt(
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
     if (head !== rev.head || rowTree !== rev.tree) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    for (const b of rowOpenBlockers(eff.row)) out.add(b);
+    for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
   }
   return [...out];
 }
@@ -477,11 +494,12 @@ export function hasUnlocatedVoiceBlockerAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
-  findingsCtx?: { stateRoot: string; cwd: string },
+  findingsCtx?: { stateRoot: string; cwd: string; base?: string },
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
@@ -493,7 +511,7 @@ export function hasUnlocatedVoiceBlockerAt(
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
     if (head !== rev.head || rowTree !== rev.tree) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    if (eff.failed || rowHasAnonymousOpenBlocker(eff.row)) return true;
+    if (eff.failed || rowHasAnonymousOpenBlocker(eff.row, outsideDiff)) return true;
   }
   return false;
 }

@@ -218,8 +218,6 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
       rollback_vectors: suite.rollback_vectors.map((v) => ({ vector_id: v.vector_id, input: v.input, expected: v.expected })),
     })).digest("hex");
     expect(digest).toBe(EXPECTED_V2_PAYLOAD_SHA256);
-    expect(suite.decision_vectors.length).toBe(45);
-    expect(suite.rollback_vectors.length).toBe(6);
   });
 
   test("matches 45/45 v2 decision vectors bit-for-bit across all 8 parity fields (incl. V20 critical stop and R5-R9+)", () => {

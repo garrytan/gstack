@@ -3,6 +3,7 @@ import { spawnSync } from "./spawn-sync";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { makeLazyOutsideDiff } from "./branch-review-starts";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
 import {
@@ -344,6 +345,7 @@ function mapLogFindingsForRound(
   treeChangedFromPrev: boolean,
   evalHead: string,
   allowedImplicitFiles: Set<string> | null,
+  outsideDiff?: (p: string) => boolean,
 ): { ok: true; findings: Finding[]; openMap: Map<string, PrevOpenMeta> } | { ok: false; reason: string } {
   const mapped: Finding[] = [];
   const seenIds = new Set<string>();
@@ -393,7 +395,7 @@ function mapLogFindingsForRound(
       });
       continue;
     }
-    const { isOpen: rawIsOpen, isClosed: rawIsClosed, isReopened, isReg } = classifyFindingOpenState(raw);
+    const { isOpen: rawIsOpen, isClosed: rawIsClosed, isReopened, isReg } = classifyFindingOpenState(raw, outsideDiff);
     const effectiveRenamedFrom = rn ?? prevRcField;
     const allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
     const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
@@ -403,9 +405,10 @@ function mapLogFindingsForRound(
     const rawSt = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
     const rawAct = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
     const explicitVerifiedClose = rawSt === "verified_closed" || rawAct === "closed";
-    const canVerifyClose = explicitVerifiedClose
-      ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
-      : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed");
+    const canVerifyClose = (rawIsClosed && (rawAct === "restored" || rawAct === "deferred"))
+      || (explicitVerifiedClose
+        ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
+        : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
     const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
 
     const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
@@ -703,7 +706,7 @@ function buildAuthoritativeSnapshots(
       if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
-    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles);
+    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd));
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const recStartMs = Date.parse(rec.started_at);
     if (Number.isFinite(recStartMs) && recStartMs < earliestMs) earliestMs = recStartMs;

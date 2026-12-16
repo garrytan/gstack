@@ -1986,7 +1986,6 @@ function cmdStop(rest: string[]): number {
       coveredRuns: stopPriorNeed.coveredRuns,
     }));
   }
-  const explicitStopReason = flag(rest, '--reason');
   const hasBranchPermStop = Boolean(preStopBranch?.stops.some(s => isPermanentConvergenceStop(s)));
   const latestStopAtRev = preStopBranch?.stops.filter(s => s.head === found.head && s.tree === found.tree).at(-1);
   const latestIsRev = Boolean(latestStopAtRev && isTransientOrReversibleStop(latestStopAtRev));
@@ -1995,7 +1994,7 @@ function cmdStop(rest: string[]): number {
     && stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed'
     ? (stopCapMode.rollbackActive ? 'convergence rollback is active; enforcing hard 2-round review cap' : `review_cap_mode=fixed2 (${stopCapMode.source}); enforcing hard 2-round review cap`)
     : undefined;
-  const stopMarkerReason = explicitStopReason ?? (hasBranchPermStop ? undefined : (latestIsRev ? latestStopAtRev!.reason : reversibleModeReason));
+  const stopMarkerReason = hasBranchPermStop ? undefined : (latestIsRev ? latestStopAtRev!.reason : reversibleModeReason);
   const isReversibleStop = !hasBranchPermStop && Boolean(stopMarkerReason && isTransientOrReversibleStopReason(stopMarkerReason));
   const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(nextStopBody, stopMarker({ head: found.head, tree: found.tree, run, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), review_loop: loop })))) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }

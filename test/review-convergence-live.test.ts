@@ -4428,6 +4428,93 @@ EOF`);
       [{ skill: "codex-review", idx: 1, pass: 2, head: hA3, tree: tA3, bindingState: "verified", startWtree: tA3, endWtree: tA3, source: "codex", outsideStatus: "unavailable", completed: false }],
     )).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
   }, 60_000);
+
+  test("ordinary round-2 review-log dispositions (interactive restored gate, outside deferred, derived accepted/rejected) stay clean while in-diff deferred stays open", () => {
+    const REVIEW_LOG_BIN = path.join(ROOT, "bin", "gstack-review-log");
+    const logViaCli = (fx: ReturnType<typeof makeLiveRepo>, payload: Record<string, unknown>, extraEnv: Record<string, string> = {}, findingsFile?: string) => {
+      const env = { ...fx.env, ...extraEnv };
+      const st = spawnSync("bash", [REVIEW_LOG_BIN, "--start", String(payload.skill ?? "review")], { cwd: fx.repoDir, env, encoding: "utf8", timeout: 30_000 });
+      expect(st.status, st.stderr).toBe(0);
+      const token = st.stdout.trim().split("\n")[0]!.trim();
+      const args = [REVIEW_LOG_BIN, JSON.stringify(payload), "--finish", token, ...(findingsFile ? ["--findings", findingsFile] : [])];
+      const fin = spawnSync("bash", args, { cwd: fx.repoDir, env, encoding: "utf8", timeout: 30_000 });
+      expect(fin.status, fin.stderr).toBe(0);
+    };
+    const seedTwoRounds = (branchName: string, r2Fn: (fx: ReturnType<typeof makeLiveRepo>, head: string) => void) => {
+      const fx = makeLiveRepo(branchName);
+      // Seed an untouched file on main before branching changes so outside-diff checks verify an empty PR diff
+      const untouchedPath = path.join(fx.repoDir, "untouched.ts");
+      const baseMain = spawnSync("git", ["checkout", "main"], { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000 });
+      expect(baseMain.status).toBe(0);
+      fs.writeFileSync(untouchedPath, "export const untouched = 1;\n");
+      expect(spawnSync("git", ["add", "untouched.ts"], { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000 }).status).toBe(0);
+      expect(spawnSync("git", ["commit", "-m", "add untouched"], { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000 }).status).toBe(0);
+      expect(spawnSync("git", ["checkout", "-B", branchName], { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000 }).status).toBe(0);
+      const c1 = fx.commitFile("app.ts", "export const x = 1;\n", "r1");
+      logViaCli(fx, {
+        skill: "review", via: "ship", pass: 1, review_scope: "frozen", commit: c1.head.slice(0, 7), status: "issues_open", completed: true, converged: false,
+        findings: [{ fingerprint: "app.ts:1:bug", severity: "CRITICAL", action: "open", blocking: true, path: "app.ts", line: 1 }],
+      });
+      const c2 = fx.commitFile("app.ts", "export const x = 2;\n", "r2");
+      r2Fn(fx, c2.head);
+      return {
+        sum: branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!,
+        cap: branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { branch: fx.branch, head: c2.head, tree: c2.tree, base: "main" }),
+      };
+    };
+
+    // 1. Interactive restored gate finding stays clean and unblocked at round 2
+    const rest = seedTwoRounds("feat/r2-interactive-restored", (fx, h2) => {
+      logViaCli(fx, {
+        skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h2.slice(0, 7), status: "clean", completed: true, converged: true,
+        findings: [{ fingerprint: "app.ts:1:gate", severity: "CRITICAL", gate: "security", gate_id: "g1", action: "restored", blocking: true, path: "app.ts", line: 1 }],
+      }, { GSTACK_STAMP_SESSION_KIND: "interactive" });
+    });
+    expect(rest.sum.records.at(-1)?.status).toBe("clean");
+    expect(rest.sum.unresolved_blockers).toEqual([]);
+    expect(rest.sum.evidence.valid).toBe(true);
+    expect(rest.cap.blocked).toBe(false);
+
+    // 2. Diff-verified outside deferred CRITICAL on untouched file stays clean and unblocked at round 2
+    const outDef = seedTwoRounds("feat/r2-outside-deferred", (fx, h2) => {
+      logViaCli(fx, {
+        skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h2.slice(0, 7), status: "clean", completed: true, converged: true,
+        findings: [{ fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }],
+      });
+    });
+    expect(outDef.sum.records.at(-1)?.status).toBe("clean");
+    expect(outDef.sum.unresolved_blockers).toEqual([]);
+    expect(outDef.sum.evidence.valid).toBe(true);
+    expect(outDef.cap.blocked).toBe(false);
+
+    // 3. Derived --findings canonical FindingRow accepted/rejected stays clean and unblocked at round 2
+    const derAcc = seedTwoRounds("feat/r2-derived-acc-rej", (fx, h2) => {
+      const fPath = path.join(fx.stateRoot, "r2-derived.jsonl");
+      fs.writeFileSync(fPath, [
+        JSON.stringify({ schema_version: 1, run: "r1", id: "F-acc", phase: "review", voice: "native", severity: "Critical", title: "Accepted", file: "app.ts", line: 1, disposition: "accepted" }),
+        JSON.stringify({ schema_version: 1, run: "r1", id: "F-rej", phase: "review", voice: "native", severity: "Critical", title: "Rejected", file: "app.ts", line: 2, disposition: "rejected" }),
+      ].join("\n") + "\n");
+      logViaCli(fx, {
+        skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h2.slice(0, 7), status: "clean", completed: true, converged: true, findings: [],
+      }, {}, fPath);
+    });
+    expect(derAcc.sum.records.at(-1)?.status).toBe("clean");
+    expect(derAcc.sum.unresolved_blockers).toEqual([]);
+    expect(derAcc.sum.evidence.valid).toBe(true);
+    expect(derAcc.cap.blocked).toBe(false);
+
+    // 4. Negative control: in-diff CRITICAL marked deferred stays open and blocks round-2 receipt/cap
+    const negInDiff = seedTwoRounds("feat/r2-indiff-deferred-neg", (fx, h2) => {
+      logViaCli(fx, {
+        skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h2.slice(0, 7), status: "issues_open", completed: true, converged: false,
+        findings: [{ fingerprint: "app.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "app.ts", line: 1 }],
+      });
+    });
+    expect(negInDiff.sum.records.at(-1)?.status).toBe("issues_found");
+    expect(negInDiff.sum.unresolved_blockers).toContain("app.ts:1:bug");
+    expect(negInDiff.sum.evidence.valid).toBe(false);
+    expect(negInDiff.cap.blocked).toBe(true);
+  }, 60_000);
 });
 
 
