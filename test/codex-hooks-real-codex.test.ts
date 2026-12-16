@@ -112,6 +112,15 @@ async function codexAgainstStub(prompt: string): Promise<string[]> {
   return bodies;
 }
 
+// Codex can expand an 8.3 path that Bun leaves short. Check the file identity
+// before trusting hooks or writing to the reported config layer.
+function sameFile(reported: string | undefined, expected: string): boolean {
+  if (!reported) return false;
+  const actual = fs.statSync(reported, { bigint: true, throwIfNoEntry: false });
+  const fixture = fs.statSync(expected, { bigint: true });
+  return actual?.dev === fixture.dev && actual.ino === fixture.ino && fixture.ino !== 0n;
+}
+
 type HookList = {
   hooks: { key: string; command?: string; sourcePath: string; enabled: boolean; currentHash: string; trustStatus: string }[];
   warnings: string[];
@@ -298,7 +307,7 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
       const hooks = await list();
       expect(hooks).toHaveLength(3);
       for (const hook of hooks) {
-        expect(hook.sourcePath).toBe(fs.realpathSync(path.join(home(), 'hooks.json')));
+        expect(sameFile(hook.sourcePath, path.join(home(), 'hooks.json')), hook.sourcePath).toBe(true);
         expect(hook.command).toContain('--noprofile --norc --');
         expect(hook.trustStatus).toBe('untrusted');
         expect(hook.currentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
@@ -306,11 +315,11 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
       for (const command of Object.values(commands)) expect(hooks.filter(h => h.command?.endsWith("'" + command + "'"))).toHaveLength(1);
       const { layers } = await call<{ layers: { name: { type: string; file?: string; profile?: string }; version: string }[] }>(
         'config/read', { includeLayers: true, cwd: work });
-      const layer = layers.find(l => l.name.type === 'user' && !l.name.profile && l.name.file === fs.realpathSync(config));
-      if (!layer) throw new Error('Could not find the disposable Codex config layer');
+      const layer = layers.find(l => l.name.type === 'user' && !l.name.profile && sameFile(l.name.file, config));
+      if (!layer?.name.file || !layer.version) throw new Error('Could not find the disposable Codex config layer');
       const value = Object.fromEntries(hooks.map(h => [h.key, { trusted_hash: h.currentHash }]));
       await call('config/batchWrite', {
-        filePath: config, expectedVersion: layer.version,
+        filePath: layer.name.file, expectedVersion: layer.version,
         edits: [{ keyPath: 'hooks.state', value, mergeStrategy: 'upsert' }],
       });
       expect((await list()).map(h => [h.key, h.currentHash, h.trustStatus, h.enabled]))
