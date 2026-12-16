@@ -240,20 +240,32 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
         if (gp.status !== 0 || !gp.stdout.trim()) { blocked = true; continue; }
         vetoPaths.add(realish(path.resolve(root, gp.stdout.trim())));
       }
-      const rootAbs = realish(root);
-      const passPaths = new Set<string>([
-        realish(path.join(root, PREGATE_OUT_REL)),
-        realish(path.join(root, PREGATE_GUARDS_OUT_REL)),
-      ]);
-      const outAbs = realish(out);
-      const relOut = path.relative(rootAbs, outAbs);
-      if (relOut && relOut !== '..' && !relOut.startsWith('..' + path.sep) && !path.isAbsolute(relOut) && !vetoPaths.has(outAbs)) {
-        passPaths.add(outAbs);
-      }
+      const norm = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+      const rootNorm = norm(realish(root));
+      const vetoNorm = new Set([...vetoPaths].map(norm));
+      const withinRoot = (canon: string): boolean => {
+        const rel = path.relative(rootNorm, norm(canon));
+        return Boolean(rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+      };
+      const passPaths = new Set<string>();
+      const addPassPath = (rawPath: string, isDefault: boolean): void => {
+        const canon = realish(rawPath);
+        if (!withinRoot(canon) || vetoNorm.has(norm(canon))) {
+          if (isDefault) {
+            try { fs.lstatSync(rawPath); blocked = true; } catch { /* absent default file is fine */ }
+          }
+          return;
+        }
+        passPaths.add(canon);
+      };
+      addPassPath(path.join(root, PREGATE_OUT_REL), true);
+      addPassPath(path.join(root, PREGATE_GUARDS_OUT_REL), true);
+      addPassPath(out, false);
       const loadFiles = (paths: Set<string>): PregateFile[] => {
         const outFiles: PregateFile[] = [];
         for (const p of paths) {
           if (!fs.existsSync(p)) continue;
+          try { if (!fs.statSync(p).isFile()) { blocked = true; continue; } } catch { blocked = true; continue; }
           const parsed = readPregateFile(p).file;
           if (!parsed) { blocked = true; continue; }
           outFiles.push(parsed);

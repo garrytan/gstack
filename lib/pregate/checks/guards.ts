@@ -65,20 +65,23 @@ function recordGuardVeto(ctx: PregateContext, baseLabel: string, status: string,
  * Fail-closed check against this checkout's append-only guard veto ledger. Returns true on unreadable/corrupt
  * ledger lines, git-path resolution error, or any non-pass row at (wtree, head, base) at or after passTs.
  */
-function guardVetoLedgerHit(ctx: PregateContext, baseLabel: string, passTs: number): boolean {
+function guardVetoLedgerHit(ctx: PregateContext, passTs: number): boolean {
   const ledger = guardVetoLedgerPath(ctx);
   if (!ledger) return true;
   if (!fs.existsSync(ledger)) return false;
   let text: string;
-  try { text = fs.readFileSync(ledger, 'utf8'); } catch { return true; }
+  try {
+    if (!fs.statSync(ledger).isFile()) return true;
+    text = fs.readFileSync(ledger, 'utf8');
+  } catch { return true; }
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let parsed: unknown;
     try { parsed = JSON.parse(trimmed); } catch { return true; }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
-    const rec = parsed as { tree?: unknown; head?: unknown; base?: unknown; ts?: unknown };
-    if (rec.tree !== ctx.wtree || rec.head !== ctx.head || rec.base !== baseLabel) continue;
+    const rec = parsed as { tree?: unknown; ts?: unknown };
+    if (rec.tree !== ctx.wtree) continue;
     const ts = typeof rec.ts === 'string' && rec.ts ? Date.parse(rec.ts) : NaN;
     if (!Number.isFinite(ts) || ts >= passTs) return true;
   }
@@ -103,7 +106,10 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
   const expectedIdentity = evidenceRuntimeIdentity(env);
   const byCmd = new Map<string, { latestFailTs?: number; latestValidPassTs?: number }>();
   let text: string;
-  try { text = fs.readFileSync(ledgerFile, 'utf8'); } catch { return true; }
+  try {
+    if (!fs.statSync(ledgerFile).isFile()) return true;
+    text = fs.readFileSync(ledgerFile, 'utf8');
+  } catch { return true; }
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -137,12 +143,10 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
 function pregateFilesHaveVeto(
   files: readonly (import('../../headless-artifacts').PregateFile | null | undefined)[],
   tree: string,
-  head: string,
-  base: string,
   passTs: number,
 ): boolean {
   for (const cand of files) {
-    if (!cand || cand.tree !== tree || cand.head !== head || cand.base !== base) continue;
+    if (!cand || cand.tree !== tree) continue;
     for (const guard of cand.checks) {
       if (guard.id !== 'guards' || guard.status === 'pass') continue;
       const rawTs = guard.inputs?.executed_at ?? cand.generated_at;
@@ -156,13 +160,13 @@ function pregateFilesHaveVeto(
 /**
  * The pass that already covers this guard's exact command at this tree (GST-1186): a CI carry (or a CI skip the unchanged gate
  * decided, printed as not owed), else a same-tree local ledger pass under the runtime the guard would launch with,
- * gated on the same fail-closed veto boundary as whole-check reuse.
+ * gated on the same fail-closed wtree veto boundary as whole-check reuse (surviving HEAD amends and base fetches).
  */
 function priorPass(
   ctx: PregateContext,
   guard: Guard,
   env: NodeJS.ProcessEnv,
-  localVeto?: { blocked: boolean; baseLabel: string; allFiles: readonly import('../../headless-artifacts').PregateFile[] },
+  localVeto?: { blocked: boolean; allFiles: readonly import('../../headless-artifacts').PregateFile[] },
 ): { prior?: string; source?: 'local' | 'ci'; carryNone?: string } {
   const evidence = (args: string[]) => runScriptSync(EVIDENCE, args, { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 600_000 });
   let carryNone: string | undefined;
@@ -181,8 +185,8 @@ function priorPass(
     const priorTs = rawTs ? Date.parse(rawTs) : NaN;
     if (!Number.isFinite(priorTs) || priorTs > Date.now()) return { carryNone };
     if (
-      guardVetoLedgerHit(ctx, localVeto.baseLabel, priorTs) ||
-      pregateFilesHaveVeto(localVeto.allFiles, ctx.wtree, ctx.head, localVeto.baseLabel, priorTs) ||
+      guardVetoLedgerHit(ctx, priorTs) ||
+      pregateFilesHaveVeto(localVeto.allFiles, ctx.wtree, priorTs) ||
       evidenceLedgerVeto(ctx, [guard], env, priorTs)
     ) {
       return { carryNone };
@@ -241,7 +245,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
         runtimeIdentity,
       },
       () => { const fp = wtreeFingerprint({ cwd: ctx.repoRoot, env: ctx.env }); return 'tree' in fp ? fp.tree : null; },
-      passTs => guardVetoLedgerHit(ctx, baseLabel, passTs) || evidenceLedgerVeto(ctx, selected, runtime.env, passTs),
+      passTs => guardVetoLedgerHit(ctx, passTs) || evidenceLedgerVeto(ctx, selected, runtime.env, passTs),
       vetoFiles,
     );
     if (hit) {
@@ -261,7 +265,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const startedAtIso = new Date().toISOString();
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];
-  const localVeto = { blocked: reuseBlocked, baseLabel, allFiles: [...priorFiles, ...vetoFiles] };
+  const localVeto = { blocked: reuseBlocked, allFiles: [...priorFiles, ...vetoFiles] };
   try {
     for (const g of selected) {
       const p = ctx.ciCarry !== false ? priorPass(ctx, g, runtime.env, localVeto) : {};

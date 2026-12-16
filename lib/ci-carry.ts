@@ -391,7 +391,7 @@ export function findReusableGuardCheck(
     guard.inputs.source === 'local' && guard.inputs.runtime === target.runtime && guard.inputs.runtime_identity === target.runtimeIdentity,
   );
   const sameVetoScope = (cand: PregateFile): boolean => Boolean(
-    cand.tree === target.tree && cand.head === target.head && cand.base === target.base,
+    cand.tree === target.tree,
   );
   let newestPass: { check: PregateCheck; ts: number; recordedAt: string } | null = null;
   for (const cand of candidates) {
