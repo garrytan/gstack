@@ -568,6 +568,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
   {
+    file: 'test/review-convergence-live.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, and gstack-config (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
     file: 'browse/test/address-guard.test.ts',
     reason: 'Bun crashes on windows-latest (bun.report, KERNEL32) while the public-only guard relays its SOCKS5 test connections (PR #4888 windows-scoped-shard, run 46198225599); public-only mode targets Linux and macOS like its e2e file, which skips Windows',
   },
@@ -746,6 +750,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   {
     file: 'test/codex-persistent.test.ts',
     reason: 'invokes bin/gstack-codex-persistent-check.ts and bin/gstack-config through lib/script-invocation.ts (runScriptSync) with os.tmpdir state only and guards POSIX symlink/mode assertions on win32',
+  },
+  {
+    file: 'test/plain-title-workflow-safety.test.ts',
+    reason: 'bin/ hit reads bin/gstack-plain-title as source for Bun.build and invokes it through process.execPath (Bun), never spawning a shebang directly on Windows',
   },
 ];
 

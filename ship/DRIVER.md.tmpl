@@ -61,15 +61,15 @@ both run as written. `Coverage:` and Step 8's line come from `--audit`.
 On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The core checklist, Steps
 9.3, 9.4 and the repeat decision as written (`JUDGMENT: ok` before any fix), fixes and persistence in
 one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `full`
-(every round 2): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on a `full` round 2 only; at 2/2
-`PR_ROUND_CAP` stops dispatch — `READ_ONLY:` is a label, never a 3rd pass); `done` or `voices`: that program runs Step 11 from
+(round 2+): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated,
+`PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` is label only); `done` or `voices`: that program runs Step 11 from
 `sections/adversarial.md` as written (above), only the last full-pass plan's voices (none:
 `ADVERSARIAL: skipped (review plan)`).
 
 ## 5. Voices, bind and version: Steps 11, 11.5, 12
 
 Judge the voices; missing outside coverage is `unavailable`, never clean; queued fixes rerun Phases
-3-4 (<2/2; else stop). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9 and 11 native rows (or `CURRENT` freshness
+3-4 (unless stopped). On `REVIEW_BLOCKED:`: `stop --ledger <f>` + `result` (no receipt). Then `gstack-review-dispatch verify` (`VERIFY: clean`) and `gstack-review-read`: Step 9 and 11 native rows (or `CURRENT` freshness
 after a planned skip) agree on one tree; save it (or `--stop`'s) and base `<b>`. Then
 `gstack-ship-release version --base <base> [--bump micro|patch] --why '<line>'`; MINOR, MAJOR, `BUMP_ANSWER_REQUIRED`:
 approvals; `VERSION: skipped|kept`: no write.
