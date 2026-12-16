@@ -902,15 +902,16 @@ ask (see the outside-contributions section). Standing spend is the commonest sta
 approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
 bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
 external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.
-After a branch's two review rounds (`PR_ROUND_CAP`), there are no round or fix-check grants
-(GST-3562 part 4) and never an owner ask for another review round: the durable branch
-dispatch gate mechanically refuses any third automated full review round across pre-PR and
-retry/resume runs (`HUMAN_DISPOSITION_REQUIRED`). A clean round 2—or a properly
-normalized notes-only round 2 that `gstack-review-log` records as `status: 'clean'` with
-valid exact-revision evidence—ships normally without a ruling; explicit Captain/owner
-disposition (or parking) is required for unresolved blocking findings at/after round 2, code
-edits after round 2 (`RULED_EDIT`), or any attempted third automated round on a non-`clean`
-head (including unnormalized `issues_found` rows such as blocking deferrals or notes missing
+Under default `review_cap_mode=convergence`, review continuation past two rounds is
+evidence-gated on strictly falling unique root causes and severity with zero round-count stops
+or round-count approvals (revertible to the hard two-round cap via `fixed2` opt-out or rollback);
+there are no manual round or fix-check grants (GST-3562 part 4) and never an owner ask for
+another review round: once the convergence or `fixed2` dispatch gate stops (`PR_ROUND_CAP` /
+`HUMAN_DISPOSITION_REQUIRED`), no further automated round dispatches across pre-PR or retry/resume
+runs. A clean final pass—or a properly normalized notes-only pass that `gstack-review-log` records
+as `status: 'clean'` with valid exact-revision evidence—ships normally without a ruling; explicit
+Captain/owner disposition (or parking) is required for unresolved blocking findings at a stop,
+post-stop code edits (`RULED_EDIT`), or any stopped non-`clean` head (including unnormalized `issues_found` rows such as blocking deferrals or notes missing
 `blocking: false`, which then block receipt `write`/`verify` and `queue ready` until
 disposition because `buildExactEvidence` requires `status === 'clean'`)
 ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open non-gate
