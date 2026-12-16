@@ -576,20 +576,28 @@ export function isSupersededCapRefusal(
   state: {
     rounds: number;
     cap: number;
-    records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string }[];
+    records: readonly { source: string; voices_only?: true; read_only?: true; pass_id?: string; status?: string; completed_at?: string; head: string; tree: string; wtree?: string; unlocated_blocking?: true; ruled_certifiable?: true; blocking_open?: readonly string[]; started_at: string }[];
   },
 ): boolean {
-  if (stop.source !== 'cap-refusal' || stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
+  if (stop.source !== 'cap-refusal' || stop.unresolved_blockers.includes('?::') || stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
   if (state.rounds < state.cap) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
-    if (r.source !== 'dispatch' || r.voices_only) return false;
+    if (r.source !== 'dispatch' || r.voices_only || r.pass_id === 'codex-review') return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
-    if (r.read_only && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
-    const startMs = Date.parse(r.read_only ? (r.completed_at ?? r.started_at) : r.started_at);
-    return Number.isFinite(startMs) && startMs > stopMs;
+    const startMs = Date.parse(r.started_at);
+    if (!Number.isFinite(startMs) || startMs <= stopMs) return false;
+    if (r.read_only) {
+      if (!r.completed_at || !(Date.parse(r.completed_at) > stopMs)) return false;
+      if (r.unlocated_blocking || (r.wtree && r.wtree !== r.tree)) return false;
+      const hasRealOpen = !!r.blocking_open?.some(b => b && b !== '?::');
+      const cleanOk = r.status === 'clean' && !hasRealOpen;
+      const ruledOk = r.status === 'issues_found' && r.ruled_certifiable === true && hasRealOpen;
+      if (!cleanOk && !ruledOk) return false;
+    }
+    return true;
   });
 }
 
