@@ -277,6 +277,49 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
     });
   });
 
+  it("bills canonical shared references/preamble.md across skills without double-counting and rejects symlink escapes", () => {
+    withTempDir("context-bill-shared-ref-preamble-", (tmp) => {
+      const sharedText = "# gstack shared preamble 1234567890ab\n" + "rule ".repeat(260);
+      fs.mkdirSync(path.join(tmp, "references"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "references", "preamble.md"), sharedText, "utf8");
+      writeSkill(
+        tmp,
+        "review",
+        "## Shared preamble\n!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`\nBody text.\n",
+      );
+      writeSkill(
+        tmp,
+        "ship",
+        "## Shared preamble\nRead `../gstack/references/preamble.md` relative to this SKILL.md.\nShip body.\n",
+      );
+
+      const bill = buildBill(tmp);
+      const review = bill.skills.find((s) => s.name === "review")!;
+      const ship = bill.skills.find((s) => s.name === "ship")!;
+      const expectedBytes = Buffer.byteLength(sharedText, "utf8");
+
+      expect(review.forcedPreamble?.path).toBe("references/preamble.md");
+      expect(review.forcedPreamble?.bytes).toBe(expectedBytes);
+      expect(review.invokedBytes).toBe(review.eagerBytes + expectedBytes);
+      expect(ship.forcedPreamble?.path).toBe("references/preamble.md");
+      expect(ship.forcedPreamble?.bytes).toBe(expectedBytes);
+      expect(ship.invokedBytes).toBe(ship.eagerBytes + expectedBytes);
+      expect(review.fullRunBytes).toBe(review.invokedBytes);
+
+      const escapeTree = path.join(tmp, "escape");
+      fs.mkdirSync(path.join(escapeTree, "references"), { recursive: true });
+      fs.writeFileSync(path.join(escapeTree, "README.md"), "# Secret outside references\n", "utf8");
+      fs.symlinkSync(path.join(escapeTree, "README.md"), path.join(escapeTree, "references", "preamble.md"));
+      writeSkill(
+        escapeTree,
+        "review",
+        "## Shared preamble\n!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`\nBody.\n",
+      );
+      const { files } = exactSendSetForMarkdown(escapeTree);
+      expect(files.map((f) => f.real)).not.toContain(fs.realpathSync(path.join(escapeTree, "README.md")));
+    });
+  });
+
   it("loads packs/skill-packs.json in object, nested, or array shapes and falls back to Core-10 when absent", () => {
     withTempDir("context-bill-packs-", (tmp) => {
       const fallback = loadSkillPackCatalog(tmp);

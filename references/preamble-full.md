@@ -4,7 +4,7 @@
 
 This document holds gstack's full preamble guidance (AskUserQuestion decision-brief format, plan-mode rules, voice, writing style, lake-completeness, context recovery, artifacts sync, question tuning, repo mode, and search-before-building).
 
-It is **not** loaded on every skill invocation. Every skill carries a lean <= 350-token hot-path preamble stub in `sections/preamble.md` by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.
+It is **not** loaded on every skill invocation. Every tier 2+ skill shares one lean <= 350-token hot-path preamble stub at `references/preamble.md` by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.
 
 ## Plan Mode Safe Operations
 

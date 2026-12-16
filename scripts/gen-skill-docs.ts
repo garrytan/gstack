@@ -28,7 +28,7 @@ import { applySectionGuards, rewriteCarvedSectionRefs, SKILL_BYTE_CEILING, usesL
 import { ModuleError, excludedSkillDirs, selectModules } from './modules';
 import type { ModuleFilter } from './resolvers/types';
 import { insertRuntimePreludes, PRELUDE_BYTE_BUDGET } from './resolvers/runtime-root';
-import { generateFullPreambleReference, generateSharedPreambleFile, hoistsPreamble, isLeanPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
+import { generateFullPreambleReference, generateSharedPreambleFile, hoistsPreamble, isLeanPreamble, SHARED_PREAMBLE_FILE, SHARED_PREAMBLE_PATH } from './resolvers/preamble-hoist';
 import { FULL_PREAMBLE_REFERENCE_PATH, HOT_PATH_GEMINI_OVERLAY_MAX_BYTES, HOT_PATH_PREAMBLE_MAX_BYTES, shouldAppendHotPathOverlay } from './resolvers/preamble/generate-hot-path-stub';
 import { OPT_IN_MANIFEST_FILE, renderOptInManifestJson } from '../lib/skill-packs';
 import { addLoadGrant } from './resolvers/load-injection';
@@ -268,6 +268,10 @@ function rewriteSectionBase(
     // Callback replacement preserves literal $ sequences in configured paths.
     out = out.replace(
       /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
+      (_m, p1: string) => `${linkRoot}/${p1}`,
+    );
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/(references\/preamble\.md)/g,
       (_m, p1: string) => `${linkRoot}/${p1}`,
     );
   }
@@ -1030,14 +1034,14 @@ function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, opti
     const bytes = Buffer.byteLength(finalContent, 'utf8');
     if (bytes > cap) {
       throw new Error(
-        `Emitted lean sections/preamble.md exceeded ${cap}-byte cap (${bytes} bytes for host=${ctx.host}).`,
+        `Emitted lean ${SHARED_PREAMBLE_PATH} exceeded ${cap}-byte cap (${bytes} bytes for host=${ctx.host}).`,
       );
     }
   }
   return finalContent;
 }
 
-function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string }; autoplanSibling?: string } {
+function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; needsSharedPreamble?: boolean; autoplanSibling?: string } {
   // Normalize to LF at the entry point. Templates may have CRLF on disk when
   // checked out on Windows with core.autocrlf=true. Downstream regexes
   // (processVoiceTriggers, transformFrontmatter) hardcode \n, so without
@@ -1119,13 +1123,11 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   }
   content = rewriteInstallRoot(content, currentHostConfig, options.installRoot);
 
-  const preamble = hoistsPreamble(ctx) && tmplContent.includes('{{PREAMBLE}}') && !effectiveSuppressedResolvers(currentHostConfig, options).has('PREAMBLE')
-    ? { outputPath: path.join(path.dirname(outputPath), 'sections', SHARED_PREAMBLE_FILE), content: renderSharedPreamble(ctx, currentHostConfig, options) }
-    : undefined;
+  const needsSharedPreamble = hoistsPreamble(ctx) && tmplContent.includes('{{PREAMBLE}}') && !effectiveSuppressedResolvers(currentHostConfig, options).has('PREAMBLE');
   const autoplanSibling = host !== 'claude' && AUTOPLAN_SIBLING_METHODOLOGIES.includes(skillDir)
     ? path.join(options.outputRoot, currentHostConfig.hostSubdir, 'skills', 'gstack-autoplan', `${skillDir}.md`)
     : undefined;
-  return { outputPath, content, symlinkLoop, metadata, preamble, autoplanSibling };
+  return { outputPath, content, symlinkLoop, metadata, needsSharedPreamble, autoplanSibling };
 }
 
 /** autoplan/DRIVER.md (field wave item 13): one host-neutral render of autoplan/DRIVER.md.tmpl through the same resolvers. */
@@ -1300,6 +1302,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
       const hostConfig = getHostConfig(host);
       const tokenBudget: Array<{ skill: string; lines: number; tokens: number }> = [];
       const renderedNames = new Set<string>();
+      let needsSharedPreamble = false;
       for (const template of templates) {
         const skillDir = path.dirname(template.tmpl);
         if (!includesSkill(hostConfig, skillDir)) continue;
@@ -1327,7 +1330,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           emit(result.autoplanSibling, siblingContent, 'skill', host);
         }
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
-        if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
+        if (result.needsSharedPreamble) needsSharedPreamble = true;
         if (skillDir === 'qa') {
           const report = fs.readFileSync(path.join(ROOT, 'qa', 'templates', 'functional-report-template.md'), 'utf-8');
           emit(path.join(path.dirname(result.outputPath), 'templates', 'functional-report-template.md'),
@@ -1401,6 +1404,26 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(path.join(options.outputRoot, SHIP_DRIVER_RELPATH), renderShipDriver(options), 'asset', host);
       }
 
+      if (needsSharedPreamble && (host === 'claude' || renderedNames.has('gstack'))) {
+        const sharedCtx: TemplateContext = {
+          skillName: 'gstack-shared-preamble',
+          tmplPath: 'SKILL.md.tmpl',
+          host,
+          paths: HOST_PATHS[host],
+          preambleTier: 2,
+          model: options.model ?? hostConfig.defaultModel,
+          explicitModel: options.model != null && !options.implicitModel,
+          explainLevel: options.explainLevel,
+          installRoot: options.installRoot,
+          planMode: options.planMode,
+          operationalLearnings: options.operationalLearnings,
+          modules: options.modules ?? undefined,
+        };
+        const sharedOut = host === 'claude'
+          ? path.join(options.outputRoot, SHARED_PREAMBLE_PATH)
+          : path.join(options.outputRoot, hostConfig.hostSubdir, 'skills', 'gstack', SHARED_PREAMBLE_PATH);
+        emit(sharedOut, renderSharedPreamble(sharedCtx, hostConfig, options), 'preamble', host);
+      }
       if (host === 'claude' || renderedNames.has('gstack')) {
         const refCtx: TemplateContext = {
           skillName: 'gstack-shared-preamble',
@@ -1485,6 +1508,20 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           log(`  pruned stale ${host} render: ${entry.name}`);
           if (entry.name === 'gstack-claude') {
             log('  /claude is now /claude-code. Run ./setup to migrate installed skill links; generation only updates render files.');
+          }
+        }
+        // Remove stale per-skill sections/preamble.md copies superseded by references/preamble.md.
+        for (const name of renderedNames) {
+          const secDir = path.join(skillsRoot, name, 'sections');
+          const legacy = path.join(secDir, SHARED_PREAMBLE_FILE);
+          if (fs.existsSync(legacy) && !fs.lstatSync(legacy).isSymbolicLink()) {
+            const raw = fs.readFileSync(legacy, 'utf-8');
+            if (raw.includes('<!-- AUTO-GENERATED from') && raw.includes('# gstack shared preamble ')) {
+              fs.rmSync(legacy, { force: true });
+              try {
+                if (fs.readdirSync(secDir).length === 0) fs.rmdirSync(secDir);
+              } catch { /* ignore */ }
+            }
           }
         }
       }

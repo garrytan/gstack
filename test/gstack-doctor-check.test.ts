@@ -99,6 +99,18 @@ describe('gstack-doctor --check', () => {
     expect(noPatch.trailer).toBe('gstack: fail patch');
   });
 
+  test('--for autoplan: a hoisted Codex render carries the patch in its canonical gstack/references/preamble.md', () => {
+    const f = makeFixture();
+    const dest = installCodex(f, false);
+    write(path.join(dest, 'gstack/references/preamble.md'), '# gstack shared preamble 0123456789ab\n\n## Model-Specific Behavioral Patch (gpt-6-astra)\n');
+    const r = row(f, ['--for', 'autoplan']);
+    expect(r.rows.patch, r.out).toEqual({ status: 'PASS', rest: 'gpt-6-astra (gstack/references/preamble.md)' });
+    write(path.join(dest, 'gstack/references/preamble.md'), '# gstack shared preamble 0123456789ab\n\nFull: $GSTACK_ROOT/references/preamble-full.md\n');
+    const unpinned = row(f, ['--for', 'review'], { GSTACK_CODEX_MODEL: '', CODEX_HOME: path.join(f.home, '.codex-empty') });
+    expect(unpinned.status, unpinned.out).toBe(0);
+    expect(unpinned.rows.patch).toEqual({ status: 'PASS', rest: 'lean default (gstack/references/preamble.md)' });
+  });
+
   test('--for autoplan: a hoisted Codex render carries the patch in its shared sections/preamble.md', () => {
     const f = makeFixture();
     const dest = installCodex(f, false);

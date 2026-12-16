@@ -117,12 +117,13 @@ describe('PR profile paid-runner integration', () => {
     expect(result.coverage?.needsFullValidation).toBe(false);
   });
 
-  test('a generated shared preamble inherits its skill template identity', () => {
-    const aliases = existingPromptSourceAliases(['ios-clean/sections/preamble.md', 'no-such-skill/sections/preamble.md']);
+  test('a generated shared preamble inherits its template or hoist resolver identity', () => {
+    const aliases = existingPromptSourceAliases(['references/preamble.md', 'ios-clean/sections/preamble.md', 'no-such-skill/sections/preamble.md']);
+    expect(aliases['references/preamble.md']).toBe('scripts/resolvers/preamble-hoist.ts');
     expect(aliases['ios-clean/sections/preamble.md']).toBe('ios-clean/SKILL.md.tmpl');
     expect(aliases['no-such-skill/sections/preamble.md']).toBeUndefined();
-    const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ios-clean/SKILL.md', 'ios-clean/sections/preamble.md'] });
-    expect(result.coverage?.deferredPromptFiles).toContain('ios-clean/sections/preamble.md');
+    const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ios-clean/SKILL.md', 'references/preamble.md'] });
+    expect(result.coverage?.deferredPromptFiles).toContain('ios-clean/SKILL.md');
     expect(result.coverage?.needsFullValidation).toBe(false);
   });
 

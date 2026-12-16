@@ -65,14 +65,19 @@ export function fixtureDocs(scenario: DocsScenario, generatedRoot = process.env.
     const required = skill === 'ship'
       ? ['SKILL.md', 'sections/release-prep.md', 'sections/documentation.md', 'sections/pr-body.md']
       : ['SKILL.md', 'sections/audit-scope.md', 'sections/release-body.md'];
-    // A generated skill that loads a shared preamble names sections/preamble.md as a
-    // required asset before skill start; a spawned child blocks on its absence.
+    // A generated skill that loads a shared preamble names references/preamble.md
+    // (or legacy per-skill sections/preamble.md) as a required asset before skill start.
     const preamble = fs.existsSync(path.join(generatedRoot, skill, 'sections/preamble.md')) ? ['sections/preamble.md'] : [];
     for (const relative of [...required, ...preamble]) {
       const source = path.join(generatedRoot, skill, relative);
       if (!fs.existsSync(source)) throw new Error(`Generate the changed skill before live evaluation: ${source}`);
       fs.copyFileSync(source, path.join(skills, skill, relative));
     }
+  }
+  const sharedPreamble = path.join(generatedRoot, 'references', 'preamble.md');
+  if (fs.existsSync(sharedPreamble)) {
+    fs.mkdirSync(path.join(skills, 'references'), { recursive: true });
+    fs.copyFileSync(sharedPreamble, path.join(skills, 'references', 'preamble.md'));
   }
   fs.cpSync(path.join(DOCSYNC_ROOT, 'bin'), path.join(skills, 'bin'), {
     recursive: true,

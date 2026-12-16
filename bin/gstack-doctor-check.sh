@@ -161,12 +161,18 @@ _dc_check_patch() {
     _dc_fail_or_skip patch "no review skill in the Codex render at $_dc_hs_dest" "$fix" COMPONENT_MISSING "not needed; no Codex review render"
     return
   fi
-  # A tier 2+ render keeps the patch in the shared sections/preamble.md its SKILL.md points to.
-  for f in "$file" "${file%/SKILL.md}/sections/preamble.md"; do
+  # A tier 2+ render keeps the patch in the shared references/preamble.md (or legacy sections/preamble.md) its SKILL.md points to.
+  _dc_shared_preamble="$_dc_hs_dest/gstack/references/preamble.md"
+  _dc_legacy_preamble="${file%/SKILL.md}/sections/preamble.md"
+  for f in "$file" "$_dc_shared_preamble" "$_dc_legacy_preamble"; do
     model=$(grep -F 'Model-Specific Behavioral Patch (' "$f" 2>/dev/null | sed 's/.*Model-Specific Behavioral Patch (\([^)]*\)).*/\1/' | clamp 'A-Za-z0-9._:/-' 60)
     [ -n "$model" ] && { file="$f"; break; }
   done
-  _dc_preamble="${file%/SKILL.md}/sections/preamble.md"
+  if [ -f "$_dc_shared_preamble" ]; then
+    _dc_preamble="$_dc_shared_preamble"
+  else
+    _dc_preamble="$_dc_legacy_preamble"
+  fi
   _dc_codex_cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
   _dc_has_codex_pin=0
   if [ -n "${GSTACK_CODEX_MODEL:-}" ]; then

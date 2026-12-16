@@ -396,7 +396,8 @@ export function packageChangeOnlyVersion(before: string, after: string): boolean
 function isPromptFile(file: string): boolean {
   if (FREE_ONLY_PR_FILES.some(pattern => matchGlob(file, pattern))) return false;
   return file.endsWith('.tmpl') || /(?:^|\/)SKILL\.md$/.test(file)
-    || /^[^/]+\/sections\/.+\.md$/.test(file);
+    || /^[^/]+\/sections\/.+\.md$/.test(file)
+    || file === 'references/preamble.md';
 }
 
 /**

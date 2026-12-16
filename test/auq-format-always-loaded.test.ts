@@ -33,7 +33,7 @@
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { readSkillStartup, SHARED_PREAMBLE_FILE } from './helpers/skill-startup';
+import { SHARED_POINTER_HEADING, SHARED_PREAMBLE_FILE, SHARED_PREAMBLE_PATH, readSkillStartup } from './helpers/skill-startup';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -171,12 +171,13 @@ describe('AUQ format is always-loaded (token-reduction safety net)', () => {
     { name: 'question-tuning pointer and marker separated', re: /QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`/ },
   ];
 
-  // Select every skill that ships the shared sections/preamble.md (tier >= 2) from
-  // filesystem layout, independent of the AUQ text being asserted.
+  // Select every skill that loads the shared references/preamble.md (tier >= 2)
+  // via its Shared preamble pointer, independent of the AUQ text being asserted.
   const sharedPreambleSkills = skills.filter(s =>
-    fs.existsSync(path.join(ROOT, s.skill, 'sections', SHARED_PREAMBLE_FILE)),
+    fs.readFileSync(s.skillMd, 'utf-8').includes(SHARED_POINTER_HEADING),
   );
-  test('every tier-2+ skill shipping shared sections/preamble.md is covered', () => {
+  test('every tier-2+ skill loading shared references/preamble.md is covered', () => {
+    expect(fs.existsSync(path.join(ROOT, SHARED_PREAMBLE_PATH))).toBe(true);
     expect(sharedPreambleSkills.length).toBeGreaterThanOrEqual(EXPECTED_INTERACTIVE.length);
   });
 

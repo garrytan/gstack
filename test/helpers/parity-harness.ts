@@ -79,10 +79,20 @@ export function readSkillForParity(
   let text = skeleton;
   let unionBytes = skeletonBytes;
   const sectionsDir = path.join(repoRoot, skill, 'sections');
+  let sawPreamble = false;
   if (fs.existsSync(sectionsDir)) {
     for (const f of fs.readdirSync(sectionsDir).sort()) {
       if (!f.endsWith('.md')) continue;
+      if (f === 'preamble.md') sawPreamble = true;
       const sec = fs.readFileSync(path.join(sectionsDir, f), 'utf-8');
+      text += '\n' + sec;
+      unionBytes += Buffer.byteLength(sec, 'utf-8');
+    }
+  }
+  if (!sawPreamble && skeleton.includes('## Shared preamble (load first)')) {
+    const sharedPreamble = path.join(repoRoot, 'references', 'preamble.md');
+    if (fs.existsSync(sharedPreamble)) {
+      const sec = fs.readFileSync(sharedPreamble, 'utf-8');
       text += '\n' + sec;
       unionBytes += Buffer.byteLength(sec, 'utf-8');
     }

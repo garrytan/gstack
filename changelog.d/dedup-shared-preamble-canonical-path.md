@@ -1,0 +1,2 @@
+### Changed
+- **Single canonical shared preamble per host:** Consolidated the 44 byte-identical per-skill `<skill>/sections/preamble.md` files into one shared `references/preamble.md` per host (beside `references/preamble-full.md`), removing 43 duplicate files (-60,028 B tracked on Claude, ~-780 KB across all 13 hosts) with zero added runtime reads, shorter skill pointer lines, and automatic legacy cleanup during `./setup` upgrades.

@@ -29,6 +29,7 @@ const SHARED_SKILL = 'gstack-shared-preamble';
 const FULL_REFERENCE_SKILL = 'gstack-full-preamble-reference';
 const SHARED_TIER = 2;
 export const SHARED_PREAMBLE_FILE = 'preamble.md';
+export const SHARED_PREAMBLE_PATH = 'references/preamble.md';
 
 export function hoistsPreamble(ctx: TemplateContext): boolean {
   return (ctx.preambleTier ?? 0) >= SHARED_TIER;
@@ -109,13 +110,13 @@ function variantSubsections(own: string, shared: string): string | null {
   return [`${headingOf(own)}\n\n${note}`, ...changed, ...added].join('\n\n');
 }
 
-const claudeSharedPath = (ctx: TemplateContext) => `${ctx.paths.skillRoot}/${path.basename(path.dirname(ctx.tmplPath))}/sections/${SHARED_PREAMBLE_FILE}`;
+const claudeSharedPath = (ctx: TemplateContext) => `${ctx.paths.skillRoot}/${SHARED_PREAMBLE_PATH}`;
 
-/** Where the installed SKILL.md finds its copy of the shared file. */
+/** Where the installed SKILL.md finds the host's single shared preamble file. */
 function sharedPath(ctx: TemplateContext): string {
-  if (ctx.host === 'claude') return `\`${claudeSharedPath(ctx)}\``;
-  const installed = ctx.skillName.startsWith('gstack-') ? ctx.skillName : `gstack-${ctx.skillName}`;
-  return `\`sections/${SHARED_PREAMBLE_FILE}\` relative to the installed \`${installed}\` SKILL.md directory`;
+  return ctx.host === 'claude'
+    ? `\`${claudeSharedPath(ctx)}\``
+    : `\`../gstack/${SHARED_PREAMBLE_PATH}\` relative to this SKILL.md`;
 }
 
 function sharedPointer(ctx: TemplateContext, id: string, summary: string): string {
@@ -198,7 +199,7 @@ export function generateFullPreambleReference(ctx: TemplateContext): string {
     '',
     "This document holds gstack's full preamble guidance (AskUserQuestion decision-brief format, plan-mode rules, voice, writing style, lake-completeness, context recovery, artifacts sync, question tuning, repo mode, and search-before-building).",
     '',
-    'It is **not** loaded on every skill invocation. Every skill carries a lean <= 350-token hot-path preamble stub in `sections/preamble.md` by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.',
+    'It is **not** loaded on every skill invocation. Every tier 2+ skill shares one lean <= 350-token hot-path preamble stub at `references/preamble.md` by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.',
     '',
     sections.join('\n\n'),
     '',
