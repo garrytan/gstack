@@ -72,7 +72,9 @@ does not validate blocks the run like a red gate (hard rule 4).
    (shas); `gates.tests.result` = `pass` (partial-green is not a result that
    exists — see the IMPL phase); `gates.typecheck` and `gates.slop_lint` =
    `pass` or `n/a` with the reason; `negative_control` with `recipe`,
-   `red_confirmed: true`, `restored: true`.
+   `red_confirmed: true`, `restored: true`; `criterion_fidelity` — one entry
+   per acceptance criterion: the criterion, the test that enforces it, and
+   how that test fails if the criterion is broken.
 3. **The shas exist** — `git cat-file -e <sha>` for each recorded commit.
 4. **The red commit carries the tests** — `git ls-tree <red_commit> -- <test
    file>` lists the frozen test file(s), and the implementation is not in it
@@ -80,6 +82,12 @@ does not validate blocks the run like a red gate (hard rule 4).
    tests, changing). A red sha whose tree lacks the tests — the combined
    single-commit pattern — fails validation: the red phase must be
    checkout-able and failing on its own.
+5. **Fidelity covers every criterion, quantifiers enforced completely** —
+   a criterion with no `criterion_fidelity` entry fails validation. A
+   criterion containing "each", "all", or "every" must cite a completeness
+   assertion in its enforcing test — a count or enumerated set that fails
+   when an input is silently skipped; threshold coverage ("at least N")
+   fails: it licenses exactly the skip the criterion forbids.
 
 A receipt that drifts from this contract (renamed fields, prose where a result
 belongs) fails validation — fix the receipt, do not relax the check.

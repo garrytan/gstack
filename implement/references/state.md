@@ -76,10 +76,25 @@ is written **and validates**.
     "red_confirmed": true,
     "restored": true
   },
+  "criterion_fidelity": [
+    {
+      "criterion": "the acceptance criterion, verbatim",
+      "enforcing_test": "the test (file + name) that enforces it",
+      "fails_when_broken": "how that test fails if the criterion is violated"
+    }
+  ],
   "commit": "final atomic commit sha",
   "verified": null
 }
 ```
+
+- `criterion_fidelity` is the dual of `negative_control`: the control proves the
+  test bites a broken implementation; fidelity proves the test encodes its
+  criterion — a test that stays green while its criterion is broken does not
+  encode it. One entry per acceptance criterion, no gaps. Criteria containing
+  "each", "all", or "every" cite a completeness assertion (discovered count or
+  enumerated set equals expected), never threshold coverage ("at least N"),
+  which licenses the silent skip the criterion forbids.
 
 - Each gate records the command it ran and a result: `pass`, `fail`, or `n/a` with
   the reason. A gate the project has is `fail` — never a silent `pass` — when its
@@ -99,9 +114,10 @@ is written **and validates**.
 The validation checklist lives in `sections/validation.md` — the rendered runtime
 contract. In short: the receipt must parse (an unescaped backslash is the classic
 failure), carry the required fields with the right shape (`gates.tests.result` =
-`pass`; partial-green is not a result that exists), and its shas must exist in the
-repo. Validate before ticking the task; a receipt that drifts from the schema fails
-validation — fix the receipt, do not relax the check.
+`pass`; partial-green is not a result that exists; `criterion_fidelity` covers
+every criterion with quantifiers enforced by completeness assertions), and its
+shas must exist in the repo. Validate before ticking the task; a receipt that
+drifts from the schema fails validation — fix the receipt, do not relax the check.
 
 ## run-log.md
 

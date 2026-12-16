@@ -76,7 +76,11 @@ supply. Slop is caught at the task that makes it, not at review.
 4. **Preflight — plan-lint + the decomposition gate.** Plan-lint (judgment): for
    each task, check its criteria can become a pass/fail test; a criterion that
    cannot ("works well", "is robust") is **bounced back to the plan** — never
-   invent a meaning and freeze a test on a guess.
+   invent a meaning and freeze a test on a guess. Then **inventory the plan's
+   behavioral promises** — error semantics, compatibility constraints, CLI/UX
+   conventions, exported-API safety — and require each to map to at least one
+   criterion; an unmapped promise is bounced with a sharpening question. A
+   promise the plan makes that no criterion owns is a defect that ships.
 {{SECTION:validation}}
    The validator fails closed on a missing `plan_source`, a task with no criteria
    or no `files` scope, criteria with no observable outcome, or deps naming no
@@ -95,7 +99,18 @@ task; do not reorder or skip one.
 1. **SPEC — freeze the test (RED).** From the task's acceptance criteria, write the
    failing test **and** a negative-control mutation recipe ("perturb the contract so
    behavior Y breaks" — implementation-agnostic, since the spec phase never sees the
-   code). Watch the test fail, then **commit the frozen tests as the RED commit** —
+   code). Then the **criterion-fidelity check — the dual of the negative control**:
+   the control proves the test bites a broken *implementation*; this proves the test
+   encodes its *criterion*. For every criterion, name the test that enforces it and
+   how that test fails **if the criterion is broken**. A test that stays green while
+   its criterion is violated does not encode it — rewrite before freezing.
+   Quantified criteria ("each", "all", "every") must be enforced by a completeness
+   assertion — the test asserts the discovered count or enumerated set equals the
+   expected one, so a silently skipped input fails the run instead of passing it;
+   threshold coverage ("at least N of them") licenses exactly the skip the criterion
+   forbids and is banned for quantified criteria. Record the mapping in the
+   receipt (`criterion_fidelity`). Watch the test fail, then **commit the frozen
+   tests as the RED commit** —
    the failing state must be git-verifiable (`git checkout <red>` + the test command
    fails there). A later SPEC correction amends this commit, noted in the receipt.
    The test file is now frozen: the test-edit gate is on.
@@ -110,7 +125,10 @@ task; do not reorder or skip one.
    the SPEC phase, the only place tests change.
 4. **COMMIT — green + receipt.** Craft check (does it belong here: closest-analog
    naming, single responsibility, no smell, **no stray files** — the commit's file
-   list stays inside the task's declared scope; a task that adds an abstraction
+   list stays inside the task's declared scope; **every factual claim in
+   user-facing docs (README, help text) traces to the approved plan or the
+   repo's actual state** (`go.mod`, package metadata) — never invention; a task
+   that adds an abstraction
    records a one-line complexity note — the simpler alternative it beat — in its
    receipt), then the **GREEN commit**: atomic and task-scoped, implementation —
    the frozen tests already live in the RED commit; the two commits are the
@@ -159,7 +177,9 @@ Durable run state lives at `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RU
   `status`, `commit`.
 - `receipts/<task-id>.json` — `task_id`, `red_commit`, `green_commit`, `commit`
   (shas); `gates` (typecheck / tests / slop_lint, each the command it ran + its
-  result); `negative_control` (recipe + red_confirmed + restored); `verified`.
+  result); `negative_control` (recipe + red_confirmed + restored);
+  `criterion_fidelity` (per criterion: the enforcing test + how it fails when
+  the criterion is broken); `verified`.
 - `run-log.md` — a human-readable narrative of the run.
 
 State survives the session, so a crash loses no progress. Resume-anywhere
