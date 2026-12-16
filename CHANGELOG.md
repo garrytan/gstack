@@ -1,5 +1,53 @@
 # Changelog
 
+## [1.112.0.0] - 2026-12-16
+
+Add the optional read-only `/merge-queue` skill to the release pack for paginated pull-request readiness inventory, dry-run drain previews, and handoff-to-landing wait-time retrospectives.
+
+**Browser and design skills (/canary, /qa, /browse, /design-review, /design-taste, /design-consultation, /devex-review, /scrape, /land-and-deploy) stop calling private Aside CDP methods so console-error capture, responsive viewports, hover measurements, dark mode, and auto-fallback work on Aside 1.26.1107.24+.**
+
+- **/autoplan under restrictive `umask 0077`:** Accept owner-readable read-only methodology and snapshot artifacts (`0400`/`0440`/`0404`/`0444`) instead of requiring exact `0444`, while still rejecting writable, executable, special-bit, unreadable, or symlinked files.
+
+- **Fixed cross-project artifacts sync deadlocking on embedded `.git` repositories (#5474):** `gstack-brain-enqueue`, `gstack-brain-sync --discover-new`, and `gstack-brain-sync --once` now skip or drop files inside embedded `.git` directories, worktree/submodule `.git` files, and `.git` symlinks (without following symlinks outside the state root) so healthy projects keep draining, while genuine staged-index validation refusals now report the sanitized offending relative path(s) in stderr and `--status`.
+
+- **Avoid full paid eval fallbacks when editing `BROWSER.md`:** Registered `BROWSER.md` as a free-only PR file so pull requests that update browser documentation stay in the narrow PR profile instead of running the full paid test suite.
+
+- **Keep review start tokens clean when `--fix-range` prints `FIX_BASE`**: The review pass runner now parses the UUID from two-line `gstack-review-log --start` output before writing `pass-manifest.json`, prints `FIX_BASE=<sha>` on the same status line, and stops before recording or dispatching if start output is malformed.
+
+- **Fixed stale runner pricing in `/ci-audit` with historical rate schedules and billing-account marginal cost accounting:** Updated `lib/ci-audit/rates.json` to current published Ubicloud Standard (`ubicloud-standard-8` $0.005/min) and Premium (`ubicloud-premium-8` $0.008/min) rates alongside current GitHub Actions runner tiers, preserved effective-date historical schedules for prior-period billing CSV lookups, and added standalone billing-account marginal cost accounting separating published list prices from free public and within-allowance usage. Existing weekly snapshot baselines recorded under older Ubicloud list rates may show a one-time list-rate step-up on the first run after upgrading.
+
+- **Accept single-backticked standalone `SESSION_KIND: spawned` lines in ship docs audits**: Allow optional matching single backticks around standalone `SESSION_KIND` lines, clarify the Step 14.5 audit prompt to echo a bare standalone marker line, and print the truthful `2/2` retry-cap hint when broad attempts are exhausted.
+
+- **Fix zsh `read-only variable: status` abort in `bin/gstack-egress-lib.sh` (#5478):** Rename the local `status` variable inside `_gstack_egress_run` to `_egress_rc` so sourcing `gstack-egress-lib.sh` under zsh (macOS default shell) runs wrapped `_aside_exec` commands and propagates exit codes cleanly instead of aborting. Reported by @limtaegeun.
+
+- Fix default inline `/review` to emit a compact, diff-matched active checklist directly from `gstack-review-precision select --markers` instead of relying on an extra full-file checklist open, rebalance single-pass confidence and reporting rules so concrete code-traced defects are not suppressed while keeping speculative nits out, and add a bare-command reminder for Gemini CLI inline preflight.
+
+Fix three `/review` reliability issues across Gemini CLI, inline review mode, and checklist routing:
+
+- **Gemini CLI shell compatibility:** Remove `$(...)` and `<(...)` command/process substitutions from Gemini runtime-root preludes (via a `.git`-bounded parent walk from `$PWD`) and the Gemini `/review` inline and `edge-case-audit.md` paths by adding `gstack-review-precision base-refresh <base>` and `--base <branch>` (for `select` and `gate`), allowing `gstack-outside-voice run --show` without `--out`, and defaulting omitted `timestamp` and short `commit` in `gstack-review-log`.
+- **Single-pass inline deduplication and gated Step 4.8 STOP:** Gate the Step 4.5/4.8 `edge-case-audit.md` `STOP` directive so default inline runs skip re-reading it unless outside preflight is ready/unverified/failed, report only net-new findings under `EDGE-CASE AUDIT (inline):`, skip `EDGE-CASE AUDIT SYNTHESIS` in single-source inline mode, and prevent appending a duplicate unstarted `unavailable` log row after an inline `in-host` finish row.
+- **Step 2 checklist routing:** Route Step 1.4's `single-pass-inline` path explicitly through Step 2 (`checklist.md`) before Step 3 (diff) and Step 4 (review).
+
+- Add a pure deterministic review-convergence evaluator with 30-vector parity tests and unconditional fail-open read-only shadow telemetry in `gstack-review-dispatch` (strictly observational with explicit observation-completeness tracking; zero changes to existing review gate decisions).
+
+- **Detect-only pre-admission conflict and dependency-drift probing.** Added `crew/lib/ship-queue-preadmit.ts` and `crew/bin/gstack-ship-preadmit` to run zero-mutation `git merge-tree` conflict detection (Git >= 2.38, conservative bare-sandbox defaults without repo `.gitattributes` merge drivers), immutable-tree dependency-drift checks, and batch-wide local base/head ref revalidation without fetching, modifying the checkout, or running untrusted verification commands in-host.
+
+### Fixed
+- **Aside private-CDP compatibility**: Newer Aside releases reject `page._sendToTarget(...)` with `Browser protocol methods are private.`, breaking console-error capture, responsive screenshots, dark-mode checks, and site design measurement. Skill scripts now combine `pg.console.logs()` with commit-time `error` and `unhandledrejection` listeners, resize viewports with `pg.setViewportSize`, drive hover probes with `pg.mouse.move`, and emulate dark mode with `pg.emulateMedia`, while pointing touch and true mobile emulation to the fallback browser.
+- **Renderer and design-measure fallback**: `lib/aside-render.ts` and `lib/design-measure-site.ts` now recognize `Browser protocol methods are private` as an unavailable Aside bridge and fall back to gstack's headless browser under `--engine auto`, while surfacing clear `--engine browse` retry guidance when `--engine aside` is explicitly selected.
+
+- **Clean headed `browse disconnect` shutdown (#5422, reported by @exGeni):** Defer server `shutdown()` on `disconnect` until after the HTTP 200 acknowledgement flushes (matching `stop` and `restart`), and have the CLI poll for daemon process exit, state-file removal, and headed Chromium profile lock release before returning (with automatic force-cleanup fallback if the daemon is unreachable or fails to exit in time). This fixes `browse disconnect` always printing `Disconnected (server was unresponsive — force cleaned).` and prevents an immediate `browse connect` from racing deferred shutdown.
+
+- **Profile-scoped `gstack-config` apply commands for Codex installs:** When `gstack-config set` updates `disabled_skills`, `skill_packs`, or `skill_includes`, each printed non-Claude apply command now shell-quotes paths cleanly, pins `CODEX_HOME=<profile>` and `--global` for custom global Codex profiles (or for `~/.codex` when ambient `CODEX_HOME` points elsewhere), keeps `--global` for global Codex installs served from a vendored checkout, and resolves project-local Codex installs through their verified project checkout entry so running a printed command updates only the named install.
+
+- **Hermes and external host installs under `~/.claude/skills/gstack`:** Keep the absolute install path intact when rewriting Claude paths for Hermes and other external hosts so generated skill start commands and runtime root assignments point to the real checkout instead of a missing host directory (Fixes #5386, reported by @Ruanon; rebuilt from #5482 by @RealAdhi).
+
+- **Late-indexed GitHub Actions dispatch run adoption and CI evidence fallback:** Merge trains now re-check the latest absent workflow dispatch attempt on `train status`, `train build`, and `train verdict`—verifying exact commit SHA, branch ref, `workflow_dispatch` event, bracketed nonce, repository URL, and fail-closed API error handling—so runs indexed late by GitHub are adopted without hitting the two-send limit or launching duplicate dispatches. CI run evidence (`runsForHead`) now falls back across at most five newest unfiltered workflow run pages when `?head_sha=` returns zero runs, parsing NDJSON pages, stopping early on partial pages, and preserving newer-run veto checks across page boundaries (closes #5011; thanks to @tadatrolai for #5390).
+
+- **Periodic eval harness stability:** Fixed three deterministic test-harness defects behind recurring Monday eval failures — context-skill fixtures now initialize project slug ownership through `bin/gstack-slug` before seeding checkpoints, recommendation-substance grading handles closing Markdown emphasis around choice punctuation, and the design-review focus picker handles inline `PLAN.md` openings and description-narrowed subset options.
+
+- **DevEx finding-floor harness Step 0C target calibration:** Fixed the `/plan-devex-review` finding-floor fixture actor so Step 0C time-to-first-call target menus classified as setup select the declared in-scope target option instead of sending Step 0B persona context and deadlocking before Step 0D.
+
 ## [1.111.7.0] - 2026-12-14
 
 - **Batch release-gate note reads and hydrate notes on partial clones.** `releaseRecords()` now reads note blobs in bounded `git cat-file --batch --buffer` calls with strict byte-framing, identity, type, size, order, and EOF verification instead of spawning one `git cat-file blob` process per note; `fetchNotes()` fetches note blobs without a blob filter on partial clones (`filter: blob:none`) to avoid per-blob promisor round-trips; and `verifyReleaseStampCommit()` passes normalized `changelog_fragments.dir` into `classifyRelease()`.
