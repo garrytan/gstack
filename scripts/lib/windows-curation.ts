@@ -568,6 +568,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
   {
+    file: 'test/branch-review-orphan-start-recovery.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-log, and gstack-approvals (shebangs) and symlink checks under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
     file: 'test/review-convergence-live.test.ts',
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, and gstack-config (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
