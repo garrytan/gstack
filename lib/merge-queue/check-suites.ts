@@ -95,16 +95,31 @@ export function evaluateCheckSuites(
     return { kind: 'fallback', reason: 'check_suites_empty_with_check_runs' };
   }
   const runsBySuiteId = new Map<string, Check[]>();
-  let hasLinkedSuiteIds = false;
+  let linkedCount = 0;
+  let unlinkedCount = 0;
   for (const c of checkRuns) {
-    const sid = c.checkSuite?.id;
-    if (sid && suiteIds.has(sid)) {
-      hasLinkedSuiteIds = true;
+    const sid = typeof c.checkSuite?.id === 'string' ? c.checkSuite.id.trim() : '';
+    if (sid) {
+      if (!suiteIds.has(sid)) {
+        return { kind: 'fallback', reason: 'check_run_suite_unlinked' };
+      }
+      linkedCount++;
       const list = runsBySuiteId.get(sid) ?? [];
       list.push(c);
       runsBySuiteId.set(sid, list);
+    } else {
+      unlinkedCount++;
     }
   }
+  if (linkedCount > 0 && unlinkedCount > 0) {
+    return { kind: 'fallback', reason: 'check_run_suite_mixed' };
+  }
+  const hasLinkedSuiteIds = linkedCount > 0;
+  const suitesWithRuns = nodes.filter(s => (s.checkRuns?.totalCount ?? 0) > 0).length;
+  if (!hasLinkedSuiteIds && unlinkedCount > 0 && suitesWithRuns > 1) {
+    return { kind: 'fallback', reason: 'check_run_suite_ambiguous' };
+  }
+  const totalExpectedRuns = nodes.reduce((sum, s) => sum + (s.checkRuns?.totalCount ?? 0), 0);
   const hasPendingCheckRun = checkRuns.some(c => c.status !== 'COMPLETED');
   const hasCancelledCheckRun = checkRuns.some(c => c.status === 'COMPLETED' && c.conclusion === 'CANCELLED');
 
@@ -133,9 +148,14 @@ export function evaluateCheckSuites(
     const status = s.status.toUpperCase();
     const conclusion = typeof s.conclusion === 'string' ? s.conclusion.toUpperCase() : null;
     const hasWorkflowRun = Boolean(s.workflowRun && typeof s.workflowRun === 'object');
-    const runAttempt = typeof s.workflowRun?.runAttempt === 'number' && Number.isFinite(s.workflowRun.runAttempt)
-      ? s.workflowRun.runAttempt
-      : 1;
+    let runAttempt = 1;
+    if (hasWorkflowRun) {
+      const att = s.workflowRun?.runAttempt;
+      if (typeof att !== 'number' || !Number.isSafeInteger(att) || att < 1) {
+        return { kind: 'fallback', reason: 'workflow_run_attempt_invalid' };
+      }
+      runAttempt = att;
+    }
 
     const suiteRuns = hasLinkedSuiteIds ? (runsBySuiteId.get(s.id) ?? []) : checkRuns;
     const suiteHasPending = hasLinkedSuiteIds ? suiteRuns.some(c => c.status !== 'COMPLETED') : hasPendingCheckRun;
@@ -143,7 +163,7 @@ export function evaluateCheckSuites(
       ? suiteRuns.some(c => c.status === 'COMPLETED' && c.conclusion === 'CANCELLED')
       : hasCancelledCheckRun;
 
-    if (runCount > 0 && suiteRuns.length === 0) {
+    if (runCount > 0 && (hasLinkedSuiteIds ? suiteRuns.length < runCount : checkRuns.length < totalExpectedRuns)) {
       return { kind: 'fallback', reason: hasLinkedSuiteIds ? 'suite_runs_missing_from_rollup' : 'rollup_missing_suite_runs' };
     }
     if (runAttempt > 1) return { kind: 'fallback', reason: 'workflow_rerun_needs_gate' };
@@ -176,4 +196,160 @@ export function evaluateCheckSuites(
   }
 
   return { kind: 'ok' };
+}
+
+export const isCheckPending = (c: Check) => (c.state ? ['PENDING', 'EXPECTED'].includes(c.state) : c.status !== 'COMPLETED');
+export const isCheckFailed = (c: Check) => (c.state ? !['SUCCESS', 'PENDING', 'EXPECTED'].includes(c.state) :
+  c.status === 'COMPLETED' && !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion ?? ''));
+export const isCheckSuccess = (c: Check) => (c.state ? c.state === 'SUCCESS' : c.status === 'COMPLETED' && c.conclusion === 'SUCCESS');
+const parseCheckTime = (s?: string | null) => (typeof s === 'string' && s ? Date.parse(s) : NaN);
+function checkProvider(c: Check): string {
+  if (typeof c.provider === 'string' && c.provider) return c.provider;
+  if (c.state) return c.creator?.login ?? '';
+  const wf = c.checkSuite?.workflowRun?.workflow;
+  if (wf?.id || wf?.name) return `wf:${wf.id ?? wf.name}`;
+  return c.checkSuite?.app?.id ?? c.checkSuite?.app?.slug ?? '';
+}
+type CheckStamp = { pending: boolean; time: number; secondary: number; dbId: number };
+function checkStamp(c: Check): CheckStamp | null {
+  const dbId = typeof c.databaseId === 'number' && Number.isFinite(c.databaseId) ? c.databaseId : 0;
+  if (isCheckPending(c)) {
+    const start = parseCheckTime(c.state ? (c.updatedAt ?? c.createdAt) : (c.startedAt ?? c.createdAt));
+    return { pending: true, time: Number.isFinite(start) ? start : 0, secondary: 0, dbId };
+  }
+  const primary = parseCheckTime(c.state ? (c.updatedAt ?? c.createdAt) : c.completedAt);
+  if (!Number.isFinite(primary)) return null;
+  const secondary = parseCheckTime(c.state ? c.createdAt : c.startedAt);
+  return { pending: false, time: primary, secondary: Number.isFinite(secondary) ? secondary : 0, dbId };
+}
+function compareStamp(a: CheckStamp, b: CheckStamp): number {
+  if (a.time !== b.time) return a.time > b.time ? 1 : -1;
+  if (a.secondary !== b.secondary) return a.secondary > b.secondary ? 1 : -1;
+  if (a.dbId !== b.dbId) return a.dbId > b.dbId ? 1 : -1;
+  return 0;
+}
+const checkBucketKey = (c: Check) => `${c.state ? 'status' : 'check'}:${checkProvider(c)}\0${c.name}`;
+const workflowSuiteId = (c: Check): string | null =>
+  !c.state && c.checkSuite?.workflowRun && typeof c.checkSuite.id === 'string' && c.checkSuite.id
+    ? c.checkSuite.id
+    : null;
+const isPendingOlder = (p: CheckStamp, comp: CheckStamp) =>
+  (p.time > 0 && p.time < comp.time) || (p.time === 0 && p.dbId > 0 && comp.dbId > 0 && p.dbId < comp.dbId);
+
+export function latestChecks(checks: Check[]): Check[] {
+  type Slot = { items: Check[]; stamp: CheckStamp };
+  type SuiteBucket = { items: Check[]; completed?: CheckStamp; pending?: CheckStamp };
+  type Bucket = { completed?: Slot; pending?: Slot; suites?: Map<string, SuiteBucket>; required: boolean };
+  const buckets = new Map<string, Bucket>();
+  const standalone: Check[] = [];
+  for (const c of checks) {
+    const st = checkStamp(c);
+    if (!c.name || !st) { standalone.push(c); continue; }
+    const key = checkBucketKey(c);
+    const b = buckets.get(key) ?? { required: false };
+    if (c.isRequired) b.required = true;
+    const sid = workflowSuiteId(c);
+    if (sid) {
+      const suites = b.suites ?? (b.suites = new Map<string, SuiteBucket>());
+      const sb = suites.get(sid) ?? { items: [] };
+      sb.items.push(c);
+      const sSlot = st.pending ? 'pending' : 'completed';
+      if (!sb[sSlot] || compareStamp(st, sb[sSlot]!) > 0) sb[sSlot] = st;
+      suites.set(sid, sb);
+    } else {
+      const slot = st.pending ? 'pending' : 'completed';
+      const cur = b[slot];
+      if (!cur) b[slot] = { items: [c], stamp: st };
+      else {
+        const cmp = compareStamp(st, cur.stamp);
+        if (cmp > 0) b[slot] = { items: [c], stamp: st };
+        else if (cmp === 0) cur.items.push(c);
+      }
+    }
+    buckets.set(key, b);
+  }
+  const out: Check[] = [];
+  const applyReq = (items: Check[], req: boolean) => req ? items.map(c => c.isRequired ? c : { ...c, isRequired: true }) : items;
+  const emitPair = (pending: Slot | undefined, completed: Slot | undefined, req: boolean) => {
+    if (pending && completed) {
+      if (isPendingOlder(pending.stamp, completed.stamp)) out.push(...applyReq(completed.items, req), ...applyReq(pending.items, req));
+      else out.push(...applyReq(pending.items, req));
+    } else if (pending) out.push(...applyReq(pending.items, req));
+    else if (completed) out.push(...applyReq(completed.items, req));
+  };
+  for (const b of buckets.values()) {
+    emitPair(b.pending, b.completed, b.required);
+    if (b.suites?.size) {
+      let bestComp: { ids: Set<string>; items: Check[]; stamp: CheckStamp } | undefined;
+      let bestPend: { ids: Set<string>; items: Check[]; stamp: CheckStamp } | undefined;
+      for (const [sid, sb] of b.suites) {
+        if (sb.completed) {
+          const cmp = bestComp ? compareStamp(sb.completed, bestComp.stamp) : 1;
+          if (cmp > 0) bestComp = { ids: new Set([sid]), items: [...sb.items], stamp: sb.completed };
+          else if (cmp === 0) { bestComp!.ids.add(sid); bestComp!.items.push(...sb.items); }
+        }
+        if (sb.pending) {
+          const cmp = bestPend ? compareStamp(sb.pending, bestPend.stamp) : 1;
+          if (cmp > 0) bestPend = { ids: new Set([sid]), items: [...sb.items], stamp: sb.pending };
+          else if (cmp === 0) { bestPend!.ids.add(sid); bestPend!.items.push(...sb.items); }
+        }
+      }
+      const picked: Check[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (items: Check[]) => { for (const c of items) if (!seen.has(c.id)) { seen.add(c.id); picked.push(c); } };
+      if (bestPend && bestComp) {
+        const sharesSuite = [...bestPend.ids].some(id => bestComp!.ids.has(id));
+        if (sharesSuite || isPendingOlder(bestPend.stamp, bestComp.stamp)) { pushUnique(bestComp.items); pushUnique(bestPend.items); }
+        else pushUnique(bestPend.items);
+      } else if (bestPend) pushUnique(bestPend.items);
+      else if (bestComp) pushUnique(bestComp.items);
+      out.push(...applyReq(picked, b.required));
+    }
+  }
+  return [...out, ...standalone];
+}
+function checkBuckets(c: Check): readonly string[] {
+  if (!c.state && c.conclusion === 'CANCELLED') return ['cancel', 'fail'];
+  return ['fail'];
+}
+export function supersededDroppedChecks(all: Check[], effective: Check[]): Set<string> {
+  const keptIds = new Set(effective.map(c => c.id));
+  const keptWorkflowSuites = new Map<string, Set<string>>();
+  for (const c of effective) {
+    const sid = workflowSuiteId(c);
+    if (!sid || !c.name) continue;
+    const key = checkBucketKey(c);
+    const set = keptWorkflowSuites.get(key) ?? new Set<string>();
+    set.add(sid);
+    keptWorkflowSuites.set(key, set);
+  }
+  const out = new Set<string>();
+  for (const c of all) {
+    if (keptIds.has(c.id)) continue;
+    if (!c.name || !isCheckFailed(c)) continue;
+    const sid = workflowSuiteId(c);
+    if (sid && keptWorkflowSuites.get(checkBucketKey(c))?.has(sid)) continue;
+    const link = typeof c.link === 'string' ? c.link.trim() : '';
+    if (!link) continue;
+    for (const bucket of checkBuckets(c)) out.add(`${c.name}\0${bucket}\0${link}`);
+  }
+  return out;
+}
+export function gateOnlySuperseded(lines: readonly string[], droppedKeys: ReadonlySet<string>): boolean {
+  if (!droppedKeys.size) return false;
+  let checkLines = 0;
+  for (const line of lines) {
+    if (line.startsWith('CHECK\t')) {
+      const parts = line.split('\t');
+      const name = parts[1] ?? '';
+      const bucket = parts[2] ?? '';
+      const link = (parts[4] ?? '').trim();
+      if (!name || !bucket || !link || bucket === 'pending') return false;
+      if (!droppedKeys.has(`${name}\0${bucket}\0${link}`)) return false;
+      checkLines++;
+    } else if (line.startsWith('CAUSE ') || line.startsWith('HEAD ') || line.startsWith('STDERR ')) {
+      return false;
+    }
+  }
+  return checkLines > 0;
 }

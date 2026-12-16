@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { noteName, NOTES_REF, NOTES_REMOTE_REF } from '../crew/lib/ship-queue-train-record';
 import { buildRow, locate } from '../lib/approval-record';
 import { gateDispositionRow, recordGateDisposition } from '../lib/gate-dispositions';
-import { evaluateCheckSuites } from '../lib/merge-queue/check-suites';
+import { evaluateCheckSuites, latestChecks, supersededDroppedChecks } from '../lib/merge-queue/check-suites';
 import { inventory } from '../lib/merge-queue/inventory';
 import { noteBlobSha, readyHandoffEventsAsync, repoKeysFor, resolveNotesSource } from '../lib/merge-queue/notes';
 import { Failure, GitHub, gitRaw, mapConcurrent, runConcurrentPair, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
@@ -1121,5 +1121,97 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     expect(verifyUnfetchedReceiptDepth(mkReceipt({
       review_depth: baseRd({ depth: 'platform', class: 'docs', runtime_lines: 0, reasons: ['runtime=0'], platform_review: { id: 'r1', head: B } }),
     }), B, platformOn)).toEqual([]);
+  });
+
+  test('Pass-3 blockers: same-checkSuite.id concurrent workflow jobs never collapse or reconcile as superseded, and evaluateCheckSuites fails closed on unlinked/mixed/partial/invalid-attempt suites', () => {
+    // Blocker #1a: Two concurrent live jobs in the SAME checkSuite.id ('S1') with identical display name 'build'
+    const s1Fail: Check = {
+      id: 'CR1', databaseId: 1001, name: 'build', status: 'COMPLETED', conclusion: 'FAILURE',
+      startedAt: '2026-05-01T10:00:00Z', completedAt: '2026-05-01T10:01:00Z',
+      link: 'https://github.com/o/r/actions/runs/500/job/1001', isRequired: true,
+      checkSuite: { id: 'S1', app: { slug: 'github-actions', id: 'A1' }, workflowRun: { workflow: { id: 'WF1', name: 'CI' } } },
+    };
+    const s1Pass: Check = {
+      ...s1Fail, id: 'CR2', databaseId: 1002, conclusion: 'SUCCESS', completedAt: '2026-05-01T10:02:00Z',
+      link: 'https://github.com/o/r/actions/runs/500/job/1002',
+    };
+    const effSameSuite = latestChecks([s1Fail, s1Pass]);
+    expect(effSameSuite.map(c => c.id)).toEqual(['CR1', 'CR2']);
+    expect(supersededDroppedChecks([s1Fail, s1Pass], effSameSuite).size).toBe(0);
+    // Even if an external caller dropped CR1 while keeping CR2 from S1, supersededDroppedChecks never treats same-suite CR1 as superseded
+    expect(supersededDroppedChecks([s1Fail, s1Pass], [s1Pass]).size).toBe(0);
+
+    // Blocker #1b: Same-suite pending job starting AFTER failed sibling must not hide failed sibling
+    const s1Pending: Check = {
+      ...s1Fail, id: 'CR_PEND', databaseId: 1003, status: 'IN_PROGRESS', conclusion: undefined,
+      startedAt: '2026-05-01T10:02:00Z', completedAt: undefined,
+      link: 'https://github.com/o/r/actions/runs/500/job/1003',
+    };
+    expect(latestChecks([s1Fail, s1Pending]).map(c => c.id)).toEqual(['CR1', 'CR_PEND']);
+
+    // Blocker #1c: Newer workflow run (distinct checkSuite.id 'S2') DOES legitimately supersede older suite 'S1'
+    const s2Pass: Check = {
+      ...s1Fail, id: 'CR3', databaseId: 2001, conclusion: 'SUCCESS',
+      startedAt: '2026-05-01T10:10:00Z', completedAt: '2026-05-01T10:11:00Z',
+      link: 'https://github.com/o/r/actions/runs/501/job/2001',
+      checkSuite: { id: 'S2', app: { slug: 'github-actions', id: 'A1' }, workflowRun: { workflow: { id: 'WF1', name: 'CI' } } },
+    };
+    const effNewSuite = latestChecks([s1Fail, s2Pass]);
+    expect(effNewSuite.map(c => c.id)).toEqual(['CR3']);
+    expect(supersededDroppedChecks([s1Fail, s2Pass], effNewSuite).has('build\0fail\0https://github.com/o/r/actions/runs/500/job/1001')).toBe(true);
+
+    // Blocker #2a: CheckRun whose checkSuite.id is absent from suiteIds fails closed to fallback
+    const mkRun = (id: string, sid?: string): Check => ({
+      id, name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', link: '', isRequired: true,
+      ...(sid ? { checkSuite: { id: sid, app: { slug: 'github-actions' } } } : {}),
+    });
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{ id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } }],
+    }, [mkRun('r1', 'S_OTHER')])).toEqual({ kind: 'fallback', reason: 'check_run_suite_unlinked' });
+
+    // Blocker #2b: Mixed linked and unlinked CheckRuns fail closed to fallback
+    expect(evaluateCheckSuites({
+      totalCount: 2, pageInfo: { hasNextPage: false },
+      nodes: [
+        { id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } },
+        { id: 'S2', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } },
+      ],
+    }, [mkRun('r1', 'S1'), mkRun('r2')])).toEqual({ kind: 'fallback', reason: 'check_run_suite_mixed' });
+
+    // Blocker #2c: Unlinked CheckRuns across >1 suites with runCount > 0 fail closed to fallback
+    expect(evaluateCheckSuites({
+      totalCount: 2, pageInfo: { hasNextPage: false },
+      nodes: [
+        { id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } },
+        { id: 'S2', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } },
+      ],
+    }, [mkRun('r1'), mkRun('r2')])).toEqual({ kind: 'fallback', reason: 'check_run_suite_ambiguous' });
+
+    // Blocker #2d: Partial rollup where suiteRuns.length < runCount fails closed to fallback
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{ id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 2 } }],
+    }, [mkRun('r1', 'S1')])).toEqual({ kind: 'fallback', reason: 'suite_runs_missing_from_rollup' });
+
+    // Blocker #2e: Workflow suite with missing/null/0/non-integer runAttempt fails closed to fallback
+    for (const badAttempt of [undefined, null, 0, -1, 1.5]) {
+      expect(evaluateCheckSuites({
+        totalCount: 1, pageInfo: { hasNextPage: false },
+        nodes: [{
+          id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 },
+          workflowRun: { databaseId: 1, runNumber: 1, runAttempt: badAttempt as any, workflow: { id: 'WF1', name: 'CI' } },
+        }],
+      }, [mkRun('r1', 'S1')])).toEqual({ kind: 'fallback', reason: 'workflow_run_attempt_invalid' });
+    }
+
+    // Positive control: linked suite with exact runCount match and runAttempt: 1 returns ok
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{
+        id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 2 },
+        workflowRun: { databaseId: 1, runNumber: 1, runAttempt: 1, workflow: { id: 'WF1', name: 'CI' } },
+      }],
+    }, [mkRun('r1', 'S1'), mkRun('r2', 'S1')])).toEqual({ kind: 'ok' });
   });
 });

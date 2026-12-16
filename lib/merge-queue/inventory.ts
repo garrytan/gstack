@@ -4,7 +4,8 @@ import { gateAcceptance, gateDispositions, type GateDisposition } from '../gate-
 import type { ShipReceipt } from '../headless-artifacts';
 import { bindReceipt } from '../ship-receipt';
 import { bindShippedReceipt, exceptionProblems } from '../ship-receipt-depth';
-import { evaluateCheckSuites, type CheckSuitesConnection, type CheckSuitesVerdict } from './check-suites';
+import { evaluateCheckSuites, gateOnlySuperseded, isCheckFailed, isCheckPending, isCheckSuccess, latestChecks, supersededDroppedChecks, type CheckSuitesConnection, type CheckSuitesVerdict } from './check-suites';
+export { latestChecks };
 import { repoKeysFor, resolveNotesSource, type NotesReader } from './notes';
 import { bucketClass } from '../ci-gate';
 import { digest, git, GitHub, runConcurrentPair, sha, type AuditedGateResult, type Authority, type Check, type Identity, type Pull, type Target } from './provider';
@@ -91,103 +92,7 @@ export function resolveAuthority(
   }
   return { authority: 'unknown', permission: null, source: identity.authoritySource ?? 'none' };
 }
-const isCheckPending = (c: Check) => (c.state ? ['PENDING', 'EXPECTED'].includes(c.state) : c.status !== 'COMPLETED');
-const isCheckFailed = (c: Check) => (c.state ? !['SUCCESS', 'PENDING', 'EXPECTED'].includes(c.state) :
-  c.status === 'COMPLETED' && !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion ?? ''));
-const isCheckSuccess = (c: Check) => (c.state ? c.state === 'SUCCESS' : c.status === 'COMPLETED' && c.conclusion === 'SUCCESS');
-const parseCheckTime = (s?: string | null) => (typeof s === 'string' && s ? Date.parse(s) : NaN);
-function checkProvider(c: Check): string {
-  if (typeof c.provider === 'string' && c.provider) return c.provider;
-  if (c.state) return c.creator?.login ?? '';
-  const wf = c.checkSuite?.workflowRun?.workflow;
-  if (wf?.id || wf?.name) return `wf:${wf.id ?? wf.name}`;
-  return c.checkSuite?.app?.id ?? c.checkSuite?.app?.slug ?? '';
-}
-type CheckStamp = { pending: boolean; time: number; secondary: number; dbId: number };
-function checkStamp(c: Check): CheckStamp | null {
-  const dbId = typeof c.databaseId === 'number' && Number.isFinite(c.databaseId) ? c.databaseId : 0;
-  if (isCheckPending(c)) {
-    const start = parseCheckTime(c.state ? (c.updatedAt ?? c.createdAt) : (c.startedAt ?? c.createdAt));
-    return { pending: true, time: Number.isFinite(start) ? start : 0, secondary: 0, dbId };
-  }
-  const primary = parseCheckTime(c.state ? (c.updatedAt ?? c.createdAt) : c.completedAt);
-  if (!Number.isFinite(primary)) return null;
-  const secondary = parseCheckTime(c.state ? c.createdAt : c.startedAt);
-  return { pending: false, time: primary, secondary: Number.isFinite(secondary) ? secondary : 0, dbId };
-}
-function compareStamp(a: CheckStamp, b: CheckStamp): number {
-  if (a.time !== b.time) return a.time > b.time ? 1 : -1;
-  if (a.secondary !== b.secondary) return a.secondary > b.secondary ? 1 : -1;
-  if (a.dbId !== b.dbId) return a.dbId > b.dbId ? 1 : -1;
-  return 0;
-}
-export function latestChecks(checks: Check[]): Check[] {
-  type Bucket = { completed?: { items: Check[]; stamp: CheckStamp }; pending?: { items: Check[]; stamp: CheckStamp }; required: boolean };
-  const buckets = new Map<string, Bucket>();
-  const standalone: Check[] = [];
-  for (const c of checks) {
-    const st = checkStamp(c);
-    if (!c.name || !st) { standalone.push(c); continue; }
-    const key = `${c.state ? 'status' : 'check'}:${checkProvider(c)}\0${c.name}`;
-    const b = buckets.get(key) ?? { required: false };
-    if (c.isRequired) b.required = true;
-    const slot = st.pending ? 'pending' : 'completed';
-    const cur = b[slot];
-    if (!cur) b[slot] = { items: [c], stamp: st };
-    else {
-      const cmp = compareStamp(st, cur.stamp);
-      if (cmp > 0) b[slot] = { items: [c], stamp: st };
-      else if (cmp === 0) cur.items.push(c);
-    }
-    buckets.set(key, b);
-  }
-  const out: Check[] = [];
-  const applyReq = (items: Check[], req: boolean) => req ? items.map(c => c.isRequired ? c : { ...c, isRequired: true }) : items;
-  for (const b of buckets.values()) {
-    if (b.pending && b.completed) {
-      const p = b.pending.stamp, comp = b.completed.stamp;
-      const pendingIsOlder = (p.time > 0 && p.time < comp.time) || (p.time === 0 && p.dbId > 0 && comp.dbId > 0 && p.dbId < comp.dbId);
-      if (pendingIsOlder) out.push(...applyReq(b.completed.items, b.required), ...applyReq(b.pending.items, b.required));
-      else out.push(...applyReq(b.pending.items, b.required));
-    } else if (b.pending) out.push(...applyReq(b.pending.items, b.required));
-    else if (b.completed) out.push(...applyReq(b.completed.items, b.required));
-  }
-  return [...out, ...standalone];
-}
-function checkBuckets(c: Check): readonly string[] {
-  if (!c.state && c.conclusion === 'CANCELLED') return ['cancel', 'fail'];
-  return ['fail'];
-}
-function supersededDroppedChecks(all: Check[], effective: Check[]): Set<string> {
-  const keptIds = new Set(effective.map(c => c.id));
-  const out = new Set<string>();
-  for (const c of all) {
-    if (keptIds.has(c.id)) continue;
-    if (!c.name || !isCheckFailed(c)) continue;
-    const link = typeof c.link === 'string' ? c.link.trim() : '';
-    if (!link) continue;
-    for (const bucket of checkBuckets(c)) out.add(`${c.name}\0${bucket}\0${link}`);
-  }
-  return out;
-}
-function gateOnlySuperseded(lines: readonly string[], droppedKeys: ReadonlySet<string>): boolean {
-  if (!droppedKeys.size) return false;
-  let checkLines = 0;
-  for (const line of lines) {
-    if (line.startsWith('CHECK\t')) {
-      const parts = line.split('\t');
-      const name = parts[1] ?? '';
-      const bucket = parts[2] ?? '';
-      const link = (parts[4] ?? '').trim();
-      if (!name || !bucket || !link || bucket === 'pending') return false;
-      if (!droppedKeys.has(`${name}\0${bucket}\0${link}`)) return false;
-      checkLines++;
-    } else if (line.startsWith('CAUSE ') || line.startsWith('HEAD ') || line.startsWith('STDERR ')) {
-      return false;
-    }
-  }
-  return checkLines > 0;
-}
+
 export function evaluateChecks(req: ReturnType<typeof requirements>, checks: Check[]) {
   const effective = latestChecks(checks);
   const missing: string[] = [];
