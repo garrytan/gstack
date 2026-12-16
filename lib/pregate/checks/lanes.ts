@@ -192,7 +192,7 @@ function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv, is
   if (!tool) return null;
   const pm = packageManager(repoRoot, dir);
   const bin = pm === 'npm' ? 'npx' : pm;
-  if (!onPath(bin, env, isolation, hostEnv)) return { missing: bin };
+  if (!onPath(bin, env, isolation, hostEnv, path.join(repoRoot, dir))) return { missing: bin };
   return { runner: `${PM_EXEC[pm]} ${tool} {files}` };
 }
 
@@ -305,7 +305,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
   for (const [root, list] of [...playwright].sort(([a], [b]) => a.localeCompare(b))) {
     const pm = packageManager(ctx.repoRoot, root);
     const bin = pm === 'npm' ? 'npx' : pm;
-    if (onPath(bin, probeEnv, ctx.isolation, ctx.env)) groups.push({ runner: `${PM_EXEC[pm]} playwright test --reporter=list {files}`, cwd: root, files: list });
+    if (onPath(bin, probeEnv, ctx.isolation, ctx.env, path.join(ctx.repoRoot, root))) groups.push({ runner: `${PM_EXEC[pm]} playwright test --reporter=list {files}`, cwd: root, files: list });
     else { missing.add(bin); unclaimed.push(...list.map(f => (root ? `${root}/${f}` : f))); }
   }
   return { groups, unclaimed: [...unclaimed, ...noPubspec], missing: [...missing].sort(), noPubspec };

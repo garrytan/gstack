@@ -59,7 +59,10 @@ function writeJournal(file: string, j: Journal): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-interface ShellToken { value: string; quoted: boolean; assignKey?: string; assignVal?: string }
+interface ShellToken { value: string; quoted: boolean; assignKey?: string; assignVal?: string; redir?: boolean; redirNeedsArg?: boolean }
+
+const COMPOUND_PREFIXES = new Set(['{', '}', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', 'command', 'builtin', 'exec']);
+const ENV_ARG_FLAGS = new Set(['-C', '--chdir', '-S', '--split-string']);
 
 function splitSimpleShellCommands(cmd: string): ShellToken[][] {
   const commands: ShellToken[][] = [];
@@ -88,11 +91,27 @@ function splitSimpleShellCommands(cmd: string): ShellToken[][] {
       if (ch === '\\' && i + 1 < cmd.length && '"\\$`\n'.includes(cmd[i + 1]!)) { if (cmd[i + 1] !== '\n') buf += cmd[i + 1]; i++; continue; }
       buf += ch; continue;
     }
-    if (ch === '\\' && i + 1 < cmd.length) { hasTok = true; quoted = true; if (cmd[i + 1] !== '\n') buf += cmd[i + 1]; i++; continue; }
+    if (ch === '\\' && i + 1 < cmd.length) {
+      if (cmd[i + 1] === '\n') { i++; continue; }
+      hasTok = true; quoted = true; buf += cmd[i + 1]; i++; continue;
+    }
     if (ch === "'") { hasTok = true; quoted = true; quote = 'single'; continue; }
     if (ch === '"') { hasTok = true; quoted = true; quote = 'double'; continue; }
     if (ch === '#' && !hasTok) { while (i < cmd.length && cmd[i] !== '\n') i++; flushCmd(); continue; }
     if (ch === ' ' || ch === '\t' || ch === '\r') { flushTok(); continue; }
+    if (ch === '>' || ch === '<' || (ch === '&' && cmd[i + 1] === '>')) {
+      const fdPrefix = hasTok && !quoted && /^\d+$/.test(buf) ? buf : '';
+      if (fdPrefix) { buf = ''; hasTok = false; assignKey = undefined; } else flushTok();
+      let op = ch;
+      const next = cmd[i + 1];
+      if (ch === '&' && next === '>') { op = '&>'; i++; if (cmd[i + 1] === '>') { op = '&>>'; i++; } }
+      else if ((ch === '>' && (next === '>' || next === '&' || next === '|')) || (ch === '<' && (next === '<' || next === '&' || next === '>'))) {
+        op += next; i++;
+        if (op === '<<' && cmd[i + 1] === '-') { op = '<<-'; i++; }
+      }
+      current.push({ value: fdPrefix + op, quoted: false, redir: true, redirNeedsArg: true });
+      continue;
+    }
     if (';&|()\n'.includes(ch)) {
       flushCmd();
       if ((ch === '&' || ch === '|') && cmd[i + 1] === ch) i++;
@@ -116,13 +135,21 @@ function resolveCommandIsolation(cmd: string, env: NodeJS.ProcessEnv): { ok: tru
     if (v === '1') return { valid: true, on: true };
     return { valid: false, on: false };
   };
-  for (const tokens of commands) {
+  for (const rawTokens of commands) {
+    const tokens: ShellToken[] = [];
+    for (let k = 0; k < rawTokens.length; k++) {
+      const t = rawTokens[k]!;
+      if (t.redir) { if (t.redirNeedsArg && k + 1 < rawTokens.length) k++; continue; }
+      tokens.push(t);
+    }
     if (!tokens.length) continue;
     let idx = 0;
+    while (idx < tokens.length && !tokens[idx]!.quoted && COMPOUND_PREFIXES.has(tokens[idx]!.value)) idx++;
+    if (idx >= tokens.length) continue;
     let perCmdVal: string | undefined;
     let hasPerCmd = false;
-    if (!tokens[0]!.quoted && tokens[0]!.value === 'export') {
-      for (let j = 1; j < tokens.length; j++) {
+    if (!tokens[idx]!.quoted && tokens[idx]!.value === 'export') {
+      for (let j = idx + 1; j < tokens.length; j++) {
         if (tokens[j]!.assignKey === ISOLATION_ENV_VAR) {
           const c = checkVal(tokens[j]!.assignVal);
           if (!c.valid) return { ok: false };
@@ -131,8 +158,8 @@ function resolveCommandIsolation(cmd: string, env: NodeJS.ProcessEnv): { ok: tru
       }
       continue;
     }
-    if (!tokens[0]!.quoted && tokens[0]!.value === 'unset') {
-      if (tokens.slice(1).some(t => t.value === ISOLATION_ENV_VAR)) exportedVal = undefined;
+    if (!tokens[idx]!.quoted && tokens[idx]!.value === 'unset') {
+      if (tokens.slice(idx + 1).some(t => t.value === ISOLATION_ENV_VAR)) exportedVal = undefined;
       continue;
     }
     while (idx < tokens.length && tokens[idx]!.assignKey) {
@@ -145,7 +172,10 @@ function resolveCommandIsolation(cmd: string, env: NodeJS.ProcessEnv): { ok: tru
         const t = tokens[idx]!;
         if (t.assignKey) { if (t.assignKey === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = t.assignVal; } idx++; continue; }
         if (!t.quoted && (t.value === '-u' || t.value === '--unset')) { if (tokens[idx + 1]?.value === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = undefined; } idx += 2; continue; }
-        if (!t.quoted && (t.value === '-i' || t.value === '-')) { hasPerCmd = true; perCmdVal = undefined; idx++; continue; }
+        if (!t.quoted && t.value.startsWith('--unset=')) { if (t.value.slice('--unset='.length) === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = undefined; } idx++; continue; }
+        if (!t.quoted && t.value.startsWith('-u') && t.value.length > 2) { if (t.value.slice(2) === ISOLATION_ENV_VAR) { hasPerCmd = true; perCmdVal = undefined; } idx++; continue; }
+        if (!t.quoted && ENV_ARG_FLAGS.has(t.value)) { idx += 2; continue; }
+        if (!t.quoted && (t.value === '-i' || t.value === '-' || t.value === '--ignore-environment')) { hasPerCmd = true; perCmdVal = undefined; idx++; continue; }
         if (!t.quoted && t.value.startsWith('-') && t.value !== '--') { idx++; continue; }
         if (!t.quoted && t.value === '--') { idx++; break; }
         break;
@@ -155,7 +185,7 @@ function resolveCommandIsolation(cmd: string, env: NodeJS.ProcessEnv): { ok: tru
     const eff = hasPerCmd ? perCmdVal : exportedVal;
     const c = checkVal(eff);
     if (!c.valid) return { ok: false };
-    const cliFlag = tokens.slice(idx).some(t => !t.quoted && t.value === '--isolate-tests');
+    const cliFlag = tokens.slice(idx).some(t => t.value === '--isolate-tests');
     if (cliFlag || c.on) anyIsolated = true;
   }
   if (!sawExec) {

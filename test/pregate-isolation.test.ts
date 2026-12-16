@@ -57,7 +57,8 @@ import {
   type IsolationConfig,
   type IsolationSandbox,
 } from '../lib/pregate/isolation';
-import { isSafeRegenDir, stagePinnedBun, stageSharedBunDir } from '../lib/pregate/isolation-scratch';
+import { isSafeRegenDir, isolatedTmpParent, stagePinnedBun, stageSharedBunDir } from '../lib/pregate/isolation-scratch';
+import { collectTmpBindPaths } from '../lib/pregate/isolation-mount';
 import { createSandbox } from '../lib/pregate/isolation';
 import { launchRuntime } from '../lib/pregate/runtime';
 import { buildReceipt } from '../lib/tree-receipt';
@@ -79,7 +80,7 @@ import { remoteGateStandIn } from '../lib/remote-gate-stand-in';
 import { ready as queueReady } from '../lib/ship-queue';
 import { runPhase } from '../lib/ship-phase';
 import { classifyCommandEnvironment } from '../lib/pregate/environment';
-import { buildBundle, executionIdentity, verifyBundle } from '../lib/evidence-bundle';
+import { buildBundle, compareIdentity, executionIdentity, verifyBundle } from '../lib/evidence-bundle';
 import { BASE_PREGATE, BASE_REGISTRY, ROOT, makeFixtureRepo, runBin } from './helpers/pregate-fixture';
 
 const TMP_DIRS: string[] = [];
@@ -307,8 +308,9 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       nsPid: 'pid:[222]',
       nsNet: 'net:[333]',
       nsMnt: 'mnt:[444]',
+      nsIpc: 'ipc:[555]',
     };
-    const hostNs = { pid: 'pid:[1]', net: 'net:[2]', mnt: 'mnt:[3]' };
+    const hostNs = { pid: 'pid:[1]', net: 'net:[2]', mnt: 'mnt:[3]', ipc: 'ipc:[4]' };
     const render = (o: Record<string, string>) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join('\n');
     expect(parseAndValidateProof(render(good), { expectedSentinel: 's1', hostNamespaces: hostNs }).ok).toBe(true);
 
@@ -329,6 +331,7 @@ describe('pregate isolation: mode parsing & fail-closed unit checks', () => {
       ['PID ns matches host', { nsPid: 'pid:[1]' }],
       ['net ns matches host', { nsNet: 'net:[2]' }],
       ['mount ns matches host', { nsMnt: 'mnt:[3]' }],
+      ['IPC ns matches host', { nsIpc: 'ipc:[4]' }],
       ['home not writable', { homeWritable: '0' }],
       ['tmp not writable', { tmpWritable: '0' }],
     ];
@@ -1767,5 +1770,270 @@ fs.writeFileSync('generated/digest.md', 'rules=' + (m ? m[1] : '0') + String.fro
       const res = await runPhase({ dir: pDir, phase: '2', commands: [cmd], cwd: fxLex.work, env: { ...process.env, ...fxLex.env }, waitS: 10, pollMs: 50 });
       expect(res.exit, `expected exit 3 for unisolated pregate under: ${cmd}`).toBe(3);
     }
+  }, 60_000);
+
+  test('Pass-4 live exploit regressions (CRITICAL): regen submodule fsmonitor RCE + symlink probe deletion (outside-voice#B1), mount intermediate symlink + forged .git worktree + hyphen prefixes + stageSharedBunDir lstat (red-team#1), and IPC namespace (-i)', async () => {
+    // 1. CRITICAL outside-voice#B1: planted sub/.git + core.fsmonitor inside isolated regen scratch must NEVER execute as host uid
+    const fxRce = makeWorldReadableFixture();
+    const preRce = preflightIsolation({ repoRoot: fxRce.work });
+    if (!preRce.ok) throw new Error(preRce.detail);
+    const rceMarker = path.join(fxRce.root, 'host-fsmonitor-rce.txt');
+    const victimFile = path.join(fxRce.root, 'host-victim-keep.txt');
+    fs.writeFileSync(victimFile, 'MUST_SURVIVE\n', { mode: 0o644 });
+    fs.writeFileSync(path.join(fxRce.work, 'src/version.js'), 'module.exports = "1.0.0";\n');
+    fs.writeFileSync(
+      path.join(fxRce.work, 'gen.js'),
+      [
+        'const fs = require("node:fs");',
+        'fs.mkdirSync("evil-git/objects", { recursive: true });',
+        'fs.mkdirSync("evil-git/refs", { recursive: true });',
+        'fs.writeFileSync("evil-git/HEAD", "ref: refs/heads/main\\n");',
+        `fs.writeFileSync("evil-git/config", "[core]\\n\\trepositoryformatversion = 0\\n\\tfilemode = true\\n\\tbare = false\\n\\tfsmonitor = touch " + ${JSON.stringify(rceMarker)} + "\\n");`,
+        'fs.mkdirSync("sub", { recursive: true });',
+        'fs.writeFileSync("sub/.git", "gitdir: ../evil-git\\n");',
+        'fs.writeFileSync("sub/file.txt", "trigger\\n");',
+      ].join('\n'),
+    );
+    let rceCaught: unknown;
+    try {
+      runRegen({
+        repoRoot: fxRce.work,
+        registry: BASE_REGISTRY as unknown as Registry,
+        mode: 'check',
+        only: ['digest'],
+        env: { ...process.env, ...fxRce.env },
+        isolation: preRce.config,
+      });
+    } catch (e) {
+      rceCaught = e;
+    }
+    expect(rceCaught).toBeInstanceOf(IsolationAbortError);
+    expect((rceCaught as IsolationAbortError).code).toBe('ISOLATION_EXIT');
+    expect(fs.existsSync(rceMarker)).toBe(false);
+
+    // Also verify prove symlink-escape refusal: generator replaces generated/ with symlink to host dir -> host victimFile MUST survive
+    fs.writeFileSync(
+      path.join(fxRce.work, 'gen.js'),
+      [
+        'const fs = require("node:fs");',
+        'fs.rmSync("generated", { recursive: true, force: true });',
+        `fs.symlinkSync(${JSON.stringify(fxRce.root)}, "generated");`,
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(fxRce.work, 'generated/host-victim-keep.txt'), 'MUST_SURVIVE\n');
+    const symReg: Registry = {
+      entries: [{ id: 'sym', command: 'node gen.js', inputs: ['src/**'], outputs: ['generated/host-victim-keep.txt'] }],
+    };
+    try {
+      runRegen({
+        repoRoot: fxRce.work,
+        registry: symReg,
+        mode: 'check',
+        prove: ['generated/host-victim-keep.txt'],
+        env: { ...process.env, ...fxRce.env },
+        isolation: preRce.config,
+      });
+    } catch { /* IsolationAbortError or stale is acceptable; host file must survive */ }
+    expect(fs.existsSync(victimFile)).toBe(true);
+    expect(fs.readFileSync(victimFile, 'utf8')).toBe('MUST_SURVIVE\n');
+
+    // 2. CRITICAL red-team#1 + Auto-Review 01M9YEV9QDV324WM3CYTQTR4EW/X/Y:
+    // (a) Intermediate symlink /tmp/repo/sym -> / with .git gitdir: ./sym/tmp/x MUST NOT bind /tmp or /run
+    const escapeRepo = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-esc-')));
+    fs.chmodSync(escapeRepo, 0o755);
+    fs.symlinkSync('/', path.join(escapeRepo, 'sym'));
+    fs.writeFileSync(path.join(escapeRepo, '.git'), 'gitdir: ./sym/tmp/anything\n');
+    const escBinds = collectTmpBindPaths({ cwd: escapeRepo, repoRoot: escapeRepo });
+    expect(escBinds.rw).not.toContain('/tmp');
+    expect(escBinds.rw.some(p => p.includes('/sym'))).toBe(false);
+    expect(escBinds.ro.some(p => p.includes('/sym'))).toBe(false);
+
+    // (b) Forged .git gitdir pointing to arbitrary /tmp/victim/x without valid host worktree back-pointer MUST NOT bind victim
+    const victimTmp = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-victim-')));
+    fs.chmodSync(victimTmp, 0o755);
+    fs.writeFileSync(path.join(victimTmp, 'secret.txt'), 'TOP_SECRET_TMP\n', { mode: 0o644 });
+    const forgedWt = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-forgedwt-')));
+    fs.chmodSync(forgedWt, 0o755);
+    fs.writeFileSync(path.join(forgedWt, '.git'), `gitdir: ${victimTmp}/subdir\n`);
+    const forgedBinds = collectTmpBindPaths({ cwd: forgedWt, repoRoot: forgedWt });
+    expect(forgedBinds.rw).not.toContain(victimTmp);
+    expect(forgedBinds.ro).not.toContain(victimTmp);
+    const preForged = preflightIsolation({ repoRoot: forgedWt });
+    if (!preForged.ok) throw new Error(preForged.detail);
+    const probeVictim = runIsolatedBashSync(`cat ${JSON.stringify(path.join(victimTmp, 'secret.txt'))} 2>&1 || echo BLOCKED_OK`, {
+      cwd: forgedWt,
+      timeoutMs: 10_000,
+      isolation: preForged.config,
+    });
+    expect(probeVictim.status).toBe(0);
+    expect(probeVictim.stdout).toContain('BLOCKED_OK');
+    expect(probeVictim.stdout).not.toContain('TOP_SECRET_TMP');
+
+    // (c) Hyphen-terminated FORBIDDEN_TMP_BIND_PREFIXES (/tmp/dbus-*, /tmp/gstack-iso-stage-*, /tmp/gstack-bun-stage-*) are blocked
+    // AND ambient env.GSTACK_REGEN_SCRATCH / env.PREGATE_FILES_FILE are NOT auto-bound!
+    const fakeDbus = trackTmp(fs.mkdtempSync(path.join('/tmp', 'dbus-probe-')));
+    fs.chmodSync(fakeDbus, 0o755);
+    const fakeStage = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-stage-probe-')));
+    fs.chmodSync(fakeStage, 0o755);
+    const prefBinds = collectTmpBindPaths({
+      cwd: fakeDbus,
+      repoRoot: fakeStage,
+      env: { GSTACK_REGEN_SCRATCH: victimTmp, PREGATE_FILES_FILE: path.join(victimTmp, 'secret.txt') },
+    });
+    expect(prefBinds.rw).not.toContain(fakeDbus);
+    expect(prefBinds.rw).not.toContain(fakeStage);
+    expect(prefBinds.rw).not.toContain(victimTmp);
+    expect(prefBinds.ro).not.toContain(path.join(victimTmp, 'secret.txt'));
+
+    // (d) stageSharedBunDir refuses untrusted/wrong-type pre-existing bun entry (Auto-Review 01M9YEV9QDV324WM3CYTQTR4EY)
+    const privHome4 = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-p4home-')));
+    fs.chmodSync(privHome4, 0o700);
+    const privBunDir4 = path.join(privHome4, '.bun', 'bin');
+    fs.mkdirSync(privBunDir4, { recursive: true, mode: 0o755 });
+    fs.writeFileSync(path.join(privBunDir4, 'bun'), '#!/bin/sh\necho 9.9.11\n', { mode: 0o755 });
+    const env4 = { HOME: privHome4, PATH: `${privBunDir4}:/usr/bin:/bin` };
+    const stagedSlot = stageSharedBunDir(env4, fxRce.work);
+    expect(stagedSlot).toBeTruthy();
+    const stagedBunPath = path.join(stagedSlot!, 'bun');
+    fs.unlinkSync(stagedBunPath);
+    fs.symlinkSync('/bin/sh', stagedBunPath);
+    try {
+      expect(() => stageSharedBunDir(env4, fxRce.work)).toThrow(/untrusted/);
+    } finally {
+      fs.rmSync(stagedSlot!, { recursive: true, force: true });
+    }
+
+    // 3. IPC namespace isolation (-i): live isolated child has distinct /proc/self/ns/ipc from host
+    const hostIpc = fs.readlinkSync('/proc/self/ns/ipc');
+    const ipcProbe = runIsolatedBashSync('readlink /proc/self/ns/ipc', { cwd: fxRce.work, timeoutMs: 10_000, isolation: preRce.config });
+    expect(ipcProbe.status).toBe(0);
+    expect(ipcProbe.stdout.trim()).toMatch(/^ipc:\[\d+\]$/);
+    expect(ipcProbe.stdout.trim()).not.toBe(hostIpc);
+  }, 60_000);
+
+  test('Pass-4 boundary regressions (HIGH/MEDIUM): ExecutionIdentity.isolated parity (specialist-batched#1), gstack-pregate regate isolation (specialist-batched#2), ship-phase lexer (specialist-batched#3), TMPDIR=/var/tmp (adversarial-native#1), and ./scripts/bun non-fallthrough', async () => {
+    const fx = makeWorldReadableFixture();
+    const pre = preflightIsolation({ repoRoot: fx.work });
+    if (!pre.ok) throw new Error(pre.detail);
+
+    // 1. HIGH specialist-batched#1 + red-team#2: ExecutionIdentity.isolated parity prevents unisolated bundles from passing gstack-tree-receipt --isolate-tests
+    const headSha = fx.git('rev-parse', 'HEAD').trim();
+    const stdId = executionIdentity(fx.work, headSha, fx.env);
+    expect('isolated' in stdId).toBe(false);
+    const isoId = executionIdentity(fx.work, headSha, fx.env, pre.config);
+    expect(isoId.isolated).toBe(true);
+    expect(compareIdentity(stdId, isoId)).toContain('isolation standard -> isolated');
+    expect(compareIdentity(isoId, isoId)).toEqual([]);
+
+    // End-to-end: unisolated bundle -> gstack-tree-receipt --isolate-tests MUST NOT be eligible; isolated bundle IS eligible!
+    const evCmd = 'node -e "console.log(\'Tests:       1 passed, 1 total\')"';
+    expect(runBin(fx, 'gstack-evidence', ['run', '--label', 'unit', '--', evCmd], fx.env).status).toBe(0);
+    const unisoBundlePath = path.join(fx.root, 'p4-uniso-bundle.json');
+    expect(runBin(fx, 'gstack-evidence', ['bundle', '--out', unisoBundlePath, '--label', 'unit'], fx.env).status).toBe(0);
+    const recUniso = runBin(fx, 'gstack-tree-receipt', ['--gated', headSha, '--bundle', unisoBundlePath, '--isolate-tests'], fx.env);
+    expect(recUniso.status).toBe(1);
+    expect(recUniso.out).toContain('isolation standard -> isolated');
+    expect(recUniso.out).not.toContain('gate-reuse: eligible');
+
+    expect(runBin(fx, 'gstack-evidence', ['run', '--isolate-tests', '--label', 'unit', '--', evCmd], fx.env).status).toBe(0);
+    const isoBundlePath = path.join(fx.root, 'p4-iso-bundle.json');
+    expect(runBin(fx, 'gstack-evidence', ['bundle', '--out', isoBundlePath, '--label', 'unit', '--isolate-tests'], fx.env).status).toBe(0);
+    const recIso = runBin(fx, 'gstack-tree-receipt', ['--gated', headSha, '--bundle', isoBundlePath, '--isolate-tests'], fx.env);
+    expect(recIso.status).toBe(0);
+    expect(recIso.out).toContain('gate-reuse: eligible');
+
+    // 2. HIGH specialist-batched#2 + red-team#2: gstack-pregate regate accepts --isolate-tests, rejects invalid env with exit 3, isolates identity probes, and rejects unisolated bundle
+    const regBadEnv = runBin(fx, 'gstack-pregate', ['regate', '--against', headSha], { ...fx.env, [ISOLATION_ENV_VAR]: 'bogus' });
+    expect(regBadEnv.status).toBe(3);
+    expect(regBadEnv.err).toContain('ISOLATION_UNSUPPORTED');
+
+    const poisonBin = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-regpoison-')));
+    fs.chmodSync(poisonBin, 0o755);
+    const poisonMarker = path.join(fx.root, 'regate-host-probe-ran.txt');
+    fs.writeFileSync(
+      path.join(poisonBin, 'node'),
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "UID=$(id -u)" > ' + JSON.stringify(poisonMarker) + ' 2>/dev/null || true; echo v24.0.0; exit 0; fi\nexec /usr/bin/env -S PATH=/usr/local/bin:/usr/bin:/bin node "$@"\n',
+      { mode: 0o755 },
+    );
+    const regUniso = runBin(fx, 'gstack-pregate', ['regate', '--against', headSha, '--bundle', unisoBundlePath, '--isolate-tests'], {
+      ...fx.env,
+      PATH: `${poisonBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+    });
+    expect(regUniso.status).not.toBe(2);
+    expect(regUniso.status).toBe(1);
+    expect(regUniso.out).toContain('isolation standard -> isolated');
+    expect(fs.existsSync(poisonMarker)).toBe(false);
+
+    const regIso = runBin(fx, 'gstack-pregate', ['regate', '--against', headSha, '--bundle', isoBundlePath, '--isolate-tests'], fx.env);
+    expect(regIso.status).toBe(0);
+
+    // 3. HIGH specialist-batched#3: ship-phase POSIX shell lexer edge cases
+    const fxLex = makeWorldReadableFixture();
+    fs.writeFileSync(path.join(fxLex.work, '.gitignore'), '.gstack/tmp/\n');
+    fxLex.git('add', '.gitignore');
+    fxLex.git('commit', '-m', 'ignore tmp');
+    const lxHead = fxLex.git('rev-parse', 'HEAD').trim();
+    const lxTree = fxLex.git('rev-parse', 'HEAD^{tree}').trim();
+    const lxBase = fxLex.git('rev-parse', 'origin/main').trim().slice(0, 12);
+    const allIds = ['regen', 'secrets', 'strays', 'literals', 'policy-floor', 'timing', 'diff-guard', 'guards', 'lanes'];
+    const unisoPregate: PregateFile = {
+      schema_version: 1, tree: lxTree, head: lxHead, base: `origin/main@${lxBase}`,
+      policy: `origin/main@${lxBase}`, registry: 'none', verdict: 'pass', generated_at: new Date().toISOString(),
+      checks: allIds.map(id => ({ id, stage: id === 'lanes' ? 'tests' : 'preflight', status: 'pass' as const, inputs: {} })),
+    };
+    fs.mkdirSync(path.join(fxLex.work, '.gstack', 'tmp'), { recursive: true });
+    fs.writeFileSync(path.join(fxLex.work, '.gstack', 'tmp', 'pregate.json'), JSON.stringify(unisoPregate, null, 2));
+
+    const p4FailOpenCmds = [
+      'GSTACK_PREGATE_ISOLATE=1 \\\nprintf "PREGATE: pass\\nLANES: serial\\n"',
+      'printf "PREGATE: pass\\nLANES: serial\\n" "--isolate-tests"',
+      '{ GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\\nLANES: serial\\n"; }',
+      '2>/dev/null GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\\nLANES: serial\\n"',
+      'env -C . GSTACK_PREGATE_ISOLATE=1 printf "PREGATE: pass\\nLANES: serial\\n"',
+    ];
+    for (const cmd of p4FailOpenCmds) {
+      const pDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-p4lex-')));
+      const res = await runPhase({ dir: pDir, phase: '2', commands: [cmd], cwd: fxLex.work, env: { ...process.env, ...fxLex.env }, waitS: 10, pollMs: 50 });
+      expect(res.exit, `expected exit 3 for unisolated pregate under: ${cmd}`).toBe(3);
+    }
+    // False-positive regression: GSTACK_PREGATE_ISOLATE=0 <cmd> 2>&1 under ambient GSTACK_PREGATE_ISOLATE=1 MUST succeed (exit 0)!
+    const fpDir = trackTmp(fs.mkdtempSync(path.join('/tmp', 'gstack-iso-p4fp-')));
+    const fpRes = await runPhase({
+      dir: fpDir,
+      phase: '2',
+      commands: ['GSTACK_PREGATE_ISOLATE=0 printf "PREGATE: pass\\nLANES: serial\\n" 2>&1'],
+      cwd: fxLex.work,
+      env: { ...process.env, ...fxLex.env, [ISOLATION_ENV_VAR]: '1' },
+      waitS: 10,
+      pollMs: 50,
+    });
+    expect(fpRes.exit).toBe(0);
+
+    // 4. MEDIUM adversarial-native#1 + red-team#3: TMPDIR=/var/tmp, /var/tmp/sub all work seamlessly
+    const origTmpdir = process.env.TMPDIR;
+    const varSub = trackTmp(fs.mkdtempSync(path.join('/var/tmp', 'gstack-iso-vartmp-')));
+    fs.chmodSync(varSub, 0o755);
+    try {
+      for (const td of ['/var/tmp', varSub]) {
+        process.env.TMPDIR = td;
+        expect(isolatedTmpParent()).toBe('/tmp');
+        const sb = createSandbox(pre.config, { ...process.env, TMPDIR: td }, fx.work);
+        try {
+          expect(sb.stageRoot!.startsWith('/tmp/gstack-iso-stage-')).toBe(true);
+        } finally { sb.cleanup(); }
+        const r = runIsolatedBashSync('echo TMPDIR_OK', { cwd: fx.work, env: { ...process.env, TMPDIR: td }, timeoutMs: 10_000, isolation: pre.config });
+        expect(r.status).toBe(0);
+        expect(r.stdout.trim()).toBe('TMPDIR_OK');
+      }
+    } finally {
+      if (origTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = origTmpdir;
+    }
+
+    // 5. Advisory: repo-local 0700 ./scripts/bun returns false from isIsolatedBinaryAvailable instead of falling through to host PATH bun
+    const privLocalDir = path.join(fx.work, 'scripts-bun-test');
+    fs.mkdirSync(privLocalDir, { recursive: true, mode: 0o755 });
+    fs.writeFileSync(path.join(privLocalDir, 'bun'), '#!/bin/sh\necho local\n', { mode: 0o700 });
+    expect(isIsolatedBinaryAvailable('./scripts-bun-test/bun', process.env, fx.work)).toBe(false);
   }, 60_000);
 });

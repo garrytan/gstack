@@ -652,7 +652,19 @@ export function supervise(o: SuperviseOptions): Promise<Supervised> {
       try {
         const explicitBun = path.isAbsolute(inv.cmd) && path.basename(inv.cmd) === 'bun' ? inv.cmd : undefined;
         sandbox = createSandbox(o.isolation, o.env, o.cwd, explicitBun);
-        const built = buildIsolatedArgv(inv.cmd, inv.argv, sandbox, o.env, o.isolation, { controlPipe: true, cwd: o.cwd });
+        const tmpRepoRoot = o.cwd.startsWith('/tmp/') ? (() => {
+          const myUid = process.getuid ? process.getuid() : 0;
+          let cur = path.posix.normalize(o.cwd);
+          while (cur.startsWith('/tmp/') && cur !== '/tmp') {
+            try {
+              const st = fs.lstatSync(path.join(cur, '.git'));
+              if (st.isDirectory() && !st.isSymbolicLink() && st.uid === myUid && fs.realpathSync(cur) === cur) return cur;
+            } catch { /* keep walking */ }
+            cur = path.posix.dirname(cur);
+          }
+          return undefined;
+        })() : undefined;
+        const built = buildIsolatedArgv(inv.cmd, inv.argv, sandbox, o.env, o.isolation, { controlPipe: true, cwd: o.cwd, repoRoot: tmpRepoRoot });
         spawnCmd = built.cmd;
         spawnArgv = built.argv;
         spawnEnv = built.outerEnv;

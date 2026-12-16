@@ -16,7 +16,6 @@ const MAX_SYMLINK_DEPTH = 40;
 const MAX_PIN_FILE_BYTES = 64 * 1024;
 const BUN_SHIM_MARKER = '# gstack-bun-shim';
 const SEMVER_DIR_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
-const FORBIDDEN_TMP_BIND_PREFIXES = ['/tmp/.X11-unix', '/tmp/dbus-', '/tmp/.gstack-sb', '/tmp/gstack-iso-', '/tmp/gstack-bun-stage-'] as const;
 
 /** Normalize a POSIX path and strip any trailing slash (preserving "/"). */
 export function normalizePosixPath(p: string): string {
@@ -81,8 +80,9 @@ export function isExecutableByOther(filePath: string): boolean {
   return checkOtherAccess(filePath, true);
 }
 
-/** Return a tmp parent traversable by uid 65534 (falls back to /tmp if host $TMPDIR is 0700). */
+/** Return /tmp on Linux (matching MOUNT_PREAMBLE /tmp tmpfs and /tmp/ bind prefix) or a traversable tmpdir elsewhere. */
 export function isolatedTmpParent(): string {
+  if (process.platform === 'linux') return '/tmp';
   const candidate = os.tmpdir();
   return isTraversableByOther(candidate) ? candidate : '/tmp';
 }
@@ -218,7 +218,7 @@ export function restoreHostScratchDir(
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   if (chm.status !== 0) return { dotGitTampered: true };
-  let dotGitTampered = false;
+  let dotGitTampered = hasNestedDotGit(dir);
   if (opts.origDotGit !== null) {
     const dotGitPath = path.join(dir, '.git');
     try {
@@ -239,6 +239,26 @@ export function restoreHostScratchDir(
     }
   }
   return { dotGitTampered };
+}
+
+function hasNestedDotGit(rootDir: string): boolean {
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    let entries: string[];
+    try { entries = fs.readdirSync(cur.dir); } catch { return true; }
+    for (const name of entries) {
+      if (name === '.git') {
+        if (cur.depth > 0) return true;
+        continue;
+      }
+      const full = path.join(cur.dir, name);
+      let st: fs.Stats;
+      try { st = fs.lstatSync(full); } catch { continue; }
+      if (st.isDirectory() && !st.isSymbolicLink()) stack.push({ dir: full, depth: cur.depth + 1 });
+    }
+  }
+  return false;
 }
 
 export function blockedPathPrefixes(hostEnv: NodeJS.ProcessEnv): string[] {
@@ -587,9 +607,14 @@ export function isIsolatedBinaryAvailable(
   if (bin.includes('/')) {
     const resolved = path.isAbsolute(bin) ? bin : path.resolve(cwd ?? process.cwd(), bin);
     if (path.basename(resolved) === 'bun' && fs.existsSync(resolved)) {
-      const r = resolveRealBun(hostEnv, cwd, resolved);
-      if (!r) return false;
-      return (!isBlockedPathOrReal(r.real, prefixes) && isExecutableByOther(r.real)) || isAllowedPrivateBun(r.real, hostEnv, cwd);
+      if (isGstackBunShim(resolved)) {
+        const staticReal = resolveGstackShimStatic(resolved, hostEnv, cwd);
+        if (!staticReal) return false;
+        return (!isBlockedPathOrReal(staticReal, prefixes) && isExecutableByOther(staticReal)) || isAllowedPrivateBun(staticReal, hostEnv, cwd);
+      }
+      let real: string;
+      try { real = fs.realpathSync(resolved); } catch { return false; }
+      return (!isBlockedPathOrReal(resolved, prefixes) && !isBlockedPathOrReal(real, prefixes) && isExecutableByOther(resolved)) || isAllowedPrivateBun(real, hostEnv, cwd);
     }
     return !isBlockedPathOrReal(resolved, prefixes) && isExecutableByOther(resolved);
   }
@@ -704,14 +729,29 @@ export function stageSharedBunDir(hostEnv?: NodeJS.ProcessEnv, cwd?: string, exp
     .digest('hex')
     .slice(0, 24);
   const uid = process.getuid ? process.getuid() : 0;
+  const ensureHostOwnedDir = (dirPath: string) => {
+    try { fs.mkdirSync(dirPath, { mode: 0o755 }); } catch (e: any) { if (e?.code !== 'EEXIST') throw e; }
+    const dirSt = fs.lstatSync(dirPath);
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink() || dirSt.uid !== uid) {
+      throw new Error(`refusing to use untrusted bun stage directory: ${dirPath}`);
+    }
+    fs.chmodSync(dirPath, 0o755);
+  };
   const baseDir = path.join(isolatedTmpParent(), `gstack-bun-stage-${uid}`);
   const slotDir = path.join(baseDir, key);
   const dest = path.join(slotDir, 'bun');
-  fs.mkdirSync(baseDir, { recursive: true, mode: 0o755 });
-  fs.chmodSync(baseDir, 0o755);
-  fs.mkdirSync(slotDir, { recursive: true, mode: 0o755 });
-  fs.chmodSync(slotDir, 0o755);
-  if (fs.existsSync(dest)) return slotDir;
+  ensureHostOwnedDir(baseDir);
+  ensureHostOwnedDir(slotDir);
+  try {
+    const destSt = fs.lstatSync(dest);
+    const validType = plan.copyNeeded ? (destSt.isFile() && !destSt.isSymbolicLink()) : destSt.isSymbolicLink();
+    if (destSt.uid !== uid || !validType) {
+      throw new Error(`refusing to reuse untrusted staged bun entry: ${dest}`);
+    }
+    return slotDir;
+  } catch (e: any) {
+    if (e?.code !== 'ENOENT') throw e;
+  }
   const tmpDest = path.join(slotDir, `.bun.${process.pid}.${randomBytes(4).toString('hex')}`);
   try {
     if (!plan.copyNeeded) {

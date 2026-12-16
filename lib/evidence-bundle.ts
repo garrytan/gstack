@@ -30,6 +30,8 @@ export interface ExecutionIdentity {
   /** Runtime pin files and package.json engines/packageManager, hashed. */
   runtime_pins: Record<string, string>;
   runner_image: string | null;
+  /** Present and true only when produced under opt-in Linux isolation (--isolate-tests / GSTACK_PREGATE_ISOLATE=1). */
+  isolated?: true;
 }
 export interface LaneRecord {
   label: string; command: string; cmd_sha256: string; exit: number; ts: string; duration_s?: number;
@@ -123,6 +125,7 @@ export function executionIdentity(
     runtime: { bun: bunVer, node: nodeVer, os: process.platform, arch: process.arch },
     lockfiles, ci_workflows: workflows || null, runtime_pins: pins,
     runner_image: env.GSTACK_RUNNER_IMAGE || (env.ImageOS && env.ImageVersion ? `${env.ImageOS}/${env.ImageVersion}` : null),
+    ...(isolation?.enabled ? { isolated: true as const } : {}),
   };
 }
 
@@ -136,6 +139,7 @@ export function compareIdentity(gated: ExecutionIdentity, current: ExecutionIden
   const pinKeys = new Set([...Object.keys(gated.runtime_pins), ...Object.keys(current.runtime_pins)]);
   for (const k of pinKeys) if (gated.runtime_pins[k] !== current.runtime_pins[k]) diffs.push(`runtime pin ${k} changed`);
   if ((gated.runner_image || current.runner_image) && gated.runner_image !== current.runner_image) diffs.push(`runner image ${gated.runner_image ?? 'unknown'} -> ${current.runner_image ?? 'unknown'}`);
+  if (Boolean(gated.isolated) !== Boolean(current.isolated)) diffs.push(`isolation ${gated.isolated ? 'isolated' : 'standard'} -> ${current.isolated ? 'isolated' : 'standard'}`);
   return diffs;
 }
 

@@ -12,13 +12,18 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isTraversableByOther, normalizePosixPath } from './isolation-scratch';
+import { isSafeRegenDir, isTraversableByOther, normalizePosixPath } from './isolation-scratch';
 
-const FORBIDDEN_TMP_BIND_PREFIXES = [
+const FORBIDDEN_TMP_BIND_DIRS = [
   '/tmp/.X11-unix',
-  '/tmp/dbus-',
+  '/tmp/.ICE-unix',
+  '/tmp/.XIM-unix',
+  '/tmp/.font-unix',
   '/tmp/.gstack-sb',
-  '/tmp/gstack-iso-',
+] as const;
+const FORBIDDEN_TMP_BIND_PREFIXES = [
+  '/tmp/dbus-',
+  '/tmp/gstack-iso-stage-',
   '/tmp/gstack-bun-stage-',
 ] as const;
 
@@ -54,6 +59,13 @@ const MOUNT_PREAMBLE = [
   '    [ -n "$_p" ] || continue',
   '    _rel=${_p#/tmp/}',
   '    [ "$_rel" != "$_p" ] && [ -n "$_rel" ] || { IFS=$_old_ifs; set +f; return 1; }',
+  '    _chk="/tmp"; _rem="$_rel"',
+  '    while [ -n "$_rem" ]; do',
+  '      _seg=${_rem%%/*}',
+  '      _chk="$_chk/$_seg"',
+  '      [ ! -L "$_chk" ] && [ ! -S "$_chk" ] || { IFS=$_old_ifs; set +f; return 1; }',
+  '      if [ "$_seg" = "$_rem" ]; then _rem=""; else _rem=${_rem#*/}; fi',
+  '    done',
   '    _dst="$nt/$_rel"',
   '    if [ -d "$_p" ] && [ ! -L "$_p" ]; then',
   '      mkdir -p "$_dst" && "$mount_bin" --bind "$_p" "$_dst" || { IFS=$_old_ifs; set +f; return 1; }',
@@ -135,6 +147,7 @@ export const PROOF_SCRIPT = [
   'ns_pid=$(readlink /proc/self/ns/pid 2>/dev/null || true)',
   'ns_net=$(readlink /proc/self/ns/net 2>/dev/null || true)',
   'ns_mnt=$(readlink /proc/self/ns/mnt 2>/dev/null || true)',
+  'ns_ipc=$(readlink /proc/self/ns/ipc 2>/dev/null || true)',
   'printf "uid=%s\\n" "$uid_val"',
   'printf "gid=%s\\n" "$gid_val"',
   'printf "groups=%s\\n" "$grp_val"',
@@ -152,6 +165,7 @@ export const PROOF_SCRIPT = [
   'printf "nsPid=%s\\n" "$ns_pid"',
   'printf "nsNet=%s\\n" "$ns_net"',
   'printf "nsMnt=%s\\n" "$ns_mnt"',
+  'printf "nsIpc=%s\\n" "$ns_ipc"',
   'printf "repoReadable=%s\\n" "$ro"',
   'printf "netLinks="',
   '"$ip_bin" -o link show',
@@ -161,34 +175,57 @@ function isAllowedTmpBindPath(p: string): string | null {
   if (!p || !path.isAbsolute(p) || p.includes('..') || p.includes('\n') || p.includes('\0')) return null;
   const norm = normalizePosixPath(p);
   if (!norm.startsWith('/tmp/') || norm === '/tmp') return null;
-  for (const forb of FORBIDDEN_TMP_BIND_PREFIXES) {
-    if (norm === forb || norm.startsWith(`${forb}/`)) return null;
-  }
+  const tmpReal = (() => { try { return normalizePosixPath(fs.realpathSync('/tmp')); } catch { return '/tmp'; } })();
+  let real: string;
   try {
     const st = fs.lstatSync(norm);
     if (st.isSymbolicLink() || st.isSocket() || (!st.isDirectory() && !st.isFile())) return null;
-    if (!isTraversableByOther(path.dirname(norm))) return null;
-    return norm;
+    real = normalizePosixPath(fs.realpathSync(norm));
   } catch {
     return null;
   }
+  const expectedReal = tmpReal === '/tmp' ? norm : `${tmpReal}${norm.slice('/tmp'.length)}`;
+  if (real !== expectedReal) return null;
+  if (!real.startsWith(`${tmpReal}/`) || real === tmpReal) return null;
+  for (const cand of [norm, real]) {
+    for (const forb of FORBIDDEN_TMP_BIND_DIRS) {
+      if (cand === forb || cand.startsWith(`${forb}/`)) return null;
+    }
+    for (const pref of FORBIDDEN_TMP_BIND_PREFIXES) {
+      if (cand.startsWith(pref)) return null;
+    }
+  }
+  if (!isTraversableByOther(path.dirname(norm))) return null;
+  return norm;
 }
 
 function discoverWorktreeGitRoot(cwd: string): string | null {
+  const myUid = process.getuid ? process.getuid() : 0;
   let cur = normalizePosixPath(cwd);
   while (cur.startsWith('/tmp/') && cur !== '/tmp') {
+    if (!isAllowedTmpBindPath(cur)) return null;
     const dotGit = path.join(cur, '.git');
     try {
       const st = fs.lstatSync(dotGit);
-      if (st.isFile() && !st.isSymbolicLink() && st.size <= 4096) {
+      if (st.isFile() && !st.isSymbolicLink() && st.uid === myUid && st.size <= 4096) {
         const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-        if (m?.[1]) {
-          const target = normalizePosixPath(path.resolve(cur, m[1].trim()));
-          const marker = '/.git/worktrees/';
-          const idx = target.indexOf(marker);
-          const root = idx > 0 ? target.slice(0, idx) : path.dirname(target);
-          if (root.startsWith('/tmp/') && root !== '/tmp') return root;
-        }
+        if (!m?.[1]) return null;
+        const target = normalizePosixPath(path.resolve(cur, m[1].trim()));
+        const marker = '/.git/worktrees/';
+        const idx = target.indexOf(marker);
+        if (idx <= 0) return null;
+        const wtName = target.slice(idx + marker.length);
+        if (!/^[A-Za-z0-9._-]+$/.test(wtName)) return null;
+        const root = target.slice(0, idx);
+        if (!isAllowedTmpBindPath(root) || !isAllowedTmpBindPath(target)) return null;
+        const targetSt = fs.lstatSync(target);
+        if (!targetSt.isDirectory() || targetSt.isSymbolicLink() || targetSt.uid !== myUid) return null;
+        const backPtrPath = path.join(target, 'gitdir');
+        const backSt = fs.lstatSync(backPtrPath);
+        if (!backSt.isFile() || backSt.isSymbolicLink() || backSt.uid !== myUid || backSt.size > 4096) return null;
+        const backTarget = normalizePosixPath(path.resolve(target, fs.readFileSync(backPtrPath, 'utf8').trim()));
+        if (normalizePosixPath(fs.realpathSync(backTarget)) !== normalizePosixPath(fs.realpathSync(dotGit))) return null;
+        return root;
       }
       if (st.isDirectory()) return null;
     } catch { /* keep walking */ }
@@ -228,9 +265,9 @@ export function collectTmpBindPaths(opts: {
   };
   add(rwRaw, opts.cwd);
   add(rwRaw, opts.repoRoot);
-  add(rwRaw, opts.env?.GSTACK_REGEN_SCRATCH);
-  add(rwRaw, opts.extraAllowedEnv?.GSTACK_REGEN_SCRATCH);
-  add(roRaw, opts.env?.PREGATE_FILES_FILE);
+  if (opts.extraAllowedEnv?.GSTACK_REGEN_SCRATCH && isSafeRegenDir(opts.extraAllowedEnv.GSTACK_REGEN_SCRATCH)) {
+    add(rwRaw, opts.extraAllowedEnv.GSTACK_REGEN_SCRATCH);
+  }
   add(roRaw, opts.extraAllowedEnv?.PREGATE_FILES_FILE);
   if (opts.cwd) {
     const wtRoot = discoverWorktreeGitRoot(opts.cwd);
@@ -267,13 +304,14 @@ export function discoverHostSockets(): string[] {
   return found;
 }
 
-/** Read current host namespace inode identifiers for PID, network, and mount namespaces. */
-export function readHostNamespaces(): { pid: string; net: string; mnt: string } | undefined {
+/** Read current host namespace inode identifiers for PID, network, mount, and IPC namespaces. */
+export function readHostNamespaces(): { pid: string; net: string; mnt: string; ipc: string } | undefined {
   try {
     return {
       pid: fs.readlinkSync('/proc/self/ns/pid'),
       net: fs.readlinkSync('/proc/self/ns/net'),
       mnt: fs.readlinkSync('/proc/self/ns/mnt'),
+      ipc: fs.readlinkSync('/proc/self/ns/ipc'),
     };
   } catch {
     return undefined;

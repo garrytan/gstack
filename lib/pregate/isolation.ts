@@ -358,7 +358,7 @@ export function buildIsolatedArgv(
   const fullArgv = [
     '-n', '--',
     ...timeoutPrefix,
-    config.bins.unshare, '-m', '-n', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', '--',
+    config.bins.unshare, '-m', '-n', '-i', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', '--',
     '/bin/sh', '-c', initScript, '_',
     config.bins.ip, config.bins.setpriv, config.bins.env, config.bins.mount, config.bins.chown, config.bins.chmod,
     String(config.uid), String(config.gid),
@@ -406,7 +406,7 @@ export function createIsolatedChildHandle(child: ChildProcess, sandbox: Isolatio
 }
 
 function removeStageDir(stageRoot: string): void {
-  if (!isSafeTmpChild(stageRoot, 'gstack-iso-')) return;
+  if (!isSafeTmpChild(stageRoot, 'gstack-iso-stage-')) return;
   try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
@@ -422,7 +422,7 @@ export function createSandbox(
   cwd?: string,
   explicitBun?: string,
 ): IsolationSandbox {
-  const stageRoot = fs.mkdtempSync(path.join(isolatedTmpParent(), 'gstack-iso-'));
+  const stageRoot = fs.mkdtempSync(path.join(isolatedTmpParent(), 'gstack-iso-stage-'));
   let pinnedBinSource: string | null = null;
   try {
     fs.chmodSync(stageRoot, 0o755);
@@ -468,7 +468,7 @@ export function cleanupActiveSandboxes(): void {
 /** Validate the structured self-proof emitted from inside the isolated child. */
 export function parseAndValidateProof(
   stdout: string,
-  opts: { expectedSentinel: string; hostNamespaces?: { pid: string; net: string; mnt: string } },
+  opts: { expectedSentinel: string; hostNamespaces?: { pid: string; net: string; mnt: string; ipc?: string } },
 ): { ok: true; proof: IsolationProofReport } | IsolationRefusal {
   const fields = new Map<string, string>();
   const netRaw: string[] = [];
@@ -538,9 +538,11 @@ export function parseAndValidateProof(
     const nsPid = (fields.get('nsPid') ?? '').trim();
     const nsNet = (fields.get('nsNet') ?? '').trim();
     const nsMnt = (fields.get('nsMnt') ?? '').trim();
+    const nsIpc = (fields.get('nsIpc') ?? '').trim();
     if (!nsPid || nsPid === opts.hostNamespaces.pid) return fail('PID namespace inode matches host');
     if (!nsNet || nsNet === opts.hostNamespaces.net) return fail('network namespace inode matches host');
     if (!nsMnt || nsMnt === opts.hostNamespaces.mnt) return fail('mount namespace inode matches host');
+    if (opts.hostNamespaces.ipc && (!nsIpc || nsIpc === opts.hostNamespaces.ipc)) return fail('IPC namespace inode matches host');
   }
   return {
     ok: true,

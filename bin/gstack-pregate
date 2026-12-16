@@ -150,7 +150,7 @@ const VERB_FLAGS: Record<string, [string[], string[]]> = {
   pin: [['--source', '--reason', '--accept', '--into'], ['--json']],
   init: [[], ['--explain', '--force']],
   sealed: [['--range', '--base', '--remote'], ['--json', '--no-skip']],
-  regate: [['--against', '--bundle', '--require', '--pr', '--from', '--predecessor', '--predecessor-pr', '--predecessor-ref', '--base', '--current'], ['--json']],
+  regate: [['--against', '--bundle', '--require', '--pr', '--from', '--predecessor', '--predecessor-pr', '--predecessor-ref', '--base', '--current'], ['--json', '--isolate-tests']],
 };
 const HINTS: Record<string, string> = { '--sealed': 'the sealed-output guard is the verb `gstack-pregate sealed`' };
 
@@ -442,12 +442,16 @@ function cmdRegate(root: string, rest: string[], json: boolean): number {
   const predPr = flag(rest, '--predecessor-pr') ?? fromRec?.predecessor_pr ?? null;
   const predRef = flag(rest, '--predecessor-ref') ?? null;
   const predHead = flag(rest, '--predecessor') ?? fromRec?.predecessor_head ?? null;
+  const iso = resolveAndPreflightIsolation(rest.includes('--isolate-tests'), process.env, { repoRoot: root });
+  if (!iso.ok) { process.stderr.write(resultLine('gstack-pregate regate', iso.code, iso.detail) + '\n'); return EXIT.refused; }
   const report = evaluateRegate({
     repoRoot: root, gated: against, current: flag(rest, '--current'), policy: loaded.policy, policyLabel: loaded.source.label,
     predecessor: predPr || predRef || predHead ? { pr: predPr, recordedHead: predHead, ref: predRef } : undefined,
     bundlePath: flag(rest, '--bundle'), baseRef: `origin/${base}`, require: (flag(rest, '--require') ?? '').split(',').map(s => s.trim()).filter(Boolean),
     self: flag(rest, '--pr') ?? fromRec?.pr ?? null, gh: defaultGh(root),
+    ...(iso.enabled ? { isolation: iso.config } : {}),
   });
+  if (report.error?.code.startsWith('ISOLATION_')) { process.stderr.write(resultLine('gstack-pregate regate', report.error.code, report.error.message) + '\n'); return EXIT.refused; }
   process.stdout.write(json ? JSON.stringify(report) + '\n' : renderRegate(report));
   if (report.migration.status === 'collision') process.stderr.write(resultLine('gstack-pregate regate', 'MIGRATION_COLLISION', report.migration.collisions.map(c => `${c.id} ${c.file} vs ${c.where} ${c.other}`).join('; ')) + '\n');
   return report.verdict === 'not-needed' ? EXIT.ok : EXIT.fail;
