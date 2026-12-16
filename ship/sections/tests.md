@@ -252,24 +252,30 @@ lane it cannot carry (`EVIDENCE: DEFERRED`); after Step 17's push, `gstack-ship-
 **Opt-in early Draft PR (GitHub Actions overlap, default off).** Repos with GitHub Actions
 (`.github/workflows/`) can opt into early Draft PR creation at Phase 2 without requiring Greptile
 or `ship_lanes_from`, so GitHub CI checks and automated PR review overlap with Steps 7–11. Opt in
-with `gstack-config set ship_early_draft_pr true` (check `gstack-config get ship_early_draft_pr`,
-registered boolean key defaulting to `false`) or `GSTACK_EARLY_DRAFT_PR=1` (where unconfigured,
-default behavior is unchanged: no early push or PR
-until Steps 17–19). Skip whenever `UNATTENDED_SHIP:` is active, `--no-pr` is set, or the run is an
-automation handoff lane (Step 18-H). On public repos (or unknown visibility), never push unreviewed
-commits from global `config.yaml` alone: require explicit per-repo opt-in or user consent first
-(matching Step 6.5's public-repo boundary). When eligible, after local targeted tests pass and
-before Pass 1 review (Step 9), if no PR is open yet on `<branch>`: commit local changes, run
-`gstack-ship-release push --branch <branch> --early` (runs `sealed`, early-push `secrets`, and
-pre-push guards; never force-pushes; if push fails, record and continue so Step 17 pushes later),
-and open a Draft PR with a provisional plain title through `gstack-post pr-create --base <base>
---draft --title-file <f> --body-file <f>` (always run `gstack-post` first so plain-title and
-redaction guards execute; on Capy it hands off via `HOST_PUBLISH: pr-create`). Save `EARLY_PR`
-and `EARLY_PR_OPENED_AT` in the invocation record (never overwriting an already-open PR). Batch
-review fixes into one commit and one push; Steps 18–19 replace the provisional title/body and mark
-ready only when `EARLY_PR` was recorded, all gates pass, and no blocking findings remain (never
-promoting a pre-existing user-opened draft). If `/gstack-ship` stops before Step 19, leave the
-draft open and post one comment explaining why through `gstack-post pr-comment`.
+with `gstack-config set ship_early_draft_pr true` (registered boolean key defaulting to `false`)
+or `GSTACK_EARLY_DRAFT_PR=1` (where unconfigured, default behavior is unchanged: no early push
+or PR until Steps 17–19). Skip whenever `UNATTENDED_SHIP:` is active, `--no-pr` is set, or the
+run is an automation handoff lane (Step 18-H). After local targeted tests pass and before Pass 1
+review (Step 9), check eligibility through `~/.claude/skills/gstack/bin/gstack-early-draft-pr detect`
+(pass `--no-pr` or `--unattended` when set):
+- `EARLY_DRAFT_PR: off` — skip and continue to Step 6.5/7.
+- `EARLY_DRAFT_PR: ask` (public repo or unknown visibility, even when `GSTACK_EARLY_DRAFT_PR=1` or
+  global `ship_early_draft_pr=true` is set) — AskUserQuestion once before pushing unreviewed
+  commits, then record the answer with `gstack-early-draft-pr consent yes` (A) or `consent no` (B,
+  fail closed and skip).
+- `EARLY_DRAFT_PR: on` — commit local changes, run
+  `gstack-ship-release push --branch <branch> --base <base> --early` (runs `sealed`, early-push
+  `secrets`, and pre-push guards; never force-pushes; if push fails, record the failure, skip
+  `gstack-post pr-create`, and continue so Step 17 pushes later), and only after push succeeds open
+  a Draft PR with a provisional plain title through `gstack-post pr-create --base <base> --draft
+  --title-file <f> --body-file <f>` (always run `gstack-post` first so plain-title and redaction
+  guards execute; on Capy it hands off via `HOST_PUBLISH: pr-create`). Record `EARLY_DRAFT_PR` in
+  the invocation record (never write `EARLY_PR` or `EARLY_PR_OPENED_AT`, which belong only to
+  Step 6.5's Greptile wait sentinel, and never overwrite an already-open PR). Batch review fixes
+  into one commit and one push; Steps 18–19 replace the provisional title/body and mark ready only
+  when `EARLY_DRAFT_PR` was recorded, all gates pass, and no blocking findings remain (never
+  promoting a pre-existing user-opened draft). If `/gstack-ship` stops before Step 19, leave the
+  draft open and post one comment explaining why through `gstack-post pr-comment`.
 
 **If no applicable test suite exists:** Name the untested scope. AskUserQuestion:
 A) Add tests (recommended), B) Ship with this named testing

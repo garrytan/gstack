@@ -4,7 +4,7 @@ Prepare the title in a private file; Step 19 posts that file, never a shell stri
 
 {{FREE_TEXT_FILE:TITLE_FILE=pr-title}}
 
-1. For an existing open PR/MR (not Step 6.5's early PR, which takes item 2), fill the file from the platform, substituting the
+1. For an existing open PR/MR (not Step 6.5's early PR, which takes item 2), fill the file from the platform (Step 5's `EARLY_DRAFT_PR` draft also takes item 2), substituting the
    printed name, the matched number and `NEW_VERSION`; no title text passes through you:
    ```bash
    TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<title-file-name>"
@@ -19,7 +19,7 @@ Prepare the title in a private file; Step 19 posts that file, never a shell stri
 3. Every created or updated title MUST start with `v$NEW_VERSION `; check the file with
    `grep -Eq '^v<new-version>( |$)' "$TITLE_FILE"` and never publish an unprefixed title.
 4. **NO_VERSION:** replaces items 1-3: keep an existing title (the platform title
-   piped straight into the file), or write `<plain change>[ (<issue code>)]`; no version prefix.
+   piped straight into the file, except Step 5's `EARLY_DRAFT_PR` or Step 6.5's early PR which write a fresh plain title), or write `<plain change>[ (<issue code>)]`; no version prefix.
 5. **Plain title:** run `~/.claude/skills/gstack/bin/gstack-plain-title check --title-file "$TITLE_FILE"`. On
    `refused=<n>`, rewrite the file's front in everyday words (each `PLAIN_TITLE:` line names the word) and
    rerun until `ok`, `exempt` or `none`; an existing PR's title is rewritten the same way. Then
@@ -298,9 +298,9 @@ TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<tit
 It updates the body, then the title, retries a retired-GraphQL edit through REST and
 reads the title back. Then resolve the draft state from Step 9's gate findings:
 
-1. Step 5 (early draft PR) or Step 6.5 opened this PR as an early draft (recorded `EARLY_PR`), the user did not ask for a draft, and no
+1. Step 5 (`EARLY_DRAFT_PR`) or Step 6.5 opened this PR as an early draft, the user did not ask for a draft, and no
    gate finding is `open`: mark it ready now with `gh pr ready <pr-number>` (on Capy, with the host's PR tool instead).
-2. Step 5 (early draft PR) or Step 6.5 opened it as an early draft (recorded `EARLY_PR`) and any gate finding is `open`: leave it a
+2. Step 5 (`EARLY_DRAFT_PR`) or Step 6.5 opened it as an early draft (recorded `EARLY_DRAFT_PR` or `EARLY_PR`) and any gate finding is `open`: leave it a
    draft; print `Draft kept: Gate edits: N open` and the open findings' `gate` and path.
 3. The PR was already ready (not a draft) and any gate finding is `open`: publish only
    under Step 17's recorded human authorisation (option B there); the body already

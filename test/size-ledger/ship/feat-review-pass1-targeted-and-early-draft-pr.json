@@ -1,4 +1,4 @@
 {
-  "bytes": 2484,
-  "why": "Add opt-in Phase-2 early draft PR push with public-repo consent, gstack-post enforcement, UNATTENDED_SHIP/--no-pr skip guards, EARLY_PR provenance, and Pass-1 targeted verify guidance"
+  "bytes": 3479,
+  "why": "Add opt-in Phase-2 early draft PR push via gstack-early-draft-pr detect/consent (fail-closed public-repo consent, distinct EARLY_DRAFT_PR tracking, --base on early push) and interactive + driver Pass-1 targeted security ordering guidance"
 }

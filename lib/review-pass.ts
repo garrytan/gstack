@@ -176,7 +176,7 @@ export function buildManifest(o: {
   const selection = policySelection(o.reviewExclude, o.readers);
   for (const planned of o.dispatches) {
     const d = planned.role === 'fix-check' ? planned : selectFor(planned, selection);
-    const stage = d.role === 'targeted' && o.next === 'targeted' ? 'voices' : STAGE_OF[d.role];
+    const stage = d.role === 'targeted' && (o.next === 'targeted' || o.next === 'voices') ? 'voices' : STAGE_OF[d.role];
     if (!stage) throw new BriefError(`a pass dispatches no ${d.role} reader`);
     if (o.voices && stage !== 'voices') continue;
     if (d.role === 'fix-check' && !o.fixCheck) throw new BriefError('the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests (decision 3.5\'s files; --callers optional)');

@@ -786,8 +786,8 @@ whether a check passes, code that decides who gets in, and code that handles
 secrets. When a diff touches one of these, `gstack-review-plan` dispatches one
 more reader, `targeted`, at every depth, light included. It reads the whole
 diff, fixtures and tests included, with the blocks of
-`review/specialists/targeted.md` for the classes that hit, and it runs in Step
-11 beside the native adversarial pass and the outside voice (GST-257).
+`review/specialists/targeted.md` for the classes that hit, and it runs in Pass 1's `specialists` stage alongside specialist readers on the merge base (and in Step
+11's `voices` stage on `NEXT: targeted` or `NEXT: voices`, GST-257).
 
 `lib/review-targeted.ts` decides the classes from added and deleted lines, so
 removing a cap, a check or a redaction counts. Docs and tests paths never count,
