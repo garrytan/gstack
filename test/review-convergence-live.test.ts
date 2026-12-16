@@ -4130,6 +4130,28 @@ EOF`);
       base: "main", postReview: true, nextStep: "stop", pass: 3, last: "full",
     });
     expect(postRec.ok).toBe(false);
+    // Tampered derived clean row fails closed in reconcileRounds with unlocated_blocking=true & evidence.valid=false
+    const fxTamperClean = makeLiveRepo("feat/tampered-derived-clean");
+    const tc1 = fxTamperClean.commitFile("tc.ts", "export const tc = 1;\n", "tc1");
+    fxTamperClean.appendReviewRow({
+      skill: "review", via: "ship", pass: 1, commit_full: tc1.head, tree: tc1.tree, status: "clean", converged: true,
+      status_source: "derived", findings_file: tmpF, findings_sha256: "0".repeat(64), completed: true,
+      review_binding: { state: "verified", start_wtree: tc1.tree, end_wtree: tc1.tree }, timestamp: tA,
+    });
+    const sumTC = branchRounds.readBranchRoundSummary(fxTamperClean.repoDir, fxTamperClean.env, { base: "main" })!;
+    expect(sumTC.records[0]?.status).toBe("issues_found");
+    expect(sumTC.records[0]?.unlocated_blocking).toBe(true);
+    expect(sumTC.evidence.valid).toBe(false);
+    // readOnly pass voice row on same tree cannot supersede fix round's unavailable voice row; claude-code is outside channel
+    const vRoSup = reconcileScannedVoiceRows(
+      [
+        { pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, findings: [] },
+        { pass: 3, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, readOnly: true, findings: [] },
+      ],
+      [{ skill: "adversarial-review", idx: 2, pass: 3, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "claude-code", phase: "adversarial", outsideStatus: "completed", completed: true, findings: [] }],
+      [{ skill: "adversarial-review", idx: 1, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "claude-code", phase: "adversarial", outsideStatus: "unavailable", completed: false }],
+    );
+    expect(vRoSup).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
   }, 60_000);
 });
 

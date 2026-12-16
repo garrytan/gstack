@@ -519,20 +519,21 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
   };
   const isNativeSrc = (s?: string | null) => s === "in-host" || s === "claude";
-  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || v.source === "codex" || v.source === "outside" || v.source === "host-subagent" || v.source === "outside-voice" || Boolean(v.outsideProvider));
+  const outSources = new Set(["codex", "outside", "host-subagent", "outside-voice", "claude-code", "api", "none"]);
+  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || outSources.has(v.source ?? "") || Boolean(v.outsideProvider) || v.outsideStatus === "unavailable");
   const sameChannel = (uv: ReconcileVoiceLike, v: ReconcileVoiceLike) => {
     if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured" || v.outsideStatus === "unavailable") return false;
     const uvOut = isOutsideVoice(uv), vOut = isOutsideVoice(v);
     if (uvOut !== vOut) return false;
     if (vOut && v.outsideStatus && v.outsideStatus !== "completed") return false;
-    if (!uvOut && uv.source && v.source && uv.source !== v.source) return false;
+    if (!uvOut && (uv.source ? uv.source !== v.source : Boolean(v.source))) return false;
     return !(uv.phase && v.phase && uv.phase !== v.phase);
   };
   for (const uv of unavailableVoices) {
     const uvFixHits = shipRounds.map((r, i) => ({ r, i })).filter(({ r, i }) => !r.readOnly && matchesRound(r, i, uv, true));
     if (uvFixHits.length === 0 && shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, uv, false))) continue;
     const uvTree = evalTreeOf(uv, true);
-    const superseded = voiceRows.some((v) => v.idx > uv.idx && sameChannel(uv, v) && ((uvTree && evalTreeOf(v, true) === uvTree) || uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true))));
+    const superseded = voiceRows.some((v) => v.idx > uv.idx && sameChannel(uv, v) && (uvFixHits.length > 0 ? uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true)) : (Boolean(uvTree && evalTreeOf(v, true) === uvTree) && shipRounds.some((r, i) => !r.readOnly && matchesRound(r, i, v, true)))));
     if (!superseded) return { ok: false, reason: "unavailable_authoritative_voice_row" };
   }
   for (const v of voiceRows) {

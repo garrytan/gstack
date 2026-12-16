@@ -367,7 +367,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
       if (!f || f.classification === "cosmetic_advisory" || f.status !== "verified_closed") continue;
       const fp = typeof f.defect_fingerprint === "string" && f.defect_fingerprint.trim() ? `fp:${f.defect_fingerprint.trim().toLowerCase()}` : null;
       const aliasRc = fp ?? [f.replaces_root_cause_id, f.parent_root_cause_id, f.split_from, f.renamed_from].find((v) => typeof v === "string" && v.trim().length > 0);
-      const trimmedRc = aliasRc ? aliasRc.trim() : f.root_cause_id.trim();
+      const trimmedRc = aliasRc ? aliasRc.trim() : (typeof f.root_cause_id === "string" ? f.root_cause_id.trim() : "");
       if (!hasValidEvidence(f.evidence)) { missingEvidence = true; invalidClosedRcs.add(trimmedRc); }
       else if (f.evidence!.revision_sha !== round.evaluated_head_sha) { staleEvidenceSha = true; invalidClosedRcs.add(trimmedRc); }
     }

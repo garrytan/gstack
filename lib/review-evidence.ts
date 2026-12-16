@@ -306,8 +306,7 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
   const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  const { findings: _droppedFindings, ...cleanRec } = rec;
-  return { ...cleanRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
+  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
 }
 
 function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {

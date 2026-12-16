@@ -330,10 +330,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     if (row.status_source === 'derived' && typeof row.findings_file === 'string' && row.findings_file.trim()) {
       const resolvedFile = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
       if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
-      else if (!resolvedFile.ok) {
-        const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-        if (rawSt !== 'clean' && rawSt !== 'passed') derivedFileFailed = true;
-      }
+      else if (!resolvedFile.ok) derivedFileFailed = true;
     }
     const open = rowOpenBlockers(effectiveRow);
     const voiceOpen = Array.isArray(row._voice_blocking_open)
