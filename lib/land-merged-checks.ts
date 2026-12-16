@@ -142,13 +142,27 @@ export const LAND_EXPLANATION = '{ merged_checks, docs_only_skip? } or null, rea
 
 /** The keys this gstack reads under land; any other is a warning (lib/ship-policy.ts policyWarnings), never an error. */
 export const LAND_KEYS: readonly string[] = ['merged_checks', 'docs_only_skip', 'merge_commit_paths', 'merged_ci'];
+export const MAX_MERGE_COMMIT_PATHS = 64;
+export const MAX_MERGE_COMMIT_PATH_LEN = 256;
+
+/** Canonical validator for one land.merge_commit_paths git :(glob) pathspec (rejects outer whitespace, leading `:` or `/`, control newlines/NUL, and `..`). */
+export function isValidMergeCommitPathspec(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.length || raw.length > MAX_MERGE_COMMIT_PATH_LEN || raw !== raw.trim()) return false;
+  if (/[\0\r\n]/.test(raw) || raw.startsWith('/') || raw.startsWith(':')) return false;
+  return !raw.split(/[\\/]+/).includes('..');
+}
+
+/** Canonical validator for a non-empty land.merge_commit_paths list (1 to 64 valid relative git glob pathspecs). */
+export function isValidMergeCommitPaths(raw: unknown): raw is readonly string[] {
+  return Array.isArray(raw) && raw.length > 0 && raw.length <= MAX_MERGE_COMMIT_PATHS && raw.every(isValidMergeCommitPathspec);
+}
 
 export function landPolicyErrors(raw: unknown): PolicyError[] {
   const l = raw as Record<string, unknown> | null;
   if (!l || typeof l !== 'object' || Array.isArray(l)) return [{ code: 'POLICY_INVALID', path: 'land', message: 'must be { merged_checks } or null' }];
   const out: PolicyError[] = [];
   const paths = l.merge_commit_paths;
-  if (paths !== undefined && (!Array.isArray(paths) || !paths.length || paths.length > 64 || paths.some(p => typeof p !== 'string' || !p.trim() || p.length > 256 || /[\0\r\n]/.test(p) || p.startsWith('/') || p.split(/[\\/]+/).includes('..')))) out.push({ code: 'POLICY_INVALID', path: 'land.merge_commit_paths', message: 'must list 1 to 64 relative git glob pathspecs of at most 256 characters, with no `..`' });
+  if (paths !== undefined && !isValidMergeCommitPaths(paths)) out.push({ code: 'POLICY_INVALID', path: 'land.merge_commit_paths', message: 'must list 1 to 64 relative git glob pathspecs of at most 256 characters, with no leading `:`, outer whitespace, or `..`' });
   const ci = l.merged_ci as Record<string, unknown> | undefined;
   if (ci !== undefined && (!ci || typeof ci !== 'object' || Array.isArray(ci) || Object.keys(ci).some(k => k !== 'workflow' && k !== 'profile') || typeof ci.workflow !== 'string' || !/^[A-Za-z0-9_.-]+\.ya?ml$/.test(ci.workflow) || typeof ci.profile !== 'string' || !/^[A-Za-z0-9_.\/-]{1,128}$/.test(ci.profile))) out.push({ code: 'POLICY_INVALID', path: 'land.merged_ci', message: 'must be { workflow, profile }: a workflow file name under .github/workflows and a run_profiles name in .gstack/pregate.json' });
   const c = l.merged_checks;
