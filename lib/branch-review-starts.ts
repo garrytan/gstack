@@ -306,12 +306,20 @@ export function readShipReviewRows(
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
   const deduped = new Map<string, Record<string, any>>();
   const coveringReviews = new Map<string, CoveringReviewEntry>();
+  const shipReviewCommits = new Set<string>();
+  const shipReviewTrees = new Set<string>();
+  const legacyReviewCandidates: Array<{ row: Record<string, any>; key: string; commit: string; commitTree: string; tree: string; startWtree: string; endWtree: string; rowPass?: number; incompleteOrStopped: boolean; movedCommit: boolean }> = [];
   const voiceRows: ParsedVoiceRow[] = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship') continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.event === 'start') continue;
+    const isShipVia = r.via === 'ship';
+    const rawStatus0 = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+    const isLegacyNullVia = !isShipVia && (r.via === null || r.via === undefined) && r.skill === 'review' && r.completed !== false
+      && (r.completed === true || (typeof r.findings === 'number' && Number.isInteger(r.findings) && r.findings >= 0) || ['clean', 'passed', 'issues_found'].includes(rawStatus0));
+    if (!isShipVia && !isLegacyNullVia) continue;
     const commit = rowCommitKey(r);
     if (!commit) continue;
     const commitTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : '';
@@ -324,9 +332,18 @@ export function readShipReviewRows(
     if (r.skill === 'review') {
       const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
-      const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
-      const incompleteOrStopped = rawStatus === 'stopped' || r.completed === false;
-      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      const incompleteOrStopped = rawStatus0 === 'stopped' || r.completed === false;
+      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      if (!isShipVia) {
+        const matchesDispatched = Boolean(opts.dispatchedCommits?.has(commit) || opts.dispatchedCommits?.has(commit.slice(0, 7)) || (!!tree && opts.dispatchedTrees?.has(tree)) || (!!startWtree && opts.dispatchedTrees?.has(startWtree)));
+        if (matchesDispatched || r.via === null || typeof r.findings === 'number') {
+          legacyReviewCandidates.push({ row: r, key, commit, commitTree, tree, startWtree, endWtree, rowPass, incompleteOrStopped, movedCommit });
+        }
+        continue;
+      }
+      shipReviewCommits.add(commit);
+      if (commitTree || tree) shipReviewTrees.add(commitTree || tree);
+      if (startWtree) shipReviewTrees.add(startWtree);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);
@@ -348,6 +365,14 @@ export function readShipReviewRows(
         row: r, commit, tree, startWtree, endWtree, pass: rowPass,
         standaloneEligible: dispatched || hasExecutedShipVoiceProvenance(r),
       });
+    }
+  }
+  for (const cand of legacyReviewCandidates) {
+    if (shipReviewCommits.has(cand.commit) || (cand.tree && shipReviewTrees.has(cand.tree)) || (cand.startWtree && shipReviewTrees.has(cand.startWtree))) continue;
+    if (deduped.has(cand.key)) { deduped.delete(cand.key); coveringReviews.delete(cand.key); }
+    deduped.set(cand.key, cand.row);
+    if (!cand.incompleteOrStopped && !cand.movedCommit) {
+      coveringReviews.set(cand.key, { key: cand.key, commit: cand.commit, commitShort: cand.commit.slice(0, 7), tree: cand.commitTree || cand.tree, startWtree: cand.startWtree, endWtree: cand.endWtree, pass: cand.rowPass, movedCommit: cand.movedCommit });
     }
   }
   // Sibling Step 11 voice rows on a commit/tree/pass already covered by skill=review merge their real open blockers

@@ -1,0 +1,213 @@
+/**
+ * review-convergence-voices — canonical voice-class normalization and
+ * matched-voice trend comparison when later rounds expand the review panel.
+ *
+ * When a later round introduces a first-time voice class that did NOT run in
+ * any prior round (e.g., Step 11 adversarial-native / outside-voice / targeted
+ * added in R2 after a Step-9-only R1), brand-new non-critical, non-regression
+ * findings exclusively from that first-time voice class are excluded from the
+ * prev -> cur trend comparison (closures_gt_new_substantive / falling_severity)
+ * while remaining open blockers so can_ship stays false until resolved and
+ * participating fully in R2 -> R3 and all subsequent rounds.
+ */
+import type { Finding, FindingSeverity, RoundSnapshot } from "./review-convergence-types";
+
+export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
+
+export function normalizeVoiceClass(raw: unknown): CanonicalVoiceClass {
+  if (typeof raw !== "string") return "step9";
+  const k = raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  if (!k) return "step9";
+  if (k === "adversarial-native" || k === "adversarial" || k === "adversarial-review" || k === "edge-case-audit" || k === "adversarial-in-host" || k === "adversarial-claude") {
+    return "adversarial-native";
+  }
+  if (k === "outside-voice" || k === "codex" || k === "codex-review" || k === "outside" || k === "claude-outside" || k === "cross-family") {
+    return "outside-voice";
+  }
+  if (k === "targeted" || k === "targeted-review") return "targeted";
+  if (k === "fix-check" || k === "review-fix-check") return "fix-check";
+  return "step9";
+}
+
+export function voiceClassFromLogRow(v: {
+  skill: string;
+  source?: string | null;
+  outsideProvider?: string | null;
+  outsideStatus?: string | null;
+}): CanonicalVoiceClass {
+  const isNative = v.source === "in-host" || v.source === "claude";
+  const isOutside = !isNative && (v.skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
+  if (isOutside) return "outside-voice";
+  if (v.skill === "adversarial-review" || v.skill === "edge-case-audit") return "adversarial-native";
+  return "step9";
+}
+
+export function inferRawFindingVoiceClass(raw: Record<string, unknown>, fallback: CanonicalVoiceClass = "step9"): CanonicalVoiceClass {
+  for (const field of [raw.voice_class, raw.raised_by, raw.voice, raw.specialist]) {
+    if (typeof field !== "string" || !field.trim()) continue;
+    const norm = normalizeVoiceClass(field);
+    if (norm !== "step9") return norm;
+  }
+  if (typeof raw._voice_class === "string" && raw._voice_class.trim()) {
+    return normalizeVoiceClass(raw._voice_class);
+  }
+  return fallback;
+}
+
+export function collectPriorVoiceClasses(rounds: readonly RoundSnapshot[]): Set<CanonicalVoiceClass> | null {
+  if (rounds.length < 2) return null;
+  const prior = new Set<CanonicalVoiceClass>(["step9"]);
+  for (let i = 0; i < rounds.length - 1; i += 1) {
+    const r = rounds[i]!;
+    if (!Array.isArray(r.review_roles_completed) || r.review_roles_completed.length === 0) return null;
+    for (const role of r.review_roles_completed) prior.add(normalizeVoiceClass(role));
+    for (const f of r.findings ?? []) {
+      if (f) prior.add(inferRawFindingVoiceClass(f as unknown as Record<string, unknown>));
+    }
+  }
+  return prior;
+}
+
+export function isFirstTimeVoiceFinding(f: Finding, priorVoices: Set<CanonicalVoiceClass> | null): boolean {
+  if (!priorVoices) return false;
+  const vc = inferRawFindingVoiceClass(f as unknown as Record<string, unknown>);
+  return vc !== "step9" && !priorVoices.has(vc);
+}
+
+export interface TrendRootCause {
+  root_cause_id: string;
+  is_open: boolean;
+  verified_closed: boolean;
+  reopened: boolean;
+  max_severity: FindingSeverity;
+  max_rank: number;
+  is_regression: boolean;
+  aliases: Set<string>;
+  allOpenFromFirstTimeVoice?: boolean;
+}
+
+export interface TrendRoundDedup {
+  byRootCause: Map<string, TrendRootCause>;
+  byAlias: Map<string, TrendRootCause>;
+  openCount: number;
+  openHigh: number;
+  maxSeverityRank: number;
+  weightedSeverity: number;
+  unresolvedCritical: number;
+}
+
+export interface MatchedTrendResult {
+  unaccountedPriorBlocker: boolean;
+  verifiedClosures: number;
+  newSubstantive: number;
+  trendNewSubstantive: number;
+  trendOpenCount: number;
+  trendMaxSeverityRank: number;
+  trendWeightedSeverity: number;
+  recurringClosed: number;
+  reopenedSerious: number;
+  severityEscalated: boolean;
+}
+
+export function computeMatchedVoiceTrend(
+  prevDedup: TrendRoundDedup | null,
+  curDedup: TrendRoundDedup,
+  previouslyClosed: Set<string>,
+  isV2: boolean,
+): MatchedTrendResult {
+  let unaccountedPriorBlocker = false;
+  let verifiedClosures = 0;
+  let newSubstantive = 0;
+  let trendNewSubstantive = 0;
+  let trendOpenCount = 0;
+  let trendOpenHigh = 0;
+  let trendMaxSeverityRank = 0;
+  let trendWeightedSeverity = 0;
+  let recurringClosed = 0;
+  let reopenedSerious = 0;
+  let severityEscalated = false;
+
+  if (!prevDedup) {
+    for (const curRc of curDedup.byRootCause.values()) {
+      if (curRc.is_open && (curRc.reopened || [...curRc.aliases].some((a) => previouslyClosed.has(a)))) {
+        recurringClosed += 1;
+        if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
+      }
+    }
+    return {
+      unaccountedPriorBlocker,
+      verifiedClosures,
+      newSubstantive: curDedup.openCount,
+      trendNewSubstantive: curDedup.openCount,
+      trendOpenCount: curDedup.openCount,
+      trendMaxSeverityRank: curDedup.maxSeverityRank,
+      trendWeightedSeverity: curDedup.weightedSeverity,
+      recurringClosed,
+      reopenedSerious,
+      severityEscalated,
+    };
+  }
+
+  const matchBuckets = (rcId: string, aliases: Set<string>, target: TrendRoundDedup): TrendRootCause[] => {
+    const hits = new Set<TrendRootCause>();
+    const direct = target.byRootCause.get(rcId);
+    if (direct) hits.add(direct);
+    for (const a of aliases) {
+      const byA = target.byAlias.get(a);
+      if (byA) hits.add(byA);
+    }
+    return [...hits];
+  };
+
+  for (const [rcId, prevRc] of prevDedup.byRootCause.entries()) {
+    if (!prevRc.is_open) continue;
+    const curBuckets = matchBuckets(rcId, prevRc.aliases, curDedup);
+    if (curBuckets.length === 0) unaccountedPriorBlocker = true;
+    else if (curBuckets.every((b) => b.verified_closed && !b.is_open)) verifiedClosures += 1;
+    else if (curBuckets.some((b) => b.is_open && b.max_rank > prevRc.max_rank)) severityEscalated = true;
+  }
+
+  const matchedNewOpen: TrendRootCause[] = [];
+  for (const [rcId, curRc] of curDedup.byRootCause.entries()) {
+    if (!curRc.is_open) continue;
+    const prevBuckets = matchBuckets(rcId, curRc.aliases, prevDedup);
+    const wasOpenInPrev = prevBuckets.some((b) => b.is_open);
+    const isRecurring = curRc.reopened || [...curRc.aliases].some((a) => previouslyClosed.has(a));
+    if (isRecurring) {
+      recurringClosed += 1;
+      if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
+    }
+    if (!wasOpenInPrev) newSubstantive += 1;
+    const isFirstTimeNew = !wasOpenInPrev && !isRecurring && !curRc.is_regression && curRc.max_severity !== "critical" && curRc.allOpenFromFirstTimeVoice === true;
+    if (isFirstTimeNew) continue;
+    trendOpenCount += 1;
+    if (curRc.max_severity === "high") trendOpenHigh += 1;
+    if (curRc.max_rank > trendMaxSeverityRank) trendMaxSeverityRank = curRc.max_rank;
+    trendWeightedSeverity += curRc.max_rank;
+    if (!wasOpenInPrev) {
+      trendNewSubstantive += 1;
+      matchedNewOpen.push(curRc);
+    }
+  }
+
+  if (trendOpenHigh + curDedup.unresolvedCritical > prevDedup.openHigh + prevDedup.unresolvedCritical) severityEscalated = true;
+  if (prevDedup.unresolvedCritical > 0 ? curDedup.unresolvedCritical >= prevDedup.unresolvedCritical : curDedup.unresolvedCritical > 0) severityEscalated = true;
+  for (const curRc of matchedNewOpen) {
+    if (curRc.max_rank > prevDedup.maxSeverityRank || curRc.max_severity === "critical" || trendWeightedSeverity >= prevDedup.weightedSeverity) {
+      severityEscalated = true;
+    }
+  }
+
+  return {
+    unaccountedPriorBlocker,
+    verifiedClosures,
+    newSubstantive,
+    trendNewSubstantive,
+    trendOpenCount,
+    trendMaxSeverityRank,
+    trendWeightedSeverity,
+    recurringClosed,
+    reopenedSerious,
+    severityEscalated,
+  };
+}

@@ -19,12 +19,13 @@ import {
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_TOGGLE_ENV,
   DEFAULT_MAX_CUMULATIVE_COST_USD,
-  DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
+  computeActiveReviewSeconds,
   isPermanentReceiptStop,
   isPermanentStopLock,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
+  resolveElapsedCapPolicy,
   type ConvergenceDecision,
   type ResolvedCapMode,
   type ShadowBranchLedger,
@@ -392,7 +393,9 @@ function checkActiveConvergenceCeilings(
     if (d.maxRounds !== null && effectiveRound > d.maxRounds) return `active convergence round ${effectiveRound} exceeds persisted max_rounds=${d.maxRounds}; halting active convergence round`;
   }
   const maxCost = d?.maxCost !== null && d?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, d.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD;
-  const maxHours = d?.maxHours !== null && d?.maxHours !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, d.maxHours) : DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
+  const elapsedPolicy = resolveElapsedCapPolicy(env, d?.maxHours ?? null);
+  if (!elapsedPolicy.ok) return "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
+  const maxHours = elapsedPolicy.maxHours;
   let envCost = 0;
   for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
     const raw = env[k];
@@ -407,12 +410,12 @@ function checkActiveConvergenceCeilings(
   if (totalCost >= maxCost) {
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
   }
-  const liveWall = d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
+  const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
   const earliestRec = summary.records.reduce((min, r) => {
     const ms = Date.parse(r.started_at);
     return Number.isFinite(ms) && ms < min ? ms : min;
   }, nowMs);
-  const recWall = Math.max(0, Math.round((nowMs - earliestRec) / 1000));
+  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(summary.records, nowMs);
   const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;

@@ -1353,15 +1353,39 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const readOnlyAlreadyUsedHere = ledger.rounds.some(
     r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
   );
+  const latestSubForReadOnly = summary.records.filter(r => r.status === 'clean' || r.status === 'issues_found').at(-1);
+  const priorBlockerRecs = summary.records.filter(r => r.blocking_open.some(b => b && b !== '?::'));
+  const priorRecordBlockers = new Set(
+    priorBlockerRecs
+      .filter(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
+      .flatMap(r => r.blocking_open)
+      .filter(b => b && b !== '?::'),
+  );
+  const hasSameHeadStopBlocker = ledger.stops.some(s => {
+    if (s.head !== rev.head && s.tree !== rev.tree) return false;
+    const real = s.unresolved_blockers.filter(b => b && b !== '?::');
+    if (real.length === 0) return false;
+    if (s.source !== 'cap-refusal') return true;
+    return real.some(b => !priorRecordBlockers.has(b));
+  });
+  const descendantOfPriorBlockerCommit = Boolean(
+    latestSubForReadOnly
+    && latestSubForReadOnly.head !== rev.head
+    && latestSubForReadOnly.tree !== rev.tree
+    && isAncestor(cwd, latestSubForReadOnly.head, rev.head)
+    && priorBlockerRecs.every(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
+    && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx).length === 0
+    && !hasSameHeadStopBlocker,
+  );
   if (
     (opts.kind === 'plan' || opts.kind === 'pass')
     && opts.readOnly === true
     && opts.nextStep === 'full'
     && cleanTree
     && !opts.blockingOpen
-    && summary.unresolved_blockers.length === 0
+    && (summary.unresolved_blockers.length === 0 || descendantOfPriorBlockerCommit)
     && !hasUnlocatedAtHead
-    && !blockerCapRefusalAtHead
+    && (!blockerCapRefusalAtHead || descendantOfPriorBlockerCommit)
     && !summary.evidence.valid
     && !readOnlyAlreadyUsedHere
   ) {

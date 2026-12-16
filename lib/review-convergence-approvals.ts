@@ -9,14 +9,10 @@ import { deriveReviewStatus } from "./headless-artifacts";
 import { stampGateFindings } from "./review-evidence";
 import { isVerifiedOutsideDeferred } from "./review-outside-defer";
 import { isGstackActor } from "./ruled-notes";
+import { voiceClassFromLogRow } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
-import type {
-  CaptainRoundAuthorization,
-  Evidence,
-  FindingSeverity as Severity,
-  ReproducerType,
-} from "./review-convergence-types";
+import type { CaptainRoundAuthorization, Evidence, FindingSeverity as Severity, ReproducerType } from "./review-convergence-types";
 
 export const FUTURE_CLOCK_SKEW_MS = 5_000;
 export const MAX_APPROVAL_LEDGER_BYTES = 8 * 1024 * 1024;
@@ -494,7 +490,7 @@ export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>)
 
 export interface ReconcileRoundLike {
   pass: number; head: string; tree: string; bindingState: string | null; startWtree: string | null; endWtree: string | null;
-  readOnly?: boolean; scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings: Array<Record<string, unknown>>;
+  readOnly?: boolean; scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; completedVoices?: Set<string>; findings: Array<Record<string, unknown>>;
 }
 export interface ReconcileVoiceLike {
   skill: string; idx: number; pass: number | null; head: string; tree: string;
@@ -541,8 +537,10 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
       if (shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, v, false))) continue;
       return { ok: false, reason: "unmatched_authoritative_voice_row" };
     }
+    const vc = voiceClassFromLogRow(v);
     for (const target of hits) {
-      if (v.findings) target.findings.push(...v.findings);
+      (target.completedVoices ??= new Set(["step9"])).add(vc);
+      if (v.findings) target.findings.push(...v.findings.map((f) => ({ ...f, _voice_class: f._voice_class ?? vc })));
       if (v.scopeDriftDetected) target.scopeDriftDetected = true;
       if (v.riskEscalationDetected) target.riskEscalationDetected = true;
     }
@@ -661,7 +659,11 @@ export function resolveAuthoritativeRowFindings(
     return { ok: true, findings: matched };
   }
   if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: "orphan_findings_sha256" };
-  if (row.findings !== undefined) {
+  if (typeof row.findings === "number" && Number.isInteger(row.findings) && row.findings >= 0 && row.findings <= 200 && row.status_source !== "derived" && (row.via === null || row.via === undefined || row.via === "ship")) {
+    const fixed = typeof row.findings_fixed === "number" && Number.isInteger(row.findings_fixed) && row.findings_fixed >= 0 ? Math.min(row.findings_fixed, row.findings) : 0;
+    const openCount = row.findings - fixed;
+    if (openCount > 0) return { ok: true, findings: Array.from({ length: openCount }, (_, i) => ({ finding_id: `legacy-preupgrade-${i + 1}`, root_cause_id: `legacy-preupgrade-finding-${i + 1}`, path: "legacy-preupgrade", severity: "high", blocking: true, status: "open", action: "open", summary: `legacy pre-upgrade blocking finding #${i + 1}` })) };
+  } else if (row.findings !== undefined) {
     if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
     const list: Array<Record<string, unknown>> = [];
     for (const item of row.findings) {
@@ -688,7 +690,6 @@ export function resolveAuthoritativeRowFindings(
     || Number(row.critical ?? 0) > 0
     || Number(row.critical_gaps ?? 0) > 0
     || Number(row.findings_total ?? 0) > 0
-    || Number(row.informational ?? 0) > 0
     || Number(row.blocking_count ?? 0) > 0
     || (typeof row.status !== "string" || !["clean", "passed"].includes(row.status.trim().toLowerCase()));
   if (claimedOpen) return { ok: false, reason: "review_row_missing_findings_payload" };
