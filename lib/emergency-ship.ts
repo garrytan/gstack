@@ -762,8 +762,8 @@ export function validateEmergencyPushArgs(args: readonly string[]): EmergencyOut
     if (
       low.startsWith('--force') || low === '-f' || low === '--mirror' || low === '--delete' || low === '-d' || low === '--prune'
       || low === '--all' || low === '--tags' || low.startsWith('--exec') || low.startsWith('--receive-pack')
-      || /^-[a-z]*[fd][a-z]*$/.test(low) || /^[+:]/.test(a) || /^[^:]*:+/.test(a)
-      || (a.includes(':') && a.split(':')[0] !== a.split(':')[1])
+      || /^-[a-z]*[fd][a-z]*$/.test(low) || /^[+:]/.test(a)
+      || (a.includes(':') && (a.split(':').length !== 2 || !a.split(':')[0] || a.split(':')[0] !== a.split(':')[1]))
     ) {
       return fail('PUSH_REJECTED', 'PUSH_REJECTED', `force or destructive push flag/refspec ${JSON.stringify(a)} is forbidden`);
     }

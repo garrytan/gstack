@@ -401,11 +401,9 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     emergency = accepted.emergency;
     const readyNote = loadReady(keys, o.pr, o.pin);
     if (!readyNote && !emergency) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY note for #${o.pr} at the pin ${o.pin.slice(0, 12)}`, fix: `the lane runs gstack-ship-queue ready --pr ${o.pr} --no-screen at the pin` });
-    if (readyNote) {
-      const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
-      if (plan.line) lines.push(plan.line);
-      if (plan.failure) return fail(lines, plan.failure);
-    }
+    const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote?.plan, body: info.body ?? '' });
+    if (plan.line) lines.push(plan.line);
+    if (plan.failure) return fail(lines, plan.failure);
   }
   const freeze = activeFreeze(keys);
   const standsDown = freeze?.train === 'backstop' && policy.release_gate !== null;

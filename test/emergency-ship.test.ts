@@ -13,6 +13,7 @@ import { EXIT, validateFile, type ShipReceipt } from '../lib/headless-artifacts'
 import { isReceiptBlocked } from '../lib/pr-receipt-footer';
 import { scan } from '../lib/redact-engine';
 import { MERGE_KEY_VERSION } from '../lib/ship-policy';
+import { PLAN_RECORD_KEY_VERSION } from '../lib/ship-policy-keys';
 import { placeRunEntry } from '../lib/pr-review-history';
 import { extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { bindShippedReceipt } from '../lib/ship-receipt-depth';
@@ -1479,6 +1480,38 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     }, 'S1 hotfix');
     expect(metaDigit.ask).toContain('at g367120488513');
     expect(scan(metaDigit.ask).findings.filter(f => f.severity === 'HIGH' || f.severity === 'MEDIUM')).toEqual([]);
+
+    // Capy review #1: plan_record: require is NEVER bypassed by emergency landing without a READY note
+    const fxPlan = setupFx({ policy: { ...POLICY, plan_record: 'require', min_gstack_version: PLAN_RECORD_KEY_VERSION } });
+    const bPlan = 'fix/p2-plan-req';
+    const pl = makePrBranch(fxPlan, '302', bPlan, { 'src/p2-pl.ts': 'export const pl = 1;\n', 'changelog.d/p2-pl.md': '- pl\n' });
+    const recPl = mintApproval(fxPlan, { pr: '302', head: pl.head, tree: pl.tree, base: pl.base, branch: bPlan, paths: 'src/p2-pl.ts,changelog.d/p2-pl.md', skipGates: 'review_depth' });
+    expect(recPl.status, recPl.err).toBe(0);
+    const idPl = JSON.parse(recPl.out).added[0] as string;
+    const bodyPl = path.join(fxPlan.repo.root, 'body-302.md');
+    fs.writeFileSync(bodyPl, 'Plan required test.\n');
+    expect(writeEmergencyReceipt(fxPlan, '302', idPl, bodyPl).status).toBe(0);
+    fxPlan.writeShim(d => { d.prs['302'].body = fs.readFileSync(bodyPl, 'utf8'); });
+    const landPl = landEmergency(fxPlan, '302', pl.head, idPl);
+    expect(landPl.status).not.toBe(0);
+    expect(landPl.err).toContain('QUEUE_PLAN_MISMATCH');
+
+    // Capy review #2: emergencySafePush succeeds on fast-forward push and reaches git rejection on non-fast-forward
+    const bPush = 'fix/p2-safe-push';
+    fx.repo.git('checkout', '-q', '-b', bPush, 'origin/main');
+    fs.mkdirSync(path.join(fx.repo.work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(fx.repo.work, 'src/p2-push.ts'), 'export const p = 1;\n');
+    fx.repo.git('add', 'src/p2-push.ts');
+    fx.repo.git('commit', '-q', '-m', 'fast-forward push commit');
+    const ffSha = fx.repo.git('rev-parse', 'HEAD');
+    const ffPush = emergencySafePush(fx.repo.work, 'origin', bPush);
+    expect(ffPush.ok, ffPush.ok ? '' : ffPush.message).toBe(true);
+    expect(fx.repo.git('rev-parse', `origin/${bPush}`)).toBe(ffSha);
+    // Diverge locally and confirm git itself rejects the non-fast-forward push
+    fx.repo.git('commit', '-q', '--amend', '-m', 'diverged amended commit');
+    const nffPush = emergencySafePush(fx.repo.work, 'origin', bPush);
+    expect(nffPush.ok).toBe(false);
+    if (!nffPush.ok) expect(nffPush.message).toContain('non-fast-forward or remote push rejected');
 
     // Newly landed gate/queue/convergence files are forbidden in emergency path allowlist
     for (const p of ['lib/review-convergence.ts', 'lib/pr-receipt-footer.ts', 'lib/pr-review-history.ts', 'lib/merge-queue/cli.ts', 'lib/merge-train/checks.ts', 'lib/no-stop.ts', 'lib/breaker.ts', 'bin/gstack-no-stop', 'bin/gstack-merge-queue']) {
