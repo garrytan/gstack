@@ -8,7 +8,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { runGeneration } from '../scripts/gen-skill-docs';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -233,4 +235,110 @@ describe('/captain skill', () => {
     for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
+
+  const PRE_IDLE_QUESTION =
+    'What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?';
+
+  const EXPECTED_CAPTAIN_DOC_BLOCK = [
+    '**Before going idle.** When stopping on an unfinished task, answer now, without another AI call.',
+    `*${PRE_IDLE_QUESTION}*`,
+    '- Use current evidence or write `unknown` — never guess or invent facts. Honest `none` is valid (no busywork, no fixed quota of alternatives, no repeats unless relevant state changed).',
+    '- Hard stops (review limit reached, recorded stop, owner pause), foreign-owned work, unclear ownership, or `unknown` live state override suggesting side work.',
+    '- Always keep the existing resumer and trigger event even when a safe side task exists (never appoint a new owner; write `unknown` if unclear). Allow valid waits (active CI, merge queue, open owner gates) and respect active successors; run local tests while a merge is blocked only with explicit authority, clear ownership, and no frozen branch touched.',
+    '- Strictly advisory and portable: no implicit permission, no new authority, no automatic wakes, no extra AI call, and no platform-specific APIs or private traces.',
+  ].join(' ');
+
+  const EXPECTED_SKILL_POINTER_BLOCK =
+    'Before going idle on unfinished work, answer now, without another AI call (no automatic wakes):\n' +
+    `*${PRE_IDLE_QUESTION}* (\`none\` and \`unknown\` are valid; full rules in \`crew/docs/captain.md\` § Lane discipline).`;
+
+  const EXPECTED_CREW_RULE_10_BLOCK =
+    '10. **Keep going.** Come back only for new scope, a conflict with another owner, missing access, ' +
+    "a mid-build finding that invalidates an approved plan's premise, or the owner's decision " +
+    "(stop the affected slice, keep unrelated work moving, and record the owner's answer before resuming). " +
+    `Before going idle on unfinished work, answer now, without another AI call: *"${PRE_IDLE_QUESTION}"* ` +
+    '(`none` and `unknown` are valid; hard stops, foreign-owned work, or unclear ownership override side work; ' +
+    'keep the existing resumer and trigger; no implicit permission or automatic wakes). ' +
+    'Home: `crew/docs/captain.md` (Lane discipline).';
+
+  const EXPECTED_REPORT_BLOCK = [
+    'Before going idle (unfinished tasks):',
+    'Omit this section when the task is complete.',
+    'Safe work remaining: <task | none | unknown>',
+    'Existing resumer: <name | unknown>',
+    'Resume when: <event | unknown>',
+  ].join('\n');
+
+  const PRE_IDLE_CUES = ['before going idle', 'what useful work can still be done safely', 'without another ai call', 'existing resumer', 'safe work remaining:', 'resume when:', 'automatic wakes', 'auto-wakes'] as const;
+
+  type PreIdleSurface = { label: string; start: string; end: string; expected: string; exactLines?: number; exactRaw?: boolean };
+  const PRE_IDLE_SURFACES = {
+    captainDoc: { label: 'crew/docs/captain.md', start: '**Before going idle.**', end: '\n\nWhen a mid-build finding', expected: EXPECTED_CAPTAIN_DOC_BLOCK },
+    crew: { label: 'captain/templates/CREW.md', start: '10. **Keep going.**', end: '\n\n11. ', expected: EXPECTED_CREW_RULE_10_BLOCK },
+    report: { label: 'captain/templates/report.md', start: 'Before going idle (unfinished tasks):', end: '\n\n## Needs', expected: EXPECTED_REPORT_BLOCK, exactRaw: true },
+    skillTmpl: { label: 'captain/SKILL.md.tmpl', start: 'Before going idle on unfinished work,', end: '\n\n## Approvals: three shapes', expected: EXPECTED_SKILL_POINTER_BLOCK, exactLines: 2 },
+    skillClaude: { label: 'captain/SKILL.md', start: 'Before going idle on unfinished work,', end: '\n\n## Approvals: three shapes', expected: EXPECTED_SKILL_POINTER_BLOCK, exactLines: 2 },
+    skillCodex: { label: '.agents/skills/gstack-captain/SKILL.md', start: 'Before going idle on unfinished work,', end: '\n\n## Approvals: three shapes', expected: EXPECTED_SKILL_POINTER_BLOCK, exactLines: 2 },
+  } satisfies Record<string, PreIdleSurface>;
+
+  const normalizeWhitespace = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const countSubstring = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+  function readRequiredFile(filePath: string): string {
+    if (!fs.existsSync(filePath)) throw new Error(`Missing required generated file: ${filePath} (run: bun run gen:skill-docs --host all)`);
+    return fs.readFileSync(filePath, 'utf8');
+  }
+
+  let codexCaptainSkillPromise: Promise<string> | null = null;
+  function renderCodexCaptainSkill(): Promise<string> {
+    return (codexCaptainSkillPromise ??= (async () => {
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-captain-codex-'));
+      try {
+        const result = await runGeneration({ host: 'codex', outputRoot: scratch, contentLinkRoot: null });
+        if (result.exitCode !== 0) throw new Error(`Codex generation failed (exit ${result.exitCode})`);
+        return readRequiredFile(path.join(scratch, '.agents', 'skills', 'gstack-captain', 'SKILL.md'));
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    })());
+  }
+
+  function assertPreIdleSurface(surface: PreIdleSurface, fullDocText: string): void {
+    const lf = fullDocText.replace(/\r\n/g, '\n');
+    const start = lf.indexOf(surface.start);
+    if (start < 0) throw new Error(`${surface.label}: missing start marker ${JSON.stringify(surface.start)}`);
+    const end = lf.indexOf(surface.end, start + surface.start.length);
+    if (end < 0) throw new Error(`${surface.label}: missing end marker ${JSON.stringify(surface.end)}`);
+    const block = lf.slice(start, end);
+    const fullLower = normalizeWhitespace(lf).toLowerCase();
+    const blockLower = normalizeWhitespace(block).toLowerCase();
+    const idleCount = countSubstring(fullLower, 'before going idle');
+    if (idleCount !== 1) throw new Error(`${surface.label}: expected 1 "Before going idle" location, found ${idleCount}`);
+    for (const cue of PRE_IDLE_CUES) {
+      const outside = countSubstring(fullLower, cue) - countSubstring(blockLower, cue);
+      if (outside !== 0) throw new Error(`${surface.label}: stray pre-idle cue ${JSON.stringify(cue)} outside pinned block (${outside} extra)`);
+    }
+    if (surface.exactLines !== undefined && block.split('\n').length !== surface.exactLines) throw new Error(`${surface.label}: expected ${surface.exactLines} lines, got ${block.split('\n').length}`);
+    if (surface.exactRaw) expect(block, surface.label).toBe(surface.expected);
+    expect(normalizeWhitespace(block), surface.label).toBe(normalizeWhitespace(surface.expected));
+  }
+
+  test('pins unique, exact normalized pre-idle guidance across canonical doc, templates, and generated Claude + Codex skills', async () => {
+    assertPreIdleSurface(PRE_IDLE_SURFACES.captainDoc, read('crew/docs/captain.md'));
+    assertPreIdleSurface(PRE_IDLE_SURFACES.crew, read('captain/templates/CREW.md'));
+    assertPreIdleSurface(PRE_IDLE_SURFACES.report, read('captain/templates/report.md'));
+    assertPreIdleSurface(PRE_IDLE_SURFACES.skillTmpl, tmpl);
+    assertPreIdleSurface(PRE_IDLE_SURFACES.skillClaude, skill);
+    assertPreIdleSurface(PRE_IDLE_SURFACES.skillCodex, await renderCodexCaptainSkill());
+  }, 30_000);
+
+  test('rejects out-of-block duplicate or contradictory guidance across full documents and fails on missing Codex copy', async () => {
+    const codexSkill = await renderCodexCaptainSkill();
+    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.crew, read('captain/templates/CREW.md') + '\nBefore going idle on unfinished work, do not keep the existing resumer and trigger.\n')).toThrow('expected 1 "Before going idle" location, found 2');
+    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.crew, read('captain/templates/CREW.md') + '\nNote: do not keep the existing resumer.\n')).toThrow('stray pre-idle cue "existing resumer"');
+    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.report, read('captain/templates/report.md') + '\nSafe work remaining: <task>\n')).toThrow('stray pre-idle cue "safe work remaining:"');
+    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.skillCodex, codexSkill + '\nTrigger automatic wakes.\n')).toThrow('stray pre-idle cue "automatic wakes"');
+    expect(() => assertPreIdleSurface(PRE_IDLE_SURFACES.captainDoc, read('crew/docs/captain.md') + '\nBefore going idle, invent facts.\n')).toThrow('expected 1 "Before going idle" location, found 2');
+    expect(() => readRequiredFile(path.join(os.tmpdir(), 'gstack-captain-codex-missing', '.agents', 'skills', 'gstack-captain', 'SKILL.md'))).toThrow('Missing required generated file');
+  }, 30_000);
 });

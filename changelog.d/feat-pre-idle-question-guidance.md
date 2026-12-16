@@ -1,0 +1,1 @@
+Ask workers to answer one plain-English question before pausing on unfinished work — identifying safe remaining work or naming who resumes the task and what triggers it from current evidence or `unknown`, with honest `none` allowed and no extra AI calls, automatic wakes, or new permissions.

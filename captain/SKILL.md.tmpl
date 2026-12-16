@@ -265,6 +265,9 @@ turn, three sections in this order, each row with its thread, one line, and an a
 Ages make stalls visible: a lane in progress with no report for hours, or a READY waiting
 longer than `FILL_HOURS`, is the controller's next action.
 
+Before going idle on unfinished work, answer now, without another AI call (no automatic wakes):
+*What useful work can still be done safely while you wait? If none, who will resume this task, and what event will trigger it?* (`none` and `unknown` are valid; full rules in `crew/docs/captain.md` § Lane discipline).
+
 ## Approvals: three shapes
 
 Standing approvals (the ones in the rules file, with date and words) are cited, never
