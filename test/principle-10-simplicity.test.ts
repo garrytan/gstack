@@ -151,10 +151,10 @@ describe('Principle 11: Move fast where you can recover', () => {
 
   test('shared resolver renders compact and all role modes, and fails closed on omitted, removed, or invalid args', () => {
     expect(generateRecoverableSpeed(RESOLVER_CTX, ['compact'])).toBe(
-      '**Recoverable speed:** undo user harm.',
+      '**Recoverable speed:** can harm be undone?',
     );
     expect(RECOVERABLE_SPEED_HOT_PATH).toBe(
-      'Move fast where you can recover:undo user harm,unknown!=reversible,controls intact',
+      'Recoverable speed:undo harm?,unknown!=reversible,controls intact',
     );
 
     const roleExpectations: Array<[string, string]> = [
@@ -189,6 +189,8 @@ describe('Principle 11: Move fast where you can recover', () => {
     for (const rel of ['review/sections/preamble.md', 'plan-eng-review/sections/preamble.md', 'ship/sections/preamble.md']) {
       const emitted = read(rel);
       expect(Buffer.byteLength(emitted, 'utf8'), rel).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+      expect(emitted, rel).toContain('<!-- AUTO-GENERATED from ');
+      expect(emitted, rel).toContain('<!-- Regenerate: bun run gen:skill-docs -->');
       expect(emitted, rel).toContain(RECOVERABLE_SPEED_HOT_PATH);
     }
 
@@ -198,6 +200,8 @@ describe('Principle 11: Move fast where you can recover', () => {
       '.agents/skills/gstack-ship/sections/preamble.md',
     ]) {
       const emitted = fs.readFileSync(path.join(renderedCodexDir, codexRel), 'utf8').replace(/\r\n/g, '\n');
+      expect(emitted, codexRel).toContain('<!-- AUTO-GENERATED from ');
+      expect(emitted, codexRel).toContain('<!-- Regenerate: bun run gen:skill-docs -->');
       expect(emitted, codexRel).toContain(RECOVERABLE_SPEED_HOT_PATH);
     }
 
@@ -214,7 +218,7 @@ describe('Principle 11: Move fast where you can recover', () => {
       expect(doc, label).toContain('no internal jargon or acronyms');
       expect(doc, label).toContain('Unknown reversibility is not evidence (unproven != reversible)');
       expect(doc, label).toContain('no new gate and no skipping required approvals');
-      expect(doc, label).toContain('User-harm reversibility stated in plain English');
+      expect(doc, label).toContain('When user harm or reversibility is at stake, user-harm reversibility is stated in plain English');
     }
   });
 
@@ -227,7 +231,7 @@ describe('Principle 11: Move fast where you can recover', () => {
     ];
     for (const { label, text } of skeletons) {
       expect(text, `${label}: missing compact Principle 11 cue`).toContain(
-        '**Recoverable speed:** undo user harm.',
+        '**Recoverable speed:** can harm be undone?',
       );
     }
 

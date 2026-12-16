@@ -127,7 +127,7 @@ Before calling AskUserQuestion, verify:
 - [ ] (recommended) label on one option (even for neutral-posture)
 - [ ] Dual-scale effort labels on effort-bearing options (human/CC)
 - [ ] `Net:` closes question text
-- [ ] User-harm reversibility stated in plain English (undo user harm, not just revert code; unknown != reversible; no internal jargon or acronyms; controls intact).
+- [ ] When user harm or reversibility is at stake, user-harm reversibility is stated in plain English (can harm be undone, not just code reverted; unknown != reversible; no internal jargon or acronyms; controls intact).
 - [ ] You are calling the tool, not writing prose — unless `CONDUCTOR_SESSION: true` (then prose is the DEFAULT, not the tool) OR the documented failure fallback applies (then: the prose fallback's mandatory triad + a "reply with a letter" instruction, then STOP); in `SESSION_KIND: spawned` or `unattended` (the echoed STATUS line only) you should never reach this checklist — auto-choose the recommended option, no tool call, no prose
 - [ ] Non-ASCII characters (CJK / accents) written directly, NOT \u-escaped
 - [ ] If you had 5+ options, you split (or batched into ≤4-groups) — did NOT drop any

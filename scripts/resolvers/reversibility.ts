@@ -12,16 +12,16 @@ import type { TemplateContext } from './types';
 const RECOVERABLE_SPEED_PRINCIPLE = 'Move fast where you can recover';
 
 export const RECOVERABLE_SPEED_HOT_PATH =
-  `${RECOVERABLE_SPEED_PRINCIPLE}:undo user harm,unknown!=reversible,controls intact`;
+  'Recoverable speed:undo harm?,unknown!=reversible,controls intact';
 
 const RECOVERABLE_SPEED_COMPACT =
-  '**Recoverable speed:** undo user harm.';
+  '**Recoverable speed:** can harm be undone?';
 
 export const RECOVERABLE_SPEED_CARD_GUIDANCE =
   `**${RECOVERABLE_SPEED_PRINCIPLE} (owner cards):** In \`ELI10\` and \`Stakes if we pick wrong\`, explain consequences in plain English (no internal jargon or acronyms) by answering: *can you undo the harm to the user, not just revert the code?* Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it; prevent catastrophic data loss, privacy, or security harm before shipping (a fast patch cannot unpublish a document or recover erased history). Unknown reversibility is not evidence (unproven != reversible). Preserve human decisions, required checks, and existing mandatory controls — no new gate and no skipping required approvals.`;
 
 export const RECOVERABLE_SPEED_CARD_SELF_CHECK =
-  'User-harm reversibility stated in plain English (undo user harm, not just revert code; unknown != reversible; no internal jargon or acronyms; controls intact).';
+  'When user harm or reversibility is at stake, user-harm reversibility is stated in plain English (can harm be undone, not just code reverted; unknown != reversible; no internal jargon or acronyms; controls intact).';
 
 const SHARED_DECISION_GUIDANCE = [
   `**${RECOVERABLE_SPEED_PRINCIPLE} (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*`,

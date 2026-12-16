@@ -1023,7 +1023,7 @@ function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, opti
   content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
   if (ctx.host === 'gemini') content = rewriteGeminiRuntimeRoot(content);
   content = rewriteInstallRoot(content, hostConfig, options.installRoot);
-  const leanHeader = '<!-- AUTO-GENERATED from preamble-hoist.ts -->\n';
+  const leanHeader = '<!-- AUTO-GENERATED from hoist -->\n<!-- Regenerate: bun run gen:skill-docs -->\n';
   const finalContent = (isLeanPreamble(ctx) ? leanHeader : GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts')) + content;
   if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
     const overlayBudget = ctx.host === 'gemini' && shouldAppendHotPathOverlay(ctx) ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0;
