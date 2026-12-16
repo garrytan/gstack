@@ -460,24 +460,22 @@ function matchDerivedFindings(
   row: Record<string, unknown>,
   findings: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> | null {
-  const unstamped = findings.map((r) => ({ ...r }));
-  const derivedPlain = deriveReviewStatus(unstamped) as unknown as Record<string, unknown>;
-  if (DERIVED_CHECK_KEYS.every((k) => row[k] === undefined || row[k] === derivedPlain[k])) {
-    return unstamped;
-  }
   const rawKind = typeof row.session_kind === "string" ? row.session_kind.trim().toLowerCase() : undefined;
   if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return null;
   const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
-  const stamped = findings.map((r) => ({ ...r }));
+  const stamped = findings.map((r) => {
+    const copy = { ...r };
+    const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
+    if (hasG) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
+    return copy;
+  });
   stampGateFindings(stamped, kind);
   const derivedStamped = deriveReviewStatus(stamped) as unknown as Record<string, unknown>;
-  if (DERIVED_CHECK_KEYS.every((k) => row[k] === undefined || row[k] === derivedStamped[k])) {
-    return stamped;
-  }
+  if (DERIVED_CHECK_KEYS.every((k) => row[k] === undefined || row[k] === derivedStamped[k])) return stamped;
   return null;
 }
 
-const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed", "accepted", "partially_accepted", "rejected"]);
+const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
 
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
   const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
@@ -560,13 +558,13 @@ export function classifyFindingOpenState(item: Record<string, unknown>, outsideD
   const isReg = item.is_regression === true || st === "new_regression";
   const explicitOpen = st === "open" || act === "open" || disp === "open";
   const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
-  const isRestoredGate = act === "restored" && typeof item.gate === "string" && item.gate.trim().length > 0 && item.actor === "interactive" && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!st || st === "closed" || st === "resolved" || st === "verified_closed");
+  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
+  const stClosed = st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed";
+  const isRestoredGate = act === "restored" && typeof item.gate === "string" && item.gate.trim().length > 0 && item.actor === "interactive" && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!st || stClosed);
+  if (hasGate) return { isOpen: !(!isReopened && !isReg && isRestoredGate), isClosed: !isReopened && !isReg && isRestoredGate, isReopened, isReg };
   const isOutsideDef = act === "deferred" && (!disp || disp === "deferred") && (!st || st === "deferred") && isVerifiedOutsideDeferred(item, outsideDiff);
-  const isClosed = !isReopened && !isReg && !explicitOpen && !inPassUnverifiedFix && (
-    st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed"
-    || VERIFIED_CLOSED_DISPOSITIONS.has(disp)
-    || act === "closed" || act === "resolved" || isRestoredGate || isOutsideDef
-  );
+  const allClosed = (Boolean(st) || Boolean(disp) || Boolean(act)) && (!st || stClosed) && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!act || act === "closed" || act === "resolved");
+  const isClosed = !isReopened && !isReg && !explicitOpen && !inPassUnverifiedFix && (allClosed || isOutsideDef);
   return { isOpen: !isClosed, isClosed, isReopened, isReg };
 }
 

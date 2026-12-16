@@ -629,7 +629,7 @@ function buildAuthoritativeSnapshots(
   initEarliestMs: number,
   nowMs: number,
   prRef: string,
-  liveHead: string,
+  liveHead: string, base?: string,
 ): { ok: true; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
   const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
     const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
@@ -706,7 +706,7 @@ function buildAuthoritativeSnapshots(
       if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
-    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd));
+    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base));
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const recStartMs = Date.parse(rec.started_at);
     if (Number.isFinite(recStartMs) && recStartMs < earliestMs) earliestMs = recStartMs;
@@ -728,8 +728,7 @@ export function deriveAuthoritativeConvergenceInput(
   cwd: string,
   env: Env,
   args: {
-    summary: ShadowBranchSummary;
-    ledger: ShadowBranchLedger;
+    summary: ShadowBranchSummary; ledger: ShadowBranchLedger; base?: string;
     persistedState: Record<string, unknown> | null;
     priorStopLocked: boolean;
     prNumber?: number | null;
@@ -756,7 +755,7 @@ export function deriveAuthoritativeConvergenceInput(
   const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys });
   if (!scan.ok) return { ok: false, reason: scan.reason };
 
-  const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head);
+  const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
 

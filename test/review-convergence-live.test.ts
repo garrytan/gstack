@@ -4442,24 +4442,27 @@ EOF`);
       const fin = spawnSync("bash", [LOG, JSON.stringify(payload), "--finish", tok, ...(ff ? ["--findings", ff] : [])], { cwd: fx.repoDir, env, encoding: "utf8", timeout: 30_000 });
       expect(fin.status, fin.stderr).toBe(0);
     };
-    const runCase = (br: string, r2: (fx: ReturnType<typeof makeLiveRepo>, h: string) => void) => {
+    const runCase = (br: string, r2: (fx: ReturnType<typeof makeLiveRepo>, h: string) => void, base = "main") => {
       const fx = makeLiveRepo(br);
       const g = (a: string[]) => expect(spawnSync("git", a, { cwd: fx.repoDir, encoding: "utf8", timeout: 30_000 }).status).toBe(0);
       g(["checkout", "main"]);
+      if (base !== "main") g(["branch", "-m", "main", base]);
       fs.writeFileSync(path.join(fx.repoDir, "untouched.ts"), "export const u = 1;\n");
       g(["add", "untouched.ts"]); g(["commit", "-m", "u"]); g(["checkout", "-B", br]);
       const c1 = fx.commitFile("app.ts", "export const x = 1;\n", "r1");
       logCli(fx, { skill: "review", via: "ship", pass: 1, review_scope: "frozen", commit: c1.head.slice(0, 7), status: "issues_open", completed: true, converged: false, findings: [{ fingerprint: "app.ts:1:bug", severity: "CRITICAL", action: "open", blocking: true, path: "app.ts", line: 1 }] });
       const c2 = fx.commitFile("app.ts", "export const x = 2;\n", "r2");
       r2(fx, c2.head);
-      return { sum: branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!, cap: branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { branch: fx.branch, head: c2.head, tree: c2.tree, base: "main" }) };
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base })!;
+      const gate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: "plan", nextStep: "done", base })!;
+      return { sum, gate, cap: branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { branch: fx.branch, head: c2.head, tree: c2.tree, base }) };
     };
     const cleanCases = [
       runCase("feat/r2-restored", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [{ fingerprint: "app.ts:1:gate", severity: "CRITICAL", gate: "sec", gate_id: "g1", action: "restored", blocking: true, path: "app.ts", line: 1 }] }, { CLAUDE_CODE_ENTRYPOINT: "cli" })),
-      runCase("feat/r2-out-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [{ fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }] })),
-      runCase("feat/r2-acc-rej", (fx, h) => {
-        const f = path.join(fx.stateRoot, "r2d.jsonl");
-        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-a", phase: "review", voice: "native", severity: "Critical", title: "A", file: "app.ts", line: 1, disposition: "accepted" }) + "\n" + JSON.stringify({ schema_version: 1, run: "r1", id: "F-r", phase: "review", voice: "native", severity: "Critical", title: "R", file: "app.ts", line: 2, disposition: "rejected" }) + "\n");
+      runCase("feat/r2-out-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [{ fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }] }), "master"),
+      runCase("feat/r2-der-fix", (fx, h) => {
+        const f = path.join(fx.stateRoot, "r2f.jsonl");
+        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-f", phase: "review", voice: "native", severity: "Critical", title: "F", file: "app.ts", line: 1, disposition: "fixed" }) + "\n");
         logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [] }, {}, f);
       }),
     ];
@@ -4467,13 +4470,19 @@ EOF`);
       expect(c.sum.records.at(-1)?.status).toBe("clean");
       expect(c.sum.unresolved_blockers).toEqual([]);
       expect(c.sum.evidence.valid).toBe(true);
+      expect(c.gate.summary.evidence.valid).toBe(true);
       expect(c.cap.blocked).toBe(false);
     }
-    const neg = runCase("feat/r2-neg-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "issues_open", completed: true, converged: false, findings: [{ fingerprint: "app.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "app.ts", line: 1 }] }));
-    expect(neg.sum.records.at(-1)?.status).toBe("issues_found");
-    expect(neg.sum.unresolved_blockers).toContain("app.ts:1:bug");
-    expect(neg.sum.evidence.valid).toBe(false);
-    expect(neg.cap.blocked).toBe(true);
+    const negCases = [
+      runCase("feat/r2-neg-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "issues_open", completed: true, converged: false, findings: [{ fingerprint: "app.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "app.ts", line: 1 }] })),
+      runCase("feat/r2-neg-acc", (fx, h) => {
+        const f = path.join(fx.stateRoot, "r2a.jsonl");
+        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-a", phase: "review", voice: "native", severity: "Critical", title: "A", file: "app.ts", line: 1, disposition: "accepted" }) + "\n");
+        logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [] }, {}, f);
+      }),
+    ];
+    for (const n of negCases) { expect(n.sum.evidence.valid).toBe(false); expect(n.cap.blocked).toBe(true); }
+    expect(branchStarts.rowOpenBlockers({ findings: [{ fingerprint: "t.ts:1:g", gate_id: "g1", severity: "CRITICAL", action: "fixed" }] })).toEqual(["t.ts:1:g"]);
   }, 60_000);
 });
 

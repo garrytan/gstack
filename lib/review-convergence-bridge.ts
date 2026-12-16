@@ -268,6 +268,7 @@ export function evaluateLiveConvergenceGate(
   args: {
     summary: ShadowBranchSummary;
     ledger: ShadowBranchLedger;
+    base?: string;
     prBody?: string;
     prNumber?: number | null;
     hostedError?: string;
@@ -329,6 +330,7 @@ export function evaluateLiveConvergenceGate(
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
     summary,
     ledger,
+    base: args.base,
     persistedState: persisted.state,
     priorStopLocked: false,
     prNumber: args.prNumber,

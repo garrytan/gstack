@@ -162,7 +162,7 @@ function main(): number {
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
   let branchSummary: ReturnType<typeof readBranchRoundSummary>;
-  try { branchSummary = readBranchRoundSummary(root, process.env, { priorRounds, priorFull, pass, last }); } catch (e: unknown) {
+  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last }); } catch (e: unknown) {
     process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
     return EXIT.fail;
   }

@@ -1168,11 +1168,11 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
   const includeRunPasses = opts.kind === 'pass' && !opts.voicesOnly && opts.nextStep !== 'voices' && opts.nextStep !== 'done' && opts.nextStep !== 'targeted';
   const effPrBody = opts.prBody ?? opts.hosted?.prBody;
-  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch, prBody: effPrBody, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last, includeRunPasses });
+  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch, prBody: effPrBody, base: opts.base, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last, includeRunPasses });
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
-  const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev, resolveStateRoot(env));
+  const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev, resolveStateRoot(env), opts.base);
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
 
@@ -1384,6 +1384,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const conv = evaluateLiveConvergenceGate(cwd, env, {
       summary,
       ledger,
+      base: opts.base,
       prBody: effPrBody,
       prNumber: opts.hosted?.prNumber,
       hostedError: opts.hosted?.hostedError,
@@ -1658,7 +1659,7 @@ export function retireCancelledZeroReaderRound(
 
 export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
   const prR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0), prF = opts.priorFull ?? 0;
-  const s = readBranchRoundSummary(cwd, env, opts);
+  const s = readBranchRoundSummary(cwd, env, { ...opts, base });
   if (!s) return { summary: s, priorRounds: prR, priorFull: prF };
   const fixRecords = s.records.filter(r => !r.read_only);
   const ledger = readBranchRoundLedger(s.file, s.branch, s.slug);
@@ -1712,7 +1713,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const nextR = fixRecords.length > 0 ? Math.max(prR, found.unmatchedRounds) : Math.max(prR, found.priorRounds);
   const nextF = fixRecords.length > 0 ? Math.max(prF, found.unmatchedFull) : Math.max(prF, found.priorFull);
   const summary = readBranchRoundSummary(cwd, env, {
-    ...opts,
+    ...opts, base,
     ...(persisted.ok ? {} : { prBody: found.prBody, priorRounds: prR, priorFull: prF, unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull }),
   });
   return { summary, priorRounds: nextR, priorFull: nextF, hosted, ...(persisted.ok ? {} : { persistError: persisted.error }) };
