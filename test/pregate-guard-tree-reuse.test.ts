@@ -19,7 +19,6 @@ import * as path from 'node:path';
 import { DEFAULT_GUARD_REUSE_MAX_AGE_MS, evidenceRuntimeIdentity, findReusableGuardCheck, guardReuseKey, guardRuntimeIdentity, type GuardReuseTarget } from '../lib/ci-carry';
 import { pregateMirrorPath } from '../lib/pregate';
 import { EXIT, type PregateFile } from '../lib/headless-artifacts';
-import { spawnSync } from '../lib/spawn-sync';
 import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -326,25 +325,43 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
       expect([label, rVeto.status, rVeto.out.includes('GUARD_TREE_REUSE:'), runs()]).toEqual([label, EXIT.ok, false, beforeRuns + 1]);
     }
 
-    // 2. Non-vacuous evidence recovery allow-path: fail anchored AFTER latest pass vetoes alone, then matching counted recovery pass restores GUARD_TREE_REUSE.
-    const latestPassJson = JSON.parse(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8')) as PregateFile;
-    const passMs = Date.parse(latestPassJson.checks.find(c => c.id === 'guards')!.inputs!.executed_at!);
-    const tFailAfterPass = new Date(passMs + 10_000).toISOString();
-    const tRecoverAfterFail = new Date(passMs + 20_000).toISOString();
-    fs.writeFileSync(ledgerFile, JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: tFailAfterPass }) + '\n');
+    // 2. Non-vacuous evidence recovery allow-path: backdate pass to now-30s, prove fail at now-20s vetoes alone and with a future-dated validPass (now+60s), then prove a real past recovery pass (now-10s) restores GUARD_TREE_REUSE.
+    const pregateJsonPath = path.join(repo.work, '.gstack/tmp/pregate.json');
+    const backdatePass = (iso: string) => {
+      const rec = JSON.parse(fs.readFileSync(pregateJsonPath, 'utf8')) as PregateFile;
+      rec.checks.find(c => c.id === 'guards')!.inputs!.executed_at = iso;
+      fs.writeFileSync(pregateJsonPath, JSON.stringify(rec, null, 2) + '\n');
+    };
+    const nowMs = Date.now();
+    const tPassPast = new Date(nowMs - 30_000).toISOString();
+    const tFailPast = new Date(nowMs - 20_000).toISOString();
+    const tRecoverPast = new Date(nowMs - 10_000).toISOString();
+    const tFuturePass = new Date(nowMs + 60_000).toISOString();
+    backdatePass(tPassPast);
+    fs.writeFileSync(ledgerFile, JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: tFailPast }) + '\n');
     const runsBeforeFailOnly = runs();
     const rFailOnly = pregate(['--allow-repo-commands', '--stage', 'preflight']);
     expect(rFailOnly.status).toBe(EXIT.ok);
     expect(rFailOnly.out).not.toContain('GUARD_TREE_REUSE:');
     expect(runs()).toBe(runsBeforeFailOnly + 1);
+    backdatePass(tPassPast);
     fs.writeFileSync(ledgerFile, [
-      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: tFailAfterPass }),
-      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 0, tests_ran: 1, identity: evidenceRuntimeIdentity(process.env), ts: tRecoverAfterFail }),
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: tFailPast }),
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 0, tests_ran: 1, identity: evidenceRuntimeIdentity(process.env), ts: tFuturePass }),
+    ].join('\n') + '\n');
+    const rFutureBlocked = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rFutureBlocked.status).toBe(EXIT.ok);
+    expect(rFutureBlocked.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(runsBeforeFailOnly + 2);
+    backdatePass(tPassPast);
+    fs.writeFileSync(ledgerFile, [
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: tFailPast }),
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 0, tests_ran: 1, identity: evidenceRuntimeIdentity(process.env), ts: tRecoverPast }),
     ].join('\n') + '\n');
     const rRecovered = pregate(['--allow-repo-commands', '--stage', 'preflight']);
     expect(rRecovered.status).toBe(EXIT.ok);
     expect(rRecovered.out).toContain('GUARD_TREE_REUSE:');
-    expect(runs()).toBe(runsBeforeFailOnly + 1);
+    expect(runs()).toBe(runsBeforeFailOnly + 2);
 
     // 3. priorPass (gstack-evidence passed) stamps source='evidence', is bypassed by --no-ci-carry, and stays vetoed across git commit --amend (same wtree, new HEAD).
     fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate.json'), { force: true });
@@ -373,8 +390,7 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     fs.writeFileSync(failFlagPath, '1');
     expect(pregate(['--allow-repo-commands', '--stage', 'guards', '--no-ci-carry']).status).toBe(EXIT.fail);
     expect(runs()).toBe(runsBeforePrior + 2);
-    const amend = spawnSync('git', ['commit', '--amend', '--no-edit', '-m', 'reword same tree'], { cwd: repo.work, encoding: 'utf8', timeout: 15_000 });
-    expect(amend.status).toBe(0);
+    repo.git('commit', '--amend', '--no-edit', '-m', 'reword same tree');
     const rAfterAmend = pregate(['--allow-repo-commands', '--stage', 'preflight']);
     expect(rAfterAmend.status).toBe(EXIT.fail);
     expect(rAfterAmend.out).not.toContain('reused label=guard-marker');

@@ -316,7 +316,7 @@ describe('rule-16 rerun wiring (F1)', () => {
       const sim = simulate(evals, { github: pr(), inputs: {}, outputs: { route: { ...ROUTE, mode: 'pr' }, 'rerun-plan': planned }, results });
       expect(sim.jobs, JSON.stringify(results)).toContain('slices-report');
     }
-    for (const [id, job] of Object.entries(evals.jobs).filter(([id]) => id !== 'trunk-dynamic-ci')) expect((job as Record<string, unknown>)['continue-on-error'], id).toBeUndefined();
+    for (const [id, job] of Object.entries(evals.jobs)) expect((job as Record<string, unknown>)['continue-on-error'], id).toBeUndefined();
     const report = evals.jobs['slices-report']!;
     const reconcile = report.steps.find(st => st.id === 'reconcile')!;
     expect(reconcile.run).toContain('echo "exit=${PIPESTATUS[0]}"');

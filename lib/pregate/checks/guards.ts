@@ -102,6 +102,7 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
   const branch = /^BRANCH=(.+)$/m.exec(String(slugOut.stdout ?? ''))?.[1]?.trim() || 'no-branch';
   const ledgerFile = path.join(home, 'projects', slug, `${branch}-evidence.jsonl`);
   if (!fs.existsSync(ledgerFile)) return false;
+  const nowMs = Date.now();
   const cmdHashes = new Set(selected.map(g => sha256(g.command)));
   const expectedIdentity = evidenceRuntimeIdentity(env);
   const byCmd = new Map<string, { latestFailTs?: number; latestValidPassTs?: number }>();
@@ -127,7 +128,7 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
     if (exit !== 0 || isZeroRun) {
       const failTs = Number.isFinite(ts) ? ts : Number.POSITIVE_INFINITY;
       if (entry.latestFailTs === undefined || failTs > entry.latestFailTs) entry.latestFailTs = failTs;
-    } else if (validPass && Number.isFinite(ts)) {
+    } else if (validPass && Number.isFinite(ts) && ts <= nowMs) {
       if (entry.latestValidPassTs === undefined || ts > entry.latestValidPassTs) entry.latestValidPassTs = ts;
     }
     byCmd.set(rec.cmd_sha256, entry);
