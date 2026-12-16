@@ -1,0 +1,14 @@
+{
+  "$schema": "https://gstack.dev/schemas/section-manifest.json",
+  "skill": "implement",
+  "version": 1,
+  "note": "PASSIVE registry (same convention as the other carved skills). id/file/title/trigger text ONLY; the skeleton's prose decides WHEN to read. No machine predicate here.",
+  "sections": [
+    {
+      "id": "validation",
+      "file": "validation.md",
+      "title": "The validation contract: scenario-shaped criteria, the decomposition-gate validator, and receipt validation",
+      "trigger": "the preflight decomposition gate, every tasks.json write, or every COMMIT receipt"
+    }
+  ]
+}

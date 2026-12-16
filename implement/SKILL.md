@@ -65,6 +65,15 @@ deterministic gate, with a receipt anyone can re-check. It is model-agnostic —
 floor is mechanical checks a small model cannot argue with, not judgment it must
 supply. Slop is caught at the task that makes it, not at review.
 
+## Section index — Read each section when its situation applies
+
+This skill is a decision-tree skeleton. The steps below point to on-demand
+sections. Read a section in full before doing its step; do not work from memory.
+
+| When | Read this section |
+|------|-------------------|
+| the preflight decomposition gate, every tasks.json write, or every COMMIT receipt | `sections/validation.md` |
+
 ## Hard rules (never violate)
 
 1. **A test freezes before code.** No implementation is written until the task's
@@ -74,32 +83,44 @@ supply. Slop is caught at the task that makes it, not at review.
    only from the plan's acceptance criteria.
 3. **Gates fail closed.** A gate that cannot run — missing tool, invalid output —
    blocks task completion. It never passes silently.
-4. **A receipt precedes the next task.** No task starts until the previous one's
-   receipt (red commit → green commit → gate results → negative-control proof) is
-   written to state.
+4. **A valid receipt precedes the next task.** No task starts until the previous
+   one's receipt (red commit → green commit → gate results → negative-control
+   proof) is written to state **and validates** — parses, required fields present
+   (`sections/validation.md`). An invalid receipt blocks the run like a red gate.
 5. **Deviated loud.** A task that cannot be completed as planned halts and
    escalates. It never quietly reinterprets the plan or compounds a wrong turn.
 
 ## Before the first task
 
 1. **Get the plan.** An approved plan artifact (`/autoplan`, `/plan-eng-review`, an
-   `/office-hours` design doc) or a task list. Every task must carry testable
-   acceptance criteria.
-2. **Preflight — plan-lint.** For each task, check its acceptance criteria can
-   become a pass/fail test. A criterion that cannot ("works well", "is robust") is
-   **bounced back to the plan** — never invent a meaning and freeze a test on a
-   guess. Ask the user to sharpen it; halt if the plan is the only source. The
-   checklist is in `references/preflight.md`.
-3. **Decompose to a canonical task list.** Each task: id, description, acceptance
-   criteria, dependencies, status.
-4. **Resolve the gates.** Detect the target project's stack and its own
-   typecheck/test/lint commands (checklist in `references/preflight.md`); record
-   them in the run state. gstack's gates apply only when the target is a gstack
-   checkout. A stack you cannot resolve is a halt-and-ask, never a guess.
-5. **Set up run state.** Resolve the root with the shared resolver and guard it:
+   `/office-hours` design doc) or a task list. A foreign spec artifact (a Spec-Kit
+   `spec.md`/`tasks.md`, an OpenSpec proposal) maps in the same way: its stories
+   become acceptance criteria, its task list becomes candidate tasks. Record the
+   source as `plan_source`. Every task must carry testable acceptance criteria.
+2. **Decompose to a canonical task list.** Each task: id, description,
+   scenario-shaped acceptance criteria, dependencies, `files` scope, and plan
+   traceability (the section or story it implements). **SPEC is a phase of every
+   task, never a task in the list**: a plan that bakes test-writing into a task is
+   re-decomposed at test-suite boundaries — every frozen test must be able to go
+   green inside its own task's scope — or the run halts as a plan-shape deviation.
+3. **Set up run state.** Resolve the root with the shared resolver and guard it:
    `GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"`
    then create `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/` holding
    `tasks.json`, `receipts/` and `run-log.md`. The schema is in `references/state.md`.
+4. **Preflight — plan-lint + the decomposition gate.** Plan-lint (judgment): for
+   each task, check its criteria can become a pass/fail test; a criterion that
+   cannot ("works well", "is robust") is **bounced back to the plan** — never
+   invent a meaning and freeze a test on a guess.
+> **STOP.** Before the preflight decomposition gate, every tasks.json write, or every COMMIT receipt, Read `~/.claude/skills/gstack/implement/sections/validation.md` and execute it
+> in full. Do not work from memory — that section is the source of truth for this step.
+   The validator fails closed on a missing `plan_source`, a task with no criteria
+   or no `files` scope, criteria with no observable outcome, or deps naming no
+   task. A FAIL halts the run: repair `tasks.json` from the plan (or ask) and
+   re-validate; never improvise around the gate.
+5. **Resolve the gates.** Detect the target project's stack and its own
+   typecheck/test/lint commands (checklist in `references/preflight.md`); record
+   them in the run state. gstack's gates apply only when the target is a gstack
+   checkout. A stack you cannot resolve is a halt-and-ask, never a guess.
 
 ## The per-task cycle (the invariant)
 
@@ -112,14 +133,19 @@ task; do not reorder or skip one.
    code). Watch the test fail. The test file is now frozen: the test-edit gate is on.
 2. **IMPL — green + gates.** Implement until the test passes. Then run the
    deterministic gates below. A gate failure sends you back to fix **code**, never
-   the test.
+   the test. **Green means every frozen test passes** — a frozen test failing
+   because it covers a later task's scope is a task-graph error: halt and
+   re-decompose (deviation trigger (f)); partial-green is never a commit.
 3. **CONTROL — prove the test bites.** Execute the mutation recipe: break the code,
    confirm the frozen test goes RED, restore to green. Record the red-confirmation in
    the receipt. A test that stays green under mutation is a rubber stamp — fix it in
    the SPEC phase, the only place tests change.
 4. **COMMIT — atomic + receipt.** Craft check (does it belong here: closest-analog
-   naming, single responsibility, no smell), then one atomic commit. Write the
-   receipt, tick the task in `tasks.json`, append a line to `run-log.md`.
+   naming, single responsibility, no smell; a task that adds an abstraction records
+   a one-line complexity note — the simpler alternative it beat — in its receipt),
+   then one atomic commit. Write the receipt and **validate it** (parses; required
+   fields per `sections/validation.md`) — an invalid receipt blocks the next task.
+   Tick the task in `tasks.json`, append a line to `run-log.md`.
 
 **Keep the context bounded.** v1 runs as one session with no sub-agents, so the
 pruning discipline is what keeps each task's context clean: after a receipt is
@@ -154,10 +180,14 @@ recorded `n/a` with the reason in every receipt, never passed silently:
 
 Durable run state lives at `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/`:
 
-- `tasks.json` — the canonical task list (id, criteria, deps, status, commit sha)
-  plus the resolved `gates` — the target project's own commands, per preflight.
-- `receipts/<task-id>.json` — red commit, green commit, gate results,
-  negative-control proof (recipe + red-confirm + restore).
+- `tasks.json` — `run_id`, `plan_source` (the plan artifact — required), the
+  resolved `gates` (the target project's own commands, per preflight), and tasks
+  with: id, description, scenario-shaped `acceptance_criteria`, `traceability`
+  (the plan section or story the task implements), `deps`, `files` scope,
+  `status`, `commit`.
+- `receipts/<task-id>.json` — `task_id`, `red_commit`, `green_commit`, `commit`
+  (shas); `gates` (typecheck / tests / slop_lint, each the command it ran + its
+  result); `negative_control` (recipe + red_confirmed + restored); `verified`.
 - `run-log.md` — a human-readable narrative of the run.
 
 State survives the session, so a crash loses no progress. Resume-anywhere
@@ -170,9 +200,11 @@ orchestration is a later phase; v1 writes state a future session can read.
 - **Halt-and-escalate (deviation).** Stop and ask the user when (a) acceptance
   criteria prove untestable or ambiguous mid-task, (b) the task needs file changes
   outside its declared scope, (c) a dependency is unmet or its output differs from
-  what this task assumed, (d) 3 repair attempts are exceeded, or (e) you hit an
-  unplanned design fork. State the task id, frozen criteria, observed deviation,
-  attempts made, and the options (adjust plan / split task / needs-human).
+  what this task assumed, (d) 3 repair attempts are exceeded, (e) you hit an
+  unplanned design fork, or (f) a frozen test fails because it covers a later
+  task's scope — a task-graph error; the fix is re-decomposition, not a commit.
+  State the task id, frozen criteria, observed deviation, attempts made, and the
+  options (adjust plan / split task / needs-human).
 
 ## Receipt verifier (re-check on demand)
 
@@ -182,5 +214,7 @@ A receipt that does not re-verify is a finding — surface it, do not bury it.
 
 ## Look up the rest
 
-- Run-state and receipt schema, task-list format → `references/state.md`.
-- The plan-lint testability checklist → `references/preflight.md`.
+- The validation contract — scenario grammar, the decomposition-gate validator
+  script, receipt validation → `sections/validation.md`.
+- The plan-lint testability checklist and gate-resolution details →
+  `references/preflight.md` (repo-side extended doc).

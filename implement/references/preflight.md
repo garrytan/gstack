@@ -30,6 +30,10 @@ without guessing intent. Check all four:
 | "It's fast." | "The query returns in under 100 ms for 10k rows." (a measurable bound) |
 | "Good error handling." | "A 500 from the upstream API surfaces as a retryable error the caller can catch." |
 
+Scenario grammar and the mechanical decomposition gate (validator script) live in
+`sections/validation.md` — the rendered runtime contract. This file is the
+repo-side extended doc for the judgment layer.
+
 ## What to do with an untestable criterion
 
 - **Bounce it — never invent a meaning.** Do not guess intent and freeze a test on the
@@ -43,7 +47,9 @@ without guessing intent. Check all four:
 
 Once, at preflight, over every task in the canonical list — before the first SPEC
 phase. A task whose criteria pass plan-lint is eligible to run; one that does not is
-bounced back to the plan and stays `pending` until sharpened.
+bounced back to the plan and stays `pending` until sharpened. Re-run it (and the
+decomposition gate — validator script in `sections/validation.md`) after any
+amendment to `tasks.json`.
 
 ## Resolving the project's gates
 

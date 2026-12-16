@@ -33,7 +33,8 @@ The canonical task list, written at preflight and ticked as tasks complete.
     {
       "id": "T1",
       "description": "one line: what the task does",
-      "acceptance_criteria": ["testable criterion 1", "testable criterion 2"],
+      "acceptance_criteria": ["WHEN <input> THEN <observable outcome>", "..."],
+      "traceability": "the plan section or story this task implements",
       "deps": ["T0"],
       "status": "pending",
       "commit": null,
@@ -43,17 +44,22 @@ The canonical task list, written at preflight and ticked as tasks complete.
 }
 ```
 
+- `acceptance_criteria` are scenario-shaped (see `preflight.md`); the decomposition
+  gate rejects a task with none.
+- `traceability` links the task to the plan artifact — every task cites what it
+  implements; a task that cites nothing is decomposed wrong.
+- `files` is the task's declared scope; the SPEC phase freezes only tests that can
+  go green inside it. A change outside it is deviation trigger (b) — halt-and-
+  escalate, do not widen silently.
 - `status` transitions: `pending → spec` (test frozen) `→ impl` (green + gates)
   `→ gated` (negative control passed) `→ committed`.
-- `files` is the task's declared scope. A change outside it is deviation trigger (b) —
-  halt-and-escalate, do not widen silently.
 - `gates` is the project's own commands, resolved at preflight (checklist in
   `references/preflight.md`); each receipt records what its task actually ran.
 
 ## receipts/<task-id>.json
 
 One receipt per committed task. Hard rule 4: the next task does not start until this
-is written.
+is written **and validates**.
 
 ```json
 {
@@ -84,13 +90,22 @@ is written.
 - `verified` stays `null` until the receipt verifier re-checks it; it then records
   `pass` or the finding.
 
+## Receipt validation (at COMMIT, before the next task)
+
+The validation checklist lives in `sections/validation.md` — the rendered runtime
+contract. In short: the receipt must parse (an unescaped backslash is the classic
+failure), carry the required fields with the right shape (`gates.tests.result` =
+`pass`; partial-green is not a result that exists), and its shas must exist in the
+repo. Validate before ticking the task; a receipt that drifts from the schema fails
+validation — fix the receipt, do not relax the check.
+
 ## run-log.md
 
 A human-readable narrative — one line per state transition, newest last:
 
 ```
 2026-01-01T12:00:00Z T1 pending→spec: froze test/path.test.ts from criteria; watched it fail
-2026-01-01T12:04:10Z T1 spec→impl→gated: green; typecheck/tests/slop_diff pass; negative control red-confirmed then restored
+2026-01-01T12:04:10Z T1 spec→impl→gated: green; typecheck/tests/slop_lint pass; negative control red-confirmed then restored
 2026-01-01T12:05:00Z T1 gated→committed: abc1234
 ```
 

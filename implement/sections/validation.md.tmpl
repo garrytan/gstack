@@ -1,0 +1,77 @@
+# /implement validation contract
+
+The two mechanical gates of a run: the **decomposition gate** (before the first
+task, and after every `tasks.json` write) and **receipt validation** (at every
+COMMIT). Both fail closed. This file is the runtime contract — the installed
+skill reads it from `sections/validation.md` relative to its SKILL.md
+directory; it is self-contained by design.
+
+## Scenario-shaped criteria
+
+Every acceptance criterion is one condition and one observable outcome:
+
+- **WHEN** <input/state/action> **THEN** <observable outcome> — "WHEN a line
+  ends with CRLF THEN the output table aligns on escaped width"
+- or a direct observable: **<unit> returns/exits/prints/raises/renders
+  <observable thing>** — "`parse_rows()` returns None for an empty string"
+
+One scenario = one assertion = one frozen test. The grammar OpenSpec's
+requirement scenarios and Spec-Kit's user stories converged on, stripped to
+what a test can assert. Vague criteria ("works well", "is robust") fail the
+plan-lint judgment checklist and the mechanical check below alike.
+
+## The decomposition gate
+
+Fails closed on: a missing or empty `plan_source`; a task with no
+`acceptance_criteria` or no `files` scope; a criterion with no observable
+outcome (no WHEN…THEN pair and no observable verb); a dep naming no task in
+the list; duplicate task ids.
+
+Materialize and run (Python 3 is the most portable host; a `bun -e`/`jq`
+equivalent must check the same fields):
+
+```bash
+python3 - "<run-state>/tasks.json" <<'PY'
+import json, re, sys
+doc = json.load(open(sys.argv[1]))
+OBS = re.compile(r"\bWHEN\b.*\bTHEN\b|\b(returns?|exits?|prints?|writes?|raises?|throws?|renders?|errors?|emits?)\b", re.I)
+errs = []
+if not str(doc.get("plan_source") or "").strip(): errs.append("plan_source missing")
+ids = [t.get("id") for t in doc.get("tasks", [])]
+if len(ids) != len(set(ids)): errs.append("duplicate task ids")
+for t in doc.get("tasks", []):
+    tid = t.get("id", "?")
+    if not str(t.get("description") or "").strip(): errs.append(f"{tid}: no description")
+    ac = t.get("acceptance_criteria") or []
+    if not ac: errs.append(f"{tid}: no acceptance criteria")
+    for c in ac:
+        if not OBS.search(str(c)): errs.append(f"{tid}: criterion not scenario-shaped: {str(c)[:60]}")
+    if not t.get("files"): errs.append(f"{tid}: no files scope")
+    for d in t.get("deps") or []:
+        if d not in ids: errs.append(f"{tid}: dep {d} names no task")
+print("PLAN_LINT_VALIDATOR: " + ("FAIL" if errs else "PASS"))
+for e in errs: print(" -", e)
+sys.exit(1 if errs else 0)
+PY
+```
+
+A FAIL halts the run: repair `tasks.json` from the plan (or ask), re-run until
+PASS. Never proceed past a FAIL, and never edit the validator to make it pass.
+
+## Receipt validation
+
+Run at every COMMIT, before ticking the task in `tasks.json`. A receipt that
+does not validate blocks the run like a red gate (hard rule 4).
+
+1. **It parses** — `python3 -m json.tool receipts/<task-id>.json > /dev/null`.
+   An unescaped backslash in prose is the classic failure; escape it or keep
+   receipts ASCII-safe.
+2. **Required fields** — `task_id`, `red_commit`, `green_commit`, `commit`
+   (shas); `gates.tests.result` = `pass` (partial-green is not a result that
+   exists — see the IMPL phase); `gates.typecheck` and `gates.slop_lint` =
+   `pass` or `n/a` with the reason; `negative_control` with `recipe`,
+   `red_confirmed: true`, `restored: true`.
+3. **The shas exist** — `git cat-file -e <sha>` for each recorded commit.
+
+A receipt that drifts from this contract (renamed fields, prose where a result
+belongs) fails validation — fix the receipt, do not relax the check.
