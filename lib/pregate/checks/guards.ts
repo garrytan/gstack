@@ -63,7 +63,7 @@ function recordGuardVeto(ctx: PregateContext, baseLabel: string, status: string,
 
 /**
  * Fail-closed check against this checkout's append-only guard veto ledger. Returns true on unreadable/corrupt
- * ledger lines, git-path resolution error, or any non-pass row at (wtree, head, base) at or after passTs.
+ * ledger lines, git-path resolution error, or any non-pass row at the same working tree (wtree) at or after passTs.
  */
 function guardVetoLedgerHit(ctx: PregateContext, passTs: number): boolean {
   const ledger = guardVetoLedgerPath(ctx);

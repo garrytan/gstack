@@ -369,7 +369,7 @@ export function guardReuseKey(target: GuardReuseTarget): string {
  * Find the newest verified locally-executed passing `guards` check from prior pregate records at the exact same
  * working tree, head, base, policy, touched-file digest, selected guard commands, and execution runtime identity.
  * Excludes CI-derived or evidence-reused passes (`source !== 'local'`), enforces a non-future 24h max-age window,
- * lets any newer or un-timestamped non-pass record at the same (tree, head, base) or external veto callback reject
+ * lets any newer or un-timestamped non-pass record at the same working tree or external veto callback reject
  * older passes, and re-verifies the live working-tree fingerprint.
  */
 export function findReusableGuardCheck(
