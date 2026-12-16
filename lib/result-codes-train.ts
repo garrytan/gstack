@@ -181,11 +181,13 @@ const resolveEnvelopeCode = (code: TrainEnvelopeCode): TrainEnvelopeCode =>
 function redactTrainVersion(version: string, env?: NodeJS.ProcessEnv): string {
   if (typeof version !== 'string' || version.length > 64) return VERSION_WITHHELD;
   if (WHITESPACE_ONLY_RE.test(version)) return CMD_EMPTY;
-  if (!/^[ \t\r\n]*[\x20-\x7e]+[ \t\r\n]*$/.test(version)) return VERSION_WITHHELD;
+  if (!/^[ \t\r\n]*[\x21-\x7e]+[ \t\r\n]*$/.test(version)) return VERSION_WITHHELD;
   const trimmed = version.trim();
   if (!SAFE_VERSION_RE.test(trimmed)) return VERSION_WITHHELD;
+  const opts = engineOpts(env);
   const probe = `gstack ${trimmed.startsWith('v') ? trimmed.slice(1) : trimmed}`;
-  return redactFindingSpans(probe, engineOpts(env)) === probe ? trimmed : VERSION_WITHHELD;
+  const emit = `version=${trimmed}`;
+  return redactFindingSpans(probe, opts) === probe && redactFindingSpans(emit, opts) === emit ? trimmed : VERSION_WITHHELD;
 }
 
 /** Fail-closed cause redaction: runs lib/redact-engine.ts first, then checks the closed positive allowlist. */

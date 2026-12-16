@@ -633,11 +633,12 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
     const okStderr = formatTrainErrorStderr(okOverride);
     expect(okStderr).toContain(`version=${SAMPLE_VERSION}`);
     expect(okStderr).not.toContain(`v=${SAMPLE_VERSION}`);
-    expect(scan(okStderr).findings).toEqual([]);
+    expect(scan(okStderr, { processEnv: {} }).findings).toEqual([]);
 
     const sampleIp1 = ['8', '8', '8', '8'].join('.');
     const sampleIp2 = ['93', '184', '216', '34'].join('.');
-    const samplePrivIp = ['192', '168', '1', '1'].join('.');
+    const samplePrivIp1 = ['192', '168', '1', '1'].join('.');
+    const samplePrivIp2 = ['10', '0', '0', '1'].join('.');
     for (const [rawVer, expectedVer] of [
       [`${SAMPLE_VERSION}\n`, SAMPLE_VERSION],
       [`${SAMPLE_VERSION}\r\n`, SAMPLE_VERSION],
@@ -647,7 +648,8 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
       [`${sampleIp1}\n`, '(version withheld)'],
       [`v${sampleIp1}`, '(version withheld)'],
       [sampleIp2, '(version withheld)'],
-      [samplePrivIp, '(version withheld)'],
+      [samplePrivIp1, '(version withheld)'],
+      [samplePrivIp2, '(version withheld)'],
       [`${SAMPLE_VERSION}\x00`, '(version withheld)'],
       [`\x1b${SAMPLE_VERSION}`, '(version withheld)'],
       [`\v${SAMPLE_VERSION}`, '(version withheld)'],
@@ -668,11 +670,38 @@ describe('buildTrainErrorEnvelope, formatTrainErrorStderr, and writeRedactedTrac
       });
       expect(envVer.context.version).toBe(expectedVer);
       const stderrVer = formatTrainErrorStderr(envVer);
-      expect(scan(stderrVer).findings).toEqual([]);
+      expect(scan(stderrVer, { processEnv: {} }).findings).toEqual([]);
       if (expectedVer === '(version withheld)') {
         expect(stderrVer).not.toContain(sampleIp1);
         expect(stderrVer).not.toContain(sampleIp2);
+        expect(stderrVer).not.toContain(samplePrivIp1);
+        expect(stderrVer).not.toContain(samplePrivIp2);
       }
+    }
+
+    for (const [secretVar, secretVer] of [
+      ['API_KEY', SAMPLE_VERSION],
+      ['API_KEY', `v${SAMPLE_VERSION}`],
+      ['DEPLOY_SECRET', `v${SAMPLE_VERSION}-rc.1`],
+    ] as const) {
+      const secretEnv: NodeJS.ProcessEnv = { [secretVar]: secretVer };
+      const envLeak = buildTrainErrorEnvelope({
+        code: 'TRAIN_USAGE',
+        context: {
+          version: secretVer,
+          command: 'shadow',
+          max_depth: 1,
+          merge_method: 'squash',
+          shadow_only: true,
+          authority_mode: 'shadow_zero_merge_authority',
+          env_var_names: [],
+          cause: 'churn',
+        },
+        env: secretEnv,
+      });
+      expect(envLeak.context.version).toBe('(version withheld)');
+      expect(scan(formatTrainErrorStderr(envLeak), { processEnv: secretEnv }).findings).toEqual([]);
+      expect(scan(JSON.stringify(envLeak), { processEnv: secretEnv }).findings).toEqual([]);
     }
 
     for (const [code, entry] of Object.entries(TRAIN_RESULT_CODES)) {
