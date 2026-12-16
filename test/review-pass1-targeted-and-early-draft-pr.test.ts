@@ -62,11 +62,11 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
       diff_base: mergeBase,
     });
 
+    // Step 11 pass --voices skips targeted (already ran in Pass 1 specialists) so p1-voices never duplicates targeted.
     const voicesOnly = manifest(dispatches, { next: 'voices', voices: true, targetedClasses: ['gate'], mergeBase });
     expect(voicesOnly.readers.map(r => [r.reader, r.stage])).toEqual([
       ['adversarial-native', 'voices'],
       ['outside-voice', 'voices'],
-      ['targeted', 'voices'],
     ]);
   });
 
@@ -280,6 +280,14 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
       status: 'incomplete',
     });
 
+    // Separate Step 11 pass --voices on a fresh --out must NOT duplicate targeted and must NOT clobber p1's targeted.json when --targeted-out is omitted on the voices-only ledger.
+    const vOut = path.join(dir, '.state/run/p1-voices');
+    const pv = bin(dir, env, ['pass', '--base', 'main', '--out', vOut, '--pass', 'p1-voices', '--voices', '--', '--depth-floor', 'full', '--gate-tagged', '0']);
+    expect(pv.status, pv.stdout + pv.stderr).toBe(0);
+    const mv = JSON.parse(fs.readFileSync(path.join(vOut, 'pass-manifest.json'), 'utf8')) as Manifest;
+    expect(mv.readers.some(r => r.role === 'targeted')).toBe(false);
+    expect(mv.readers.map(r => r.reader).sort()).toEqual(['adversarial-native', 'outside-voice']);
+
     // Replay fixture record exists and satisfies the no-loss replay contract.
     const replayPath = path.join(ROOT, 'test/fixtures/review-pins/replays/review-pass1-targeted-ordering.json');
     expect(fs.existsSync(replayPath)).toBe(true);
@@ -297,10 +305,18 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     const testsSection = fs.readFileSync(path.join(ROOT, 'ship/sections/tests.md'), 'utf8');
     const testsFlat = testsSection.replace(/\s+/g, ' ');
 
+    const prBody = fs.readFileSync(path.join(ROOT, 'ship/sections/pr-body.md'), 'utf8').replace(/\s+/g, ' ');
+    const skillMd = fs.readFileSync(path.join(ROOT, 'ship/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    const adversarial = fs.readFileSync(path.join(ROOT, 'ship/sections/adversarial.md'), 'utf8').replace(/\s+/g, ' ');
+    const handoff = fs.readFileSync(path.join(ROOT, 'ship/sections/handoff.md'), 'utf8').replace(/\s+/g, ' ');
+
     expect(Buffer.byteLength(driver)).toBeLessThanOrEqual(12 * 1024);
     expect(driverFlat).toContain('ship_early_draft_pr');
     expect(driverFlat).toContain('GSTACK_EARLY_DRAFT_PR=1');
     expect(driverFlat).toContain('.github/workflows/');
+    expect(driverFlat).toContain('sections/tests.md#early-draft-pr');
+    expect(driverFlat).toContain('UNATTENDED_SHIP');
+    expect(driverFlat).toContain('--no-pr');
     expect(driverFlat).toContain('Step 6.5 runs only if `gstack-greptile-early detect` finds Greptile.');
 
     expect(testsSection).toContain('<a id="early-draft-pr"></a>');
@@ -309,33 +325,54 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     expect(testsFlat).toContain('.github/workflows/');
     expect(testsFlat).toContain('without requiring Greptile or `ship_lanes_from`');
     expect(testsFlat).toContain('gstack-ship-release push --branch <branch> --early');
+    expect(testsFlat).toContain('gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>');
+    expect(testsFlat).not.toContain('or the host PR tool in draft mode');
+    expect(testsFlat).toContain('UNATTENDED_SHIP:');
+    expect(testsFlat).toContain('--no-pr');
+    expect(testsFlat).toContain('public repos');
+    expect(testsFlat).toContain('EARLY_PR');
+    expect(testsFlat).toContain('EARLY_PR_OPENED_AT');
     expect(testsFlat).toContain('default off');
     expect(testsFlat).toMatch(/unconfigured[^.]*unchanged/i);
+
+    expect(prBody).toContain('Step 5 (early draft PR) or Step 6.5 opened this PR as an early draft');
+    expect(skillMd).toContain('Step 5 early draft PR');
+    expect(adversarial).toContain("Pass 1's `specialists` stage");
+    expect(adversarial).toContain('verify --targeted-out .gstack/tmp/targeted.json');
+    expect(handoff).toContain('Pass 1 or Step 11 saved `.gstack/tmp/targeted.json`');
   });
 
-  // Value: protects=bin/gstack-config cleanly stores, reads, and unsets ship_early_draft_pr with empty default (off); fails_when=gstack-config rejects the opt-in key or defaults it to true; seam=bin/gstack-config
-  test.skipIf(!POSIX)('gstack-config ship_early_draft_pr defaults to empty (off), accepts true, and unsets cleanly', () => {
+  // Value: protects=bin/gstack-config registers ship_early_draft_pr with boolean validation, default false (exit 0), list/defaults inclusion, and clean unset; fails_when=gstack-config exits 1 on get, accepts invalid non-booleans, defaults to true, or omits the key from list/defaults; seam=bin/gstack-config
+  test.skipIf(!POSIX)('gstack-config ship_early_draft_pr is a registered boolean defaulting to false with strict validation', () => {
     const stateRoot = tmp('rp-early-draft-cfg-');
     cleanups.push(stateRoot);
     const cfgEnv = { ...process.env, GSTACK_STATE_ROOT: stateRoot };
     const cfg = (...args: string[]) => spawnSync(path.join(BIN, 'gstack-config'), args, { cwd: ROOT, env: cfgEnv, encoding: 'utf8', timeout: 30_000 });
 
     const before = cfg('get', 'ship_early_draft_pr');
-    expect(before.status).toBe(1);
-    expect(before.stdout.trim()).toBe('');
+    expect(before.status, before.stderr).toBe(0);
+    expect(before.stdout.trim()).toBe('false');
+
+    const bad = cfg('set', 'ship_early_draft_pr', 'yes');
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain("ship_early_draft_pr 'yes' not recognized");
+    expect(cfg('get', 'ship_early_draft_pr').stdout.trim()).toBe('false');
 
     const setRes = cfg('set', 'ship_early_draft_pr', 'true');
     expect(setRes.status, setRes.stderr).toBe(0);
     expect(setRes.stderr.trim()).toBe('');
+    expect(cfg('get', 'ship_early_draft_pr').stdout.trim()).toBe('true');
 
-    const after = cfg('get', 'ship_early_draft_pr');
-    expect(after.status).toBe(0);
-    expect(after.stdout.trim()).toBe('true');
+    for (const sub of ['list', 'defaults']) {
+      const out = cfg(sub);
+      expect(out.status, out.stderr).toBe(0);
+      expect(out.stdout).toMatch(/ship_early_draft_pr:/);
+    }
 
     const unsetRes = cfg('unset', 'ship_early_draft_pr');
     expect(unsetRes.status, unsetRes.stderr).toBe(0);
     const afterUnset = cfg('get', 'ship_early_draft_pr');
-    expect(afterUnset.status).toBe(1);
-    expect(afterUnset.stdout.trim()).toBe('');
+    expect(afterUnset.status, afterUnset.stderr).toBe(0);
+    expect(afterUnset.stdout.trim()).toBe('false');
   });
 });

@@ -1,4 +1,4 @@
 {
-  "bytes": 1265,
-  "why": "Add opt-in Phase 2 early Draft PR overlap guidance in ship/DRIVER.md and ship/sections/tests.md"
+  "bytes": 2484,
+  "why": "Add opt-in Phase-2 early draft PR push with public-repo consent, gstack-post enforcement, UNATTENDED_SHIP/--no-pr skip guards, EARLY_PR provenance, and Pass-1 targeted verify guidance"
 }
