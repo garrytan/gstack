@@ -668,6 +668,7 @@ export function unreservedDispatches(l: Ledger): Array<{ skill: string; step: st
   for (const line of lines) {
     let row: any;
     try { row = JSON.parse(line); } catch { continue; }
+    if (row?.via === 'abort-start' && row?.readers_dispatched === 0) continue;
     const step = DIFF_REVIEW_STEP[row?.skill];
     const started = row?.review_binding?.started_at ?? row?.timestamp;
     if (!step || typeof started !== 'string' || Date.parse(started) < Date.parse(l.created_at)) continue;

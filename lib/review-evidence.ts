@@ -189,7 +189,12 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
   let rows: Record<string, any>[] = [];
   try {
     rows = readFileSync(env.GSTACK_REVIEW_LOG!, 'utf8').split('\n').filter(Boolean).flatMap(line => {
-      try { const row = JSON.parse(line); return record(row) ? [row] : []; } catch { return []; }
+      try {
+        const row = JSON.parse(line);
+        if (!record(row)) return [];
+        if (row.via === 'abort-start' && row.status === 'aborted' && row.readers_dispatched === 0) return [];
+        return [row];
+      } catch { return []; }
     });
   } catch {}
   const at = rows.findLastIndex(row => sameReviewSkill(row.skill, skill));

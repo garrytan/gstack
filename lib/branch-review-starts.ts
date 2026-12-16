@@ -16,7 +16,7 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop, sanitizeStopReason } from './review-convergence-types';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -631,7 +631,7 @@ export function isSelfDeadlockCapRefusal(
  * once completed). Never supersedes stops with blockers.
  */
 export function isAmbiguousStartReason(reason?: string): boolean {
-  return typeof reason === 'string' && /AMBIGUOUS_REVIEW_START|unconsumed unmatched review start\(s\)/i.test(reason);
+  return typeof reason === 'string' && /AMBIGUOUS_REVIEW_START|unconsumed unmatched review start\(s\)/i.test(sanitizeStopReason(reason));
 }
 
 export function isSupersededCapRefusal(
@@ -709,7 +709,7 @@ function manifestLogStartTokens(manifestFile?: string): string[] {
     if (!parsed?.log_starts || typeof parsed.log_starts !== 'object') return [];
     return Object.values(parsed.log_starts)
       .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
-      .map(v => v.trim());
+      .map(v => v.trim().toLowerCase());
   } catch { return []; }
 }
 
@@ -733,7 +733,7 @@ export function readUnconsumedStarts(
   for (const name of files) {
     if (!name.endsWith('.json')) continue;
     const token = name.slice(0, -5);
-    if (!START_UUID.test(token) || boundTokens.has(token)) continue;
+    if (!START_UUID.test(token) || boundTokens.has(token.toLowerCase())) continue;
     const full = path.join(startsDir, name);
     try {
       const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
@@ -812,9 +812,9 @@ export function matchesOriginalInterruptedManifest(
   const manifestTokens = new Set(
     Object.values(meta.log_starts ?? {})
       .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
-      .map(v => v.trim()),
+      .map(v => v.trim().toLowerCase()),
   );
-  return unconsumedStarts.every(s => manifestTokens.has(s.token));
+  return unconsumedStarts.every(s => manifestTokens.has(s.token.toLowerCase()));
 }
 
 export interface EvidenceFormatInput {

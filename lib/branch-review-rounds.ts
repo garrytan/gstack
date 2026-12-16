@@ -48,7 +48,7 @@ export interface BranchReviewRound {
   read_only?: true; read_only_approval?: string; read_only_revoked?: true;
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
-  status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
+  status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; has_substantiated_findings?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; at: string; reason: string }>;
 }
 
@@ -339,7 +339,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
     const hasUnlocatedBlocking = derivedFileFailed || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
-    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, mergedOpen, outsideDiff);
+    const hasSubstantiatedFindings = (Array.isArray(effectiveRow.findings) && effectiveRow.findings.length > 0) || row.status_source === 'derived' || Boolean(row.findings_file);
+    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
@@ -397,6 +398,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       target.blocking_open = mergedOpen;
       if (hasUnlocatedBlocking) target.unlocated_blocking = true;
       else delete target.unlocated_blocking;
+      if (hasSubstantiatedFindings) target.has_substantiated_findings = true;
+      else delete target.has_substantiated_findings;
       if (rowRuledCertifiable) target.ruled_certifiable = true;
       else delete target.ruled_certifiable;
       target.completed_at = rowAt;
@@ -449,6 +452,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         target.status = unionOpen.length > 0 || unionUnlocated || target.status === 'issues_found' ? 'issues_found' : status;
         target.blocking_open = unionOpen;
         if (unionUnlocated) target.unlocated_blocking = true;
+        if (hasSubstantiatedFindings) target.has_substantiated_findings = true;
         if (rowRuledCertifiable) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
         target.completed_at = rowAt;
@@ -469,6 +473,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           status,
           blocking_open: mergedOpen,
           ...(hasUnlocatedBlocking ? { unlocated_blocking: true as const } : {}),
+          ...(hasSubstantiatedFindings ? { has_substantiated_findings: true as const } : {}),
           ...(rowRuledCertifiable ? { ruled_certifiable: true as const } : {}),
           evidence_paths: [reviewLogPath],
         });
@@ -495,13 +500,24 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
 const isVoiceRecord = (r: BranchReviewRound): boolean =>
   Boolean(r.voices_only || r.pass_id === 'codex-review' || r.pass_id === 'adversarial-review' || r.pass_id === 'edge-case-audit');
 
-const isCleanWithoutOpen = (r: BranchReviewRound): boolean =>
-  !r.read_only_revoked && !isVoiceRecord(r) && r.status === 'clean' && !r.unlocated_blocking
+const isSupplementalVoiceRecord = (r: BranchReviewRound, hasNonVoice: boolean): boolean =>
+  isVoiceRecord(r) && (hasNonVoice || r.source !== 'dispatch');
+
+const isCleanWithoutOpen = (r: BranchReviewRound, hasNonVoice = true): boolean =>
+  !r.read_only_revoked && !isSupplementalVoiceRecord(r, hasNonVoice) && r.status === 'clean' && !r.unlocated_blocking
   && (!r.wtree || r.wtree === r.tree) && !r.blocking_open.some(b => b && b !== '?::');
 
-const isCommittedSubstantive = (r: BranchReviewRound): boolean =>
-  !r.read_only_revoked && !isVoiceRecord(r) && (!r.wtree || r.wtree === r.tree)
-  && (r.status === 'clean' || (r.status === 'issues_found' && (r.unlocated_blocking === true || r.blocking_open.some(b => b && b !== '?::'))));
+const isCommittedSubstantive = (r: BranchReviewRound, hasNonVoice = true): boolean =>
+  !r.read_only_revoked && !isSupplementalVoiceRecord(r, hasNonVoice) && (!r.wtree || r.wtree === r.tree)
+  && (r.status === 'clean' || (r.status === 'issues_found' && (
+    r.unlocated_blocking === true || r.has_substantiated_findings === true || r.blocking_open.some(b => b && b !== '?::')
+  )));
+
+const allLedgerOuts = (ledger: BranchRoundLedger): Array<string | undefined> => [
+  ...ledger.rounds.map(r => r.out),
+  ...ledger.rounds.flatMap(r => (r.superseded_attempts ?? []).map(a => a.out)),
+  ...(Array.isArray(ledger.voice_slots) ? ledger.voice_slots.map(v => v.out) : []),
+];
 
 /** True ONLY when an issues_found round had concrete blocking findings and EVERY one is closed by a verified owner ruling/gate disposition at head. */
 function isRuledDispositionedRound(
@@ -539,12 +555,15 @@ export function readAuthorizedReadOnlyReview(
   const target = head.toLowerCase();
   let match: { id: string; by: string; head: string; words: string } | null = null;
   for (const r of readRecord(loc).rows) {
-    if (r.outcome !== 'approved') continue;
     if (!r.by?.trim() || isGstackActor(r.by)) continue;
     if (!r.words?.trim() || r.words_by) continue;
     const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
     if (!m || m[1]!.toLowerCase() !== target) continue;
-    match = { id: r.id, by: r.by.trim(), head: target, words: r.words.trim() };
+    if (r.outcome === 'approved') {
+      match = { id: r.id, by: r.by.trim(), head: target, words: r.words.trim() };
+    } else {
+      match = null;
+    }
   }
   return match;
 }
@@ -558,14 +577,18 @@ function buildExactEvidence(
   hasUnlocatedOpen = false,
   isRuledAtHead: (r: BranchReviewRound) => boolean = () => false,
 ): ExactRevisionEvidence {
+  const hasNonVoice = completed.some(r => !isVoiceRecord(r));
   const exactIdx = completed.findLastIndex(
-    r => !isVoiceRecord(r) && !r.read_only_revoked && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+    r => !isSupplementalVoiceRecord(r, hasNonVoice) && !r.read_only_revoked && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
   );
   const exactRecord = exactIdx >= 0 ? completed[exactIdx]! : undefined;
-  const exactClean = !!exactRecord && isCleanWithoutOpen(exactRecord) && !hasUnlocatedOpen && unresolved.length === 0;
+  const exactClean = !!exactRecord && isCleanWithoutOpen(exactRecord, hasNonVoice) && !hasUnlocatedOpen && unresolved.length === 0;
   const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
-  const lastValid = completed.findLast(r => isCleanWithoutOpen(r) || isRuledAtHead(r));
+  const lastValid = completed.findLast(
+    r => !r.read_only_revoked && !isSupplementalVoiceRecord(r, hasNonVoice)
+      && (((!r.wtree || r.wtree === r.tree) && r.status === 'clean') || isRuledAtHead(r)),
+  );
   const invalidated = !valid && !!lastValid && (
     lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree)
   );
@@ -642,8 +665,9 @@ export function readBranchRoundSummary(
   const preserved_evidence = [...preservedSet].sort();
 
   const completed = records.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped');
+  const hasNonVoice = completed.some(r => !isVoiceRecord(r));
   const latestCompleted = completed.at(-1);
-  const latestSubstantive = completed.findLast(isCommittedSubstantive);
+  const latestSubstantive = completed.findLast(r => isCommittedSubstantive(r, hasNonVoice));
   const blockerCandidates = new Set<string>();
   if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
     for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
@@ -659,7 +683,7 @@ export function readBranchRoundSummary(
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     const clearedLater = latestCompleted && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
-      && (isCleanWithoutOpen(latestCompleted) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
+      && (isCleanWithoutOpen(latestCompleted, hasNonVoice) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
@@ -679,7 +703,7 @@ export function readBranchRoundSummary(
         ? [...blockerCandidates].filter(b => !isFindingClosed(cwd, targetHead, b, getRuled(), getGated())).sort()
         : [...blockerCandidates].sort())
     : [];
-  const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, [...ledger.rounds.map(r => r.out), ...(ledger.voice_slots ?? []).map(v => v.out)]);
+  const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, allLedgerOuts(ledger));
   const evidenceRev: ExactRevision = targetHead === rev.head
     ? rev
     : { ...rev, head: targetHead, tree: targetTree, wtree: targetTree, dirty: false };
@@ -1085,7 +1109,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const capRefusedHere = ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary));
   const blockerCapRefusalAtHead = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary) && s.unresolved_blockers.some(b => b && b !== '?::'));
-  const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+  const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.read_only_revoked && !isVoiceRecord(r));
   const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
   const matchedVoice = !!activeVoice && matchesAdmittedOut(mfDir, activeVoice.out) && (!meta.out || matchesAdmittedOut(meta.out, activeVoice.out));
   const activeVoiceLive = !!activeVoice && fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'));
@@ -1268,7 +1292,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
       }
     }
-    const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+    const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.read_only_revoked && !isVoiceRecord(r));
     const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
     const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
     const sharedPending = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out && hasPendingManifestVoices(readManifestMeta(path.join(r.out, 'pass-manifest.json'))));
@@ -1449,7 +1473,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
           return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why), ...(conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed' ? { reversibleOptOut: true } : {}) };
         }
       }
-      const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
+      const hasStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.read_only_revoked && !isVoiceRecord(r));
       const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
       if (hasStep9 && !voiceDone && !activeCapRefusalAtHead) {
         return { allowed: true, mode: 'non-round', summary, lines: [] };
@@ -1938,6 +1962,7 @@ export function unresolvedCapStopAt(
   const getGated = () => (gatedCache ??= canReadApprovals ? readGateDispositions(cwd, env, effectiveBranch) : []);
 
   if (summary) {
+    const hasNonVoice = summary.records.some(r => !isVoiceRecord(r));
     const stopRev = { head, tree: tree || summary.revision.tree };
     const permanentStop = summary.stops
       .filter(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, supersededState(summary)))
@@ -1947,7 +1972,7 @@ export function unresolvedCapStopAt(
       .at(-1);
     const latestIsPermanent = Boolean(permanentStop);
     const cleanAfterStop = latestStop && summary.records.some(
-      r => isCleanWithoutOpen(r) && (!latestIsPermanent || !r.read_only) && r.head === head && (!tree || r.tree === tree)
+      r => isCleanWithoutOpen(r, hasNonVoice) && (!latestIsPermanent || !r.read_only) && r.head === head && (!tree || r.tree === tree)
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop.at),
     );
     if (latestStop && !cleanAfterStop) {
@@ -1990,7 +2015,7 @@ export function unresolvedCapStopAt(
         (r.head === head || (tree && r.tree === tree))
         && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
       );
-      const lastCleanIdx = recsAtHead.findLastIndex(isCleanWithoutOpen);
+      const lastCleanIdx = recsAtHead.findLastIndex(r => isCleanWithoutOpen(r, hasNonVoice));
       const postCleanAtHead = recsAtHead.slice(Math.max(0, lastCleanIdx + 1));
       const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
       const voiceBlockersAtHead = readVoiceOpenBlockersAt(summary.review_log, { head, tree: tree || summary.revision.tree }, c => resolveCommit(cwd, c, ''), fCtx);
@@ -2015,10 +2040,11 @@ export function unresolvedCapStopAt(
           blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
         };
       }
+      const hasValidExactHead = summary.evidence.valid && summary.evidence.head.toLowerCase() === head;
       const hasRevokedReadOnly = summary.records.some(r =>
         r.read_only_revoked && (r.head === head || (tree && r.tree === tree) || (SHA40.test(r.head) && isAncestor(cwd, r.head, head))),
-      ) && !summary.records.some(r =>
-        r.source === 'dispatch' && !r.read_only && isCleanWithoutOpen(r) && (r.head === head || (tree && r.tree === tree)),
+      ) && !hasValidExactHead && !summary.records.some(r =>
+        !r.read_only_revoked && isCleanWithoutOpen(r, hasNonVoice) && (r.head === head || (tree && r.tree === tree)),
       );
       if (hasRevokedReadOnly) {
         return {
@@ -2050,19 +2076,134 @@ export function unresolvedCapStopAt(
   return { blocked: false };
 }
 
-const ACTIVE_READER_STATES = new Set(['created', 'running', 'sent', 'rendered', 'dispatched']);
+const IDLE_READER_STATES = new Set(['planned', 'collected', 'failed']);
+const CANCELLED_IDLE_READER_STATES = new Set(['planned', 'rendered', 'collected', 'failed']);
 
-function checkManifestForActiveOrBound(outDir: string, token: string): string | null {
+function checkManifestForActiveOrBound(outDir: string, tokenLower: string, allowCancelledRendered = false): string | null {
   const mf = path.join(outDir, 'pass-manifest.json');
   if (!fs.existsSync(mf)) return null;
   let parsed: { log_starts?: Record<string, unknown>; readers?: Array<{ state?: string }> };
   try { parsed = JSON.parse(fs.readFileSync(mf, 'utf8')); } catch { return `manifest ${mf} is unreadable or corrupt (unknown reader state)`; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return `manifest ${mf} is malformed (unknown reader state)`;
-  if (parsed.log_starts && typeof parsed.log_starts === 'object' && Object.values(parsed.log_starts).some(v => typeof v === 'string' && v.trim() === token)) {
-    return `token ${token} is bound to pass manifest ${mf} (live/dispatched round)`;
+  if (parsed.log_starts && typeof parsed.log_starts === 'object'
+    && Object.values(parsed.log_starts).some(v => typeof v === 'string' && v.trim().toLowerCase() === tokenLower)) {
+    return `token ${tokenLower} is bound to pass manifest ${mf} (live/dispatched round)`;
   }
-  if (Array.isArray(parsed.readers) && parsed.readers.some(r => typeof r?.state === 'string' && ACTIVE_READER_STATES.has(r.state))) {
-    return `active reader exists in pass manifest ${mf}`;
+  const idleStates = allowCancelledRendered ? CANCELLED_IDLE_READER_STATES : IDLE_READER_STATES;
+  if (Array.isArray(parsed.readers) && parsed.readers.some(r => typeof r?.state !== 'string' || !idleStates.has(r.state))) {
+    return `active reader (or unknown reader state) exists in pass manifest ${mf}`;
+  }
+  return null;
+}
+
+function checkBudgetTreeForToken(budgetMarker: string, tokenLower: string): string | null {
+  if (!fs.existsSync(budgetMarker)) return null;
+  let ptr: unknown;
+  try { ptr = JSON.parse(fs.readFileSync(budgetMarker, 'utf8')); } catch {
+    return `ship-budget marker ${budgetMarker} is corrupt or unreadable (unknown state)`;
+  }
+  if (!ptr || typeof ptr !== 'object' || Array.isArray(ptr) || typeof (ptr as Record<string, unknown>).ledger !== 'string' || !(ptr as { ledger: string }).ledger.trim()) {
+    return `ship-budget marker ${budgetMarker} is malformed (unknown state)`;
+  }
+  const rootLedger = (ptr as { ledger: string }).ledger.trim();
+  if (!fs.existsSync(rootLedger)) return null;
+  const queue: string[] = [rootLedger];
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const file = queue.shift()!;
+    const key = canonicalPath(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let raw: unknown;
+    try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
+      return `ship-budget ledger ${file} is corrupt or unreadable (unknown state)`;
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return `ship-budget ledger ${file} is malformed (unknown state)`;
+    }
+    const bl = raw as {
+      cap?: unknown; mode?: unknown; closed_at?: unknown;
+      reservations?: unknown; handoffs?: unknown; parent?: unknown;
+    };
+    if (!Array.isArray(bl.reservations) || (bl.handoffs !== undefined && !Array.isArray(bl.handoffs))) {
+      return `ship-budget ledger ${file} has invalid schema (unknown state)`;
+    }
+    if (bl.cap !== null && bl.mode !== 'observe' && !bl.closed_at) {
+      const hit = bl.reservations.some((res: unknown) => {
+        if (!res || typeof res !== 'object' || Array.isArray(res)) return false;
+        const r = res as { token?: unknown; starts?: unknown };
+        if (typeof r.token === 'string' && r.token.trim().toLowerCase() === tokenLower) return true;
+        return Array.isArray(r.starts) && r.starts.some((st: unknown) =>
+          !!st && typeof st === 'object' && typeof (st as { token?: unknown }).token === 'string'
+          && (st as { token: string }).token.trim().toLowerCase() === tokenLower);
+      });
+      if (hit) return `start token ${tokenLower} is bound to an active capped ship-budget reservation`;
+    }
+    if (bl.parent !== undefined && bl.parent !== null) {
+      if (typeof bl.parent !== 'object' || Array.isArray(bl.parent)) return `ship-budget ledger ${file} has invalid parent reference (unknown state)`;
+      const pLedger = (bl.parent as { ledger?: unknown }).ledger;
+      if (typeof pLedger === 'string' && pLedger.trim()) queue.push(pLedger.trim());
+    }
+    if (Array.isArray(bl.handoffs)) {
+      for (const h of bl.handoffs) {
+        if (!h || typeof h !== 'object' || Array.isArray(h)) continue;
+        const children = (h as { child_ledgers?: unknown }).child_ledgers;
+        if (children !== undefined && !Array.isArray(children)) return `ship-budget ledger ${file} has invalid handoffs schema (unknown state)`;
+        if (Array.isArray(children)) {
+          for (const child of children) if (typeof child === 'string' && child.trim()) queue.push(child.trim());
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function scanReviewLogForAbortToken(
+  reviewLog: string,
+  tokenLower: string,
+  rev: ExactRevision,
+): { ok: true; alreadyAudited: boolean } | { ok: false; error: string } {
+  let alreadyAudited = false;
+  if (!fs.existsSync(reviewLog)) return { ok: true, alreadyAudited: false };
+  let logText = '';
+  try { logText = fs.readFileSync(reviewLog, 'utf8'); } catch {
+    return { ok: false, error: `review log ${reviewLog} is unreadable (unknown state)` };
+  }
+  for (const line of logText.split('\n')) {
+    if (!line.toLowerCase().includes(tokenLower)) continue;
+    let parsedRow: Record<string, unknown> | null = null;
+    try { parsedRow = JSON.parse(line) as Record<string, unknown>; } catch { parsedRow = null; }
+    const matchingAbort = Boolean(
+      parsedRow && parsedRow.via === 'abort-start' && parsedRow.status === 'aborted'
+      && typeof parsedRow.aborted_token === 'string' && parsedRow.aborted_token.trim().toLowerCase() === tokenLower
+      && parsedRow.readers_dispatched === 0
+      && parsedRow.commit_full === rev.head && parsedRow.tree === rev.tree && parsedRow.wtree === rev.wtree,
+    );
+    if (!matchingAbort) return { ok: false, error: `start token ${tokenLower} is already referenced in ${reviewLog}` };
+    alreadyAudited = true;
+  }
+  return { ok: true, alreadyAudited };
+}
+
+function checkAllLedgerManifests(ledger: BranchRoundLedger, tokenLower: string): string | null {
+  for (const r of ledger.rounds) {
+    const cancelledZero = inspectDispatchRound(r).state === 'cancelled_zero_readers';
+    if (r.out) {
+      const err = checkManifestForActiveOrBound(r.out, tokenLower, cancelledZero);
+      if (err) return err;
+    }
+    for (const sup of r.superseded_attempts ?? []) {
+      if (sup.out) {
+        const err = checkManifestForActiveOrBound(sup.out, tokenLower, false);
+        if (err) return err;
+      }
+    }
+  }
+  for (const v of ledger.voice_slots ?? []) {
+    if (v.out) {
+      const err = checkManifestForActiveOrBound(v.out, tokenLower, false);
+      if (err) return err;
+    }
   }
   return null;
 }
@@ -2079,9 +2220,9 @@ export function abortUnusedReviewStart(
   reason: string,
   env: Env = process.env,
 ): { ok: true; line: string } | { ok: false; error: string } {
-  const cleanTok = token.trim();
+  const cleanTok = token.trim().toLowerCase();
   const cleanReason = reason.trim();
-  if (!START_UUID.test(cleanTok)) return { ok: false, error: `ABORT_START_REFUSED: invalid start token UUID '${cleanTok}'` };
+  if (!START_UUID.test(cleanTok)) return { ok: false, error: `ABORT_START_REFUSED: invalid start token UUID '${token.trim()}'` };
   if (!cleanReason || cleanReason.length > 200 || /[\r\n]/.test(cleanReason)) return { ok: false, error: 'ABORT_START_REFUSED: --reason must be a single line (1..200 chars)' };
   const held = withGateLock(cwd, () => {
     const rev = readExactRevision(cwd, env);
@@ -2122,63 +2263,49 @@ export function abortUnusedReviewStart(
     if (fs.existsSync(loc.file)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
-        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.rounds)) throw new Error('bad ledger');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.rounds)
+          || !Array.isArray(parsed.stops) || (parsed.voice_slots !== undefined && !Array.isArray(parsed.voice_slots))) {
+          throw new Error('bad ledger');
+        }
         ledger = parsed as BranchRoundLedger;
       } catch {
         return { ok: false as const, error: `ABORT_START_REFUSED: branch round ledger ${loc.file} is corrupt or unreadable (unknown state)` };
       }
     }
-    for (const r of ledger.rounds) {
-      if (r.out) {
-        const err = checkManifestForActiveOrBound(r.out, cleanTok);
-        if (err) return { ok: false as const, error: `ABORT_START_REFUSED: ${err}` };
-      }
-      if (r.status === 'in_progress' && inspectDispatchRound(r).state !== 'cancelled_zero_readers') {
-        return { ok: false as const, error: `ABORT_START_REFUSED: live in-progress round ${r.pass_id ?? r.id} exists on branch ${rev.branch}` };
-      }
+    const manifestErr = checkAllLedgerManifests(ledger, cleanTok);
+    if (manifestErr) return { ok: false as const, error: `ABORT_START_REFUSED: ${manifestErr}` };
+    const { records: reconciled } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, stateRoot);
+    const liveInProgress = reconciled.find(r => r.status === 'in_progress' && inspectDispatchRound(r).state !== 'cancelled_zero_readers');
+    if (liveInProgress) {
+      return { ok: false as const, error: `ABORT_START_REFUSED: live in-progress round ${liveInProgress.pass_id ?? liveInProgress.id} exists on branch ${rev.branch}` };
     }
-    for (const v of ledger.voice_slots ?? []) {
-      if (v.out) {
-        const err = checkManifestForActiveOrBound(v.out, cleanTok);
-        if (err) return { ok: false as const, error: `ABORT_START_REFUSED: ${err}` };
-      }
-    }
-    const unconsumed = readUnconsumedStarts(cwd, env, rev, [...ledger.rounds.map(r => r.out), ...(ledger.voice_slots ?? []).map(v => v.out)]);
+    const unconsumed = readUnconsumedStarts(cwd, env, rev, allLedgerOuts(ledger));
     if (unconsumed.some(u => u.skill === 'unreadable' || u.wtree === 'unreadable')) {
       return { ok: false as const, error: 'ABORT_START_REFUSED: unreadable/corrupt start file present in .review-starts (unknown state)' };
     }
-    const budgetMarker = path.join(projDir, `${sanitizeReviewBranch(rev.branch)}-ship-budget.json`);
-    if (fs.existsSync(budgetMarker)) {
+    const budgetErr = checkBudgetTreeForToken(path.join(projDir, `${sanitizeReviewBranch(rev.branch)}-ship-budget.json`), cleanTok);
+    if (budgetErr) return { ok: false as const, error: `ABORT_START_REFUSED: ${budgetErr}` };
+    const logCheck = scanReviewLogForAbortToken(loc.reviewLog, cleanTok, rev);
+    if (!logCheck.ok) return { ok: false as const, error: `ABORT_START_REFUSED: ${logCheck.error}` };
+
+    const stagingFile = `${startFile}.aborting.${process.pid}.${Date.now()}`;
+    try { fs.renameSync(startFile, stagingFile); } catch {
+      return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} was concurrently consumed or disappeared` };
+    }
+    const failWithRestore = (msg: string) => {
+      let restoreNote = '';
       try {
-        const ptr = JSON.parse(fs.readFileSync(budgetMarker, 'utf8')) as { ledger?: string };
-        if (ptr?.ledger && fs.existsSync(ptr.ledger)) {
-          const bl = JSON.parse(fs.readFileSync(ptr.ledger, 'utf8')) as { cap?: number | null; mode?: string; closed_at?: string; reservations?: Array<{ token?: string; starts?: Array<{ token?: string }> }> };
-          if (bl && bl.cap !== null && bl.mode !== 'observe' && !bl.closed_at && Array.isArray(bl.reservations)
-            && bl.reservations.some(res => res.token === cleanTok || (Array.isArray(res.starts) && res.starts.some(st => st.token === cleanTok)))) {
-            return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} is bound to an active capped ship-budget reservation` };
-          }
-        }
-      } catch {
-        return { ok: false as const, error: `ABORT_START_REFUSED: ship-budget marker ${budgetMarker} is corrupt or unreadable (unknown state)` };
+        if (fs.existsSync(stagingFile) && !fs.existsSync(startFile)) fs.renameSync(stagingFile, startFile);
+      } catch (re: unknown) {
+        restoreNote = ` (failed to restore start file: ${(re as Error)?.message ?? String(re)})`;
       }
-    }
-    let alreadyAudited = false;
-    if (fs.existsSync(loc.reviewLog)) {
-      let logText = '';
-      try { logText = fs.readFileSync(loc.reviewLog, 'utf8'); } catch { return { ok: false as const, error: `ABORT_START_REFUSED: review log ${loc.reviewLog} is unreadable (unknown state)` }; }
-      for (const line of logText.split('\n')) {
-        if (!line.includes(cleanTok)) continue;
-        let parsedRow: Record<string, unknown> | null = null;
-        try { parsedRow = JSON.parse(line) as Record<string, unknown>; } catch { parsedRow = null; }
-        const matchingAbort = Boolean(
-          parsedRow && parsedRow.via === 'abort-start' && parsedRow.status === 'aborted'
-          && parsedRow.aborted_token === cleanTok && parsedRow.readers_dispatched === 0
-          && parsedRow.commit_full === rev.head && parsedRow.tree === rev.tree && parsedRow.wtree === rev.wtree,
-        );
-        if (!matchingAbort) return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} is already referenced in ${loc.reviewLog}` };
-        alreadyAudited = true;
-      }
-    }
+      return { ok: false as const, error: `ABORT_START_REFUSED: ${msg}${restoreNote}` };
+    };
+    const recheckManifest = checkAllLedgerManifests(ledger, cleanTok);
+    if (recheckManifest) return failWithRestore(recheckManifest);
+    const recheckLog = scanReviewLogForAbortToken(loc.reviewLog, cleanTok, rev);
+    if (!recheckLog.ok) return failWithRestore(recheckLog.error);
+    const alreadyAudited = recheckLog.alreadyAudited;
     if (!alreadyAudited) {
       const auditRow = {
         skill, timestamp: new Date().toISOString(), status: 'aborted', via: 'abort-start',
@@ -2186,10 +2313,16 @@ export function abortUnusedReviewStart(
         reason: cleanReason, readers_dispatched: 0, commit: rev.head.slice(0, 7), commit_full: rev.head,
         tree: rev.tree, wtree: rev.wtree,
       };
-      fs.mkdirSync(path.dirname(loc.reviewLog), { recursive: true, mode: 0o700 });
-      fs.appendFileSync(loc.reviewLog, JSON.stringify(auditRow) + '\n', { mode: 0o600 });
+      try {
+        fs.mkdirSync(path.dirname(loc.reviewLog), { recursive: true, mode: 0o700 });
+        fs.appendFileSync(loc.reviewLog, JSON.stringify(auditRow) + '\n', { mode: 0o600 });
+      } catch (e: unknown) {
+        return failWithRestore(`failed to append audit record (${(e as Error)?.message ?? String(e)})`);
+      }
     }
-    fs.unlinkSync(startFile);
+    try { fs.unlinkSync(stagingFile); } catch (e: unknown) {
+      return { ok: false as const, error: `ABORT_START_REFUSED: failed to remove start token file (${(e as Error)?.message ?? String(e)})` };
+    }
     return { ok: true as const, line: `REVIEW_START_ABORTED: token=${cleanTok} skill=${skill} branch=${rev.branch} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0${alreadyAudited ? ' resumed=true' : ''} audit=${loc.reviewLog}` };
   });
   return 'code' in held ? { ok: false, error: `ABORT_START_REFUSED: ${held.code}: ${held.message}` } : held;
