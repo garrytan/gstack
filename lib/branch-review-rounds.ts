@@ -45,7 +45,7 @@ export interface BranchReviewRound {
   id: string; round_kind: 'full' | 'scoped'; source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
   run?: string; pass_id?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string;
-  convergence_mode?: true; convergence_round?: 3 | 4; convergence_r4_approval?: string;
+  convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; at: string; reason: string }>;
@@ -93,7 +93,7 @@ export interface DispatchGateResult {
   mode: 'normal' | 'resume' | 'retry-incomplete' | 'non-round' | 'read-only-verify' | 'convergence-continue' | 'blocked';
   summary: BranchRoundSummary;
   supersedes?: string;
-  convergenceRound?: 3 | 4;
+  convergenceRound?: number;
   convergenceApprovalId?: string;
   convergenceDecision?: ConvergenceDecision;
   lines: string[];

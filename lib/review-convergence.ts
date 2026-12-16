@@ -1,15 +1,15 @@
 /**
  * review-convergence — deterministic, anti-hindsight convergence evaluator for
- * bounded, reversible round-3 and round-4 review continuation.
- *
- * Default-OFF behind GSTACK_REVIEW_CONVERGENCE_PILOT=1.
+ * evidence-gated, reversible review continuation.
  *
  * Strict invariants:
  * - Accepts only evidence observable at decision_timestamp_utc (anti-hindsight lock).
  * - Permission to continue review (allow_continue) never implies permission to ship (can_ship).
- * - Hard terminal cap after round 4; zero round-5 loop; zero retroactive unlock of prior stops.
- * - Instant rollback to the standing two-round cap when GSTACK_REVIEW_CONVERGENCE_PILOT != "1"
- *   or rollback_state.active is true.
+ * - Unbounded productive convergence by default (max_rounds: null): zero stop or approval
+ *   solely due to round count; halts fail-closed on churn, severity escalation, regressions,
+ *   reopenings, scope drift, missing/stale evidence, or cumulative cost/elapsed ceilings.
+ * - Instant rollback to the standing two-round cap when pilot_enabled !== true or
+ *   rollback_state.active is true; explicit finite max_rounds honored for legacy v1 parity.
  */
 import {
   CONVERGENCE_ROLLBACK_ENV,
@@ -53,7 +53,7 @@ const VALID_SEVERITIES: ReadonlySet<FindingSeverity> = new Set(["critical", "hig
 const VALID_STATUSES: ReadonlySet<FindingStatus> = new Set(["open", "verified_closed", "reopened", "new_regression"]);
 const VALID_REPRODUCER_TYPES: ReadonlySet<ReproducerType> = new Set(["failing_regression_test", "deterministic_command", "trace_or_diff_proof"]);
 const OPEN_STATUSES: ReadonlySet<FindingStatus> = new Set(["open", "reopened", "new_regression"]);
-const NO_RATIONALE_DECISIONS: ReadonlySet<DecisionAction> = new Set(["allow_normal_r2", "allow_autonomous_r3", "converged_zero_blockers", "advisory_only_no_extra_pass"]);
+const NO_RATIONALE_DECISIONS: ReadonlySet<DecisionAction> = new Set(["allow_normal_r2", "allow_autonomous_r3", "allow_autonomous_converging", "converged_zero_blockers", "advisory_only_no_extra_pass"]);
 
 export function isConvergencePilotEnabled(
   env: Record<string, string | undefined> = process.env,
@@ -84,7 +84,7 @@ export function buildPilotPolicyConfig(
     pilot_enabled: pilotEnabled,
     toggle_env_var: CONVERGENCE_TOGGLE_ENV,
     pilot_activated_at_utc: overrides.pilot_activated_at_utc ?? null,
-    max_rounds: overrides.max_rounds ?? DEFAULT_MAX_ROUNDS,
+    max_rounds: overrides.max_rounds === undefined ? null : overrides.max_rounds,
     max_cumulative_cost_usd:
       overrides.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD,
     max_cumulative_elapsed_hours:
@@ -186,6 +186,7 @@ interface RoundDedup {
   cosmeticAdvisory: number;
   byRootCause: Map<string, DedupedRootCause>;
   openCount: number;
+  openHigh: number;
   maxSeverityRank: number;
   weightedSeverity: number;
   unresolvedCritical: number;
@@ -228,7 +229,8 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
     const isOpen = OPEN_STATUSES.has(f.status);
     const isReg = Boolean(f.is_regression) || f.status === "new_regression";
     const rank = SEVERITY_RANK[f.severity];
-    const rcId = f.root_cause_id.trim();
+    const aliasRc = [f.parent_root_cause_id, f.split_from, f.renamed_from].find((v) => typeof v === "string" && v.trim().length > 0);
+    const rcId = (aliasRc ? aliasRc.trim() : f.root_cause_id.trim());
     const existing = byRootCause.get(rcId);
     if (!existing) {
       byRootCause.set(rcId, {
@@ -256,6 +258,7 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
   }
 
   let openCount = 0;
+  let openHigh = 0;
   let maxSeverityRank = 0;
   let weightedSeverity = 0;
   let unresolvedCritical = 0;
@@ -263,10 +266,11 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
   for (const rc of byRootCause.values()) {
     if (!rc.is_open) continue;
     openCount += 1;
+    if (rc.max_severity === "high") openHigh += 1;
     if (rc.max_rank > maxSeverityRank) maxSeverityRank = rc.max_rank;
     weightedSeverity += rc.max_rank;
     if (rc.max_severity === "critical") unresolvedCritical += 1;
-    if (rc.is_regression && (rc.max_severity === "high" || rc.max_severity === "critical")) {
+    if (rc.is_regression && (rc.max_severity === "medium" || rc.max_severity === "high" || rc.max_severity === "critical")) {
       seriousRegression += 1;
     }
   }
@@ -275,6 +279,7 @@ function dedupRoundSubstantive(round: RoundSnapshot): RoundDedup {
     cosmeticAdvisory,
     byRootCause,
     openCount,
+    openHigh,
     maxSeverityRank,
     weightedSeverity,
     unresolvedCritical,
@@ -337,6 +342,7 @@ interface RoundAnalysis {
   staleEvidenceSha: boolean;
   unaccountedPriorBlocker: boolean;
   invalidFindingEnum: boolean;
+  severityEscalated: boolean;
 }
 
 function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
@@ -358,7 +364,8 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
     const invalidClosedRcs = new Set<string>();
     for (const f of round.findings ?? []) {
       if (!f || f.classification === "cosmetic_advisory" || f.status !== "verified_closed") continue;
-      const trimmedRc = f.root_cause_id.trim();
+      const aliasRc = [f.parent_root_cause_id, f.split_from, f.renamed_from].find((v) => typeof v === "string" && v.trim().length > 0);
+      const trimmedRc = aliasRc ? aliasRc.trim() : f.root_cause_id.trim();
       if (!hasValidEvidence(f.evidence)) { missingEvidence = true; invalidClosedRcs.add(trimmedRc); }
       else if (f.evidence!.revision_sha !== round.evaluated_head_sha) { staleEvidenceSha = true; invalidClosedRcs.add(trimmedRc); }
     }
@@ -379,17 +386,23 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
   let verifiedClosures = 0;
   let newSubstantive = 0;
   let recurringClosed = 0;
+  let severityEscalated = false;
   if (prevDedup) {
+    if (curDedup.openHigh > prevDedup.openHigh) severityEscalated = true;
     for (const [rcId, prevRc] of prevDedup.byRootCause.entries()) {
       if (!prevRc.is_open) continue;
       const curRc = curDedup.byRootCause.get(rcId);
       if (!curRc) unaccountedPriorBlocker = true;
       else if (curRc.verified_closed && !curRc.is_open) verifiedClosures += 1;
+      else if (curRc.is_open && curRc.max_rank > prevRc.max_rank) severityEscalated = true;
     }
     for (const [rcId, curRc] of curDedup.byRootCause.entries()) {
       if (!curRc.is_open) continue;
       const prevRc = prevDedup.byRootCause.get(rcId);
-      if (!prevRc || !prevRc.is_open) newSubstantive += 1;
+      if (!prevRc || !prevRc.is_open) {
+        newSubstantive += 1;
+        if (curRc.max_severity === "high" || curRc.max_severity === "critical") severityEscalated = true;
+      }
       if (curRc.reopened || previouslyClosed.has(rcId)) recurringClosed += 1;
     }
   } else {
@@ -419,6 +432,7 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
     staleEvidenceSha,
     unaccountedPriorBlocker,
     invalidFindingEnum,
+    severityEscalated,
     dedupSummary: {
       raw_substantive_count: curDedup.rawSubstantive,
       deduped_open_substantive_count: curDedup.openCount,
@@ -441,12 +455,12 @@ function analyzeRounds(rounds: RoundSnapshot[]): RoundAnalysis {
 
 function classifyUnderlyingTrajectory(
   roundNumber: number,
-  maxRounds: number,
+  maxRounds: number | null,
   gates: GateResults,
   dedupSummary: DedupSummary,
 ): TrajectoryClass {
   const zeroRecur = dedupSummary.recurring_closed_count === 0;
-  return roundNumber >= maxRounds || !gates.zero_unresolved_critical || !gates.zero_serious_regressions
+  return (maxRounds !== null && roundNumber >= maxRounds) || !gates.zero_unresolved_critical || !gates.zero_serious_regressions
     ? "architecturally_blocked"
     : gates.closures_gt_new_substantive && gates.falling_severity && gates.zero_serious_regressions && gates.zero_scope_drift && zeroRecur
       ? "converging"
@@ -514,27 +528,18 @@ function evaluateRoundTwoPlus(
   gates: GateResults,
   dedupSummary: DedupSummary,
   make: DecisionBuilder,
-  cfg: { maxRounds: number; rollbackActive: boolean; withinCost: boolean; withinElapsed: boolean },
+  cfg: { maxRounds: number | null; rollbackActive: boolean; withinCost: boolean; withinElapsed: boolean },
 ): ConvergenceDecision {
   const zeroRecur = dedupSummary.recurring_closed_count === 0;
   const underlying = classifyUnderlyingTrajectory(currentRound.round_number, cfg.maxRounds, gates, dedupSummary);
 
   if (cfg.rollbackActive) {
-    return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], {
-      rollbackTriggered: true,
-      pilotActive: false,
-      gates,
-      dedup: dedupSummary,
-    });
+    return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], { rollbackTriggered: true, pilotActive: false, gates, dedup: dedupSummary });
   }
   if (input.pilot_config?.pilot_enabled !== true) {
-    return make("stop_hard_two_round_cap", underlying, ["pilot_disabled_hard_two_round_cap"], {
-      pilotActive: false,
-      gates,
-      dedup: dedupSummary,
-    });
+    return make("stop_hard_two_round_cap", underlying, ["pilot_disabled_hard_two_round_cap"], { pilotActive: false, gates, dedup: dedupSummary });
   }
-  if (currentRound.round_number >= cfg.maxRounds) {
+  if (cfg.maxRounds !== null && currentRound.round_number >= cfg.maxRounds) {
     const r4Reasons = ["hard_stop_after_r4_no_r5_loop"];
     if (input.captain_authorization && input.captain_authorization.authorized_for_round >= cfg.maxRounds + 1) {
       r4Reasons.push("r5_loop_prohibited");
@@ -564,36 +569,28 @@ function evaluateRoundTwoPlus(
   }
 
   if (currentRound.round_number === 2) {
-    return make("allow_autonomous_r3", "converging", [], {
-      allowContinue: true,
-      nextRound: 3,
-      disposition: null,
-      gates,
-      dedup: dedupSummary,
-    });
+    return make("allow_autonomous_r3", "converging", [], { allowContinue: true, nextRound: 3, disposition: null, gates, dedup: dedupSummary });
+  }
+  if (cfg.maxRounds === null) {
+    return make("allow_autonomous_converging", "converging", [], { allowContinue: true, nextRound: currentRound.round_number + 1, disposition: null, gates, dedup: dedupSummary });
   }
   if (currentRound.round_number !== 3) {
     return make("hard_stop_after_r4", "architecturally_blocked", ["hard_stop_after_r4_no_r5_loop"], { gates, dedup: dedupSummary });
   }
-
   const authErrors = checkCaptainR4Auth(input);
-  if (authErrors.length > 0) {
-    return make("stop_captain_rescope", "converging", authErrors, { gates, dedup: dedupSummary });
-  }
-  return make("allow_captain_r4", "converging", [], {
-    allowContinue: true,
-    nextRound: 4,
-    disposition: null,
-    gates,
-    dedup: dedupSummary,
-  });
+  if (authErrors.length > 0) return make("stop_captain_rescope", "converging", authErrors, { gates, dedup: dedupSummary });
+  return make("allow_captain_r4", "converging", [], { allowContinue: true, nextRound: 4, disposition: null, gates, dedup: dedupSummary });
 }
 
 export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecision {
   const totals = computeObjectiveTotals(input);
   const pilotCfg = input.pilot_config;
-  const rawMaxRounds = pilotCfg?.max_rounds ?? DEFAULT_MAX_ROUNDS;
-  const maxRounds = typeof rawMaxRounds === "number" && Number.isInteger(rawMaxRounds) && rawMaxRounds > 0 ? Math.min(rawMaxRounds, DEFAULT_MAX_ROUNDS) : 0;
+  const rawMaxRounds = pilotCfg?.max_rounds;
+  const maxRounds: number | null = rawMaxRounds === undefined || rawMaxRounds === null
+    ? null
+    : typeof rawMaxRounds === "number" && Number.isInteger(rawMaxRounds) && rawMaxRounds > 0
+      ? rawMaxRounds
+      : 0;
   const rawMaxCost = pilotCfg?.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD;
   const maxCost = Number.isFinite(rawMaxCost) && rawMaxCost > 0 ? rawMaxCost : 0;
   const rawMaxElapsed = pilotCfg?.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
@@ -674,7 +671,8 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
     closures_gt_new_substantive: prevDedup ? dedupSummary.verified_closures_count > dedupSummary.new_substantive_count : true,
     falling_severity: prevDedup
       ? curDedup.openCount === 0 ||
-        (curDedup.maxSeverityRank <= prevDedup.maxSeverityRank &&
+        (!analysis.severityEscalated &&
+          curDedup.maxSeverityRank <= prevDedup.maxSeverityRank &&
           curDedup.weightedSeverity < prevDedup.weightedSeverity)
       : true,
     zero_serious_regressions: curDedup.seriousRegression === 0,
@@ -685,7 +683,7 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
     within_elapsed_ceiling: withinElapsed,
   };
 
-  if (currentRound.round_number > maxRounds) {
+  if (maxRounds !== null && currentRound.round_number > maxRounds) {
     const capReasons = ["hard_stop_after_r4_no_r5_loop"];
     if (currentRound.round_number >= DEFAULT_MAX_ROUNDS + 1 || (input.captain_authorization && input.captain_authorization.authorized_for_round >= maxRounds + 1)) capReasons.push("r5_loop_prohibited");
     return make("hard_stop_after_r4", "architecturally_blocked", capReasons, { gates, dedup: dedupSummary });
@@ -708,7 +706,7 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
   }
 
   if (currentRound.round_number === 1) {
-    if (currentRound.round_number >= maxRounds) {
+    if (maxRounds !== null && currentRound.round_number >= maxRounds) {
       const capReasons = ["hard_stop_after_r4_no_r5_loop"];
       if (input.captain_authorization && input.captain_authorization.authorized_for_round >= maxRounds + 1) capReasons.push("r5_loop_prohibited");
       return make("hard_stop_after_r4", "architecturally_blocked", capReasons, { gates, dedup: dedupSummary });

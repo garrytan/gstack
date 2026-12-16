@@ -18,7 +18,6 @@ import {
   convergenceStatePath,
   isSafePathUnderProjects,
   parseIsoUtcMsStrict,
-  verifyR4ApprovalMirror,
 } from "./review-convergence-approvals";
 import type { ShadowReviewLogMeta } from "./review-convergence-types";
 import {
@@ -26,7 +25,6 @@ import {
   CONVERGENCE_TOGGLE_ENV,
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
-  DEFAULT_MAX_ROUNDS,
   clampLiveCosts,
   parseEnvUsdStrict,
   type DecisionPointInput,
@@ -68,6 +66,7 @@ export interface ScannedReviewRound {
   bindingState: string | null;
   startWtree: string | null;
   endWtree: string | null;
+  scopeDriftDetected?: boolean;
   status: string;
   findings: Array<Record<string, unknown>>;
 }
@@ -330,6 +329,7 @@ export function scanAuthoritativeReviewLog(
         bindingState,
         startWtree,
         endWtree,
+        scopeDriftDetected: parsed.scope_drift_detected === true,
         status: String(parsed.status),
         findings: resolved.findings,
       });
@@ -408,25 +408,55 @@ function mapFindingEvidence(
   };
 }
 
+const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
+interface PrevOpenMeta { severity: Severity; ref: string; titleNorm: string; pathNorm: string; categoryNorm: string }
+
+function normText(v: unknown): string {
+  return typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, " ") : "";
+}
+
+function canonicalRootCauseKey(raw: Record<string, unknown>): string {
+  for (const k of ["parent_root_cause_id", "split_from", "renamed_from", "previous_root_cause_id", "root_cause_id", "root_cause", "canonical_root_cause"] as const) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  for (const k of ["fingerprint", "ledger_id", "id"] as const) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim() && v.trim() !== "?::") return v.trim();
+  }
+  const loc = normText(raw.path) || normText(raw.file);
+  const label = normText(raw.category) || normText(raw.title) || normText(raw.summary);
+  if (loc && loc !== "?" && label) return `${loc}::${label}`;
+  return findingId(raw).trim();
+}
+
 function mapLogFindingsForRound(
   scanned: ScannedReviewRound,
   roundNumber: number,
-  prevOpenIds: Map<string, { severity: Severity; ref: string }>,
+  prevOpenIds: Map<string, PrevOpenMeta>,
   treeChangedFromPrev: boolean,
-): { ok: true; findings: Finding[]; openMap: Map<string, { severity: Severity; ref: string }> } | { ok: false; reason: string } {
+): { ok: true; findings: Finding[]; openMap: Map<string, PrevOpenMeta> } | { ok: false; reason: string } {
   const mapped: Finding[] = [];
   const seenIds = new Set<string>();
-  const nextOpen = new Map<string, { severity: Severity; ref: string }>();
+  const nextOpen = new Map<string, PrevOpenMeta>();
+  const directIds = new Set<string>(scanned.findings.map((r) => canonicalRootCauseKey(r)));
 
   for (let idx = 0; idx < scanned.findings.length; idx += 1) {
     const raw = scanned.findings[idx]!;
     const sev = mapSeverity(raw.severity);
     const isBlocking = raw.blocking !== false && sev !== "advisory";
-    const id = findingId(raw as Record<string, unknown>).trim();
-    if (isBlocking && (!id || id === "?::")) {
-      return { ok: false, reason: "unlocated_blocking_finding" };
+    let rootCauseId = canonicalRootCauseKey(raw);
+    if (isBlocking && (!rootCauseId || rootCauseId === "?::")) return { ok: false, reason: "unlocated_blocking_finding" };
+    if (!rootCauseId) rootCauseId = `advisory-${roundNumber}-${idx + 1}`;
+    const titleNorm = normText(raw.summary) || normText(raw.title);
+    const pathNorm = normText(raw.path) || normText(raw.file);
+    const categoryNorm = normText(raw.category);
+    if (isBlocking && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
+      for (const [prevId, meta] of prevOpenIds.entries()) {
+        if (directIds.has(prevId)) continue;
+        if (titleNorm.length >= 8 && meta.titleNorm === titleNorm) { rootCauseId = prevId; break; }
+      }
     }
-    const rootCauseId = id || `advisory-${roundNumber}-${idx + 1}`;
     const rawSevLower = typeof raw.severity === "string" ? raw.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
     const isAdvisorySev = rawSevLower === "informational" || rawSevLower === "advisory" || rawSevLower === "info" || rawSevLower === "nit";
     if (sev === null && !isAdvisorySev) {
@@ -435,7 +465,7 @@ function mapLogFindingsForRound(
     }
     if (!isBlocking || isAdvisorySev || sev === null) {
       mapped.push({
-        finding_id: `r${roundNumber}-${rootCauseId}`,
+        finding_id: `r${roundNumber}-${rootCauseId}-${idx + 1}`,
         root_cause_id: rootCauseId,
         classification: "cosmetic_advisory",
         severity: "advisory",
@@ -462,16 +492,19 @@ function mapLogFindingsForRound(
       return { ok: false, reason: "same_tree_closure_unverified" };
     }
 
-    const fallbackRef = typeof raw.path === "string" && raw.path.trim()
-      ? `${raw.path.trim()}:${raw.line ?? ""}`
-      : rootCauseId;
+    const fallbackRef = typeof raw.path === "string" && raw.path.trim() ? `${raw.path.trim()}:${raw.line ?? ""}` : rootCauseId;
     const evRes = mapFindingEvidence(raw.evidence, scanned.head, roundNumber, fallbackRef);
     if (!evRes.ok) return evRes;
 
     seenIds.add(rootCauseId);
-    if (isOpen) nextOpen.set(rootCauseId, { severity: sev, ref: fallbackRef });
+    if (isOpen) {
+      const prev = nextOpen.get(rootCauseId);
+      const maxSev = prev && SEV_ORDER[prev.severity] > SEV_ORDER[sev] ? prev.severity : sev;
+      nextOpen.set(rootCauseId, { severity: maxSev, ref: prev?.ref ?? fallbackRef, titleNorm: titleNorm || prev?.titleNorm || "", pathNorm: pathNorm || prev?.pathNorm || "", categoryNorm: categoryNorm || prev?.categoryNorm || "" });
+    }
+    const fid = typeof raw.finding_id === "string" && raw.finding_id.trim() ? raw.finding_id.trim() : `r${roundNumber}-${rootCauseId}-${idx + 1}`;
     mapped.push({
-      finding_id: `r${roundNumber}-${rootCauseId}`,
+      finding_id: fid,
       root_cause_id: rootCauseId,
       classification: "substantive_blocker",
       severity: sev,
@@ -651,7 +684,7 @@ function buildAuthoritativeSnapshots(
     matchedRows.push(scannedRounds[foundIdx]!);
   }
   const snapshots: RoundSnapshot[] = [];
-  let prevOpen = new Map<string, { severity: Severity; ref: string }>();
+  let prevOpen = new Map<string, PrevOpenMeta>();
   let prevHead = "";
   let prevTree = "";
   let earliestMs = initEarliestMs;
@@ -672,7 +705,7 @@ function buildAuthoritativeSnapshots(
     if (Number.isFinite(recStartMs) && recStartMs < earliestMs) earliestMs = recStartMs;
     const evalTsMs = parseIsoUtcMsStrict(row.timestamp) ?? (Number.isFinite(Date.parse(rec.completed_at ?? "")) ? Date.parse(rec.completed_at!) : nowMs);
     if (evalTsMs > nowMs + 5_000) return { ok: false, reason: "future_round_timestamp" };
-    snapshots.push({ round_number: roundNumber, pr_ref: prRef, evaluated_head_sha: row.head, evaluated_tree_sha: row.tree, evaluated_at_utc: new Date(evalTsMs).toISOString(), scope_drift_detected: false, findings: mapped.findings });
+    snapshots.push({ round_number: roundNumber, pr_ref: prRef, evaluated_head_sha: row.head, evaluated_tree_sha: row.tree, evaluated_at_utc: new Date(evalTsMs).toISOString(), scope_drift_detected: row.scopeDriftDetected === true, findings: mapped.findings });
     prevOpen = mapped.openMap;
     prevHead = row.head;
     prevTree = row.tree;
@@ -718,21 +751,6 @@ export function deriveAuthoritativeConvergenceInput(
   const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber);
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
 
-  // Verify R4 Captain authorization against live rev.head via authoritative mirror reader
-  let r4ApprovalId: string | null = null;
-  let captainAuth: DecisionPointInput["captain_authorization"] = null;
-  if (snapshots.length >= 3) {
-    const mirror = verifyR4ApprovalMirror(cwd, env, summary.branch, rev.head, { nowMs, slug: summary.slug });
-    if (!mirror.ok) {
-      return { ok: false, reason: `r4_approval_mirror_error:${mirror.error ?? "unreadable"}`, r4MirrorError: mirror.error };
-    }
-    if (mirror.authorized && mirror.approval) {
-      r4ApprovalId = mirror.approvalId;
-      // Bind target_head_sha to prevHead (the evaluated decision head) after verifying mirror approval on exact live rev.head
-      captainAuth = { ...mirror.approval, target_head_sha: prevHead };
-    }
-  }
-
   const input: DecisionPointInput = {
     schema_version: CONVERGENCE_SCHEMA_VERSION,
     decision_timestamp_utc: new Date(nowMs).toISOString(),
@@ -740,7 +758,7 @@ export function deriveAuthoritativeConvergenceInput(
     current_tree_sha: prevTree,
     lineage: lineageRes.lineage,
     rounds: snapshots,
-    captain_authorization: captainAuth,
+    captain_authorization: null,
     ship_gates: {
       mandatory_reviews_complete: false,
       exact_final_code_verified: false,
@@ -751,7 +769,7 @@ export function deriveAuthoritativeConvergenceInput(
     pilot_config: {
       pilot_enabled: true,
       toggle_env_var: CONVERGENCE_TOGGLE_ENV,
-      max_rounds: DEFAULT_MAX_ROUNDS,
+      max_rounds: null,
       max_cumulative_cost_usd: DEFAULT_MAX_CUMULATIVE_COST_USD,
       max_cumulative_elapsed_hours: DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
       rollback_state: { active: false, triggered_reasons: [] },
@@ -765,5 +783,5 @@ export function deriveAuthoritativeConvergenceInput(
   input.lineage.current_pr_review_cost_usd = clamped.reviewUsd;
   input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
 
-  return { ok: true, input, r4ApprovalId };
+  return { ok: true, input, r4ApprovalId: null };
 }

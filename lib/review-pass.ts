@@ -92,7 +92,7 @@ export interface Manifest {
   read_only?: true;
   /** Convergence continuation metadata when admitted past the default 2-round cap. */
   convergence_mode?: true;
-  convergence_round?: 3 | 4;
+  convergence_round?: number;
   convergence_r4_approval?: string;
   /** True once a zero-reader cancelled pass is retired from the branch round ledger so it cannot be revived without a round. */
   retired_zero_readers?: true;

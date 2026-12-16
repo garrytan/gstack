@@ -2,9 +2,10 @@
  * Live default-ON convergence bridge between gstack's branch review dispatcher and
  * the deterministic convergence evaluator.
  *
- * Default mode is `convergence` (autonomously admits R3 when authoritative immutable logs
- * prove strict defect convergence; admits R4 only with verified Captain mirror approval;
- * unconditionally hard-stops after R4). Reversible opt-out restores the hard 2-round cap
+ * Default mode is `convergence` (autonomously admits productive continuation rounds
+ * without any numeric round-count cap or round-count approval while authoritative immutable
+ * logs prove strict root-cause convergence, falling severity, zero regressions/reopenings/drift,
+ * and remaining cumulative cost/elapsed budget). Reversible opt-out restores the hard 2-round cap
  * via GSTACK_REVIEW_CAP_MODE=fixed2, GSTACK_REVIEW_CONVERGENCE_PILOT=0,
  * GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1, or `gstack-config set review_cap_mode fixed2`.
  */
@@ -12,12 +13,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
-import { verifyR4ApprovalMirror } from "./review-convergence-approvals";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive } from "./review-convergence-log";
 import {
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_TOGGLE_ENV,
-  DEFAULT_MAX_ROUNDS,
   type ConvergenceDecision,
   type ResolvedCapMode,
   type ShadowBranchLedger,
@@ -77,7 +76,7 @@ export interface LiveConvergenceGateResult {
   allowed: boolean;
   optedOut: boolean;
   capMode: ReviewCapModeResolution;
-  convergenceRound?: 3 | 4;
+  convergenceRound?: number;
   approvalId?: string;
   decision?: ConvergenceDecision;
   stopReasons: string[];
@@ -217,17 +216,6 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
-  if (summary.rounds >= DEFAULT_MAX_ROUNDS) {
-    return {
-      allowed: false,
-      optedOut: false,
-      capMode,
-      stopReasons: ["r5_loop_prohibited"],
-      reason: `convergence hard stop: branch ${summary.branch} reached maximum ${DEFAULT_MAX_ROUNDS} rounds (r5_loop_prohibited)`,
-      lines: [],
-    };
-  }
-
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
     summary,
     ledger,
@@ -248,31 +236,18 @@ export function evaluateLiveConvergenceGate(
   }
 
   const decision = evaluateConvergence(derived.input);
-  if (decision.allow_continue && (decision.next_allowed_round === 3 || decision.next_allowed_round === 4)) {
-    if (decision.next_allowed_round === 4 && !derived.r4ApprovalId) {
-      return {
-        allowed: false,
-        optedOut: false,
-        capMode,
-        decision,
-        stopReasons: ["missing_r4_captain_authorization"],
-        reason: "convergence fail-closed: Round 4 requires verified Captain authorization (missing_r4_captain_authorization)",
-        lines: [],
-      };
-    }
+  if (decision.allow_continue && typeof decision.next_allowed_round === "number" && decision.next_allowed_round >= 3) {
     const roundNum = decision.next_allowed_round;
-    const authPart = roundNum === 4 && derived.r4ApprovalId ? ` approval=${derived.r4ApprovalId}` : "";
     return {
       allowed: true,
       optedOut: false,
       capMode,
       convergenceRound: roundNum,
-      approvalId: derived.r4ApprovalId ?? undefined,
       decision,
       stopReasons: [],
-      reason: `convergence continuation admitted: round=${roundNum}/${DEFAULT_MAX_ROUNDS} decision=${decision.decision}`,
+      reason: `convergence continuation admitted: round=${roundNum} decision=${decision.decision}`,
       lines: [
-        `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum}/${DEFAULT_MAX_ROUNDS} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}${authPart}`,
+        `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}`,
       ],
     };
   }
@@ -317,31 +292,11 @@ export function checkActiveConvergenceGuard(
     };
   }
 
-  if (args.effectiveRound > DEFAULT_MAX_ROUNDS) {
-    return {
-      allowed: false,
-      reason: `convergence hard stop: effective round ${args.effectiveRound} exceeds maximum ${DEFAULT_MAX_ROUNDS} (r5_loop_prohibited)`,
-    };
-  }
-
   if (!args.cleanUnchangedTree) {
     return {
       allowed: false,
       reason: `working tree changed during active convergence round ${args.effectiveRound} (${args.summary.revision.head.slice(0, 12)}/${args.summary.revision.wtree.slice(0, 12)})`,
     };
-  }
-
-  if (args.effectiveRound >= 4) {
-    const mirror = verifyR4ApprovalMirror(cwd, env, args.summary.branch, args.summary.revision.head, {
-      nowMs: args.nowMs,
-      slug: args.summary.slug,
-    });
-    if (!mirror.ok || !mirror.authorized) {
-      return {
-        allowed: false,
-        reason: `active convergence Round 4 lacks verified Captain authorization for ${args.summary.revision.head.slice(0, 12)}${mirror.error ? ` (${mirror.error})` : ""}`,
-      };
-    }
   }
 
   return { allowed: true };

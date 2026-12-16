@@ -1,6 +1,6 @@
 /**
  * review-convergence-types — schema v1.0.0 contract types and policy defaults
- * for bounded, reversible convergence-based review continuation.
+ * for evidence-gated, reversible convergence-based review continuation.
  */
 
 export const CONVERGENCE_SCHEMA_VERSION = "1.0.0" as const;
@@ -25,6 +25,7 @@ export type ReproducerType = "failing_regression_test" | "deterministic_command"
 export type DecisionAction =
   | "allow_normal_r2"
   | "allow_autonomous_r3"
+  | "allow_autonomous_converging"
   | "allow_captain_r4"
   | "converged_zero_blockers"
   | "advisory_only_no_extra_pass"
@@ -52,6 +53,9 @@ export interface Evidence {
 export interface Finding {
   finding_id: string;
   root_cause_id: string;
+  parent_root_cause_id?: string | null;
+  split_from?: string | null;
+  renamed_from?: string | null;
   classification: FindingClassification;
   severity: FindingSeverity;
   status: FindingStatus;
@@ -137,7 +141,7 @@ export interface PilotPolicyConfig {
   pilot_enabled: boolean;
   toggle_env_var: typeof CONVERGENCE_TOGGLE_ENV;
   pilot_activated_at_utc?: string | null;
-  max_rounds: number;
+  max_rounds: number | null;
   max_cumulative_cost_usd: number;
   max_cumulative_elapsed_hours: number;
   rollback_state: RollbackState;
@@ -267,7 +271,7 @@ export interface ShadowBranchRound {
   unlocated_blocking?: true;
   read_only?: true;
   convergence_mode?: true;
-  convergence_round?: 3 | 4;
+  convergence_round?: number;
 }
 
 export interface ShadowBranchStop {
@@ -548,7 +552,7 @@ export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInpu
   if (!isPlainObj(g) || typeof g.mandatory_reviews_complete !== "boolean" || typeof g.exact_final_code_verified !== "boolean" || typeof g.required_ci_green !== "boolean" || typeof g.hard_holds_clear !== "boolean" || typeof g.native_decisions_clear !== "boolean") return false;
   const cfg = raw.pilot_config;
   if (!isPlainObj(cfg) || typeof cfg.pilot_enabled !== "boolean") return false;
-  if (cfg.max_rounds !== undefined && (typeof cfg.max_rounds !== "number" || !Number.isInteger(cfg.max_rounds) || cfg.max_rounds < 1)) return false;
+  if (cfg.max_rounds !== undefined && cfg.max_rounds !== null && (typeof cfg.max_rounds !== "number" || !Number.isInteger(cfg.max_rounds) || cfg.max_rounds < 1)) return false;
   if (cfg.max_cumulative_cost_usd !== undefined && !isFinitePositive(cfg.max_cumulative_cost_usd)) return false;
   if (cfg.max_cumulative_elapsed_hours !== undefined && !isFinitePositive(cfg.max_cumulative_elapsed_hours)) return false;
   if (cfg.rollback_state !== undefined && cfg.rollback_state !== null) {

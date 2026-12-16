@@ -25,7 +25,6 @@ import {
   CONVERGENCE_SCHEMA_VERSION,
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
-  DEFAULT_MAX_ROUNDS,
   evaluateConvergence,
   hasForbiddenHindsightKey,
   isConvergencePilotEnabled,
@@ -53,7 +52,6 @@ import {
 import {
   convergenceStatePath,
   isSafePathUnderProjects,
-  verifyR4ApprovalMirror,
 } from "./review-convergence-approvals";
 import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
 import { resolveAuthoritativeRowFindings } from "./review-convergence-log";
@@ -316,26 +314,12 @@ function bindShadowDecisionInput(
   const costs = clampLiveCosts(raw, env, costParseErrors);
   const costEnvClamped = costParseErrors.length > 0;
   const effectiveReviewUsd = costEnvClamped ? Math.max(costs.reviewUsd, DEFAULT_MAX_CUMULATIVE_COST_USD) : costs.reviewUsd;
-  let boundCaptainAuth =
-    raw.captain_authorization && raw.captain_authorization.authorized_for_round >= DEFAULT_MAX_ROUNDS + 1
-      ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
-      : null;
-  let r4MirrorError: string | undefined;
-  if (!boundCaptainAuth && raw.rounds.length >= 3) {
-    const mirror = verifyR4ApprovalMirror(cwd, env, summary.branch, liveHead, { nowMs: opts.nowMs, slug: summary.slug });
-    if (!mirror.ok) {
-      r4MirrorError = mirror.error ?? "r4_approval_mirror_unreadable";
-    } else if (mirror.authorized && mirror.approval) {
-      const mMs = parseIsoUtcMs(mirror.approval.authorized_at_utc);
-      if (mMs !== null && mMs <= decisionMs) {
-        boundCaptainAuth = { ...mirror.approval, target_head_sha: boundHead };
-      }
-    }
-  }
+  const boundCaptainAuth = raw.captain_authorization
+    ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
+    : null;
   return {
     ok: true,
     costEnvClamped,
-    ...(r4MirrorError ? { r4MirrorError } : {}),
     input: {
       ...raw,
       rounds: raw.rounds.map((r) => ({
@@ -352,7 +336,7 @@ function bindShadowDecisionInput(
       pilot_config: buildPilotPolicyConfig({
         ...rawCfg,
         pilot_enabled: true,
-        max_rounds: Math.min(rawCfg.max_rounds ?? DEFAULT_MAX_ROUNDS, DEFAULT_MAX_ROUNDS),
+        max_rounds: null,
         max_cumulative_cost_usd: Math.min(rawCfg.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD, DEFAULT_MAX_CUMULATIVE_COST_USD),
         max_cumulative_elapsed_hours: Math.min(rawCfg.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS),
         rollback_state: {
