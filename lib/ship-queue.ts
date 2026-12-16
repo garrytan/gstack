@@ -210,7 +210,7 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
   const order = (w: Record<string, unknown>) => [Date.parse(String(w.created_at ?? '')) || 0, Number(w.id) || 0] as const;
   const newer = (a: Record<string, unknown>, b: Record<string, unknown>) => order(a)[0] > order(b)[0] || (order(a)[0] === order(b)[0] && order(a)[1] > order(b)[1]);
   const started = (w: Record<string, unknown>) => latestSuites.has(String(w.check_suite_id ?? ''));
-  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
+  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !(String(w.event ?? '') === 'workflow_dispatch' && String(o.event ?? '') === 'pull_request') && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
   return workflowRuns
     .filter(w => w.status === 'completed' && !['success', 'skipped', 'neutral', 'cancelled'].includes(String(w.conclusion)) && !started(w) && !failedSuites.has(String(w.check_suite_id ?? '')))
     .filter(w => !workflow(w) || !workflowRuns.some(o => replaces(o, w)))
@@ -238,11 +238,15 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   const latestSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
   const latestIds = new Set(latest.items.map(r => String(r.id ?? '')).filter(Boolean));
   const candidates = [...latest.items, ...all.items.filter(r => suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id && !latestIds.has(String(r.id)))];
-  const judged = latestRunPerName(candidates);
-  const { gating, advisory } = partitionAdvisoryChecks(judged, workflowRuns.items);
+  const { gating: gatingCandidates, advisory: advisoryEntries, ordinaryPrEvalSuites } = partitionAdvisoryChecks(candidates, workflowRuns.items, latestSuites);
+  const gating = latestRunPerName(gatingCandidates);
+  const latestAdvisoryRuns = new Set(latestRunPerName(advisoryEntries.map(e => e.run)));
+  const advisory = advisoryEntries.filter(e => latestAdvisoryRuns.has(e.run)).map(e => e.check);
+  const gatingLatestSuites = new Set([...latestSuites].filter(s => !ordinaryPrEvalSuites.has(s)));
+  const gatingWorkflowRuns = workflowRuns.items.filter(w => !ordinaryPrEvalSuites.has(String(w.check_suite_id ?? '')));
   const checks = [
     ...gating.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
-    ...joblessRuns(latestSuites, judged, workflowRuns.items),
+    ...joblessRuns(gatingLatestSuites, gating, gatingWorkflowRuns),
   ];
   const verdicts = [
     ...checks.map(c => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed'),
@@ -252,7 +256,7 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   const [passed, failed, pending, skipped] = [count('passed'), count('failed'), count('pending'), count('skipped')];
   const green = verdicts.length > 0 && pending === 0 && failed === 0;
   const advSuffix = advisory.length ? ` advisory=${advisory.length}` : '';
-  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${advSuffix})`, green, none: verdicts.length === 0, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(candidates, gating) };
+  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${advSuffix})`, green, none: verdicts.length === 0, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(gatingCandidates, gating) };
 }
 
 /**

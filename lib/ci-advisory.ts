@@ -6,12 +6,15 @@
  * Fail-closed invariants:
  * - Ruleset required checks, security/supply-chain workflows, and bot checks
  *   stay blocking.
+ * - build-image stays blocking whenever it runs or fails (it is the sole PR
+ *   validation gate for .github/docker/Dockerfile.ci, bun.lock, and patches/**).
  * - Tier-1 paid evals.yml runs (every workflow_dispatch train/screen/bisect/
  *   dispatch run, and any pull_request run where a paid eval job is active or
  *   non-skipped) stay blocking.
- * - Only pull_request runs of .github/workflows/evals.yml with positive
- *   pr-summary evidence (non-skipped screen-summary and zero active/non-skipped
- *   paid eval jobs) classify their wrapper jobs as advisory.
+ * - Only pull_request runs of .github/workflows/evals.yml whose latest attempt
+ *   ran jobs with positive pr-summary evidence (non-skipped screen-summary and
+ *   zero active/non-skipped paid eval jobs) classify their wrapper and skipped
+ *   no-op jobs as advisory.
  */
 
 export interface AdvisoryCheck {
@@ -21,7 +24,12 @@ export interface AdvisoryCheck {
   reason: string;
 }
 
-const LEARNING_OBSERVER_RE = /^Trunk Dynamic CI \(learning only\b/i;
+export interface AdvisoryEntry {
+  run: Record<string, unknown>;
+  check: AdvisoryCheck;
+}
+
+const LEARNING_OBSERVER_RE = /^Trunk Dynamic CI \(learning only(?:, [^)]+)?\)$/i;
 const EVALS_WORKFLOW_PATH_RE = /(?:^|\/)\.github\/workflows\/evals\.yml$/;
 
 const EVALS_PAID_GATE_JOBS = [
@@ -36,7 +44,6 @@ const EVALS_PAID_GATE_JOBS = [
 
 const EVALS_PR_WRAPPER_JOBS = new Set<string>([
   'route',
-  'build-image',
   'screen-summary',
   'readiness',
   'readiness-comment',
@@ -50,33 +57,42 @@ const suiteIdOf = (r: Record<string, unknown>): string =>
 const isSkipped = (r: Record<string, unknown>): boolean =>
   r.status === 'completed' && String(r.conclusion ?? '') === 'skipped';
 
-export function isLearningObserverCheck(name: string): boolean {
+function isLearningObserverCheck(name: string): boolean {
   return LEARNING_OBSERVER_RE.test(name);
 }
 
-export function isPaidEvalGateJob(name: string): boolean {
+function isPaidEvalGateJob(name: string): boolean {
   return EVALS_PAID_GATE_JOBS.some(job => name === job || name.startsWith(`${job} (`));
 }
 
 /**
  * Check suite IDs belonging to an ordinary pull_request run of evals.yml in
- * pr-summary (no-op) mode: event === 'pull_request', screen-summary is present
- * and not skipped, and zero paid eval gate jobs are active or non-skipped.
+ * pr-summary (no-op) mode: latest attempt ran jobs (when latestSuites is
+ * supplied), every workflow run on that suite is pull_request evals.yml,
+ * screen-summary is present and not skipped, and zero paid eval gate jobs are
+ * active or non-skipped.
  */
-export function findOrdinaryPrEvalSuites(
-  judged: Array<Record<string, unknown>>,
+function findOrdinaryPrEvalSuites(
+  candidates: Array<Record<string, unknown>>,
   workflowRuns: Array<Record<string, unknown>>,
+  latestSuites?: Set<string>,
 ): Set<string> {
   const evalsPrSuites = new Set<string>();
+  const nonOrdinarySuites = new Set<string>();
   for (const w of workflowRuns) {
     const suite = String(w.check_suite_id ?? '');
     if (!suite) continue;
-    if (EVALS_WORKFLOW_PATH_RE.test(String(w.path ?? '')) && String(w.event ?? '') === 'pull_request') {
+    const isPrEvals = EVALS_WORKFLOW_PATH_RE.test(String(w.path ?? '')) && String(w.event ?? '') === 'pull_request';
+    if (isPrEvals && (!latestSuites || latestSuites.has(suite))) {
       evalsPrSuites.add(suite);
+    } else {
+      nonOrdinarySuites.add(suite);
     }
   }
+  for (const suite of nonOrdinarySuites) evalsPrSuites.delete(suite);
+
   const bySuite = new Map<string, Array<Record<string, unknown>>>();
-  for (const r of judged) {
+  for (const r of candidates) {
     const suite = suiteIdOf(r);
     if (!suite || !evalsPrSuites.has(suite)) continue;
     const list = bySuite.get(suite);
@@ -94,50 +110,37 @@ export function findOrdinaryPrEvalSuites(
 }
 
 /**
- * Split judged check runs into gating checks and explicitly advisory checks.
+ * Partition raw check-run candidates before latestRunPerName so ordinary-PR
+ * advisory wrappers and skipped no-op paid jobs cannot overwrite earlier
+ * Tier-1 workflow_dispatch evals.yml runs on the same commit.
  */
 export function partitionAdvisoryChecks(
-  judged: Array<Record<string, unknown>>,
+  candidates: Array<Record<string, unknown>>,
   workflowRuns: Array<Record<string, unknown>>,
-): { gating: Array<Record<string, unknown>>; advisory: AdvisoryCheck[] } {
-  const ordinaryPrEvalSuites = findOrdinaryPrEvalSuites(judged, workflowRuns);
-  const suiteRun = new Map<string, Record<string, unknown>>();
-  for (const w of workflowRuns) {
-    const suite = String(w.check_suite_id ?? '');
-    if (suite) suiteRun.set(suite, w);
-  }
-  const paidActiveSuites = new Set<string>();
-  for (const r of judged) {
-    const suite = suiteIdOf(r);
-    if (suite && isPaidEvalGateJob(String(r.name ?? '')) && !isSkipped(r)) {
-      paidActiveSuites.add(suite);
-    }
-  }
-
+  latestSuites?: Set<string>,
+): { gating: Array<Record<string, unknown>>; advisory: AdvisoryEntry[]; ordinaryPrEvalSuites: Set<string> } {
+  const ordinaryPrEvalSuites = findOrdinaryPrEvalSuites(candidates, workflowRuns, latestSuites);
   const gating: Array<Record<string, unknown>> = [];
-  const advisory: AdvisoryCheck[] = [];
+  const advisory: AdvisoryEntry[] = [];
 
-  for (const r of judged) {
+  for (const r of candidates) {
     const name = String(r.name ?? '');
     const status = String(r.status ?? '');
     const conclusion = r.conclusion === undefined || r.conclusion === null ? null : String(r.conclusion);
     const suite = suiteIdOf(r);
 
     if (isLearningObserverCheck(name)) {
-      advisory.push({ name, status, conclusion, reason: 'learning-only observer' });
+      advisory.push({ run: r, check: { name, status, conclusion, reason: 'learning-only observer' } });
       continue;
     }
 
-    if (suite && ordinaryPrEvalSuites.has(suite) && EVALS_PR_WRAPPER_JOBS.has(name)) {
-      advisory.push({ name, status, conclusion, reason: 'ordinary-pr eval wrapper' });
-      continue;
-    }
-
-    if (name === 'screen-summary' && !isSkipped(r)) {
-      const wf = suite ? suiteRun.get(suite) : undefined;
-      const wfOk = !wf || (EVALS_WORKFLOW_PATH_RE.test(String(wf.path ?? '')) && String(wf.event ?? '') === 'pull_request');
-      if (wfOk && (!suite || !paidActiveSuites.has(suite))) {
-        advisory.push({ name, status, conclusion, reason: 'ordinary-pr eval wrapper' });
+    if (suite && ordinaryPrEvalSuites.has(suite)) {
+      if (EVALS_PR_WRAPPER_JOBS.has(name)) {
+        advisory.push({ run: r, check: { name, status, conclusion, reason: 'ordinary-pr eval wrapper' } });
+        continue;
+      }
+      if ((isPaidEvalGateJob(name) || name === 'build-image') && isSkipped(r)) {
+        advisory.push({ run: r, check: { name, status, conclusion, reason: 'ordinary-pr eval no-op' } });
         continue;
       }
     }
@@ -145,5 +148,5 @@ export function partitionAdvisoryChecks(
     gating.push(r);
   }
 
-  return { gating, advisory };
+  return { gating, advisory, ordinaryPrEvalSuites };
 }
