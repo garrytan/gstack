@@ -737,7 +737,109 @@ describe('ci-advisory classification', () => {
     );
     expect(dispatchRecovery.green).toBe(true);
   });
+  // Value: protects=completed failed pull_request evals.yml explained-failure admission, unconditional non-skipped build-image requirement (in_progress and Attempt-2), and unexplained workflow failure with passing build-image; fails_when=skipped build-image admits ordinaryPrEvalSuites or passing build-image hides unexplained evals.yml failure; why_new=CUT-B2 Pass 4 specialist + red-team findings; seam=ciAtHead -> partitionAdvisoryChecks -> joblessRuns.
+  test('completed failed pull_request evals.yml admits explained build-image-ran failures, rejects skipped build-image, and blocks unexplained workflow failures even when build-image passed', () => {
+    const explained = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'success', 200),
+          mkRun(12, 'screen-summary', 'completed', 'failure', 200),
+        ],
+        workflowRuns: [mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+      }),
+      SHA,
+    );
+    expect(explained.green).toBe(true);
+
+    const skippedImageCompleted = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'skipped', 200),
+          mkRun(12, 'screen-summary', 'completed', 'failure', 200),
+        ],
+        workflowRuns: [mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+      }),
+      SHA,
+    );
+    expect(skippedImageCompleted.green).toBe(false);
+
+    const skippedImageInFlight = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'failure', 200, '2026-12-16T10:01:00Z'),
+          mkRun(11, 'build-image', 'completed', 'skipped', 200, '2026-12-16T10:01:05Z'),
+          mkRun(12, 'screen-summary', 'completed', 'skipped', 200, '2026-12-16T10:01:05Z'),
+          mkRun(20, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'build-image', 'completed', 'skipped', 201, '2026-12-16T10:05:10Z'),
+          mkRun(22, 'screen-summary', 'completed', 'failure', 201, '2026-12-16T10:06:00Z'),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure', { createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 201, 'in_progress', null, { createdAt: '2026-12-16T10:05:00Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(skippedImageInFlight.green).toBe(false);
+
+    const attempt1BuildFailThenAttempt2SkippedBuild = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(20, 'route', 'completed', 'success', 200, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'build-image', 'completed', 'skipped', 200, '2026-12-16T10:05:05Z'),
+          mkRun(22, 'screen-summary', 'completed', 'success', 200, '2026-12-16T10:05:10Z'),
+        ],
+        allCheckRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'build-image', 'completed', 'failure', 200, '2026-12-16T10:01:00Z'),
+          mkRun(20, 'route', 'completed', 'success', 200, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'build-image', 'completed', 'skipped', 200, '2026-12-16T10:05:05Z'),
+          mkRun(22, 'screen-summary', 'completed', 'success', 200, '2026-12-16T10:05:10Z'),
+        ],
+        workflowRuns: [mkWorkflowRun(502, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'success')],
+      }),
+      SHA,
+    );
+    expect(attempt1BuildFailThenAttempt2SkippedBuild.green).toBe(false);
+    expect(attempt1BuildFailThenAttempt2SkippedBuild.checks.some(c => c.name === 'build-image' && c.conclusion === 'failure')).toBe(true);
+
+    const unexplainedWithPassingImageAndPendingSummary = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'success', 200),
+          mkRun(12, 'screen-summary', 'in_progress', null, 200),
+        ],
+        workflowRuns: [mkWorkflowRun(503, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+      }),
+      SHA,
+    );
+    expect(unexplainedWithPassingImageAndPendingSummary.green).toBe(false);
+
+    const unexplainedWithPassingImageAndPassingSummary = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'success', 200),
+          mkRun(12, 'screen-summary', 'completed', 'success', 200),
+        ],
+        workflowRuns: [mkWorkflowRun(504, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+      }),
+      SHA,
+    );
+    expect(unexplainedWithPassingImageAndPassingSummary.green).toBe(false);
+    expect(unexplainedWithPassingImageAndPassingSummary.checks.some(c => c.name.includes('run 504, no jobs'))).toBe(true);
+  });
 });
+
 
 
 describe('retired workflows', () => {

@@ -93,7 +93,7 @@ function classifyPrEvalSuites(
   candidates: Array<Record<string, unknown>>,
   workflowRuns: Array<Record<string, unknown>>,
   latestSuites?: Set<string>,
-): { ordinaryPrEvalSuites: Set<string>; prNoPaidEvalsSuites: Set<string> } {
+): { ordinaryPrEvalSuites: Set<string>; prNoPaidEvalsSuites: Set<string>; unexplainedFailedEvalSuites: Set<string> } {
   const evalsPrSuites = new Set<string>();
   const nonOrdinarySuites = new Set<string>();
   const failedWorkflowSuites = new Set<string>();
@@ -122,26 +122,25 @@ function classifyPrEvalSuites(
   }
   const prNoPaidEvalsSuites = new Set<string>();
   const ordinaryPrEvalSuites = new Set<string>();
+  const unexplainedFailedEvalSuites = new Set<string>();
   for (const [suite, runs] of bySuite) {
     const hasNonSkippedPaidJob = runs.some(r => isPaidEvalGateJob(String(r.name ?? '')) && !isSkipped(r));
     if (hasNonSkippedPaidJob) continue;
     prNoPaidEvalsSuites.add(suite);
+    const hasExplainingFailure = runs.some(
+      r => r.status === 'completed' && !PASSING_CONCLUSIONS.has(String(r.conclusion ?? '')),
+    );
+    if (failedWorkflowSuites.has(suite) && !hasExplainingFailure) {
+      unexplainedFailedEvalSuites.add(suite);
+    }
     if (latestSuites && !latestSuites.has(suite)) continue;
     const hasPrSummary = runs.some(r => String(r.name ?? '') === 'screen-summary' && !isSkipped(r));
-    const buildImageRuns = runs.filter(r => String(r.name ?? '') === 'build-image');
-    if (!hasPrSummary || buildImageRuns.length === 0) continue;
-    if (failedWorkflowSuites.has(suite)) {
-      const buildImageRan = buildImageRuns.some(r => !isSkipped(r));
-      const hasExplainingFailure = runs.some(
-        r => (EVALS_PR_WRAPPER_JOBS.has(String(r.name ?? '')) || String(r.name ?? '') === 'build-image')
-          && r.status === 'completed'
-          && !PASSING_CONCLUSIONS.has(String(r.conclusion ?? '')),
-      );
-      if (!buildImageRan || !hasExplainingFailure) continue;
-    }
+    const buildImageRan = runs.some(r => String(r.name ?? '') === 'build-image' && !isSkipped(r));
+    if (!hasPrSummary || !buildImageRan) continue;
+    if (failedWorkflowSuites.has(suite) && !hasExplainingFailure) continue;
     ordinaryPrEvalSuites.add(suite);
   }
-  return { ordinaryPrEvalSuites, prNoPaidEvalsSuites };
+  return { ordinaryPrEvalSuites, prNoPaidEvalsSuites, unexplainedFailedEvalSuites };
 }
 
 /**
@@ -156,8 +155,8 @@ export function partitionAdvisoryChecks(
   candidates: Array<Record<string, unknown>>,
   workflowRuns: Array<Record<string, unknown>>,
   latestSuites?: Set<string>,
-): { gating: Array<Record<string, unknown>>; advisory: AdvisoryEntry[]; ordinaryPrEvalSuites: Set<string> } {
-  const { ordinaryPrEvalSuites, prNoPaidEvalsSuites } = classifyPrEvalSuites(candidates, workflowRuns, latestSuites);
+): { gating: Array<Record<string, unknown>>; advisory: AdvisoryEntry[]; ordinaryPrEvalSuites: Set<string>; unexplainedFailedEvalSuites: Set<string> } {
+  const { ordinaryPrEvalSuites, prNoPaidEvalsSuites, unexplainedFailedEvalSuites } = classifyPrEvalSuites(candidates, workflowRuns, latestSuites);
   const newestPassingWrapper = new Map<string, { rank: number; id: number }>();
   for (const r of candidates) {
     const suite = suiteIdOf(r);
@@ -215,5 +214,5 @@ export function partitionAdvisoryChecks(
     gating.push(r);
   }
 
-  return { gating, advisory, ordinaryPrEvalSuites };
+  return { gating, advisory, ordinaryPrEvalSuites, unexplainedFailedEvalSuites };
 }
