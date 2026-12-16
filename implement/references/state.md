@@ -15,6 +15,9 @@ $GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/
 - `SLUG` — `"$GSTACK_ROOT/bin/gstack-slug" --get SLUG`.
 - `RUN_ID` — one per plan execution; use `<YYYYMMDD-HHMMSS>-<feature-slug>` so runs
   are sortable and distinct. Create the dir and `receipts/` before the first task.
+- Dispatch mode adds `briefs/` (the mechanically rendered child briefs) and
+  `reports/` (the children's returned reports, saved verbatim) beside them —
+  the run state stays the single durable record either way.
 
 ## tasks.json
 
@@ -23,6 +26,7 @@ The canonical task list, written at preflight and ticked as tasks complete.
 ```json
 {
   "run_id": "20260101-120000-example",
+  "mode": "dispatch | pruned",
   "plan_source": "docs/designs/example.md or the /autoplan artifact",
   "gates": {
     "typecheck": "mypy src/ (resolved at preflight; or n/a with the reason)",
@@ -55,6 +59,10 @@ The canonical task list, written at preflight and ticked as tasks complete.
   `→ gated` (negative control passed) `→ committed`.
 - `gates` is the project's own commands, resolved at preflight (checklist in
   `references/preflight.md`); each receipt records what its task actually ran.
+- `mode` — `dispatch` when the run's tasks execute in fresh sub-agent contexts
+  (see the skill's separate-context section), `pruned` when one session runs
+  the cycle with the pruning discipline. Resolved at preflight, recorded here;
+  a dispatch fallback to `pruned` is recorded as the change, loudly.
 
 ## receipts/<task-id>.json
 

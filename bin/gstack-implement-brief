@@ -1,0 +1,251 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-implement-brief — render an /implement child's brief verbatim from
+ * durable run state, so the two-hat separation is structural, not discipline.
+ *
+ *   gstack-implement-brief render --hat spec --run <run-dir> --task <id>
+ *   gstack-implement-brief render --hat impl --run <run-dir> --task <id>
+ *
+ * The SPEC brief is built from allowlisted state fields only (plan_source,
+ * the task's id/description/criteria/files, the tests gate) — it cannot
+ * carry implementation context by construction, even if the task record
+ * grows fields that would. The IMPL brief additionally requires the saved
+ * SPEC report (reports/<id>-spec.md) and lifts the frozen-test paths and
+ * the spec-authored negative-control recipe from it; without the report it
+ * fails closed. Prints `BRIEF:` (path) and `SHA256:` so the orchestrator
+ * can bind what it dispatched.
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createHash } from 'node:crypto';
+
+const USAGE = `usage: gstack-implement-brief render --hat spec|impl --run <run-dir> --task <task-id>`;
+
+function fail(msg: string): never {
+  process.stderr.write(`BRIEF_ERROR: ${msg}\n${USAGE}\n`);
+  process.exit(1);
+}
+
+function arg(argv: string[], flag: string): string | undefined {
+  const i = argv.indexOf(flag);
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
+}
+
+interface GateRecord {
+  command?: string | null;
+  result?: string;
+  reason?: string;
+}
+
+interface TaskRecord {
+  id: string;
+  description?: string;
+  acceptance_criteria?: string[];
+  files?: string[];
+  [k: string]: unknown;
+}
+
+interface RunDoc {
+  plan_source?: string;
+  gates?: Record<string, GateRecord>;
+  tasks?: TaskRecord[];
+}
+
+function readRun(runDir: string, taskId: string): { doc: RunDoc; task: TaskRecord } {
+  const tasksPath = path.join(runDir, 'tasks.json');
+  if (!fs.existsSync(tasksPath)) fail(`no tasks.json in ${runDir}`);
+  let doc: RunDoc;
+  try {
+    doc = JSON.parse(fs.readFileSync(tasksPath, 'utf8'));
+  } catch (e) {
+    fail(`tasks.json does not parse: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const task = (doc.tasks ?? []).find(t => t.id === taskId);
+  if (!task) fail(`task ${taskId} not found in tasks.json`);
+  return { doc, task };
+}
+
+function gateCmd(doc: RunDoc, role: string): string {
+  const g = doc.gates?.[role];
+  if (!g) return `(no ${role} gate resolved)`;
+  if (g.command) return g.command;
+  if (g.result === 'n/a') return `n/a${g.reason ? ` — ${g.reason}` : ''}`;
+  return `(no ${role} gate resolved)`;
+}
+
+function bullet(lines: string[] | undefined, fallback: string): string {
+  const items = (lines ?? []).filter(Boolean) as string[];
+  return items.length ? items.map((l, i) => `${i + 1}. ${l}`).join('\n') : fallback;
+}
+
+const HALT = `## Halt-and-escalate (never improvise)
+
+A criterion that cannot become a pass/fail test, a needed change outside the
+files scope, an unmet dependency, or an unplanned design fork: stop and
+return the deviation — what the plan says, what reality is, the options.
+Never reinterpret the plan, never absorb the deviation into a workaround.`;
+
+const RETURN_SPEC = `## Return format (exactly these lines, nothing else)
+
+TESTS: <test file paths, comma-separated>
+RED: <N failing, M guard — the observed failure>
+RED_COMMIT: <sha of the RED commit>
+RECIPE: <the negative-control mutation, in plain terms>
+FIDELITY: <per criterion: criterion -> enforcing test -> failure mode if broken>
+DEVIATION: none | <one-line escalation>
+`;
+
+const RETURN_IMPL = `## Return format (exactly these lines, nothing else)
+
+GREEN: <passed>/<total>
+GREEN_COMMIT: <sha of the GREEN commit>
+GATES: typecheck=<pass|n/a> tests=<pass> lint=<pass|n/a>
+CONTROL: red_confirmed=<true|false> restored=<true|false>
+DEVIATION: none | <one-line escalation>
+`;
+
+function specBody(doc: RunDoc, task: TaskRecord): string {
+  return `# /implement SPEC brief — ${task.id}
+
+You are the SPEC hat of an /implement run, in a fresh context that contains
+no implementation and must not seek one. Your frozen tests are written from
+the acceptance criteria below alone. You never write production code.
+
+Plan source: ${doc.plan_source ?? '(not recorded)'}
+Work in the current directory — the run's target project.
+
+## Task ${task.id}
+
+${task.description ?? '(no description)'}
+
+## Acceptance criteria (the contract your tests enforce)
+
+${bullet(task.acceptance_criteria, '(NO CRITERIA — halt: this task cannot be frozen)')}
+
+## Files scope
+
+${bullet(task.files, '(none declared — halt and ask)')}
+
+## Test command
+
+${gateCmd(doc, 'tests')}
+
+## Your cycle
+
+1. Write the failing test(s) from the criteria — one scenario per criterion.
+2. **Criterion fidelity is mandatory** (the dual of the negative control):
+   for EVERY criterion, name the test that enforces it and how that test
+   fails **if the criterion is broken**. A test that stays green while its
+   criterion is violated does not encode it — rewrite it. Quantified
+   criteria ("each", "all", "every") are enforced by completeness
+   assertions (discovered count or enumerated set equals expected);
+   threshold coverage ("at least N") is banned for them.
+3. Watch the test(s) fail (RED) and record the observation.
+4. **Commit the frozen tests as the RED commit** — the commit's tree carries
+   the test file(s) and no production implementation; it must be
+   checkout-able and failing on its own.
+5. Author the negative-control mutation recipe: implementation-agnostic
+   ("perturb the contract so behavior Y breaks"), since you never saw code.
+
+${HALT}
+
+${RETURN_SPEC}`;
+}
+
+function implBody(doc: RunDoc, task: TaskRecord, tests: string, recipe: string): string {
+  return `# /implement IMPL brief — ${task.id}
+
+You are the IMPL hat of an /implement run, in a fresh context. The tests
+below are FROZEN by the SPEC hat: you never edit them — the test-edit gate
+rejects any diff that touches them, and a gate failure sends you back to fix
+**code**, never the test.
+
+Plan source: ${doc.plan_source ?? '(not recorded)'}
+Work in the current directory — the run's target project.
+
+## Task ${task.id}
+
+${task.description ?? '(no description)'}
+
+## Acceptance criteria (the contract)
+
+${bullet(task.acceptance_criteria, '(NO CRITERIA — halt)')}
+
+## Frozen tests (authoritative; from the SPEC report)
+
+${tests}
+
+## Negative-control recipe (run it after GREEN)
+
+${recipe}
+
+## Gates (all must pass before the GREEN commit)
+
+- typecheck: ${gateCmd(doc, 'typecheck')}
+- tests: ${gateCmd(doc, 'tests')}
+- slop/lint: ${gateCmd(doc, 'slop_lint')}
+
+## Files scope
+
+${bullet(task.files, '(none declared — halt and ask)')}
+
+## Your cycle
+
+1. Implement until the frozen tests pass (GREEN).
+2. Run every gate above. A gate the project has that cannot run blocks
+   completion — it never passes silently.
+3. Run the negative-control recipe: mutate per the recipe, confirm the
+   frozen tests go RED, restore to GREEN.
+4. **Commit the GREEN commit**: atomic, task-scoped, implementation only —
+   the frozen tests already live in the RED commit; the two commits are the
+   task's unit. No stray files: the commit's file list stays inside the
+   files scope. Every factual claim in user-facing docs (README, help text)
+   traces to the plan or the repo's actual state — never invention.
+
+${HALT}
+
+${RETURN_IMPL}`;
+}
+
+function reportField(report: string, field: string): string {
+  const m = report.match(new RegExp('^' + field + ':\\s*(.+)$', 'm'));
+  return m ? m[1].trim() : '';
+}
+
+function main(): void {
+  const argv = process.argv.slice(2);
+  if (argv[0] !== 'render') fail(`expected "render", got ${argv[0] ?? '(nothing)'}`);
+  const hat = arg(argv, '--hat');
+  const runDir = arg(argv, '--run');
+  const taskId = arg(argv, '--task');
+  if (hat !== 'spec' && hat !== 'impl') fail(`--hat must be spec or impl, got ${hat ?? '(nothing)'}`);
+  if (!runDir) fail('--run is required');
+  if (!taskId) fail('--task is required');
+
+  const { doc, task } = readRun(runDir, taskId);
+  let body: string;
+  if (hat === 'spec') {
+    body = specBody(doc, task);
+  } else {
+    const reportPath = path.join(runDir, 'reports', `${task.id}-spec.md`);
+    if (!fs.existsSync(reportPath)) {
+      fail(`SPEC report missing (${reportPath}): dispatch and save the SPEC child's report before the IMPL brief`);
+    }
+    const report = fs.readFileSync(reportPath, 'utf8');
+    const tests = reportField(report, 'TESTS');
+    const recipe = reportField(report, 'RECIPE');
+    if (!tests) fail(`SPEC report has no TESTS: line — the RED commit is not bound; re-dispatch SPEC`);
+    if (!recipe) fail(`SPEC report has no RECIPE: line — the negative control is not authored; re-dispatch SPEC`);
+    body = implBody(doc, task, tests, recipe);
+  }
+
+  const briefDir = path.join(runDir, 'briefs');
+  fs.mkdirSync(briefDir, { recursive: true });
+  const out = path.join(briefDir, `${task.id}-${hat}.md`);
+  fs.writeFileSync(out, body);
+  const sha = createHash('sha256').update(body).digest('hex');
+  process.stdout.write(`BRIEF: ${out}\nSHA256: ${sha}\n`);
+}
+
+main();

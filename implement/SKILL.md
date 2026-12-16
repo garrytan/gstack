@@ -172,13 +172,56 @@ task; do not reorder or skip one.
    fields per `sections/validation.md`) — an invalid receipt blocks the next task.
    Tick the task in `tasks.json`, append a line to `run-log.md`.
 
-**Keep the context bounded.** v1 runs as one session with no sub-agents, so the
-pruning discipline is what keeps each task's context clean: after a receipt is
-written, carry forward only `tasks.json`, the receipts, and the next task's
-frozen criteria — not the finished task's code or tests. Re-read only what the
-next task's declared `files` scope names. The two-hat separation is enforced by
-the phases and the test-edit gate, so pruning never re-opens what a frozen test
-already locked.
+**Keep the context bounded.** Single-session execution — the `pruned` mode,
+and dispatch mode's fallback — leans on the pruning discipline to keep each
+task's context clean: after a receipt is written, carry forward only
+`tasks.json`, the receipts, and the next task's frozen criteria — not the
+finished task's code or tests. Re-read only what the next task's declared
+`files` scope names. The two-hat separation is enforced by the phases and
+the test-edit gate, so pruning never re-opens what a frozen test already
+locked.
+
+## Separate-context runs (dispatch mode)
+
+When the host has a sub-agent mechanism (the Agent tool on Claude Code; the
+sub-agent tool on OpenCode; your host's equivalent), each task's two hats run
+in **fresh contexts** instead of one pruned session, and the orchestrator
+(this session) never writes code or tests itself. The two-hat separation
+stops being gate-enforced and becomes structural: the SPEC child's context
+contains no implementation, and the IMPL child has no way to bless one. At
+preflight resolve the mode and record it in the run state (`mode: dispatch |
+pruned`); no sub-agent mechanism means `pruned` — the cycle above, unchanged.
+
+Dispatch loop, per task in dependency order (sequential in this version — no
+parallel lanes):
+
+1. **Render the SPEC brief mechanically**:
+   `~/.claude/skills/gstack/bin/gstack-implement-brief render --hat spec
+   --run <run-dir> --task <id>`. The brief is built from allowlisted state
+   fields only — it cannot carry implementation context, by construction,
+   not by your restraint. Dispatch it through the host's sub-agent mechanism
+   as a fresh foreground child (the host's spawned-session convention
+   applies; never execute the brief inline in your own context — that
+   forfeits the isolation this mode exists for). The child freezes the
+   tests, watches RED, commits the RED commit, and returns its report; save
+   the report verbatim to `<run>/reports/<id>-spec.md`.
+2. **Validate the RED commit before dispatching IMPL** — the tests are in
+   it, the implementation is not (receipt validation check 4: the shas and
+   `git ls-tree`). A missing report, or one that fails validation,
+   re-dispatches SPEC once, then halts.
+3. **Render the IMPL brief** — it fails closed until the saved SPEC report
+   binds the frozen tests and the negative-control recipe. Dispatch the
+   child; it implements to green, runs the gates and the control, commits
+   GREEN, and returns its report; save to `<run>/reports/<id>-impl.md`.
+4. **Write and validate the receipt** from the reports plus your own git
+   checks — never from a child's prose alone. Tick the task, append the
+   run-log, emit the rhythm line as usual.
+
+A child that halts returns its deviation; escalate per the deviation
+contract below — the orchestrator never absorbs a child's deviation into a
+reinterpretation. A dispatch that cannot happen (no mechanism, child crash,
+report invalid twice) falls back to `pruned` for the remaining tasks,
+loudly, and the run state records the fallback.
 
 ## Deterministic gates (the model-agnostic floor)
 
