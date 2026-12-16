@@ -191,6 +191,10 @@ stops being gate-enforced and becomes structural: the SPEC child's context
 contains no implementation, and the IMPL child has no way to bless one. At
 preflight resolve the mode and record it in the run state (`mode: dispatch |
 pruned`); no sub-agent mechanism means `pruned` — the cycle above, unchanged.
+Having the mechanism means you can dispatch a fresh child and receive its
+report — that is all it means. The host's execution model does not gate the
+mode: where sub-agents run in the background, dispatch and await the
+completion notice before moving on — this loop is sequential either way.
 
 Dispatch loop, per task in dependency order (sequential in this version — no
 parallel lanes):
@@ -200,11 +204,12 @@ parallel lanes):
    --run <run-dir> --task <id>`. The brief is built from allowlisted state
    fields only — it cannot carry implementation context, by construction,
    not by your restraint. Dispatch it through the host's sub-agent mechanism
-   as a fresh foreground child (the host's spawned-session convention
-   applies; never execute the brief inline in your own context — that
-   forfeits the isolation this mode exists for). The child freezes the
-   tests, watches RED, commits the RED commit, and returns its report; save
-   the report verbatim to `<run>/reports/<id>-spec.md`.
+   as a fresh child (the host's spawned-session convention applies; where
+   the host runs sub-agents in the background, dispatch and await the
+   completion notice before proceeding — never execute the brief inline in
+   your own context, that forfeits the isolation this mode exists for). The
+   child freezes the tests, watches RED, commits the RED commit, and returns
+   its report; save the report verbatim to `<run>/reports/<id>-spec.md`.
 2. **Validate the RED commit before dispatching IMPL** — the tests are in
    it, the implementation is not (receipt validation check 4: the shas and
    `git ls-tree`). A missing report, or one that fails validation,
