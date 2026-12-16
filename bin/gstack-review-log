@@ -35,6 +35,7 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 print_usage() {
   echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
+  echo '       gstack-review-log --abort-start TOKEN --reason <reason>'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
   echo '       gstack-review-log --help | -h'
@@ -73,6 +74,8 @@ START_RESERVATION=""
 START_HAS_RESERVATION=0
 SKIP_SKILL=""
 SKIP_REASON=""
+ABORT_TOKEN=""
+ABORT_REASON=""
 CHECK_TOKEN=""
 
 case "$1" in
@@ -123,6 +126,21 @@ case "$1" in
           ;;
       esac
     done
+    ;;
+  --abort-start)
+    MODE=abort-start
+    [ "$#" -ge 2 ] || { echo 'Usage: gstack-review-log --abort-start TOKEN --reason <reason>' >&2; exit 2; }
+    case "$2" in ""|--*) echo 'Usage: gstack-review-log --abort-start TOKEN --reason <reason>' >&2; exit 2 ;; esac
+    ABORT_TOKEN="$2"
+    shift 2
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --reason) [ "$#" -ge 2 ] || { echo 'Usage: gstack-review-log --abort-start TOKEN --reason <reason>' >&2; exit 2; }; ABORT_REASON="$2"; shift 2 ;;
+        --reason=*) ABORT_REASON="${1#*=}"; shift ;;
+        *) echo 'Usage: gstack-review-log --abort-start TOKEN --reason <reason>' >&2; exit 2 ;;
+      esac
+    done
+    [ -n "$ABORT_REASON" ] || { echo 'Usage: gstack-review-log --abort-start TOKEN --reason <reason>' >&2; exit 2; }
     ;;
   --check-shared-libs)
     [ "$#" -eq 2 ] || usage
@@ -217,11 +235,13 @@ export GSTACK_REVIEW_STATE_ROOT="$GSTACK_HOME"
 export GSTACK_REVIEW_REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 export GSTACK_REVIEW_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
 export GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts"
+export GSTACK_BRANCH_ROUNDS_LIB="$SCRIPT_DIR/../lib/branch-review-rounds.ts"
 export GSTACK_SHIP_BUDGET_LIB="$SCRIPT_DIR/../lib/ship-budget.ts"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     if command -v cygpath >/dev/null 2>&1; then
       GSTACK_REVIEW_LIB="$(cygpath -m "$GSTACK_REVIEW_LIB")"
+      GSTACK_BRANCH_ROUNDS_LIB="$(cygpath -m "$GSTACK_BRANCH_ROUNDS_LIB")"
       GSTACK_SHIP_BUDGET_LIB="$(cygpath -m "$GSTACK_SHIP_BUDGET_LIB")"
       GSTACK_REVIEW_DIR="$(cygpath -m "$GSTACK_REVIEW_DIR")"
       GSTACK_REVIEW_STATE_ROOT="$(cygpath -m "$GSTACK_REVIEW_STATE_ROOT")"
@@ -230,6 +250,16 @@ case "$(uname -s)" in
 esac
 export GSTACK_REVIEW_LOG="$GSTACK_REVIEW_DIR/$BRANCH-reviews.jsonl"
 export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+
+if [ "$MODE" = abort-start ]; then
+  GSTACK_ABORT_TOKEN="$ABORT_TOKEN" GSTACK_ABORT_REASON="$ABORT_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { abortUnusedReviewStart } = await import(process.env.GSTACK_BRANCH_ROUNDS_LIB);
+    const res = abortUnusedReviewStart(process.cwd(), process.env.GSTACK_ABORT_TOKEN ?? "", process.env.GSTACK_ABORT_REASON ?? "", process.env);
+    if (!res.ok) { console.error(res.error); process.exit(1); }
+    console.log(res.line);
+  '
+  exit $?
+fi
 
 # Fast skip-record path (bypass gstack-wtree temp-index fingerprinting so
 # time-budgeted exits append an honest incomplete receipt in <20ms).

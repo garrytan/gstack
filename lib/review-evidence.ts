@@ -218,6 +218,7 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   const token = crypto.randomUUID();
   writeFileSync(join(dir, `${token}.json`), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
+    ...(env.GSTACK_STAMP_COMMIT_FULL && HASH.test(env.GSTACK_STAMP_COMMIT_FULL) ? { head: env.GSTACK_STAMP_COMMIT_FULL.toLowerCase() } : {}),
     wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
   }), { mode: 0o600, flag: 'wx' });
