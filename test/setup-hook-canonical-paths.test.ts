@@ -108,6 +108,14 @@ describe('setup: canonical-only hook paths', () => {
       });
     });
 
+    test('a config dir with a partial gstack dir (missing executable gstack-session-update) falls back to the $HOME install', () => {
+      withHome((home) => {
+        const partial = path.join(home, 'partial-config');
+        fs.mkdirSync(path.join(partial, 'skills', 'gstack'), { recursive: true });
+        expect(resolve(home, partial)).toBe(path.join(home, '.claude', 'skills', 'gstack'));
+      });
+    });
+
     test('with no $HOME install the config-dir spelling stands, even when it is empty', () => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-canon-'));
       try {

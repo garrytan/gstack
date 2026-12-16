@@ -1,13 +1,23 @@
-#!/usr/bin/env bash
-# Single source of truth for the canonical Claude Code gstack install root.
-# Sourced by setup (hook registration, self-heal, parse gate) and
-# bin/gstack-memorable.
+# shellcheck shell=bash
+# gstack-claude-root.sh — sourced helper: the stable install root that Claude
+# hook commands are registered at (setup's canonical-only rule). Used by setup
+# and bin/gstack-memorable so both write the same path into settings.json.
 #
-# By default, Claude Code installs live at $HOME/.claude/skills/gstack (or
-# $CLAUDE_CONFIG_DIR/skills/gstack when that config dir holds its own install,
-# #3180). An isolated lab or dev install may opt in via
-# GSTACK_CLAUDE_INSTALL_ROOT (a validated absolute skills dir); when unset,
-# behavior is identical to the #3180 canonical resolution.
+#   gstack_canonical_claude_root   prints $GSTACK_CLAUDE_INSTALL_ROOT/gstack
+#                                  when an isolated lab/dev install explicitly
+#                                  opts in via a validated absolute skills dir;
+#                                  otherwise prints
+#                                  ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/gstack,
+#                                  or $HOME/.claude/skills/gstack when that
+#                                  install exists and the config-dir root is
+#                                  missing (the installer writes to $HOME) or
+#                                  resolves to the same tree (a per-session
+#                                  CLAUDE_CONFIG_DIR whose skills link back to
+#                                  $HOME, #3180: only the $HOME spelling
+#                                  outlives the session)
+#
+# Neither answer is the running tree, so canonical-only still holds. No side
+# effects; safe under set -u.
 
 gstack_validate_claude_install_root() {
   local raw="${1:-}" norm
@@ -47,16 +57,13 @@ gstack_canonical_claude_root() {
     printf '%s/gstack\n' "$_validated"
     return 0
   fi
-  local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/gstack"
-  local home="$HOME/.claude/skills/gstack"
-  if [ "$cfg" != "$home" ] && [ -d "$home" ]; then
-    local rc rh
-    rc="$(cd "$cfg" 2>/dev/null && pwd -P || true)"
-    rh="$(cd "$home" 2>/dev/null && pwd -P || true)"
-    if [ ! -e "$cfg" ] || { [ -n "$rc" ] && [ "$rc" = "$rh" ]; }; then
-      printf '%s\n' "$home"
-      return 0
+  local root="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/gstack"
+  local home_root="$HOME/.claude/skills/gstack"
+  if [ -x "$home_root/bin/gstack-session-update" ]; then
+    if [ ! -x "$root/bin/gstack-session-update" ] \
+       || [ "$(CDPATH= cd -- "$root" && pwd -P)" = "$(CDPATH= cd -- "$home_root" && pwd -P)" ]; then
+      root="$home_root"
     fi
   fi
-  printf '%s\n' "$cfg"
+  printf '%s\n' "$root"
 }
