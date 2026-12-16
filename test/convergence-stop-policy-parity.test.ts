@@ -1454,6 +1454,96 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(liveGate.decision?.can_ship).toBe(false);
     expect(liveGate.decision?.dedup_summary.deduped_open_substantive_count).toBe(8);
   }, 30_000);
+  test("T21 (Catch #13 + scalar critical-count & mixed chronological legacy order): clean scalar Step-11 rows return [], non-clean scalar review preserves critical, non-clean scalar voice fails closed, and mixed [ship R1, legacy R2, ship R3] stays ordered", () => {
+    const fx = makeParityRepo("feat/t21-clean-scalar-and-order");
+    const c1 = fx.commitFile("m.ts", "export const m = 1;\n", "r1");
+    const c2 = fx.commitFile("m.ts", "export const m = 2;\n", "r2");
+    const c3 = fx.commitFile("m.ts", "export const m = 3;\n", "r3");
+    const nowMs = Date.now();
+
+    // Catch #13 Case 1: clean Step-11 adversarial-review / edge-case-audit / review rows with integer informational findings=4 return 0 open blockers ([])
+    for (const cleanRow of [
+      { skill: "adversarial-review", via: "ship", status: "clean", findings: 4, critical: 0 },
+      { skill: "edge-case-audit", via: "ship", status: "passed", findings: 3 },
+      { skill: "adversarial-review", via: "ship", status: "completed", gate: "passed", findings: 5 },
+      { skill: "review", via: "ship", status: "completed", converged: true, findings: 2 },
+    ]) {
+      expect(resolveAuthoritativeRowFindings(cleanRow, fx.stateRoot, fx.repoDir), JSON.stringify(cleanRow)).toEqual({ ok: true, findings: [] });
+    }
+
+    // Catch #13 Case 2: non-clean legacy review row with status="issues_found", findings=4 synthesizes 4 open blockers
+    const nonCleanRes = resolveAuthoritativeRowFindings({ skill: "review", via: null, status: "issues_found", findings: 4 }, fx.stateRoot, fx.repoDir);
+    expect(nonCleanRes.ok).toBe(true);
+    if (nonCleanRes.ok) {
+      expect(nonCleanRes.findings.length).toBe(4);
+      expect(nonCleanRes.findings.every((f) => f.severity === "high" && f.blocking === true && f.status === "open")).toBe(true);
+    }
+
+    // Capy Finding #1: non-clean codex-review scalar row with critical=1 MUST fail closed (never downgrade critical->high);
+    // legacy review row with findings=2, critical=1 preserves 1 critical + 1 high (and fails closed if critical > openCount)
+    const badVoiceScalar = resolveAuthoritativeRowFindings({ skill: "codex-review", via: "ship", status: "issues_found", findings: 1, critical: 1 }, fx.stateRoot, fx.repoDir);
+    expect(badVoiceScalar.ok).toBe(false);
+    if (!badVoiceScalar.ok) expect(badVoiceScalar.reason).toBe("review_row_missing_findings_payload");
+
+    const cleanWithCrit = resolveAuthoritativeRowFindings({ skill: "adversarial-review", via: "ship", status: "clean", findings: 4, critical: 1 }, fx.stateRoot, fx.repoDir);
+    expect(cleanWithCrit.ok).toBe(false);
+
+    const legacyCritRes = resolveAuthoritativeRowFindings({ skill: "review", via: null, status: "issues_found", findings: 2, critical: 1 }, fx.stateRoot, fx.repoDir);
+    expect(legacyCritRes.ok).toBe(true);
+    if (legacyCritRes.ok) {
+      expect(legacyCritRes.findings.map((f) => f.severity)).toEqual(["critical", "high"]);
+    }
+    expect(resolveAuthoritativeRowFindings({ skill: "review", via: null, status: "issues_found", findings: 1, critical: 2 }, fx.stateRoot, fx.repoDir).ok).toBe(false);
+
+    // Capy Finding #2: mixed chronological log [ship R1 (c1), legacy null-via R2 (c2), ship R3 (c3)] + clean Step-11 scalar row on c3 reconciles cleanly in order!
+    const t1 = new Date(nowMs - 180_000).toISOString();
+    const t2 = new Date(nowMs - 120_000).toISOString();
+    const t3 = new Date(nowMs - 30_000).toISOString();
+    fx.appendReviewRow(mkVerifiedRow({
+      pass: 1, head: c1.head, tree: c1.tree, ts: t1,
+      findings: Array.from({ length: 4 }, (_, i) => ({
+        root_cause_id: `r1-rc-${i + 1}`, severity: "high", blocking: true, action: "open",
+        path: "m.ts", line: i + 1, evidence: { reproducer_type: "test_case", reference: `test/m${i}.ts`, revision_sha: c1.head },
+      })),
+    }));
+    // Legacy null-via R2 in the middle of the log (scalar findings: 2 -> 2 open blockers, closing 4 R1 blockers implicitly on m.ts)
+    fx.appendReviewRow({
+      skill: "review", via: null, commit: c2.head, status: "issues_found", completed: true, findings: 2, timestamp: t2,
+    });
+    // Ship R3 on c3 closing the 2 legacy blockers and leaving 1 medium open blocker + clean Step-11 scalar informational row (findings: 4)
+    fx.appendReviewRow(mkVerifiedRow({
+      pass: 3, head: c3.head, tree: c3.tree, ts: t3,
+      findings: [{
+        root_cause_id: "r3-med-1", severity: "medium", blocking: true, action: "open",
+        path: "m.ts", line: 9, evidence: { reproducer_type: "test_case", reference: "test/m3.ts", revision_sha: c3.head },
+      }],
+    }));
+    fx.appendReviewRow({
+      skill: "adversarial-review", via: "ship", pass: 3, commit_full: c3.head, tree: c3.tree,
+      status: "clean", completed: true, findings: 4, critical: 0, source: "in-host", phase: "adversarial",
+      review_binding: { state: "verified", start_wtree: c3.tree, end_wtree: c3.tree }, timestamp: new Date(nowMs - 20_000).toISOString(),
+    });
+    fs.mkdirSync(path.dirname(fx.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fx.ledgerPath(), JSON.stringify({
+      v: 1, branch: fx.branch, slug: fx.slug, updated_at: t3,
+      rounds: [
+        { id: "r1", round_kind: "full", source: "dispatch", head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: new Date(nowMs - 200_000).toISOString(), completed_at: t1, status: "issues_found", blocking_open: ["r1-rc-1"], evidence_paths: [] },
+        { id: "r2", round_kind: "full", source: "dispatch", head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: new Date(nowMs - 140_000).toISOString(), completed_at: t2, status: "issues_found", blocking_open: ["legacy-preupgrade-finding-1"], evidence_paths: [] },
+        { id: "r3", round_kind: "full", source: "dispatch", head: c3.head, tree: c3.tree, wtree: c3.tree, started_at: new Date(nowMs - 50_000).toISOString(), completed_at: t3, status: "issues_found", blocking_open: ["r3-med-1"], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+
+    const sum = fx.readSummary();
+    const led = fx.readLedger();
+    const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, { summary: sum, ledger: led, persistedState: null, priorStopLocked: false, nowMs });
+    expect(der.ok, !der.ok ? der.reason : "").toBe(true);
+    expect(der.input!.rounds.map((r) => r.evaluated_head_sha)).toEqual([c1.head, c2.head, c3.head]);
+    const gate = evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary: sum, ledger: led, nowMs });
+    expect(gate.allowed, gate.reason).toBe(true);
+    expect(gate.convergenceRound).toBe(4);
+    expect(gate.decision?.dedup_summary.deduped_open_substantive_count).toBe(1);
+  }, 30_000);
 });
 
 

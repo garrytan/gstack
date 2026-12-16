@@ -1931,7 +1931,7 @@ export function unresolvedCapStopAt(
   if (summary) {
     const stopRev = { head, tree: tree || summary.revision.tree };
     const permanentStop = summary.stops
-      .filter(s => isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, summary))
+      .filter(s => Boolean(s.reason?.trim()) && !/^PR_ROUND_CAP$/i.test(s.reason!.trim()) && isPermanentConvergenceStop(s) && !isSupersededCapRefusal(s, stopRev, summary))
       .at(-1);
     const latestStop = permanentStop ?? summary.stops
       .filter(s => (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary))
@@ -2006,7 +2006,7 @@ export function unresolvedCapStopAt(
   if (opts.body) {
     const runs = receiptRuns(opts.body);
     const current = extractReceipt(opts.body).receipt;
-    const permBodyStop = runs.filter(isPermanentReceiptStop).at(-1);
+    const permBodyStop = runs.filter(r => Boolean(r.reason?.trim()) && !/^PR_ROUND_CAP$/i.test(r.reason!.trim()) && isPermanentReceiptStop(r)).at(-1);
     const stopAtHead = runs.filter(r => r.mark === 'stop' && typeof r.head === 'string' && r.head.toLowerCase() === head).at(-1);
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
       const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));

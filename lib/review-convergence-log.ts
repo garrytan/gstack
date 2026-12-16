@@ -232,8 +232,8 @@ export function scanAuthoritativeReviewLog(
   }
 
   let earliestTsMs: number | null = null;
-  const shipRounds: ScannedReviewRound[] = [];
-  const legacyCandidates: Array<{ round: ScannedReviewRound; tsMs: number | null }> = [];
+  const indexedShipRounds: Array<{ idx: number; round: ScannedReviewRound }> = [];
+  const legacyCandidates: Array<{ idx: number; round: ScannedReviewRound; tsMs: number | null }> = [];
   const shipReviewKeys = new Set<string>();
   const voiceRows: ReconcileVoiceLike[] = [];
   const unavailableVoices: ReconcileVoiceLike[] = [];
@@ -309,24 +309,24 @@ export function scanAuthoritativeReviewLog(
       const readOnly = explicitRo !== null ? explicitRo : (bindingState === "changed" ? false : (keyHasRo && !keyHasFix));
       const legacyPreUpgrade = Boolean((isLegacyNullVia || typeof parsed.findings === "number") && (!binding || typeof parsed.findings === "number"));
       const completedVoices = new Set<string>(["step9", ...(Array.isArray(parsed.review_roles_completed) ? parsed.review_roles_completed.map(normalizeVoiceClass) : [])]);
-      const entry: ScannedReviewRound = { pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: resolved.findings };
+      const entry: ScannedReviewRound = { pass: passNum ?? indexedShipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: resolved.findings };
       if (isShipVia) {
         shipReviewKeys.add(k1);
-        shipRounds.push(entry);
+        indexedShipRounds.push({ idx: lineIdx, round: entry });
       } else {
-        legacyCandidates.push({ round: entry, tsMs });
+        legacyCandidates.push({ idx: lineIdx, round: entry, tsMs });
       }
     } else {
       voiceRows.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, findings: resolved.findings });
     }
   }
-  const acceptedLegacy: ScannedReviewRound[] = [];
   for (const cand of legacyCandidates) {
     if (shipReviewKeys.has(`${cand.round.head}:${cand.round.tree}`)) continue;
-    acceptedLegacy.push(cand.round);
+    indexedShipRounds.push({ idx: cand.idx, round: cand.round });
     if (cand.tsMs !== null && (earliestTsMs === null || cand.tsMs < earliestTsMs)) earliestTsMs = cand.tsMs;
   }
-  if (acceptedLegacy.length > 0) shipRounds.unshift(...acceptedLegacy);
+  indexedShipRounds.sort((a, b) => a.idx - b.idx);
+  const shipRounds = indexedShipRounds.map((x) => x.round);
   markTrailingReadOnlyOverlaps(shipRounds, opts);
   const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
   if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
