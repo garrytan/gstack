@@ -519,8 +519,7 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
   };
   const isNativeSrc = (s?: string | null) => s === "in-host" || s === "claude";
-  const outSources = new Set(["codex", "outside", "host-subagent", "outside-voice", "claude-code", "api", "none"]);
-  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || outSources.has(v.source ?? "") || Boolean(v.outsideProvider) || v.outsideStatus === "unavailable");
+  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
   const sameChannel = (uv: ReconcileVoiceLike, v: ReconcileVoiceLike) => {
     if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured" || v.outsideStatus === "unavailable") return false;
     const uvOut = isOutsideVoice(uv), vOut = isOutsideVoice(v);
@@ -629,15 +628,17 @@ export function resolveAuthoritativeRowFindings(
     if (typeof row.findings_file !== "string" || !row.findings_file.trim()) return { ok: false, reason: "findings_file_invalid" };
     if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
     if (Array.isArray(row.findings) && row.findings.length > 0) return { ok: false, reason: "hybrid_derived_findings_row" };
-    const filePath = path.resolve(cwd, row.findings_file.trim());
-    const tmpRoot = os.tmpdir();
-    if (!isContainedLocal(stateRoot, filePath) && !isContainedLocal(cwd, filePath) && !isContainedLocal(tmpRoot, filePath)) return { ok: false, reason: "findings_file_escapes_roots" };
+    const rawFp = row.findings_file.trim();
+    const isAbs = path.isAbsolute(rawFp);
+    const filePath = isAbs ? path.resolve(rawFp) : path.resolve(cwd, rawFp);
+    const allowedRoots = isAbs ? [stateRoot, cwd, os.tmpdir()] : [cwd];
+    if (!allowedRoots.some((r) => isContainedLocal(r, filePath))) return { ok: false, reason: "findings_file_escapes_roots" };
     let st: fs.Stats;
     try { st = fs.lstatSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
     if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FINDINGS_FILE_BYTES) return { ok: false, reason: "findings_file_symlink_or_oversize" };
     try {
       const real = fs.realpathSync(filePath);
-      if (![stateRoot, cwd, tmpRoot].some((r) => { try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; } })) return { ok: false, reason: "findings_file_escapes_roots" };
+      if (!allowedRoots.some((r) => { try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; } })) return { ok: false, reason: "findings_file_escapes_roots" };
     } catch { return { ok: false, reason: "findings_file_unreadable" }; }
     let rawBuf: Buffer;
     try { rawBuf = fs.readFileSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }

@@ -298,15 +298,15 @@ export function scanAuthoritativeReviewLog(
     const vOutSt = typeof parsed.outside_status === "string" && parsed.outside_status.trim() ? parsed.outside_status.trim().toLowerCase() : null;
     const vComp = typeof parsed.completed === "boolean" ? parsed.completed : null;
     if (skill !== "review") {
-      if (rawStatus === "skipped") {
-        if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_skipped_voice_row", rounds: [], earliestTsMs };
-        continue;
-      }
-      const isNonNativeOut = vSource !== "in-host" && vSource !== "claude" && (skill === "codex-review" || Boolean(vOutProv) || (vSource !== null && vSource !== ""));
+      const isNonNativeOut = vSource !== "in-host" && vSource !== "claude" && (skill === "codex-review" || Boolean(vOutProv) || Boolean(vSource) || Boolean(vOutSt));
       const outFailedStatus = isNonNativeOut && vOutSt !== null && vOutSt !== "completed" && vOutSt !== "disabled" && vOutSt !== "skipped";
       if (rawStatus === "unavailable" || outFailedStatus) {
         if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_unavailable_voice_row", rounds: [], earliestTsMs };
         unavailableVoices.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp });
+        continue;
+      }
+      if (rawStatus === "skipped") {
+        if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_skipped_voice_row", rounds: [], earliestTsMs };
         continue;
       }
       if (vComp === false || bindingState === "uncaptured") return { ok: false, reason: "incomplete_authoritative_voice_row", rounds: [], earliestTsMs };
@@ -648,21 +648,23 @@ function buildAuthoritativeSnapshots(
     matchedIdx[i] = found;
     bound = found - 1;
   }
-  const matchedRows = matchedIdx.map((idx, i) => {
-    const base = { ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings] };
-    const prevIdx = i > 0 ? matchedIdx[i - 1]! : -1;
-    for (let j = prevIdx + 1; j < idx; j += 1) {
-      const dup = fixScanned[j]!;
-      if (!rowMatchesRec(dup, fixRecords[i]!)) continue;
-      base.findings.push(...dup.findings);
-      if (dup.scopeDriftDetected) base.scopeDriftDetected = true;
-      if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
-      if (dup.isScoped) base.isScoped = true;
-      if (dup.rangeBase && !base.rangeBase) base.rangeBase = dup.rangeBase;
-      if (dup.reviewScope === "diff-plus-blocking" || (dup.reviewScope === "frozen" && base.reviewScope !== "diff-plus-blocking")) base.reviewScope = dup.reviewScope;
-    }
-    return base;
-  });
+  const matchedRows = matchedIdx.map((idx) => ({ ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings] }));
+  const consumed = new Set<number>(matchedIdx);
+  for (let j = 0; j < fixScanned.length; j += 1) {
+    if (consumed.has(j)) continue;
+    const dup = fixScanned[j]!;
+    let target = fixRecords.findIndex((r, i) => matchedIdx[i]! >= j && rowMatchesRec(dup, r));
+    if (target < 0) for (let i = fixRecords.length - 1; i >= 0; i -= 1) if (rowMatchesRec(dup, fixRecords[i]!)) { target = i; break; }
+    if (target < 0) return { ok: false, reason: "unaccounted_review_log_row" };
+    consumed.add(j);
+    const base = matchedRows[target]!;
+    base.findings.push(...dup.findings);
+    if (dup.scopeDriftDetected) base.scopeDriftDetected = true;
+    if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
+    if (dup.isScoped) base.isScoped = true;
+    if (dup.rangeBase && !base.rangeBase) base.rangeBase = dup.rangeBase;
+    if (dup.reviewScope === "diff-plus-blocking" || (dup.reviewScope === "frozen" && base.reviewScope !== "diff-plus-blocking")) base.reviewScope = dup.reviewScope;
+  }
   const snapshots: RoundSnapshot[] = [];
   let prevOpen = new Map<string, PrevOpenMeta>();
   let prevHead = "";
@@ -779,13 +781,7 @@ export function deriveAuthoritativeConvergenceInput(
     lineage: lineageRes.lineage,
     rounds: snapshots,
     captain_authorization: null,
-    ship_gates: {
-      mandatory_reviews_complete: false,
-      exact_final_code_verified: false,
-      required_ci_green: false,
-      hard_holds_clear: false,
-      native_decisions_clear: false,
-    },
+    ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
     pilot_config: mergedPilotConfig,
   };
 

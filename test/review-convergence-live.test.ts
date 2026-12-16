@@ -4173,6 +4173,72 @@ EOF`);
     });
     expect(gOutClean.allowed).toBe(false);
     expect(gOutClean.stopReasons).toContain("unavailable_authoritative_voice_row");
+    // Interleaved earlier round row never drops a P2 risk_escalation_detected row
+    const fxInter = make12To3Fixture("feat/interleaved-round-drop");
+    const interRows = fs.readFileSync(fxInter.fx.reviewLogPath(), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const p1Row = interRows[0];
+    const p2Row = interRows[1];
+    fs.writeFileSync(
+      fxInter.fx.reviewLogPath(),
+      [
+        p1Row,
+        { ...p2Row, risk_escalation_detected: true, timestamp: tA },
+        { ...p1Row, timestamp: tB },
+        { ...p2Row, timestamp: tB },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n",
+    );
+    const gInter = evaluateLiveConvergenceGate(fxInter.fx.repoDir, fxInter.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxInter.fx.repoDir, fxInter.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxInter.fx.ledgerPath(), "utf8")),
+    });
+    expect(gInter.allowed).toBe(false);
+    // Skipped or sourceless non-native voice rows with failing outside_status fail closed
+    const fxOutSkip = make12To3Fixture("feat/outside-status-skipped");
+    fxOutSkip.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, source: "codex", outside_status: "unavailable", commit_full: fxOutSkip.h2, tree: fxOutSkip.t2, status: "skipped", completed: true, timestamp: tB });
+    expect(evaluateLiveConvergenceGate(fxOutSkip.fx.repoDir, fxOutSkip.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxOutSkip.fx.repoDir, fxOutSkip.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxOutSkip.fx.ledgerPath(), "utf8")),
+    }).allowed).toBe(false);
+    const fxOutNoSrc = make12To3Fixture("feat/outside-status-nosrc");
+    fxOutNoSrc.fx.appendReviewRow({ skill: "adversarial-review", via: "ship", pass: 2, outside_status: "unavailable", commit_full: fxOutNoSrc.h2, tree: fxOutNoSrc.t2, status: "clean", completed: true, findings: [], timestamp: tB });
+    expect(evaluateLiveConvergenceGate(fxOutNoSrc.fx.repoDir, fxOutNoSrc.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxOutNoSrc.fx.repoDir, fxOutNoSrc.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxOutNoSrc.fx.ledgerPath(), "utf8")),
+    }).allowed).toBe(false);
+    // Non-allowlisted outside source cannot be superseded by disabled and recovers on completed
+    const vOpenAiDis = reconcileScannedVoiceRows(
+      [{ pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, findings: [] }],
+      [{ skill: "adversarial-review", idx: 2, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "openai", outsideStatus: "disabled", completed: true, findings: [] }],
+      [{ skill: "adversarial-review", idx: 1, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "openai", outsideStatus: "timeout", completed: false }],
+    );
+    expect(vOpenAiDis).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
+    const vOpenAiOk = reconcileScannedVoiceRows(
+      [{ pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, findings: [] }],
+      [{ skill: "adversarial-review", idx: 2, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "openai", outsideStatus: "completed", completed: true, findings: [] }],
+      [{ skill: "adversarial-review", idx: 1, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "openai", outsideStatus: "unavailable", completed: false }],
+    );
+    expect(vOpenAiOk).toEqual({ ok: true });
+    // reconcileRounds fails closed on derived row with empty findings_file + orphan findings_sha256
+    const fxEmptyDer = makeLiveRepo("feat/empty-derived-reconcile");
+    const ed1 = fxEmptyDer.commitFile("ed.ts", "export const ed = 1;\n", "ed1");
+    fxEmptyDer.appendReviewRow({
+      skill: "review", via: "ship", pass: 1, commit_full: ed1.head, tree: ed1.tree, status: "clean", converged: true,
+      status_source: "derived", findings_file: "", findings_sha256: "a".repeat(64), completed: true,
+      review_binding: { state: "verified", start_wtree: ed1.tree, end_wtree: ed1.tree }, timestamp: tA,
+    });
+    expect(branchRounds.readBranchRoundSummary(fxEmptyDer.repoDir, fxEmptyDer.env, { base: "main" })!.evidence.valid).toBe(false);
+    // Relative findings_file escaping repoDir fails with findings_file_escapes_roots even inside tmpdir (both missing target & real sibling /tmp file)
+    const relEsc = resolveAuthoritativeRowFindings({ status: "clean", status_source: "derived", findings_file: "../../etc/passwd" }, fxEmptyDer.stateRoot, fxEmptyDer.repoDir);
+    expect(relEsc).toEqual({ ok: false, reason: "findings_file_escapes_roots" });
+    const siblingDir = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-sibling-victim-"));
+    try {
+      const siblingFile = path.join(siblingDir, "clean.jsonl");
+      fs.writeFileSync(siblingFile, "");
+      const relToSibling = path.relative(fxEmptyDer.repoDir, siblingFile);
+      expect(resolveAuthoritativeRowFindings({ status: "clean", status_source: "derived", findings_file: relToSibling }, fxEmptyDer.stateRoot, fxEmptyDer.repoDir)).toEqual({ ok: false, reason: "findings_file_escapes_roots" });
+    } finally {
+      fs.rmSync(siblingDir, { recursive: true, force: true });
+    }
   }, 60_000);
 });
 
