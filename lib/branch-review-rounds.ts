@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { ABORTING_START_RE, canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isAmbiguousStartReason, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, START_UUID, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
-import { isAbortStartAuditRow } from './review-evidence';
+import { isAbortStartAuditRow, withReviewStartsLock } from './review-evidence';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
@@ -2409,6 +2409,8 @@ export function abortUnusedReviewStart(
     if (rev.dirty || rev.wtree !== rev.tree) return { ok: false as const, error: `ABORT_START_REFUSED: working tree is dirty or differs from HEAD tree (${rev.head.slice(0, 12)})` };
     const stateRoot = resolveStateRoot(env);
     const projDir = path.join(stateRoot, 'projects', rev.slug);
+    try {
+      return withReviewStartsLock(projDir, () => {
     const startsDir = path.join(projDir, '.review-starts');
     const primaryStartFile = path.join(startsDir, `${cleanTok}.json`);
     let sourceFile = primaryStartFile;
@@ -2523,6 +2525,10 @@ export function abortUnusedReviewStart(
       return { ok: false as const, error: `ABORT_START_REFUSED: failed to remove start token file (${(e as Error)?.message ?? String(e)})` };
     }
     return { ok: true as const, line: `REVIEW_START_ABORTED: token=${cleanTok} skill=${skill} branch=${rev.branch} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0${alreadyAudited ? ' resumed=true' : ''} audit=${loc.reviewLog}` };
+      });
+    } catch (e: unknown) {
+      return { ok: false as const, error: `ABORT_START_REFUSED: ${(e as Error)?.message ?? String(e)}` };
+    }
   });
   return 'code' in held ? { ok: false, error: `ABORT_START_REFUSED: ${held.code}: ${held.message}` } : held;
 }

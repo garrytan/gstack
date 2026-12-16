@@ -50,7 +50,7 @@ import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rer
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, readExactRevision, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
-import { withGateLock } from '../lib/ship-run-record';
+import { withReviewStartsLock } from '../lib/review-evidence';
 import { resolveStateRoot } from '../lib/state-root';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
@@ -896,11 +896,12 @@ function passStep(cmd: string): number {
       const token = flag('--token');
       if (!token) { process.stderr.write('gstack-review-dispatch mark: --log-start <key> --token <t>\n'); return EXIT.usage; }
       const markRoot = checkoutRoot();
+      const rev = readExactRevision(markRoot, process.env);
+      const reviewDir = rev ? path.join(resolveStateRoot(process.env), 'projects', rev.slug) : null;
       const applyLogStart = (): { ok: true; bound: string } | { ok: false; error: string } => {
         const normTok = token.trim().toLowerCase();
-        const rev = readExactRevision(markRoot, process.env);
-        if (rev) {
-          const startsDir = path.join(resolveStateRoot(process.env), 'projects', rev.slug, '.review-starts');
+        if (reviewDir) {
+          const startsDir = path.join(reviewDir, '.review-starts');
           const abortPrefix = `${normTok}.json.aborting.`;
           let aborting = false;
           try { aborting = fs.readdirSync(startsDir).some(name => name.toLowerCase().startsWith(abortPrefix)); } catch { /* ignore */ }
@@ -912,8 +913,13 @@ function passStep(cmd: string): number {
         writeManifest(file, latest);
         return { ok: true, bound: latest.log_starts[logStart]! };
       };
-      const held = withGateLock(markRoot, applyLogStart);
-      if ('code' in held) { process.stderr.write(`gstack-review-dispatch mark: ${held.message}\n`); return EXIT.fail; }
+      let held: { ok: true; bound: string } | { ok: false; error: string };
+      try {
+        held = reviewDir ? withReviewStartsLock(reviewDir, applyLogStart) : applyLogStart();
+      } catch (e: unknown) {
+        process.stderr.write(`gstack-review-dispatch mark: ${(e as Error)?.message ?? String(e)}\n`);
+        return EXIT.fail;
+      }
       if (!held.ok) { process.stderr.write(`${held.error}\n`); return EXIT.fail; }
       process.stdout.write(`LOG_START: ${logStart} token=${held.bound}\n`);
       return EXIT.ok;

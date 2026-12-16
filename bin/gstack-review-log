@@ -323,20 +323,11 @@ if [ "$MODE" = start ]; then
     exit $?
   fi
   GSTACK_REVIEW_SKILL="$START_SKILL" GSTACK_REVIEW_FIX_RANGE="$START_FIX" GSTACK_REVIEW_RESERVATION="$START_RESERVATION" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const { captureReviewStart } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { captureReviewStart, withReviewStartsLock } = await import(process.env.GSTACK_REVIEW_LIB);
     const { admitReviewStart } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
     const capture = () => captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env, process.env.GSTACK_REVIEW_FIX_RANGE === "--fix-range");
-    const { withGateLock } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "ship-run-record.ts"));
     const runAdmit = () => admitReviewStart(process.env.GSTACK_SHIP_BUDGET_MARKER, process.env.GSTACK_REVIEW_RESERVATION || undefined, capture);
-    try {
-      if (process.env.GSTACK_REVIEW_REPO) {
-        const held = withGateLock(process.env.GSTACK_REVIEW_REPO, () => ({ ok: true, out: runAdmit() }));
-        if (held && typeof held === "object" && "code" in held) throw new Error(held.message);
-        console.log(held.out);
-      } else {
-        console.log(runAdmit());
-      }
-    }
+    try { console.log(process.env.GSTACK_REVIEW_DIR ? withReviewStartsLock(process.env.GSTACK_REVIEW_DIR, runAdmit) : runAdmit()); }
     catch (e) { console.error(e.message); process.exit(1); }
     try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "ship-run-record.ts"))).beatFromReview(process.cwd()); } catch {}
   '
@@ -356,8 +347,7 @@ fi
 # "invalid JSON"), and exits 1 with nothing written.
 printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const { appendFileSync } = await import('node:fs');
-const { bindReview } = await import(process.env.GSTACK_REVIEW_LIB);
-const { withGateLock } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'));
+const { bindReview, withReviewStartsLock } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
@@ -366,9 +356,8 @@ const bindAndAppend = () => {
   appendFileSync(process.env.GSTACK_REVIEW_LOG, line + '\n');
 };
 try {
-  if (process.env.GSTACK_REVIEW_TOKEN && process.env.GSTACK_REVIEW_REPO) {
-    const held = withGateLock(process.env.GSTACK_REVIEW_REPO, () => { bindAndAppend(); return { ok: true }; });
-    if (held && typeof held === 'object' && 'code' in held) throw new Error(held.message);
+  if (process.env.GSTACK_REVIEW_TOKEN && process.env.GSTACK_REVIEW_DIR) {
+    withReviewStartsLock(process.env.GSTACK_REVIEW_DIR, bindAndAppend);
   } else {
     bindAndAppend();
   }
