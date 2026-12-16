@@ -20,7 +20,7 @@ export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-rev
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
-import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode, TRANSIENT_OR_REVERSIBLE_REFUSAL_RE } from './review-convergence-bridge';
+import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import type { ConvergenceDecision } from './review-convergence-types';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -55,6 +55,7 @@ export interface BranchRoundStop {
   at: string; run?: string; head: string; tree: string; rounds: number; cap: number; reason: string;
   unresolved_blockers: string[]; evidence_paths: string[]; source: 'stop' | 'cap-refusal';
   reversible_opt_out?: true;
+  transient_refusal?: true;
 }
 
 export interface BranchRoundLedger {
@@ -983,7 +984,19 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   }
   const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
   if (summary.unconsumed_starts.length > 0) {
-    if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out })) return { allowed: true, mode: 'resume', summary, lines: [] };
+    const convResume = summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
+      ? checkActiveConvergenceGuard(cwd, env, {
+          summary,
+          ledger,
+          prBody: opts.hosted?.prBody ?? opts.prBody,
+          isSupersededStop: s => isSupersededCapRefusal(s, rev, summary),
+          effectiveRound: Math.max(LEGACY_FIXED_ROUND_CAP + 1, summary.rounds),
+          cleanUnchangedTree: !rev.dirty && rev.wtree === rev.tree,
+          externalStopLocked,
+          hostedError: opts.hosted?.hostedError,
+        }).allowed
+      : false;
+    if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume })) return { allowed: true, mode: 'resume', summary, lines: [] };
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
   }
@@ -1352,8 +1365,9 @@ function isExplicitReversibleOptOut(env: Env, reason?: string): boolean {
 function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSummary, run?: string, reason?: string, reversibleOptOut = false): boolean {
   const rev = summary.revision;
   const last = ledger.stops.at(-1);
-  const lastTransient = Boolean(last?.reversible_opt_out) || (typeof last?.reason === 'string' && TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(last.reason));
-  const nextTransient = Boolean(reversibleOptOut) || (typeof reason === 'string' && TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(reason));
+  const transientRefusal = !reversibleOptOut && isTransientOrReversibleStopReason(reason);
+  const lastTransient = Boolean(last && isTransientOrReversibleStop(last));
+  const nextTransient = Boolean(reversibleOptOut) || transientRefusal;
   if (
     last
     && last.head === rev.head
@@ -1375,6 +1389,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     reason: reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...summary.unresolved_blockers],
     evidence_paths: [...summary.preserved_evidence], source: 'cap-refusal',
     ...(reversibleOptOut ? { reversible_opt_out: true as const } : {}),
+    ...(transientRefusal ? { transient_refusal: true as const } : {}),
   });
   return true;
 }
@@ -1838,7 +1853,8 @@ export function unresolvedCapStopAt(
       }
     }
     if (summary.rounds >= summary.cap) {
-      const latestAtHead = summary.records.filter(r => r.head === head || (tree && r.tree === tree)).at(-1);
+      const atHead = summary.records.filter(r => r.head === head || (tree && r.tree === tree));
+      const latestAtHead = atHead.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped').at(-1) ?? atHead.at(-1);
       const openAtHead = (latestAtHead?.blocking_open ?? [])
         .filter(b => b && b !== '?::')
         .filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()));

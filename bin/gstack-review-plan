@@ -50,6 +50,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
+import { isPersistedRollbackActive } from '../lib/review-convergence-log';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
 
@@ -305,7 +306,8 @@ function main(): number {
   }
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true);
+  const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
   if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {

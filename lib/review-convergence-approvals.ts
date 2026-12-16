@@ -485,16 +485,38 @@ function matchDerivedFindings(
   return null;
 }
 
-const CLAIMED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed", "accepted", "partially_accepted", "rejected", "deferred"]);
-function isClaimedFindingOpen(item: Record<string, unknown>): boolean {
+const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
+
+export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
+  const mapped = mapSeverity(item.severity, item.severity_tier);
+  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
+  const explicitBlocking = item.blocking === true || hasGate;
+  const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory");
+  const severity: Severity | null = isBlocking && mapped === "advisory" ? "medium" : mapped;
+  return { isBlocking, severity };
+}
+
+export function classifyFindingOpenState(item: Record<string, unknown>): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {
   const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
   const st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
   const disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
-  if (item.reopened === true || st === "reopened" || act === "reopened" || item.is_regression === true || st === "new_regression") return true;
-  if (st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed" || CLAIMED_CLOSED_DISPOSITIONS.has(disp)) return false;
-  if (act === "auto-fixed" || act === "fixed" || act === "open") return true;
-  if (act === "closed" || act === "resolved") return false;
-  return true;
+  const isReopened = item.reopened === true || st === "reopened" || act === "reopened";
+  const isReg = item.is_regression === true || st === "new_regression";
+  const explicitOpen = st === "open" || act === "open" || disp === "open";
+  const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
+  const isClosed = !isReopened && !isReg && !explicitOpen && !inPassUnverifiedFix && (
+    st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed"
+    || VERIFIED_CLOSED_DISPOSITIONS.has(disp)
+    || act === "closed" || act === "resolved"
+  );
+  return { isOpen: !isClosed, isClosed, isReopened, isReg };
+}
+
+export function isValidSkippedVoiceRow(row: Record<string, unknown>): boolean {
+  if (row.scope_drift_detected === true || row.risk_escalation_detected === true) return false;
+  if (typeof row.findings_file === "string" && row.findings_file.trim().length > 0) return false;
+  if (row.findings !== undefined && (!Array.isArray(row.findings) || row.findings.length > 0)) return false;
+  return NUMERIC_COUNT_KEYS.every((k) => row[k] === undefined || row[k] === 0);
 }
 
 function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array<Record<string, unknown>>): boolean {
@@ -502,14 +524,13 @@ function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array
   let openBlocking = 0;
   let openCrit = 0;
   for (const item of list) {
-    if (!isClaimedFindingOpen(item)) continue;
+    if (!classifyFindingOpenState(item).isOpen) continue;
     openTotal += 1;
-    const sev = mapSeverity(item.severity, item.severity_tier);
-    const blocking = item.blocking !== false && sev !== "advisory";
-    if (!blocking) continue;
+    const { isBlocking, severity } = resolveFindingBlockingAndSeverity(item);
+    if (!isBlocking) continue;
     openBlocking += 1;
     const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
-    if (sev === "critical" || rawTrim === "CRITICAL") openCrit += 1;
+    if (severity === "critical" || rawTrim === "CRITICAL") openCrit += 1;
   }
   if (typeof row.findings_total === "number" && row.findings_total > list.length) return false;
   if (typeof row.issues_found === "number" && row.issues_found > openTotal) return false;
@@ -518,7 +539,8 @@ function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array
   if (typeof row.blocking_count === "number" && row.blocking_count > openBlocking) return false;
   if (typeof row.critical === "number" && row.critical > openCrit) return false;
   if (typeof row.critical_gaps === "number" && row.critical_gaps > openCrit) return false;
-  if (row.status !== "clean" && openBlocking === 0) return false;
+  const rowStatus = String(row.status).trim().toLowerCase();
+  if (rowStatus !== "clean" && rowStatus !== "passed" && openTotal === 0) return false;
   return true;
 }
 
@@ -702,3 +724,4 @@ export function canonicalRootCauseKey(raw: Record<string, unknown>): string {
   if (loc && loc !== "?" && label) return `${loc}::${label}`;
   return findingId(raw).trim();
 }
+

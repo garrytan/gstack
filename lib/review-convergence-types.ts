@@ -12,6 +12,16 @@ export const CONVERGENCE_TOGGLE_ENV = "GSTACK_REVIEW_CONVERGENCE_PILOT" as const
 export const CONVERGENCE_DISABLED_ENV = "GSTACK_CONVERGENCE_DISABLED" as const;
 export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as const;
 export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|AMBIGUOUS_REVIEW_START|review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open/i;
+export function isTransientOrReversibleStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = reason.replace(/\bbranch=\S+/gi, "branch=<redacted>").replace(/\bbranch\s+\S+/gi, "branch <redacted>").replace(/\bmanifest\s+\S+/gi, "manifest <redacted>");
+  return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
+}
+export function isTransientOrReversibleStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true }): boolean {
+  if (stop.source === "stop") return false;
+  if (stop.reversible_opt_out === true || stop.transient_refusal === true) return true;
+  return isTransientOrReversibleStopReason(stop.reason);
+}
 export const DEFAULT_MAX_ROUNDS = 4 as const;
 export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;
 export const DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS = 24;
@@ -289,6 +299,7 @@ export interface ShadowBranchStop {
   unresolved_blockers: string[];
   source: "stop" | "cap-refusal";
   reversible_opt_out?: true;
+  transient_refusal?: true;
 }
 
 export interface ShadowBranchLedger {

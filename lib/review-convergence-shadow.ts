@@ -45,6 +45,7 @@ import {
 import { isOpenFinding } from "./headless-artifacts";
 import {
   buildShadowFindings,
+  isTransientOrReversibleStop,
   parseIsoUtcMs,
   TELEMETRY_CUTOVER,
   type ShadowReviewLogMeta,
@@ -52,6 +53,7 @@ import {
 import {
   convergenceStatePath,
   isSafePathUnderProjects,
+  isValidSkippedVoiceRow,
 } from "./review-convergence-approvals";
 import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
 import { resolveAuthoritativeRowFindings } from "./review-convergence-log";
@@ -169,7 +171,9 @@ function hasPriorLockedStop(
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = ledger.stops.length > 0 ? ledger.stops : summaryStops;
   for (const s of stops) {
-    if (s.source === "stop" || !opts.isSupersededStop?.(s)) return true;
+    if (s.source === "stop") return true;
+    if (isTransientOrReversibleStop(s)) continue;
+    if (!opts.isSupersededStop?.(s)) return true;
   }
   return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => r.mark === "stop");
 }
@@ -460,6 +464,11 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
   const lastHeadKey = typeof lastRow.commit_full === "string" ? lastRow.commit_full.trim().toLowerCase() : "";
   const lastPass = typeof lastRow.pass === "number" ? lastRow.pass : null;
   for (const vr of voiceRows) {
+    const vStatus = typeof vr.status === "string" ? vr.status.trim().toLowerCase() : "";
+    if (vStatus === "skipped") {
+      if (!isValidSkippedVoiceRow(vr)) return { status: "malformed", earliestTsMs, counts, malformedLines: malformedLines + 1 };
+      continue;
+    }
     const vHead = typeof vr.commit_full === "string" ? vr.commit_full.trim().toLowerCase() : "";
     const vPass = typeof vr.pass === "number" ? vr.pass : null;
     if (vHead ? (lastHeadKey !== "" && vHead === lastHeadKey) : (lastPass !== null && vPass === lastPass)) {

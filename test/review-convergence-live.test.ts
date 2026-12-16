@@ -29,8 +29,8 @@ import * as branchRounds from "../lib/branch-review-rounds";
 import * as branchStarts from "../lib/branch-review-starts";
 import { evaluateConvergence, evaluateRollback } from "../lib/review-convergence";
 import { verifyR4ApprovalMirror } from "../lib/review-convergence-approvals";
-import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, hasAuthoritativePriorStopLock, resolveReviewCapMode } from "../lib/review-convergence-bridge";
-import { deriveAuthoritativeConvergenceInput, resolveAuthoritativeRowFindings } from "../lib/review-convergence-log";
+import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, evaluateStatelessContinuationPolicy, hasAuthoritativePriorStopLock, resolveReviewCapMode } from "../lib/review-convergence-bridge";
+import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, resolveAuthoritativeRowFindings } from "../lib/review-convergence-log";
 import { CONVERGENCE_ROLLBACK_ENV, CONVERGENCE_TOGGLE_ENV } from "../lib/review-convergence-types";
 import {
   convergenceShadowPath,
@@ -3371,6 +3371,293 @@ EOF`);
     const gateR6 = evaluateLiveConvergenceGate(fxR6.repoDir, fxR6.env, { summary: sumR6, ledger: ledR6 });
     expect(gateR6.allowed).toBe(false);
     expect(gateR6.decision?.decision).toBe("stop_risk_escalation");
+  }, 60_000);
+
+  test("Voice skipped/unavailable/isolation, Step 9.4 commit-then-log, branch-name stop-lock, blocking-informational, strict dispositions, path-scoped title match, and cross-repo PR skip", () => {
+    const fxV = make12To3Fixture("feat/voice-clean-skip-reg");
+    fxV.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, commit_full: fxV.h2, tree: fxV.t2, status: "skipped", timestamp: new Date().toISOString() });
+    const sumV = branchRounds.readBranchRoundSummary(fxV.fx.repoDir, fxV.fx.env, { base: "main" })!;
+    const ledV = JSON.parse(fs.readFileSync(fxV.fx.ledgerPath(), "utf8"));
+    expect(evaluateLiveConvergenceGate(fxV.fx.repoDir, fxV.fx.env, { summary: sumV, ledger: ledV }).allowed).toBe(true);
+
+    fxV.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, commit_full: fxV.h2, tree: fxV.t2, status: "skipped", blocking_count: 1, timestamp: new Date().toISOString() });
+    const gateTainted = evaluateLiveConvergenceGate(fxV.fx.repoDir, fxV.fx.env, { summary: sumV, ledger: ledV });
+    expect(gateTainted.allowed).toBe(false);
+    expect(gateTainted.stopReasons).toContain("tainted_skipped_voice_row");
+
+    const fxUnavail = make12To3Fixture("feat/voice-unavail-reg");
+    fxUnavail.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, commit_full: fxUnavail.h2, tree: fxUnavail.t2, status: "unavailable", findings: [], timestamp: new Date().toISOString() });
+    const gateU = evaluateLiveConvergenceGate(fxUnavail.fx.repoDir, fxUnavail.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxUnavail.fx.repoDir, fxUnavail.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxUnavail.fx.ledgerPath(), "utf8")),
+    });
+    expect(gateU.allowed).toBe(false);
+    expect(gateU.stopReasons).toContain("unavailable_authoritative_voice_row");
+
+    const fxOrphan = make12To3Fixture("feat/voice-orphan-reg");
+    fxOrphan.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 9, commit_full: "f".repeat(40), tree: "e".repeat(40), status: "clean", findings: [], timestamp: new Date().toISOString() });
+    const gateOrph = evaluateLiveConvergenceGate(fxOrphan.fx.repoDir, fxOrphan.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxOrphan.fx.repoDir, fxOrphan.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxOrphan.fx.ledgerPath(), "utf8")),
+    });
+    expect(gateOrph.allowed).toBe(false);
+    expect(gateOrph.stopReasons).toContain("unmatched_authoritative_voice_row");
+
+    const infoOnly = resolveAuthoritativeRowFindings({
+      status: "issues_found", findings_total: 1, issues_found: 1, blocking_count: 0,
+      findings: [{ root_cause_id: "adv-1", severity: "INFORMATIONAL", blocking: false, action: "open", path: "a.ts", line: 1 }],
+    }, fxV.fx.stateRoot, fxV.fx.repoDir);
+    expect(infoOnly.ok).toBe(true);
+
+    const escFile = resolveAuthoritativeRowFindings({ status: "clean", status_source: "derived", findings_file: "../../etc/passwd" }, fxV.fx.stateRoot, fxV.fx.repoDir);
+    expect(escFile.ok).toBe(false);
+    if (!escFile.ok) expect(escFile.reason).toBe("findings_file_escapes_roots");
+
+    const fx94 = makeLiveRepo("feat/step94-commit-then-log-reg");
+    const s1 = fx94.commitFile("s94.ts", "export const v = 1;\n", "c1");
+    const s2 = fx94.commitFile("s94.ts", "export const v = 2;\n", "c2");
+    const s3 = fx94.commitFile("s94.ts", "export const v = 3;\n", "c3");
+    const t1 = new Date(Date.now() - 120_000).toISOString();
+    const t2 = new Date(Date.now() - 60_000).toISOString();
+    const f1 = makeFindings(6, "s94f", s1.head, { severities: ["high", "medium", "low"] });
+    const f2 = [
+      ...f1.slice(0, 4).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/s94.ts", revision_sha: s2.head } })),
+      ...f1.slice(4).map((f) => ({ ...f, severity: "low", evidence: { reproducer_type: "test_case", reference: "test/s94.ts", revision_sha: s2.head } })),
+    ];
+    fx94.appendReviewRow({ skill: "review", via: "ship", pass: 1, commit_full: s2.head, tree: s2.tree, status: "issues_found", completed: true, timestamp: t1, review_binding: { state: "changed", start_wtree: s1.tree, end_wtree: s2.tree }, findings: f1 });
+    fx94.appendReviewRow({ skill: "review", via: "ship", pass: 2, commit_full: s3.head, tree: s3.tree, status: "issues_found", completed: true, timestamp: t2, review_binding: { state: "changed", start_wtree: s2.tree, end_wtree: s3.tree }, findings: f2 });
+    fx94.appendReviewRow({ skill: "codex-review", via: "ship", commit_full: s2.head, tree: s2.tree, status: "clean", completed: true, timestamp: t2, review_binding: { state: "verified", start_wtree: s2.tree, end_wtree: s2.tree }, findings: [] });
+    fs.mkdirSync(path.dirname(fx94.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fx94.ledgerPath(), JSON.stringify({
+      v: 1, branch: fx94.branch, slug: fx94.slug, updated_at: t2,
+      rounds: [
+        { id: "s94-r1", round_kind: "full", source: "dispatch", head: s1.head, tree: s1.tree, wtree: s2.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["s94f-rc-1"], evidence_paths: [] },
+        { id: "s94-r2", round_kind: "full", source: "dispatch", head: s2.head, tree: s2.tree, wtree: s3.tree, started_at: t2, completed_at: t2, status: "issues_found", blocking_open: ["s94f-rc-5"], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+    const gate94 = evaluateLiveConvergenceGate(fx94.repoDir, fx94.env, {
+      summary: branchRounds.readBranchRoundSummary(fx94.repoDir, fx94.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fx94.ledgerPath(), "utf8")),
+    });
+    expect(gate94.allowed).toBe(true);
+    expect(gate94.decision?.next_allowed_round).toBe(3);
+
+    const fakeStop = {
+      at: new Date().toISOString(), head: s2.head, tree: s2.tree, rounds: 2, cap: 2,
+      reason: "PR_ROUND_CAP: branch=fix/working_tree_dirty rounds=2/2 (convergence stopped (stop_churning: no_net_progress))",
+      unresolved_blockers: ["rc-1"], source: "cap-refusal" as const,
+    };
+    expect(hasAuthoritativePriorStopLock({ branch: "fix/working_tree_dirty", slug: "s", rounds: [], stops: [fakeStop] }, [fakeStop])).toBe(true);
+    expect(branchStarts.isSupersededCapRefusal(fakeStop, { head: s2.head, tree: s2.tree }, { rounds: 2, cap: 2, records: [] })).toBe(false);
+
+    const fxClass = makeLiveRepo("feat/finding-class-reg");
+    const fc1 = fxClass.commitFile("a.ts", "export const a = 1;\n", "fc1");
+    const fc2 = fxClass.commitFile("a.ts", "export const a = 2;\n", "fc2");
+    const tC1 = new Date(Date.now() - 90_000).toISOString();
+    const tC2 = new Date(Date.now() - 30_000).toISOString();
+    fxClass.appendReviewRow(mkVerifiedReviewRow({
+      pass: 1, head: fc1.head, tree: fc1.tree, ts: tC1, status: "issues_found",
+      findings: [
+        { root_cause_id: "rc-info-blk", severity: "INFORMATIONAL", blocking: true, action: "open", path: "a.ts", line: 1, summary: "Explicit blocking informational", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc1.head } },
+        { root_cause_id: "rc-gate-blk", severity: "INFORMATIONAL", gate: "deploy-safety", action: "open", path: "a.ts", line: 2, summary: "Gate backed informational", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc1.head } },
+        { root_cause_id: "rc-disp", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 3, summary: "Deferred disposition test", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc1.head } },
+        { root_cause_id: "rc-af", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 4, summary: "Autofixed paired with fixed disp", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc1.head } },
+        { root_cause_id: "rc-open-win", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 5, summary: "Open action wins over resolved disp", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc1.head } },
+        { root_cause_id: "rc-path-a", severity: "medium", blocking: true, action: "open", path: "a.ts", line: 6, summary: "Duplicate null guard missing", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc1.head } },
+      ] as any,
+    }));
+    fxClass.appendReviewRow(mkVerifiedReviewRow({
+      pass: 2, head: fc2.head, tree: fc2.tree, ts: tC2, status: "issues_found",
+      findings: [
+        { root_cause_id: "rc-info-blk", severity: "INFORMATIONAL", blocking: true, action: "open", path: "a.ts", line: 1, summary: "Explicit blocking informational", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc2.head } },
+        { root_cause_id: "rc-gate-blk", severity: "INFORMATIONAL", gate: "deploy-safety", action: "open", path: "a.ts", line: 2, summary: "Gate backed informational", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc2.head } },
+        { root_cause_id: "rc-disp", severity: "medium", blocking: true, disposition: "deferred", path: "a.ts", line: 3, summary: "Deferred disposition test", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc2.head } },
+        { root_cause_id: "rc-af", severity: "medium", blocking: true, action: "auto-fixed", disposition: "fixed", path: "a.ts", line: 4, summary: "Autofixed paired with fixed disp", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc2.head } },
+        { root_cause_id: "rc-open-win", severity: "medium", blocking: true, action: "open", disposition: "resolved", path: "a.ts", line: 5, summary: "Open action wins over resolved disp", evidence: { reproducer_type: "test_case", reference: "test/a.ts", revision_sha: fc2.head } },
+        { root_cause_id: "rc-path-b", severity: "medium", blocking: true, action: "open", path: "b.ts", line: 6, summary: "Duplicate null guard missing", evidence: { reproducer_type: "test_case", reference: "test/b.ts", revision_sha: fc2.head } },
+      ] as any,
+    }));
+    fs.mkdirSync(path.dirname(fxClass.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxClass.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxClass.branch, slug: fxClass.slug, updated_at: tC2,
+      rounds: [
+        { id: "fc-r1", round_kind: "full", source: "dispatch", head: fc1.head, tree: fc1.tree, started_at: tC1, completed_at: tC1, status: "issues_found", blocking_open: ["rc-info-blk"], evidence_paths: [] },
+        { id: "fc-r2", round_kind: "full", source: "dispatch", head: fc2.head, tree: fc2.tree, started_at: tC2, completed_at: tC2, status: "issues_found", blocking_open: ["rc-info-blk"], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+    const derivedClass = deriveAuthoritativeConvergenceInput(fxClass.repoDir, fxClass.env, {
+      summary: branchRounds.readBranchRoundSummary(fxClass.repoDir, fxClass.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxClass.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(derivedClass.ok).toBe(true);
+    const r2Findings = derivedClass.input!.rounds[1]!.findings;
+    expect(r2Findings.find((f) => f.root_cause_id === "rc-info-blk")?.classification).toBe("substantive_blocker");
+    expect(r2Findings.find((f) => f.root_cause_id === "rc-gate-blk")?.classification).toBe("substantive_blocker");
+    expect(r2Findings.find((f) => f.root_cause_id === "rc-disp")?.status).toBe("open");
+    expect(r2Findings.find((f) => f.root_cause_id === "rc-af")?.status).toBe("open");
+    expect(r2Findings.find((f) => f.root_cause_id === "rc-open-win")?.status).toBe("open");
+    expect(r2Findings.some((f) => f.root_cause_id === "rc-path-b" && f.status === "open")).toBe(true);
+
+    const fxSame = makeLiveRepo("feat/same-tree-close-reg");
+    const st1 = fxSame.commitFile("st.ts", "export const s = 1;\n", "st1");
+    fxSame.appendReviewRow(mkVerifiedReviewRow({ pass: 1, head: st1.head, tree: st1.tree, ts: tC1, status: "issues_found", findings: [{ root_cause_id: "rc-st", severity: "high", blocking: true, action: "open", path: "st.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/st.ts", revision_sha: st1.head } }] }));
+    fxSame.appendReviewRow({ ...mkVerifiedReviewRow({ pass: 2, head: st1.head, tree: st1.tree, ts: tC2, status: "clean", findings: [{ root_cause_id: "rc-st", severity: "high", blocking: true, action: "closed", status: "verified_closed", path: "st.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/st.ts", revision_sha: st1.head } }] }), converged: true });
+    fs.mkdirSync(path.dirname(fxSame.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxSame.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxSame.branch, slug: fxSame.slug, updated_at: tC2,
+      rounds: [
+        { id: "st-r1", round_kind: "full", source: "dispatch", head: st1.head, tree: st1.tree, started_at: tC1, completed_at: tC1, status: "issues_found", blocking_open: ["rc-st"], evidence_paths: [] },
+        { id: "st-r2", round_kind: "full", source: "dispatch", head: st1.head, tree: st1.tree, started_at: tC2, completed_at: tC2, status: "clean", blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+    const derSame = deriveAuthoritativeConvergenceInput(fxSame.repoDir, fxSame.env, {
+      summary: branchRounds.readBranchRoundSummary(fxSame.repoDir, fxSame.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxSame.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(derSame.ok).toBe(false);
+    expect(derSame.reason).toBe("same_tree_closure_unverified");
+
+    const fxFork = makeLiveRepo("feat/fork-pr-skip-reg", { hostedUrl: "https://github.com/owner/live-converge.git" });
+    const forkBody = ["Fork PR.", "", "```gstack-receipt-runs", JSON.stringify({ run: "fork-stop", head: "a".repeat(40), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }), "```"].join("\n");
+    const forkPayload = JSON.stringify([{ number: 999, state: "CLOSED", body: forkBody, isCrossRepository: true }]);
+    const ghFork = fxFork.wireHostedGh("printf '%s\\n' " + JSON.stringify(forkPayload));
+    expect(branchStarts.discoverOpenPrHistory(fxFork.repoDir, "main", ghFork.env)).toBeNull();
+  }, 60_000);
+
+  test("Persisted-state strict validation, predecessor aliases/wall/round costs, trailing in_progress guard, multi-alias dedup, R3+ resume, v2 open0 rollback & finite max_rounds, and stateless cost ceiling", () => {
+    const fxP = make12To3Fixture("feat/persisted-strict-reg");
+    const statePath = convergenceStatePath(fxP.fx.env, fxP.fx.slug, fxP.fx.branch);
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const nowMs = Date.now();
+    const badStates: Array<Record<string, unknown>> = [
+      { pilot_config: [] },
+      { pilot_config: { rollback_state: "bad" } },
+      { pilot_config: { rollback_state: { active: "yes" } } },
+      { pilot_config: { pilot_enabled: "no" } },
+      { lineage: "not-obj" },
+      { lineage: { predecessor_attempts: "not-arr" } },
+      { lineage: { predecessor_attempts: [{ rounds_used: 1, stopped_at_utc: "not-a-date" }] } },
+      { lineage: { objective_started_at_utc: new Date(nowMs + 120_000).toISOString() } },
+      { lineage: { predecessor_attempts: [{ rounds_used: 1, cumulative_cost_usd: "99" }] } },
+    ];
+    for (const bad of badStates) {
+      fs.writeFileSync(statePath, JSON.stringify(bad));
+      expect(isPersistedRollbackActive(fxP.fx.env, fxP.fx.slug, fxP.fx.branch, nowMs).active).toBe(true);
+    }
+
+    const sumP = branchRounds.readBranchRoundSummary(fxP.fx.repoDir, fxP.fx.env, { base: "main" })!;
+    const ledP = JSON.parse(fs.readFileSync(fxP.fx.ledgerPath(), "utf8"));
+    fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, cumulative_cost_usd: 155, wall_time_seconds: 100 }] } }));
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+
+    fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, wall_time_seconds: 25 * 3600 }] } }));
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+
+    fs.writeFileSync(statePath, JSON.stringify({ rounds: [{ round_review_cost_usd: 80 }, { round_review_cost_usd: 75 }] }));
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+
+    fs.writeFileSync(statePath, JSON.stringify({ pilot_config: { max_rounds: 3 } }));
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 4, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+
+    fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, elapsed_wall_seconds: 3600, review_cost_usd: 5 }] } }));
+    const derWall = deriveAuthoritativeConvergenceInput(fxP.fx.repoDir, fxP.fx.env, {
+      summary: sumP, ledger: ledP, persistedState: JSON.parse(fs.readFileSync(statePath, "utf8")), priorStopLocked: false, nowMs: nowMs + 7200_000,
+    });
+    expect(derWall.ok).toBe(true);
+    expect(derWall.input!.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(7100);
+    fs.rmSync(statePath, { force: true });
+
+    const revStop = {
+      at: new Date(nowMs - 5_000).toISOString(), head: fxP.h2, tree: fxP.t2, rounds: 2, cap: 2,
+      reason: "review_cap_mode=fixed2", unresolved_blockers: ["rc-open-2"], source: "cap-refusal" as const, reversible_opt_out: true as const,
+    };
+    const inProgR3 = { source: "dispatch", head: fxP.h2, tree: fxP.t2, started_at: new Date(nowMs - 1_000).toISOString(), status: "in_progress" };
+    expect(branchStarts.isSupersededCapRefusal(revStop, { head: fxP.h2, tree: fxP.t2 }, { rounds: 3, cap: 2, records: [inProgR3] })).toBe(false);
+    const ledMask = JSON.parse(fs.readFileSync(fxP.fx.ledgerPath(), "utf8"));
+    ledMask.rounds.push({ id: "r3-inprog", round_kind: "full", source: "dispatch", head: fxP.h2, tree: fxP.t2, started_at: new Date(nowMs).toISOString(), status: "in_progress", blocking_open: [], evidence_paths: [] });
+    fs.writeFileSync(fxP.fx.ledgerPath(), JSON.stringify(ledMask, null, 2) + "\n");
+    expect(branchRounds.unresolvedCapStopAt(fxP.fx.repoDir, fxP.fx.env, { head: fxP.h2, tree: fxP.t2 }).blocked).toBe(true);
+
+    const hA = "1".repeat(40); const hB = "2".repeat(40); const hC = "3".repeat(40);
+    const baseLin = { objective_id: "o", owner_captain: "c", current_pr_ref: "pr#1", supersedes_ref: null, objective_started_at_utc: "2026-12-16T09:00:00Z", current_pr_elapsed_wall_seconds: 600, current_pr_review_cost_usd: 2, current_pr_implementation_cost_usd: 1, predecessor_attempts: [], material_redesign_declared: false, material_redesign_rationale: null, architectural_delta_summary: null, inherited_reproducers: [], prior_r171_stop_locked: false };
+    const dAlias = evaluateConvergence({
+      schema_version: "2.0.0", decision_timestamp_utc: "2026-12-16T10:00:00Z", current_head_sha: hB, current_tree_sha: hB, lineage: baseLin,
+      rounds: [
+        { round_number: 1, pr_ref: "pr#1", evaluated_head_sha: hA, evaluated_tree_sha: hA, evaluated_at_utc: "2026-12-16T09:10:00Z", scope_drift_detected: false, findings: [
+          { finding_id: "f1", root_cause_id: "rc-parent", classification: "substantive_blocker", severity: "medium", status: "open", is_regression: false, evidence: { revision_sha: hA, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } },
+          { finding_id: "f2", root_cause_id: "rc-other", classification: "substantive_blocker", severity: "medium", status: "open", is_regression: false, evidence: { revision_sha: hA, reproducer_type: "deterministic_command", reproducer_ref: "t2", verification_receipt: "ok" } },
+        ] },
+        { round_number: 2, pr_ref: "pr#1", evaluated_head_sha: hB, evaluated_tree_sha: hB, evaluated_at_utc: "2026-12-16T09:20:00Z", scope_drift_detected: false, findings: [
+          { finding_id: "f1c", root_cause_id: "rc-parent", classification: "substantive_blocker", severity: "medium", status: "verified_closed", is_regression: false, evidence: { revision_sha: hB, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } },
+          { finding_id: "f1s", root_cause_id: "rc-child", split_from: "rc-parent", classification: "substantive_blocker", severity: "high", status: "open", is_regression: false, evidence: { revision_sha: hB, reproducer_type: "deterministic_command", reproducer_ref: "t1b", verification_receipt: "ok" } },
+          { finding_id: "f2c", root_cause_id: "rc-other", classification: "substantive_blocker", severity: "medium", status: "verified_closed", is_regression: false, evidence: { revision_sha: hB, reproducer_type: "deterministic_command", reproducer_ref: "t2", verification_receipt: "ok" } },
+        ] },
+      ],
+      captain_authorization: null,
+      ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+    });
+    expect(dAlias.allow_continue).toBe(false);
+    expect(dAlias.gate_results.falling_severity).toBe(false);
+
+    const v2Open0Rb = evaluateConvergence({
+      schema_version: "2.0.0", decision_timestamp_utc: "2026-12-16T10:00:00Z", current_head_sha: hC, current_tree_sha: hC, lineage: baseLin,
+      rounds: [
+        { round_number: 1, pr_ref: "pr#1", evaluated_head_sha: hA, evaluated_tree_sha: hA, evaluated_at_utc: "2026-12-16T09:10:00Z", scope_drift_detected: false, findings: [{ finding_id: "f1", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "medium", status: "open", is_regression: false, evidence: { revision_sha: hA, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } }] },
+        { round_number: 2, pr_ref: "pr#1", evaluated_head_sha: hB, evaluated_tree_sha: hB, evaluated_at_utc: "2026-12-16T09:20:00Z", scope_drift_detected: false, findings: [{ finding_id: "f1b", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "low", status: "open", is_regression: false, evidence: { revision_sha: hB, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } }] },
+        { round_number: 3, pr_ref: "pr#1", evaluated_head_sha: hC, evaluated_tree_sha: hC, evaluated_at_utc: "2026-12-16T09:30:00Z", scope_drift_detected: false, findings: [{ finding_id: "f1c", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "low", status: "verified_closed", is_regression: false, evidence: { revision_sha: hC, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } }] },
+      ],
+      captain_authorization: null,
+      ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: true, triggered_reasons: ["manual"] } },
+    });
+    expect(v2Open0Rb.can_ship).toBe(false);
+    expect(v2Open0Rb.decision).toBe("stop_rollback_active");
+
+    const v2MaxRounds = evaluateConvergence({
+      schema_version: "2.0.0", decision_timestamp_utc: "2026-12-16T10:00:00Z", current_head_sha: hC, current_tree_sha: hC, lineage: baseLin,
+      rounds: [
+        { round_number: 1, pr_ref: "pr#1", evaluated_head_sha: hA, evaluated_tree_sha: hA, evaluated_at_utc: "2026-12-16T09:10:00Z", scope_drift_detected: false, findings: [
+          { finding_id: "f1", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "high", status: "open", is_regression: false, evidence: { revision_sha: hA, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } },
+          { finding_id: "f2", root_cause_id: "rc-2", classification: "substantive_blocker", severity: "medium", status: "open", is_regression: false, evidence: { revision_sha: hA, reproducer_type: "deterministic_command", reproducer_ref: "t2", verification_receipt: "ok" } },
+        ] },
+        { round_number: 2, pr_ref: "pr#1", evaluated_head_sha: hB, evaluated_tree_sha: hB, evaluated_at_utc: "2026-12-16T09:20:00Z", scope_drift_detected: false, findings: [
+          { finding_id: "f1c", root_cause_id: "rc-1", classification: "substantive_blocker", severity: "high", status: "verified_closed", is_regression: false, evidence: { revision_sha: hB, reproducer_type: "deterministic_command", reproducer_ref: "t1", verification_receipt: "ok" } },
+          { finding_id: "f2b", root_cause_id: "rc-2", classification: "substantive_blocker", severity: "low", status: "open", is_regression: false, evidence: { revision_sha: hB, reproducer_type: "deterministic_command", reproducer_ref: "t2", verification_receipt: "ok" } },
+        ] },
+        { round_number: 3, pr_ref: "pr#1", evaluated_head_sha: hC, evaluated_tree_sha: hC, evaluated_at_utc: "2026-12-16T09:30:00Z", scope_drift_detected: false, findings: [
+          { finding_id: "f2c", root_cause_id: "rc-2", classification: "substantive_blocker", severity: "low", status: "open", is_regression: false, evidence: { revision_sha: hC, reproducer_type: "deterministic_command", reproducer_ref: "t2", verification_receipt: "ok" } },
+        ] },
+      ],
+      captain_authorization: null,
+      ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+    });
+    expect(v2MaxRounds.allow_continue).toBe(false);
+    expect(v2MaxRounds.decision).toBe("hard_stop_after_r4");
+
+    const fxRes = makeLiveRepo("feat/r3-resume-reg");
+    const cRes = fxRes.commitFile("res.ts", "export const r = 1;\n", "res");
+    const mfDir = path.join(fxRes.stateRoot, "r3-mf");
+    fs.mkdirSync(mfDir, { recursive: true });
+    const ledFile = path.join(mfDir, "review-ledger.jsonl");
+    fs.writeFileSync(ledFile, JSON.stringify({ event: "rendered" }) + "\n");
+    const mfPath = path.join(mfDir, "pass-manifest.json");
+    const tok = "11111111-1111-4111-8111-111111111111";
+    const meta = { out: mfDir, diff_base: cRes.head, ledger: ledFile, log_starts: { review: tok } };
+    const uncons: branchStarts.UnconsumedReviewStart[] = [{ file: path.join(mfDir, "start.json"), skill: "review", token: tok, wtree: cRes.tree, started_at: new Date().toISOString(), branch: fxRes.branch }];
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: false })).toBe(false);
+    expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: true })).toBe(true);
+
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200" }, { nextPass: 3 }).allowed).toBe(false);
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "not-a-num" }, { nextPass: 3 }).allowed).toBe(false);
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "12" }, { nextPass: 3 }).allowed).toBe(true);
   }, 60_000);
 });
 

@@ -395,17 +395,27 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
   if (prevDedup) {
     if (curDedup.openHigh + curDedup.unresolvedCritical > prevDedup.openHigh + prevDedup.unresolvedCritical) severityEscalated = true;
     if (prevDedup.unresolvedCritical > 0 ? curDedup.unresolvedCritical >= prevDedup.unresolvedCritical : curDedup.unresolvedCritical > 0) severityEscalated = true;
+    const matchBuckets = (rcId: string, aliases: Set<string>, target: typeof curDedup) => {
+      const hits = new Set<NonNullable<ReturnType<typeof target.byRootCause.get>>>();
+      const direct = target.byRootCause.get(rcId);
+      if (direct) hits.add(direct);
+      for (const a of aliases) {
+        const byA = target.byAlias.get(a);
+        if (byA) hits.add(byA);
+      }
+      return [...hits];
+    };
     for (const [rcId, prevRc] of prevDedup.byRootCause.entries()) {
       if (!prevRc.is_open) continue;
-      const curRc = curDedup.byRootCause.get(rcId) ?? [...prevRc.aliases].map((a) => curDedup.byAlias.get(a)).find(Boolean);
-      if (!curRc) unaccountedPriorBlocker = true;
-      else if (curRc.verified_closed && !curRc.is_open) verifiedClosures += 1;
-      else if (curRc.is_open && curRc.max_rank > prevRc.max_rank) severityEscalated = true;
+      const curBuckets = matchBuckets(rcId, prevRc.aliases, curDedup);
+      if (curBuckets.length === 0) unaccountedPriorBlocker = true;
+      else if (curBuckets.every((b) => b.verified_closed && !b.is_open)) verifiedClosures += 1;
+      else if (curBuckets.some((b) => b.is_open && b.max_rank > prevRc.max_rank)) severityEscalated = true;
     }
     for (const [rcId, curRc] of curDedup.byRootCause.entries()) {
       if (!curRc.is_open) continue;
-      const prevRc = prevDedup.byRootCause.get(rcId) ?? [...curRc.aliases].map((a) => prevDedup.byAlias.get(a)).find(Boolean);
-      if (!prevRc || !prevRc.is_open) {
+      const prevBuckets = matchBuckets(rcId, curRc.aliases, prevDedup);
+      if (!prevBuckets.some((b) => b.is_open)) {
         newSubstantive += 1;
         if (curRc.max_severity === "high" || curRc.max_severity === "critical") severityEscalated = true;
       }
@@ -609,7 +619,7 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
   const isV2 = input.schema_version === CONVERGENCE_SCHEMA_VERSION_V2;
   const totals = computeObjectiveTotals(input);
   const pilotCfg = input.pilot_config;
-  const rawMaxRounds = isV2 ? null : pilotCfg?.max_rounds;
+  const rawMaxRounds = pilotCfg?.max_rounds;
   const maxRounds: number | null = rawMaxRounds === undefined || rawMaxRounds === null
     ? null
     : typeof rawMaxRounds === "number" && Number.isInteger(rawMaxRounds) && rawMaxRounds > 0 ? rawMaxRounds : 0;
@@ -706,7 +716,7 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
     if (currentRound.round_number >= DEFAULT_MAX_ROUNDS + 1 || (input.captain_authorization && input.captain_authorization.authorized_for_round >= maxRounds + 1)) capReasons.push("r5_loop_prohibited");
     return make("hard_stop_after_r4", "architecturally_blocked", capReasons, { gates, dedup: dedupSummary });
   }
-  if (!isV2 && currentRound.round_number > 2 && (rollbackActive || pilotCfg?.pilot_enabled !== true || pilotCfg?.review_cap_mode === "fixed2")) {
+  if (currentRound.round_number > 2 && (rollbackActive || pilotCfg?.pilot_enabled !== true || pilotCfg?.review_cap_mode === "fixed2")) {
     const underlying = classifyUnderlyingTrajectory(currentRound.round_number, maxRounds, gates, dedupSummary);
     if (rollbackActive) return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], { rollbackTriggered: true, pilotActive: false, gates, dedup: dedupSummary });
     const why = pilotCfg?.review_cap_mode === "fixed2" ? "explicit_opt_out_fixed_two_round_cap" : "pilot_disabled_hard_two_round_cap";

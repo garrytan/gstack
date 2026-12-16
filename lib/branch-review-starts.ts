@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
-import { TRANSIENT_OR_REVERSIBLE_REFUSAL_RE } from './review-convergence-types';
+import { isTransientOrReversibleStop } from './review-convergence-types';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -576,7 +576,7 @@ export function isSelfDeadlockCapRefusal(
  * once completed). Never supersedes stops with blockers.
  */
 export function isSupersededCapRefusal(
-  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true },
+  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true; transient_refusal?: true },
   rev: { head: string; tree: string },
   state: {
     rounds: number;
@@ -585,8 +585,7 @@ export function isSupersededCapRefusal(
   },
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
-  const isReversible = stop.reversible_opt_out === true
-    || (typeof stop.reason === 'string' && TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(stop.reason));
+  const isReversible = isTransientOrReversibleStop(stop);
   if (!isReversible && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
   if (state.rounds < state.cap) return true;
@@ -595,8 +594,9 @@ export function isSupersededCapRefusal(
   return state.records.some(r => {
     if (r.source !== 'dispatch' || r.voices_only) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
-    if (r.read_only && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
-    const startMs = Date.parse(r.read_only ? (r.completed_at ?? r.started_at) : r.started_at);
+    const mustBeCompleted = Boolean(r.read_only) || isReversible;
+    if (mustBeCompleted && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
+    const startMs = Date.parse(mustBeCompleted ? (r.completed_at ?? r.started_at) : r.started_at);
     return Number.isFinite(startMs) && startMs > stopMs;
   });
 }
@@ -724,10 +724,10 @@ export function matchesOriginalInterruptedManifest(
   rounds: number,
   cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
-  opts: { admittedVoiceOut?: string } = {},
+  opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean } = {},
 ): boolean {
   const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (admittedVoice ? rounds > cap : rounds >= cap)) return false;
+  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && (admittedVoice ? rounds > cap : rounds >= cap))) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -914,7 +914,7 @@ export function discoverOpenPrHistory(
   if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
 
   const pr = ghSpawnSync(
-    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body'],
+    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body,isCrossRepository'],
     { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv },
   );
   if (pr.status !== 0) {
@@ -940,6 +940,7 @@ export function discoverOpenPrHistory(
         const rec = item as Record<string, unknown>;
         const num = typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0 ? rec.number : null;
         if (num === null) continue;
+        if (rec.isCrossRepository === true) continue;
         const st = typeof rec.state === 'string' ? rec.state.trim().toUpperCase() : 'OPEN';
         if (st === 'MERGED') continue;
         const b = typeof rec.body === 'string' ? rec.body : undefined;
