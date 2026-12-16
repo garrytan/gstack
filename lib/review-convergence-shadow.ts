@@ -359,14 +359,14 @@ function shadowLineageKey(objectiveId: string, prNumber: number | null): string 
   return prNumber != null ? `pr:${prNumber}` : `obj:${objectiveId}`;
 }
 
-function readShadowMetaSidecar(shadowFile: string, stateRoot: string, lineageKey?: string): ShadowClockSummary | null {
+function readShadowMetaSidecar(shadowFile: string, stateRoot: string, lineageKey?: string, fallbackKey?: string): ShadowClockSummary | null {
   const metaFile = convergenceShadowMetaPath(shadowFile);
   if (!isSafePathUnderProjects(stateRoot, metaFile)) return null;
   try {
     const st = fs.lstatSync(metaFile);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 65_536) return null;
     const parsed = JSON.parse(fs.readFileSync(metaFile, "utf8")) as Partial<ShadowClockSummary & { lineageKey?: string }>;
-    if (lineageKey && typeof parsed.lineageKey === "string" && parsed.lineageKey !== lineageKey) return null;
+    if (lineageKey && typeof parsed.lineageKey === "string" && parsed.lineageKey !== lineageKey && (!fallbackKey || parsed.lineageKey !== fallbackKey)) return null;
     return {
       earliestStartMs: typeof parsed.earliestStartMs === "number" && Number.isFinite(parsed.earliestStartMs) ? parsed.earliestStartMs : null,
       maxWallMs: isFiniteNonNegative(parsed.maxWallMs) ? parsed.maxWallMs : null,
@@ -377,8 +377,8 @@ function readShadowMetaSidecar(shadowFile: string, stateRoot: string, lineageKey
   }
 }
 
-function readPriorShadowSummary(shadowFile: string, stateRoot: string, lineageKey?: string): ShadowClockSummary {
-  const meta = readShadowMetaSidecar(shadowFile, stateRoot, lineageKey);
+function readPriorShadowSummary(shadowFile: string, stateRoot: string, lineageKey?: string, fallbackKey?: string): ShadowClockSummary {
+  const meta = readShadowMetaSidecar(shadowFile, stateRoot, lineageKey, fallbackKey);
   let earliestStartMs: number | null = meta?.earliestStartMs ?? null;
   let maxWallMs: number | null = meta?.maxWallMs ?? null;
   let maxActiveMs: number | null = meta?.maxActiveMs ?? null;
@@ -392,7 +392,7 @@ function readPriorShadowSummary(shadowFile: string, stateRoot: string, lineageKe
         const rec = JSON.parse(line) as { timing?: Partial<ShadowTimingTelemetry>; lineage?: { objective_id?: string; pr_number?: number | null } };
         if (lineageKey && rec.lineage) {
           const recKey = shadowLineageKey(rec.lineage.objective_id ?? "", rec.lineage.pr_number ?? null);
-          if (recKey !== lineageKey) continue;
+          if (recKey !== lineageKey && (!fallbackKey || recKey !== fallbackKey)) continue;
         }
         const t = rec.timing;
         if (!t) continue;
@@ -617,7 +617,8 @@ function persistShadowLocked(shadowFile: string, stateRoot: string, entry: Shado
     } catch (err) {
       if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return;
     }
-    const prev = readPriorShadowSummary(shadowFile, stateRoot, lineageKey);
+    const fallbackKey = entry.lineage.pr_number != null ? shadowLineageKey(entry.lineage.objective_id, null) : undefined;
+    const prev = readPriorShadowSummary(shadowFile, stateRoot, lineageKey, fallbackKey);
     const entryStartMs = entry.timing.objective_started_at_utc ? Date.parse(entry.timing.objective_started_at_utc) : NaN;
     const earliestStartMs = prev.earliestStartMs !== null && Number.isFinite(entryStartMs) ? Math.min(prev.earliestStartMs, entryStartMs) : (prev.earliestStartMs ?? (Number.isFinite(entryStartMs) ? entryStartMs : null));
     const wallCandidates = [prev.maxWallMs, entry.timing.wall_clock_elapsed_ms].filter(isFiniteNonNegative);
@@ -704,7 +705,8 @@ export function recordShadowConvergenceTelemetry(
     const provisionalObjId = raw?.lineage?.objective_id ?? `${summary.slug}:${summary.branch}`;
     const provisionalPrNum = parsePrNumber(raw?.lineage?.current_pr_ref, args.prNumber);
     const lineageKey = shadowLineageKey(provisionalObjId, provisionalPrNum);
-    const priorShadow = readPriorShadowSummary(shadowFile, stateRoot, lineageKey);
+    const fallbackKey = provisionalPrNum != null ? shadowLineageKey(provisionalObjId, null) : undefined;
+    const priorShadow = readPriorShadowSummary(shadowFile, stateRoot, lineageKey, fallbackKey);
     const logMeta = parseReviewLogMeta(summary.review_log, stateRoot, cwd);
     const stopCheck = args.isSupersededStop ?? ((s: ShadowBranchStop) => isSupersededStopForR171Lock(s, summary));
     const authoritativePriorLocked = hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck });

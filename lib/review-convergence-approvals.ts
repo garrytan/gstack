@@ -488,11 +488,16 @@ function matchDerivedFindings(
 const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
 
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
+  const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
+  const rawLow = rawTrim.toLowerCase();
+  const isRawCrit = rawLow === "critical" || rawLow === "p0";
   const mapped = mapSeverity(item.severity, item.severity_tier);
   const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
-  const explicitBlocking = item.blocking === true || hasGate;
+  const explicitBlocking = item.blocking === true || hasGate || isRawCrit;
   const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory");
-  const severity: Severity | null = isBlocking && mapped === "advisory" ? "medium" : mapped;
+  const severity: Severity | null = isRawCrit && mapped === "advisory"
+    ? (rawTrim === "CRITICAL" ? "high" : "critical")
+    : (isBlocking && mapped === "advisory" ? "medium" : mapped);
   return { isBlocking, severity };
 }
 
@@ -520,27 +525,37 @@ export function isValidSkippedVoiceRow(row: Record<string, unknown>): boolean {
 }
 
 function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array<Record<string, unknown>>): boolean {
+  let recordedTotal = 0;
   let openTotal = 0;
   let openBlocking = 0;
+  let allCrit = 0;
   let openCrit = 0;
   for (const item of list) {
-    if (!classifyFindingOpenState(item).isOpen) continue;
-    openTotal += 1;
+    const isOpen = classifyFindingOpenState(item).isOpen;
+    const hasRec = isOpen
+      || (typeof item.disposition === "string" && item.disposition.trim().length > 0)
+      || (typeof item.action === "string" && item.action.trim().length > 0)
+      || (typeof item.status === "string" && item.status.trim().length > 0);
+    if (hasRec) recordedTotal += 1;
     const { isBlocking, severity } = resolveFindingBlockingAndSeverity(item);
+    const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
+    const isCrit = severity === "critical" || rawTrim === "CRITICAL" || rawTrim.toLowerCase() === "p0";
+    if (isCrit) allCrit += 1;
+    if (!isOpen) continue;
+    openTotal += 1;
     if (!isBlocking) continue;
     openBlocking += 1;
-    const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
-    if (severity === "critical" || rawTrim === "CRITICAL") openCrit += 1;
+    if (isCrit) openCrit += 1;
   }
   if (typeof row.findings_total === "number" && row.findings_total > list.length) return false;
-  if (typeof row.issues_found === "number" && row.issues_found > openTotal) return false;
+  if (typeof row.issues_found === "number" && row.issues_found > recordedTotal) return false;
   if (typeof row.findings_open === "number" && row.findings_open > openTotal) return false;
   if (typeof row.unresolved === "number" && row.unresolved > openTotal) return false;
   if (typeof row.blocking_count === "number" && row.blocking_count > openBlocking) return false;
-  if (typeof row.critical === "number" && row.critical > openCrit) return false;
+  if (typeof row.critical === "number" && row.critical > allCrit) return false;
   if (typeof row.critical_gaps === "number" && row.critical_gaps > openCrit) return false;
   const rowStatus = String(row.status).trim().toLowerCase();
-  if (rowStatus !== "clean" && rowStatus !== "passed" && openTotal === 0) return false;
+  if (rowStatus !== "clean" && rowStatus !== "passed" && recordedTotal === 0) return false;
   return true;
 }
 

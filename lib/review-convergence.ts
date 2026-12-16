@@ -357,7 +357,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
   let staleEvidenceSha = false;
   const previouslyClosed = new Set<string>();
   for (const p of predecessors) for (const k of p?.closed_root_cause_ids ?? []) { const nk = normPriorKey(k); if (nk) previouslyClosed.add(nk); }
-  const priorOpen = new Set<string>();
+  let priorOpen: Array<Set<string>> = [];
   for (let i = 0; i < rounds.length - 1; i += 1) {
     const round = rounds[i]!;
     const rd = dedupRoundSubstantive(round, isV2);
@@ -371,20 +371,30 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
       if (!hasValidEvidence(f.evidence)) { missingEvidence = true; invalidClosedRcs.add(trimmedRc); }
       else if (f.evidence!.revision_sha !== round.evaluated_head_sha) { staleEvidenceSha = true; invalidClosedRcs.add(trimmedRc); }
     }
-    for (const id of [...priorOpen]) {
-      const rc = rd.byRootCause.get(id) ?? rd.byAlias.get(id);
-      if (!rc) unaccountedPriorBlocker = true;
-      else if (rc.verified_closed && !rc.is_open && !invalidClosedRcs.has(rc.root_cause_id)) priorOpen.delete(id);
+    const stillOpen: Array<Set<string>> = [];
+    for (const cls of priorOpen) {
+      const hits = new Set<NonNullable<ReturnType<typeof rd.byRootCause.get>>>();
+      for (const a of cls) { const b = rd.byRootCause.get(a) ?? rd.byAlias.get(a); if (b) hits.add(b); }
+      if (hits.size === 0) { unaccountedPriorBlocker = true; stillOpen.push(cls); continue; }
+      const arr = [...hits];
+      if (arr.every((b) => b.verified_closed && !b.is_open && !invalidClosedRcs.has(b.root_cause_id))) continue;
+      for (const b of arr) for (const a of b.aliases) cls.add(a);
+      stillOpen.push(cls);
     }
+    priorOpen = stillOpen;
     for (const rc of rd.byRootCause.values()) {
       if (rc.verified_closed && !invalidClosedRcs.has(rc.root_cause_id)) {
         for (const a of rc.aliases) previouslyClosed.add(a);
       }
-      if (rc.is_open) priorOpen.add(rc.root_cause_id);
+      if (rc.is_open) {
+        const existing = priorOpen.find((cls) => [...rc.aliases].some((a) => cls.has(a)));
+        if (existing) { for (const a of rc.aliases) existing.add(a); }
+        else priorOpen.push(new Set(rc.aliases));
+      }
     }
   }
-  for (const id of priorOpen) {
-    if (!curDedup.byRootCause.has(id) && !curDedup.byAlias.has(id)) unaccountedPriorBlocker = true;
+  for (const cls of priorOpen) {
+    if (![...cls].some((a) => curDedup.byRootCause.has(a) || curDedup.byAlias.has(a))) unaccountedPriorBlocker = true;
   }
 
   let verifiedClosures = 0;
@@ -567,7 +577,7 @@ function evaluateRoundTwoPlus(
   if (input.pilot_config?.pilot_enabled !== true) {
     return make("stop_hard_two_round_cap", underlying, ["pilot_disabled_hard_two_round_cap"], { pilotActive: false, gates, dedup: dedupSummary });
   }
-  if (!cfg.isV2 && cfg.maxRounds !== null && currentRound.round_number >= cfg.maxRounds) {
+  if (cfg.maxRounds !== null && currentRound.round_number >= cfg.maxRounds) {
     const r4Reasons = ["hard_stop_after_r4_no_r5_loop"];
     if (input.captain_authorization && input.captain_authorization.authorized_for_round >= cfg.maxRounds + 1) r4Reasons.push("r5_loop_prohibited");
     return make("hard_stop_after_r4", "architecturally_blocked", r4Reasons, { gates, dedup: dedupSummary });

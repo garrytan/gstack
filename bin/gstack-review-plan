@@ -315,7 +315,7 @@ function main(): number {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       }
       plan.dispatches = [];
-    } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound) {
+    } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll) {
       const convHistory = last === 'none'
         ? { ...planHistoryInput, priorRounds: 1, priorFull: 1, fullPasses: 0 }
         : { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false };

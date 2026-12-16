@@ -271,7 +271,7 @@ function render(): number {
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
   const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
-    recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason });
+    recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true });
     process.stdout.write(renderGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
@@ -648,7 +648,7 @@ function pass(): number {
     if (resumeGate && !resumeGate.allowed) {
       let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
       const resumeSnap = resumeRefused ? snapshotShadowSafe(resumeRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(resumeGate.summary);
       emitShadowTelemetrySafe(resumeRoot, 'stop', { nextStep: m.next, standingAllowed: false, standingMode: resumeGate.mode, snap: resumeSnap, hosted: hydratedResume?.hosted });
@@ -732,7 +732,7 @@ function pass(): number {
   if (preGate && !preGate.allowed) {
     let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, ...planHistory });
+      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, ...planHistory });
     }
     const preSnap = preRefused ? snapshotShadowSafe(preRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(preGate.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap, hosted: hydratedPass.hosted });
@@ -834,7 +834,7 @@ function passStep(cmd: string): number {
     });
     if (stageGate && !stageGate.allowed) {
       if (!shouldSkipCapRefusalRecord(stageGate)) {
-        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
       }
       process.stdout.write(stageGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
@@ -975,7 +975,7 @@ function resumeStage(): number {
   });
   if (resumeGate && !resumeGate.allowed) {
     if (!shouldSkipCapRefusalRecord(resumeGate)) {
-      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
     }
     process.stdout.write(resumeGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);

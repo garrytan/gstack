@@ -20,6 +20,7 @@ export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-rev
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
+import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import type { ConvergenceDecision } from './review-convergence-types';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -300,7 +301,7 @@ function resolveCommit(cwd: string, commit: string, fallbackTree: string): { hea
   return { head, tree: resolvedTree && SHA40.test(resolvedTree) ? resolvedTree : fallbackTree };
 }
 
-function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision) {
+function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string) {
   const baseRecords = ledger.rounds.map(r => ({
     ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths],
   }));
@@ -324,12 +325,17 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const rowBranchId = typeof row.review_binding?.branch_id === 'string' ? row.review_binding.branch_id.toLowerCase() : undefined;
     const branchBindingOk = !rowBranchId || rowBranchId === expectedBranchId;
     const isVoiceRow = row.skill !== 'review';
-    const open = rowOpenBlockers(row);
+    let effectiveRow = row;
+    if ((!Array.isArray(row.findings) || row.findings.length === 0) && row.status_source === 'derived' && typeof row.findings_file === 'string' && row.findings_file.trim()) {
+      const resolvedFile = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
+      if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
+    }
+    const open = rowOpenBlockers(effectiveRow);
     const voiceOpen = Array.isArray(row._voice_blocking_open)
       ? row._voice_blocking_open.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasUnlocatedBlocking = rowHasAnonymousOpenBlocker(row) || row._voice_unlocated_blocking === true;
+    const hasUnlocatedBlocking = rowHasAnonymousOpenBlocker(effectiveRow) || row._voice_unlocated_blocking === true;
     const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(row, open);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
@@ -432,10 +438,11 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else if (dupPassIdx >= 0) {
         const target = baseRecords[dupPassIdx]!;
-        target.status = status;
-        target.blocking_open = mergedOpen;
-        if (hasUnlocatedBlocking) target.unlocated_blocking = true;
-        else delete target.unlocated_blocking;
+        const unionOpen = [...new Set([...target.blocking_open, ...mergedOpen])];
+        const unionUnlocated = Boolean(target.unlocated_blocking || hasUnlocatedBlocking);
+        target.status = unionOpen.length > 0 || unionUnlocated || target.status === 'issues_found' ? 'issues_found' : status;
+        target.blocking_open = unionOpen;
+        if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
         target.completed_at = rowAt;
@@ -575,7 +582,7 @@ export function readBranchRoundSummary(
   if (!rev) return null;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev);
+  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env));
 
   const fixRecords = records.filter(r => !r.read_only);
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
@@ -983,15 +990,31 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: summary.rounds >= summary.cap ? esc[0]! : why, lines: summary.rounds >= summary.cap ? esc : [why, ...esc] };
   }
   const activeVoice = (ledger.voice_slots ?? []).find(v => v.head === rev.head && v.tree === rev.tree);
+  const mfDir = path.dirname(manifestPath);
+  const manifestLedger = typeof meta.ledger === 'string' && meta.ledger.trim()
+    ? meta.ledger
+    : path.join(mfDir, 'review-ledger.jsonl');
+  const isRetiredZero = !meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta));
+  const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
+  const matchedRecord = matched ? summary.records.find(r => r.id === matched.id) : undefined;
+  const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at));
+  const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
+  const matchedFinalized = !!matched && ((!!matchedRecord && !!matchedRecord.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(matchedRecord.completed_at) >= matchedStartMs) && (matchedRecord.status === 'clean' || matchedRecord.status === 'issues_found' || matchedRecord.status === 'stopped')) || matchedVoiceLogged);
+  const sameHeadConvStep9Early = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
+  const boundCleanEarly = !rev.dirty && rev.wtree === rev.tree
+    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head)
+    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree);
   if (summary.unconsumed_starts.length > 0) {
-    const convResume = summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
+    const admittedConvForResume = !isRetiredZero && !meta.read_only && boundCleanEarly
+      && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
+    const convResume = admittedConvForResume && summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
       ? checkActiveConvergenceGuard(cwd, env, {
           summary,
           ledger,
           prBody: opts.hosted?.prBody ?? opts.prBody,
           isSupersededStop: s => isSupersededCapRefusal(s, rev, summary),
-          effectiveRound: Math.max(LEGACY_FIXED_ROUND_CAP + 1, summary.rounds),
-          cleanUnchangedTree: !rev.dirty && rev.wtree === rev.tree,
+          effectiveRound: Math.max(LEGACY_FIXED_ROUND_CAP + 1, summary.rounds, matched?.convergence_round ?? 0),
+          cleanUnchangedTree: boundCleanEarly,
           externalStopLocked,
           hostedError: opts.hosted?.hostedError,
         }).allowed
@@ -1000,22 +1023,13 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why) };
   }
-  const mfDir = path.dirname(manifestPath);
-  const manifestLedger = typeof meta.ledger === 'string' && meta.ledger.trim()
-    ? meta.ledger
-    : path.join(mfDir, 'review-ledger.jsonl');
-  if (!meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta))) {
+  if (isRetiredZero) {
     const why = `manifest ${manifestPath} was cancelled with zero dispatched readers and retired; start a fresh pass with gstack-review-dispatch pass instead of resuming it`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
   }
   const capRefusedHere = ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary));
   const blockerCapRefusalAtHead = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary) && s.unresolved_blockers.some(b => b && b !== '?::'));
-  const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
-  const matchedRecord = matched ? summary.records.find(r => r.id === matched.id) : undefined;
-  const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at));
-  const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
-  const matchedFinalized = !!matched && ((!!matchedRecord && !!matchedRecord.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(matchedRecord.completed_at) >= matchedStartMs) && (matchedRecord.status === 'clean' || matchedRecord.status === 'issues_found' || matchedRecord.status === 'stopped')) || matchedVoiceLogged);
   const sameStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
   const voiceDone = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''));
   const matchedVoice = !!activeVoice && matchesAdmittedOut(mfDir, activeVoice.out) && (!meta.out || matchesAdmittedOut(meta.out, activeVoice.out));
@@ -1086,10 +1100,15 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
         : `read-only manifest ${manifestPath} lacks an admitted read-only verification round and Captain authorization for ${rev.head.slice(0, 12)}`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
   }
-  const sameHeadConvStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
-  const isConvergenceManifest = meta.convergence_mode === true || matched?.convergence_mode === true || (meta.voices_only === true && (summary.rounds > summary.cap || sameHeadConvStep9));
+  const sameHeadConvStep9 = sameHeadConvStep9Early;
+  const convAdmitted = matched?.convergence_mode === true || (meta.voices_only === true && sameHeadConvStep9);
+  if (meta.convergence_mode === true && !convAdmitted) {
+    const why = `convergence manifest ${manifestPath} lacks an admitted convergence round in ledger for ${rev.head.slice(0, 12)}`;
+    return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why) };
+  }
+  const isConvergenceManifest = convAdmitted || (meta.voices_only === true && summary.rounds > summary.cap);
   if (isConvergenceManifest) {
-    const effectiveRound = Math.max(summary.rounds, meta.convergence_round ?? 0, matched?.convergence_round ?? 0);
+    const effectiveRound = Math.max(summary.rounds, matched?.convergence_round ?? 0);
     const guard = checkActiveConvergenceGuard(cwd, env, {
       summary, ledger, prBody: opts.prBody ?? opts.hosted?.prBody,
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary),
@@ -1125,7 +1144,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
-  const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev);
+  const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev, resolveStateRoot(env));
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
 
@@ -1170,7 +1189,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: [why, ...formatCapEscalation(summary, why)] };
     }
     const hasConvStep9 = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
-    if (summary.rounds > summary.cap || hasConvStep9) {
+    const hasAuthorizedReadOnlyStep9 = !hasConvStep9
+      && summary.records.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
+      && !rev.dirty && rev.wtree === rev.tree
+      && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+    if ((summary.rounds > summary.cap || hasConvStep9) && !hasAuthorizedReadOnlyStep9) {
       const guard = checkActiveConvergenceGuard(cwd, env, {
         summary, ledger, prBody: effPrBody,
         isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary),
@@ -1359,7 +1382,8 @@ function isExplicitReversibleOptOut(env: Env, reason?: string): boolean {
   const cap = resolveReviewCapMode(env);
   if (cap.mode !== 'fixed2' || cap.resolved === 'invalid_fail_closed') return false;
   if (!reason) return true;
-  return !/stop_retroactive_unlock_forbidden|persisted_rollback_active|invalid_fail_closed|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|convergence fail-closed|convergence stopped/i.test(reason);
+  if (/stop_retroactive_unlock_forbidden|persisted_rollback_active|invalid_fail_closed|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|convergence fail-closed|convergence stopped|retired|duplicate voice|already finalized|working tree changed|unconsumed unmatched|lacks an admitted/i.test(reason)) return false;
+  return /PR_ROUND_CAP|review_cap_mode=fixed2|fixed2_opt_out|2-round|two-round|convergence rollback is active|rollback_active/i.test(reason);
 }
 
 function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSummary, run?: string, reason?: string, reversibleOptOut = false): boolean {
@@ -1630,14 +1654,14 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   return { summary, priorRounds: nextR, priorFull: nextF, hosted, ...(persisted.ok ? {} : { persistError: persisted.error }) };
 }
 
-export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {}): BranchRoundSummary | null {
+export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; reversibleOptOut?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {}): BranchRoundSummary | null {
   const held = withGateLock(cwd, () => {
     claimSlugForWrite(cwd, env);
     const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last });
     if (!summary) return null;
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
     const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last });
-    const reversibleOptOut = isExplicitReversibleOptOut(env, opts.reason);
+    const reversibleOptOut = opts.reversibleOptOut !== undefined ? opts.reversibleOptOut === true : isExplicitReversibleOptOut(env, opts.reason);
     if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason, reversibleOptOut) || extDirty) {
       writeBranchRoundLedger(summary.file, ledger);
     }

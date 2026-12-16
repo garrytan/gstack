@@ -52,41 +52,15 @@ export const MAX_CONVERGENCE_STATE_BYTES = 2 * 1024 * 1024;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review"]);
 
-export interface PersistedRollbackCheck {
-  active: boolean;
-  reason?: string;
-  state: Record<string, unknown> | null;
-}
-
+export interface PersistedRollbackCheck { active: boolean; reason?: string; state: Record<string, unknown> | null }
 export interface ScannedReviewRound {
-  pass: number;
-  head: string;
-  tree: string;
-  timestamp: string;
-  completed: boolean;
-  bindingState: string | null;
-  startWtree: string | null;
-  endWtree: string | null;
-  scopeDriftDetected?: boolean;
-  riskEscalationDetected?: boolean;
-  status: string;
-  findings: Array<Record<string, unknown>>;
+  pass: number; head: string; tree: string; timestamp: string; completed: boolean;
+  bindingState: string | null; startWtree: string | null; endWtree: string | null;
+  scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; isScoped?: boolean; readOnly?: boolean;
+  status: string; findings: Array<Record<string, unknown>>;
 }
-
-export interface AuthoritativeLogScan {
-  ok: boolean;
-  reason?: string;
-  rounds: ScannedReviewRound[];
-  earliestTsMs: number | null;
-}
-
-export interface AuthoritativeDerivationResult {
-  ok: boolean;
-  reason?: string;
-  input?: DecisionPointInput;
-  r4ApprovalId?: string | null;
-  r4MirrorError?: string;
-}
+export interface AuthoritativeLogScan { ok: boolean; reason?: string; rounds: ScannedReviewRound[]; earliestTsMs: number | null }
+export interface AuthoritativeDerivationResult { ok: boolean; reason?: string; input?: DecisionPointInput; r4ApprovalId?: string | null; r4MirrorError?: string }
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 const isSafeSlug = (slug: string): boolean => SAFE_SLUG_RE.test(slug) && slug !== "." && slug !== "..";
@@ -324,7 +298,8 @@ export function scanAuthoritativeReviewLog(
 
     const passNum = typeof parsed.pass === "number" && Number.isInteger(parsed.pass) && parsed.pass > 0 ? parsed.pass : null;
     if (skill === "review") {
-      shipRounds.push({ pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, status: String(parsed.status), findings: resolved.findings });
+      const isScoped = parsed.scope === "scoped" || parsed.review_scope === "diff-plus-blocking" || (typeof parsed.range_base === "string" && parsed.range_base.trim().length > 0);
+      shipRounds.push({ pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, readOnly: parsed.read_only === true, status: String(parsed.status), findings: resolved.findings });
     } else {
       voiceRows.push({ pass: passNum, head, tree, bindingState, startWtree, endWtree, tsMs, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, status: String(parsed.status).trim().toLowerCase(), findings: resolved.findings });
     }
@@ -342,14 +317,13 @@ export function scanAuthoritativeReviewLog(
     return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
   };
   for (const v of voiceRows) {
-    const hits = shipRounds.filter((r) => voiceMatchesRound(r, v));
+    const hits = shipRounds.filter((r) => !r.readOnly && voiceMatchesRound(r, v));
     if (hits.length === 0) return { ok: false, reason: "unmatched_authoritative_voice_row", rounds: [], earliestTsMs };
-    const target = hits.length === 1
-      ? hits[0]!
-      : (v.tsMs !== null ? hits.find((r) => { const rMs = parseIsoUtcMsStrict(r.timestamp); return rMs !== null && rMs >= v.tsMs! - 5_000; }) : undefined) ?? hits[hits.length - 1]!;
-    target.findings.push(...v.findings);
-    if (v.scopeDriftDetected) target.scopeDriftDetected = true;
-    if (v.riskEscalationDetected) target.riskEscalationDetected = true;
+    for (const target of hits) {
+      target.findings.push(...v.findings);
+      if (v.scopeDriftDetected) target.scopeDriftDetected = true;
+      if (v.riskEscalationDetected) target.riskEscalationDetected = true;
+    }
   }
 
   return { ok: true, rounds: shipRounds, earliestTsMs };
@@ -414,13 +388,20 @@ function mapLogFindingsForRound(
       });
       continue;
     }
-    const { isOpen, isClosed, isReopened, isReg } = classifyFindingOpenState(raw);
+    const { isOpen: rawIsOpen, isClosed: rawIsClosed, isReopened, isReg } = classifyFindingOpenState(raw);
     const effectiveRenamedFrom = rn ?? prevRcField;
     const allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
     const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
-    if (isClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen) {
+    if (rawIsClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen) {
       return { ok: false, reason: "same_tree_closure_unverified" };
     }
+    const rawSt = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+    const rawAct = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
+    const explicitVerifiedClose = rawSt === "verified_closed" || rawAct === "closed";
+    const canVerifyClose = explicitVerifiedClose
+      ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
+      : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed");
+    const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
 
     const fallbackRef = typeof raw.path === "string" && raw.path.trim() ? `${raw.path.trim()}:${raw.line ?? ""}` : rootCauseId;
     const evRes = mapFindingEvidence(raw.evidence, evalHead, roundNumber, fallbackRef);
@@ -456,8 +437,8 @@ function mapLogFindingsForRound(
     });
   }
 
-  // Implicit closure of prior open blockers ONLY when this verified full round reviewed a new committed tree
-  if (roundNumber > 1 && treeChangedFromPrev) {
+  // Implicit closure of prior open blockers ONLY when this verified full-diff round reviewed a new committed tree
+  if (roundNumber > 1 && treeChangedFromPrev && !scanned.isScoped) {
     for (const [rcId, prevInfo] of prevOpenIds.entries()) {
       if (seenIds.has(rcId) || prevInfo.aliases.some((a) => seenIds.has(a))) continue;
       mapped.push({
@@ -645,17 +626,31 @@ function buildAuthoritativeSnapshots(
     }
     return cand.head === rH && cand.tree === rT;
   };
-  const matchedRows = new Array<ScannedReviewRound>(fixRecords.length);
-  let bound = scannedRounds.length - 1;
+  const fixScanned = scannedRounds.filter((r) => !r.readOnly);
+  const matchedIdx = new Array<number>(fixRecords.length);
+  let bound = fixScanned.length - 1;
   for (let i = fixRecords.length - 1; i >= 0; i -= 1) {
     let found = -1;
     for (let j = bound; j >= 0; j -= 1) {
-      if (rowMatchesRec(scannedRounds[j]!, fixRecords[i]!)) { found = j; break; }
+      if (rowMatchesRec(fixScanned[j]!, fixRecords[i]!)) { found = j; break; }
     }
     if (found < 0) return { ok: false, reason: "missing_authoritative_review_log_row" };
-    matchedRows[i] = scannedRounds[found]!;
+    matchedIdx[i] = found;
     bound = found - 1;
   }
+  const matchedRows = matchedIdx.map((idx, i) => {
+    const base = { ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings] };
+    const prevIdx = i > 0 ? matchedIdx[i - 1]! : -1;
+    for (let j = prevIdx + 1; j < idx; j += 1) {
+      const dup = fixScanned[j]!;
+      if (!rowMatchesRec(dup, fixRecords[i]!)) continue;
+      base.findings.push(...dup.findings);
+      if (dup.scopeDriftDetected) base.scopeDriftDetected = true;
+      if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
+      if (dup.isScoped) base.isScoped = true;
+    }
+    return base;
+  });
   const snapshots: RoundSnapshot[] = [];
   let prevOpen = new Map<string, PrevOpenMeta>();
   let prevHead = "";

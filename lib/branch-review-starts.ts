@@ -73,9 +73,11 @@ export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
 ): 'clean' | 'issues_found' | 'stopped' {
-  if (open.length > 0 || row.status === 'issues_found' || rowHasOpenBlockingFinding(row)) return 'issues_found';
-  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
+    || (typeof row.unresolved === 'number' && row.unresolved > 0);
+  if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row)) return 'issues_found';
+  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
   if (row.completed !== true || row.converged !== true || bindingState !== 'verified' || !cleanStatus) return 'stopped';
   return 'clean';
@@ -856,7 +858,7 @@ export function combineHostedPrBodies(bodies: readonly string[]): string {
   };
   for (const r of receiptRuns(primary)) pushRun(r);
   const primaryEx = extractReceipt(primary);
-  if (primaryEx.found && primaryEx.receipt) pushRun(receiptRun(primaryEx.receipt));
+  if (primaryEx.found && primaryEx.receipt) seen.add(JSON.stringify(receiptRun(primaryEx.receipt)));
   const primaryCount = mergedRuns.length;
   for (const body of nonEmpty.slice(1)) {
     for (const r of receiptRuns(body)) pushRun(r);
@@ -985,6 +987,7 @@ export function discoverOpenPrHistory(
     return existingHeads > 0;
   };
   const bodies: string[] = [];
+  let primaryPrNum: number | null = null;
   for (const e of entries) {
     let bodyText = e.body;
     if (bodyText === undefined) {
@@ -998,12 +1001,11 @@ export function discoverOpenPrHistory(
         return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `malformed gh pr view ${e.number} JSON` };
       }
     }
+    if (e.state === 'CLOSED' && bodyText.trim() && isHistoricalClosedBody(bodyText)) continue;
+    if (primaryPrNum === null && (e.state === 'OPEN' || bodyText.trim().length > 0)) primaryPrNum = e.number;
     if (!bodyText.trim()) continue;
-    if (e.state === 'CLOSED' && isHistoricalClosedBody(bodyText)) continue;
     bodies.push(bodyText);
   }
-
-  const primaryPrNum = entries[0]!.number;
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody);
   const hasStopLock = runs.some(r => r.mark === 'stop');

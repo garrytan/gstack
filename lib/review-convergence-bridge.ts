@@ -139,11 +139,11 @@ function readConfigKey(key: string, env: Env): { ok: true; value: string | null 
   }
   const prefix = `${key}:`;
   let lastVal: string | null = null;
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith(prefix)) continue;
-    const val = trimmed.slice(prefix.length).replace(/#.*$/, "").trim().replace(/^["']|["']$/g, "");
-    if (val) lastVal = val;
+  for (const rawLine of raw.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line.startsWith(prefix)) continue;
+    const val = line.slice(prefix.length).replace(/#.*$/, "").trim().replace(/^["']|["']$/g, "");
+    lastVal = val || null;
   }
   return { ok: true, value: lastVal };
 }
