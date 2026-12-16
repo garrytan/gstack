@@ -522,11 +522,11 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
         ], {
           cwd: d,
           env: isoEnv({
-            ANTHROPIC_API_KEY: 'sk-ant-test-key',
+            ANTHROPIC_API_KEY: 'fake-ant',
             ANTHROPIC_BASE_URL: baseUrl,
-            OPENAI_API_KEY: 'sk-openai-test-key',
+            OPENAI_API_KEY: 'fake-oa',
             OPENAI_BASE_URL: baseUrl,
-            GEMINI_API_KEY: 'gem-secret-header-only-token',
+            GEMINI_API_KEY: 'fake-gem',
             GEMINI_BASE_URL: baseUrl,
           }),
         });
@@ -542,8 +542,8 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
       const gemCall = calls.find(c => c.url.includes(':generateContent'));
       expect(gemCall).toBeDefined();
       expect(gemCall!.url).not.toContain('key=');
-      expect(gemCall!.url).not.toContain('gem-secret-header-only-token');
-      expect(gemCall!.headers['x-goog-api-key']).toBe('gem-secret-header-only-token');
+      expect(gemCall!.url).not.toContain('fake-gem');
+      expect(gemCall!.headers['x-goog-api-key']).toBe('fake-gem');
       const boundGem = fs.readFileSync(path.join(out, readRun(out).phases.eng.seats['seat-2'].output), 'utf8');
       expect(boundGem).not.toContain('hidden scratchpad thought');
       expect(readRun(out).phases.eng.crossfire_coverage.status).toBe('full');
@@ -560,7 +560,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
       hits++;
       if (mode === '403') {
         res.writeHead(403, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'API key gem-super-secret-xyz rejected' } }));
+        res.end(JSON.stringify({ error: { message: 'API key fake-gem-err rejected' } }));
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -581,7 +581,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
     const prevStateRoot = process.env.GSTACK_STATE_ROOT;
 
     try {
-      process.env.GEMINI_API_KEY = 'gem-super-secret-xyz';
+      process.env.GEMINI_API_KEY = 'fake-gem-err';
       process.env.GEMINI_BASE_URL = baseUrl;
       process.env.GSTACK_HOME = ISO_GSTACK_HOME;
       process.env.GSTACK_STATE_ROOT = ISO_GSTACK_HOME;
@@ -602,7 +602,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
       try { await callModel({ model: 'google/gemini-4-neon', prompt: 'hi', timeoutMs: 5000 }); } catch (e: any) { errMsg = String(e?.message ?? e); }
       expect(hits).toBe(1);
       expect(errMsg).toBeTruthy();
-      expect(errMsg).not.toContain('gem-super-secret-xyz');
+      expect(errMsg).not.toContain('fake-gem-err');
 
       mode = '200_max';
       const ok = await callModel({ model: 'google/gemini-4-neon', prompt: 'hi', timeoutMs: 5000 });
@@ -1080,9 +1080,9 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
         ], {
           cwd: d,
           env: isoEnv({
-            ANTHROPIC_API_KEY: 'sk-ant-test',
+            ANTHROPIC_API_KEY: 'fake-ant',
             ANTHROPIC_BASE_URL: baseUrl,
-            OPENAI_API_KEY: 'sk-openai-test',
+            OPENAI_API_KEY: 'fake-oa',
             OPENAI_BASE_URL: baseUrl,
           }),
         });
