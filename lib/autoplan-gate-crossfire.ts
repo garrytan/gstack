@@ -22,6 +22,75 @@ import { journal, seatState, seatsOf, voiceRows, type RunState } from './autopla
 import type { GateItem, GateOption } from './gate-list';
 import type { FindingRow } from './headless-artifacts';
 
+/** Build a disagree gate item across native, outside, and any clustered seat-2 finding, inspecting both clusters for verified evidence. */
+export function buildDisagreeItem(args: {
+  id: string;
+  phase: string;
+  row: { native_id?: string | null; outside_id: string; resolution: string; severity: { native?: string | null; outside?: string | null } };
+  n: FindingRow;
+  o: FindingRow;
+  clusterById: Map<string, CrossfireCluster>;
+  challenged: Set<string>;
+}): { item: GateItem; ids: string } {
+  const { id, phase, row, n, o, clusterById, challenged } = args;
+  const nCluster = clusterById.get(n.id), oCluster = clusterById.get(o.id);
+  const cluster = nCluster?.resolution_basis === 'verified_evidence' ? nCluster
+    : oCluster?.resolution_basis === 'verified_evidence' ? oCluster
+    : nCluster && nCluster.members.length > 1 ? nCluster
+    : oCluster ?? nCluster;
+  const evWinner = cluster?.resolution_basis === 'verified_evidence' ? cluster.winner
+    : nCluster?.resolution_basis === 'verified_evidence' ? nCluster.winner
+    : oCluster?.resolution_basis === 'verified_evidence' ? oCluster.winner
+    : undefined;
+  const seat2 = (evWinner && evWinner.id !== n.id && evWinner.id !== o.id ? evWinner : undefined)
+    ?? cluster?.members.find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
+  if (seat2) challenged.add(seat2.id);
+  const recOpt = seat2 && evWinner?.id === seat2.id ? 'c' : evWinner?.id === o.id ? 'b' : 'a';
+  const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
+  const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
+  const ids = seat2 ? `${row.native_id}+${row.outside_id}+${seat2.id}` : `${row.native_id}+${row.outside_id}`;
+  const seat2Detail = seat2 ? (seat2.evidence?.verified ? `, verified evidence: ${seat2.resolution ?? seat2.title}` : seat2.resolution ? `: ${seat2.resolution}` : '') : '';
+  const options: GateOption[] = [
+    { key: 'a', text: `native position (${row.severity.native})`, changes_plan: false },
+    { key: 'b', text: `outside position (${row.severity.outside})`, changes_plan: true },
+    ...(seat2 ? [{ key: 'c', text: `${seat2.voice} position (${seat2.severity}${seat2Detail})`, changes_plan: true }] : []),
+  ];
+  return {
+    ids,
+    item: {
+      id, title: `${n.title} [${row.native_id} vs ${row.outside_id}${seat2 ? ` vs ${seat2.id}` : ''}]`,
+      kind: 'auto', recommended: recOpt, ...(basis ? { recommended_basis: basis } : {}), phase, item_class: 'disagree',
+      why: `voices disagree: ${row.resolution}${dissentNote}`,
+      cost: `${seat2 ? 'b/c' : 'b'} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
+      options,
+    },
+  };
+}
+
+/** Resolve severity, primary finding, fix remedies, and evidence basis for a grouped finding, letting verified evidence win. */
+export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireCluster): {
+  primary: FindingRow;
+  severity: 'Critical' | 'High' | null;
+  fixes: string[];
+  evBasis?: string;
+  dissentNote: string;
+} {
+  const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
+  if (cluster?.resolution_basis === 'verified_evidence') {
+    const w = cluster.winner;
+    const sev = w.severity === 'Critical' || w.severity === 'High' ? w.severity : null;
+    return {
+      primary: w, severity: sev,
+      fixes: w.resolution ? [w.resolution] : [],
+      evBasis: `verified evidence (${w.evidence?.ref ?? w.file ?? w.voice})`,
+      dissentNote,
+    };
+  }
+  const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
+  const fixes = [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))];
+  return { primary: group[0]!, severity, fixes, dissentNote };
+}
+
 export interface ClusterChallengeCtx {
   phase: string;
   reran: boolean;

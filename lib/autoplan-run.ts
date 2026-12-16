@@ -157,7 +157,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     plan_source: init.sourcePlan, active_plan: init.activePlan, restore: init.restorePath, scope, phase_order: order,
     outside_enabled: outsideOn, attempt_counter: 0, spend_cap_usd: o.spendCap ?? null,
     ...(consentMissing ? { outside_not_run: { reason: offline ? 'offline' : 'consent_missing', detail: consentMissing } } : {}),
-    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: o.maxRounds ?? (lean && !highRisk ? 1 : sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), history: [], created_at: now(), updated_at: now(),
+    session_kind: sessionKind, host: 'gstack-autoplan', max_rounds: o.maxRounds ?? (lean && !highRisk ? 1 : sessionKind === 'unattended' ? DEFAULT_MAX_ROUNDS : null), ...(o.maxRounds !== undefined ? { max_rounds_explicit: true } : {}), history: [], created_at: now(), updated_at: now(),
     deviations: [autoplanGuardLine(process.env, path.resolve(import.meta.dir, '..'))],
     ...(o.deadlineMin ? { deadline_at: new Date(Date.now() + o.deadlineMin * 60_000).toISOString() } : {}),
     ...(o.light ? { light: true } : {}),
@@ -237,7 +237,7 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
       state.crossfire = esc.plan;
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') state.outside_enabled = true;
       if (consentDenied && consent && !consent.allowed) state.outside_not_run = { reason: consentDenied, detail: consent.lines[0] };
-      if (esc.plan.size_risk === 'high_risk_irreversible' && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
+      if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
       journal(state.out, { event: 'crossfire_escalated', phase, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }
@@ -379,7 +379,7 @@ export function nextStep(o: NextOptions): NextResult {
 }
 function familyHint(state: RunState, voice: Voice): string {
   if (voice === 'native') return state.native_model ? `same as ${state.native_model}` : 'the parent’s own model (recorded at submit)';
-  const bound = [state.native_model, state.outside_model, ...Object.entries(state.seat_models ?? {}).filter(([s]) => s !== voice).map(([, m]) => m)].filter((m): m is string => Boolean(m));
+  const bound = [state.native_model, ...(voice !== 'outside' ? [state.outside_model] : []), ...Object.entries(state.seat_models ?? {}).filter(([s]) => s !== voice).map(([, m]) => m)].filter((m): m is string => Boolean(m));
   const fams = [...new Set(bound.map(m => modelFamily(m)).filter(f => f !== 'unknown'))];
   return fams.length ? `not ${fams.join(',')}` : 'differs from other seats';
 }
@@ -443,7 +443,7 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   if (!ps?.snapshot) throw new RunError('PHASE_NOT_AWAITING', `${phase} has not been opened; run gstack-autoplan next --out ${state.out} first`, 3);
   if (!v || ps.closed_at || voiceTerminal(v)) throw new RunError('PHASE_NOT_AWAITING', `${phase} ${o.voice} is ${v?.status ?? 'not opened'}`, 3);
   if (o.unavailable !== undefined || o.failed !== undefined) {
-    const lines = closeSeatUnavailable(state, phase, o.voice, o.unavailable !== undefined ? 'unavailable' : 'failed', (o.unavailable ?? o.failed)!);
+    const lines = closeSeatUnavailable(state, phase, o.voice, o.unavailable !== undefined ? 'unavailable' : 'failed', (o.unavailable ?? o.failed)!, undefined, o.cwd);
     writeState(state);
     return { state, closed: !!ps.closed_at, findings: 0, lines };
   }
@@ -471,6 +471,12 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   for (const [s, vs] of Object.entries(ps.seats ?? { native: ps.native, outside: ps.outside })) {
     if (s !== o.voice && vs?.status === 'completed' && vs.model && !boundSeats.some(b => b.seat === s)) {
       boundSeats.push({ seat: s, model: vs.model });
+    }
+  }
+  if (o.voice === 'native') {
+    if (state.outside_model && !boundSeats.some(b => b.seat === 'outside')) boundSeats.push({ seat: 'outside', model: state.outside_model });
+    for (const [s, m] of Object.entries(state.seat_models ?? {})) {
+      if (s !== 'native' && m && !boundSeats.some(b => b.seat === s)) boundSeats.push({ seat: s, model: m });
     }
   }
   if (o.voice === 'outside' && state.native_model && boundSeats.length === 1 && boundSeats[0]!.seat === 'native') {
@@ -529,7 +535,7 @@ function closeAndAdvance(state: RunState, phase: Phase, reconcile?: string, cwd?
 }
 
 /** Record any non-native seat (outside or seat-2) unavailable or failed; closes the phase once native and all other seats are terminal. */
-export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice, status: 'unavailable' | 'failed', detail: string, reason?: string): string[] {
+export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice, status: 'unavailable' | 'failed', detail: string, reason?: string, cwd?: string): string[] {
   const ps = state.phases[phase]!;
   const v = voiceState(state, phase, seat);
   const open = openAttempt(v);
@@ -544,13 +550,13 @@ export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice,
   Object.assign(v, { status, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
   syncSeatProjection(ps);
   const lines = [seat === 'outside' ? `OUTSIDE: ${phase} ${status} (${detail})` : `SEAT: ${phase} ${seat} ${status} (${detail})`];
-  if (phaseSeatsComplete(ps)) lines.push(...closeAndAdvance(state, phase));
+  if (phaseSeatsComplete(ps)) lines.push(...closeAndAdvance(state, phase, undefined, cwd));
   else if (state.status !== 'gate_pending') state.status = 'awaiting_result';
   return lines;
 }
 
-export function closeOutside(state: RunState, phase: Phase, status: 'unavailable' | 'failed', detail: string): string[] {
-  return closeSeatUnavailable(state, phase, 'outside', status, detail);
+export function closeOutside(state: RunState, phase: Phase, status: 'unavailable' | 'failed', detail: string, cwd?: string): string[] {
+  return closeSeatUnavailable(state, phase, 'outside', status, detail, undefined, cwd);
 }
 
 /** Raise an open attempt's reservation to what the call about to run can cost; the cap still binds (SPEND_CAP_EXCEEDED). */
@@ -595,9 +601,9 @@ export function retireAttempt(out: string, phase: Phase, voice: Voice, attempt: 
 }
 
 /** Mark the outside voice of the current phase unavailable/failed (the runner could not run); closes the phase if native is bound. */
-export function markSeatOutcome(out: string, phase: Phase, seat: Voice, status: 'unavailable' | 'failed', detail: string, reason?: string): RunState {
+export function markSeatOutcome(out: string, phase: Phase, seat: Voice, status: 'unavailable' | 'failed', detail: string, reason?: string, cwd?: string): RunState {
   const state = readState(out);
-  closeSeatUnavailable(state, phase, seat, status, detail, reason);
+  closeSeatUnavailable(state, phase, seat, status, detail, reason, cwd);
   writeState(state);
   return state;
 }

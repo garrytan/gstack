@@ -198,11 +198,11 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
       state.crossfire = esc.plan;
       crossfireEscalated = true;
       if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') state.outside_enabled = true;
-      if (esc.plan.size_risk === 'high_risk_irreversible' && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
+      if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
       journal(out, { event: 'crossfire_escalated', k, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }
-  if (state.crossfire?.size_risk === 'high_risk_irreversible' && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
+  if (state.crossfire?.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
   const highRiskNoQuiet = state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);

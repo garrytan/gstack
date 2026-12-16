@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, groupPhaseFindings } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, groupPhaseFindings, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -277,17 +277,8 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       }
       if (row.disposition === 'disagree') {
         challenged.add(o.id); challenged.add(n!.id);
-        const cluster = clusterById.get(n!.id) ?? clusterById.get(o.id);
-        const evWinner = cluster?.resolution_basis === 'verified_evidence' ? cluster.winner : undefined;
-        const isSeat2Win = Boolean(evWinner && evWinner.id !== n!.id && evWinner.id !== o.id);
-        if (isSeat2Win) challenged.add(evWinner!.id);
-        const recOpt = isSeat2Win ? 'c' : evWinner?.id === o.id ? 'b' : 'a';
-        const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
-        const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
-        const disIds = isSeat2Win ? `${ids}+${evWinner!.id}` : ids;
-        const opts: GateOption[] = [{ key: 'a', text: `native position (${row.severity.native})`, changes_plan: false }, { key: 'b', text: `outside position (${row.severity.outside})`, changes_plan: true }, ...(isSeat2Win ? [{ key: 'c', text: `${evWinner!.voice} position (${evWinner!.severity}, verified evidence: ${evWinner!.resolution ?? evWinner!.title})`, changes_plan: true }] : [])];
-        push({ id: `d${++d}`, title: `${n!.title} [${row.native_id} vs ${row.outside_id}${isSeat2Win ? ` vs ${evWinner!.id}` : ''}]`, kind: 'auto', recommended: recOpt, ...(basis ? { recommended_basis: basis } : {}), phase, item_class: 'disagree',
-          why: `voices disagree: ${row.resolution}${dissentNote}`, cost: `${isSeat2Win ? 'b/c' : 'b'} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`, options: opts }, disIds);
+        const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n: n!, o, clusterById, challenged });
+        push(dis.item, dis.ids);
       }
     }
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push });
@@ -331,14 +322,11 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `outside position (${o.severity})`, changes_plan: true }] }, `${n.id}+${o.id}`);
     }
     for (const { rows, earlier, cluster } of groups) {
-      const group = rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>, f = group[0]!;
+      const group = rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>;
       if (group.some(g => challenged.has(g.id) || (g.user_challenge && directionIsOwners(owner, [g])) || g.settled_by)) continue;
-      const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
+      const { primary: f, severity, fixes, evBasis, dissentNote } = resolveFindingGroup(group, cluster);
       if (!severity) continue;
       const ids = group.map(g => g.id);
-      const fixes = [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))];
-      const evBasis = cluster?.resolution_basis === 'verified_evidence' ? `verified evidence (${cluster.winner.evidence?.ref ?? cluster.winner.file ?? cluster.winner.voice})` : undefined;
-      const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
       push({ id: `d${++d}`, title: `${severity}: ${f.title} [${ids.join(' + ')}]`, kind: 'auto', recommended: 'a', ...(evBasis ? { recommended_basis: evBasis } : {}), phase, item_class: 'finding', finding: ids,
         why: `an open ${severity} finding (${group.map(g => g.voice).join(' + ')}); rec applies its fix to the plan${dissentNote}${earlier ? stillOpen : ''}`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
         options: [{ key: 'a', text: `apply the fix to the plan: ${fixes.length ? fixes.join('; ') : `resolve "${f.title}"`}`, changes_plan: true }, { key: 'b', text: 'carry it into the build as a blocking task (no plan change)', changes_plan: false }] }, ids.join('+'), FINDING_ORIGIN);

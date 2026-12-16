@@ -1417,8 +1417,8 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const stdWc = buildWhatChanged({ sourcePlan: 'a', activePlan: 'a', plan: stdPlan, coverage: [stdCov], clusters: [], dispatches: 1 });
     expect(stdWc.coverage_note).not.toMatch(/^Full /);
 
-    // CodexCliRunner and selectRunner honor GSTACK_OFFLINE=1 (no fallback bypass)
-    expect(createRunner('codex-cli').available({ env: { GSTACK_OFFLINE: '1', PATH: process.env.PATH ?? '' } })).toEqual({ ok: false, reason: expect.stringMatching(/GSTACK_OFFLINE/i) });
+    // ApiRunner honors GSTACK_OFFLINE=1 (while CodexCliRunner preserves local shared gstack-outside-voice tooling)
+    expect(createRunner('api').available({ env: { GSTACK_OFFLINE: '1', OPENAI_API_KEY: 'fake-oa' }, model: 'openai/gpt-5.4' })).toEqual({ ok: false, reason: expect.stringMatching(/GSTACK_OFFLINE/i) });
     expect(selectRunner('api', { env: { GSTACK_OFFLINE: '1', OPENAI_API_KEY: 'fake-oa', PATH: process.env.PATH ?? '' }, model: 'openai/gpt-5.4' }, 'codex-cli').runner).toBeNull();
 
     // 2. Canonical GSTACK_OFFLINE truthiness (yes / on / enabled)
@@ -1527,5 +1527,131 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     } finally {
       srv.close();
     }
+  }, 30_000);
+
+  test('Step 11 regressions: familyHint, deferred seat-unavailable on failed preflight, offline standard coverage, negation contrast, disagree/verified gate resolution, explicit max-rounds, fenced owner words, and secret paths', async () => {
+    // 1. familyHint on Phase 2 outside excludes outside's own family
+    const dFam = mk('s11-fam');
+    const pFam = path.join(dFam, 'plan.md');
+    fs.writeFileSync(pFam, '# Billing change\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
+    const outFam = path.join(dFam, 'run');
+    expect(autoplan(['next', '--out', outFam, '--plan', pFam, '--no-ui', '--full', '--crossfire', '3'], { env: isoEnv() }).status).toBe(0);
+    for (const [seat, model] of [['native', 'anthropic/claude-opus-5-5'], ['outside', 'openai/gpt-5.4'], ['seat-2', 'google/gemini-4-neon']] as const) {
+      const pf = path.join(outFam, seat === 'seat-2' ? 'ceo-seat-2-prompt.md' : `ceo-${seat}-prompt.md`);
+      const rf = resultOf(outFam, 'ceo', seat);
+      fs.writeFileSync(rf, makeReviewMd(promptInputSha(pf), []));
+      const att = seat === 'seat-2' ? readRun(outFam).phases.ceo.seats['seat-2'].attempt : readRun(outFam).phases.ceo[seat].attempt;
+      expect(autoplan(['submit', '--out', outFam, '--phase', 'ceo', '--seat', seat, '--result', rf, '--model', model, '--attempt', att, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    }
+    const nextEng = autoplan(['next', '--out', outFam], { env: isoEnv() });
+    expect(nextEng.status, nextEng.stderr).toBe(0);
+    const outLine = nextEng.stdout.split('\n').find(l => l.includes('voice=outside')) ?? '';
+    expect(outLine).toContain('model_family=not anthropic,google');
+    expect(outLine).not.toContain('openai');
+
+    // 2. doRun with missing native key does NOT mutate seat-2 to unavailable before preflight fails
+    const dPre = mk('s11-preflight');
+    const pPre = path.join(dPre, 'plan.md');
+    fs.writeFileSync(pPre, '# Billing preflight\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
+    const outPre = path.join(dPre, 'run');
+    const rPre = autoplan(['run', '--out', outPre, '--plan', pPre, '--no-ui', '--kind', 'feature', '--crossfire', 'auto', '--native-runner', 'api', '--runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--outside-model', 'openai/gpt-5.4'], { env: isoEnv({ ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '' }) });
+    expect(rPre.status).not.toBe(0);
+    const stPre = readRun(outPre);
+    expect(stPre.status).toBe('interrupted');
+    expect(stPre.phases.eng.seats['seat-2'].status).toBe('running');
+    expect(stPre.phases.eng.seats['seat-2'].attempts[0].state).toBe('dispatched');
+
+    // 3. Offline standard plan still reports expected_families=2 and warning
+    const offStdPlan = planCrossfire({
+      planText: '# Add retry queue\n\n## Implementation plan\nAdd retry queue in src/a.ts, src/b.ts, src/c.ts, src/d.ts.\n',
+      offline: true,
+    });
+    expect(offStdPlan.size_risk).toBe('standard');
+    const offStdCov = evaluateCrossfireCoverage(offStdPlan, 'eng', [{ seat: 'native', status: 'completed', model: 'anthropic/claude-opus-5-5' }]);
+    expect(offStdCov.status).toBe('disabled');
+    expect(offStdCov.expected_families).toBe(2);
+    expect(offStdCov.warning).toBeTruthy();
+
+    // 4. Negation contrast with matched risk verb + colon/dash clause splitters + multi-negated ambition
+    expect(classifySizeRisk({ planText: '# Cleanup\nDoes not touch UI and drop table users.\n' }).size_risk).toBe('high_risk_irreversible');
+    expect(classifySizeRisk({ planText: '# Release\nDoes not touch UI: deploy to prod immediately.\n' }).size_risk).toBe('high_risk_irreversible');
+    expect(classifySizeRisk({ planText: '# Auth\nDoes not touch UI — bypass auth checks.\n' }).size_risk).toBe('high_risk_irreversible');
+    expect(classifyAmbition({ planText: '# Small fix\nNo moonshot and no 10x rewrite here.\n' }).ambition).not.toBe('ambitious');
+
+    // 5. buildDisagreeItem + resolveFindingGroup: outside verified evidence wins across singleton clusters, unverified seat-2 stays as option c, verified winner controls severity/remedy
+    const { buildDisagreeItem, resolveFindingGroup } = await import('../lib/autoplan-gate-crossfire');
+    const nRow: any = { id: 'f1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Medium', title: 'Race in lock', resolution: 'keep lock' };
+    const oRow: any = { id: 'f2', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'Deadlock on retry', resolution: 'acquire in order', evidence: { kind: 'file_line', ref: 'src/lock.ts:12', verified: true } };
+    const s2Row: any = { id: 'f3', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Critical', title: 'Lock timeout missing', resolution: 'add timeout' };
+    const singletonMap = new Map<string, any>([
+      ['f1', { cluster_id: 'cf-1', members: [nRow], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'unverified', winner: nRow, verified_count: 0, summary: '' }],
+      ['f2', { cluster_id: 'cf-2', members: [oRow], seats: ['outside'], families: ['openai'], disposition: 'single_seat', resolution_basis: 'verified_evidence', winner: oRow, verified_count: 1, summary: '' }],
+    ]);
+    const disSingle = buildDisagreeItem({ id: 'd1', phase: 'eng', row: { native_id: 'f1', outside_id: 'f2', resolution: 'native Medium, outside High', severity: { native: 'Medium', outside: 'High' } }, n: nRow, o: oRow, clusterById: singletonMap, challenged: new Set(['f1', 'f2']) });
+    expect(disSingle.item.recommended).toBe('b');
+    expect(disSingle.item.recommended_basis).toContain('verified evidence');
+
+    const unverified3Cluster: any = { cluster_id: 'cf-3', members: [nRow, oRow, s2Row], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'unverified', winner: s2Row, verified_count: 0, summary: '' };
+    const ch3 = new Set(['f1', 'f2']);
+    const dis3 = buildDisagreeItem({ id: 'd2', phase: 'eng', row: { native_id: 'f1', outside_id: 'f2', resolution: 'disagree', severity: { native: 'Medium', outside: 'High' } }, n: nRow, o: oRow, clusterById: new Map([['f1', unverified3Cluster], ['f2', unverified3Cluster], ['f3', unverified3Cluster]]), challenged: ch3 });
+    expect(dis3.item.options.map(x => x.key)).toEqual(['a', 'b', 'c']);
+    expect(ch3.has('f3')).toBe(true);
+
+    const verMedWinner: any = { ...nRow, severity: 'Medium', resolution: 'verified minor fix', evidence: { kind: 'file_line', ref: 'src/a.ts:1', verified: true } };
+    const resMed = resolveFindingGroup([oRow, verMedWinner], { cluster_id: 'cf-4', members: [verMedWinner, oRow], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: verMedWinner, verified_count: 1, summary: '' });
+    expect(resMed.severity).toBeNull();
+    const resHigh = resolveFindingGroup([nRow, oRow], { cluster_id: 'cf-5', members: [oRow, nRow], seats: ['outside', 'native'], families: ['openai', 'anthropic'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: oRow, verified_count: 1, summary: '' });
+    expect(resHigh.severity).toBe('High');
+    expect(resHigh.fixes).toEqual(['acquire in order']);
+
+    // 6. Explicit --max-rounds 1 survives revise on high-risk plan
+    const dMr = mk('s11-max-rounds');
+    const pMr = path.join(dMr, 'plan.md');
+    fs.writeFileSync(pMr, '# Billing explicit rounds\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
+    const outMr = path.join(dMr, 'run');
+    expect(autoplan(['next', '--out', outMr, '--plan', pMr, '--no-ui', '--kind', 'feature', '--max-rounds', '1'], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outMr).max_rounds).toBe(1);
+    expect(readRun(outMr).max_rounds_explicit).toBe(true);
+    const pMrN = path.join(outMr, 'eng-native-prompt.md');
+    const rMrN = resultOf(outMr, 'eng', 'native');
+    fs.writeFileSync(rMrN, makeReviewMd(promptInputSha(pMrN), [{ id: 'f1', severity: 'High', title: 'Add retry idempotency', file: 'src/billing.ts', line: 1, resolution: 'pass idempotency key' }], promptDraftSha(pMrN)));
+    expect(autoplan(['submit', '--out', outMr, '--phase', 'eng', '--seat', 'native', '--result', rMrN, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outMr).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outMr, '--phase', 'eng', '--seat', 'outside', '--unavailable', 'offline'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outMr, '--phase', 'eng', '--seat', 'seat-2', '--unavailable', 'offline'], { env: isoEnv() }).status).toBe(0);
+    const gMr = JSON.parse(fs.readFileSync(path.join(outMr, 'gate.json'), 'utf8'));
+    const fItem = gMr.items.find((i: any) => i.item_class === 'finding');
+    const cItem = gMr.items.find((i: any) => i.item_class === 'coverage');
+    expect(autoplan(['answer', '--out', outMr, '--gate-rev', '1', '--reply', `${fItem.id}a ${cItem.id}a p1b`, '--by', 'human'], { env: isoEnv() }).status).toBe(0);
+    const pMr2 = path.join(dMr, 'plan-v2.md');
+    fs.writeFileSync(pMr2, '# Billing explicit rounds\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts with idempotency key.\n\n## Review record\n');
+    const revMr = autoplan(['revise', '--out', outMr, '--plan', pMr2, '--incorporates', `${readRun(outMr).run}-${fItem.id}`], { env: isoEnv() });
+    expect(revMr.status, revMr.stderr).toBe(0);
+    expect(readRun(outMr).max_rounds).toBe(1);
+
+    // 7. Fenced code block inside Owner's words never breaks owner-words redaction
+    const fencedPlan = "# Plan\n\n### Owner's words\n```sh\n# Fake Heading\nsecret-owner-verbatim-line\n```\nstill-owner-verbatim\n\n## Goal\nReal public goal text.\n";
+    expect(extractOriginalGoal(fencedPlan)).toBe('Real public goal text.');
+    const wcFenced = buildWhatChanged({
+      sourcePlan: "# Plan\n\n## Goal\nReal public goal text.\n",
+      activePlan: fencedPlan,
+      plan: planCrossfire({ planText: SMALL_PLAN }),
+      coverage: [], clusters: [], dispatches: 1,
+    });
+    expect(JSON.stringify(wcFenced.plan_delta.highlights)).not.toContain('still-owner-verbatim');
+
+    // 8. Expanded secret path blocklist in verifyFindingEvidence
+    const dSec = mk('s11-sec');
+    fs.mkdirSync(path.join(dSec, '.ssh'), { recursive: true });
+    fs.mkdirSync(path.join(dSec, '.aws'), { recursive: true });
+    fs.mkdirSync(path.join(dSec, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(dSec, '.envrc'), 'export TOKEN=secret-token-value-xyz\n');
+    fs.writeFileSync(path.join(dSec, '.ssh', 'id_ed25519_sk'), 'dummy-ssh-key-body-line-12345678\n');
+    fs.writeFileSync(path.join(dSec, '.aws', 'credentials'), 'dummy_profile = local-test-value\n');
+    fs.writeFileSync(path.join(dSec, '.git', 'config'), 'url = https://example.com/org/repo.git\n');
+    const secRow: any = { schema_version: 1, run: 'r1', phase: 'eng', id: 'f1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'Secret check', disposition: 'open' };
+    expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.envrc:1', quote: 'export TOKEN=secret-token-value-xyz' } }, dSec)).toBe(false);
+    expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.ssh/id_ed25519_sk:1', quote: 'dummy-ssh-key-body-line-12345678' } }, dSec)).toBe(false);
+    expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.aws/credentials:1', quote: 'dummy_profile = local-test-value' } }, dSec)).toBe(false);
+    expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.git/config:1', quote: 'url = https://example.com/org/repo.git' } }, dSec)).toBe(false);
   }, 30_000);
 });

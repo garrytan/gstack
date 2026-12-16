@@ -167,22 +167,18 @@ export function parseAmbitionLevel(raw: string | undefined): AmbitionLevel | nul
 }
 
 const OWNER_WORDS_HEADING_RE = /^owner['’]?s?\s+words$/i;
-const parseHeading = (line: string): { level: number; title: string } | null => {
-  const m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line.trim());
-  return m ? { level: m[1]!.length, title: m[2]!.trim() } : null;
-};
+const parseHeading = (line: string): { level: number; title: string } | null => { const m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line.trim()); return m ? { level: m[1]!.length, title: m[2]!.trim() } : null; };
+const nextFence = (line: string, cur: string | null): string | null => { const m = /^\s*(`{3,}|~{3,})/.exec(line); if (!m) return cur; const f = m[1]!; return cur ? (f[0] === cur[0] && f.length >= cur.length && line.trim().slice(f.length).trim() === '' ? null : cur) : f; };
 const capLines = (text: string, max = 1200): string => {
   const out: string[] = []; let len = 0;
-  for (const line of text.split('\n')) {
-    if (len + line.length + (out.length ? 1 : 0) > max) break;
-    out.push(line); len += line.length + (out.length > 1 ? 1 : 0);
-  }
+  for (const line of text.split('\n')) { if (len + line.length + (out.length ? 1 : 0) > max) break; out.push(line); len += line.length + (out.length > 1 ? 1 : 0); }
   return out.join('\n').trim();
 };
 function stripOwnerWordsSections(planText: string): string {
-  const out: string[] = []; let ownerDepth: number | null = null;
+  const out: string[] = []; let ownerDepth: number | null = null; let fence: string | null = null;
   for (const raw of planText.split('\n')) {
-    const h = parseHeading(raw);
+    const prevFence = fence; fence = nextFence(raw, fence);
+    const h = !prevFence && !fence ? parseHeading(raw) : null;
     if (h) {
       if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null;
       if (ownerDepth === null && OWNER_WORDS_HEADING_RE.test(h.title)) { ownerDepth = h.level; continue; }
@@ -215,7 +211,7 @@ interface RiskRule { category: string; id: string; re: RegExp }
 const RISK_RULES: readonly RiskRule[] = [
   { category: 'data_loss', id: 'drop_or_truncate', re: /\b(?:drop\s+(?:table|column|index|database|schema)|truncate\s+table|delete\s+from|delete(?:User|Account|Record|Table|Rows)|rmSync|unlinkSync|destructive\s+migration|irreversible\s+(?:delete|drop|migration|change)|wipe\s+(?:data|db|database|table)|rm\s+-rf|force[- ]delete|purge\s+(?:records|rows|users|data))\b/i },
   { category: 'data_loss', id: 'schema_data_loss', re: /\b(?:data\s+loss|backfill\s+in\s+place|alter\s+table\b[^.\n]{0,40}\bdrop|migration\b[^.\n]{0,40}\b(?:drop|delete|irreversible|destructive))\b/i },
-  { category: 'security_auth', id: 'auth_or_access', re: /\b(?:auth(?:entication|orization)?\s+(?:bypass|middleware|check|flow|token|policy)|skipAuth|bypassAuth|disableAuth|oauth|jwt|rbac|acl|session\s+cookie|csrf|xss|sql\s+injection|sandbox\s+escape|privilege\s+escalation|permission\s+check|verify(?:Token|Signature|Auth)|access\s+control|row[- ]level\s+security|rls\s+policy)\b/i },
+  { category: 'security_auth', id: 'auth_or_access', re: /\b(?:auth(?:entication|orization)?\s+(?:bypass|middleware|checks?|flow|token|policy)|(?:bypass|skip|disable)\s+auth(?:entication|orization)?|skipAuth|bypassAuth|disableAuth|oauth|jwt|rbac|acl|session\s+cookie|csrf|xss|sql\s+injection|sandbox\s+escape|privilege\s+escalation|permission\s+checks?|verify(?:Token|Signature|Auth)|access\s+control|row[- ]level\s+security|rls\s+policy)\b/i },
   { category: 'security_auth', id: 'secrets_or_crypto', re: /\b(?:api[- ]?key|secret\s+key|private\s+key|credential|password\s+hash|encrypt(?:ion)?|decrypt|signing\s+key|kms|vault|redact(?:ion)?\s+bypass|secret\s+leak)\b/i },
   { category: 'privacy_pii', id: 'pii_or_privacy', re: /\b(?:pii|personal\s+data|gdpr|ccpa|hipaa|user\.email|social_security|ssn|user\s+privacy|telemetry\s+egress|export\s+user\s+data|third[- ]party\s+data\s+share|data\s+retention\s+delete|consent\s+bypass)\b/i },
   { category: 'billing_money', id: 'billing_or_payment', re: /\b(?:billing|stripe(?:\.[a-z]+)?|charge\s+customer|payment\s+(?:intent|method|charge|flow)|invoice|refund|payout|subscription\s+(?:cancel|charge|tier)|ledger\s+transfer|credit\s+card|wire\s+transfer)\b/i },
@@ -229,19 +225,19 @@ const COMMA_BOUNDED_EXCL_RE = /\b(?:without\s+(?:touching|modifying|changing|aff
 const AMBITION_NEG_RE = /\b(?:no|not|never|zero|non-|avoid(?:s|ing)?|without|do\s+not|don['’]t|doesn['’]t|does\s+not)\s+(?:[a-z0-9_./-]+\s+){0,5}$/i;
 const NO_CHANGE_BEFORE_RE = /\b(?:no|zero)\s+(?:[a-z0-9_./-]+\s+){0,2}$/i;
 const NO_CHANGE_AFTER_RE = /^\s+(?:[a-z0-9_./-]+\s+){0,2}(?:changes?|edits?|modifications?|updates?|impact|touching)\b/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:add|create|update|change|run|call|write|delete|drop|remove|export|rotate|migrate|ship|build|implement|enable|send|charge|bill|touch|edit|fix|refactor)(?:s|es|ed|ing)?)\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:add|create|update|change|run|call|write|delete|drop|remove|export|rotate|migrate|ship|build|implement|enable|send|charge|touch|edit|fix|refactor|deploy|bypass|disable|wipe|purge|leak|revoke|grant)(?:s|es|ed|ing)?|bill(?:s|ed)?)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
 function isNegatedMatch(text: string, index: number, matchLen = 0, localNegation = false): boolean {
   const before = text.slice(Math.max(0, index - 100), index);
-  const clause = before.split(/(?:[;!?\n]|\.(?=\s|$))/).at(-1) ?? before;
-  if (localNegation) { const am = AMBITION_NEG_RE.exec(clause); if (am && !/\b(?:but|however|except|though|although|yet|instead|and)\b/i.test(am[0])) return true; }
+  const clause = before.split(/(?:[;!?:—–\n]|\.(?=\s|$))/).at(-1) ?? before;
+  if (localNegation) { const seg = clause.split(/\b(?:but|however|except|though|although|yet|instead|and)\b/i).at(-1) ?? clause; if (AMBITION_NEG_RE.test(seg)) return true; }
   if (NO_CHANGE_BEFORE_RE.test(clause) && NO_CHANGE_AFTER_RE.test(text.slice(index + matchLen, index + matchLen + 45))) return true;
   const neg = SCOPE_EXCLUSION_RE.exec(clause);
   if (!neg) return false;
   const tail = clause.slice(neg.index + neg[0].length);
   if (COMMA_BOUNDED_EXCL_RE.test(neg[0]) && tail.includes(',')) return false;
-  return !CLAUSE_CONTRAST_RE.test(tail);
+  return !CLAUSE_CONTRAST_RE.test(tail + text.slice(index, index + matchLen));
 }
 
 function hasUnnegatedMatch(text: string, re: RegExp, localNegation = false): boolean {
@@ -514,7 +510,7 @@ export function evaluateCrossfireCoverage(
 
   const families = [...new Set(completed.map(s => modelFamily(s.model)).filter((f): f is ModelFamily => f !== 'unknown'))];
   const explicitTarget = plan.mode === '1' || plan.mode === '2' || plan.mode === '3' ? Number(plan.mode) : undefined;
-  const riskBaseline = plan.size_risk === 'high_risk_irreversible' ? 3 : plan.planned_seats;
+  const riskBaseline = plan.size_risk === 'high_risk_irreversible' ? 3 : plan.size_risk === 'small_reversible' ? 1 : Math.max(2, plan.planned_seats);
   const baseExpected = explicitTarget !== undefined
     ? (plan.size_risk === 'high_risk_irreversible' ? Math.max(explicitTarget, 3) : explicitTarget)
     : riskBaseline;
@@ -610,7 +606,7 @@ export function crossfirePromptBlock(plan: CrossfirePlan, seat: SeatId, totalSea
 // ---------------------------------------------------------------------------
 // 5. Verified-Evidence Check & N-Seat Union-Find Reconciliation
 // ---------------------------------------------------------------------------
-const SECRET_PATH_RE = /(?:^|\/)(?:(?:\.env(?:\..+)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx))$|[^/]*(?:secret|credential|private[_-]?key)[^/]*(?:\/|$))/i;
+const SECRET_PATH_RE = /(?:^|\/)(?:(?:\.envrc|\.env(?:[._-].+)?|\.npmrc|\.netrc|_netrc|\.pypirc|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx|p8|jks|keystore))$|(?:\.ssh|\.aws|\.git\/config)(?:\/|$)|[^/]*(?:secret|credential|private[_-]?key)[^/]*(?:\/|$))/i;
 const isSecretPath = (p: string) => SECRET_PATH_RE.test(p.replace(/\\/g, '/'));
 
 function safeRealpathInside(cwd: string, relFile: string): { abs: string; rel: string } | null {
@@ -740,9 +736,10 @@ export function buildWhatChanged(opts: {
   const stat = diffStat(ops);
   const changedSections = new Set<string>();
   const highlights: string[] = [];
-  let currentHeading = '(preamble)'; let ownerDepth: number | null = null;
+  let currentHeading = '(preamble)'; let ownerDepth: number | null = null; let fence: string | null = null;
   for (const op of ops) {
-    const h = parseHeading(op.text);
+    const prevFence = fence; if (op.op !== '-') fence = nextFence(op.text, fence);
+    const h = !prevFence && !(op.op !== '-' ? fence : prevFence) ? parseHeading(op.text) : null;
     if (h) {
       currentHeading = h.title;
       if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null;

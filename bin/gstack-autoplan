@@ -532,16 +532,17 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
     });
     const offlineNow = isOffline(process.env);
     const launchable: typeof openSeats = [];
+    const deferredUnavailable: Array<{ voice: Voice; detail: string; reason: string }> = [];
     for (const s of openSeats) {
       if (s.voice !== 'native' && offlineNow) {
-        withRunLock(out, () => markSeatOutcome(out, phase as Phase, s.voice, 'unavailable', 'GSTACK_OFFLINE=1 disables external Crossfire seats', 'offline'));
+        deferredUnavailable.push({ voice: s.voice, detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats', reason: 'offline' });
       } else if (s.voice === 'seat-2' && !seat2Model) {
-        withRunLock(out, () => markSeatOutcome(out, phase as Phase, 'seat-2', 'unavailable', 'roster_capped: no 3rd model family configured (--seat2-model unset)', 'roster_capped'));
+        deferredUnavailable.push({ voice: 'seat-2', detail: 'roster_capped: no 3rd model family configured (--seat2-model unset)', reason: 'roster_capped' });
       } else launchable.push(s);
     }
     const remaining = deadlineAt ? deadlineAt - Date.now() : apiTimeoutMs(maxTokens);
     if (remaining <= 0) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); process.stdout.write(resultLineFor('interrupted', out) + '\n'); return EXIT.fail; }
-    // Preflight native runner before dispatching parallel seats so a missing native key bills zero calls.
+    // Preflight native runner before dispatching parallel seats or mutating seat state so a missing native key bills zero calls.
     if (launchable.some(s => s.voice === 'native')) {
       const natAvail = createRunner(nativeRunner).available({ model: nativeModel });
       if (!natAvail.ok) {
@@ -551,10 +552,13 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
         return EXIT.fail;
       }
     }
-    // Pre-fit all reservations sequentially before launching any parallel call so a spend-cap failure launches zero live seats.
+    // Pre-fit all reservations sequentially before mutating unavailable peers or launching live seats.
     for (const { voice, open } of launchable) {
       const cost = price(voice, open.prompt);
       if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
+    }
+    for (const u of deferredUnavailable) {
+      withRunLock(out, () => markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd()));
     }
     const runOne = async ({ voice, open }: typeof launchable[number]) => {
       const runnerId: RunnerId = voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner;
@@ -579,7 +583,7 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       const { voice, open } = launchable[i]!;
       if (item.status === 'rejected') {
         if (voice === 'native') fatalError ??= item.reason;
-        else withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `runner threw: ${item.reason instanceof Error ? item.reason.message : String(item.reason)}`));
+        else withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `runner threw: ${item.reason instanceof Error ? item.reason.message : String(item.reason)}`, undefined, process.cwd()));
         continue;
       }
       const { res } = item.value;
@@ -587,7 +591,7 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       const retire = () => { if (NOT_SENT.has(res.reason ?? '')) markSent(out, phase as Phase, voice, open.attempt, false); else retireAttempt(out, phase as Phase, voice, open.attempt, usdOf(voice, res.usage) ?? 'unknown'); };
       if (res.status === 'cancelled') { withRunLock(out, () => { retire(); }); interrupted = true; continue; }
       if (res.status !== 'completed' && res.status !== 'unverified') {
-        if (voice !== 'native') { withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`)); continue; }
+        if (voice !== 'native') { withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`, undefined, process.cwd())); continue; }
         process.stderr.write(`gstack-autoplan run: native voice ${res.status}${res.reason ? `: ${res.reason}` : ''}${res.detail ? `: ${res.detail}` : ''}\n`);
         withRunLock(out, () => { retire(); });
         interrupted = true;
@@ -600,7 +604,7 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
         if (typeof bound !== 'number') emit(true, [], bound.payload);
       } catch (e) {
         if (voice === 'native' || !(e instanceof RunError)) { withRunLock(out, () => { retire(); }); fatalError ??= e; continue; }
-        withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} result refused: ${e.code}`));
+        withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} result refused: ${e.code}`, undefined, process.cwd()));
       }
     }
     if (fatalError !== undefined) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); throw fatalError; }

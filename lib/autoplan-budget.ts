@@ -151,6 +151,7 @@ export function changeBudget(state: RunState, o: BudgetChange): string[] {
     change.max_rounds = { from: state.max_rounds ?? null, to: o.maxRounds };
     parts.push(`max_rounds=${state.max_rounds ?? 'none'}->${o.maxRounds}`);
     state.max_rounds = o.maxRounds;
+    state.max_rounds_explicit = true;
   }
   journal(state.out, change);
   const lines = [`BUDGET: ${parts.join(' ')} by=${o.by}`];

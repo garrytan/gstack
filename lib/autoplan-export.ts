@@ -79,7 +79,7 @@ export function aggregateFindings(state: RunState): FindingRow[] {
     if (ps.deferred) continue;
     for (const g of carriedFindings(state, phase, allPhaseRows(state, phase))) {
       const native = g.rows.find(r => r.voice === 'native');
-      out.push(...g.rows.map(row => ({ ...row, native_counterpart: row.voice === 'outside' && native ? native.id : null })));
+      out.push(...g.rows.map(row => ({ ...row, native_counterpart: row.voice !== 'native' && native ? native.id : null })));
     }
   }
   return out;

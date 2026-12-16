@@ -74,7 +74,7 @@ export interface RunState extends RunManifest {
   plan_revision?: number; amendments?: Amendment[];
   plan_reality?: { plan_sha256: string; checker: string; verdict: string; line: string };
   /** Review rounds per phase (null: uncapped); round_grants are the owner's per-phase raises at the gate. */
-  max_rounds?: number | null; round_grants?: Record<string, number>;
+  max_rounds?: number | null; max_rounds_explicit?: boolean; round_grants?: Record<string, number>;
   stop?: RunStop; stops?: RunStop[]; capped_deltas?: CappedDelta[];
   /** Written by export from attempts.jsonl; est_input_tokens is dispatched prompt bytes / 4, a relative estimate only. Absent on older runs. */
   dispatches?: DispatchCounts; est_input_tokens?: number;
