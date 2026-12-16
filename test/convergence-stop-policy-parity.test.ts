@@ -2250,8 +2250,13 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(JSON.parse(fs.readFileSync(hydClr.summary!.file, "utf8")).external_prior_stop_locked).toBeUndefined();
 
     const fxRoLt = makeParityRepo("feat/t27-ro-lt-cap");
-    const roLtGate = branchRounds.evaluateDispatchGate(fxRoLt.repoDir, fxRoLt.env, { base: "main", kind: "plan", nextStep: "full", readOnly: true });
-    expect(roLtGate?.allowed).toBe(false);
+    const lt1 = fxRoLt.commitFile("lt.ts", "export const lt = 1;\n", "lt1");
+    const ltBody = ["## Summary", "", "Bare stop on <cap.", "", "```gstack-receipt-runs", JSON.stringify({ head: lt1.head, tree: lt1.tree, run: "run-lt", at: p1Iso, mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }), "```"].join("\n");
+    const ltAuth = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "ro", "--words", "approve ro lt1", "--by", "Maintainer", "--scope", "read_only_review " + lt1.head, "--outcome", "approved"], { cwd: fxRoLt.repoDir, env: fxRoLt.env, encoding: "utf8", timeout: 30_000 });
+    expect(ltAuth.status, String(ltAuth.stderr)).toBe(0);
+    const roLtGate = branchRounds.evaluateDispatchGate(fxRoLt.repoDir, fxRoLt.env, { base: "main", kind: "plan", nextStep: "full", readOnly: true, prBody: ltBody });
+    expect(roLtGate?.allowed).toBe(true);
+    expect(roLtGate?.mode).toBe("read-only-verify");
 
     // 10. cmdStop canonical machine reason -> NOT explicit_human_stop; auto-inherited manifest path scrubbed on public repo; real cmdCarry CLI exits 3 on permanent stop
     const fxCmd = makeParityRepo("feat/t27-cmdstop-and-carry-cli");

@@ -494,14 +494,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       const inspected = inspectDispatchRound(r);
       if (inspected.state === 'cancelled_zero_readers') continue;
       if (inspected.state === 'incomplete_retryable' && canRetryIncompleteRound(r, rev)) { retryable.push(r); continue; }
-      if (inspected.state === 'completed' && r.status === 'in_progress' && inspected.judgedClean) {
-        r.status = 'clean';
-        if (!r.completed_at) {
-          let endMs = Date.parse(r.started_at);
-          try { if (r.ledger && fs.existsSync(r.ledger)) endMs = Math.max(Number.isFinite(endMs) ? endMs : 0, fs.statSync(r.ledger).mtimeMs); } catch {}
-          r.completed_at = Number.isFinite(endMs) && endMs > 0 ? new Date(endMs).toISOString() : r.started_at;
-        }
-      }
+      if (inspected.state === 'completed' && r.status === 'in_progress' && inspected.judgedClean) r.status = 'clean';
     }
     records.push(r);
   }
@@ -1339,7 +1332,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
-  const authorizedReadOnlyHead = opts.readOnly === true && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+  const authorizedReadOnlyHead = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
   const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyHead);
   const localPermanentStopLocked = ledger.stops.some(s => (authorizedReadOnlyHead ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, ledger.stops, summary.records)) && !isSupersededCapRefusal(s, rev, summary));
   if (externalStopLocked || localPermanentStopLocked) {
@@ -1361,7 +1354,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     || ledger.stops.some(s => s.head === rev.head && s.tree === rev.tree && !isSupForRetry(s));
   const retryBlockerBlocked = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && !isSupForRetry(s) && s.unresolved_blockers.some(b => b && b !== '?::'));
-  if (!opts.readOnly && failedSameRev && !finalizedHere && !retryBlockerBlocked && (opts.kind === 'pass' || opts.kind === 'plan')) {
+  if (failedSameRev && !finalizedHere && !retryBlockerBlocked && (opts.kind === 'pass' || opts.kind === 'plan')) {
     if (retryIsConv) {
       const effectiveRound = Math.max(summary.rounds, failedSameRev.convergence_round ?? LEGACY_FIXED_ROUND_CAP + 1);
       const guard = checkActiveConvergenceGuard(cwd, env, {
@@ -1387,7 +1380,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
     }
   }
-  if (!opts.readOnly && summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
 
   const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const hasUnlocatedAtHead = summary.records.some(r => r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
