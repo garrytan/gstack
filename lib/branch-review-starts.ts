@@ -576,7 +576,7 @@ export function isSupersededCapRefusal(
   state: {
     rounds: number;
     cap: number;
-    records: readonly { source: string; voices_only?: true; read_only?: true; pass_id?: string; status?: string; completed_at?: string; head: string; tree: string; wtree?: string; unlocated_blocking?: true; ruled_certifiable?: true; blocking_open?: readonly string[]; started_at: string }[];
+    records: readonly { source: string; voices_only?: true; read_only?: true; read_only_revoked?: true; pass_id?: string; status?: string; completed_at?: string; head: string; tree: string; wtree?: string; unlocated_blocking?: true; ruled_certifiable?: true; blocking_open?: readonly string[]; started_at: string }[];
   },
 ): boolean {
   if (stop.source !== 'cap-refusal' || stop.unresolved_blockers.includes('?::') || stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
@@ -590,6 +590,7 @@ export function isSupersededCapRefusal(
     const startMs = Date.parse(r.started_at);
     if (!Number.isFinite(startMs) || startMs <= stopMs) return false;
     if (r.read_only) {
+      if (r.read_only_revoked) return false;
       if (!r.completed_at || !(Date.parse(r.completed_at) > stopMs)) return false;
       if (r.unlocated_blocking || (r.wtree && r.wtree !== r.tree)) return false;
       const hasRealOpen = !!r.blocking_open?.some(b => b && b !== '?::');
