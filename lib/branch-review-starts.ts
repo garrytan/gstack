@@ -850,6 +850,8 @@ export function combineHostedPrBodies(bodies: readonly string[]): string {
     mergedRuns.push(run);
   };
   for (const r of receiptRuns(primary)) pushRun(r);
+  const primaryEx = extractReceipt(primary);
+  if (primaryEx.found && primaryEx.receipt) pushRun(receiptRun(primaryEx.receipt));
   const primaryCount = mergedRuns.length;
   for (const body of nonEmpty.slice(1)) {
     for (const r of receiptRuns(body)) pushRun(r);
@@ -933,6 +935,7 @@ export function discoverOpenPrHistory(
         const num = typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0 ? rec.number : null;
         if (num === null) continue;
         const st = typeof rec.state === 'string' ? rec.state.trim().toUpperCase() : 'OPEN';
+        if (st === 'MERGED') continue;
         const b = typeof rec.body === 'string' ? rec.body : undefined;
         entries.push({ number: num, state: st, body: b });
       }
@@ -955,22 +958,41 @@ export function discoverOpenPrHistory(
     return b.number - a.number;
   });
 
+  const baseRef = spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${base}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
+    ? `origin/${base}`
+    : (spawnSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? base : null);
+  const isHistoricalClosedBody = (body: string): boolean => {
+    if (!baseRef) return false;
+    const heads: string[] = [];
+    for (const r of receiptRuns(body)) if (typeof r.head === 'string' && /^[0-9a-f]{40,64}$/i.test(r.head)) heads.push(r.head.toLowerCase());
+    const ex = extractReceipt(body);
+    if (ex.found && ex.receipt && typeof ex.receipt.head === 'string' && /^[0-9a-f]{40,64}$/i.test(ex.receipt.head)) heads.push(ex.receipt.head.toLowerCase());
+    if (heads.length === 0) return false;
+    let existingHeads = 0;
+    for (const h of heads) {
+      if (spawnSync('git', ['cat-file', '-e', `${h}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status !== 0) continue;
+      existingHeads += 1;
+      if (spawnSync('git', ['merge-base', '--is-ancestor', h, baseRef], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status !== 0) return false;
+    }
+    return existingHeads > 0;
+  };
   const bodies: string[] = [];
   for (const e of entries) {
-    if (e.body !== undefined) {
-      if (e.body.trim()) bodies.push(e.body);
-      continue;
+    let bodyText = e.body;
+    if (bodyText === undefined) {
+      const view = ghSpawnSync(['pr', 'view', String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
+      if (view.status !== 0) {
+        return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `gh pr view ${e.number} failed` };
+      }
+      try {
+        bodyText = String(JSON.parse(view.stdout ?? '').body ?? '');
+      } catch {
+        return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `malformed gh pr view ${e.number} JSON` };
+      }
     }
-    const view = ghSpawnSync(['pr', 'view', String(e.number), '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv });
-    if (view.status !== 0) {
-      return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `gh pr view ${e.number} failed` };
-    }
-    try {
-      const b = String(JSON.parse(view.stdout ?? '').body ?? '');
-      if (b.trim()) bodies.push(b);
-    } catch {
-      return { priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0, prNumber: entries[0]!.number, hasStopLock: false, hostedError: `malformed gh pr view ${e.number} JSON` };
-    }
+    if (!bodyText.trim()) continue;
+    if (e.state === 'CLOSED' && isHistoricalClosedBody(bodyText)) continue;
+    bodies.push(bodyText);
   }
 
   const primaryPrNum = entries[0]!.number;

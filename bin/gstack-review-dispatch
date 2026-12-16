@@ -116,8 +116,9 @@ function hydrateOrRefuse(
     process.stderr.write(`gstack-review-dispatch ${cmd}: PR_HISTORY_PERSIST_FAILED (${hydrated.persistError})\n`);
     return null;
   }
-  if (hydrated.hosted?.hostedError && hydrated.summary && hydrated.summary.rounds < hydrated.summary.cap) {
-    const line = `PR_HISTORY_UNAVAILABLE: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} (hosted PR history check failed: ${hydrated.hosted.hostedError})`;
+  if (hydrated.hosted?.hostedError && hydrated.summary) {
+    const prefix = hydrated.summary.rounds >= hydrated.summary.cap ? 'PR_ROUND_CAP' : 'PR_HISTORY_UNAVAILABLE';
+    const line = `${prefix}: branch=${hydrated.summary.branch} rounds=${hydrated.summary.rounds}/${hydrated.summary.cap} (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${hydrated.hosted.hostedError})`;
     emitShadowTelemetrySafe(root, 'stop', { nextStep: null, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(hydrated.summary), hosted: hydrated.hosted });
     process.stdout.write(`${line}\n`);
     process.stderr.write(`gstack-review-dispatch ${cmd}: ${line}\n`);
@@ -254,11 +255,15 @@ function render(): number {
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
-  let renderPrior: { priorRounds?: number; priorFull?: number } = {};
+  let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
   if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!flag('--base')) || (!!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null))) {
     const hydrated = hydrateOrRefuse('render', renderRoot, resolveBaseBranch(renderRoot, flag('--base')));
     if (!hydrated) return EXIT.refused;
-    if (hydrated.priorRounds > 0 || hydrated.priorFull > 0) renderPrior = { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull };
+    renderPrior = {
+      ...(hydrated.priorRounds > 0 || hydrated.priorFull > 0 ? { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull } : {}),
+      ...(hydrated.summary ? { summary: hydrated.summary } : {}),
+      ...(hydrated.hosted ? { hosted: hydrated.hosted, prBody: hydrated.hosted.prBody } : {}),
+    };
   }
   const ledgerFlag = flag('--ledger');
   const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
@@ -825,7 +830,7 @@ function passStep(cmd: string): number {
     if (!isAudit && !hydratedStage) return EXIT.refused;
     const stageGate = evaluateDispatchGate(stageRoot, process.env, {
       kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: m.base,
-      ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined } : {}),
+      ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined, hosted: hydratedStage.hosted, prBody: hydratedStage.hosted?.prBody } : {}),
     });
     if (stageGate && !stageGate.allowed) {
       if (!shouldSkipCapRefusalRecord(stageGate)) {
@@ -965,6 +970,8 @@ function resumeStage(): number {
     priorRounds: hydrated.priorRounds,
     priorFull: hydrated.priorFull,
     summary: hydrated.summary ?? undefined,
+    hosted: hydrated.hosted,
+    prBody: hydrated.hosted?.prBody,
   });
   if (resumeGate && !resumeGate.allowed) {
     if (!shouldSkipCapRefusalRecord(resumeGate)) {

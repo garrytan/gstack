@@ -287,6 +287,7 @@ export interface ShadowBranchStop {
   reason: string;
   unresolved_blockers: string[];
   source: "stop" | "cap-refusal";
+  reversible_opt_out?: true;
 }
 
 export interface ShadowBranchLedger {

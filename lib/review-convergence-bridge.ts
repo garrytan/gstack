@@ -90,23 +90,33 @@ export interface ActiveConvergenceGuardResult {
   reason?: string;
 }
 
-function readConfigKey(key: string, env: Env): string | null {
+function readConfigKey(key: string, env: Env): { ok: true; value: string | null } | { ok: false; error: string } {
+  const cfgPath = path.join(resolveStateRoot(env), "config.yaml");
+  let st: fs.Stats;
   try {
-    const cfgPath = path.join(resolveStateRoot(env), "config.yaml");
-    const st = fs.lstatSync(cfgPath);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) return null;
-    const raw = fs.readFileSync(cfgPath, "utf8");
-    const prefix = `${key}:`;
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith(prefix)) continue;
-      const val = trimmed.slice(prefix.length).replace(/#.*$/, "").trim().replace(/^["']|["']$/g, "");
-      if (val) return val;
-    }
-  } catch {
-    // Missing or unreadable config falls back to default
+    st = fs.lstatSync(cfgPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return { ok: true, value: null };
+    return { ok: false, error: "config_unreadable" };
   }
-  return null;
+  if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) {
+    return { ok: false, error: "config_symlink_or_oversize" };
+  }
+  let raw = "";
+  try {
+    raw = fs.readFileSync(cfgPath, "utf8");
+  } catch {
+    return { ok: false, error: "config_unreadable" };
+  }
+  const prefix = `${key}:`;
+  let lastVal: string | null = null;
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith(prefix)) continue;
+    const val = trimmed.slice(prefix.length).replace(/#.*$/, "").trim().replace(/^["']|["']$/g, "");
+    if (val) lastVal = val;
+  }
+  return { ok: true, value: lastVal };
 }
 
 export function resolveReviewCapMode(env: Env = process.env): ReviewCapModeResolution {
@@ -132,7 +142,11 @@ export function resolveReviewCapMode(env: Env = process.env): ReviewCapModeResol
     return { mode: "fixed2", resolved: "invalid_fail_closed", source: "env:invalid_fail_closed", rollbackActive: false };
   }
 
-  const cfgVal = readConfigKey("review_cap_mode", env)?.trim().toLowerCase();
+  const cfgRes = readConfigKey("review_cap_mode", env);
+  if (!cfgRes.ok) {
+    return { mode: "fixed2", resolved: "invalid_fail_closed", source: "config:invalid_fail_closed", rollbackActive: false };
+  }
+  const cfgVal = cfgRes.value?.trim().toLowerCase();
   if (cfgVal) {
     if (cfgVal === "fixed2") return { mode: "fixed2", resolved: "config_fixed2", source: "config:fixed2", rollbackActive: false };
     if (cfgVal === "convergence") return { mode: "convergence", resolved: "config_convergence", source: "config:convergence", rollbackActive: false };
@@ -141,6 +155,8 @@ export function resolveReviewCapMode(env: Env = process.env): ReviewCapModeResol
 
   return { mode: "convergence", resolved: "default_on", source: "default", rollbackActive: false };
 }
+
+const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|AMBIGUOUS_REVIEW_START|review_cap_mode=fixed2|fixed2_opt_out|rollback_active|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open/i;
 
 export function hasAuthoritativePriorStopLock(
   ledger: ShadowBranchLedger,
@@ -151,6 +167,8 @@ export function hasAuthoritativePriorStopLock(
   if (ledger.external_prior_stop_locked === true) return true;
   const activeStop = (s: ShadowBranchStop): boolean => {
     if (s.source === "stop") return true;
+    if (s.reversible_opt_out === true) return false;
+    if (s.reason && TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(s.reason)) return false;
     return isSupersededStop ? !isSupersededStop(s) : true;
   };
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
@@ -277,9 +295,23 @@ export function checkActiveConvergenceGuard(
     summary: ShadowBranchSummary;
     effectiveRound: number;
     cleanUnchangedTree: boolean;
+    externalStopLocked?: boolean;
+    hostedError?: string;
     nowMs?: number;
   },
 ): ActiveConvergenceGuardResult {
+  if (args.externalStopLocked) {
+    return {
+      allowed: false,
+      reason: "prior PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
+    };
+  }
+  if (args.hostedError) {
+    return {
+      allowed: false,
+      reason: `PR_HISTORY_UNAVAILABLE: hosted PR history check failed (${args.hostedError})`,
+    };
+  }
   const capMode = resolveReviewCapMode(env);
   if (capMode.mode === "fixed2") {
     return {

@@ -28,6 +28,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   evaluateConvergence,
   hasForbiddenHindsightKey,
+  isRollbackEnvActive,
   isFiniteNonNegative,
   isStructurallyValidInput,
   mergeActiveIntervalsMs,
@@ -299,7 +300,8 @@ function bindShadowDecisionInput(
     if (authMs === null || authMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop });
-  const envRollback = env[CONVERGENCE_ROLLBACK_ENV] === "1";
+  const resolvedCap = resolveReviewCapMode(env);
+  const envRollback = isRollbackEnvActive(env) || resolvedCap.rollbackActive;
   const rawCfg = raw.pilot_config;
   const rollbackActive = Boolean(rawCfg.rollback_state?.active) || envRollback;
   const boundHead = opts.boundHeadSha.trim().toLowerCase();
@@ -460,7 +462,7 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
   for (const vr of voiceRows) {
     const vHead = typeof vr.commit_full === "string" ? vr.commit_full.trim().toLowerCase() : "";
     const vPass = typeof vr.pass === "number" ? vr.pass : null;
-    if ((lastHeadKey && vHead === lastHeadKey) || (lastPass !== null && vPass === lastPass)) {
+    if (vHead ? (lastHeadKey !== "" && vHead === lastHeadKey) : (lastPass !== null && vPass === lastPass)) {
       const vRes = resolveReviewRowFindings(vr, stateRoot, cwd);
       if (!vRes.ok) return { status: vRes.status, earliestTsMs, counts, malformedLines: malformedLines + (vRes.status === "malformed" ? 1 : 0) };
       allFindings.push(...vRes.findings);

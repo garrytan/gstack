@@ -204,7 +204,7 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
   test('permanently-red CI loop: 1, 2, 3 ok; 4th trips kind=ci-retry and stays tripped until reset', () => {
     const init = runBin(BREAKER_BIN, ['init', '--run', 'ci-red']);
     expect(init.status).toBe(EXIT_OK);
-    expect(init.stdout).toMatch(/^BREAKER: ok run=ci-red initialized=true ci_retry=0\/3 fix_round=0\/2 mutation=0\/20/);
+    expect(init.stdout).toMatch(/^BREAKER: ok run=ci-red initialized=true ci_retry=0\/3 fix_round=0\/unbounded mutation=0\/20/);
 
     for (let i = 1; i <= 3; i += 1) {
       const r = runBin(BREAKER_BIN, ['record', '--run', 'ci-red', '--kind', 'ci-retry', '--reason', `red attempt ${i}`]);
@@ -256,8 +256,17 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(afterReset.stdout).toContain('BREAKER: ok run=ci-red ci_retry=0/3');
   });
 
-  test('runaway review-fix loop: exceeds maxFixRounds -> BREAKER_TRIPPED kind=fix-round', () => {
-    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-loop']).status).toBe(EXIT_OK);
+  test('runaway review-fix loop: convergence mode allows 3+ fix-rounds; explicit --max-fix-rounds and fixed2 opt-out trip at cap', () => {
+    // Default convergence mode has no hidden 2-round numeric stop
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-conv']).status).toBe(EXIT_OK);
+    for (let i = 1; i <= 5; i += 1) {
+      const r = runBin(BREAKER_BIN, ['record', '--run', 'fix-conv', '--kind', 'fix-round', '--reason', `converging round ${i}`]);
+      expect(r.status).toBe(EXIT_OK);
+      expect(r.stdout).toContain(`fix_round=${i}/unbounded`);
+    }
+
+    // Explicit --max-fix-rounds 2 trips fail-closed on round 3
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-loop', '--max-fix-rounds', '2']).status).toBe(EXIT_OK);
     expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-loop', '--kind', 'fix-round']).status).toBe(EXIT_OK);
     expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-loop', '--kind', 'fix-round']).status).toBe(EXIT_OK);
     const third = runBin(BREAKER_BIN, ['record', '--run', 'fix-loop', '--kind', 'fix-round', '--reason', 'third review bounce']);
@@ -267,6 +276,15 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     const chk = runBin(BREAKER_BIN, ['check', '--run', 'fix-loop']);
     expect(chk.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(chk.stdout).toContain('BREAKER_TRIPPED: kind=fix-round count=3/2');
+
+    // Explicit fixed2 opt-out restores default maxFixRounds=2
+    const fixedEnv = { GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-fixed2'], fixedEnv).stdout).toContain('fix_round=0/2');
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-fixed2', '--kind', 'fix-round'], fixedEnv).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-fixed2', '--kind', 'fix-round'], fixedEnv).status).toBe(EXIT_OK);
+    const fixedThird = runBin(BREAKER_BIN, ['record', '--run', 'fix-fixed2', '--kind', 'fix-round', '--reason', 'fixed2 cap'], fixedEnv);
+    expect(fixedThird.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(fixedThird.stdout.trim()).toBe('BREAKER_TRIPPED: kind=fix-round count=3/2 reason=fixed2 cap');
   });
 
   test('mutation cap breach -> BREAKER_TRIPPED kind=mutation', () => {

@@ -13,10 +13,18 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { branchKey } from "./approval-record";
+import { findingId } from "./branch-review-starts";
+import { deriveReviewStatus } from "./headless-artifacts";
+import { stampGateFindings } from "./review-evidence";
 import { isGstackActor } from "./ruled-notes";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
-import type { CaptainRoundAuthorization } from "./review-convergence-types";
+import type {
+  CaptainRoundAuthorization,
+  Evidence,
+  FindingSeverity as Severity,
+  ReproducerType,
+} from "./review-convergence-types";
 
 export const FUTURE_CLOCK_SKEW_MS = 5_000;
 export const MAX_APPROVAL_LEDGER_BYTES = 8 * 1024 * 1024;
@@ -435,4 +443,214 @@ export function verifyR4ApprovalMirror(
       target_head_sha: targetHeadSha.toLowerCase(),
     },
   };
+}
+
+const MAX_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
+const DERIVED_CHECK_KEYS = ["status", "issues_found", "findings_open", "unresolved", "critical_gaps", "findings_total"] as const;
+const NUMERIC_COUNT_KEYS = ["issues_found", "findings_open", "unresolved", "critical", "critical_gaps", "informational", "findings_total", "blocking_count"] as const;
+const VALID_REPRO_TYPES = new Set<ReproducerType>(["failing_regression_test", "deterministic_command", "trace_or_diff_proof", "none"]);
+const GATE_STAMP_KINDS = new Set(["unattended", "spawned", "headless"]);
+
+function isPlainObjLocal(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isContainedLocal(rootDir: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export function normText(v: unknown): string {
+  return typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, " ") : "";
+}
+
+function matchDerivedFindings(
+  row: Record<string, unknown>,
+  findings: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> | null {
+  const unstamped = findings.map((r) => ({ ...r }));
+  const derivedPlain = deriveReviewStatus(unstamped) as unknown as Record<string, unknown>;
+  if (DERIVED_CHECK_KEYS.every((k) => row[k] === undefined || row[k] === derivedPlain[k])) {
+    return unstamped;
+  }
+  const rawKind = typeof row.session_kind === "string" ? row.session_kind.trim().toLowerCase() : undefined;
+  if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return null;
+  const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
+  const stamped = findings.map((r) => ({ ...r }));
+  stampGateFindings(stamped, kind);
+  const derivedStamped = deriveReviewStatus(stamped) as unknown as Record<string, unknown>;
+  if (DERIVED_CHECK_KEYS.every((k) => row[k] === undefined || row[k] === derivedStamped[k])) {
+    return stamped;
+  }
+  return null;
+}
+
+function validateRowNumericFields(row: Record<string, unknown>): boolean {
+  if (typeof row.status !== "string" || !row.status.trim()) return false;
+  for (const key of NUMERIC_COUNT_KEYS) {
+    if (row[key] === undefined) continue;
+    const val = row[key];
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return false;
+  }
+  return true;
+}
+
+export function resolveAuthoritativeRowFindings(
+  row: Record<string, unknown>,
+  stateRoot: string,
+  cwd: string,
+): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string } {
+  if (!validateRowNumericFields(row)) return { ok: false, reason: "review_row_invalid_status_or_counts" };
+  if (row.findings !== undefined) {
+    if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
+    const list: Array<Record<string, unknown>> = [];
+    for (const item of row.findings) {
+      if (!isPlainObjLocal(item)) return { ok: false, reason: "review_row_finding_not_object" };
+      list.push(item);
+    }
+    if (list.length > 0) {
+      if (row.status_source === "derived") {
+        const matched = matchDerivedFindings(row, list);
+        if (!matched) return { ok: false, reason: "review_row_derived_mismatch" };
+        return { ok: true, findings: matched };
+      }
+      return { ok: true, findings: list };
+    }
+  }
+  if (typeof row.findings_file === "string" && row.findings_file.trim()) {
+    if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
+    const filePath = path.resolve(row.findings_file.trim());
+    const tmpRoot = os.tmpdir();
+    if (!isContainedLocal(stateRoot, filePath) && !isContainedLocal(cwd, filePath) && !isContainedLocal(tmpRoot, filePath)) {
+      return { ok: false, reason: "findings_file_escapes_roots" };
+    }
+    let st: fs.Stats;
+    try { st = fs.lstatSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FINDINGS_FILE_BYTES) {
+      return { ok: false, reason: "findings_file_symlink_or_oversize" };
+    }
+    try {
+      const real = fs.realpathSync(filePath);
+      const okReal = [stateRoot, cwd, tmpRoot].some((r) => {
+        try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; }
+      });
+      if (!okReal) return { ok: false, reason: "findings_file_escapes_roots" };
+    } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    let text = "";
+    try { text = fs.readFileSync(filePath, "utf8"); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    const rows: Array<Record<string, unknown>> = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "findings_file_malformed" }; }
+      if (!isPlainObjLocal(parsed)) return { ok: false, reason: "findings_file_malformed" };
+      rows.push(parsed);
+    }
+    const matched = matchDerivedFindings(row, rows);
+    if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
+    return { ok: true, findings: matched };
+  }
+  if (row.status_source === "derived") {
+    const matched = matchDerivedFindings(row, []);
+    if (!matched) return { ok: false, reason: "review_row_derived_mismatch" };
+  }
+  const claimedOpen = Number(row.issues_found ?? 0) > 0
+    || Number(row.findings_open ?? 0) > 0
+    || Number(row.unresolved ?? 0) > 0
+    || Number(row.critical ?? 0) > 0
+    || Number(row.critical_gaps ?? 0) > 0
+    || Number(row.findings_total ?? 0) > 0
+    || Number(row.informational ?? 0) > 0
+    || Number(row.blocking_count ?? 0) > 0
+    || row.status !== "clean";
+  if (claimedOpen) return { ok: false, reason: "review_row_missing_findings_payload" };
+  return { ok: true, findings: [] };
+}
+
+export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
+  const src = typeof tierOverride === "string" && tierOverride.trim() ? tierOverride : raw;
+  if (typeof src !== "string") return null;
+  const s = src.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (s === "critical" || s === "p0") return "critical";
+  if (s === "high" || s === "p1") return "high";
+  if (s === "medium" || s === "p2") return "medium";
+  if (s === "low" || s === "p3") return "low";
+  if (s === "informational" || s === "advisory" || s === "info" || s === "nit") return "advisory";
+  return null;
+}
+
+export function mapFindingEvidence(
+  rawEv: unknown,
+  roundHead: string,
+  roundNumber: number,
+  fallbackRef: string,
+): { ok: true; evidence: Evidence | null } | { ok: false; reason: string } {
+  if (rawEv === null) return { ok: true, evidence: null };
+  if (rawEv === undefined) {
+    return {
+      ok: true,
+      evidence: {
+        revision_sha: roundHead,
+        reproducer_type: "trace_or_diff_proof",
+        reproducer_ref: fallbackRef,
+        verification_receipt: `review-log:pass-${roundNumber}:${roundHead.slice(0, 12)}`,
+      },
+    };
+  }
+  if (!isPlainObjLocal(rawEv)) return { ok: false, reason: "invalid_finding_evidence_shape" };
+  const rawType = typeof rawEv.reproducer_type === "string" ? rawEv.reproducer_type.trim() : "";
+  const mappedType: ReproducerType | null = rawType === "test_case"
+    ? "failing_regression_test"
+    : VALID_REPRO_TYPES.has(rawType as ReproducerType)
+      ? (rawType as ReproducerType)
+      : null;
+  if (!mappedType) return { ok: false, reason: "invalid_evidence_reproducer_type" };
+  const ref = typeof rawEv.reproducer_ref === "string" && rawEv.reproducer_ref.trim()
+    ? rawEv.reproducer_ref.trim()
+    : typeof rawEv.reference === "string" && rawEv.reference.trim()
+      ? rawEv.reference.trim()
+      : "";
+  const revSha = typeof rawEv.revision_sha === "string" && rawEv.revision_sha.trim()
+    ? rawEv.revision_sha.trim().toLowerCase()
+    : roundHead;
+  const receipt = typeof rawEv.verification_receipt === "string" && rawEv.verification_receipt.trim()
+    ? rawEv.verification_receipt.trim()
+    : `review-log:pass-${roundNumber}:${roundHead.slice(0, 12)}`;
+  if (!ref) return { ok: true, evidence: null };
+  return {
+    ok: true,
+    evidence: {
+      revision_sha: revSha,
+      reproducer_type: mappedType,
+      reproducer_ref: ref,
+      verification_receipt: receipt,
+    },
+  };
+}
+
+export function canonicalRootCauseKey(raw: Record<string, unknown>): string {
+  if (typeof raw.defect_fingerprint === "string" && raw.defect_fingerprint.trim()) {
+    return `fp:${raw.defect_fingerprint.trim().toLowerCase()}`;
+  }
+  for (const k of [
+    "replaces_root_cause_id",
+    "parent_root_cause_id",
+    "split_from",
+    "renamed_from",
+    "previous_root_cause_id",
+    "root_cause_id",
+    "root_cause",
+    "canonical_root_cause",
+  ] as const) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  for (const k of ["fingerprint", "ledger_id", "id"] as const) {
+    const v = raw[k];
+    if (typeof v === "string" && v.trim() && v.trim() !== "?::") return v.trim();
+  }
+  const loc = normText(raw.path) || normText(raw.file);
+  const label = normText(raw.category) || normText(raw.title) || normText(raw.summary);
+  if (loc && loc !== "?" && label) return `${loc}::${label}`;
+  return findingId(raw).trim();
 }

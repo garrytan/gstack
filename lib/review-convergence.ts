@@ -68,12 +68,17 @@ export function isConvergencePilotEnabled(env: Record<string, string | undefined
   return true;
 }
 
+export function isRollbackEnvActive(env: Record<string, string | undefined> = process.env): boolean {
+  const rb = env[CONVERGENCE_ROLLBACK_ENV]?.trim().toLowerCase();
+  return rb === "1" || rb === "true" || rb === "yes";
+}
+
 export function buildPilotPolicyConfig(
   overrides: Partial<PilotPolicyConfig> = {},
   env: Record<string, string | undefined> = process.env,
 ): PilotPolicyConfig {
   const pilotEnabled = overrides.pilot_enabled !== undefined ? overrides.pilot_enabled : isConvergencePilotEnabled(env);
-  const envRollback = env[CONVERGENCE_ROLLBACK_ENV] === "1";
+  const envRollback = isRollbackEnvActive(env);
   const capEnv = env.GSTACK_REVIEW_CAP_MODE?.trim().toLowerCase();
   const capMode: "convergence" | "fixed2" = overrides.review_cap_mode ?? (capEnv && capEnv !== "convergence" ? "fixed2" : "convergence");
   const baseRollback = overrides.rollback_state ?? { active: false, triggered_at_utc: null, triggered_reasons: [], reverted_to_policy: pilotEnabled ? "pilot_active" : "hard_two_round_cap" };
@@ -172,6 +177,7 @@ interface DedupedRootCause {
   max_severity: FindingSeverity;
   max_rank: number;
   is_regression: boolean;
+  aliases: Set<string>;
 }
 
 interface RoundDedup {
@@ -223,8 +229,10 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
     const isReg = Boolean(f.is_regression) || f.status === "new_regression";
     const rank = SEVERITY_RANK[f.severity];
     const fp = typeof f.defect_fingerprint === "string" && f.defect_fingerprint.trim() ? `fp:${f.defect_fingerprint.trim().toLowerCase()}` : null;
-    const aliasRc = fp ?? [f.replaces_root_cause_id, f.parent_root_cause_id, f.split_from, f.renamed_from].find((v) => typeof v === "string" && v.trim().length > 0);
-    const rcId = (aliasRc ? aliasRc.trim() : f.root_cause_id.trim());
+    const aliasVals = [f.replaces_root_cause_id, f.parent_root_cause_id, f.split_from, f.renamed_from]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
+    const rcId = fp ?? aliasVals[0] ?? f.root_cause_id.trim();
+    const fAliases = [rcId, f.root_cause_id.trim(), ...(fp ? [fp] : []), ...aliasVals];
     const existing = byRootCause.get(rcId);
     if (!existing) {
       byRootCause.set(rcId, {
@@ -235,8 +243,10 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
         max_severity: f.severity,
         max_rank: rank,
         is_regression: isOpen && isReg,
+        aliases: new Set(fAliases),
       });
     } else if (isOpen) {
+      for (const a of fAliases) existing.aliases.add(a);
       if (!existing.is_open || rank > existing.max_rank) {
         existing.max_severity = f.severity;
         existing.max_rank = rank;
@@ -245,9 +255,12 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
       existing.verified_closed = false;
       if (f.status === "reopened") existing.reopened = true;
       if (isReg) existing.is_regression = true;
-    } else if (!existing.is_open && rank > existing.max_rank) {
-      existing.max_severity = f.severity;
-      existing.max_rank = rank;
+    } else {
+      for (const a of fAliases) existing.aliases.add(a);
+      if (!existing.is_open && rank > existing.max_rank) {
+        existing.max_severity = f.severity;
+        existing.max_rank = rank;
+      }
     }
   }
 
@@ -380,7 +393,9 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
       else if (rc.verified_closed && !rc.is_open && !invalidClosedRcs.has(id)) priorOpen.delete(id);
     }
     for (const rc of rd.byRootCause.values()) {
-      if (rc.verified_closed && !invalidClosedRcs.has(rc.root_cause_id)) previouslyClosed.add(rc.root_cause_id);
+      if (rc.verified_closed && !invalidClosedRcs.has(rc.root_cause_id)) {
+        for (const a of rc.aliases) previouslyClosed.add(a);
+      }
       if (rc.is_open) priorOpen.add(rc.root_cause_id);
     }
   }
@@ -410,15 +425,15 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
         newSubstantive += 1;
         if (curRc.max_severity === "high" || curRc.max_severity === "critical") severityEscalated = true;
       }
-      if (curRc.reopened || previouslyClosed.has(rcId)) {
+      if (curRc.reopened || [...curRc.aliases].some((a) => previouslyClosed.has(a))) {
         recurringClosed += 1;
         if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
       }
     }
   } else {
     newSubstantive = curDedup.openCount;
-    for (const [rcId, curRc] of curDedup.byRootCause.entries()) {
-      if (curRc.is_open && (curRc.reopened || previouslyClosed.has(rcId))) {
+    for (const [, curRc] of curDedup.byRootCause.entries()) {
+      if (curRc.is_open && (curRc.reopened || [...curRc.aliases].some((a) => previouslyClosed.has(a)))) {
         recurringClosed += 1;
         if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
       }

@@ -221,7 +221,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   Absent = every gate keeps its effort. GSTACK_CODEX_EFFORT
 #                           #   overrides it per run, /codex --effort per request;
 #                           #   /spec keeps medium (120 s budget).
-# review_cap_mode: convergence # convergence | fixed2. convergence: default-ON bounded convergence continuation (R3 autonomous when strictly converging, R4 Captain-approved, hard stop after R4); fixed2: restore hard 2-round cap
+# review_cap_mode: convergence # convergence | fixed2. convergence: default-ON evidence-gated unbounded convergence continuation (zero round-count stops/approvals while unique root causes fall under cost/elapsed/defect ceilings); fixed2: restore hard 2-round cap
 # review_effort_tiers: on   # on | off. on: audits, trail reviewers and watchers
 #                           #   (nothing that can block a ship) run at light effort on
 #                           #   the same model; every reviewer keeps full.
