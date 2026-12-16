@@ -267,7 +267,7 @@ describe('Principle 11: Move fast where you can recover', () => {
       'ship/sections/preflight.md',
       'changelog.d/feat-ethos-move-fast-where-recoverable.md',
     ];
-    const forbidden = /\b(?:ETHOS-282541|BACKTEST-282497|GST-7054|GST-7055|GEVA-2|GSTA-36|GSTA-1538|Wintermute|GStack GBrain)\b/;
+    const forbidden = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH|ETHOS|BACKTEST)-\d+\b/;
     for (const file of publicFiles) {
       expect(read(file), `${file} leaked internal identifier`).not.toMatch(forbidden);
     }
