@@ -998,7 +998,7 @@ measure against.
 Use AskUserQuestion with applicable options:
 - **A)** Run /plan-eng-review next (required gate)
 - **B)** Run /plan-design-review (only if UI scope detected)
-- **C)** Ready to implement, run /devex-review after shipping
+- **C)** Ready to implement — run /implement to execute the plan (then /review, /qa and /gstack-ship to ship, and /devex-review after shipping to verify TTHW), only when /implement is installed; otherwise implement by hand and run /gstack-ship when done (note: ./setup --add-include implement)
 - **D)** Skip, I'll handle next steps manually
 
 ## Mode Quick Reference
