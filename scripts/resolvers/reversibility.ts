@@ -4,13 +4,18 @@ import type { TemplateContext } from './types';
  * Shared source for ETHOS.md Principle 11 ("Move fast where you can recover").
  *
  * Reused across:
- *   - Shared AskUserQuestion / owner-card format (references/preamble-full.md & full preamble)
+ *   - Default lean hot-path preamble stub (sections/preamble.md across all tier 2+ skills,
+ *     covering default AskUserQuestion decision prompts and default quick /review)
+ *   - Full AskUserQuestion / owner-card format (references/preamble-full.md & full preamble)
  *   - /plan-eng-review, /review, and /gstack-ship skeletons + decision sections
  */
 const RECOVERABLE_SPEED_PRINCIPLE = 'Move fast where you can recover';
 
+export const RECOVERABLE_SPEED_HOT_PATH =
+  `${RECOVERABLE_SPEED_PRINCIPLE}:undo user harm,unknown!=reversible,controls intact`;
+
 const RECOVERABLE_SPEED_COMPACT =
-  `**${RECOVERABLE_SPEED_PRINCIPLE}:** undo user harm, not just code.`;
+  '**Recoverable speed:** undo user harm.';
 
 export const RECOVERABLE_SPEED_CARD_GUIDANCE =
   `**${RECOVERABLE_SPEED_PRINCIPLE} (owner cards):** In \`ELI10\` and \`Stakes if we pick wrong\`, explain consequences in plain English (no internal jargon or acronyms) by answering: *can you undo the harm to the user, not just revert the code?* Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it; prevent catastrophic data loss, privacy, or security harm before shipping (a fast patch cannot unpublish a document or recover erased history). Unknown reversibility is not evidence (unproven != reversible). Preserve human decisions, required checks, and existing mandatory controls — no new gate and no skipping required approvals.`;
@@ -33,14 +38,13 @@ const ROLE_NOTES: Record<'plan' | 'review' | 'ship', string> = {
 };
 
 export function generateRecoverableSpeed(_ctx: TemplateContext, args?: string[]): string {
-  if (args && args.length > 1) {
-    throw new Error(`RECOVERABLE_SPEED accepts at most 1 argument (got ${args.length}: ${args.join(', ')})`);
+  if (!args || args.length !== 1) {
+    throw new Error(`RECOVERABLE_SPEED requires exactly 1 mode argument (got ${args?.length ?? 0})`);
   }
-  const mode = args?.[0] ?? 'full';
+  const mode = args[0]!;
   if (mode === 'compact') return RECOVERABLE_SPEED_COMPACT;
-  if (mode === 'full') return SHARED_DECISION_GUIDANCE;
   if (Object.hasOwn(ROLE_NOTES, mode)) {
     return `${SHARED_DECISION_GUIDANCE}\n${ROLE_NOTES[mode as keyof typeof ROLE_NOTES]}`;
   }
-  throw new Error(`RECOVERABLE_SPEED: unknown mode "${mode}" (expected compact, full, plan, review, or ship)`);
+  throw new Error(`RECOVERABLE_SPEED: unknown mode "${mode}" (expected compact, plan, review, or ship)`);
 }

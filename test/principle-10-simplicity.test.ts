@@ -11,8 +11,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
-import { generateRecoverableSpeed } from '../scripts/resolvers/reversibility';
+import { generateHotPathPreambleStub, HOT_PATH_PREAMBLE_MAX_BYTES } from '../scripts/resolvers/preamble/generate-hot-path-stub';
+import { generateRecoverableSpeed, RECOVERABLE_SPEED_HOT_PATH } from '../scripts/resolvers/reversibility';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
+import { readSkillStartup } from './helpers/skill-startup';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -147,18 +149,13 @@ describe('Principle 11: Move fast where you can recover', () => {
     expect(ethosFlat).toContain('Move Fast Where You Can Recover says: **ship faster on bounded, detectable, reversible changes; prevent irreversible user harm before shipping, and never treat unknown reversibility as reversible.**');
   });
 
-  test('shared resolver renders compact, default/full, and all role modes, and fails closed on invalid args', () => {
+  test('shared resolver renders compact and all role modes, and fails closed on omitted, removed, or invalid args', () => {
     expect(generateRecoverableSpeed(RESOLVER_CTX, ['compact'])).toBe(
-      '**Move fast where you can recover:** undo user harm, not just code.',
+      '**Recoverable speed:** undo user harm.',
     );
-
-    const defaultOut = generateRecoverableSpeed(RESOLVER_CTX);
-    const fullOut = generateRecoverableSpeed(RESOLVER_CTX, ['full']);
-    expect(defaultOut).toBe(fullOut);
-    expect(fullOut).toContain('Move fast where you can recover (ETHOS.md §11)');
-    expect(fullOut).toContain('can you undo the harm to the user, not just revert the code?');
-    expect(fullOut).toContain('Unknown reversibility is not evidence (unproven != reversible)');
-    expect(fullOut).toContain('no new gate and no skipping required approvals');
+    expect(RECOVERABLE_SPEED_HOT_PATH).toBe(
+      'Move fast where you can recover:undo user harm,unknown!=reversible,controls intact',
+    );
 
     const roleExpectations: Array<[string, string]> = [
       ['plan', '**In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility'],
@@ -167,20 +164,51 @@ describe('Principle 11: Move fast where you can recover', () => {
     ];
     for (const [role, expectedLine] of roleExpectations) {
       const rendered = generateRecoverableSpeed(RESOLVER_CTX, [role]);
-      expect(rendered, role).toContain(fullOut);
+      expect(rendered, role).toContain('Move fast where you can recover (ETHOS.md §11)');
+      expect(rendered, role).toContain('can you undo the harm to the user, not just revert the code?');
+      expect(rendered, role).toContain('Unknown reversibility is not evidence (unproven != reversible)');
+      expect(rendered, role).toContain('no new gate and no skipping required approvals');
       expect(rendered, role).toContain(expectedLine);
     }
 
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX)).toThrow(/exactly 1 mode argument/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, [])).toThrow(/exactly 1 mode argument/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['full'])).toThrow(/unknown mode/i);
     expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['typo'])).toThrow(/unknown mode/i);
     expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['toString'])).toThrow(/unknown mode/i);
     expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['constructor'])).toThrow(/unknown mode/i);
-    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['plan', 'extra'])).toThrow(/at most 1 argument/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['__proto__'])).toThrow(/unknown mode/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['plan', 'extra'])).toThrow(/exactly 1 mode argument/i);
   });
 
-  test('owner/approval card guidance carries literal Principle 11 clauses in AskUserQuestion format and preamble-full', () => {
+  test('owner/approval card guidance carries literal Principle 11 clauses in default lean preamble, AskUserQuestion (standard + planReview), and preamble-full', () => {
+    const stub = generateHotPathPreambleStub(RESOLVER_CTX);
+    expect(Buffer.byteLength(stub, 'utf8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    expect(stub).toContain(RECOVERABLE_SPEED_HOT_PATH);
+
+    for (const rel of ['review/sections/preamble.md', 'plan-eng-review/sections/preamble.md', 'ship/sections/preamble.md']) {
+      const emitted = read(rel);
+      expect(Buffer.byteLength(emitted, 'utf8'), rel).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+      expect(emitted, rel).toContain(RECOVERABLE_SPEED_HOT_PATH);
+    }
+
+    for (const codexRel of [
+      '.agents/skills/gstack-review/sections/preamble.md',
+      '.agents/skills/gstack-plan-eng-review/sections/preamble.md',
+      '.agents/skills/gstack-ship/sections/preamble.md',
+    ]) {
+      const emitted = fs.readFileSync(path.join(renderedCodexDir, codexRel), 'utf8').replace(/\r\n/g, '\n');
+      expect(emitted, codexRel).toContain(RECOVERABLE_SPEED_HOT_PATH);
+    }
+
     const auq = generateAskUserFormat(RESOLVER_CTX);
+    const auqPlan = generateAskUserFormat({ ...RESOLVER_CTX, skillName: 'plan-eng-review', tmplPath: 'plan-eng-review/SKILL.md.tmpl' });
     const preambleFull = read('references/preamble-full.md');
-    for (const [label, doc] of [['generateAskUserFormat', auq], ['references/preamble-full.md', preambleFull]] as const) {
+    for (const [label, doc] of [
+      ['generateAskUserFormat', auq],
+      ['generateAskUserFormat(planReview:true)', auqPlan],
+      ['references/preamble-full.md', preambleFull],
+    ] as const) {
       expect(doc, label).toContain('**Move fast where you can recover (owner cards):**');
       expect(doc, label).toContain('can you undo the harm to the user, not just revert the code?');
       expect(doc, label).toContain('no internal jargon or acronyms');
@@ -190,19 +218,34 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
   });
 
-  test('/plan-eng-review, /review, and /gstack-ship carry literal Principle 11 guidance on Claude and Codex', () => {
+  test('/plan-eng-review, /review, and /gstack-ship carry literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
     const skeletons = [
       { label: 'plan-eng-review (claude)', text: read('plan-eng-review/SKILL.md') },
       { label: 'plan-eng-review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'review (claude)', text: read('review/SKILL.md') },
-      { label: 'review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
       { label: 'ship (claude)', text: read('ship/SKILL.md') },
       { label: 'ship (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of skeletons) {
       expect(text, `${label}: missing compact Principle 11 cue`).toContain(
-        '**Move fast where you can recover:** undo user harm, not just code.',
+        '**Recoverable speed:** undo user harm.',
       );
+    }
+
+    // Default quick /review (single-pass-inline) loads review/sections/preamble.md at startup
+    // while keeping review/SKILL.md verbatim under its 10,020-byte cap with all commands intact.
+    const reviewStartup = readSkillStartup(path.join(ROOT, 'review/SKILL.md'));
+    expect(reviewStartup).toContain(RECOVERABLE_SPEED_HOT_PATH);
+    const reviewClaude = read('review/SKILL.md');
+    const reviewCodex = fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+    expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(10_020);
+    for (const [label, doc] of [['review (claude)', reviewClaude], ['review (codex)', reviewCodex]] as const) {
+      expect(doc, label).toContain('gh pr view --json baseRefName -q .baseRefName');
+      expect(doc, label).toContain('(1.2-1.3,');
+      expect(doc, label).toContain('- **Verified concrete behavioral defect = `CRITICAL`:**');
+      expect(doc, label).toContain('- **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**');
+      expect(doc, label).toContain('- **Broken CLI/API contract = `CRITICAL`**');
+      expect(doc, label).toContain('/`No issues found.`;');
+      expect(doc, label).toContain('`Gate edits: <note|none>`');
     }
 
     const sections = [
@@ -252,6 +295,9 @@ describe('Principle 11: Move fast where you can recover', () => {
       'scripts/resolvers/reversibility.ts',
       'scripts/resolvers/preamble/generate-ask-user-format.ts',
       'references/preamble-full.md',
+      'review/sections/preamble.md',
+      'plan-eng-review/sections/preamble.md',
+      'ship/sections/preamble.md',
       'hosts/qm.ts',
       'plan-eng-review/SKILL.md.tmpl',
       'plan-eng-review/SKILL.md',

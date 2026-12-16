@@ -51,7 +51,7 @@ After target selection: decision brief, transport, continuous D-numbering; setup
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-eng-review/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `c402ca8019f8` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-eng-review/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/plan-eng-review/sections/preamble.md`
 
@@ -85,14 +85,14 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 
 ## Priority hierarchy
-Complete required stages & outputs; no preemptive warn.
+Complete required stages & outputs; do not preemptively warn.
 
 ## My engineering preferences (use these to guide your recommendations):
 * **Shared code:** require common behavior and reliability/net savings; similar-looking code alone is insufficient.
 * **Tests:** every behavior tested; no test without a regression it would catch.
 * **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
 * **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
-* **Move fast where you can recover:** undo user harm, not just code.
+* **Recoverable speed:** undo user harm.
 
 ## Cognitive Patterns
 Boring tech.
@@ -139,4 +139,4 @@ Scope Challenge is mandatory before Section 1. **Concrete harm only:** never inv
 - **Blocked outcome:** `BLOCKED`; no ExitPlanMode.
 
 ## Section self-check (before you finish)
-Verify Read `~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md` hit EXIT PLAN MODE GATE & telemetry (or **Report-back outcome**/**Blocked outcome**); else Read it & use Recovery routing above.
+Verify Read `~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md` ran through EXIT PLAN MODE GATE & telemetry (or valid **Report-back outcome** / **Blocked outcome**); else Read it & use Recovery routing above.
