@@ -45,7 +45,7 @@ fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
   GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { isAbortStartAuditRow, prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
     let dispositions = [];
@@ -95,6 +95,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
     for (const rec of recs) {
       try {
         if (!rec) throw new Error("malformed");
+        if (isAbortStartAuditRow(rec)) continue;
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;

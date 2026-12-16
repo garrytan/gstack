@@ -15,7 +15,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isAmbiguousStartReason, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, START_UUID, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { ABORTING_START_RE, canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isAmbiguousStartReason, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, START_UUID, writeLedgerFileJson, type BranchVoiceSlot, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { isAbortStartAuditRow } from './review-evidence';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
@@ -339,14 +340,15 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
     const hasUnlocatedBlocking = derivedFileFailed || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
-    const hasSubstantiatedFindings = (Array.isArray(effectiveRow.findings) && effectiveRow.findings.length > 0) || row.status_source === 'derived' || Boolean(row.findings_file);
-    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
       && !isChangedStart
       && !!startWtree && startWtree === tree
       && wtree === tree;
+    const hasSubstantiatedFindings = rowRuledCertifiable
+      && ((Array.isArray(effectiveRow.findings) && effectiveRow.findings.length > 0) || row.status_source === 'derived' || Boolean(row.findings_file));
+    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowAt = typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString();
     const rowAtMs = Date.parse(rowAt);
     const rowPass = typeof row.pass === 'number' && Number.isInteger(row.pass) && row.pass > 0 ? row.pass : undefined;
@@ -368,15 +370,9 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       );
       if (match < 0) {
         match = baseRecords.findIndex((r, idx) =>
-          eligibleAny(r, idx) && r.head === commitFull && r.tree === tree
+          eligible(r, idx) && r.source === 'dispatch' && r.tree === tree
           && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
           && passIdMatchesRowPass(r.pass_id, rowPass, extPrior),
-        );
-      }
-      if (match < 0) {
-        match = baseRecords.findIndex((r, idx) =>
-          eligibleAny(r, idx) && r.source === 'dispatch' && r.tree === tree
-          && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
         );
       }
     } else if (branchBindingOk && startWtree) {
@@ -527,7 +523,7 @@ function isRuledDispositionedRound(
   ruled: readonly RuledNote[],
   gated: readonly GateDisposition[],
 ): boolean {
-  if (r.read_only_revoked || isVoiceRecord(r) || r.status !== 'issues_found' || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
+  if (r.read_only_revoked || isVoiceRecord(r) || (r.status !== 'issues_found' && r.status !== 'clean') || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
   if (r.wtree && r.wtree !== r.tree) return false;
   const realOpen = r.blocking_open.filter(b => b && b !== '?::');
   return realOpen.length > 0 && realOpen.every(b => isFindingClosed(cwd, head, b, ruled, gated));
@@ -622,10 +618,10 @@ export function readBranchRoundSummary(
   if (!rev) return null;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base);
+  const { records, retryable } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base);
   const readOnlyAuthCache = new Map<string, boolean>();
   const revokedPoints = new Set<string>();
-  for (const r of records) {
+  for (const r of [...records, ...retryable]) {
     if (!r.read_only) continue;
     const key = r.head.toLowerCase();
     let ok = readOnlyAuthCache.get(key);
@@ -634,8 +630,7 @@ export function readBranchRoundSummary(
   }
   if (revokedPoints.size > 0) {
     for (const r of records) {
-      if (r.source === 'review-log' && revokedPoints.has(`${r.head.toLowerCase()}:${r.tree}`)
-        && !records.some(d => d.source === 'dispatch' && !d.read_only && !isVoiceRecord(d) && d.head === r.head && d.tree === r.tree)) {
+      if (r.source === 'review-log' && revokedPoints.has(`${r.head.toLowerCase()}:${r.tree}`)) {
         r.read_only_revoked = true;
       }
     }
@@ -683,7 +678,7 @@ export function readBranchRoundSummary(
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     const clearedLater = latestCompleted && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
-      && (isCleanWithoutOpen(latestCompleted, hasNonVoice) || (isTransientOrReversibleStop(stop) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
+      && (isCleanWithoutOpen(latestCompleted, hasNonVoice) || (isTransientOrReversibleStop(stop) && isCommittedSubstantive(latestCompleted, hasNonVoice)));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
@@ -2109,6 +2104,7 @@ function checkBudgetTreeForToken(budgetMarker: string, tokenLower: string): stri
   if (!fs.existsSync(rootLedger)) return null;
   const queue: string[] = [rootLedger];
   const seen = new Set<string>();
+  const nodes: Array<{ cap?: unknown; mode?: unknown; closed_at?: unknown; reservations: unknown[] }> = [];
   while (queue.length > 0) {
     const file = queue.shift()!;
     const key = canonicalPath(file);
@@ -2128,17 +2124,7 @@ function checkBudgetTreeForToken(budgetMarker: string, tokenLower: string): stri
     if (!Array.isArray(bl.reservations) || (bl.handoffs !== undefined && !Array.isArray(bl.handoffs))) {
       return `ship-budget ledger ${file} has invalid schema (unknown state)`;
     }
-    if (bl.cap !== null && bl.mode !== 'observe' && !bl.closed_at) {
-      const hit = bl.reservations.some((res: unknown) => {
-        if (!res || typeof res !== 'object' || Array.isArray(res)) return false;
-        const r = res as { token?: unknown; starts?: unknown };
-        if (typeof r.token === 'string' && r.token.trim().toLowerCase() === tokenLower) return true;
-        return Array.isArray(r.starts) && r.starts.some((st: unknown) =>
-          !!st && typeof st === 'object' && typeof (st as { token?: unknown }).token === 'string'
-          && (st as { token: string }).token.trim().toLowerCase() === tokenLower);
-      });
-      if (hit) return `start token ${tokenLower} is bound to an active capped ship-budget reservation`;
-    }
+    nodes.push({ cap: bl.cap, mode: bl.mode, closed_at: bl.closed_at, reservations: bl.reservations });
     if (bl.parent !== undefined && bl.parent !== null) {
       if (typeof bl.parent !== 'object' || Array.isArray(bl.parent)) return `ship-budget ledger ${file} has invalid parent reference (unknown state)`;
       const pLedger = (bl.parent as { ledger?: unknown }).ledger;
@@ -2155,6 +2141,21 @@ function checkBudgetTreeForToken(budgetMarker: string, tokenLower: string): stri
       }
     }
   }
+  const hasActiveCappedRun = nodes.some(bl => bl.cap !== null && bl.mode !== 'observe' && !bl.closed_at);
+  if (hasActiveCappedRun) {
+    for (const bl of nodes) {
+      if (bl.cap === null || bl.mode === 'observe') continue;
+      const hit = bl.reservations.some((res: unknown) => {
+        if (!res || typeof res !== 'object' || Array.isArray(res)) return false;
+        const r = res as { token?: unknown; starts?: unknown };
+        if (typeof r.token === 'string' && r.token.trim().toLowerCase() === tokenLower) return true;
+        return Array.isArray(r.starts) && r.starts.some((st: unknown) =>
+          !!st && typeof st === 'object' && typeof (st as { token?: unknown }).token === 'string'
+          && (st as { token: string }).token.trim().toLowerCase() === tokenLower);
+      });
+      if (hit) return `start token ${tokenLower} is bound to an active capped ship-budget reservation`;
+    }
+  }
   return null;
 }
 
@@ -2162,6 +2163,8 @@ function scanReviewLogForAbortToken(
   reviewLog: string,
   tokenLower: string,
   rev: ExactRevision,
+  skill: string,
+  startedAt: string,
 ): { ok: true; alreadyAudited: boolean } | { ok: false; error: string } {
   let alreadyAudited = false;
   if (!fs.existsSync(reviewLog)) return { ok: true, alreadyAudited: false };
@@ -2174,9 +2177,10 @@ function scanReviewLogForAbortToken(
     let parsedRow: Record<string, unknown> | null = null;
     try { parsedRow = JSON.parse(line) as Record<string, unknown>; } catch { parsedRow = null; }
     const matchingAbort = Boolean(
-      parsedRow && parsedRow.via === 'abort-start' && parsedRow.status === 'aborted'
+      parsedRow && isAbortStartAuditRow(parsedRow)
+      && parsedRow.skill === skill
+      && parsedRow.aborted_started_at === startedAt
       && typeof parsedRow.aborted_token === 'string' && parsedRow.aborted_token.trim().toLowerCase() === tokenLower
-      && parsedRow.readers_dispatched === 0
       && parsedRow.commit_full === rev.head && parsedRow.tree === rev.tree && parsedRow.wtree === rev.wtree,
     );
     if (!matchingAbort) return { ok: false, error: `start token ${tokenLower} is already referenced in ${reviewLog}` };
@@ -2230,12 +2234,33 @@ export function abortUnusedReviewStart(
     if (rev.dirty || rev.wtree !== rev.tree) return { ok: false as const, error: `ABORT_START_REFUSED: working tree is dirty or differs from HEAD tree (${rev.head.slice(0, 12)})` };
     const stateRoot = resolveStateRoot(env);
     const projDir = path.join(stateRoot, 'projects', rev.slug);
-    const startFile = path.join(projDir, '.review-starts', `${cleanTok}.json`);
+    const startsDir = path.join(projDir, '.review-starts');
+    const primaryStartFile = path.join(startsDir, `${cleanTok}.json`);
+    let sourceFile = primaryStartFile;
+    let alreadyStaged = false;
+    if (!fs.existsSync(primaryStartFile)) {
+      let stagedMatches: string[] = [];
+      try {
+        stagedMatches = fs.readdirSync(startsDir).filter(name => {
+          const m = ABORTING_START_RE.exec(name);
+          return Boolean(m && m[1]!.toLowerCase() === cleanTok);
+        });
+      } catch {
+        return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} not found or unreadable (unknown state)` };
+      }
+      if (stagedMatches.length > 1) {
+        return { ok: false as const, error: `ABORT_START_REFUSED: multiple in-flight abort staging files exist for ${cleanTok} (unknown state)` };
+      }
+      if (stagedMatches.length === 1) {
+        sourceFile = path.join(startsDir, stagedMatches[0]!);
+        alreadyStaged = true;
+      }
+    }
     let rawStart = '';
     try {
-      const st = fs.lstatSync(startFile);
-      if (!st.isFile() || st.isSymbolicLink()) return { ok: false as const, error: `ABORT_START_REFUSED: start file ${startFile} is not a regular file` };
-      const fd = fs.openSync(startFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      const st = fs.lstatSync(sourceFile);
+      if (!st.isFile() || st.isSymbolicLink()) return { ok: false as const, error: `ABORT_START_REFUSED: start file ${sourceFile} is not a regular file` };
+      const fd = fs.openSync(sourceFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try { rawStart = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
     } catch {
       return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} not found or unreadable (unknown state)` };
@@ -2285,25 +2310,29 @@ export function abortUnusedReviewStart(
     }
     const budgetErr = checkBudgetTreeForToken(path.join(projDir, `${sanitizeReviewBranch(rev.branch)}-ship-budget.json`), cleanTok);
     if (budgetErr) return { ok: false as const, error: `ABORT_START_REFUSED: ${budgetErr}` };
-    const logCheck = scanReviewLogForAbortToken(loc.reviewLog, cleanTok, rev);
+    const logCheck = scanReviewLogForAbortToken(loc.reviewLog, cleanTok, rev, skill, startedAt);
     if (!logCheck.ok) return { ok: false as const, error: `ABORT_START_REFUSED: ${logCheck.error}` };
 
-    const stagingFile = `${startFile}.aborting.${process.pid}.${Date.now()}`;
-    try { fs.renameSync(startFile, stagingFile); } catch {
-      return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} was concurrently consumed or disappeared` };
+    const stagingFile = alreadyStaged ? sourceFile : `${primaryStartFile}.aborting.${process.pid}.${Date.now()}`;
+    if (!alreadyStaged) {
+      try { fs.renameSync(primaryStartFile, stagingFile); } catch {
+        return { ok: false as const, error: `ABORT_START_REFUSED: start token ${cleanTok} was concurrently consumed or disappeared` };
+      }
     }
     const failWithRestore = (msg: string) => {
       let restoreNote = '';
-      try {
-        if (fs.existsSync(stagingFile) && !fs.existsSync(startFile)) fs.renameSync(stagingFile, startFile);
-      } catch (re: unknown) {
-        restoreNote = ` (failed to restore start file: ${(re as Error)?.message ?? String(re)})`;
+      if (!alreadyStaged) {
+        try {
+          if (fs.existsSync(stagingFile) && !fs.existsSync(primaryStartFile)) fs.renameSync(stagingFile, primaryStartFile);
+        } catch (re: unknown) {
+          restoreNote = ` (failed to restore start file: ${(re as Error)?.message ?? String(re)})`;
+        }
       }
       return { ok: false as const, error: `ABORT_START_REFUSED: ${msg}${restoreNote}` };
     };
     const recheckManifest = checkAllLedgerManifests(ledger, cleanTok);
     if (recheckManifest) return failWithRestore(recheckManifest);
-    const recheckLog = scanReviewLogForAbortToken(loc.reviewLog, cleanTok, rev);
+    const recheckLog = scanReviewLogForAbortToken(loc.reviewLog, cleanTok, rev, skill, startedAt);
     if (!recheckLog.ok) return failWithRestore(recheckLog.error);
     const alreadyAudited = recheckLog.alreadyAudited;
     if (!alreadyAudited) {

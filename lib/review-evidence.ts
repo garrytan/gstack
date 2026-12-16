@@ -191,8 +191,7 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
     rows = readFileSync(env.GSTACK_REVIEW_LOG!, 'utf8').split('\n').filter(Boolean).flatMap(line => {
       try {
         const row = JSON.parse(line);
-        if (!record(row)) return [];
-        if (row.via === 'abort-start' && row.status === 'aborted' && row.readers_dispatched === 0) return [];
+        if (!record(row) || isAbortStartAuditRow(row)) return [];
         return [row];
       } catch { return []; }
     });
@@ -320,8 +319,24 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
   return { rec: out, rows: readJsonl(findingsPath).rows };
 }
 
+export function isAbortStartAuditRow(row: unknown): boolean {
+  if (!record(row)) return false;
+  return row.via === 'abort-start'
+    && row.status === 'aborted'
+    && row.completed === false
+    && row.converged === false
+    && row.readers_dispatched === 0
+    && typeof row.aborted_token === 'string' && /^[0-9a-f-]{36}$/i.test(row.aborted_token.trim())
+    && typeof row.aborted_started_at === 'string' && Number.isFinite(Date.parse(row.aborted_started_at))
+    && typeof row.reason === 'string' && row.reason.trim().length > 0
+    && row.review_binding === undefined;
+}
+
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only']) delete rec[key];
+  if (rec.via === 'abort-start') {
+    throw new Error('review-log: via="abort-start" is reserved for gstack-review-log --abort-start');
+  }
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only', 'aborted_token', 'aborted_started_at', 'readers_dispatched']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
     throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');
   }
@@ -553,7 +568,7 @@ export function rulingGap(
 export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
   baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
   hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
-  if (!DIFF_REVIEWS.has(rec.skill)) return;
+  if (!DIFF_REVIEWS.has(rec.skill) || isAbortStartAuditRow(rec)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
   const binding = rec.review_binding;
   if (binding?.state === 'changed') {

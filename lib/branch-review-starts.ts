@@ -24,6 +24,7 @@ import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
 export const START_UUID = /^[0-9a-f-]{36}$/i;
+export const ABORTING_START_RE = /^([0-9a-f-]{36})\.json\.aborting\.[^/\\]+$/i;
 const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'ship']);
 const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
@@ -731,9 +732,15 @@ export function readUnconsumedStarts(
   try { files = fs.readdirSync(startsDir).sort(); } catch { return []; }
   const out: UnconsumedReviewStart[] = [];
   for (const name of files) {
-    if (!name.endsWith('.json')) continue;
-    const token = name.slice(0, -5);
-    if (!START_UUID.test(token) || boundTokens.has(token.toLowerCase())) continue;
+    let token: string | null = null;
+    if (name.endsWith('.json')) {
+      const base = name.slice(0, -5);
+      if (START_UUID.test(base)) token = base;
+    } else {
+      const m = ABORTING_START_RE.exec(name);
+      if (m) token = m[1]!;
+    }
+    if (!token || boundTokens.has(token.toLowerCase())) continue;
     const full = path.join(startsDir, name);
     try {
       const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
