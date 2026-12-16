@@ -366,36 +366,41 @@ export function findReusableGuardCheck(
   target: GuardReuseTarget,
   liveTree?: () => string | null,
   vetoAfterTs?: (passTs: number) => boolean,
+  vetoCandidates: readonly (PregateFile | null | undefined)[] = [],
 ): GuardReuseHit | null {
   if (!target.tree || !target.head || !target.guardsHash || !target.runtime || !target.runtimeIdentity) return null;
-  const sameScope = (cand: PregateFile, guard: PregateCheck): boolean => Boolean(
+  const samePassScope = (cand: PregateFile, guard: PregateCheck): boolean => Boolean(
     cand.tree === target.tree && cand.head === target.head && cand.base === target.base &&
     cand.policy === target.policy && cand.policy_digest === target.policyDigest && cand.policy_user_path === target.policyUserPath &&
     guard.inputs && guard.inputs.tree === target.tree && guard.inputs.head === target.head && guard.inputs.base === target.base &&
-    guard.inputs.touched === target.touchedHash && guard.inputs.guards === target.guardsHash && guard.inputs.policy === target.policyDigest,
+    guard.inputs.touched === target.touchedHash && guard.inputs.guards === target.guardsHash && guard.inputs.policy === target.policyDigest &&
+    guard.inputs.source === 'local' && guard.inputs.runtime === target.runtime && guard.inputs.runtime_identity === target.runtimeIdentity,
+  );
+  const sameVetoScope = (cand: PregateFile, guard: PregateCheck): boolean => Boolean(
+    cand.tree === target.tree && cand.head === target.head && cand.base === target.base &&
+    (!guard.inputs?.guards || guard.inputs.guards === target.guardsHash),
   );
   let newestPass: { check: PregateCheck; ts: number; recordedAt: string } | null = null;
-  const matching: Array<{ guard: PregateCheck; ts: number }> = [];
   for (const cand of candidates) {
     if (!cand) continue;
-    const guard = cand.checks.find(c => c.id === 'guards');
-    if (!guard || !sameScope(cand, guard)) continue;
-    const ts = cand.generated_at ? Date.parse(cand.generated_at) : NaN;
-    matching.push({ guard, ts });
-    if (
-      guard.status === 'pass' &&
-      guard.inputs?.source === 'local' &&
-      guard.inputs?.runtime === target.runtime &&
-      guard.inputs?.runtime_identity === target.runtimeIdentity &&
-      Number.isFinite(ts) &&
-      (!newestPass || ts > newestPass.ts)
-    ) {
-      newestPass = { check: guard, ts, recordedAt: cand.generated_at! };
+    for (const guard of cand.checks) {
+      if (guard.id !== 'guards' || guard.status !== 'pass' || !samePassScope(cand, guard)) continue;
+      const executedAt = guard.inputs?.executed_at;
+      const ts = executedAt ? Date.parse(executedAt) : NaN;
+      if (Number.isFinite(ts) && (!newestPass || ts > newestPass.ts)) {
+        newestPass = { check: guard, ts, recordedAt: executedAt! };
+      }
     }
   }
   if (!newestPass) return null;
-  for (const m of matching) {
-    if (m.guard.status !== 'pass' && (!Number.isFinite(m.ts) || m.ts >= newestPass.ts)) return null;
+  for (const cand of [...candidates, ...vetoCandidates]) {
+    if (!cand) continue;
+    for (const guard of cand.checks) {
+      if (guard.id !== 'guards' || guard.status === 'pass' || !sameVetoScope(cand, guard)) continue;
+      const rawTs = guard.inputs?.executed_at ?? cand.generated_at;
+      const ts = rawTs ? Date.parse(rawTs) : NaN;
+      if (!Number.isFinite(ts) || ts >= newestPass.ts) return null;
+    }
   }
   if (vetoAfterTs && vetoAfterTs(newestPass.ts)) return null;
   if (liveTree && liveTree() !== target.tree) return null;

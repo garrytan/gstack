@@ -37,7 +37,7 @@ import { cmdPin } from '../lib/pregate/pin-command';
 import { entryPatterns, patternRisk } from '../lib/pregate/config';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
-import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
+import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, pregateMirrorPath, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
 import { describeLane, discoverLanes } from '../lib/pregate/workflows';
 import { REMOTE_GATE_LANE } from '../lib/pregate/checks/lanes';
 import { baseBranchOf, describeSubstitution } from '../lib/pregate/remote-receipt';
@@ -220,13 +220,30 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
   if (ctx.ciCarry !== false) {
-    const candidates: PregateFile[] = [];
-    for (const p of new Set([out, path.join(root, PREGATE_OUT_REL), path.join(root, PREGATE_GUARDS_OUT_REL)])) {
-      if (!fs.existsSync(p)) continue;
-      const parsed = readPregateFile(p).file;
-      if (parsed) candidates.push(parsed);
+    const passPaths = new Set([out, path.join(root, PREGATE_OUT_REL), path.join(root, PREGATE_GUARDS_OUT_REL)]);
+    const vetoPaths = new Set<string>();
+    for (const rel of ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json']) {
+      const gp = spawnSync('git', ['rev-parse', '--git-path', rel], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
+      if (gp.status !== 0 || !gp.stdout.trim()) { ctx.guardReuseBlocked = true; continue; }
+      const abs = path.resolve(root, gp.stdout.trim());
+      if (!passPaths.has(abs)) vetoPaths.add(abs);
     }
+    const mirror = pregateMirrorPath(ctx.wtree, ctx.env);
+    if (!passPaths.has(mirror)) vetoPaths.add(mirror);
+    const loadFiles = (paths: Set<string>): PregateFile[] => {
+      const outFiles: PregateFile[] = [];
+      for (const p of paths) {
+        if (!fs.existsSync(p)) continue;
+        const parsed = readPregateFile(p).file;
+        if (!parsed) { ctx.guardReuseBlocked = true; continue; }
+        outFiles.push(parsed);
+      }
+      return outFiles;
+    };
+    const candidates = loadFiles(passPaths);
+    const vetos = loadFiles(vetoPaths);
     if (candidates.length) ctx.priorPregateFiles = candidates;
+    if (vetos.length) ctx.vetoPregateFiles = vetos;
   }
   ensureTmpExcluded(root);
   let shuttingDown = false;

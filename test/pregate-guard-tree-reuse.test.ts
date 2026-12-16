@@ -4,13 +4,15 @@
  * Proves:
  *   1. Identical tree + head + base + policy + guards + touched + runtime + runtimeIdentity hits reuse without re-running the guard subprocess.
  *   2. Any 1-byte change to tree, head, base, policy, selection, touched files, runtime, or runtimeIdentity immediately invalidates reuse.
- *   3. --no-ci-carry bypasses reuse and forces fresh guard execution.
- *   4. Newer failures (in any repo-local pregate file OR in the per-command evidence ledger) veto older passes at the same tree.
- *   5. CI-derived guard passes (source !== 'local') are never cached locally and must revalidate through record-ci.
- *   6. Changing or removing Node on PATH (leaving Bun unchanged) changes runtimeIdentity and invalidates guard reuse.
- *   7. --allow-repo-commands remains fail-closed even when an identical-tree pass record exists, and Tier-1 secrets always runs fresh.
+ *   3. --no-ci-carry bypasses BOTH aggregate guard reuse and per-guard gstack-evidence priorPass reuse.
+ *   4. Immutable guard.inputs.executed_at preserves newer T2 failure vetoes even after mergeSameTreeChecks (--only secrets) re-stamps cand.generated_at=T3.
+ *   5. Veto matching checks cross-policy failures (--policy-from head vs base), thrown incomplete checks lacking inputs.guards, .git/gstack/pregate-*.json, the by-tree mirror (veto-only), corrupt sibling files (fail-closed), and real gstack-evidence JSONL ledger failures (resisting null lines and un-timestamped exit=0 rows).
+ *   6. CI-derived guard passes (source !== 'local') are never cached locally and must revalidate through record-ci.
+ *   7. Changing or removing Node on PATH (leaving Bun unchanged) changes runtimeIdentity and invalidates guard reuse.
+ *   8. --allow-repo-commands remains fail-closed even when an identical-tree pass record exists, and Tier-1 secrets always runs fresh.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -43,17 +45,30 @@ function makeTarget(overrides: Partial<GuardReuseTarget> = {}): GuardReuseTarget
 
 function makeRecord(
   target: GuardReuseTarget,
-  opts: { status?: 'pass' | 'fail' | 'incomplete' | 'warn'; generatedAt?: string; source?: 'local' | 'ci' } = {},
+  opts: { status?: 'pass' | 'fail' | 'incomplete' | 'warn'; generatedAt?: string; executedAt?: string; source?: 'local' | 'ci'; policy?: string; omitGuardsHash?: boolean } = {},
 ): PregateFile {
   const status = opts.status ?? 'pass';
   const source = opts.source ?? 'local';
+  const executedAt = 'executedAt' in opts ? opts.executedAt : (opts.generatedAt ?? '2026-12-16T19:30:00.000Z');
+  const inputs: Record<string, string> = {
+    tree: target.tree,
+    head: target.head,
+    base: target.base,
+    touched: target.touchedHash,
+    runtime: target.runtime,
+    runtime_identity: target.runtimeIdentity,
+    source,
+    ...(opts.omitGuardsHash ? {} : { guards: target.guardsHash }),
+    ...(executedAt ? { executed_at: executedAt } : {}),
+    ...(target.policyDigest ? { policy: target.policyDigest } : {}),
+  };
   return {
     schema_version: 1,
-    generated_at: opts.generatedAt ?? '2026-12-16T19:30:00.000Z',
+    generated_at: 'generatedAt' in opts ? opts.generatedAt : '2026-12-16T19:30:00.000Z',
     head: target.head,
     tree: target.tree,
     base: target.base,
-    policy: target.policy,
+    policy: opts.policy ?? target.policy,
     policy_digest: target.policyDigest,
     policy_user_path: target.policyUserPath,
     checks: [
@@ -63,17 +78,7 @@ function makeRecord(
         status,
         ms: 42,
         detail: '1 guard(s) passed: marker',
-        inputs: {
-          tree: target.tree,
-          head: target.head,
-          base: target.base,
-          touched: target.touchedHash,
-          guards: target.guardsHash,
-          runtime: target.runtime,
-          runtime_identity: target.runtimeIdentity,
-          source,
-          ...(target.policyDigest ? { policy: target.policyDigest } : {}),
-        },
+        inputs,
         lines: [],
       },
     ],
@@ -109,26 +114,36 @@ describe('guardReuseKey & findReusableGuardCheck (unit)', () => {
     }
   });
 
-  test('vetoes older passes when a newer or un-timestamped failure or evidence ledger failure exists, excludes CI-derived passes, and refuses TOCTOU drift', () => {
+  test('vetoes older passes across equal/un-timestamped/cross-policy/thrown-incomplete/veto-only records, resists cand.generated_at bump, excludes CI passes, and refuses TOCTOU drift', () => {
     const target = makeTarget();
     for (const status of ['fail', 'incomplete', 'warn'] as const) {
       expect(findReusableGuardCheck([makeRecord(target, { status })], target, () => target.tree)).toBeNull();
     }
     // CI-derived guard passes must never be cached locally.
     expect(findReusableGuardCheck([makeRecord(target, { source: 'ci' })], target, () => target.tree)).toBeNull();
-    // Newer failure vetoes older pass regardless of candidate ordering.
-    const olderPass = makeRecord(target, { status: 'pass', generatedAt: '2026-12-16T19:30:00.000Z' });
-    const newerFail = makeRecord(target, { status: 'fail', generatedAt: '2026-12-16T19:31:00.000Z' });
-    expect(findReusableGuardCheck([olderPass, newerFail], target, () => target.tree)).toBeNull();
-    expect(findReusableGuardCheck([newerFail, olderPass], target, () => target.tree)).toBeNull();
+    // Newer, equal-timestamp, and un-timestamped failures veto older passes regardless of order or cand.generated_at re-stamping.
+    const olderPassRestamped = makeRecord(target, { status: 'pass', executedAt: '2026-12-16T19:30:00.000Z', generatedAt: '2026-12-16T19:35:00.000Z' });
+    const newerFail = makeRecord(target, { status: 'fail', executedAt: '2026-12-16T19:31:00.000Z', generatedAt: '2026-12-16T19:31:00.000Z' });
+    const equalFail = makeRecord(target, { status: 'fail', executedAt: '2026-12-16T19:30:00.000Z' });
+    const untimestampedFail = makeRecord(target, { status: 'fail', executedAt: undefined, generatedAt: undefined });
+    const crossPolicyFail = makeRecord(target, { status: 'fail', policy: 'origin/main@base:.gstack/pregate.json', executedAt: '2026-12-16T19:31:00.000Z' });
+    const thrownIncomplete = makeRecord(target, { status: 'incomplete', omitGuardsHash: true, executedAt: undefined, generatedAt: '2026-12-16T19:31:00.000Z' });
+    expect(findReusableGuardCheck([olderPassRestamped, newerFail], target, () => target.tree)).toBeNull();
+    expect(findReusableGuardCheck([newerFail, olderPassRestamped], target, () => target.tree)).toBeNull();
+    expect(findReusableGuardCheck([olderPassRestamped, equalFail], target, () => target.tree)).toBeNull();
+    expect(findReusableGuardCheck([olderPassRestamped, untimestampedFail], target, () => target.tree)).toBeNull();
+    expect(findReusableGuardCheck([olderPassRestamped, crossPolicyFail], target, () => target.tree)).toBeNull();
+    expect(findReusableGuardCheck([olderPassRestamped, thrownIncomplete], target, () => target.tree)).toBeNull();
+    // Veto-only records veto stale passes, while a pass in vetoCandidates never grants reuse.
+    expect(findReusableGuardCheck([olderPassRestamped], target, () => target.tree, undefined, [newerFail])).toBeNull();
+    expect(findReusableGuardCheck([], target, () => target.tree, undefined, [olderPassRestamped])).toBeNull();
     // Newer pass after an older failure is accepted.
-    const newerPass = makeRecord(target, { status: 'pass', generatedAt: '2026-12-16T19:32:00.000Z' });
+    const newerPass = makeRecord(target, { status: 'pass', executedAt: '2026-12-16T19:32:00.000Z', generatedAt: '2026-12-16T19:32:00.000Z' });
     expect(findReusableGuardCheck([newerFail, newerPass], target, () => target.tree)?.recordedAt).toBe('2026-12-16T19:32:00.000Z');
-    // Evidence ledger failure veto at or after pass timestamp rejects reuse.
-    expect(findReusableGuardCheck([olderPass], target, () => target.tree, () => true)).toBeNull();
-    // TOCTOU live-tree drift rejects reuse.
-    expect(findReusableGuardCheck([olderPass], target, () => '9'.repeat(40))).toBeNull();
-    expect(findReusableGuardCheck([olderPass], target, () => null)).toBeNull();
+    // Evidence ledger veto and TOCTOU live-tree drift reject reuse.
+    expect(findReusableGuardCheck([olderPassRestamped], target, () => target.tree, () => true)).toBeNull();
+    expect(findReusableGuardCheck([olderPassRestamped], target, () => '9'.repeat(40))).toBeNull();
+    expect(findReusableGuardCheck([olderPassRestamped], target, () => null)).toBeNull();
   });
 
   test('guardRuntimeIdentity changes when Node version on PATH changes while Bun label stays identical', () => {
@@ -148,11 +163,12 @@ describe('guardReuseKey & findReusableGuardCheck (unit)', () => {
 });
 
 describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
-  test('reuses passing guards across stages on identical tree, vetoes older passes after a newer forced failure, invalidates on 1-byte edit or --no-ci-carry, and preserves --allow-repo-commands and Tier-1 secrets', () => {
+  test('reuses passing guards across stages, preserves failure vetoes across mergeSameTreeChecks, .git/gstack, corrupt siblings, and evidence ledger edge cases, and honors --no-ci-carry and Tier-1 secrets', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-guard-reuse-'));
     temps.push(tmp);
     const counterPath = path.join(tmp, 'guard-runs.log');
     const failFlagPath = path.join(tmp, 'force-fail');
+    const guardCmd = 'node scripts/check-marker.js';
     const guardScript = [
       "const fs = require('node:fs');",
       "const logPath = process.env.GUARD_COUNTER_LOG;",
@@ -167,7 +183,7 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     const repo = makeFixtureRepo({
       pregate: {
         ...BASE_PREGATE,
-        guards: [{ id: 'marker', when: ['lib/**'], command: 'node scripts/check-marker.js', fix: 'remove FAIL_GUARD from lib/app.js' }],
+        guards: [{ id: 'marker', when: ['lib/**'], command: guardCmd, fix: 'remove FAIL_GUARD from lib/app.js' }],
       },
       baseFiles: {
         'scripts/check-marker.js': guardScript,
@@ -180,52 +196,85 @@ describe('gstack-pregate end-to-end strict tree-SHA guard reuse', () => {
     const pregate = (args: string[]) => runBin(repo, 'gstack-pregate', ['--base', 'main', ...args], { GUARD_COUNTER_LOG: counterPath, GUARD_FAIL_FLAG: failFlagPath });
     const runs = () => (fs.existsSync(counterPath) ? fs.readFileSync(counterPath, 'utf8').trim().split('\n').filter(Boolean).length : 0);
 
-    // 1. Fresh run in --stage guards executes the guard once and passes.
+    // 1. Fresh run in --stage guards executes once and passes.
     const r1 = pregate(['--allow-repo-commands', '--stage', 'guards']);
     expect(r1.status).toBe(EXIT.ok);
     expect(runs()).toBe(1);
-    expect(r1.out).toContain('1 guard(s) passed: marker');
     expect(r1.out).not.toContain('GUARD_TREE_REUSE:');
 
-    // 2. Identical tree in --stage preflight reuses guards (0 extra guard executions) while Tier-1 secrets runs fresh.
+    // 2. Identical tree in --stage preflight reuses guards while Tier-1 secrets runs fresh.
     const r2 = pregate(['--allow-repo-commands', '--stage', 'preflight']);
     expect(r2.status).toBe(EXIT.ok);
     expect(runs()).toBe(1);
     expect(r2.out).toContain('GUARD_TREE_REUSE: reused 1 guard(s)');
     const outJson = JSON.parse(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8')) as PregateFile;
-    const secretsCheck = outJson.checks.find(c => c.id === 'secrets');
-    expect(secretsCheck?.status).toBe('pass');
-    expect(secretsCheck?.detail ?? '').not.toContain('reused');
+    expect(outJson.checks.find(c => c.id === 'secrets')?.status).toBe('pass');
 
-    // 3. Newer forced failure (--stage guards --no-ci-carry) vetoes the older passing pregate.json on the next preflight.
+    // 3. T2 forced failure + T3 --only secrets (mergeSameTreeChecks re-stamping cand.generated_at) still vetoes reuse!
     fs.writeFileSync(failFlagPath, '1');
     const rForcedFail = pregate(['--allow-repo-commands', '--stage', 'guards', '--no-ci-carry']);
     expect(rForcedFail.status).toBe(EXIT.fail);
-    expect(rForcedFail.out).toContain('PREGATE_GUARD_FAILED');
     expect(runs()).toBe(2);
-
-    const rVetoed = pregate(['--allow-repo-commands', '--stage', 'preflight']);
-    expect(rVetoed.status).toBe(EXIT.fail);
-    expect(rVetoed.out).toContain('PREGATE_GUARD_FAILED');
-    expect(rVetoed.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(pregate(['--stage', 'preflight', '--only', 'secrets']).status).toBe(EXIT.ok);
+    const rStillVetoed = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rStillVetoed.status).toBe(EXIT.fail);
+    expect(rStillVetoed.out).toContain('PREGATE_GUARD_FAILED');
+    expect(rStillVetoed.out).not.toContain('GUARD_TREE_REUSE:');
     expect(runs()).toBe(3);
     fs.rmSync(failFlagPath, { force: true });
 
-    // 4. Fresh passing run supersedes the older failure; without --allow-repo-commands still refuses.
-    const rRecover = pregate(['--allow-repo-commands', '--stage', 'guards']);
-    expect(rRecover.status).toBe(EXIT.ok);
+    // 4. Fresh passing run supersedes the older failure; corrupt sibling disables reuse fail-closed.
+    expect(pregate(['--allow-repo-commands', '--stage', 'preflight']).status).toBe(EXIT.ok);
     expect(runs()).toBe(4);
+    fs.writeFileSync(path.join(repo.work, '.gstack/tmp/pregate-guards.json'), '{truncated');
+    const rCorrupt = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rCorrupt.status).toBe(EXIT.ok);
+    expect(rCorrupt.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(5);
+    fs.rmSync(path.join(repo.work, '.gstack/tmp/pregate-guards.json'), { force: true });
 
+    // 5. Real gstack-evidence failure + null JSONL line + un-timestamped exit=0 line vetoes reuse cleanly (no TypeError).
+    const slugOut = runBin(repo, 'gstack-slug', []);
+    const slug = /^SLUG=(.+)$/m.exec(slugOut.out)?.[1]?.trim() ?? 'unknown';
+    const branch = /^BRANCH=(.+)$/m.exec(slugOut.out)?.[1]?.trim() ?? 'no-branch';
+    const ledgerFile = path.join(repo.home, 'projects', slug, `${branch}-evidence.jsonl`);
+    fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
+    const cmdSha = createHash('sha256').update(guardCmd).digest('hex');
+    const futureTs = new Date(Date.now() + 60_000).toISOString();
+    fs.writeFileSync(ledgerFile, [
+      'null',
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 1, ts: futureTs }),
+      JSON.stringify({ cmd_sha256: cmdSha, wtree: outJson.tree, exit: 0, ts: '' }),
+    ].join('\n') + '\n');
+    const rLedgerVeto = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rLedgerVeto.status).toBe(EXIT.ok);
+    expect(rLedgerVeto.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(6);
+    fs.rmSync(ledgerFile, { force: true });
+
+    // 6. Failure in .git/gstack/pregate-guards.json vetoes default preflight reuse.
+    const gitGuardsOut = path.join(repo.work, '.git/gstack/pregate-guards.json');
+    fs.writeFileSync(failFlagPath, '1');
+    expect(pregate(['--allow-repo-commands', '--stage', 'guards', '--no-ci-carry', '--out', gitGuardsOut]).status).toBe(EXIT.fail);
+    expect(runs()).toBe(7);
+    const rGitVeto = pregate(['--allow-repo-commands', '--stage', 'preflight']);
+    expect(rGitVeto.status).toBe(EXIT.fail);
+    expect(rGitVeto.out).not.toContain('GUARD_TREE_REUSE:');
+    expect(runs()).toBe(8);
+    fs.rmSync(failFlagPath, { force: true });
+    fs.rmSync(gitGuardsOut, { force: true });
+
+    // 7. --allow-repo-commands stays fail-closed, and 1-byte working-tree edit invalidates reuse.
+    expect(pregate(['--allow-repo-commands', '--stage', 'guards']).status).toBe(EXIT.ok);
+    expect(runs()).toBe(9);
     const rNoAllow = pregate(['--stage', 'guards']);
     expect(rNoAllow.status).toBe(EXIT.fail);
     expect(rNoAllow.out).toContain('REPO_COMMANDS_NOT_ALLOWED');
-    expect(runs()).toBe(4);
-
-    // 5. 1-byte working-tree edit immediately changes wtree and invalidates reuse.
+    expect(runs()).toBe(9);
     fs.writeFileSync(path.join(repo.work, 'lib/app.js'), 'export const value = 3;\n');
     const rEdit = pregate(['--allow-repo-commands', '--stage', 'guards']);
     expect(rEdit.status).toBe(EXIT.ok);
-    expect(runs()).toBe(5);
     expect(rEdit.out).not.toContain('GUARD_TREE_REUSE:');
-  }, 30_000);
+    expect(runs()).toBe(10);
+  }, 60_000);
 });

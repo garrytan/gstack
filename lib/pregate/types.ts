@@ -68,8 +68,12 @@ export interface PregateContext {
   fromRun?: { ref: string; check: RunSource | { error: string }; runs?: Array<{ ref: string; profile: string }> };
   /** `--no-ci-carry`: false skips the tests stage's automatic --from-run and same-tree guard reuse (lib/ci-carry.ts). */
   ciCarry?: boolean;
-  /** Prior pregate records (current output, sibling stage file, and by-tree mirror) eligible for strict same-tree guard reuse. */
+  /** Repo-local prior pregate records (current output, .gstack/tmp/pregate.json, .gstack/tmp/pregate-guards.json) eligible for strict same-tree guard reuse and failure veto. */
   priorPregateFiles?: PregateFile[];
+  /** Veto-only prior pregate records (.git/gstack/pregate-*.json and the by-tree mirror); never grant reuse, only veto stale passes. */
+  vetoPregateFiles?: PregateFile[];
+  /** True when any existing prior/veto pregate file was unreadable or corrupt, disabling guard reuse fail-closed. */
+  guardReuseBlocked?: boolean;
   /** `--remote`: run the declared remote gate now, under this spend cap. */
   remote: { spendCapUsd: number } | null;
   env: NodeJS.ProcessEnv;

@@ -141,7 +141,7 @@ describe('windows-smoke stays on every pull request', () => {
   test('no Windows job that can skip is a required check, and the scoped aggregate always reports', () => {
     const required = JSON.parse(read('.gstack/ship-policy.json')).changelog_fragments.required_checks as string[];
     expect(required).toContain('windows-smoke');
-    for (const name of ['windows-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
+    for (const name of ['windows-scope', 'windows-setup-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
     expect(scoped.jobs['windows-scoped-tests'].if).toBe('always()');
   });
 });
@@ -157,6 +157,7 @@ describe('Windows Setup E2E runs by install path', () => {
     expect(new Set(paths).size).toBe(paths.length);
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
     const scope = setupE2e.jobs['windows-scope'];
+    expect(scope.name).toBe('windows-setup-scope');
     expect(scope['runs-on']).toBe('ubuntu-24.04');
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope' && name !== 'trunk-dynamic-ci');

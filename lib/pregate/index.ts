@@ -222,7 +222,9 @@ export function writePregateFile(repoRoot: string, rel: string, file: PregateFil
   checkSchema(plain, ARTIFACT_SCHEMAS.pregate, '', errors, rel);
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
-  fs.writeFileSync(abs, json);
+  const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, json);
+  fs.renameSync(tmp, abs);
   if (opts?.mirror !== false) {
     mirrorPregateFile(file.tree, json);
   }

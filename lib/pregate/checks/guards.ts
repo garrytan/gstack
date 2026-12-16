@@ -48,30 +48,36 @@ function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env
   const home = resolveStateRoot(env);
   if (home === '.gstack') return false;
   const slugOut = runScriptSync(SLUG_BIN, [], { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 15_000 });
-  if (slugOut.status !== 0) return false;
+  if (slugOut.status !== 0) return true;
   const slug = /^SLUG=(.+)$/m.exec(String(slugOut.stdout ?? ''))?.[1]?.trim() || 'unknown';
   const branch = /^BRANCH=(.+)$/m.exec(String(slugOut.stdout ?? ''))?.[1]?.trim() || 'no-branch';
   const ledgerFile = path.join(home, 'projects', slug, `${branch}-evidence.jsonl`);
   if (!fs.existsSync(ledgerFile)) return false;
   const cmdHashes = new Set(selected.map(g => sha256(g.command)));
-  const latestByCmd = new Map<string, { exit: number; ts: number }>();
+  const latestFiniteByCmd = new Map<string, { exit: number; ts: number }>();
   let text: string;
   try { text = fs.readFileSync(ledgerFile, 'utf8'); } catch { return true; }
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let rec: { cmd_sha256?: string; wtree?: string; source?: string; exit?: number; ts?: string };
-    try { rec = JSON.parse(trimmed); } catch { continue; }
-    if (rec.wtree !== ctx.wtree || rec.source !== undefined || !rec.cmd_sha256 || !cmdHashes.has(rec.cmd_sha256)) continue;
-    const ts = rec.ts ? Date.parse(rec.ts) : NaN;
+    let parsed: unknown;
+    try { parsed = JSON.parse(trimmed); } catch { continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const rec = parsed as { cmd_sha256?: unknown; wtree?: unknown; source?: unknown; exit?: unknown; ts?: unknown };
+    if (rec.wtree !== ctx.wtree || rec.source !== undefined || typeof rec.cmd_sha256 !== 'string' || !cmdHashes.has(rec.cmd_sha256)) continue;
+    const ts = typeof rec.ts === 'string' && rec.ts ? Date.parse(rec.ts) : NaN;
     const exit = typeof rec.exit === 'number' ? rec.exit : 1;
-    const prev = latestByCmd.get(rec.cmd_sha256);
-    if (!prev || !Number.isFinite(ts) || !Number.isFinite(prev.ts) || ts >= prev.ts) {
-      latestByCmd.set(rec.cmd_sha256, { exit, ts });
+    if (!Number.isFinite(ts)) {
+      if (exit !== 0) return true;
+      continue;
+    }
+    const prev = latestFiniteByCmd.get(rec.cmd_sha256);
+    if (!prev || ts > prev.ts || (ts === prev.ts && exit !== 0)) {
+      latestFiniteByCmd.set(rec.cmd_sha256, { exit, ts });
     }
   }
-  for (const row of latestByCmd.values()) {
-    if (row.exit !== 0 && (!Number.isFinite(row.ts) || row.ts >= passTs)) return true;
+  for (const row of latestFiniteByCmd.values()) {
+    if (row.exit !== 0 && row.ts >= passTs) return true;
   }
   return false;
 }
@@ -120,7 +126,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const runtime = launchRuntime(ctx.repoRoot, ctx.env);
   if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
   const runtimeIdentity = guardRuntimeIdentity(runtime.env, runtime.label);
-  if (ctx.ciCarry !== false && ctx.priorPregateFiles?.length) {
+  if (ctx.ciCarry !== false && !ctx.guardReuseBlocked && ctx.priorPregateFiles?.length) {
     const hit = findReusableGuardCheck(
       ctx.priorPregateFiles,
       {
@@ -135,14 +141,15 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
         runtime: runtime.label,
         runtimeIdentity,
       },
-      () => { const fp = wtreeFingerprint({ cwd: ctx.repoRoot }); return 'tree' in fp ? fp.tree : null; },
+      () => { const fp = wtreeFingerprint({ cwd: ctx.repoRoot, env: ctx.env }); return 'tree' in fp ? fp.tree : null; },
       passTs => evidenceLedgerVeto(ctx, selected, runtime.env, passTs),
+      ctx.vetoPregateFiles ?? [],
     );
     if (hit) {
       return {
         ...base,
         status: 'pass',
-        inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: 'local' },
+        inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: 'local', executed_at: hit.recordedAt },
         lines: [
           `runtime: ${runtime.label}`,
           `GUARD_TREE_REUSE: reused ${selected.length} guard(s) at tree=${ctx.wtree.slice(0, 12)} head=${ctx.head.slice(0, 12)} key=${hit.key.slice(0, 12)} (from ${hit.recordedAt})`,
@@ -155,7 +162,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];
   for (const g of selected) {
-    const p = priorPass(ctx, g, runtime.env);
+    const p = ctx.ciCarry !== false ? priorPass(ctx, g, runtime.env) : {};
     runs.push(p.prior ? { guard: g, exit: 0, timedOut: false, stalled: false, tail: [], log: '-', environment: null, prior: p.prior, source: p.source ?? 'local', carryNone: p.carryNone } : { ...(await runGuard(ctx, g, runtime.env, dir)), carryNone: p.carryNone });
   }
   const lines = [`runtime: ${runtime.label}`];
@@ -170,7 +177,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const failed = runs.filter(r => !r.timedOut && !r.environment && r.exit !== 0);
   const timedOut = runs.filter(r => r.timedOut);
   const allLocal = runs.every(r => r.source === 'local');
-  const withRuns = { ...base, lines, inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: allLocal ? 'local' : 'ci' } };
+  const withRuns = { ...base, lines, inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: allLocal ? 'local' : 'ci', executed_at: new Date().toISOString() } };
   const fixOf = (rs: GuardRun[]) => rs.map(r => `${r.guard.id}: ${r.guard.fix ?? `read ${r.log}, fix the failure, rerun gstack-pregate --only guards`}`).join('; ');
   if (failed.length) return { ...withRuns, status: 'fail', cause: 'diff', code: 'PREGATE_GUARD_FAILED', detail: `${failed.length} guard(s) failed: ${failed.map(r => r.guard.id).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}${blocked.length ? `; blocked by the environment: ${blocked.map(r => r.guard.id).join(', ')}` : ''}`, fix: fixOf(failed) };
   if (blocked.length) return environmentResult(withRuns, blocked[0]!.environment!, `${blocked.length} guard(s) could not run on this machine: ${blocked.map(r => `${r.guard.id} (${r.environment!.kind})`).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}`);
