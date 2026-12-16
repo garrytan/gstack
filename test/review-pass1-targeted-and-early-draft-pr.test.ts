@@ -78,11 +78,12 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
       ['targeted', 'voices'],
     ]);
 
-    // Pass 1 in-diff non-blocking targeted findings follow Pass 1 specialist scope ('fix'); Pass 2 stays 'note'.
+    // Targeted stays in AFTER_PASS_RAISERS so Step 11 (NEXT: voices / NEXT: targeted) below-floor findings at pass=1 remain 'note' while CRITICAL defects stay 'fix'.
     const diffHunks = parseHunks('+++ b/src/pay.ts\n@@ -8,0 +9,4 @@\n');
-    const sample = [{ path: 'src/pay.ts', line: 10, severity: 'INFORMATIONAL', category: 'security', summary: 'missing cap check', raised_by: 'targeted' }];
-    expect(scopeFindings(sample, { policy: 'frozen', pass: 1, diffHunks, rangeHunks: null })[0].scope).toBe('fix');
-    expect(scopeFindings(sample, { policy: 'frozen', pass: 2, diffHunks, rangeHunks: diffHunks })[0].scope).toBe('note');
+    const infoSample = [{ path: 'src/pay.ts', line: 10, severity: 'INFORMATIONAL', category: 'security', summary: 'missing cap check', raised_by: 'targeted' }];
+    const critSample = [{ path: 'src/pay.ts', line: 10, severity: 'CRITICAL', category: 'security', summary: 'missing cap check', raised_by: 'targeted' }];
+    expect(scopeFindings(infoSample, { policy: 'frozen', pass: 1, diffHunks, rangeHunks: null })[0].scope).toBe('note');
+    expect(scopeFindings(critSample, { policy: 'frozen', pass: 1, diffHunks, rangeHunks: null })[0].scope).toBe('fix');
   });
 
   // Value: protects=every targeted class (secret, money, auth, gate) dispatches targeted in Pass 1 in parallel with specialist-batched, renders byte-identical to render CLI on mergeBase, catches blocking targeted findings in Pass 1 before Round 2, avoids duplicate targeted dispatch in Step 11, and keeps clean diffs free of spurious targeted readers; fails_when=targeted waits for Step 11, drifts from render CLI bytes, duplicates in voices, or triggers on non-targeted code; seam=gstack-review-dispatch pass + lib/capy-review-pass.js + verify
@@ -364,6 +365,7 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     expect(skillMd).toContain('Step 5 early draft PR');
     expect(reviewArmy).toContain('DISPATCH: targeted');
     expect(reviewArmy).toContain('verify --targeted-out .gstack/tmp/targeted.json');
+    expect(reviewArmy).toContain('--targeted-ran <targeted_patch_id>');
     expect(adversarial).toContain("Pass 1's `specialists` stage");
     expect(adversarial).toContain('`NEXT: targeted` or `NEXT: voices`');
     expect(adversarial).toContain('verify --targeted-out .gstack/tmp/targeted.json');
@@ -387,13 +389,21 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     const ghStub = path.join(fakeBin, 'gh');
     fs.writeFileSync(ghStub, [
       '#!/usr/bin/env bash',
-      'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then',
-      '  if [ -n "${FAKE_PR_OPEN:-}" ]; then echo "{\\"number\\":42,\\"url\\":\\"https://github.com/acme/public-app/pull/42\\"}"; exit 0; fi',
-      '  exit 1',
+      'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then',
+      '  if [ -n "${FAKE_GH_AUTH_FAIL:-}" ]; then exit 1; fi',
+      '  exit 0',
       'fi',
       'if [ "$1" = "repo" ] && [ "$2" = "view" ]; then',
-      '  if [ "${FAKE_VIS:-}" = "FAIL" ]; then exit 1; fi',
-      '  echo "${FAKE_VIS:-PUBLIC}"',
+      '  if [ "$3" != "acme/public-app" ]; then echo "missing origin repo arg: $*" >&2; exit 1; fi',
+      '  if [ "${FAKE_REPO_FAIL:-}" = "1" ]; then exit 1; fi',
+      `  printf '{"nameWithOwner":"acme/public-app","visibility":"%s"}\\n' "\${FAKE_VIS-PUBLIC}"`,
+      '  exit 0',
+      'fi',
+      'if [ "$1" = "pr" ] && [ "$2" = "list" ]; then',
+      '  case " $* " in *" --repo acme/public-app "*) ;; *) echo "missing --repo acme/public-app: $*" >&2; exit 1 ;; esac',
+      '  if [ -n "${FAKE_PR_FAIL:-}" ]; then exit 1; fi',
+      `  if [ -n "\${FAKE_PR_OPEN:-}" ]; then printf '[{"number":42,"url":"https://github.com/acme/public-app/pull/42"}]\\n'; exit 0; fi`,
+      '  echo "[]"',
       '  exit 0',
       'fi',
       'exit 1',
@@ -401,17 +411,18 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
 
     const runDetect = (extraEnv: Record<string, string | undefined>, extraArgs: string[] = []) => {
       const env: Record<string, string> = { ...process.env as Record<string, string>, GSTACK_STATE_ROOT: stateRoot, PATH: `${fakeBin}:${process.env.PATH}` };
-      delete env.GSTACK_EARLY_DRAFT_PR;
-      delete env.GSTACK_UNATTENDED_SHIP;
+      for (const k of ['GSTACK_EARLY_DRAFT_PR', 'GSTACK_UNATTENDED_SHIP', 'GSTACK_SESSION_KIND', 'GSTACK_HEADLESS', 'OPENCLAW_SESSION', 'CI', 'GITHUB_ACTIONS', 'CODEX_THREAD_ID']) {
+        delete env[k];
+      }
       for (const [k, v] of Object.entries(extraEnv)) {
         if (v === undefined) delete env[k];
         else env[k] = v;
       }
       return spawnSync(path.join(BIN, 'gstack-early-draft-pr'), ['detect', ...extraArgs], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
     };
-    const runConsent = (choice: 'yes' | 'no') => {
+    const runConsent = (choice: string, extraArgs: string[] = []) => {
       const env: Record<string, string> = { ...process.env as Record<string, string>, GSTACK_STATE_ROOT: stateRoot, PATH: `${fakeBin}:${process.env.PATH}` };
-      return spawnSync(path.join(BIN, 'gstack-early-draft-pr'), ['consent', choice], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
+      return spawnSync(path.join(BIN, 'gstack-early-draft-pr'), ['consent', choice, ...extraArgs], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
     };
 
     // Unconfigured: strictly off.
@@ -420,15 +431,33 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     expect(off.stdout).toContain('EARLY_DRAFT_PR: off');
     expect(off.stdout).toContain('REASON: not_opted_in');
 
-    // Private repo + GSTACK_EARLY_DRAFT_PR=1: on without consent prompt.
+    // Private repo + GSTACK_EARLY_DRAFT_PR=1: on without consent prompt (origin-pinned to acme/public-app).
     const privOn = runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' });
     expect(privOn.status, privOn.stderr).toBe(0);
     expect(privOn.stdout).toContain('EARLY_DRAFT_PR: on');
     expect(privOn.stdout).toContain('VISIBILITY: private');
 
-    // --no-pr and GSTACK_UNATTENDED_SHIP=1 skip even when opted in.
-    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' }, ['--no-pr']).stdout).toContain('EARLY_DRAFT_PR: off');
-    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', GSTACK_UNATTENDED_SHIP: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('EARLY_DRAFT_PR: off');
+    // --no-pr, --unattended, GSTACK_SESSION_KIND=unattended|spawned, GSTACK_HEADLESS, OPENCLAW_SESSION, CI all fail closed.
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' }, ['--no-pr']).stdout).toContain('REASON: no_pr');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' }, ['--unattended']).stdout).toContain('REASON: unattended_ship');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', GSTACK_SESSION_KIND: 'unattended', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: unattended_ship');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', GSTACK_SESSION_KIND: 'spawned', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: unattended_ship');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', GSTACK_HEADLESS: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: unattended_ship');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', OPENCLAW_SESSION: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: unattended_ship');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', CI: 'true', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: unattended_ship');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', GSTACK_UNATTENDED_SHIP: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: unattended_ship');
+
+    // Unknown CLI flags and invalid consent/subcommand exit 2 (fail closed).
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' }, ['--nopr']).status).toBe(2);
+    expect(runConsent('maybe').status).toBe(2);
+    expect(runConsent('yes', ['extra']).status).toBe(2);
+
+    // gh auth failure, non-GitHub repo view failure, and transient gh pr list failure all fail closed to off.
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_GH_AUTH_FAIL: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: gh_unavailable');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_REPO_FAIL: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: not_github_repo');
+    const prFail = runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_PR_FAIL: '1', FAKE_VIS: 'PRIVATE' });
+    expect(prFail.stdout).toContain('EARLY_DRAFT_PR: off');
+    expect(prFail.stdout).toContain('REASON: pr_lookup_failed');
 
     // Open PR skips.
     const openPr = runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE', FAKE_PR_OPEN: '1' });
@@ -441,8 +470,8 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     expect(pubAsk.stdout).toContain('EARLY_DRAFT_PR: ask');
     expect(pubAsk.stdout).toContain('VISIBILITY: public');
 
-    // Unknown visibility (gh repo view fails) + GSTACK_EARLY_DRAFT_PR=1: fail-closed ask.
-    const unkAsk = runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'FAIL' });
+    // Unknown visibility (empty visibility from valid GitHub repo) + GSTACK_EARLY_DRAFT_PR=1: fail-closed ask.
+    const unkAsk = runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: '' });
     expect(unkAsk.status, unkAsk.stderr).toBe(0);
     expect(unkAsk.stdout).toContain('EARLY_DRAFT_PR: ask');
     expect(unkAsk.stdout).toContain('VISIBILITY: unknown');
@@ -458,14 +487,28 @@ describe('Opt-in Phase-2 early Draft PR push for GitHub Actions overlap', () => 
     expect(pubNo.stdout).toContain('EARLY_DRAFT_PR: off');
     expect(pubNo.stdout).toContain('REASON: consent_declined');
 
-    // Global config ship_early_draft_pr=true works on private repos and is overridden by GSTACK_EARLY_DRAFT_PR=0.
+    // Global config ship_early_draft_pr=true works on private repos; any non-true GSTACK_EARLY_DRAFT_PR ('0', 'off', 'no') fails closed.
     fs.writeFileSync(path.join(stateRoot, 'config.yaml'), 'ship_early_draft_pr: true\n');
     expect(runDetect({ FAKE_VIS: 'PRIVATE' }).stdout).toContain('EARLY_DRAFT_PR: on');
-    const envOff = runDetect({ GSTACK_EARLY_DRAFT_PR: '0', FAKE_VIS: 'PRIVATE' });
-    expect(envOff.stdout).toContain('EARLY_DRAFT_PR: off');
-    expect(envOff.stdout).toContain('REASON: env_disabled');
+    for (const val of ['0', 'false', 'off', 'no']) {
+      const envOff = runDetect({ GSTACK_EARLY_DRAFT_PR: val, FAKE_VIS: 'PRIVATE' });
+      expect(envOff.stdout).toContain('EARLY_DRAFT_PR: off');
+      expect(envOff.stdout).toContain('REASON: env_disabled');
+    }
 
-    // Repo without .github/workflows skips cleanly.
+    // Detached HEAD skips cleanly.
+    expect(gitRun(['config', 'user.email', 'test@example.com']).status).toBe(0);
+    expect(gitRun(['config', 'user.name', 'Test']).status).toBe(0);
+    expect(gitRun(['add', '.github/workflows/ci.yml']).status).toBe(0);
+    expect(gitRun(['commit', '-qm', 'init']).status).toBe(0);
+    expect(gitRun(['checkout', '--detach', '-q', 'HEAD']).status).toBe(0);
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: detached_head');
+    expect(gitRun(['checkout', '-q', 'main']).status).toBe(0);
+
+    // Non-YAML workflow folder and absent .github/workflows skip cleanly.
+    fs.rmSync(path.join(repo, '.github/workflows/ci.yml'));
+    fs.writeFileSync(path.join(repo, '.github/workflows/README.md'), 'not yaml\n');
+    expect(runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' }).stdout).toContain('REASON: no_github_workflows');
     fs.rmSync(path.join(repo, '.github'), { recursive: true, force: true });
     const noWf = runDetect({ GSTACK_EARLY_DRAFT_PR: '1', FAKE_VIS: 'PRIVATE' });
     expect(noWf.stdout).toContain('EARLY_DRAFT_PR: off');

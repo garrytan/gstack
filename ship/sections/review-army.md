@@ -854,7 +854,7 @@ On `REVIEW_BLOCKED:` (`pre_dispatch_incompatible` before `sent`, or an unrecover
 Decision 1 always applies first. Then, under `frozen`, run `gstack-review-plan --base <base> --pass $PASS --last full`
 with each flag that holds (`--fixed-blocking`, `--fixed-below`, `--blocking-open`,
 `--touched-gate` for a fix to an item 2.5 path, `--critical-found` when this pass
-logged a CRITICAL, `--adversarial-ran` once Step 11's native pass ran, `--reviewed-numbers <fp>`,
+logged a CRITICAL, `--adversarial-ran` once Step 11's native pass ran, `--targeted-ran <targeted_patch_id>` when Pass 1 ran `targeted`, `--reviewed-numbers <fp>`,
 `--depth-floor <d>` when given), `--range-base $PASS_HEAD` and `--pass1-depth <pass 1's REVIEW_DEPTH>`;
 its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4. `voices` 4: Step 11 runs before the stop or done.
 Any code change after round 1 gets a full repeat pass; default convergence mode continues past round 2 while unique root

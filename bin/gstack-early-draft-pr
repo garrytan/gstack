@@ -2,7 +2,7 @@
 /**
  * gstack-early-draft-pr — opt-in Phase-2 early Draft PR eligibility & consent.
  *
- *   gstack-early-draft-pr detect [--no-pr]
+ *   gstack-early-draft-pr detect [--no-pr] [--unattended]
  *   gstack-early-draft-pr consent yes|no
  *
  * Logic: lib/ship-early-draft.ts.
