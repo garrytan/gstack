@@ -2,15 +2,20 @@ name: Native ARM Setup Smoke
 
 on:
   pull_request:
+    branches: [main]
     paths:
       - 'setup'
-      - 'package.json'
       - 'bun.lock'
       - 'patches/playwright-core*'
-      - 'scripts/build*.sh'
-      - 'browse/src/**'
-      - 'test/setup-playwright*.test.ts'
-      - 'test/arm-setup-smoke-workflow.test.ts'
+      - 'scripts/build.sh'
+      - 'browse/scripts/build-node-server.sh'
+      - 'browse/src/cli.ts'
+      - 'browse/src/find-browse.ts'
+      - 'browse/src/server.ts'
+      - 'browse/src/browser-manager.ts'
+      - 'browse/src/platform.ts'
+      - 'browse/src/chromium-sandbox.ts'
+      - 'browse/src/bun-polyfill.cjs'
       - '.github/workflows/arm-setup-smoke.yml'
 
 permissions:
