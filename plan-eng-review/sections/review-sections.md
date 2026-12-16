@@ -1644,11 +1644,16 @@ dashboard (omit any uninstalled skill and re-letter remaining options cleanly):
   installed (otherwise omit and note `./setup --add-include plan-design-review`).
 - **B) Run /plan-ceo-review:** optionally, an unreviewed significant product change
   (new user-facing features, changed direction or substantial scope expansion).
-- **C) Ready to implement — run /gstack-ship when done**
+- **C) Ready to implement:** run `/implement` to execute the plan task by task
+  (then `/review`, `/qa` and `/gstack-ship` ship the result), only when
+  `/implement` is installed (otherwise implement by hand and run `/gstack-ship`
+  when done, noting `./setup --add-include implement`).
 
 Flag stale CEO/design reviews from contradictory assumptions or significant commit
 drift. If no further installed review is needed or `skip_eng_review: true`, state
-"All relevant reviews complete. Run /gstack-ship when ready."
+"All relevant reviews complete." then the implementation route: with `/implement`
+installed, "Run /implement to execute the plan, then /review, /qa and /gstack-ship
+when done."; without it, "Run /gstack-ship when ready."
 
 When at least 2 applicable, installed options remain, call AskUserQuestion with
 only those options. When fewer than 2 options remain (for example, only "Ready
@@ -1661,7 +1666,7 @@ without adding or strengthening them in the question or descriptions. A test
 required before editing one function does not make every independent lane wait.
 A next-step answer approves no implementation change.
 
-When the user chooses "Ready to implement" (option C, or the re-lettered option when a prior option is omitted): **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
+When the user chooses "Ready to implement" (option C, or the re-lettered option when a prior option is omitted): with `/implement` installed, ask once whether to start it now (AskUserQuestion, two options: run `/implement` on this plan now / stop here and start it later) — a genuine yes/no invocation question does not need a second route to justify it; on "now", proceed into `/implement` with the working plan as its input. **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
 
 ## Learning hooks
 

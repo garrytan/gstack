@@ -24,6 +24,11 @@ The canonical task list, written at preflight and ticked as tasks complete.
 {
   "run_id": "20260101-120000-example",
   "plan_source": "docs/designs/example.md or the /autoplan artifact",
+  "gates": {
+    "typecheck": "mypy src/ (resolved at preflight; or n/a with the reason)",
+    "tests": "pytest test/test_parser.py",
+    "slop_lint": "n/a — the project has no linter gate"
+  },
   "tasks": [
     {
       "id": "T1",
@@ -42,6 +47,8 @@ The canonical task list, written at preflight and ticked as tasks complete.
   `→ gated` (negative control passed) `→ committed`.
 - `files` is the task's declared scope. A change outside it is deviation trigger (b) —
   halt-and-escalate, do not widen silently.
+- `gates` is the project's own commands, resolved at preflight (checklist in
+  `references/preflight.md`); each receipt records what its task actually ran.
 
 ## receipts/<task-id>.json
 
@@ -54,9 +61,9 @@ is written.
   "red_commit": "sha — test authored from criteria and watched to fail",
   "green_commit": "sha — implementation passes the frozen test",
   "gates": {
-    "typecheck": "pass",
-    "tests": "pass",
-    "slop_diff": "pass"
+    "typecheck": { "command": "the resolved typecheck command, or n/a with the reason", "result": "pass" },
+    "tests": { "command": "the task's test command", "result": "pass" },
+    "slop_lint": { "command": "bun run slop:diff <files>, the project's linter, or n/a with the reason", "result": "pass" }
   },
   "negative_control": {
     "recipe": "the mutation the spec hat authored, in plain terms",
@@ -68,9 +75,12 @@ is written.
 }
 ```
 
-- `gates.slop_diff` is `pass` only when `slop-scan` actually ran and returned valid
-  output with zero findings on the changed files. A missing tool or invalid JSON is
-  `fail` (gates fail closed), never a silent `pass`.
+- Each gate records the command it ran and a result: `pass`, `fail`, or `n/a` with
+  the reason. A gate the project has is `fail` — never a silent `pass` — when its
+  tool is missing or its output invalid; in a gstack checkout `slop_lint` is `pass`
+  only when `slop-scan` actually ran and returned valid output with zero findings
+  on the changed files. A gate role the project genuinely lacks is `n/a` with the
+  reason, recorded in every receipt — never silent, never a vacuous pass.
 - `verified` stays `null` until the receipt verifier re-checks it; it then records
   `pass` or the finding.
 

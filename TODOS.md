@@ -5499,6 +5499,7 @@ Garry for each; revisit 2026-10-29 unless a date says otherwise.
   - **Structured deviation-escalation receipt.** Formalize the design's halt-and-show behavior into a fixed-shape report (plan said X / reality did Y / options / what I need from you).
   - **Model-size auto-detection.** Detect the running model and auto-select task granularity / gate strictness (the model-aware knob).
   - **Resume CLI (`--resume`).** Read durable per-task state and continue mid-graph; v1 already writes crash-safe state.
+  - **Host-native sub-agent dispatch + parallel lanes.** Generalize the `gstack-review-dispatch` pattern to spawn a fresh sub-agent per task (or per hat): structural context isolation and optional parallelism. The design deferred this to B (`docs/designs/implementation-skill.md`, Resolved Q1); v1 ships disciplined single-session execution — the pruning discipline in the per-task cycle plus the test-edit gate enforce the two-hat separation.
   - **Live task-graph dashboard.** ASCII/HTML view of task states (pending→red→green→gated→committed) as a run progresses.
   - **Effort:** M each. **Priority:** P3 (blocked on proving the /implement A-core cycle).
 

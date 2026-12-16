@@ -44,3 +44,30 @@ without guessing intent. Check all four:
 Once, at preflight, over every task in the canonical list — before the first SPEC
 phase. A task whose criteria pass plan-lint is eligible to run; one that does not is
 bounced back to the plan and stays `pending` until sharpened.
+
+## Resolving the project's gates
+
+The per-task gates are the **target project's own** deterministic commands — never
+another project's tooling. Resolve them once, at preflight, in this order; the first
+match wins per gate role:
+
+1. **The plan or task names them.** An approved plan that states the test or typecheck
+   command is authoritative; record it verbatim.
+2. **The project's own config.** Read the repo's manifests and CI: `package.json`
+   scripts (bun/TS), `pyproject.toml` / `Makefile` / `tox.ini` / `setup.cfg` (Python),
+   `Cargo.toml` (Rust), `go.mod` + `Makefile` (Go), CI workflow files. Map the three
+   gate roles — typecheck, tests, slop/lint — to the commands the project actually
+   defines.
+3. **A gstack checkout.** The gstack repo itself: `bun run typecheck`,
+   `bun run test:quick` (or the suite the task names), `bun run slop:diff`
+   (fail-closed on a missing or invalid `slop-scan`).
+
+Record the resolved commands in the run state (`gates` in `tasks.json`) and use them
+verbatim on every task. Rules:
+
+- A role the project genuinely has no command for (a Python repo with no type
+  checker, a repo with no linter) is `n/a` with the reason — recorded in every
+  receipt, never silent and never a vacuous pass.
+- A role the project has, whose command cannot run, fails closed and blocks the task.
+- A stack you cannot resolve, or a command you would have to guess, is halt-and-ask —
+  never substitute another project's tooling and never invent a command.

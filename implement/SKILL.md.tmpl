@@ -65,7 +65,11 @@ supply. Slop is caught at the task that makes it, not at review.
    checklist is in `references/preflight.md`.
 3. **Decompose to a canonical task list.** Each task: id, description, acceptance
    criteria, dependencies, status.
-4. **Set up run state.** Resolve the root with the shared resolver and guard it:
+4. **Resolve the gates.** Detect the target project's stack and its own
+   typecheck/test/lint commands (checklist in `references/preflight.md`); record
+   them in the run state. gstack's gates apply only when the target is a gstack
+   checkout. A stack you cannot resolve is a halt-and-ask, never a guess.
+5. **Set up run state.** Resolve the root with the shared resolver and guard it:
    `GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"`
    then create `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/` holding
    `tasks.json`, `receipts/` and `run-log.md`. The schema is in `references/state.md`.
@@ -90,23 +94,41 @@ task; do not reorder or skip one.
    naming, single responsibility, no smell), then one atomic commit. Write the
    receipt, tick the task in `tasks.json`, append a line to `run-log.md`.
 
+**Keep the context bounded.** v1 runs as one session with no sub-agents, so the
+pruning discipline is what keeps each task's context clean: after a receipt is
+written, carry forward only `tasks.json`, the receipts, and the next task's
+frozen criteria — not the finished task's code or tests. Re-read only what the
+next task's declared `files` scope names. The two-hat separation is enforced by
+the phases and the test-edit gate, so pruning never re-opens what a frozen test
+already locked.
+
 ## Deterministic gates (the model-agnostic floor)
 
-Run on every task's changed files, in this order. **Fail closed** — a gate that
-cannot run blocks completion:
+Gates are the **target project's own** deterministic commands — never another
+project's tooling. Resolve them once at preflight (checklist in
+`references/preflight.md`), record them in the run state, and run them on every
+task's changed files, in this order. **Fail closed** — a gate the project has
+that cannot run blocks completion; a gate role the project genuinely lacks is
+recorded `n/a` with the reason in every receipt, never passed silently:
 
-- `bun run typecheck` — zero errors.
-- the task's test command (`bun run test:quick` or the suite the task names) — green.
-- `bun run slop:diff` scoped to the task's files — **first verify `slop-scan` is
-  present and returns valid JSON.** `scripts/slop-diff.ts` exits 0 with a "not
-  available" notice when the tool is missing, and exits 0 on invalid JSON, so treat a
-  missing or invalid scan as a FAIL, not a pass. Zero findings on changed files.
+- **typecheck** — the project's type checker, if it has one (`bun run typecheck`,
+  `tsc --noEmit`, `mypy`, `pyright`, `cargo check`, `go vet`, …). Zero errors.
+- **tests** — the task's test command: the one the plan or task names, else the
+  project's runner (`bun run test:quick`, `pytest`, `cargo test`, `go test`, …).
+  Green, including the task's frozen test.
+- **slop/lint** — in a gstack checkout, `bun run slop:diff` scoped to the task's
+  files — **first verify `slop-scan` is present and returns valid JSON.**
+  `scripts/slop-diff.ts` exits 0 with a "not available" notice when the tool is
+  missing, and exits 0 on invalid JSON, so treat a missing or invalid scan as a
+  FAIL, not a pass; zero findings on changed files. Elsewhere, the project's
+  linter if it has one; otherwise `n/a` with the reason.
 
 ## State and receipts
 
 Durable run state lives at `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/`:
 
-- `tasks.json` — the canonical task list (id, criteria, deps, status, commit sha).
+- `tasks.json` — the canonical task list (id, criteria, deps, status, commit sha)
+  plus the resolved `gates` — the target project's own commands, per preflight.
 - `receipts/<task-id>.json` — red commit, green commit, gate results,
   negative-control proof (recipe + red-confirm + restore).
 - `run-log.md` — a human-readable narrative of the run.
