@@ -888,9 +888,22 @@ describe('Chesterton Fence 4 outcomes, opaque workflow UNKNOWN lock, job-equiv &
       expect(typeof c.fence_axes.recurring_cost_of_prevention).toBe('string');
     }
 
-    // Text output displays all 4 first-class outcomes clearly
+    // End-to-end opaque-workflow verification: classification -> recommendation -> rendered text & markdown reports
+    const opaqueParsed = parseWorkflowYaml('.github/workflows/history-check.yml', fs.readFileSync(path.join(repo, '.github/workflows/history-check.yml'), 'utf8'));
+    expect(classifyWorkflowHarm(opaqueParsed).tier).toBe('unknown');
+    const allOpaque = [...rep.buckets.safe_to_simplify, ...rep.buckets.needs_evidence, ...rep.buckets.protected]
+      .filter((c: any) => c.action.target.includes('history-check.yml'));
+    expect(allOpaque.length).toBeGreaterThanOrEqual(2);
+    for (const oc of allOpaque) {
+      expect(oc.bucket).toBe('needs_evidence');
+      expect(oc.fence_disposition).toBe('UNKNOWN');
+      expect(oc.action.disposition).toBe('keep_unknown');
+      expect(oc.cost.savings_kind).toBe('none');
+    }
+
+    // Text and Markdown rendered output display all 4 outcomes and never promote history-check.yml into Safe to Simplify / NARROW
     const runTxt = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
-    expect(await complexityKillerMain(['--root', repo, '--offline', '--today', '2026-12-16'], runTxt.io)).toBe(0);
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--top', '20', '--today', '2026-12-16'], runTxt.io)).toBe(0);
     const txt = runTxt.out();
     expect(txt).toContain('KEEP=');
     expect(txt).toContain('NARROW=');
@@ -900,6 +913,28 @@ describe('Chesterton Fence 4 outcomes, opaque workflow UNKNOWN lock, job-equiv &
     expect(txt).toContain('[REMOVE]');
     expect(txt).toContain('[NARROW]');
     expect(txt).toContain('[UNKNOWN]');
+    const idxSafeTxt = txt.indexOf('Actionable Simplifications');
+    const idxUnknownTxt = txt.indexOf('Hold in Place — UNKNOWN / Needs Evidence');
+    expect(idxSafeTxt).toBeGreaterThan(-1);
+    expect(idxUnknownTxt).toBeGreaterThan(idxSafeTxt);
+    const safeSecTxt = txt.slice(idxSafeTxt, idxUnknownTxt);
+    const unknownSecTxt = txt.slice(idxUnknownTxt);
+    expect(safeSecTxt).not.toContain('history-check.yml');
+    expect(unknownSecTxt).toContain('history-check.yml');
+    expect(unknownSecTxt).toContain('[UNKNOWN]');
+
+    const runMd = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--format', 'markdown', '--top', '20', '--today', '2026-12-16'], runMd.io)).toBe(0);
+    const md = runMd.out();
+    const idxSafeMd = md.indexOf('## Actionable Simplifications');
+    const idxUnknownMd = md.indexOf('## Hold in Place — UNKNOWN / Needs Evidence');
+    expect(idxSafeMd).toBeGreaterThan(-1);
+    expect(idxUnknownMd).toBeGreaterThan(idxSafeMd);
+    const safeSecMd = md.slice(idxSafeMd, idxUnknownMd);
+    const unknownSecMd = md.slice(idxUnknownMd);
+    expect(safeSecMd).not.toContain('history-check.yml');
+    expect(unknownSecMd).toContain('history-check.yml');
+    expect(unknownSecMd).toContain('[UNKNOWN]');
   });
 
   test('job equivalence refuses backstop when needs, services, container, permissions, working-directory, step continue-on-error, negated paths, schedule cron, or compound lint commands differ', () => {
