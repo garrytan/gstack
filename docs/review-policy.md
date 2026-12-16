@@ -126,7 +126,7 @@ incomplete coverage, which blocks until the reviewer is rerun.
 <a id="rounds-per-pull-request"></a>
 ### Rounds per pull request (R51, GST-2673)
 
-The two-round cap is per branch and pull request, counted across every head,
+Under `review_cap_mode=convergence` (default), continuation past two rounds is evidence-gated on strictly falling unique root causes and severity (zero round-count stops or round-count approvals); under `review_cap_mode=fixed2` opt-out, the hard two-round cap applies per branch and pull request, counted across every head,
 every `/gstack-ship` run (pre-PR and post-PR), fresh `--run` IDs, and every
 reader. Each run used to start its own count before a PR existed, so a branch
 restarted pre-PR could run three or more review rounds. The count now combines
@@ -423,7 +423,7 @@ stop goes to the owner as before. Every other stop still stops.
 
 | Class | Qualifies when | What happens next |
 |---|---|---|
-| `scoped-fix-check` | Removed with fix-check grants (GST-3562 part 4). | `record` refuses it (exit 3): a stop after round 2 goes to the lane's Captain, who ships it with notes or parks it. |
+| `scoped-fix-check` | Removed with fix-check grants (GST-3562 part 4). | `record` refuses it (exit 3): a convergence or `fixed2` cap stop goes to the lane's Captain, who ships it with notes or parks it. |
 | `test-timeout-fix` | Every changed line is in a test file and only raises a timeout value: the value of a timeout key (`timeout: 5_000`, `setDefaultTimeout(5_000)`, `--timeout=5000`) or bun's and jest's trailing per-test argument, only on the line that opens the test call itself (`test('…', () => {…}, 30_000);`, likewise `it(` and `describe(`). A multi-line test's closing `}, 30_000);` does not qualify and stops for the owner. A line with `expect`, `assert` or a comparison never qualifies. | The gate scan's relaxation finding takes the printed `GATE_DISPOSITION: kept` reason instead of `open`. |
 | `pregate-flake-rerun` | One rerun of a failed pregate case at the same tree (CREW rule 16). One per branch. | Green counts as flaky. Red again is a real failure. |
 | `autoplan-regate` | An edit to the plan file made after the owner's answer, or after the revise that took their changes, while the reviewed plan itself is unchanged. The edit only adds lines, all inside the plan's `## ELI5` section (an added `## ELI5` heading opens one), and no added line holds a number or a word for spend, cost, budget, price, cap, credits, limit, max, arm, model, judge, verdict, threshold, bar, trial, sample, stop rule, paid or eval. A removed or reworded line, or a line added anywhere else, goes to the owner. The carry exports the reviewed plan, so the added explanation is never built. | `gstack-autoplan` carries the owner's words (`reason=no-stop autoplan-regate: …`) and writes `<run>/no-stop.json`. `gstack-no-stop import` adds it to the branch's ledger. |

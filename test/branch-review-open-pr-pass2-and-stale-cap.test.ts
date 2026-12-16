@@ -881,11 +881,12 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     // 3b. Disjoint external PR receipt + local round blocks bare pass, render, and cmdHistory (while overlapping same-run receipt does not double-count)
     const fDisj = makeFixture({ branch: 'feat/neg3-disjoint-bare', kind: 'light' });
     const leaseDirD = path.join(fDisj.workDir, 'leases');
-    const prDisj = fDisj.wireOpenPr('61', priorReceiptBody('d'.repeat(40), 'other-worker-run', 1, 1));
-    expect(runBin(fDisj, 'gstack-ship-preflight', ['--base', 'main', '--run', 'local-run-1'], { ...fDisj.env, GSTACK_LEASE_DIR: leaseDirD }).status).toBe(EXIT.ok);
-    completeStep9Only(fDisj, path.join(fDisj.workDir, 'run/p1'), 'p1');
-    logReviewRow(fDisj, 'review', { status: 'clean', pass: 1 });
+    const prDisj = fDisj.wireOpenPr('61', '## Summary\n\nNo prior receipts yet.\n');
+    expect(runBin(fDisj, 'gstack-ship-preflight', ['--base', 'main', '--run', 'local-run-1'], { ...prDisj.ghEnv, GSTACK_LEASE_DIR: leaseDirD }).status).toBe(EXIT.ok);
+    completeStep9Only(fDisj, path.join(fDisj.workDir, 'run/p1'), 'p1', [], prDisj.ghEnv);
+    logReviewRow(fDisj, 'review', { status: 'clean', pass: 1 }, prDisj.ghEnv);
     expect(readBranchRoundSummary(fDisj.dir, fDisj.env)?.rounds).toBe(1);
+    prDisj.setBody(priorReceiptBody('d'.repeat(40), 'other-worker-run', 1, 1));
     // cmdHistory (default) reconciles disjoint PR + local -> rounds=2; --pr-only -> rounds=1
     const hDisjDef = runBin(fDisj, 'gstack-ship-receipt', ['history', '--pr', '61', '--base', 'main', '--json'], prDisj.ghEnv);
     expect(hDisjDef.status, hDisjDef.out + hDisjDef.err).toBe(EXIT.ok);

@@ -2520,7 +2520,7 @@ instead of `defer`. `review_scope: all` is the opt-back to the earlier scope:
 every finding is `scope: fix` on every pass and reviewers read the whole diff
 each time. Across all `review_scope` values (`frozen`, `diff-plus-blocking`,
 and `all`), the durable branch dispatch gate (`lib/branch-review-rounds.ts`)
-still enforces the hard two-round cap before dispatch (`PR_ROUND_CAP`);
+still enforces the convergence or `fixed2` dispatch gate before launch (`PR_ROUND_CAP`);
 `review_scope` governs finding deferral, diff range, and Step 9.4's fixing
 scope within those two rounds (Step 9.4 and Step 11 both stop at two cumulative rounds across every scope). `show-effective` prints the choice as a `ship: review_scope …`
 line, and the codes a refusal ends with are

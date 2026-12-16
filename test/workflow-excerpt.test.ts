@@ -77,7 +77,7 @@ describe('workflow judge excerpts', () => {
     const order = ['(9.1)', '(9.2)', '(9.2.1)', '(9.3)', '(9.4)'].map(step => cycle.indexOf(step));
     expect(order.every(index => index >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(flat).toContain('**Fixes applied below the cap:** Insert Step 5, affected Steps 6–8 and all of Step 9 before the pending Step 10');
+    expect(flat).toContain('**Fixes applied with continuation authorized:** Insert Step 5, affected Steps 6–8 and all of Step 9 before the pending Step 10');
     const audit = text.slice(text.indexOf('## Step 7:'), text.indexOf('## Step 8:'));
     expect(audit).not.toContain('Scope Challenge');
     expect(flat).toContain('VERIFY_RESULT stays fail');
@@ -122,8 +122,8 @@ describe('workflow judge excerpts', () => {
     expect(flat).toContain('**No edits in this pass:**');
     expectMentions(flat, [['only', 'continue', 'clears']], 'flat');
     expect(flat).toMatch(/\*\*Dispatched reviewer output missing:\*\* stop\b/i);
-    expect(flat).toMatch(/\*\*Two-round cap reached \(`CYCLES >= 2`[^)]*\):\*\* stop\b[^.]*`converged:false`/i);
-    expectMentions(flat, [['do not', 'third', 'fixing']], 'flat');
+    expect(flat).toMatch(/\*\*Convergence or cap stop reached \([^)]*`CYCLES >= 2`[^)]*\):\*\* stop\b[^.]*`converged:false`/i);
+    expectMentions(flat, [['do not', 'another', 'fixing']], 'flat');
     expectMentions(flat, [['block', 'failed/unavailable', 'continuation']], 'flat');
   });
 
