@@ -69,7 +69,7 @@ export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' 
     const choice = choiceOf(item);
     if (item.carried && choice === item.carried.chosen) continue;
     if (item.cap && choice === 'b') { for (const p of item.cap.phases ?? [item.cap.phase]) named.add(p); if (run.phase_order.includes('eng')) named.add('eng'); continue; }
-    if (item.item_class === 'coverage' && choice === 'b') { for (const p of (item.phase ?? '').split(',').map(s => s.trim()).filter(Boolean)) named.add(p); if (!item.phase) for (const p of run.phase_order) named.add(p); continue; }
+    if (item.item_class === 'coverage' && choice === 'b') { const ps = (item.phase ?? '').split(',').map(s => s.trim()).filter(Boolean); for (const p of ps.length ? ps : run.phase_order) named.add(p); if (run.phase_order.includes('eng')) named.add('eng'); continue; }
     if (item.reopens === false) continue;
     if (item.options.find(o => o.key === choice)?.changes_plan ?? choice !== item.recommended) for (const p of bound) named.add(p);
   }

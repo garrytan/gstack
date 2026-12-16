@@ -503,14 +503,14 @@ export function submitResult(o: SubmitOptions): SubmitResult {
   const lines = [`BOUND: ${open.attempt} phase=${phase} voice=${o.voice} model=${model} findings=${rows.length} sha256=${sha.slice(0, 12)} receipt=${bind.receipt}${confirm ? ` round=${round} correlated=${confirm.correlated} settled=${confirm.settled}` : ''}`];
   lines.push(...recordPlanReality(state));
   const closed = phaseSeatsComplete(ps);
-  if (closed) lines.push(...closeAndAdvance(state, phase, o.reconcile));
+  if (closed) lines.push(...closeAndAdvance(state, phase, o.reconcile, o.cwd));
   else state.status = 'awaiting_result';
   writeState(state);
   return { state, closed, findings: rows.length, lines };
 }
 
-function closeAndAdvance(state: RunState, phase: Phase, reconcile?: string): string[] {
-  const close = closePhase(state, phase, { overridesFile: reconcile });
+function closeAndAdvance(state: RunState, phase: Phase, reconcile?: string, cwd?: string): string[] {
+  const close = closePhase(state, phase, { overridesFile: reconcile, cwd });
   const gated = !currentPhase(state);
   const finished = gated ? finishRun(state) : [];
   if (!gated) state.status = 'running';
@@ -523,9 +523,15 @@ export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice,
   const ps = state.phases[phase]!;
   const v = voiceState(state, phase, seat);
   const open = openAttempt(v);
-  journal(state.out, { event: 'outside_' + status, phase, voice: seat, attempt: open?.attempt ?? null, detail, ...(reason ? { reason } : {}) });
-  if (open) { open.state = 'cancelled'; open.terminal_at = now(); settle(path.join(state.out, FILES.spend), open.attempt, 'unknown'); }
-  Object.assign(v, { status, detail, ...(reason ? { reason } : /roster_capped/i.test(detail) ? { reason: 'roster_capped' } : {}) });
+  const resolvedReason = reason ?? (/roster_capped/i.test(detail) ? 'roster_capped' : undefined);
+  journal(state.out, { event: 'outside_' + status, phase, voice: seat, attempt: open?.attempt ?? null, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
+  if (open) {
+    open.state = 'cancelled'; open.terminal_at = now();
+    const spendFile = path.join(state.out, FILES.spend);
+    if (open.sent_at || (resolvedReason !== 'roster_capped' && resolvedReason !== 'offline')) settle(spendFile, open.attempt, 'unknown');
+    else release(spendFile, open.attempt);
+  }
+  Object.assign(v, { status, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
   syncSeatProjection(ps);
   const lines = [seat === 'outside' ? `OUTSIDE: ${phase} ${status} (${detail})` : `SEAT: ${phase} ${seat} ${status} (${detail})`];
   if (phaseSeatsComplete(ps)) lines.push(...closeAndAdvance(state, phase));

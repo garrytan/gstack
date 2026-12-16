@@ -16,7 +16,9 @@ import {
   type CrossfireCoverage,
   type WhatChangedSummary,
 } from './autoplan-crossfire';
-import { seatState, seatsOf, voiceRows, type RunState } from './autoplan-state';
+import { remedyKey } from './autoplan-reconcile';
+import { roundCap } from './autoplan-budget';
+import { journal, seatState, seatsOf, voiceRows, type RunState } from './autoplan-state';
 import type { GateItem, GateOption } from './gate-list';
 import type { FindingRow } from './headless-artifacts';
 
@@ -40,25 +42,66 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
   for (const c of clusters ?? []) {
     if (c.members.length < 2) continue;
     const live = c.members
-      .map(m => ctx.byId.get(m.id) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined)
-      .filter((m): m is FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string } => Boolean(m && !m.settled_by && !ctx.challenged.has(m.id)));
-    if (live.length < 2) continue;
-    const challengers = live.filter(m => m.user_challenge);
-    if (challengers.length < 2 || new Set(challengers.map(m => m.voice)).size < 2 || c.families.length < 2 || !ctx.directionIsOwners(challengers)) continue;
-    challengers.forEach(m => ctx.challenged.add(m.id));
-    const primary = ctx.byId.get(c.winner.id) ?? challengers[0]!;
-    const ids = challengers.map(m => m.id).join('+');
-    const title = `${primary.title} [${challengers.map(m => m.id).join(' + ')}]`;
-    if (ctx.reran && challengers.every(m => !m.changes)) { ctx.push(ctx.agentDecision(ctx.nextD(), title, ctx.phase, 'multiple families recommend changing your stated direction'), ids); continue; }
-    const basis = c.resolution_basis === 'verified_evidence' ? `verified evidence (${c.winner.evidence?.ref ?? c.winner.file ?? c.winner.voice})` : 'multiple distinct families';
-    const rec: 'a' | 'b' = c.resolution_basis === 'verified_evidence' && primary.resolution ? 'b' : 'a';
+      .map(m => ({ row: ctx.byId.get(m.id) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined, ev: m.evidence }))
+      .filter((x): x is { row: FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }; ev: typeof x.ev } => Boolean(x.row && !x.row.settled_by && !ctx.challenged.has(x.row.id)));
+    const challengers = live.filter(x => x.row.user_challenge);
+    if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2 || !ctx.directionIsOwners(challengers.map(x => x.row))) continue;
+    challengers.forEach(x => ctx.challenged.add(x.row.id));
+    const verifiedChallenger = challengers.find(x => x.ev?.verified);
+    const primaryEntry = verifiedChallenger ?? challengers[0]!;
+    const primary = primaryEntry.row;
+    const rows = challengers.map(x => x.row);
+    const ids = rows.map(m => m.id).join('+');
+    const title = `${primary.title} [${rows.map(m => m.id).join(' + ')}]`;
+    if (ctx.reran && rows.every(m => !m.changes)) { ctx.push(ctx.agentDecision(ctx.nextD(), title, ctx.phase, 'multiple families recommend changing your stated direction'), ids); continue; }
+    const sharedChanges = rows.every(m => m.changes && m.changes === rows[0]!.changes);
+    const sharedRemedy = rows.every(m => m.resolution) && new Set(rows.map(m => remedyKey(m.resolution!))).size === 1;
+    const rec: 'a' | 'b' = verifiedChallenger && primary.resolution ? 'b' : (sharedChanges && sharedRemedy ? 'b' : 'a');
+    const basis = verifiedChallenger && primary.resolution
+      ? `verified evidence (${verifiedChallenger.ev?.ref ?? primary.file ?? primary.voice})`
+      : rec === 'b' ? 'multiple distinct families; same remedy' : 'plan direction; remedies differ or unverified';
     const id = ctx.nextUc();
-    if (!ctx.quoted && rec === 'a') { ctx.kept.push(id); ctx.keptIds.push(...challengers.map(m => m.id)); }
-    const changes = ctx.heaviestChanges(challengers);
+    if (!ctx.quoted && rec === 'a') { ctx.kept.push(id); ctx.keptIds.push(...rows.map(m => m.id)); }
+    const changes = ctx.heaviestChanges(rows);
+    const remedyText = rows.map(m => `${m.voice}: ${m.resolution ?? 'no remedy stated'}`).join('; ');
     ctx.push({ id, title, kind: 'approval', recommended: rec, recommended_basis: basis, phase: ctx.phase, item_class: 'challenge2', ...(changes ? { changes } : {}),
       why: `${c.summary}${c.strongest_dissent ? ` Strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : ''}`,
-      options: [{ key: 'a', text: 'keep your direction (the plan as reviewed)', changes_plan: false }, { key: 'b', text: `accept the change (${primary.resolution ?? 'see cluster'})`, changes_plan: true }] }, ids);
+      options: [{ key: 'a', text: 'keep your direction (the plan as reviewed)', changes_plan: false }, { key: 'b', text: `accept the change (${sharedRemedy || verifiedChallenger ? primary.resolution : remedyText})`, changes_plan: true }] }, ids);
   }
+}
+
+/** Grant +1 round and reopen degraded phases (plus eng when non-eng reopens) for coverage_hold choices. */
+export function applyCoverageHoldChoices(
+  state: RunState,
+  choices: Array<{ item: GateItem; chosen: string }>,
+  reopen: Set<Phase>,
+  by?: string,
+): { lines: string[]; held: boolean } {
+  const lines: string[] = [];
+  const granted = new Set<string>();
+  let held = false;
+  for (const { item, chosen } of choices) {
+    if (item.item_class !== 'coverage' || chosen !== 'b') continue;
+    held = true;
+    const targets = (item.phase ?? '').split(',').map(p => p.trim()).filter((p): p is Phase => state.phase_order.includes(p as Phase));
+    for (const phase of targets.length ? targets : state.phase_order) {
+      if (!granted.has(phase)) {
+        granted.add(phase);
+        (state.round_grants ??= {})[phase] = (state.round_grants[phase] ?? 0) + 1;
+        journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase, cap: roundCap(state, phase) }, item: item.id, reason: 'coverage_hold' });
+        reopen.add(phase);
+        lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase)} (${item.id}b coverage_hold by ${by ?? 'gate'})`);
+      }
+      if (phase !== 'eng' && state.phase_order.includes('eng') && !granted.has('eng')) {
+        granted.add('eng');
+        (state.round_grants ??= {}).eng = (state.round_grants.eng ?? 0) + 1;
+        journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase: 'eng', cap: roundCap(state, 'eng') }, item: item.id, reason: `eng reruns after ${phase} coverage_hold` });
+        reopen.add('eng');
+        lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng')} (reruns after ${phase}; ${item.id}b coverage_hold by ${by ?? 'gate'})`);
+      }
+    }
+  }
+  return { lines, held };
 }
 
 const optionHash = (options: GateOption[]) =>
@@ -69,6 +112,7 @@ export function attachCrossfireConsensus(
   phase: Phase,
   consensus: ConsensusRecord,
   allRows: FindingRow[],
+  cwd: string = process.cwd(),
 ): void {
   const ps = state.phases[phase]!;
   if (!state.crossfire) return;
@@ -85,7 +129,7 @@ export function attachCrossfireConsensus(
   });
   const activePhaseSeats = seatsOf(ps).filter(s => seatState(ps, s)?.status !== 'disabled').length;
   const cov = evaluateCrossfireCoverage(state.crossfire, phase, seatInputs, activePhaseSeats || undefined);
-  const clusters = reconcileCrossfire(allRows, { cwd: process.cwd(), canConfirm: cov.can_confirm });
+  const clusters = reconcileCrossfire(allRows, { cwd, canConfirm: cov.can_confirm });
   const dissents = clusters.map(c => c.strongest_dissent).filter((d): d is NonNullable<typeof d> => Boolean(d));
   const seatStats: ConsensusRecord['seats'] = {};
   for (const seat of seatsOf(ps)) {

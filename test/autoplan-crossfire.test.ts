@@ -871,6 +871,10 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'test', ref: 'test/a.test.ts', quote: 'expected true' } }, repo)).toBe(false);
     expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: '../s6-verify-outside/secret.txt:1', quote: 'secret-outside-token-value' } }, repo)).toBe(false);
     expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/escape.txt:1', quote: 'secret-outside-token-value' } }, repo)).toBe(false);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:2:10', quote: 'stripe.charges.create({ amount })' } }, repo)).toBe(true);
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:2-3', quote: 'stripe.charges.create({ amount })' } }, repo)).toBe(true);
+    fs.writeFileSync(path.join(repo, '.env'), 'API_SECRET=super-secret-value-123\n');
+    expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: '.env:1', quote: 'API_SECRET=super-secret-value-123' } }, repo)).toBe(false);
     expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'file_line', ref: 'src/billing.ts:999', quote: 'stripe.charges.create({ amount })' } }, repo)).toBe(false);
     expect(verifyFindingEvidence({ ...baseRow, evidence: { kind: 'none', verified: true } }, repo)).toBe(false);
   });
@@ -922,6 +926,18 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
 
     const opWithout2 = classifySizeRisk({ planText: 'Allow health endpoints without auth check bypass.' });
     expect(opWithout2.size_risk).toBe('high_risk_irreversible');
+
+    const conjBilling = classifySizeRisk({ planText: "Don't touch auth and add billing retry logic." });
+    expect(conjBilling.size_risk).toBe('high_risk_irreversible');
+
+    const omitAuth = classifySizeRisk({ planText: 'Add new endpoint; has no authentication check and no encryption.' });
+    expect(omitAuth.size_risk).toBe('high_risk_irreversible');
+
+    const noVerify = classifySizeRisk({ planText: 'Endpoint does not require auth middleware and does not run verifyToken.' });
+    expect(noVerify.size_risk).toBe('high_risk_irreversible');
+
+    const commaPrefix = classifySizeRisk({ planText: 'Does not touch README.md, modifies src/auth/session.ts and runs DROP TABLE legacy_tokens.' });
+    expect(commaPrefix.size_risk).toBe('high_risk_irreversible');
 
     const removedAuth = classifySizeRisk({
       planText: '# Tiny cleanup\n\n## Implementation plan\nRemove dead lines in src/router.ts.\n',
@@ -1082,5 +1098,133 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     } finally {
       srv.close();
     }
+  }, 30_000);
+
+  test('coverage state machine: partial_pending, agent_words_refused, and multi-phase max_rounds=1 round_grants + eng reopen', () => {
+    const d = mk('s6-cov-sm');
+    const planFile = path.join(d, 'plan.md');
+    fs.writeFileSync(planFile, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
+    const out = path.join(d, 'run');
+    expect(autoplan(['next', '--out', out, '--plan', planFile, '--no-ui', '--full', '--max-rounds', '1'], { env: isoEnv() }).status).toBe(0);
+
+    // Phase 1 (ceo): degraded (1/3)
+    const pCeo = path.join(out, 'ceo-native-prompt.md');
+    const rCeo = resultOf(out, 'ceo', 'native');
+    fs.writeFileSync(rCeo, makeReviewMd(promptInputSha(pCeo), []));
+    expect(autoplan(['submit', '--out', out, '--phase', 'ceo', '--seat', 'native', '--result', rCeo, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.ceo.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'ceo', '--seat', 'outside', '--unavailable', 'down'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'ceo', '--seat', 'seat-2', '--unavailable', 'down'], { env: isoEnv() }).status).toBe(0);
+
+    // Phase 2 (eng): full (3/3)
+    expect(autoplan(['next', '--out', out], { env: isoEnv() }).status).toBe(0);
+    for (const [seat, model] of [['native', 'anthropic/claude-opus-5-5'], ['outside', 'openai/gpt-5.4'], ['seat-2', 'google/gemini-4-neon']] as const) {
+      const p = path.join(out, `eng-${seat}-prompt.md`);
+      const rf = resultOf(out, 'eng', seat);
+      fs.writeFileSync(rf, makeReviewMd(promptInputSha(p), []));
+      expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', seat, '--result', rf, '--model', model, '--attempt', readRun(out).phases.eng.seats[seat].attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    }
+
+    const g = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
+    const cov = g.items.find((i: any) => i.item_class === 'coverage');
+    expect(cov).toBeDefined();
+
+    // Cell 1: agent_words_refused -> OWNER_REPLY_REQUIRED naming cross-family coverage approval
+    const beforeDec = fs.readFileSync(path.join(out, 'decisions.jsonl'), 'utf8');
+    const agRef = autoplan(['answer', '--out', out, '--gate-rev', '1', '--reply', `${cov.id}a p1a`, '--by', 'agent:test', '--owner-reply', 'proceed', '--words-by', 'agent:test'], { env: isoEnv() });
+    expect(agRef.status).toBe(3);
+    expect(agRef.stderr).toContain('OWNER_REPLY_REQUIRED');
+    expect(agRef.stderr).toContain('cross-family coverage approval');
+    expect(fs.readFileSync(path.join(out, 'decisions.jsonl'), 'utf8')).toBe(beforeDec);
+    expect(readRun(out).status).toBe('gate_pending');
+
+    // Cell 2: partial_pending -> p1a alone keeps coverage pending; then two-step <uc>b then p1a reopens ceo + eng with round_grants
+    const part1 = autoplan(['answer', '--out', out, '--gate-rev', '1', '--reply', 'p1a', '--by', 'human'], { env: isoEnv() });
+    expect(part1.status, part1.stderr).toBe(0);
+    expect(readRun(out).status).toBe('gate_pending');
+    const decPart1 = fs.readFileSync(path.join(out, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(decPart1.find((r: any) => r.label?.toLowerCase() === cov.id.toLowerCase()).status).toBe('pending');
+
+    const part2 = autoplan(['answer', '--out', out, '--gate-rev', '1', '--reply', `${cov.id}b`, '--by', 'human'], { env: isoEnv() });
+    expect(part2.status, part2.stderr).toBe(0);
+    const decPart2 = fs.readFileSync(path.join(out, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(decPart2.find((r: any) => r.label?.toLowerCase() === cov.id.toLowerCase()).chosen).toBe('b');
+
+    const held = readRun(out);
+    expect(held.status).toBe('running');
+    expect(held.round_grants?.ceo).toBe(1);
+    expect(held.round_grants?.eng).toBe(1);
+    expect(held.phases.ceo.closed_at).toBeUndefined();
+    expect(held.phases.eng.closed_at).toBeUndefined();
+
+    // Next step after coverage_hold dispatches fresh attempts instead of auto-deferring at round cap!
+    const nextAfterHold = autoplan(['next', '--out', out], { env: isoEnv() });
+    expect(nextAfterHold.status, nextAfterHold.stderr).toBe(0);
+    expect(nextAfterHold.stdout).toContain('ATTEMPT:');
+    expect(readRun(out).status).toBe('awaiting_result');
+  }, 30_000);
+
+  test('3-seat disagree preserves seat-2 verified Critical winner, 3-seat challenges & tasks deduplicate cleanly, and unset seat-2 releases spend reservation', () => {
+    const repo = mk('s6-3seat-gate');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'auth.ts'), 'export function check(req: any) {\n  return req.headers["x-admin"] === "1";\n}\n');
+    const planFile = path.join(repo, 'plan.md');
+    fs.writeFileSync(planFile, '# Auth header check\n\n## Implementation plan\nUpdate src/auth.ts header parsing.\n\n## Review record\n');
+    const out = path.join(repo, 'run');
+    expect(autoplan(['next', '--out', out, '--plan', planFile, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+
+    const pN = path.join(out, 'eng-native-prompt.md');
+    const pO = path.join(out, 'eng-outside-prompt.md');
+    const pS = path.join(out, 'eng-seat-2-prompt.md');
+    const rN = resultOf(out, 'eng', 'native');
+    const rO = resultOf(out, 'eng', 'outside');
+    const rS = resultOf(out, 'eng', 'seat-2');
+
+    // 1. Disagree cluster where seat-2 has verified Critical evidence
+    // 2. 3-seat identical user_challenge (must produce 1 uc item, 0 duplicate challenge1)
+    // 3. 3-seat confirmed High finding (must produce 1 task with all 3 finding IDs)
+    fs.writeFileSync(rN, makeReviewMd(promptInputSha(pN), [
+      { id: 'N1', severity: 'Low', title: 'Spoofable x-admin header check in auth', file: 'src/auth.ts', line: 2, fix: 'keep header check' },
+      { id: 'N2', severity: 'Medium', title: 'Move header parsing to gateway', file: 'src/auth.ts', line: 1, fix: 'parse at gateway', user_challenge: true, changes: 'direction' },
+      { id: 'N3', severity: 'High', title: 'Missing constant-time compare for token', file: 'src/auth.ts', line: 2, fix: 'use timingSafeEqual' },
+    ], promptDraftSha(pN)));
+    fs.writeFileSync(rO, makeReviewMd(promptInputSha(pO), [
+      { id: 'O1', severity: 'High', title: 'Spoofable x-admin header check in auth', file: 'src/auth.ts', line: 2, fix: 'drop header check' },
+      { id: 'O2', severity: 'Medium', title: 'Move header parsing to gateway', file: 'src/auth.ts', line: 1, fix: 'parse at gateway', user_challenge: true, changes: 'direction' },
+      { id: 'O3', severity: 'High', title: 'Missing constant-time compare for token', file: 'src/auth.ts', line: 2, fix: 'use timingSafeEqual' },
+    ], promptDraftSha(pO)));
+    fs.writeFileSync(rS, makeReviewMd(promptInputSha(pS), [
+      { id: 'S1', severity: 'Critical', title: 'Spoofable x-admin header check in auth', file: 'src/auth.ts', line: 2, fix: 'verify signed JWT instead of x-admin header', evidence: { kind: 'file_line', ref: 'src/auth.ts:2:10', quote: 'req.headers["x-admin"] === "1"' } },
+      { id: 'S2', severity: 'Medium', title: 'Move header parsing to gateway', file: 'src/auth.ts', line: 1, fix: 'parse at gateway', user_challenge: true, changes: 'direction' },
+      { id: 'S3', severity: 'High', title: 'Missing constant-time compare for token', file: 'src/auth.ts', line: 2, fix: 'use timingSafeEqual' },
+    ], promptDraftSha(pS)));
+
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'native', '--result', rN, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(out).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'outside', '--result', rO, '--model', 'openai/gpt-5.4', '--attempt', readRun(out).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', out, '--phase', 'eng', '--seat', 'seat-2', '--result', rS, '--model', 'google/gemini-4-neon', '--attempt', readRun(out).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+
+    const g = JSON.parse(fs.readFileSync(path.join(out, 'gate.json'), 'utf8'));
+    const dis = g.items.find((i: any) => i.item_class === 'disagree');
+    expect(dis).toBeDefined();
+    expect(dis.recommended).toBe('c');
+    expect(dis.recommended_basis).toContain('verified evidence');
+    expect(dis.options.find((o: any) => o.key === 'c')?.changes_plan).toBe(true);
+    expect(g.items.find((i: any) => i.id === 'p1')?.recommended).toBe('b');
+
+    // 3-seat challenge deduplication: 1 challenge2 uc item, 0 duplicate challenge1 items
+    expect(g.items.filter((i: any) => i.item_class === 'challenge2').length).toBe(1);
+    expect(g.items.filter((i: any) => i.item_class === 'challenge1').length).toBe(0);
+
+    // 3-seat confirmed High finding deduplicates into ONE task containing all 3 finding IDs
+    const tasks = fs.readFileSync(path.join(out, 'tasks.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const timingTasks = tasks.filter((t: any) => t.title.includes('constant-time'));
+    expect(timingTasks.length).toBe(1);
+    expect(timingTasks[0].findings.length).toBe(3);
+
+    // Unsent roster_capped seat-2 releases spend reservation (unknown_usd === 0)
+    const outCap = path.join(repo, 'run-cap');
+    expect(autoplan(['next', '--out', outCap, '--plan', planFile, '--no-ui', '--full', '--crossfire', '3', '--spend-cap', '15', '--estimate-usd', '5'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outCap, '--phase', 'ceo', '--seat', 'seat-2', '--unavailable', 'roster_capped: no 3rd model configured'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const spend = JSON.parse(fs.readFileSync(path.join(outCap, 'spend.json'), 'utf8'));
+    expect(spend.settled.filter((s: any) => s.usd === 'unknown').length).toBe(0);
   }, 30_000);
 });

@@ -38,8 +38,8 @@ export function buildTasks(state: RunState, findings: FindingRow[]): TaskRow[] {
       continue;
     }
     if (!['Critical', 'High'].includes(f.severity) || f.disposition === 'rejected') continue;
-    const twin = typeof f.native_counterpart === 'string' ? f.native_counterpart : findings.find(x => x.native_counterpart === f.id)?.id;
-    const ids = twin ? [f.id, twin] : [f.id];
+    const anchor = typeof f.native_counterpart === 'string' ? f.native_counterpart : f.id;
+    const ids = [...new Set([f.id, ...findings.filter(x => x.id === anchor || x.native_counterpart === anchor).map(x => x.id)])];
     ids.forEach(id => covered.add(id));
     tasks.push({ schema_version: 2, run: state.run, id: `${state.run}-T${++n}`, title: f.title, status: state.ceo_only ? 'pending' : 'blocked_on_decision', depends_on: [], findings: ids,
       blocked_by: blockedBy, acceptance: f.resolution ? f.resolution : `reviewer re-verifies: ${f.title}`, priority: f.severity, ...(f.file ? { files: [f.file] } : {}), item: f.phase });

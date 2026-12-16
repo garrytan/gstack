@@ -202,25 +202,30 @@ const RISK_RULES: readonly RiskRule[] = [
 ];
 
 const HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|oauth|security|rbac|permissions?|billing|payments?|stripe|invoices?|privacy|pii|gdpr|secrets?|crypto|kms|migrations?|schema|terraform|infra|\.github\/workflows)(?:\/|\.|$)/i;
-const LOCAL_NEGATION_RE = /\b(?:no|not|never|zero|non-|does\s+not\s+touch|doesn['’]t\s+touch|avoids?|excludes?|unrelated\s+to)\s+(?:[a-z0-9_./,-]+\s+){0,4}$/i;
+const LOCAL_NEGATION_RE = /\b(?:no|not|never|zero|non-|does\s+not\s+touch|doesn['’]t\s+touch|avoids?|excludes?|unrelated\s+to)\s+(?:[a-z0-9_./-]+\s+){0,4}$/i;
+const SCOPE_EXCLUSION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|never|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|edit|editing)|(?:unrelated\s+to|excludes?)\b)/i;
 const CLAUSE_NEGATION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|never|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|access|accessing|include|including|use|using|add|adding|edit|editing|need|require|hit|run|execute)|(?:avoids?|excludes?)\b)/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|(?:,\s*|\band\s+)(?:add|adds|adding|create|creates|update|updates|modify|modifies|change|changes|run|runs|call|calls|write|writes|delete|deletes|drop|drops|rotate|rotates|migrate|migrates|ship|ships|build|builds|implement|implements|enable|enables|send|sends|charge|charges|bill|bills|touch|touches|edit|edits)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
-function isNegatedMatch(text: string, index: number): boolean {
+function isNegatedMatch(text: string, index: number, strictScopeOnly = false): boolean {
   const before = text.slice(Math.max(0, index - 100), index);
   const clause = before.split(/(?:[;!?\n]|\.(?=\s|$))/).at(-1) ?? before;
+  if (strictScopeOnly) {
+    const neg = SCOPE_EXCLUSION_RE.exec(clause);
+    if (!neg) return false;
+    return !CLAUSE_CONTRAST_RE.test(clause.slice(neg.index + neg[0].length));
+  }
   if (LOCAL_NEGATION_RE.test(clause)) return true;
   const neg = CLAUSE_NEGATION_RE.exec(clause);
   if (!neg) return false;
-  const afterNeg = clause.slice(neg.index + neg[0].length);
-  return !CLAUSE_CONTRAST_RE.test(afterNeg);
+  return !CLAUSE_CONTRAST_RE.test(clause.slice(neg.index + neg[0].length));
 }
 
-function hasUnnegatedMatch(text: string, re: RegExp): boolean {
+function hasUnnegatedMatch(text: string, re: RegExp, strictScopeOnly = false): boolean {
   const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
   for (const m of text.matchAll(new RegExp(re.source, flags))) {
-    if (m.index !== undefined && !isNegatedMatch(text, m.index)) return true;
+    if (m.index !== undefined && !isNegatedMatch(text, m.index, strictScopeOnly)) return true;
   }
   return false;
 }
@@ -293,7 +298,8 @@ export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
     if (HIGH_RISK_PATH_RE.test(f)) riskSignals.add(`high_risk_path:${f}`);
   }
   for (const rule of RISK_RULES) {
-    if (hasUnnegatedMatch(inp.planText, rule.re)) riskSignals.add(`${rule.category}:${rule.id}`);
+    const strictScopeOnly = rule.category === 'security_auth' || rule.category === 'privacy_pii';
+    if (hasUnnegatedMatch(inp.planText, rule.re, strictScopeOnly)) riskSignals.add(`${rule.category}:${rule.id}`);
   }
   if (diffStats.changedLines.length) {
     const codeText = diffStats.changedLines.join('\n');
@@ -580,6 +586,9 @@ export function crossfirePromptBlock(plan: CrossfirePlan, seat: SeatId, totalSea
 // ---------------------------------------------------------------------------
 // 5. Verified-Evidence Check & N-Seat Union-Find Reconciliation
 // ---------------------------------------------------------------------------
+const SECRET_PATH_RE = /(?:^|\/)(?:\.env(?:\..+)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*(?:secret|credential|private[_-]?key).*|[^/]+\.(?:pem|key|p12|pfx))$/i;
+const isSecretPath = (p: string) => SECRET_PATH_RE.test(p.replace(/\\/g, '/'));
+
 function safeRealpathInside(cwd: string, relFile: string): string | null {
   try {
     const base = fs.realpathSync(cwd);
@@ -598,9 +607,10 @@ export function verifyFindingEvidence(row: FindingRow & { evidence?: FindingEvid
   if (!ev || (ev.kind !== 'file_line' && ev.kind !== 'diff')) return false;
   const quote = ev.quote?.trim() ?? '';
   if (quote.replace(/\s+/g, '').length < 8) return false;
-  const refPath = ev.ref?.split(':')[0]?.trim() || row.file;
-  const refLine = ev.ref && /:(\d+)$/.test(ev.ref) ? Number(/:(\d+)$/.exec(ev.ref)![1]) : row.line;
-  if (!refPath) return false;
+  const refMatch = ev.ref ? /^(.+?):(\d+)(?::\d+|-\d+)?$/.exec(ev.ref.trim()) : null;
+  const refPath = (refMatch ? refMatch[1] : ev.ref)?.trim() || row.file;
+  const refLine = refMatch ? Number(refMatch[2]) : row.line;
+  if (!refPath || isSecretPath(refPath)) return false;
   const abs = safeRealpathInside(cwd, refPath);
   if (!abs) return false;
   let content: string;
