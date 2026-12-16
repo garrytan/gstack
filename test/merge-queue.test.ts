@@ -228,7 +228,7 @@ describe.skipIf(process.platform === 'win32')('registered merge queue command (r
     for (const [option, code, exit] of [
       ['old', 'MQ_GH_VERSION', 2], ['missing', 'MQ_GH_MISSING', 2], ['auth', 'MQ_GH_AUTH', 2],
       ['rate', 'MQ_RATE_LIMIT', 3], ['loop', 'MQ_INCOMPLETE', 3], ['short', 'MQ_INCOMPLETE', 3],
-      ['drift', 'MQ_INCOMPLETE', 3], ['host', 'MQ_HOST_UNSUPPORTED', 2],
+      ['host', 'MQ_HOST_UNSUPPORTED', 2],
     ] as const) {
       f.update({ [option]: true, n: 105, draft: true });
       const result = await f.run(option === 'host' ? '--repo other.host/example/app' : '');
@@ -239,6 +239,14 @@ describe.skipIf(process.platform === 'win32')('registered merge queue command (r
       expect(result.data.retry).toBe(0);
       if (option === 'rate') expect(result.data.coverage.observed).toBe(50);
     }
+    f.update({ drift: true, n: 105, draft: true });
+    const drifted = await f.run();
+    expect(drifted.exit).toBe(0);
+    expect(drifted.data.coverage).toMatchObject({ complete: false, drifted: true, removed: [105] });
+    expect(drifted.data.rows.find((r: Row) => r.pr === 105).state).toBe('unknown');
+    expect(drifted.data.rows.find((r: Row) => r.pr === 105).reasons).toContain('membership_changed');
+    expect(drifted.data.rows.find((r: Row) => r.pr === 1).state).toBe('draft');
+    expect(drifted.data.confidence.level).toBe('degraded');
     f.update({ old: true });
     expect((await f.run('', 'one', false)).stderr).toContain('MQ_GH_VERSION');
   }, 30000);
