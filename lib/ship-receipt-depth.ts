@@ -45,6 +45,7 @@ import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } 
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
 import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
+import { formatEmergencyShipLine, receiptHasEmergencyShip, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from './emergency-ship';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(v);
@@ -537,8 +538,11 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
 }
 
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */
-export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false):
-  | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string }
+export interface BindEmergencyOptions { acceptEmergencyApproval?: string; repo?: string; branch?: string; env?: Env; now?: Date }
+export interface VerifiedEmergencyBinding { row: EmergencyShipRow; pin: EmergencyShipPin; receiptBlock: ReceiptEmergencyShip }
+
+export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false, opts?: BindEmergencyOptions):
+  | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string; emergencyLine?: string; emergency?: VerifiedEmergencyBinding }
   | { ok: false; code: ReceiptBindingCode | 'BASE_CONTAINS_HEAD' | 'QUEUE_RECEIPT_DEPTH_RAISED' | 'QUEUE_RECEIPT_EXCEPTION_INVALID' | 'RECEIPT_INVALID' | 'QUEUE_RECEIPT_TARGETED_MISSING' | Extract<Exclusion, { state: 'refused' }>['code']; message: string; line: string; depthLine?: string; targetedLine?: string } {
   const b = bindReceipt(body, pr, accepted);
   if (!b.ok) return b;
@@ -548,13 +552,32 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   if (!based.ok) return based;
   const problems = exceptionProblems(body, b.receipt);
   if (problems.length) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `the receipt's owner exception does not stand: ${problems.join('; ')}`, line: b.line };
+  const hasEmergency = receiptHasEmergencyShip(b.receipt);
+  const acceptId = opts?.acceptEmergencyApproval;
+  if (hasEmergency && !acceptId) {
+    return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_AUTH_INVALID: receipt carries an opt-in emergency_ship block, which is default-OFF and requires explicit --accept-emergency-approval <id>', line: b.line };
+  }
   const at = headInputs(root, baseRef, b.head, b.receipt, merged);
   if (at.x.state === 'refused') return { ok: false, code: at.x.code, message: at.x.lines.join('; '), line: b.line };
   const mismatch = merged ? null : excludeMismatch(at.x, b.receipt, b.head, baseRef);
   if (mismatch) return { ok: false, code: 'RECEIPT_INVALID', message: mismatch, line: b.line };
   const d = receiptDepthVerdict(root, baseRef, b.receipt, b.head, at);
   const gateTagged = boundScan(b.receipt, b.head) ?? (gateScanNeeded(at.c.paths, at.c.root) ? null : 0);
-  const t = receiptTargetedVerdict(targetedAt(at, gateTagged).classes, b.receipt);
+  const emergencyTargeted = acceptId && gateTagged === null
+    ? targetedClassesAtHead(root, baseRef, b.head, at.x.state === 'active' ? at.x.excluded : undefined, opts?.env)
+    : null;
+  const reqTargeted = emergencyTargeted ?? targetedAt(at, gateTagged).classes;
+  const t = receiptTargetedVerdict(reqTargeted, b.receipt);
+  if (acceptId) {
+    const ev = verifyEmergencyApproval({ cwd: root, approvalId: acceptId, pr: pr ?? b.receipt.pr ?? 0, head: b.head, baseRef, branch: opts?.branch, repo: opts?.repo, receipt: b.receipt, requiredTargeted: reqTargeted, hasValidTargeted: t.ok, env: opts?.env, now: opts?.now, resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+    if (!ev.ok) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: ev.message, line: b.line, depthLine: d.line, targetedLine: t.line };
+    if (!d.ok && !ev.value.pin.skipped_gates.includes('review_depth')) {
+      return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };
+    }
+    const depthLine = d.ok ? d.line : `${d.line} [emergency-ship: ${acceptId}]`;
+    const targetedLine = t.ok ? t.line : `${t.line} [emergency-ship: ${acceptId}, post_merge_audit_sla_min=${ev.value.pin.post_merge_audit_sla_min}]`;
+    return { ...b, depthLine, targetedLine, emergencyLine: formatEmergencyShipLine(ev.value.receiptBlock, 'verified'), emergency: ev.value };
+  }
   if (!d.ok) return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };
   if (!t.ok) return { ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', message: `${t.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
   return { ...b, depthLine: d.line, targetedLine: t.line };

@@ -65,7 +65,8 @@ import {
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { appendEmergencyAudit, formatEmergencyShipLine, receiptHasEmergencyShip, resolveHostedRepo, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from '../lib/emergency-ship';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -153,6 +154,7 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   carries a receipt: PREGATE_STALE / PREGATE_LANE_FAILED / PREGATE_INCOMPLETE / PREGATE_REMOTE_UNCLEARED) --issues <json|@file>
   (C6: gstack-issue-links --out/--json; with --body, refused with ISSUE_LINKS_MISSING unless the body carries every Fixes/Refs/Flake/Related line)
   --approval <"Approved by <owner> <YYYY-MM-DD> via <ref> [for <class>@<digest12>]"> (repeatable; the --body file's lines count too)
+  --emergency-approval <a-12hex> (opt-in default-OFF native owner emergency-ship approval from gstack-approvals emergency-ship; pinned to exact repo/PR/head/tree/base, never carried)
   --review-loop <json|@file> ({passes, blocking_found, deferred[, noted, fixed, scope]}: gstack-review-scope summary --out)
   --legacy-unique-proof with --ledger and --run: recheck an explicitly verified legacy summary on its original run
   --docs <json|@file> ({status: updated|current|blocked, scope[, exception: {accepted_by, date, via, reason}]}: Step 14.5's outcome;
@@ -448,7 +450,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const declared = (flag(rest, '--declare-risk') ?? '').split(',').map(s => s.trim()).filter(Boolean);
   if (rest.includes('--declare-risk') && (!declared.length || declared.some(c => !(RISK_CLASSES as readonly string[]).includes(c)))) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--declare-risk ${flag(rest, '--declare-risk') ?? ''}: each class is one of ${RISK_CLASSES.join(', ')}; nothing written`) + '\n'); return EXIT.fail; }
   const review = receiptReviewAtHead(repoRoot, base, path.dirname(Bun.fileURLToPath(import.meta.url)), headSha ?? head, declared as RiskClass[]);
-  let reviewDepth = review.depth;
+  let reviewDepth: typeof review.depth | undefined = review.depth;
   const platformId = flag(rest, '--platform-review');
   if (platformId !== undefined) {
     const p = platformReceiptDepth(repoRoot, base, reviewDepth, headSha ?? head, platformId, flag(rest, '--pr'));
@@ -516,7 +518,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.fail;
   }
   if (approval.kind === 'ok' && approval.note) process.stderr.write(approval.note + '\n');
-  let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
+  let emergencyVerified: { row: EmergencyShipRow; pin: EmergencyShipPin; receiptBlock: ReceiptEmergencyShip } | undefined;
+  let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest; emergency_ship?: ReceiptEmergencyShip };
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
@@ -674,6 +677,31 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const prRaw = flag(rest, '--pr');
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
+    const emergencyApprovalId = flag(rest, '--emergency-approval');
+    if (emergencyApprovalId !== undefined) {
+      if (typeof prVal !== 'number' || !Number.isInteger(prVal) || prVal < 1) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_HEAD_MISMATCH: --emergency-approval requires integer --pr <number>; nothing written') + '\n');
+        return EXIT.refused;
+      }
+      const reqTargeted = targetedClassesAtHead(repoRoot, baseRef, at, review.exclude.state === 'active' ? review.exclude.excluded : undefined);
+      if (reqTargeted === null) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_TARGETED_REQUIRED: cannot determine required targeted review classes at HEAD; nothing written') + '\n');
+        return EXIT.refused;
+      }
+      const hasValidTargeted = Boolean(targeted?.ok && targeted.targeted.status === 'done' && reqTargeted.every(c => targeted!.targeted.classes.includes(c)));
+      const ev = verifyEmergencyApproval({
+        cwd: repoRoot, approvalId: emergencyApprovalId, pr: prVal, head: at, baseRef,
+        repo: flag(rest, '--repo') ?? resolveHostedRepo(repoRoot, gh),
+        reviewLoopRaw: loopRaw, requiredTargeted: reqTargeted, hasValidTargeted,
+        env: process.env, resultCode: 'RECEIPT_INVALID',
+      });
+      if (!ev.ok) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', ev.resultCode, `${ev.message}; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+      emergencyVerified = ev.value;
+      if (emergencyVerified.pin.skipped_gates.includes('review_depth')) reviewDepth = undefined;
+    }
     const spendRaw = flag(rest, '--spend-usd');
     const spendVal = spendRaw !== undefined ? (Number.isFinite(Number(spendRaw)) ? Number(spendRaw) : spendRaw) : undefined;
     const missingManifestOperands = findMissingFlagOperands(rest, [
@@ -718,6 +746,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: voice,
       ...(runManifest ? { run_manifest: runManifest } : {}),
+      ...(emergencyVerified ? { emergency_ship: emergencyVerified.receiptBlock } : {}),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -736,7 +765,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const targetedVerdict = receiptTargetedAtHead(repoRoot, `origin/${base.replace(/^origin\//, '')}`, receipt, receipt.head);
   if (targetedVerdict.line.includes('(unchecked: ')) process.stderr.write(targetedVerdict.line + '\n');
-  if (!targetedVerdict.ok) {
+  const allowSkipTargeted = Boolean(emergencyVerified?.pin.allow_skip_targeted_risk && emergencyVerified.pin.skipped_gates.includes('targeted'));
+  if (!targetedVerdict.ok && !allowSkipTargeted) {
     process.stderr.write(`${targetedVerdict.line}\n${resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targetedVerdict.message}; run the targeted reader on HEAD and pass its record (--review-targeted @<gstack-review-dispatch verify --targeted-out file>); nothing written`)}\n`);
     return EXIT.fail;
   }
@@ -827,6 +857,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);
   const out = flag(rest, '--out');
   if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
+  if (emergencyVerified) {
+    appendEmergencyAudit(repoRoot, process.env, 'receipt_written', emergencyVerified.receiptBlock);
+    process.stderr.write(formatEmergencyShipLine(emergencyVerified.receiptBlock, 'receipt') + '\n');
+  }
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
   return EXIT.ok;
@@ -1253,6 +1287,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   const receipt = ex.receipt;
   if (pr !== undefined && receipt.pr !== undefined && String(receipt.pr) !== pr) return refused('RECEIPT_CARRY_REFUSED', `the receipt names pr=${receipt.pr}, not this PR`);
   if (receipt.base_red) return refused('QUEUE_RECEIPT_CONDITIONAL', 'the receipt is paused on a red base, so there is nothing passing to carry; /gstack-ship --resume <record> re-runs Step 5 and writes a full receipt');
+  if (receiptHasEmergencyShip(receipt)) return refused('RECEIPT_CARRY_REFUSED', 'EMERGENCY_HEAD_MISMATCH: emergency-ship receipts are pinned to an exact head_sha, tree_sha, and base_sha and cannot be carried across commits or base merges; run /gstack-ship or mint a new owner emergency-ship approval at the new head');
   const from = receipt.head.toLowerCase();
   if (!/^[0-9a-f]{40,64}$/.test(from)) return refused('RECEIPT_CARRY_REFUSED', `the receipt's head ${receipt.head.slice(0, 12)} is not a full commit id`);
   if (recheckCarried(receipt)) return refused('RECEIPT_CARRY_REFUSED', `the receipt reached ${from.slice(0, 12)} through a scoped re-check (carry: ${receipt.carry!.reason.slice(0, 160)}), which is advice only (GST-2673), so the product code it covered never got a full review; the receipt is unchanged: run /gstack-ship on ${head.slice(0, 12)} for the merge head's full review (docs/review-policy.md#rounds-per-pull-request)`);

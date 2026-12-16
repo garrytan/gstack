@@ -34,12 +34,13 @@ import * as path from 'node:path';
 import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type FreezeRecord } from '../crew/lib/ship-queue-train-record';
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
-import { bindShippedReceipt } from './ship-receipt-depth';
+import { bindShippedReceipt, type VerifiedEmergencyBinding } from './ship-receipt-depth';
 import { gateAcceptance } from './gate-dispositions';
+import { appendEmergencyAudit, assertSafeEmergencyMergeArgs, consumeEmergencyNonce, formatEmergencyShipLine, resolveHostedRepo, verifyEmergencyApproval } from './emergency-ship';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
 interface DirectPr { state: string; baseRefName?: string; headRefName: string; headRefOid: string; isCrossRepository: boolean; body: string; title?: string; mergeable?: string; mergeStateStatus?: string; mergeCommit?: { oid: string } | null }
-export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?: boolean; allowRepoCommands?: boolean; breakLock?: boolean; repair?: boolean; now?: () => Date; acceptGateDispositions?: readonly string[] }
+export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?: boolean; allowRepoCommands?: boolean; breakLock?: boolean; repair?: boolean; now?: () => Date; acceptGateDispositions?: readonly string[]; acceptEmergencyApproval?: string }
 
 /**
  * The pin's /ship receipt bound to it, and every owner gate disposition the approval store applies at the pin accepted by the
@@ -47,13 +48,13 @@ export interface DirectOptions { pr: string; pin: string; body?: string; dryRun?
  * the pin, never from the receipt or the body): the one check land --pin and verify --pin share, so the two cannot drift
  * (docs/ship-policy.md#gate-dispositions).
  */
-export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | 'headRefName'>, pr: string, pin: string, accepted: readonly string[]): { lines: string[]; failure?: QueueFailure } {
-  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
-  const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
+export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | 'headRefName'>, pr: string, pin: string, accepted: readonly string[], acceptEmergencyApproval?: string, now?: Date): { lines: string[]; failure?: QueueFailure; emergency?: VerifiedEmergencyBinding } {
+  const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin], false, acceptEmergencyApproval ? { acceptEmergencyApproval, branch: info.headRefName, repo: resolveHostedRepo(ctx.repoRoot, ctx.gh), now } : undefined);
+  const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : []), ...(receipt.ok && receipt.emergencyLine ? [receipt.emergencyLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
   const noted = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin)?.gate_dispositions;
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
-  return { lines: [...lines, ...gates.lines], ...(gates.failure ? { failure: gates.failure } : {}) };
+  return { lines: [...lines, ...gates.lines], ...(receipt.emergency ? { emergency: receipt.emergency } : {}), ...(gates.failure ? { failure: gates.failure } : {}) };
 }
 
 /**
@@ -61,7 +62,7 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
  * that merges some other way (a pinned REST merge). Read-only: it fetches, binds the receipt and checks the gate dispositions
  * with pinAcceptance, prints each GATE_DISPOSITION line, and exits 0 only when every one is accepted. It merges nothing.
  */
-export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; acceptGateDispositions: readonly string[] }): StepOutput {
+export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; acceptGateDispositions: readonly string[]; acceptEmergencyApproval?: string }): StepOutput {
   const root = ctx.repoRoot, run = 'none';
   const fail = (lines: string[], failure: QueueFailure): StepOutput => ({ ok: false, lines, failure, run });
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail([], { code: 'QUEUE_NOT_READY', message: `cannot fetch origin/${ctx.base}`, fix: 'fix the fetch, then rerun verify' });
@@ -73,7 +74,7 @@ export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; accep
   if (info.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head is ${info.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
   if (!havePin(root, o.pr, o.pin, info.headRefName)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch the pin ${o.pin.slice(0, 12)} from ${info.headRefName} or refs/pull/${o.pr}/head`, fix: 'fix the fetch, then rerun verify' });
   rebuildFromNotes(root, ctx.remote ?? 'origin');
-  const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions);
+  const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions, o.acceptEmergencyApproval);
   lines.push(...accepted.lines);
   if (accepted.failure) return fail(lines, accepted.failure);
   return { ok: true, run, lines: [...lines, `VERIFY_PIN: ok #${o.pr} at ${o.pin.slice(0, 12)}: the receipt is bound to the pin and every gate disposition the store applies there is accepted`] };
@@ -329,6 +330,10 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     takeover: (held: LandLock) => !held.train && held.pr === o.pr && held.journal.startsWith('land-pin:') ? `LOCK: taking over #${o.pr}'s land lock that an earlier land --pin run left (${held.journal}, since ${held.started_at})` : null,
   });
   if (info.state === 'MERGED' && info.headRefOid === o.pin && isSha(info.mergeCommit?.oid)) {
+    if (o.acceptEmergencyApproval) {
+      const re = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+      return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: re.ok ? `EMERGENCY_NONCE_USED: #${o.pr} is already merged; single-use emergency approval ${o.acceptEmergencyApproval} cannot be replayed` : re.message });
+    }
     lines.push(`#${o.pr} is already merged as ${info.mergeCommit!.oid.slice(0, 12)}; checking the tree`);
     if (o.dryRun) return { ok: true, run, lines: [...lines, 'DRY-RUN: nothing verified (a rerun without --dry-run runs the tree check and writes the land note)'] };
     const out = verifyMerge(ctx, root, o.pr, o.pin, info.mergeCommit!.oid, lines, run, now(), RELEASE_BRANCH.test(info.headRefName) ? 'pin-parent' : undefined, { checks: mergedChecksFor(root, policy.land, `origin/${ctx.base}`, o.pin), allow: o.allowRepoCommands });
@@ -354,21 +359,27 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if (moved) return fail(lines, moved);
   const keys = repoIdentity(root).keys;
   rebuildFromNotes(root, ctx.remote ?? 'origin');
-  if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
-  else {
-    let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
+  let emergency: VerifiedEmergencyBinding | undefined;
+  if (release) {
+    if (o.acceptEmergencyApproval) return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_SCOPE_FORBIDDEN: release branches never use emergency-ship' });
+    lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
+  } else {
+    let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? [], o.acceptEmergencyApproval, now());
     if (accepted.failure?.code === 'RECEIPT_INVALID' && accepted.failure.message.includes('BUILT_NOT_CACHED') && !o.dryRun && o.allowRepoCommands && policy.review_built) {
       const warmErr = warmBuiltUnderGuard(ctx, root, policy, mergeBase, o.pin, lines);
       if (warmErr) return fail(lines, warmErr);
-      accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
+      accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? [], o.acceptEmergencyApproval, now());
     }
     lines.push(...accepted.lines);
     if (accepted.failure) return fail(lines, accepted.failure);
+    emergency = accepted.emergency;
     const readyNote = loadReady(keys, o.pr, o.pin);
-    if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY note for #${o.pr} at the pin ${o.pin.slice(0, 12)}`, fix: `the lane runs gstack-ship-queue ready --pr ${o.pr} --no-screen at the pin` });
-    const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
-    if (plan.line) lines.push(plan.line);
-    if (plan.failure) return fail(lines, plan.failure);
+    if (!readyNote && !emergency) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY note for #${o.pr} at the pin ${o.pin.slice(0, 12)}`, fix: `the lane runs gstack-ship-queue ready --pr ${o.pr} --no-screen at the pin` });
+    if (readyNote) {
+      const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
+      if (plan.line) lines.push(plan.line);
+      if (plan.failure) return fail(lines, plan.failure);
+    }
   }
   const freeze = activeFreeze(keys);
   const standsDown = freeze?.train === 'backstop' && policy.release_gate !== null;
@@ -415,6 +426,13 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const checks = mergedChecksFor(root, current.policy.land, tip, o.pin);
     const staleRelease = releaseMoved(tip);
     if (staleRelease) return fail(lines, staleRelease);
+    if (emergency) {
+      if (tip !== emergency.pin.base_sha || mergeBase !== tip) {
+        return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `EMERGENCY_HEAD_MISMATCH: origin/${ctx.base} moved to ${tip.slice(0, 12)} under the land lock, not pinned base_sha ${emergency.pin.base_sha.slice(0, 12)}; nothing merged`, fix: 'mint a fresh owner emergency-ship approval on the new base or run /gstack-ship' });
+      }
+      const rechecked = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval!, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+      if (!rechecked.ok) return fail(lines, { code: rechecked.resultCode, message: rechecked.message });
+    }
     if (mergeBase !== tip) {
       const moved = `origin/${ctx.base} moved to ${tip.slice(0, 12)} since the pin's merge base ${mergeBase.slice(0, 12)}, so the checks at the pin never ran on the tree that would land`;
       const ci = current.policy.land?.merged_ci;
@@ -445,6 +463,11 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     const msg = landMessage(root, { pr: o.pr, title: info.title ?? '', prBody: info.body ?? '', mergeBase, pin: o.pin, tip, policy, override: o.body ?? (release ? sectionText(info.body ?? '', 'Release notes') || undefined : undefined) });
     if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: 'rewrite the PR title or the opening lines of its body, or pass land --body-file <file> with the plain lines to use; then rerun land' });
     lines.push(...messageLines(msg));
+    const mArgs = mergeArgs(o.pr, o.pin, msg);
+    if (emergency) {
+      const safeArgs = assertSafeEmergencyMergeArgs(mArgs, o.pr, o.pin);
+      if (!safeArgs.ok) return fail(lines, { code: safeArgs.resultCode, message: safeArgs.message });
+    }
     if (o.dryRun) return { ok: true, run, lines: [...lines, `DRY-RUN: nothing merged (would run gh pr merge ${o.pr} --${msg.method} --match-head-commit ${o.pin} with the SUBJECT and BODY above)`] };
     if (o.repair) {
       if (!rebuildFromNotes(root, remote).fetched) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch refs/notes/gstack-trains under the land lock, so the freeze's repair slot cannot be read; nothing merged`, fix: 'fix the fetch, then rerun land' });
@@ -459,10 +482,13 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       }
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
-
     const lost = held!.set('merging');
     if (lost) return fail(lines, lost);
-    const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));
+    if (emergency) {
+      const consumed = consumeEmergencyNonce(root, process.env, o.acceptEmergencyApproval!, emergency.pin, info.headRefName, now());
+      if (!consumed.ok) return fail(lines, { code: consumed.resultCode, message: consumed.message });
+    }
+    const m = ctx.gh(mArgs);
     let merge: string | undefined;
     for (let i = 0; i < (m.ok ? 3 : 1) && !isSha(merge); i++) {
       if (i) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollDelayMs(MIN_POLL_MS));
@@ -471,7 +497,12 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     }
     if (!isSha(merge) && m.ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge accepted #${o.pr}, but GitHub does not show it merged yet; nothing is verified`, fix: `rerun gstack-ship-queue land --pr ${o.pr} --pin ${o.pin} in a minute; once GitHub shows the merge it goes straight to the tree check` });
     if (!isSha(merge)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `gh pr merge refused: ${(m.err ?? m.out).trim().slice(0, 200) || 'the PR is not merged'}`, fix: `read the refusal; rerun land --pr ${o.pr} --pin ${o.pin} once it is fixed` });
-    return verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, hold: held && (reason => held!.hold(reason)) });
+    const verified = verifyMerge(ctx, root, o.pr, o.pin, merge!, lines, run, now(), release ? mergeBase : undefined, { checks, on: tip, allow: o.allowRepoCommands, hold: held && (reason => held!.hold(reason)) });
+    if (verified.ok && emergency) {
+      appendEmergencyAudit(root, process.env, 'landed', emergency.receiptBlock, { branch: info.headRefName, merge_sha: merge!, now: now() });
+      return { ...verified, lines: [...verified.lines, formatEmergencyShipLine(emergency.receiptBlock, 'landed')] };
+    }
+    return verified;
   };
   let out: StepOutput;
   let released = true;

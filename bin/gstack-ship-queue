@@ -66,13 +66,13 @@ const HELP = `gstack-ship-queue — the shared merge queue's protocol steps (doc
   gate-ahead --record --pr <n> --attempt <id> --exit <rc> --log <file>
                                            bind the gate result to that attempt's gated tree; removes its worktree
   gate-ahead --list --pr <n>               attempts for a PR, newest last (the current one)
-  verify --pr <n> --pin <sha> [--accept-gate-disposition <id>]...
+  verify --pr <n> --pin <sha> [--accept-gate-disposition <id>]... [--accept-emergency-approval <id>]
                                            land --pin's receipt and gate-disposition check, read-only, for a lander that merges
                                            another way: prints each GATE_DISPOSITION line and exits 0 only when every one is accepted
   verify --pr <n> --screen                 (train policy) the PR head's screen verdict read from its run (SCREEN_VERDICT)
   verify --post-merge <sha> [--timeout <s>] wait for every check run at a merged commit to settle: POST_MERGE: green|red|pending
                                            and one CHECK: line per workflow; resumable, default timeout 2700 s
-  land --pr <n> --pin <sha> [--accept-gate-disposition <id>]... [--repair] [--dry-run] [--allow-repo-commands] [--break-lock] [--body-file <f>]
+  land --pr <n> --pin <sha> [--accept-gate-disposition <id>]... [--accept-emergency-approval <id>] [--repair] [--dry-run] [--allow-repo-commands] [--break-lock] [--body-file <f>]
                                            merge: direct: merge the PR at its own green head (receipt and READY at the pin, no stamp
                                            files, checks green, mergeable clean), verify the tree, write a land note; a stale base
                                            runs land.merged_checks, repo commands, only with --allow-repo-commands (never --dry-run);
@@ -118,6 +118,15 @@ function flag(args: string[], name: string): string | undefined {
 function acceptedIds(args: string[]): { ids: string[]; bad?: string } {
   const ids = args.flatMap((a, i) => a === '--accept-gate-disposition' ? [args[i + 1] ?? ''] : []);
   return { ids, bad: ids.find(id => !/^a-[0-9a-f]{12}$/.test(id)) };
+}
+
+/** Optional single --accept-emergency-approval value (default-OFF opt-in owner emergency approval id). */
+function acceptedEmergencyId(args: string[]): { id?: string; error?: string } {
+  const ids = args.flatMap((a, i) => a === '--accept-emergency-approval' ? [args[i + 1] ?? ''] : []);
+  if (ids.length === 0) return {};
+  if (ids.length > 1) return { error: '--accept-emergency-approval may be passed at most once' };
+  const id = ids[0]!;
+  return /^a-[0-9a-f]{12}$/.test(id) ? { id } : { error: `--accept-emergency-approval needs an approval id (a-<12 hex>), not ${JSON.stringify(id)}` };
 }
 
 function finish(cmd: string, out: StepOutput): number {
@@ -272,7 +281,9 @@ async function main(argv: string[]): Promise<number> {
       if (!/^[0-9a-f]{40,64}$/.test(pin)) return usage('--pin needs the full head sha the READY names');
       const accept = acceptedIds(args);
       if (accept.bad !== undefined) return usage(`--accept-gate-disposition needs an approval id (a-<12 hex>), not ${JSON.stringify(accept.bad)}`);
-      return finish('land', (await import('../lib/ship-queue-land-direct')).landDirect(ctx, { pr, pin, body: body.text, acceptGateDispositions: accept.ids, dryRun: args.includes('--dry-run'), allowRepoCommands: args.includes('--allow-repo-commands'), breakLock: args.includes('--break-lock'), repair: args.includes('--repair') }));
+      const em = acceptedEmergencyId(args);
+      if (em.error !== undefined) return usage(em.error);
+      return finish('land', (await import('../lib/ship-queue-land-direct')).landDirect(ctx, { pr, pin, body: body.text, acceptGateDispositions: accept.ids, acceptEmergencyApproval: em.id, dryRun: args.includes('--dry-run'), allowRepoCommands: args.includes('--allow-repo-commands'), breakLock: args.includes('--break-lock'), repair: args.includes('--repair') }));
     }
     const timeout = flag(args, '--timeout');
     return finish('land', l.land(ctx, { pr, body: body.text, repair: args.includes('--repair'), dryRun: args.includes('--dry-run'), noWait: args.includes('--no-wait'), breakLock: args.includes('--break-lock'), breakTrainLock: args.includes('--break-train-lock'), allowRepoCommands: args.includes('--allow-repo-commands'), waitTimeoutMin: timeout && /^\d+$/.test(timeout) ? Number(timeout) : undefined }));
@@ -306,7 +317,9 @@ async function main(argv: string[]): Promise<number> {
     if (!/^[0-9a-f]{40,64}$/.test(pin)) return usage('--pin needs the full head sha the READY names');
     const accept = acceptedIds(args);
     if (accept.bad !== undefined) return usage(`--accept-gate-disposition needs an approval id (a-<12 hex>), not ${JSON.stringify(accept.bad)}`);
-    return finish('verify', (await import('../lib/ship-queue-land-direct')).verifyPin(ctx, { pr, pin, acceptGateDispositions: accept.ids }));
+    const em = acceptedEmergencyId(args);
+    if (em.error !== undefined) return usage(em.error);
+    return finish('verify', (await import('../lib/ship-queue-land-direct')).verifyPin(ctx, { pr, pin, acceptGateDispositions: accept.ids, acceptEmergencyApproval: em.id }));
   }
   if (cmd === 'verify') {
     if (flag(args, '--train') || args.includes('--screen')) return (await import('../crew/lib/ship-queue-train-cli')).verifyMain(ctx, args, pr);
