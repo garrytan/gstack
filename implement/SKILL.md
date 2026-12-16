@@ -193,6 +193,39 @@ Durable run state lives at `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RU
 State survives the session, so a crash loses no progress. Resume-anywhere
 orchestration is a later phase; v1 writes state a future session can read.
 
+## Run reporting (phases and results)
+
+The run reports itself in two phases. Each phase ends with a **Result** line
+tallied from evidence — receipts, `git log`, the test runner — never from the
+plan's intent.
+
+**Phase 1 — task generation.** Decompose, plan-lint, the decomposition gate,
+then:
+
+> Result: N tasks generated for implementation — M acceptance criteria total,
+> K bounced back to the plan (named, each with its sharpening question).
+
+**Phase 2 — task implementation.** The per-task cycle; every task emits its
+rhythm as it runs, so the RED/GREEN loop is visible without opening a receipt:
+
+> T1 SPEC: <test file> frozen (<x> tests) — RED observed (<failing> failing,
+> <guards> guard)
+> T1 IMPL: GREEN (<passed>/<total>) · T1 CONTROL: mutation → RED confirmed →
+> restored
+> T1 COMMIT: <sha> — receipt validated
+
+The run's final line is the honest tally. Before stating it, verify each
+receipt's shas exist and run the test suite once more:
+
+> Result: N/N tasks committed — N red→green pairs, N negative controls
+> confirmed, N receipts validated, N tests green. Deviations: none | one line
+> each.
+
+Then recommend the downstream chain (Core skills — always installed):
+
+> Recommended next: /review the run's diff, /qa the implemented surfaces,
+> /gstack-ship when ready.
+
 ## Deviation: bounded repair, then halt
 
 - **Bounded self-repair (in-task).** red→green and gate-fail→fix→re-run are normal
