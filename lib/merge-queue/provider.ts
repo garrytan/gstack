@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { BIN_DIR, runScriptSync } from '../script-invocation';
 import { spawnSync } from '../spawn-sync';
-import { MIN_GH_VERSION, runCiGate, type GhRunner } from '../ci-gate';
+import { MIN_GH_VERSION, type GhRunner } from '../ci-gate';
 import { finish, isUnavailable, SHIP_POLICY_PATH } from '../ship-policy';
 import { loadPolicyAt } from '../ship-policy-at';
 import { CHECK_SUITES_SELECTION, type CheckSuitesConnection } from './check-suites';
 import {
   classifyCollaboratorPermission, classifyRestPermissions, Failure, graphArgs,
-  isAuthFailure, isQueryComplexityFailure, isRateLimitedBody, isRateLimitFailure, mapConcurrent, requireData, runConcurrentPair, type Authority,
+  isAllFalseRestPermissions, isAuthFailure, isQueryComplexityFailure, isRateLimitedBody, isRateLimitFailure,
+  mapConcurrent, requireData, runConcurrentPair, runGateWithAudit, type AuditedGateResult, type Authority,
 } from './provider-helpers';
+export type { AuditedGateResult };
 export { Failure, graphArgs, isAuthFailure, isRateLimitedBody, isRateLimitFailure, mapConcurrent, requireData, runConcurrentPair, type Authority };
 
 export const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -157,7 +159,12 @@ export class GitHub {
   private calls: ApiCallStats = { total: 0, graphql: 0, rest: 0, cli: 0 };
   private fanoutCache = new Map<string, number[]>();
   private treeCache = new Map<string, Map<string, string> | null>();
-  constructor(readonly repo: string, private gh: GhRunner = runGh) {}
+  constructor(
+    readonly repo: string,
+    private gh: GhRunner = runGh,
+    private ghAsync?: (args: string[], signal?: AbortSignal) => Promise<ReturnType<GhRunner>>,
+  ) {}
+  private hasAsyncRunner() { return Boolean(this.ghAsync || this.gh === runGh); }
   apiStats(): ApiCallStats { return { ...this.calls }; }
   private callGh(args: string[], kind: 'graphql' | 'rest' | 'cli') {
     this.calls.total++;
@@ -210,10 +217,10 @@ export class GitHub {
   }
   private async requestAsync(args: string[], optional = false, signal?: AbortSignal) {
     if (signal?.aborted) throw new Failure('MQ_INCOMPLETE', 'Aborted concurrent provider request.');
-    if (this.gh !== runGh) return this.request(args, optional);
+    if (!this.hasAsyncRunner()) return this.request(args, optional);
     this.calls.total++;
     this.calls[args[0] === 'graphql' ? 'graphql' : 'rest']++;
-    const r = await runGhAsync(['api', ...args], signal);
+    const r = await (this.ghAsync ?? runGhAsync)(['api', ...args], signal);
     if (signal?.aborted) throw new Failure('MQ_INCOMPLETE', 'Aborted concurrent provider request.');
     this.checkFailure(r, args[0] === 'graphql' ? 'graphql' : 'core');
     if (r.status !== 0 || r.error) {
@@ -264,17 +271,22 @@ export class GitHub {
     if (raw === 'TRIAGE' || raw === 'READ' || raw === 'NONE') {
       return { actor, permission: raw, authority: 'insufficient', authoritySource: 'graphql.viewerPermission', defaultBase };
     }
+    const isBot = actor.endsWith('[bot]');
     const repoRest = this.request([`repos/${this.repo}`], true);
-    const restPerm = classifyRestPermissions(repoRest?.full_name?.toLowerCase() === this.repo ? repoRest.permissions : null);
+    const validRepo = repoRest?.full_name?.toLowerCase() === this.repo;
+    const perms = validRepo ? repoRest.permissions : null;
+    const restPerm = classifyRestPermissions(perms, isBot);
     if (restPerm) return { actor, ...restPerm, authoritySource: 'rest.repository.permissions', defaultBase };
-    const user = this.request(['user'], true);
-    const login = user?.type === 'User' && typeof user.login === 'string' &&
-      /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(user.login) ? user.login : null;
-    if (login) {
-      const collab = this.request([`repos/${this.repo}/collaborators/${encodeURIComponent(login)}/permission`], true);
-      const collabPerm = classifyCollaboratorPermission(collab, login);
-      if (collabPerm) {
-        return { actor, ...collabPerm, authoritySource: 'rest.collaborator.permission', authenticatedUser: login, defaultBase };
+    if (isBot && validRepo && isAllFalseRestPermissions(perms)) {
+      const user = this.request(['user'], true);
+      const login = user?.type === 'User' && typeof user.login === 'string' &&
+        /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(user.login) ? user.login : null;
+      if (login) {
+        const collab = this.request([`repos/${this.repo}/collaborators/${encodeURIComponent(login)}/permission`], true);
+        const collabPerm = classifyCollaboratorPermission(collab, login);
+        if (collabPerm) {
+          return { actor, ...collabPerm, authoritySource: 'rest.collaborator.permission', authenticatedUser: login, defaultBase };
+        }
       }
     }
     return { actor, permission: null, authority: 'unknown', authoritySource: 'none', defaultBase };
@@ -371,8 +383,7 @@ export class GitHub {
       this.checkFailure(r, bucket);
       return r;
     };
-    return runCiGate({ repo: this.repo, pr: String(p.number), expectHead: p.headRefOid, excludes: [],
-      waitSeconds: 0, intervalSeconds: 0, registrationWaitSeconds: 0 }, guarded);
+    return runGateWithAudit(this.repo, String(p.number), p.headRefOid, guarded);
   }
   private buildChecksChunk(chunk: readonly Pull[], includeSuites: boolean) {
     const vars: Record<string, unknown> = {}, types: string[] = [], sels: string[] = [];
@@ -415,7 +426,7 @@ export class GitHub {
     pulls: readonly Pull[],
     opts: { allowMissing?: boolean; includeSuites?: boolean; suitesOut?: Map<number, CheckSuitesConnection | null>; missingOut?: Set<number>; signal?: AbortSignal } = {},
   ): Promise<Map<number, Check[]> | null> {
-    if (this.gh !== runGh) return this.checksBatch(pulls, opts);
+    if (!this.hasAsyncRunner()) return this.checksBatch(pulls, opts);
     const result = new Map<number, Check[]>();
     const overflow: Pull[] = [];
     const chunks: Pull[][] = [];
@@ -449,7 +460,7 @@ export class GitHub {
         }
         throw err;
       }
-      if (chunk.length > 0 && !Object.prototype.hasOwnProperty.call(repo, 'c0')) { unsupported = true; localAbort.abort(); return; }
+      if (chunk.length > 0 && !Object.prototype.hasOwnProperty.call(repo, 'c0')) { if (!signal.aborted) { unsupported = true; localAbort.abort(); } return; }
       chunk.forEach((p, idx) => {
         const alias = `c${idx}`;
         requireData(Object.prototype.hasOwnProperty.call(repo, alias));
@@ -459,6 +470,7 @@ export class GitHub {
     try {
       await mapConcurrent(chunks, 6, runChunkAsync, localAbort.signal);
     } catch (err) {
+      if (err instanceof Failure && (err.code === 'MQ_RATE_LIMIT' || err.code === 'MQ_GH_AUTH')) throw err;
       if (unsupported && !opts.signal?.aborted) return null;
       throw err;
     } finally {
@@ -467,6 +479,7 @@ export class GitHub {
     if (unsupported) return null;
     if (overflow.length) {
       await mapConcurrent(overflow, 6, async (p, signal) => {
+        opts.suitesOut?.set(p.number, null);
         const rows: Check[] = [];
         let cursor: string | null = null, expected: number | undefined;
         const seen = new Set<string>();
@@ -477,10 +490,11 @@ export class GitHub {
           if (commit === null && opts.allowMissing) { opts.missingOut?.add(p.number); result.set(p.number, []); return; }
           requireData(commit?.oid === p.headRefOid);
           const page: any = commit.statusCheckRollup === null ? { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } : commit.statusCheckRollup?.contexts;
-          requireData(page && Number.isSafeInteger(page.totalCount) && Array.isArray(page.nodes));
+          requireData(page && Number.isSafeInteger(page.totalCount) && page.totalCount >= 0 && Array.isArray(page.nodes) && typeof page.pageInfo?.hasNextPage === 'boolean');
           expected ??= page.totalCount;
+          requireData(typeof expected === 'number' && page.totalCount === expected && rows.length + page.nodes.length <= expected);
           rows.push(...page.nodes);
-          if (!page.pageInfo?.hasNextPage) break;
+          if (!page.pageInfo.hasNextPage) break;
           cursor = page.pageInfo.endCursor;
           requireData(cursor && !seen.has(cursor) && page.nodes.length > 0);
           seen.add(cursor);
@@ -522,7 +536,8 @@ export class GitHub {
         const alias = `c${idx}`;
         requireData(Object.prototype.hasOwnProperty.call(repo, alias));
         if (this.parseBatchCommit(repo[alias], p, opts, result) === 'overflow') {
-          result.set(p.number, this.checks(p, p.headRefOid, opts.allowMissing));
+          opts.suitesOut?.set(p.number, null);
+          result.set(p.number, this.checks(p, p.headRefOid, opts.allowMissing, () => opts.missingOut?.add(p.number)));
         }
       });
       return true;
@@ -532,7 +547,7 @@ export class GitHub {
     }
     return result;
   }
-  checks(p: Pull, oid = p.headRefOid, allowMissing = false) {
+  checks(p: Pull, oid = p.headRefOid, allowMissing = false, onMissing?: () => void) {
     let missing = false;
     const rows = pages<Check>(cursor => {
       const commit = this.repository(`object(expression:$oid) { ... on Commit { oid statusCheckRollup {
@@ -540,6 +555,7 @@ export class GitHub {
       { oid, pr: p.number, cursor }, ',$oid:String!,$pr:Int!,$cursor:String').object;
       if (commit === null && allowMissing) {
         missing = true;
+        onMissing?.();
         return { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, stop: true };
       }
       requireData(commit?.oid === oid);
@@ -670,7 +686,7 @@ export class GitHub {
     });
   }
   async noteBlobsByOidAsync(entries: readonly { targetOid: string; blobSha: string }[], signal?: AbortSignal): Promise<Map<string, string | null>> {
-    if (this.gh !== runGh) return this.noteBlobsByOid(entries);
+    if (!this.hasAsyncRunner()) return this.noteBlobsByOid(entries);
     const result = new Map<string, string | null>();
     const chunks: { targetOid: string; blobSha: string }[][] = [];
     for (let i = 0; i < entries.length; i += 40) chunks.push(entries.slice(i, i + 40));
@@ -699,7 +715,7 @@ export class GitHub {
     return present;
   }
   async noteBlobsAsync(notesOid: string, blobShas: readonly string[], signal?: AbortSignal): Promise<Map<string, string | null>> {
-    if (this.gh !== runGh) return this.noteBlobs(notesOid, blobShas);
+    if (!this.hasAsyncRunner()) return this.noteBlobs(notesOid, blobShas);
     const result = new Map<string, string | null>();
     const unique = [...new Set(blobShas.filter(sha))];
     if (!unique.length) return result;

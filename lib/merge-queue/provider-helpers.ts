@@ -1,3 +1,38 @@
+import { bucketClass, parseChecks, runCiGate, type CiGateResult, type GhRunner } from '../ci-gate';
+import { headCheckRows } from '../ci-head-checks';
+
+export type GateCheckRow = { name: string; bucket: string; link: string };
+export type AuditedGateResult = CiGateResult & { headGreen?: boolean; rawChecks?: GateCheckRow[] };
+
+export async function runGateWithAudit(
+  repo: string,
+  pr: string,
+  expectHead: string,
+  guarded: GhRunner,
+): Promise<AuditedGateResult> {
+  const restCache = new Map<string, ReturnType<GhRunner>>();
+  const rawCheckOutputs: ReturnType<GhRunner>[] = [];
+  const tap: GhRunner = args => {
+    const res = guarded(args);
+    if (args[0] === 'pr' && args[1] === 'checks') rawCheckOutputs.push(res);
+    else if (args[0] === 'api' && args[1] !== 'graphql') restCache.set(args.join('\0'), res);
+    return res;
+  };
+  const gate = await runCiGate({ repo, pr, expectHead, excludes: [], waitSeconds: 0, intervalSeconds: 0, registrationWaitSeconds: 0 }, tap);
+  if (gate.verdict !== 'FAIL') return gate;
+  const cached: GhRunner = args => restCache.get(args.join('\0')) ?? guarded(args);
+  const head = headCheckRows(cached, repo, expectHead);
+  const headGreen = !('error' in head) && head.rows.length > 0 && head.rows.every(r => bucketClass(r.bucket) === 'pass');
+  const rawChecks: GateCheckRow[] = [];
+  let rawOk = rawCheckOutputs.length > 0;
+  for (const out of rawCheckOutputs) {
+    const parsed = parseChecks(out);
+    if (parsed.kind === 'rows') rawChecks.push(...parsed.rows);
+    else if (parsed.kind !== 'none-required') rawOk = false;
+  }
+  return { ...gate, headGreen, rawChecks: rawOk ? rawChecks : undefined };
+}
+
 export class Failure extends Error {
   constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
     super(message);
@@ -80,13 +115,25 @@ export const isQueryComplexityFailure = (stderr: string, stdout = '') =>
 export const isAuthFailure = (stderr: string) =>
   /\bHTTP 401\b|\b(?:gh auth login|not logged into|bad credentials|requires authentication)\b/i.test(stderr);
 
-export function classifyRestPermissions(perms: Record<string, unknown> | null | undefined): { permission: string; authority: Authority } | null {
+export function isAllFalseRestPermissions(perms: Record<string, unknown> | null | undefined): boolean {
+  if (!perms || typeof perms !== 'object') return false;
+  const keys = ['admin', 'maintain', 'push', 'triage', 'pull'];
+  return keys.some(k => typeof perms[k] === 'boolean') && keys.every(k => perms[k] !== true);
+}
+
+export function classifyRestPermissions(
+  perms: Record<string, unknown> | null | undefined,
+  allowAppSentinel = false,
+): { permission: string; authority: Authority } | null {
   if (!perms || typeof perms !== 'object') return null;
   if (perms.admin === true) return { permission: 'ADMIN', authority: 'verified' };
   if (perms.maintain === true) return { permission: 'MAINTAIN', authority: 'verified' };
   if (perms.push === true) return { permission: 'WRITE', authority: 'verified' };
   if (perms.triage === true) return { permission: 'TRIAGE', authority: 'insufficient' };
   if (perms.pull === true) return { permission: 'READ', authority: 'insufficient' };
+  if (!allowAppSentinel && isAllFalseRestPermissions(perms)) {
+    return { permission: 'NONE', authority: 'insufficient' };
+  }
   return null;
 }
 

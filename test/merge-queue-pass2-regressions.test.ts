@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { noteName, NOTES_REF, NOTES_REMOTE_REF } from '../crew/lib/ship-queue-train-record';
 import { buildRow, locate } from '../lib/approval-record';
 import { gateDispositionRow, recordGateDisposition } from '../lib/gate-dispositions';
+import { evaluateCheckSuites } from '../lib/merge-queue/check-suites';
 import { inventory } from '../lib/merge-queue/inventory';
 import { noteBlobSha, readyHandoffEventsAsync, repoKeysFor, resolveNotesSource } from '../lib/merge-queue/notes';
 import { Failure, GitHub, gitRaw, mapConcurrent, runConcurrentPair, type Check, type Pull, type Target } from '../lib/merge-queue/provider';
@@ -317,28 +318,57 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
       { id: 'old', databaseId: 1, name: 'Plain title', isRequired: false, status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2025-04-01T00:01:00Z', link: 'https://ci/runs/old' },
       { id: 'new', databaseId: 2, name: 'Plain title', isRequired: false, status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2025-04-01T00:02:00Z', link: 'https://ci/runs/new' },
     ];
-    const runGate = async (verdict: 'FAIL' | 'PENDING', lines: string[]) => {
+    const runGate = async (
+      verdict: 'FAIL' | 'PENDING',
+      lines: string[],
+      extra: { headGreen?: boolean; rawChecks?: { name: string; bucket: string; link: string }[] } = {},
+    ) => {
       const api = {
         checks: () => rollup,
-        gate: async () => ({ verdict, sha: A, lines }),
+        gate: async () => ({ verdict, sha: A, lines, ...extra }),
         list: (_b: string, _h: boolean, out: Pull[]) => { out.push(mkPull(1)); },
       } as unknown as GitHub;
       return inventory(api, target, [mkPull(1)], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'));
     };
 
-    const emptyLink = await runGate('FAIL', ['CHECK\tPlain title\tfail\trequired=n\t']);
+    const emptyLink = await runGate('FAIL', ['CHECK\tPlain title\tfail\trequired=n\t'], { headGreen: false, rawChecks: [{ name: 'Plain title', bucket: 'fail', link: '' }] });
     expect(emptyLink.landNow).toEqual([]);
     expect(emptyLink.rows[0]!.reasons).toContain('gate_fail');
 
-    const pendingRerun = await runGate('PENDING', ['CHECK\tPlain title\tpending\trequired=n\thttps://ci/runs/old']);
+    const pendingRerun = await runGate('PENDING', ['CHECK\tPlain title\tpending\trequired=n\thttps://ci/runs/old'], { headGreen: false });
     expect(pendingRerun.landNow).toEqual([]);
     expect(pendingRerun.rows[0]!.reasons).toContain('gate_pending');
 
-    const unseenLink = await runGate('FAIL', ['CHECK\tPlain title\tfail\trequired=n\thttps://ci/runs/brand-new-fail']);
+    const unseenLink = await runGate('FAIL', ['CHECK\tPlain title\tfail\trequired=n\thttps://ci/runs/brand-new-fail'], { headGreen: true, rawChecks: [{ name: 'Plain title', bucket: 'fail', link: 'https://ci/runs/brand-new-fail' }] });
     expect(unseenLink.landNow).toEqual([]);
     expect(unseenLink.rows[0]!.reasons).toContain('gate_fail');
 
-    const exactMatch = await runGate('FAIL', ['CHECK\tPlain title\tcancel\trequired=n\thttps://ci/runs/old']);
+    // Red-team #1: ciAtHead failed on same check name 'Plain title' even though runCiGate collapsed lines to dropped link L1 -> MUST block
+    const maskedHeadFail = await runGate('FAIL', ['CHECK\tPlain title\tcancel\trequired=n\thttps://ci/runs/old'], {
+      headGreen: false,
+      rawChecks: [{ name: 'Plain title', bucket: 'cancel', link: 'https://ci/runs/old' }],
+    });
+    expect(maskedHeadFail.landNow).toEqual([]);
+    expect(maskedHeadFail.rows[0]!.reasons).toContain('gate_fail');
+
+    // Red-team #1: gh pr checks also returned a newer pending/failing run L3 on same check name -> MUST block
+    const maskedPendingRaw = await runGate('FAIL', ['CHECK\tPlain title\tcancel\trequired=n\thttps://ci/runs/old'], {
+      headGreen: true,
+      rawChecks: [
+        { name: 'Plain title', bucket: 'cancel', link: 'https://ci/runs/old' },
+        { name: 'Plain title', bucket: 'pending', link: 'https://ci/runs/newer-pending' },
+      ],
+    });
+    expect(maskedPendingRaw.landNow).toEqual([]);
+    expect(maskedPendingRaw.rows[0]!.reasons).toContain('gate_fail');
+
+    const exactMatch = await runGate('FAIL', ['CHECK\tPlain title\tcancel\trequired=n\thttps://ci/runs/old'], {
+      headGreen: true,
+      rawChecks: [
+        { name: 'Plain title', bucket: 'cancel', link: 'https://ci/runs/old' },
+        { name: 'Plain title', bucket: 'pass', link: 'https://ci/runs/new' },
+      ],
+    });
     expect(exactMatch.landNow).toEqual([1]);
   });
 
@@ -653,8 +683,10 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     f.update({ pin, head: newHead, n: 1, noRequiredChecks: true, forceGatePass: true, heads: { 1: newHead }, bodies: { 1: cleanBody } });
     const resOldDisp = await f.run('drain --dry-run', 'two');
     expect(resOldDisp.exit).toBe(0);
-    expect(resOldDisp.data.rows[0].reasons).not.toContain('gate_disposition');
-    expect(resOldDisp.data.landNow).toEqual([1]);
+    // Red-team #2: unfetched head cannot prove oldHead is NOT an ancestor (security dispositions are stripped from READY notes), so fail closed with head_unfetched
+    expect(resOldDisp.data.rows[0].state).toBe('unknown');
+    expect(resOldDisp.data.rows[0].reasons).toContain('head_unfetched');
+    expect(resOldDisp.data.landNow).toEqual([]);
 
     // 6c. remoteReady.base_sha !== pin on unfetched READY must fail closed
     const staleBaseRec = { ...readyRec, base_sha: B };
@@ -720,6 +752,30 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
     const repBadEx = await inventory(mkUnitApi(badExPull), directTarget, [badExPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
     expect(repBadEx.landNow).toEqual([]);
     expect(repBadEx.rows[0]!.reasons).toContain('ship_receipt');
+
+    // Red-team #5: empty gate_scan.head '' and review_targeted status !== 'done' or missing gate class block unfetched READY
+    const emptyScanHeadPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+        review_depth: { depth: 'light', class: 'code', runtime_lines: 5, rules: 'h', base: A, registry: A, gate_scan: { tagged: 0, head: '' }, reasons: [], risk: [], mode: 'lean' },
+      } as any)),
+    });
+    const repEmptyScan = await inventory(mkUnitApi(emptyScanHeadPull), directTarget, [emptyScanHeadPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repEmptyScan.landNow).toEqual([]);
+    expect(repEmptyScan.rows[0]!.reasons).toContain('ship_receipt');
+
+    const badTargetedPull = mkPull(1, {
+      headRefOid: B, headRefName: 'work1',
+      body: renderReceiptBlock(orderReceipt({
+        schema_version: 1, pr: 1, head: B, base: 'main', gstack_version: '1.112.0.0',
+        review_depth: { depth: 'full', class: 'gate', runtime_lines: 20, rules: 'h', base: A, registry: A, gate_scan: { tagged: 1, head: B }, reasons: ['gate-class'], risk: [], mode: 'lean' },
+        review_targeted: { classes: ['gate'], rules: 'r', brief_sha: 'b', product_patch_id: A, status: 'failed', findings: 1, raised_by: 'targeted' },
+      } as any)),
+    });
+    const repBadTargeted = await inventory(mkUnitApi(badTargetedPull), directTarget, [badTargetedPull], verifiedId, [], undefined, Date.parse('2025-04-03T00:00:00Z'), notesStub);
+    expect(repBadTargeted.landNow).toEqual([]);
+    expect(repBadTargeted.rows[0]!.reasons).toContain('ship_receipt');
   }, 45_000);
 
   test('Pass-2 #7: missing GraphQL notes blobs fail closed, missing alias fails closed, malformed freeze fails closed, and gitEnv runs under C locale', async () => {
@@ -834,4 +890,173 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
       source: 'notes:gstack-trains', scope: 'all-heads', exhaustive: true, candidateBodiesIncluded: true, missingStartsReason: 'genuinely_unavailable_in_source',
     });
   }, 45_000);
+
+  test('Pass-1 review fixes: identity non-bot/403 hardening, evaluateCheckSuites full branch matrix, and true async checksBatchAsync/noteBlobsAsync paths', async () => {
+    const repo = 'example/app';
+    // Red-team #3a: non-bot human with null viewerPermission + all-false REST permissions -> insufficient (NONE), never calls /collaborators
+    let collabCalls = 0;
+    const mkIdApi = (actor: string, repoStatus: number, perms: Record<string, boolean> | null) => new GitHub(repo, (args: string[]) => {
+      const joined = args.join(' ');
+      if (joined.includes('viewerPermission')) {
+        return { status: 0, stdout: JSON.stringify({ data: { viewer: { login: actor }, repository: { nameWithOwner: repo, viewerPermission: null, defaultBranchRef: { name: 'main' } } } }), stderr: '' };
+      }
+      if (args[1] === 'repos/' + repo) {
+        return repoStatus === 200
+          ? { status: 0, stdout: JSON.stringify({ full_name: repo, permissions: perms }), stderr: '' }
+          : { status: 1, stdout: '', stderr: 'gh: HTTP ' + repoStatus };
+      }
+      if (args[1] === 'user') return { status: 0, stdout: JSON.stringify({ login: 'garrytan', type: 'User' }), stderr: '' };
+      if (args[1]?.includes('/collaborators/')) {
+        collabCalls++;
+        return { status: 0, stdout: JSON.stringify({ permission: 'admin', user: { login: 'garrytan' } }), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'HTTP 404' };
+    });
+
+    const humanAllFalse = mkIdApi('garrytan', 200, { admin: false, maintain: false, push: false, triage: false, pull: false }).identity();
+    expect(humanAllFalse.authority).toBe('insufficient');
+    expect(humanAllFalse.permission).toBe('NONE');
+    expect(collabCalls).toBe(0);
+
+    const bot403 = mkIdApi('capy-ai[bot]', 403, null).identity();
+    expect(bot403.authority).toBe('unknown');
+    expect(collabCalls).toBe(0);
+
+    const botAppSentinel = mkIdApi('capy-ai[bot]', 200, { admin: false, maintain: false, push: false, triage: false, pull: false }).identity();
+    expect(botAppSentinel.authority).toBe('verified');
+    expect(botAppSentinel.authenticatedUser).toBe('garrytan');
+    expect(collabCalls).toBe(1);
+
+    // Red-team #4 & Specialist #2: direct evaluateCheckSuites coverage for every fail-closed & per-suite linked branch
+    const passCheck = (sid: string): Check => ({
+      id: 'cr-' + sid, name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS',
+      completedAt: '2025-04-01T00:00:00Z', link: 'https://ci/1', checkSuite: { id: sid, app: { slug: 'github-actions' } },
+    });
+    expect(evaluateCheckSuites(null, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: -1, pageInfo: { hasNextPage: false }, nodes: [] }, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: 0, pageInfo: null, nodes: [] }, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [] }, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [null] }, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ id: 's1', status: 'COMPLETED', checkRuns: { totalCount: -1 } }] }, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [
+      { id: 'dup', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 0 } },
+      { id: 'dup', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 0 } },
+    ] }, []).kind).toBe('fallback');
+    expect(evaluateCheckSuites({ totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] }, [passCheck('s1')]).kind).toBe('fallback');
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{ id: 's1', status: 'IN_PROGRESS', conclusion: null, workflowRun: { databaseId: 1, runAttempt: 1 }, checkRuns: { totalCount: 0 } }],
+    }, [passCheck('s1')])).toEqual({ kind: 'fallback', reason: 'workflow_run_in_flight_no_jobs' });
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{ id: 's1', status: 'IN_PROGRESS', conclusion: null, workflowRun: null, checkRuns: { totalCount: 0 } }],
+    }, [])).toEqual({ kind: 'fallback', reason: 'check_suite_in_progress_no_jobs' });
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{ id: 's1', status: 'COMPLETED', conclusion: 'FAILURE', workflowRun: null, app: { slug: 'custom-app' }, checkRuns: { totalCount: 0 } }],
+    }, [])).toEqual({ kind: 'failed', name: 'custom-app (suite s1, no jobs)' });
+    expect(evaluateCheckSuites({
+      totalCount: 1, pageInfo: { hasNextPage: false },
+      nodes: [{ id: 's1', status: 'COMPLETED', conclusion: 'FAILURE', workflowRun: null, checkRuns: { totalCount: 1 } }],
+    }, [passCheck('s1')])).toEqual({ kind: 'fallback', reason: 'failed_suite_needs_gate' });
+    // Per-suite linked checkSuite.id catches second suite S2 whose runs are missing from rollup even though S1 is present
+    expect(evaluateCheckSuites({
+      totalCount: 2, pageInfo: { hasNextPage: false },
+      nodes: [
+        { id: 'S1', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } },
+        { id: 'S2', status: 'COMPLETED', conclusion: 'SUCCESS', checkRuns: { totalCount: 1 } },
+      ],
+    }, [passCheck('S1')])).toEqual({ kind: 'fallback', reason: 'suite_runs_missing_from_rollup' });
+    // Per-suite linked checkSuite.id catches S2 CANCELLED missing from rollup even when S1 had a CANCELLED run
+    expect(evaluateCheckSuites({
+      totalCount: 2, pageInfo: { hasNextPage: false },
+      nodes: [
+        { id: 'S1', status: 'COMPLETED', conclusion: 'CANCELLED', checkRuns: { totalCount: 1 } },
+        { id: 'S2', status: 'COMPLETED', conclusion: 'CANCELLED', checkRuns: { totalCount: 1 } },
+      ],
+    }, [
+      { id: 'c1', name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2025-04-01T00:00:00Z', link: 'https://ci/1', checkSuite: { id: 'S1' } },
+      passCheck('S2'),
+    ])).toEqual({ kind: 'fallback', reason: 'cancelled_suite_unseen_in_rollup' });
+
+    // Specialist #1 & Red-team #6: true async runner exercises checksBatchAsync (splitting, overflow + suitesOut nulling, MQ_RATE_LIMIT precedence over unsupported) and noteBlobsByOidAsync
+    const asyncPulls = Array.from({ length: 24 }, (_, i) => mkPull(i + 1, { headRefOid: String(i + 1).padStart(40, 'c') }));
+    const asyncSplitSizes: number[] = [];
+    const asyncApi = new GitHub(repo, () => ({ status: 1, stdout: '', stderr: 'sync must not run' }), async (args: string[]) => {
+      const joined = args.join(' ');
+      if (joined.includes('c0: object(expression:')) {
+        const oids = args.filter(a => /^oid\d+=/.test(a)).map(a => a.split('=')[1]!);
+        asyncSplitSizes.push(oids.length);
+        if (oids.length > 10) {
+          return { status: 1, stdout: JSON.stringify({ errors: [{ type: 'RESOURCE_LIMITS_EXCEEDED', message: 'Resource limits for this query exceeded.' }] }), stderr: 'gh: Resource limits for this query exceeded.' };
+        }
+        const repoObj: Record<string, unknown> = {};
+        oids.forEach((oid, idx) => {
+          repoObj['c' + idx] = oid === asyncPulls[0]!.headRefOid
+            ? {
+                oid,
+                statusCheckRollup: { contexts: { totalCount: 2, pageInfo: { hasNextPage: true, endCursor: 'p1' }, nodes: [{ id: 'a1', name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' }] } },
+                checkSuites: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              }
+            : {
+                oid,
+                statusCheckRollup: { contexts: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+                checkSuites: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              };
+        });
+        return { status: 0, stdout: JSON.stringify({ data: { repository: repoObj } }), stderr: '' };
+      }
+      if (joined.includes('after:$cursor')) {
+        const page2 = joined.includes('cursor=p1');
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            data: {
+              repository: {
+                object: {
+                  oid: asyncPulls[0]!.headRefOid,
+                  statusCheckRollup: {
+                    contexts: page2
+                      ? { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'a2', name: 'lint', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' }] }
+                      : { totalCount: 2, pageInfo: { hasNextPage: true, endCursor: 'p1' }, nodes: [{ id: 'a1', name: 'ci', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS', link: '' }] },
+                  },
+                },
+              },
+            },
+          }),
+          stderr: '',
+        };
+      }
+      if (joined.includes('object(oid:')) {
+        return { status: 0, stdout: JSON.stringify({ data: { repository: { b0: null } } }), stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'HTTP 404' };
+    });
+    const suitesOut = new Map<number, any>();
+    const asyncMap = await asyncApi.checksBatchAsync(asyncPulls, { includeSuites: true, suitesOut });
+    expect(asyncMap?.size).toBe(24);
+    expect(asyncMap?.get(1)?.map(c => c.id)).toEqual(['a1', 'a2']);
+    expect(suitesOut.get(1)).toBeNull();
+    expect(asyncSplitSizes.some(n => n <= 10)).toBe(true);
+    await expect(asyncApi.noteBlobsByOidAsync([{ targetOid: A, blobSha: B }])).rejects.toThrow(Failure);
+
+    // Red-team #6: MQ_RATE_LIMIT thrown by one chunk MUST NOT be swallowed when another chunk concurrently returns unsupported
+    let chunkCall = 0;
+    const rlRaceApi = new GitHub(repo, (args: string[]) => {
+      if (args[0] === 'api' && args[1] === 'rate_limit') return { status: 0, stdout: '1800000000', stderr: '' };
+      return { status: 1, stdout: '', stderr: 'HTTP 404' };
+    }, async () => {
+      const n = ++chunkCall;
+      if (n === 1) {
+        return { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded (HTTP 429)' };
+      }
+      return { status: 0, stdout: JSON.stringify({ data: { repository: {} } }), stderr: '' };
+    });
+    let rlErr: unknown;
+    try {
+      await rlRaceApi.checksBatchAsync(asyncPulls, { includeSuites: true });
+    } catch (e) { rlErr = e; }
+    expect(rlErr).toBeInstanceOf(Failure);
+    expect((rlErr as Failure).code).toBe('MQ_RATE_LIMIT');
+  });
 });

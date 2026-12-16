@@ -7,7 +7,8 @@ import { bindReceipt } from '../ship-receipt';
 import { bindShippedReceipt, exceptionProblems } from '../ship-receipt-depth';
 import { evaluateCheckSuites, type CheckSuitesConnection, type CheckSuitesVerdict } from './check-suites';
 import { repoKeysFor, resolveNotesSource, type NotesReader } from './notes';
-import { digest, git, GitHub, runConcurrentPair, sha, type Authority, type Check, type Identity, type Pull, type Target } from './provider';
+import { bucketClass } from '../ci-gate';
+import { digest, git, GitHub, runConcurrentPair, sha, type AuditedGateResult, type Authority, type Check, type Identity, type Pull, type Target } from './provider';
 import { handoff, type Evidence } from './retro';
 
 type State = 'draft' | 'hold' | 'conflict' | 'dependency' | 'review' | 'ci' | 'unknown' | 'queued' | 'eligible';
@@ -373,7 +374,8 @@ function verifyUnfetchedReady(
     if (!['light', 'standard', 'full', 'platform'].includes(rd.depth)) {
       block('review', 'ship_receipt', 'Run /gstack-ship: receipt has invalid review_depth');
     }
-    if (rd.gate_scan?.head && rd.gate_scan.head.toLowerCase() !== row.head.toLowerCase()) {
+    const scanHead = typeof rd.gate_scan?.head === 'string' ? rd.gate_scan.head.toLowerCase() : '';
+    if (!/^[0-9a-f]{40,64}$/.test(scanHead) || scanHead !== row.head.toLowerCase()) {
       block('review', 'ship_receipt', 'Run /gstack-ship: gate scan head does not match PR head');
     }
     if (rd.gate_scan?.tagged === null) {
@@ -386,6 +388,24 @@ function verifyUnfetchedReady(
         block('review', 'ship_receipt', 'Run /gstack-ship: platform review depth is invalid for this head or base policy');
       }
     }
+    const rt = receipt.review_targeted;
+    const impliedTargeted = new Set<string>();
+    if (rd.class === 'gate') impliedTargeted.add('gate');
+    for (const reason of Array.isArray(rd.reasons) ? rd.reasons : []) {
+      const m = /^risk:(money|auth|secret)/.exec(String(reason));
+      if (m) impliedTargeted.add(m[1]!);
+    }
+    if (rt && rt.status !== 'done') {
+      block('review', 'ship_receipt', 'Run /gstack-ship: targeted review in receipt is not done');
+    } else if (impliedTargeted.size > 0) {
+      const covered = new Set(rt?.status === 'done' ? rt.classes : []);
+      for (const cls of impliedTargeted) {
+        if (!covered.has(cls as any)) {
+          block('review', 'ship_receipt', `Run /gstack-ship: receipt omits required targeted review class ${cls}`);
+          break;
+        }
+      }
+    }
   }
   const branch = p.headRefName?.trim() ?? '';
   if (!branch) {
@@ -394,11 +414,16 @@ function verifyUnfetchedReady(
   }
   let storeUnreadable = false;
   let localDispositions: GateDisposition[] = [];
+  let hasOtherHeadDispositions = false;
   if (localRepo) {
     try {
       const loc = locate({ cwd: process.cwd(), env: process.env, branch });
       if ('code' in loc) storeUnreadable = true;
-      else localDispositions = gateDispositions(readRecord(loc).rows, loc.branch).filter(d => !d.head || d.head === row.head);
+      else {
+        const all = gateDispositions(readRecord(loc).rows, loc.branch);
+        localDispositions = all.filter(d => !d.head || d.head === row.head);
+        hasOtherHeadDispositions = all.some(d => Boolean(d.head) && d.head !== row.head);
+      }
     } catch {
       storeUnreadable = true;
     }
@@ -407,6 +432,8 @@ function verifyUnfetchedReady(
     block('unknown', 'gate_disposition', storeUnreadable
       ? 'Approval store unreadable; verify owner gate dispositions locally'
       : 'Accept applied owner gate dispositions explicitly before landing');
+  } else if (hasOtherHeadDispositions) {
+    block('unknown', 'head_unfetched', 'Fetch PR head to verify branch gate-disposition ancestry against local approval store');
   }
   return localDispositions;
 }
@@ -429,18 +456,34 @@ function ciCheck(
     block('ci', 'checks_missing', 'Verify required queue checks on this head');
   return { ev, suitesVerdict };
 }
+function rawChecksOnlySuperseded(rawChecks: AuditedGateResult['rawChecks'], droppedKeys: ReadonlySet<string>): boolean {
+  if (!Array.isArray(rawChecks) || !rawChecks.length) return false;
+  let bad = 0;
+  for (const c of rawChecks) {
+    if (bucketClass(c.bucket) === 'pass') continue;
+    const link = c.link.trim();
+    if (!c.name || !c.bucket || !link || c.bucket === 'pending') return false;
+    if (!droppedKeys.has(`${c.name}\0${c.bucket}\0${link}`)) return false;
+    bad++;
+  }
+  return bad > 0;
+}
 function applyGateVerdict(
-  gate: Awaited<ReturnType<GitHub['gate']>>,
+  gate: AuditedGateResult,
   checks: Check[],
   ev: ReturnType<typeof evaluateChecks>,
   row: Row,
   block: Block,
 ) {
+  const dropped = checks.length > 0 ? supersededDroppedChecks(checks, ev.effective) : new Set<string>();
+  const reconciled = gate.verdict === 'FAIL' && checks.length > 0 &&
+    !ev.missing.length && !ev.failed && !ev.pending &&
+    gate.headGreen === true &&
+    rawChecksOnlySuperseded(gate.rawChecks, dropped) &&
+    gateOnlySuperseded(gate.lines, dropped);
   if (gate.verdict === 'NO_CHECKS' && !checks.length && !ev.missing.length && row.route === 'land-and-deploy') {
     row.advisory.push('No checks configured. Keep the landing route’s explicit no-CI approval.');
-  } else if (gate.verdict === 'FAIL' && checks.length > 0 &&
-    !ev.missing.length && !ev.failed && !ev.pending &&
-    gateOnlySuperseded(gate.lines, supersededDroppedChecks(checks, ev.effective))) {
+  } else if (reconciled) {
     row.advisory.push('Superseded check run reconciled by latest run per workflow/app.');
   } else if (gate.verdict !== 'PASS' || !checks.length) {
     block(gate.verdict === 'ERROR' ? 'unknown' : 'ci', `gate_${gate.verdict.toLowerCase()}`, 'Verify CI on this head');

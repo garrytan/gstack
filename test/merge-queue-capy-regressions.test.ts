@@ -681,7 +681,16 @@ describe('merge-queue Capy regressions: GitHub App auth, superseded checks, cros
         { id: 'old', databaseId: 1, name: 'Plain title', isRequired: false, status: 'COMPLETED', conclusion: 'CANCELLED', completedAt: '2025-04-01T00:01:00Z', link: 'https://ci/old' },
         { id: 'new', databaseId: 2, name: 'Plain title', isRequired: false, status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2025-04-01T00:02:00Z', link: 'https://ci/new' },
       ],
-      gate: async () => ({ verdict: 'FAIL', lines: ['CHECK\tPlain title\tcancel\trequired=n\thttps://ci/old'] }),
+      gate: async () => ({
+        verdict: 'FAIL',
+        sha: A,
+        lines: ['CHECK\tPlain title\tcancel\trequired=n\thttps://ci/old'],
+        headGreen: true,
+        rawChecks: [
+          { name: 'Plain title', bucket: 'cancel', link: 'https://ci/old' },
+          { name: 'Plain title', bucket: 'pass', link: 'https://ci/new' },
+        ],
+      }),
       list: (_b: string, _h: boolean, out: Pull[]) => { out.push(mkPull(1)); },
     } as unknown as GitHub;
     const supRep = await inventory(

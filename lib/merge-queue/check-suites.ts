@@ -94,6 +94,17 @@ export function evaluateCheckSuites(
   if (checkRuns.length > 0 && nodes.length === 0) {
     return { kind: 'fallback', reason: 'check_suites_empty_with_check_runs' };
   }
+  const runsBySuiteId = new Map<string, Check[]>();
+  let hasLinkedSuiteIds = false;
+  for (const c of checkRuns) {
+    const sid = c.checkSuite?.id;
+    if (sid && suiteIds.has(sid)) {
+      hasLinkedSuiteIds = true;
+      const list = runsBySuiteId.get(sid) ?? [];
+      list.push(c);
+      runsBySuiteId.set(sid, list);
+    }
+  }
   const hasPendingCheckRun = checkRuns.some(c => c.status !== 'COMPLETED');
   const hasCancelledCheckRun = checkRuns.some(c => c.status === 'COMPLETED' && c.conclusion === 'CANCELLED');
 
@@ -126,16 +137,24 @@ export function evaluateCheckSuites(
       ? s.workflowRun.runAttempt
       : 1;
 
-    if (runCount > 0 && checkRuns.length === 0) return { kind: 'fallback', reason: 'rollup_missing_suite_runs' };
+    const suiteRuns = hasLinkedSuiteIds ? (runsBySuiteId.get(s.id) ?? []) : checkRuns;
+    const suiteHasPending = hasLinkedSuiteIds ? suiteRuns.some(c => c.status !== 'COMPLETED') : hasPendingCheckRun;
+    const suiteHasCancelled = hasLinkedSuiteIds
+      ? suiteRuns.some(c => c.status === 'COMPLETED' && c.conclusion === 'CANCELLED')
+      : hasCancelledCheckRun;
+
+    if (runCount > 0 && suiteRuns.length === 0) {
+      return { kind: 'fallback', reason: hasLinkedSuiteIds ? 'suite_runs_missing_from_rollup' : 'rollup_missing_suite_runs' };
+    }
     if (runAttempt > 1) return { kind: 'fallback', reason: 'workflow_rerun_needs_gate' };
     if (status !== 'COMPLETED') {
       if (hasWorkflowRun) {
         if (runCount === 0) return { kind: 'fallback', reason: 'workflow_run_in_flight_no_jobs' };
-        if (!hasPendingCheckRun) return { kind: 'fallback', reason: 'workflow_run_in_flight_unseen' };
+        if (!suiteHasPending) return { kind: 'fallback', reason: 'workflow_run_in_flight_unseen' };
       } else if (status === 'IN_PROGRESS') {
         if (runCount === 0) return { kind: 'fallback', reason: 'check_suite_in_progress_no_jobs' };
-        if (!hasPendingCheckRun) return { kind: 'fallback', reason: 'check_suite_in_progress_unseen' };
-      } else if (runCount > 0 && !hasPendingCheckRun) {
+        if (!suiteHasPending) return { kind: 'fallback', reason: 'check_suite_in_progress_unseen' };
+      } else if (runCount > 0 && !suiteHasPending) {
         return { kind: 'fallback', reason: 'check_suite_pending_unseen' };
       }
       continue;
@@ -148,7 +167,7 @@ export function evaluateCheckSuites(
       }
       continue;
     }
-    if (conclusion === 'CANCELLED' && runCount > 0 && !hasCancelledCheckRun) {
+    if (conclusion === 'CANCELLED' && runCount > 0 && !suiteHasCancelled) {
       return { kind: 'fallback', reason: 'cancelled_suite_unseen_in_rollup' };
     }
     if (!PASS_ONLY.has(conclusion) && conclusion !== 'CANCELLED') {
