@@ -359,7 +359,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       return st !== 'incomplete_retryable' && st !== 'cancelled_zero_readers';
     };
     const eligible = (r: BranchReviewRound, idx: number) =>
-      eligibleAny(r, idx) && Boolean(r.voices_only) === isVoiceRow;
+      eligibleAny(r, idx) && (isVoiceRow ? isVoiceEligibleDispatch(r) : !r.voices_only);
 
     let match = -1;
     if (!isChangedStart) {
@@ -370,9 +370,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       );
       if (match < 0) {
         match = baseRecords.findIndex((r, idx) =>
-          eligible(r, idx) && r.source === 'dispatch' && r.tree === tree
-          && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
-          && passIdMatchesRowPass(r.pass_id, rowPass, extPrior),
+          eligible(r, idx) && r.source === 'dispatch' && r.status === 'in_progress' && r.tree === tree
+          && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
         );
       }
     } else if (branchBindingOk && startWtree) {
@@ -493,8 +492,22 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   return { records, retryable };
 }
 
+function isVoiceEligibleDispatch(r: BranchReviewRound): boolean {
+  if (r.voices_only) return true;
+  if (r.source !== 'dispatch' || !r.out) return false;
+  const mf = readManifestMeta(path.join(r.out, 'pass-manifest.json'));
+  if (!mf) return false;
+  const readers = mf.readers?.filter(x => !x.quarantined) ?? [];
+  if (readers.length > 0 && readers.every(x => x.stage === 'voices')) return true;
+  return Boolean(
+    mf.plan_lines?.some(l => /^REVIEW_CLASS:\s*docs\b/.test(l))
+    && readers.some(x => x.stage === 'voices')
+    && !readers.some(x => x.stage === 'specialists'),
+  );
+}
+
 const isVoiceRecord = (r: BranchReviewRound): boolean =>
-  Boolean(r.voices_only || r.pass_id === 'codex-review' || r.pass_id === 'adversarial-review' || r.pass_id === 'edge-case-audit');
+  Boolean(isVoiceEligibleDispatch(r) || r.pass_id === 'codex-review' || r.pass_id === 'adversarial-review' || r.pass_id === 'edge-case-audit');
 
 const isSupplementalVoiceRecord = (r: BranchReviewRound, hasNonVoice: boolean): boolean =>
   isVoiceRecord(r) && (hasNonVoice || r.source !== 'dispatch');
