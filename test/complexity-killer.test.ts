@@ -1,0 +1,558 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import { parseWorkflowYaml } from '../lib/ci-audit/yaml';
+import { CiAuditError } from '../lib/ci-audit/types';
+import type { HistoryTransport, TransportResponse } from '../lib/github-actions-history';
+import {
+  analyzeEvidence,
+  classifyWorkflowHarm,
+  compareCandidates,
+  detectWorkflowBackstops,
+  enforceSafetyLocks,
+} from '../lib/complexity-killer/analyze';
+import {
+  deriveReadOnlySlug,
+  translateCiAuditError,
+  type Candidate,
+  type CliIo,
+} from '../lib/complexity-killer/collect';
+import {
+  applyFailClosedRedaction,
+  complexityKillerMain,
+  parseArgs,
+} from '../lib/complexity-killer/render';
+
+const TEMP_DIRS: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  TEMP_DIRS.push(dir);
+  return dir;
+}
+
+function writeFile(root: string, rel: string, content: string): string {
+  const full = path.join(root, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+  return full;
+}
+
+function initGitRepo(root: string, opts: { commitDate?: string } = {}): void {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test Bot',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Bot',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    ...(opts.commitDate ? { GIT_AUTHOR_DATE: opts.commitDate, GIT_COMMITTER_DATE: opts.commitDate } : {}),
+  };
+  const run = (args: string[]) => {
+    const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 10_000, env });
+    if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+  };
+  run(['init', '-b', 'main']);
+  run(['add', '-A']);
+  run(['commit', '-m', 'initial commit']);
+}
+
+function makeIo(cwd: string, extra: Partial<CliIo> = {}): { io: CliIo; out: () => string; err: () => string } {
+  let stdoutBuf = '';
+  let stderrBuf = '';
+  const io: CliIo = {
+    stdout: (s) => { stdoutBuf += s; },
+    stderr: (s) => { stderrBuf += s; },
+    cwd: () => cwd,
+    ...extra,
+  };
+  return { io, out: () => stdoutBuf, err: () => stderrBuf };
+}
+
+function makeCandidate(overrides: Partial<Candidate> = {}): Candidate {
+  return {
+    id: 'test:1',
+    title: 'Sample candidate',
+    surface: 'ci_workflow',
+    bucket: 'safe_to_simplify',
+    evidence_kind: 'measured',
+    cost: {
+      provenance: 'measured',
+      estimated_usd: 1.5,
+      billing_basis: 'paid_runner',
+      machine_minutes: 10,
+      human_delay_minutes: null,
+      always_on_tokens: null,
+      churn_commits: 2,
+      summary: '$1.50; 10 min',
+    },
+    harm: {
+      tier: 'tier2_reversible',
+      failure_class: 'flow_efficiency',
+      catch_signal: 'flake_same_sha',
+      backstops: ['.github/workflows/main.yml (triggers: pull_request; identical check commands)'],
+      summary: 'Duplicate check',
+    },
+    action: {
+      disposition: 'remove',
+      target: '.github/workflows/dup.yml',
+      recipe: 'Remove duplicate workflow.',
+    },
+    reversal: {
+      focused_check: 'bun test',
+      check_provenance: 'suggested_check',
+      pre_commit_rollback: 'git restore --source=abc1234 -- .github/workflows/dup.yml',
+      post_commit_rollback: 'Commit the change alone, then run git revert COMMIT_SHA',
+    },
+    ...overrides,
+  };
+}
+
+afterAll(() => {
+  for (const dir of TEMP_DIRS) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('fail-closed harm classification & allowlist safety locks', () => {
+  test('misleadingly named lint job running gitleaks classifies as tier1_irreversible and locks keep_protected', () => {
+    const wf = parseWorkflowYaml('.github/workflows/lint.yml', [
+      'name: Lint',
+      'on: [pull_request]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: gitleaks/gitleaks-action@v2',
+    ].join('\n'));
+    const cls = classifyWorkflowHarm(wf);
+    expect(cls.tier).toBe('tier1_irreversible');
+    expect(cls.failureClass).toBe('secret_pii_leak');
+
+    const locked = enforceSafetyLocks(makeCandidate({
+      harm: { tier: cls.tier, failure_class: cls.failureClass, catch_signal: 'unknown', backstops: [], summary: 'gitleaks' },
+      action: { disposition: 'remove', target: '.github/workflows/lint.yml', recipe: 'Attempt remove' },
+    }));
+    expect(locked.bucket).toBe('protected');
+    expect(locked.action.disposition).toBe('keep_protected');
+  });
+
+  test('tier1 guard WITH overlapping backstop still locks keep_protected with advisory note', () => {
+    const locked = enforceSafetyLocks(makeCandidate({
+      harm: {
+        tier: 'tier1_irreversible',
+        failure_class: 'data_durability',
+        catch_signal: 'unknown',
+        backstops: ['.github/workflows/backup-alt.yml'],
+        summary: 'Nightly backup restore check',
+      },
+      action: { disposition: 'remove', target: '.github/workflows/backup.yml', recipe: 'Attempt remove' },
+    }));
+    expect(locked.bucket).toBe('protected');
+    expect(locked.action.disposition).toBe('keep_protected');
+    expect(locked.action.lock_reason).toContain('manual human verification only');
+  });
+
+  test('reusable workflow call without Tier-1 keywords fails closed to unknown (never tier2)', () => {
+    const wf = parseWorkflowYaml('.github/workflows/reusable.yml', [
+      'name: Reusable Check',
+      'on: [pull_request]',
+      'jobs:',
+      '  call-shared:',
+      '    uses: org/shared/.github/workflows/opaque.yml@main',
+    ].join('\n'));
+    const cls = classifyWorkflowHarm(wf);
+    expect(cls.tier).toBe('unknown');
+
+    const locked = enforceSafetyLocks(makeCandidate({
+      harm: { tier: 'unknown', failure_class: 'unproven_or_unknown', catch_signal: 'unknown', backstops: ['other.yml'], summary: 'opaque' },
+      evidence_kind: 'measured',
+      action: { disposition: 'remove', target: '.github/workflows/reusable.yml', recipe: 'Attempt remove' },
+    }));
+    expect(locked.bucket).toBe('needs_evidence');
+    expect(locked.action.disposition).toBe('keep_unknown');
+  });
+
+  test('tier2 candidate with unknown evidence or zero backstops locks keep_unknown', () => {
+    const noBackstop = enforceSafetyLocks(makeCandidate({
+      evidence_kind: 'measured',
+      harm: { tier: 'tier2_reversible', failure_class: 'flow_efficiency', catch_signal: 'flake_same_sha', backstops: [], summary: 'no backstop' },
+    }));
+    expect(noBackstop.bucket).toBe('needs_evidence');
+    expect(noBackstop.action.disposition).toBe('keep_unknown');
+
+    const unmeasured = enforceSafetyLocks(makeCandidate({
+      evidence_kind: 'unknown',
+    }));
+    expect(unmeasured.bucket).toBe('needs_evidence');
+    expect(unmeasured.action.disposition).toBe('keep_unknown');
+  });
+
+  test('verified duplicate pure-lint workflow backstop detection and allowlist pass', () => {
+    const mainWf = parseWorkflowYaml('.github/workflows/ci.yml', [
+      'name: CI',
+      'on: [pull_request]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    const dupWf = parseWorkflowYaml('.github/workflows/dup-lint.yml', [
+      'name: Dup Lint',
+      'on:',
+      '  pull_request:',
+      '    paths: ["src/**"]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    const backstops = detectWorkflowBackstops(dupWf, [mainWf, dupWf]);
+    expect(backstops.length).toBe(1);
+    expect(backstops[0]).toContain('.github/workflows/ci.yml');
+    // Narrower path filter cannot backstop unrestricted workflow
+    expect(detectWorkflowBackstops(mainWf, [mainWf, dupWf])).toEqual([]);
+
+    const allowed = enforceSafetyLocks(makeCandidate({ evidence_kind: 'structural_zero_harm' }));
+    expect(allowed.bucket).toBe('safe_to_simplify');
+    expect(allowed.action.disposition).toBe('remove');
+  });
+});
+
+describe('unit-separated lexicographic ranking', () => {
+  test('ranks by provenance then USD then machine min then human min then tokens without mixing sums', () => {
+    const highTokens = makeCandidate({
+      id: 'tokens',
+      cost: { provenance: 'measured', estimated_usd: null, billing_basis: 'tokens', machine_minutes: null, human_delay_minutes: null, always_on_tokens: 9000, churn_commits: 50, summary: '9k tok' },
+    });
+    const paidUsd = makeCandidate({
+      id: 'usd',
+      cost: { provenance: 'measured', estimated_usd: 2.5, billing_basis: 'paid_runner', machine_minutes: 5, human_delay_minutes: null, always_on_tokens: null, churn_commits: 0, summary: '$2.50' },
+    });
+    const structural = makeCandidate({
+      id: 'struct',
+      cost: { provenance: 'structural_zero_harm', estimated_usd: 99, billing_basis: 'est', machine_minutes: 500, human_delay_minutes: null, always_on_tokens: null, churn_commits: null, summary: 'est' },
+    });
+    const sorted = [structural, highTokens, paidUsd].sort(compareCandidates);
+    expect(sorted.map((c) => c.id)).toEqual(['usd', 'tokens', 'struct']);
+  });
+});
+
+describe('always-on fail-closed redaction & CLI contracts', () => {
+  test('redacts standard secret tokens even without --public-safe and fails closed on unredactable PEM key', () => {
+    const fakeTok = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    const scrubbed = applyFailClosedRedaction('token=' + fakeTok, 'text', false);
+    expect(scrubbed).not.toContain(fakeTok);
+    expect(scrubbed).toContain('[REDACTED-');
+
+    const pem = ['-----BEGIN ' + 'PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==', '-----END ' + 'PRIVATE KEY-----'].join('\n');
+    expect(() => applyFailClosedRedaction(pem, 'text', false)).toThrow(/unredactable secret pattern|withheld/i);
+  });
+
+  test('CLI argument validation and help', async () => {
+    const dir = makeTempDir('ck-args-');
+    const helpRun = makeIo(dir);
+    expect(await complexityKillerMain(['--help'], helpRun.io)).toBe(0);
+    expect(helpRun.out()).toContain('Usage: gstack-complexity-killer');
+
+    const badFlag = makeIo(dir);
+    expect(await complexityKillerMain(['--unknown-flag'], badFlag.io)).toBe(2);
+    expect(badFlag.err()).toContain('COMPLEXITY_KILLER_USAGE');
+
+    const conflict = makeIo(dir);
+    expect(await complexityKillerMain(['--live', '--offline'], conflict.io)).toBe(2);
+    expect(conflict.err()).toContain('COMPLEXITY_KILLER_USAGE');
+
+    const missingRoot = makeIo(dir);
+    expect(await complexityKillerMain(['--root', path.join(dir, 'does-not-exist')], missingRoot.io)).toBe(2);
+    expect(missingRoot.err()).toContain('COMPLEXITY_KILLER_NOT_A_REPO');
+  });
+
+  test('translateCiAuditError maps CI_AUDIT_* codes into COMPLEXITY_KILLER_* codes', () => {
+    const err = translateCiAuditError(new CiAuditError('CI_AUDIT_GH_UNAUTHENTICATED', 3, '401 Unauthorized'));
+    expect(err.code).toBe('COMPLEXITY_KILLER_GH_UNAUTHENTICATED');
+    expect(err.exitCode).toBe(3);
+    expect(err.causeCode).toBe('CI_AUDIT_GH_UNAUTHENTICATED');
+  });
+});
+
+describe('offline end-to-end repo fixtures (non-gstack, full git, shallow, local review logs, --out)', () => {
+  test('clean-room non-gstack git repo surfaces #1 simplification, locks Tier-1 guard, scrubs --public-safe, writes --out', async () => {
+    const repo = makeTempDir('ck-clean-repo-');
+    writeFile(repo, '.github/workflows/ci.yml', [
+      'name: Main CI',
+      'on: [pull_request]',
+      'jobs:',
+      '  check:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:',
+      '          fetch-depth: 0',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    writeFile(repo, '.github/workflows/dup-check.yml', [
+      'name: Duplicate Check',
+      'on: [pull_request]',
+      'jobs:',
+      '  dup:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    writeFile(repo, '.github/workflows/secrets.yml', [
+      'name: Secret Scan',
+      'on: [pull_request]',
+      'jobs:',
+      '  scan:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: gitleaks/gitleaks-action@v2',
+    ].join('\n'));
+    writeFile(repo, 'AGENTS.md', '# Repo Guide\nPing @octocat for help. See [docs](https://example.com).\n');
+    initGitRepo(repo, { commitDate: '2026-12-10T12:00:00Z' });
+
+    const outFile = path.join(makeTempDir('ck-out-'), 'report.md');
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    const code = await complexityKillerMain([
+      '--root', repo, '--offline', '--format', 'markdown', '--public-safe', '--out', outFile, '--today', '2026-12-16',
+    ], run.io);
+    expect(code).toBe(0);
+    const md = run.out();
+    expect(md).toContain('#1 Most Consequential Simplification');
+    expect(md).toContain('1. What costs money or time');
+    expect(md).toContain('2. What harm it uniquely prevents');
+    expect(md).toContain('3. What can be removed safely');
+    expect(md).toContain('4. How to reverse the change');
+    expect(md).toContain('git restore --source=');
+    expect(md).toContain('keep_protected');
+    expect(md).toContain('secrets.yml');
+    expect(md).toContain('COMPLEXITY_KILLER:');
+    expect(md).not.toContain(repo);
+    expect(fs.readFileSync(outFile, 'utf8')).toBe(md);
+  });
+
+  test('detects shallow clone and non-git directories cleanly without fabricating churn', async () => {
+    const nonGit = makeTempDir('ck-nongit-');
+    writeFile(nonGit, 'AGENTS.md', '# Plain dir\n');
+    const r1 = makeIo(nonGit, { env: { GSTACK_STATE_ROOT: path.join(nonGit, '.no-state') } });
+    expect(await complexityKillerMain(['--root', nonGit, '--offline', '--json', '--today', '2026-12-16'], r1.io)).toBe(0);
+    const j1 = JSON.parse(r1.out());
+    expect(j1.data_sources.find((s: any) => s.name === 'git').reason).toBe('not_a_git_repo');
+
+    // Shallow clone fixture
+    const origin = makeTempDir('ck-origin-');
+    writeFile(origin, 'README.md', 'v1\n');
+    initGitRepo(origin, { commitDate: '2026-12-01T00:00:00Z' });
+    writeFile(origin, 'README.md', 'v2\n');
+    spawnSync('git', ['-C', origin, 'add', '-A'], { timeout: 10_000 });
+    spawnSync('git', ['-C', origin, 'commit', '-m', 'second'], {
+      timeout: 10_000,
+      env: { ...process.env, GIT_AUTHOR_NAME: 'Test Bot', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test Bot', GIT_COMMITTER_EMAIL: 'test@example.com' },
+    });
+    const shallow = makeTempDir('ck-shallow-');
+    const cloneRes = spawnSync('git', ['clone', '--depth=1', 'file://' + origin, shallow], { timeout: 10_000 });
+    if (cloneRes.status === 0) {
+      const r2 = makeIo(shallow, { env: { GSTACK_STATE_ROOT: path.join(shallow, '.no-state') } });
+      expect(await complexityKillerMain(['--root', shallow, '--offline', '--json', '--today', '2026-12-16'], r2.io)).toBe(0);
+      const j2 = JSON.parse(r2.out());
+      expect(j2.data_sources.find((s: any) => s.name === 'git').reason).toBe('shallow_clone');
+      expect(j2.warnings.some((w: string) => w.includes('Shallow git clone'))).toBe(true);
+    }
+  });
+
+  test('reads local gstack review logs read-only into per-class counts and keeps them locked keep_unknown', async () => {
+    const repo = makeTempDir('ck-rev-repo-');
+    const stateRoot = makeTempDir('ck-state-');
+    writeFile(repo, 'AGENTS.md', '# Guide\n');
+    const slug = deriveReadOnlySlug(fs.realpathSync(repo));
+    writeFile(stateRoot, path.join('projects', slug, 'feat-reviews.jsonl'), [
+      JSON.stringify({ skill: 'review', pass: 1, status: 'stopped', issues_found: 2 }),
+      JSON.stringify({ skill: 'review', pass: 2, status: 'clean', issues_found: 0 }),
+    ].join('\n') + '\n');
+
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: stateRoot } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io)).toBe(0);
+    const report = JSON.parse(run.out());
+    expect(report.data_sources.find((s: any) => s.name === 'review_logs').status).toBe('ok');
+    const revCand = report.buckets.needs_evidence.find((c: any) => c.id === 'review:local-review-churn');
+    expect(revCand).toBeDefined();
+    expect(revCand.action.disposition).toBe('keep_unknown');
+  });
+});
+
+describe('mock HistoryTransport live-mode CI tests (USD pricing, flakes vs catches, test-audit delegation, exit 3/4/70)', () => {
+  function mockTransport(routes: Record<string, TransportResponse>): HistoryTransport {
+    const ordered = Object.entries(routes).sort((a, b) => b[0].length - a[0].length);
+    return {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        for (const [prefix, res] of ordered) {
+          if (apiPath.startsWith(prefix)) return res;
+        }
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+      getRateLimitSnapshot: () => ({ remaining: 4000, resetAtMs: null }),
+    };
+  }
+
+  test('explicit --live auth 401 exits 3 with COMPLEXITY_KILLER_GH_UNAUTHENTICATED JSON envelope', async () => {
+    const repo = makeTempDir('ck-auth-');
+    writeFile(repo, '.github/workflows/ci.yml', 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n');
+    const transport: HistoryTransport = {
+      async getJson() {
+        throw new CiAuditError('CI_AUDIT_GH_UNAUTHENTICATED', 3, '401 Bad credentials');
+      },
+    };
+    const run = makeIo(repo, { transport, env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    const code = await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--json', '--no-cache', '--today', '2026-12-16'], run.io);
+    expect(code).toBe(3);
+    const errJson = JSON.parse(run.err());
+    expect(errJson.code).toBe('COMPLEXITY_KILLER_GH_UNAUTHENTICATED');
+    expect(errJson.cause_code).toBe('CI_AUDIT_GH_UNAUTHENTICATED');
+  });
+
+  test('live paid runner computes USD spend, distinguishes in-place flakes, and delegates slow test workflow to /test-audit', async () => {
+    const repo = makeTempDir('ck-live-');
+    writeFile(repo, '.github/workflows/test-suite.yml', [
+      'name: Test Suite',
+      'on: [pull_request]',
+      'jobs:',
+      '  unit-tests:',
+      '    runs-on: ubuntu-latest-8-cores',
+      '    steps:',
+      '      - run: bun test',
+    ].join('\n'));
+
+    const transport = mockTransport({
+      'repos/acme/private-app/actions/workflows/101/runs': {
+        status: 200,
+        data: {
+          total_count: 1,
+          workflow_runs: [{
+            id: 5001, workflow_id: 101, name: 'Test Suite', path: '.github/workflows/test-suite.yml',
+            event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 2,
+            head_sha: 'aaaa1111bbbb2222', head_branch: 'feat/x',
+            created_at: '2026-12-15T10:00:00Z', run_started_at: '2026-12-15T10:20:00Z', updated_at: '2026-12-15T10:35:00Z',
+          }],
+        },
+        headers: {},
+      },
+      'repos/acme/private-app/actions/workflows': {
+        status: 200,
+        data: { workflows: [{ id: 101, name: 'Test Suite', path: '.github/workflows/test-suite.yml', state: 'active' }] },
+        headers: {},
+      },
+      'repos/acme/private-app/contents/': { status: 200, data: [], headers: {} },
+      'repos/acme/private-app/actions/runs/5001/attempts/1/jobs': {
+        status: 200,
+        data: {
+          jobs: [{
+            id: 9001, name: 'unit-tests', status: 'completed', conclusion: 'failure',
+            started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:15:00Z',
+            labels: ['ubuntu-latest-8-cores'], steps: [],
+          }],
+        },
+        headers: {},
+      },
+      'repos/acme/private-app/actions/runs/5001/attempts/2/jobs': {
+        status: 200,
+        data: {
+          jobs: [{
+            id: 9002, name: 'unit-tests', status: 'completed', conclusion: 'success',
+            started_at: '2026-12-15T10:20:00Z', completed_at: '2026-12-15T10:35:00Z',
+            labels: ['ubuntu-latest-8-cores'], steps: [],
+          }],
+        },
+        headers: {},
+      },
+      'repos/acme/private-app/actions/runs/5001/jobs': {
+        status: 200,
+        data: {
+          jobs: [{
+            id: 9002, name: 'unit-tests', status: 'completed', conclusion: 'success',
+            started_at: '2026-12-15T10:20:00Z', completed_at: '2026-12-15T10:35:00Z',
+            labels: ['ubuntu-latest-8-cores'], steps: [],
+          }],
+        },
+        headers: {},
+      },
+      'repos/acme/private-app/pulls': { status: 200, data: [], headers: {} },
+      'repos/acme/private-app/actions/caches': { status: 200, data: { actions_caches: [] }, headers: {} },
+      'repos/acme/private-app': { status: 200, data: { private: true, visibility: 'private', default_branch: 'main' }, headers: {} },
+    });
+
+    const run = makeIo(repo, {
+      transport,
+      nowMs: () => Date.parse('2026-12-16T12:00:00Z'),
+      env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') },
+    });
+    const code = await complexityKillerMain([
+      '--root', repo, '--live', '--repo', 'acme/private-app', '--json', '--no-cache', '--today', '2026-12-16',
+    ], run.io);
+    expect(code).toBe(0);
+    const report = JSON.parse(run.out());
+    expect(report.mode).toBe('live');
+    const cand = report.buckets.safe_to_simplify.find((c: any) => c.id === 'workflow:.github/workflows/test-suite.yml');
+    expect(cand).toBeDefined();
+    expect(cand.action.disposition).toBe('delegate_test_audit');
+    expect(cand.cost.estimated_usd).toBeGreaterThan(0);
+    expect(cand.cost.billing_basis).toBe('paid_runner');
+    expect(cand.harm.catch_signal).toBe('flake_same_sha');
+  });
+
+  test('truncated live run exits 4 (COMPLEXITY_KILLER_PARTIAL) and exits 0 with --allow-partial', async () => {
+    const repo = makeTempDir('ck-partial-');
+    writeFile(repo, '.github/workflows/ci.yml', 'name: CI\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n');
+    let t = Date.parse('2026-12-16T12:00:00Z');
+    const transport = mockTransport({ 'repos/acme/app': { status: 200, data: { private: false, visibility: 'public', default_branch: 'main' }, headers: {} } });
+    const slowNow = () => { t += 60_000; return t; };
+    const r4 = makeIo(repo, { transport, nowMs: slowNow, env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--deadline-s', '5', '--json', '--no-cache', '--today', '2026-12-16'], r4.io)).toBe(4);
+    expect(r4.err()).toContain('COMPLEXITY_KILLER_PARTIAL');
+    expect(JSON.parse(r4.out()).mode).toBe('degraded');
+    const r0 = makeIo(repo, { transport, nowMs: slowNow, env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--deadline-s', '5', '--allow-partial', '--json', '--no-cache', '--today', '2026-12-16'], r0.io)).toBe(0);
+  });
+
+  test('unexpected internal error exits 70 with COMPLEXITY_KILLER_INTERNAL and redacted incident id', async () => {
+    const repo = makeTempDir('ck-crash-');
+    const transport: HistoryTransport = {
+      async getJson() { throw new TypeError('boom secret ' + 'ghp_' + '1234567890abcdef1234567890abcdef1234'); },
+    };
+    const run = makeIo(repo, { transport, env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    const code = await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/app', '--json', '--no-cache', '--today', '2026-12-16'], run.io);
+    expect(code).toBe(70);
+    const errJson = JSON.parse(run.err());
+    expect(errJson.code).toBe('COMPLEXITY_KILLER_INTERNAL');
+    expect(errJson.incident_id).toBeTruthy();
+    expect(run.err()).not.toContain('ghp_1234567890');
+  });
+
+  test('parseArgs accepts valid options and rejects invalid ranges', () => {
+    const ok = parseArgs(['--days', '7', '--git-days', '14', '--top', '5', '--format', 'markdown'], '/tmp');
+    expect(ok.help).toBe(false);
+    expect(ok.opts.days).toBe(7);
+    expect(ok.opts.top).toBe(5);
+    expect(() => parseArgs(['--days', '999'], '/tmp')).toThrow();
+    expect(() => parseArgs(['--today', 'not-a-date'], '/tmp')).toThrow();
+  });
+});
+
+// Keep analyzeEvidence imported & directly verified on minimal synthetic input
+describe('analyzeEvidence empty-state contract', () => {
+  test('empty repo produces headline=null and zero safe_to_simplify', () => {
+    const rep = analyzeEvidence({
+      repoRoot: '/empty', today: '2026-12-16', mode: 'offline', sources: [],
+      worktree: { workflows: [], workflowsDiscovered: 0, workflowsFailed: [], scriptFiles: [], skippedScripts: [] },
+      staticFindings: [], prose: null, hooks: [],
+      git: { insideWorkTree: false, shallow: false, auditedSha: null, revertsCount: null, churnByPath: {}, recentCommitsByPath: {}, commitSubjectsBySha: {}, provenance: 'unknown' },
+      reviews: { available: false, stateRoot: null, slug: null, reviewPassCount: 0, multiRoundBranchCount: 0, zeroFindingSpecialistPasses: 0, stoppedPasses: 0, friction: [] },
+      liveCi: { mode: 'offline', repo: null, visibility: 'unknown', coverage: 'offline', truncated: false, truncationFlags: [], runtime: null, workflowStats: {} },
+    }, parseArgs([], '/empty').opts);
+    expect(rep.headline).toBeNull();
+    expect(rep.totals.total_candidates).toBe(0);
+  });
+});
