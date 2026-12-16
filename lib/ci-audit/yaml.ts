@@ -60,6 +60,9 @@ export interface ParsedWorkflow {
   rawText: string;
   triggers: Record<string, unknown>;
   triggerNames: string[];
+  permissions?: unknown;
+  env?: unknown;
+  defaults?: unknown;
   concurrency?: { group?: string; cancelInProgress?: boolean | string };
   jobs: Record<string, WorkflowJob>;
   lineMap: Map<string, number>;
@@ -728,6 +731,9 @@ export function parseWorkflowYaml(file: string, rawText: string): ParsedWorkflow
     rawText,
     triggers,
     triggerNames: Object.keys(triggers),
+    permissions: doc.permissions,
+    env: doc.env,
+    defaults: doc.defaults,
     concurrency: parseConcurrency(doc.concurrency),
     jobs,
     lineMap,

@@ -41,7 +41,7 @@ function writeFile(root: string, rel: string, content: string): string {
   return full;
 }
 
-function initGitRepo(root: string, opts: { commitDate?: string; origin?: string } = {}): void {
+function initGitRepo(root: string, opts: { commitDate?: string; origin?: string; commitMessage?: string } = {}): void {
   const env = {
     ...process.env,
     GIT_AUTHOR_NAME: 'Test Bot',
@@ -57,7 +57,7 @@ function initGitRepo(root: string, opts: { commitDate?: string; origin?: string 
   run(['init', '-b', 'main']);
   if (opts.origin) run(['remote', 'add', 'origin', opts.origin]);
   run(['add', '-A']);
-  run(['commit', '-m', 'initial commit']);
+  run(['commit', '-m', opts.commitMessage ?? 'initial commit']);
 }
 
 function makeIo(cwd: string, extra: Partial<CliIo> = {}): { io: CliIo; out: () => string; err: () => string } {
@@ -497,9 +497,13 @@ describe('mock HistoryTransport live-mode CI tests (USD pricing, flakes vs catch
     expect(code).toBe(0);
     const report = JSON.parse(run.out());
     expect(report.mode).toBe('live');
-    const cand = report.buckets.safe_to_simplify.find((c: any) => c.id === 'workflow:.github/workflows/test-suite.yml');
+    expect(report.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/test-suite.yml')).toBe(false);
+    const cand = report.buckets.needs_evidence.find((c: any) => c.id === 'workflow:.github/workflows/test-suite.yml');
     expect(cand).toBeDefined();
+    expect(cand.harm.tier).toBe('unknown');
+    expect(cand.fence_disposition).toBe('UNKNOWN');
     expect(cand.action.disposition).toBe('delegate_test_audit');
+    expect(cand.cost.savings_kind).toBe('none');
     expect(cand.cost.estimated_usd).toBeGreaterThan(0);
     expect(cand.cost.billing_basis).toBe('paid_runner');
     expect(cand.harm.catch_signal).toBe('flake_same_sha');
@@ -590,10 +594,13 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
       const rep = JSON.parse(run.out());
       expect(rep.buckets.safe_to_simplify.some((c: any) => c.action.target.includes('release-cut.yml'))).toBe(false);
       expect(rep.buckets.protected.some((c: any) => c.action.target.includes('release-cut.yml'))).toBe(true);
-      const lintCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.action.target.includes('lint-fetch.yml'));
+      const lintCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.id.includes('CI-10:') && c.action.target.includes('lint-fetch.yml'));
       expect(lintCi10).toBeDefined();
       expect(lintCi10.fence_disposition).toBe('NARROW');
       expect(lintCi10.cost.savings_kind).toBe('cache_effect');
+      const lintCi06 = rep.buckets.safe_to_simplify.find((c: any) => c.id.includes('CI-06:') && c.action.target.includes('lint-fetch.yml'));
+      expect(lintCi06).toBeDefined();
+      expect(lintCi06.cost.savings_kind).toBe('mixed');
     });
   });
 
@@ -753,8 +760,8 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
   });
 });
 
-describe('FENCE-282926 4 outcomes, opaque workflow UNKNOWN lock, job-equiv & Pass 2 security regressions', () => {
-  test('FENCE-282926: demonstrates all 4 first-class outcomes (KEEP, REMOVE, NARROW, UNKNOWN) with 5 axes & zero invented rates', async () => {
+describe('Chesterton Fence 4 outcomes, opaque workflow UNKNOWN lock, job-equiv & security regressions', () => {
+  test('demonstrates all 4 first-class outcomes (KEEP, REMOVE, NARROW, UNKNOWN) with 5 axes & zero invented rates', async () => {
     const repo = makeTempDir('ck-fence-4-');
     // (a) Rare severe -> KEEP (unique secret/OIDC guard, even with 0 recent catches)
     writeFile(repo, '.github/workflows/secret-scan.yml', [
@@ -851,7 +858,7 @@ describe('FENCE-282926 4 outcomes, opaque workflow UNKNOWN lock, job-equiv & Pas
     expect(rep.buckets.safe_to_simplify.some((c: any) => c.action.target === '.github/workflows/fmt-canonical.yml' && c.action.disposition === 'remove')).toBe(false);
 
     // (c) narrow contextual -> NARROW (cache_effect for CI-10 on pure lint + deletion_only for RESTATED_SCRIPTS)
-    const narrowCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.action.target.includes('lint-narrow.yml'));
+    const narrowCi10 = rep.buckets.safe_to_simplify.find((c: any) => c.id.includes('CI-10:') && c.action.target.includes('lint-narrow.yml'));
     expect(narrowCi10).toBeDefined();
     expect(narrowCi10.fence_disposition).toBe('NARROW');
     expect(narrowCi10.cost.savings_kind).toBe('cache_effect');
@@ -1007,6 +1014,242 @@ describe('FENCE-282926 4 outcomes, opaque workflow UNKNOWN lock, job-equiv & Pas
       if (prevSr === undefined) delete process.env.GSTACK_STATE_ROOT;
       else process.env.GSTACK_STATE_ROOT = prevSr;
     }
+  });
+});
+
+describe('Pass 3 safety-lock, YAML-parser, shell, backstop & public-safe regressions', () => {
+  test('parsed YAML top-level flow permissions and YAML aliases enforce Tier-1 lock and prevent false backstop matches', () => {
+    const flowPermWf = parseWorkflowYaml('.github/workflows/flow-perm.yml', [
+      'name: Flow Perms',
+      'on: [pull_request]',
+      'permissions: {',
+      '  id-token: write,',
+      '  deployments: write',
+      '}',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint src/',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(flowPermWf).tier).toBe('tier1_irreversible');
+
+    const aliasPermWf = parseWorkflowYaml('.github/workflows/alias-perm.yml', [
+      'name: Alias Perms',
+      'on: [pull_request]',
+      'x-perms: &p',
+      '  id-token: write',
+      'permissions: *p',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint src/',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(aliasPermWf).tier).toBe('tier1_irreversible');
+
+    const envFlowA = parseWorkflowYaml('.github/workflows/env-a.yml', [
+      'name: Lint', 'on: [pull_request]', 'env: {', '  MODE: strict', '}',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    const envFlowB = parseWorkflowYaml('.github/workflows/env-b.yml', [
+      'name: Lint', 'on: [pull_request]', 'env: {', '  MODE: lax', '}',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    expect(detectWorkflowBackstops(envFlowB, [envFlowA, envFlowB])).toEqual([]);
+  });
+
+  test('isPureLintWorkflow rejects quoted #, background &, process substitution <(, redirects, \\, and custom shell templates', () => {
+    const cases = [
+      'eslint --ignore-pattern " #tmp" && ./scripts/custom-gate.sh',
+      'eslint . & ./scripts/custom-gate.sh',
+      'shellcheck <(./scripts/emit-check.sh)',
+      'eslint src/ > /tmp/out.txt',
+      'eslint src/ \\\n&& ./scripts/custom-gate.sh',
+    ];
+    for (let i = 0; i < cases.length; i++) {
+      const wf = parseWorkflowYaml('.github/workflows/unsafe-' + i + '.yml', [
+        'name: Unsafe ' + i, 'on: [pull_request]', 'jobs:', '  lint:',
+        '    runs-on: ubuntu-latest', '    steps:',
+        '      - uses: actions/checkout@v4',
+        '      - run: |',
+        '          ' + cases[i]!.replace(/\n/g, '\n          '),
+      ].join('\n'));
+      expect(classifyWorkflowHarm(wf).tier).toBe('unknown');
+    }
+
+    const customShellStep = parseWorkflowYaml('.github/workflows/shell-step.yml', [
+      'name: Custom Shell', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - shell: ./scripts/wrapper.sh {0}',
+      '        run: eslint src/',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(customShellStep).tier).toBe('unknown');
+
+    const customShellWf = parseWorkflowYaml('.github/workflows/shell-wf.yml', [
+      'name: Custom WF Shell', 'on: [pull_request]',
+      'defaults:', '  run:', '    shell: ./scripts/wrapper.sh {0}',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(customShellWf).tier).toBe('unknown');
+  });
+
+  test('backstop signatures preserve run line boundaries, step.id, job.environment, container, services, permissions, shell & negation order', () => {
+    const activeLint = parseWorkflowYaml('.github/workflows/b-active.yml', [
+      'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - run: |',
+      '          # run linter',
+      '          eslint src/',
+    ].join('\n'));
+    const noopComment = parseWorkflowYaml('.github/workflows/a-noop.yml', [
+      'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - run: "# run linter eslint src/"',
+    ].join('\n'));
+    expect(detectWorkflowBackstops(activeLint, [noopComment, activeLint])).toEqual([]);
+
+    const twoCmds = parseWorkflowYaml('.github/workflows/b-two.yml', [
+      'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - run: |', '          eslint src/', '          prettier --check .',
+    ].join('\n'));
+    const oneCmd = parseWorkflowYaml('.github/workflows/a-one.yml', [
+      'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - run: eslint src/ prettier --check .',
+    ].join('\n'));
+    expect(detectWorkflowBackstops(twoCmds, [oneCmd, twoCmds])).toEqual([]);
+
+    const baseJob = (extraJob: string, extraStep = '') => parseWorkflowYaml('.github/workflows/j.yml', [
+      'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', extraJob,
+      '    steps:', '      - run: eslint src/', extraStep,
+    ].filter(Boolean).join('\n'));
+    const clean = parseWorkflowYaml('.github/workflows/clean.yml', baseJob('').rawText);
+    const variants = [
+      parseWorkflowYaml('.github/workflows/v-env.yml', baseJob('    environment: staging').rawText),
+      parseWorkflowYaml('.github/workflows/v-container.yml', baseJob('    container: node:22').rawText),
+      parseWorkflowYaml('.github/workflows/v-services.yml', baseJob('    services:\n      db:\n        image: postgres:16').rawText),
+      parseWorkflowYaml('.github/workflows/v-perms.yml', baseJob('    permissions:\n      contents: read').rawText),
+      parseWorkflowYaml('.github/workflows/v-stepid.yml', baseJob('', '        id: lint_step').rawText),
+      parseWorkflowYaml('.github/workflows/v-shell.yml', baseJob('', '        shell: sh').rawText),
+    ];
+    for (const v of variants) {
+      expect(detectWorkflowBackstops(clean, [v, clean])).toEqual([]);
+      expect(detectWorkflowBackstops(v, [clean, v])).toEqual([]);
+    }
+
+    // Negation order in paths filter: ["!docs/**", "**"] != ["**", "!docs/**"]
+    const negA = parseWorkflowYaml('.github/workflows/neg-a.yml', [
+      'name: Lint', 'on:', '  pull_request:', '    paths: ["!docs/**", "**"]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    const negB = parseWorkflowYaml('.github/workflows/neg-b.yml', [
+      'name: Lint', 'on:', '  pull_request:', '    paths: ["**", "!docs/**"]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    expect(detectWorkflowBackstops(negB, [negA, negB])).toEqual([]);
+
+    // Unrecognized trigger config key fails closed
+    const extraKeyA = parseWorkflowYaml('.github/workflows/trig-a.yml', [
+      'name: Lint', 'on:', '  pull_request:', '    custom-filter: [only-a]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    const extraKeyB = parseWorkflowYaml('.github/workflows/trig-b.yml', [
+      'name: Lint', 'on:', '  pull_request:', '    custom-filter: [only-b]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n'));
+    expect(detectWorkflowBackstops(extraKeyB, [extraKeyA, extraKeyB])).toEqual([]);
+  });
+
+  test('disabled live workflows never backstop active workflows, 3-workflow strict chain cites maximal retained workflow, and CI-06 is mixed not cache_effect', async () => {
+    const repo = makeTempDir('ck-chain-disabled-');
+    const mkLint = (triggers: string) => [
+      'name: Lint', 'on: ' + triggers, 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint src/',
+    ].join('\n');
+    // Strict chain: a-sub < b-mid < c-sup
+    writeFile(repo, '.github/workflows/a-sub.yml', mkLint('{ pull_request: { paths: [src/**] } }'));
+    writeFile(repo, '.github/workflows/b-mid.yml', mkLint('[pull_request]'));
+    writeFile(repo, '.github/workflows/c-sup.yml', mkLint('[pull_request, push]'));
+    const rChain = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], rChain.io)).toBe(0);
+    const chainRep = JSON.parse(rChain.out());
+    const remA = chainRep.buckets.safe_to_simplify.find((c: any) => c.id === 'workflow:.github/workflows/a-sub.yml');
+    const remB = chainRep.buckets.safe_to_simplify.find((c: any) => c.id === 'workflow:.github/workflows/b-mid.yml');
+    expect(remA?.action.disposition).toBe('remove');
+    expect(remA?.action.recipe).toContain('.github/workflows/c-sup.yml');
+    expect(remA?.action.recipe).not.toContain('.github/workflows/b-mid.yml');
+    expect(remB?.action.disposition).toBe('remove');
+    expect(remB?.action.recipe).toContain('.github/workflows/c-sup.yml');
+    expect(chainRep.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/c-sup.yml')).toBe(false);
+    // CI-06 (concurrency cancellation) on proven pure lint is mixed, NOT cache_effect
+    const ci06 = chainRep.buckets.safe_to_simplify.find((c: any) => c.title.includes('(CI-06)'));
+    expect(ci06).toBeDefined();
+    expect(ci06.cost.savings_kind).toBe('mixed');
+
+    // Disabled workflow sorting before active peer must NOT backstop or remove the active workflow
+    const repo2 = makeTempDir('ck-disabled-live-');
+    const dupLint = mkLint('[pull_request]');
+    writeFile(repo2, '.github/workflows/a-old-lint.yml', dupLint);
+    writeFile(repo2, '.github/workflows/b-active-lint.yml', dupLint);
+    initGitRepo(repo2, { origin: 'https://github.com/acme/disabled-demo.git', commitDate: '2026-12-15T00:00:00Z' });
+    const transport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/disabled-demo') return { status: 200, data: { private: false, visibility: 'public', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/disabled-demo/actions/workflows?')) {
+          return {
+            status: 200,
+            data: {
+              workflows: [
+                { id: 1, name: 'Old Lint', path: '.github/workflows/a-old-lint.yml', state: 'disabled_manually' },
+                { id: 2, name: 'Active Lint', path: '.github/workflows/b-active-lint.yml', state: 'active' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/disabled-demo/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const rDis = makeIo(repo2, { transport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(repo2, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo2, '--live', '--repo', 'acme/disabled-demo', '--json', '--no-cache', '--today', '2026-12-16'], rDis.io)).toBe(0);
+    const disRep = JSON.parse(rDis.out());
+    expect(disRep.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/b-active-lint.yml')).toBe(false);
+    const remDisabled = disRep.buckets.safe_to_simplify.find((c: any) => c.id === 'workflow:.github/workflows/a-old-lint.yml');
+    expect(remDisabled?.action.disposition).toBe('remove');
+    expect(remDisabled?.action.recipe).toContain('.github/workflows/b-active-lint.yml');
+  });
+
+  test('git-backed --public-safe --json redacts commit-subject emails, paths, and links inside original_failure_context and fence_axes', async () => {
+    const repo = makeTempDir('ck-git-pubsafe-');
+    writeFile(repo, '.github/workflows/sec.yml', [
+      'name: Sec', 'on: [pull_request]', 'jobs:', '  s:',
+      '    runs-on: ubuntu-latest', '    steps:', '      - run: gitleaks detect',
+    ].join('\n'));
+    initGitRepo(repo, {
+      origin: 'https://github.com/acme/pubsafe.git',
+      commitDate: '2026-12-15T00:00:00Z',
+      commitMessage: 'fix: leak by dev@private.example from /Users/alice/work [doc](https://internal.example) @secretuser',
+    });
+    const r = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--public-safe', '--json', '--today', '2026-12-16'], r.io)).toBe(0);
+    const raw = r.out();
+    const rep = JSON.parse(raw);
+    expect(raw).not.toContain('dev@private.example');
+    expect(raw).not.toContain('/Users/alice/work');
+    expect(raw).not.toContain('[doc](https://internal.example)');
+    const sec = rep.buckets.protected.find((c: any) => c.id === 'workflow:.github/workflows/sec.yml');
+    expect(sec.original_failure_context).toContain('[REDACTED-pii.email]');
+    expect(sec.original_failure_context).toContain('[REDACTED-internal.user_path]');
+    expect(sec.original_failure_context).toContain('`@secretuser`');
+    expect(sec.fence_axes.worst_credible_harm).toBeDefined();
   });
 });
 
