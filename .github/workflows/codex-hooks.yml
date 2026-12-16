@@ -10,11 +10,14 @@ name: Codex hooks
 on:
   pull_request:
     branches: [main]
+    # Keep lib/skill-route.ts aligned with pregate's cross-platform lane selection
+    # for test/codex-hooks-real-codex.test.ts, alongside all delegated hook entrypoints.
     paths:
       - bin/gstack-settings-hook
       - hosts/codex/hooks/**
       - hosts/claude/hooks/skill-route-hook.ts
       - hosts/claude/hooks/destructive-guard-hook.ts
+      - hosts/claude/hooks/skill-contract-stop-hook.ts
       - lib/skill-route.ts
       - test/codex-hooks-real-codex.test.ts
       - .github/workflows/codex-hooks.yml
