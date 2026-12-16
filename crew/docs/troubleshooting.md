@@ -5633,6 +5633,21 @@ These codes come from `scripts/ubicloud/ubi-runner.sh` (GST-1220). `RECOVERED`, 
 
 **Meaning.** One or more mandatory review stages (such as security, red-team, targeted, or voices) are incomplete on the current tree. Bound functional or correctness stages stay valid for that exact tree, but the overall review remains explicitly `INCOMPLETE` and `gstack-ship-receipt write` refuses to emit a substitute receipt. **Fix.** Inspect unresolved stages with `gstack-review-dispatch stage-status --ledger <ledger> --manifest <manifest>`, resume only each unresolved stage on the exact unchanged tree with `gstack-review-dispatch resume --manifest <manifest> --reader <reader>`, collect and judge its output, verify clean, then rerun `gstack-ship-receipt write`.
 
+<a id="crossfire-flag-invalid"></a>
+### `CROSSFIRE_FLAG_INVALID`
+
+**Meaning.** An invalid or unknown flag or value was passed to `gstack-autoplan` (`--ambition`, `--crossfire`, `--seat`, or an unrecognized option). **Fix.** Pass `--ambition narrow|standard|ambitious`, `--crossfire auto|1|2|3|off`, `--seat seat-0|seat-1|seat-2` (or `native|outside`), and run `gstack-autoplan --help` to inspect supported flags.
+
+<a id="crossfire-coverage-degraded"></a>
+### `CROSSFIRE_COVERAGE_DEGRADED`
+
+**Meaning.** Fewer distinct model families completed the Adaptive Crossfire panel than planned (for example an unavailable or failed seat, offline mode, disabled outside reviews, or a 2-family roster on a 3-seat high-risk change). Consensus never marks findings `confirmed` with fewer than two distinct families, and high-risk changes surface an explicit approval-gate acknowledgment item. **Fix.** Inspect `CROSSFIRE_COVERAGE:`, configure another distinct model family or rerun the missing seat, or explicitly acknowledge the reduced coverage at the approval gate.
+
+<a id="autoplan-internal"></a>
+### `AUTOPLAN_INTERNAL`
+
+**Meaning.** `gstack-autoplan` encountered an unexpected internal error during command execution. **Fix.** Inspect the printed error detail and `attempts.jsonl`, resume from the last checkpoint (`gstack-autoplan resume --from <checkpoint>`) if needed, and report the minimal repro.
+
 <a id="stage-resume-stale-tree"></a>
 ### `STAGE_RESUME_STALE_TREE`
 

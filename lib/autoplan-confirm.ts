@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import type { FindingRow } from './headless-artifacts';
 import { readJsonl } from './headless-artifacts';
 import { titleScore } from './autoplan-reconcile';
-import { readDecisions, type PhaseState, type RunState } from './autoplan-state';
+import { readDecisions, seatState, seatsOf, type PhaseState, type RunState, type Voice } from './autoplan-state';
 import { decisionId, type GateList } from './gate-list';
 
 export interface DiffLine { op: ' ' | '+' | '-'; text: string; a?: number; b?: number }
@@ -102,8 +102,9 @@ export function confirmBlock(state: RunState, phase: string, snapshotPath: strin
 
 /** The canonical rows a reviewed phase record's voices returned (sealed outputs stay in place across reopens). */
 export function reviewRows(state: RunState, prev: PhaseState | undefined): FindingRow[] {
-  return (['native', 'outside'] as const).flatMap(voice => {
-    const output = prev?.[voice]?.output;
+  const voices = [...new Set<Voice>(['native', 'outside', ...seatsOf(prev)])];
+  return voices.flatMap(voice => {
+    const output = seatState(prev, voice)?.output;
     const file = output && path.join(state.out, `${output}.findings.jsonl`);
     return file && fs.existsSync(file) ? (readJsonl(file).rows as unknown as FindingRow[]) : [];
   });

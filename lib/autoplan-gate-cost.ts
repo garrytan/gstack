@@ -37,7 +37,7 @@ export interface GateCost {
   will_reopen_why: string;
 }
 
-export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | undefined>; lean?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>> }
+export interface GateCostRun { phase_order: string[]; outside_enabled: boolean; spend_cap_usd: number | null; scope_flags?: Record<string, boolean | string | undefined>; lean?: unknown; max_rounds?: number | null; round_grants?: Record<string, number>; history?: Array<Record<string, unknown>>; crossfire?: { planned_seats?: number } }
 
 const usd = (n: number) => n.toFixed(2);
 
@@ -87,11 +87,12 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
   const seen = [...settled.map(s => s.reserved_usd), ...reserved.map(r => r.estimate_usd)].filter(n => n > 0);
   const per_voice_usd = seen.length ? seen[seen.length - 1]! : o.defaultPerVoiceUsd ?? 0;
   const reopens = recReopens(list, run, priorChoices(outDir, list.gate_rev));
-  const voices = reopens.length * (run.outside_enabled ? 2 : 1);
+  const seatsPerPhase = run.crossfire?.planned_seats ?? (run.outside_enabled ? 2 : 1);
+  const voices = reopens.length * seatsPerPhase;
   const shadow_usd = Math.round([...ledger.settled.filter(s => !voice(s)).map(s => (s.usd === 'unknown' ? s.reserved_usd : s.usd)), ...ledger.reserved.filter(r => !voice(r)).map(r => r.estimate_usd)].reduce((a, b) => a + b, 0) * 1e6) / 1e6;
   const rounds: RoundState = { history: run.history ?? [], max_rounds: run.max_rounds ?? null, round_grants: run.round_grants };
   const left = reopens.filter(p => run.phase_order.includes(p) && roundCap(rounds, p) !== null && !atCap(rounds, p));
-  const round_usd = Math.round(left.length * (run.outside_enabled ? 2 : 1) * per_voice_usd * 100) / 100;
+  const round_usd = Math.round(left.length * seatsPerPhase * per_voice_usd * 100) / 100;
   const unfunded = left.length > 0 && summary.headroom_usd !== null && summary.headroom_usd < round_usd;
   const will_reopen = unfunded ? [] : left;
   const will_reopen_why = unfunded ? `not enough spend headroom for another round (${usd(summary.headroom_usd!)} < ${usd(round_usd)}): relay now, or raise the cap with gstack-autoplan budget and revise first`

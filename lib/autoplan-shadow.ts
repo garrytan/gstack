@@ -32,7 +32,7 @@ import * as path from 'node:path';
 import { extractHeading } from './autoplan-prompts';
 import { GSTACK_VERSION } from './autoplan-migrate';
 import { withRunLock } from './autoplan-run';
-import { FILES, RunError, journal, now, readJournal, readState, voiceRows, type RunState } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal, now, readJournal, readState, voiceRows, type RunState } from './autoplan-state';
 import { decisionId, recHash, ruleKept, type GateItem, type GateList } from './gate-list';
 import type { FindingRow } from './headless-artifacts';
 import { readJsonl } from './headless-artifacts';
@@ -185,7 +185,7 @@ export interface Page { prompt: string; items: PageItem[]; plan_sha256: string; 
 function findingIndex(state: RunState): Map<string, FindingRow> {
   const rows: FindingRow[] = [];
   for (const phase of state.phase_order) {
-    rows.push(...voiceRows(state, phase, 'native'), ...voiceRows(state, phase, 'outside'));
+    rows.push(...allPhaseRows(state, phase));
     const carried = state.phases[phase]?.deferred?.carried_file;
     if (carried && fs.existsSync(path.join(state.out, carried))) rows.push(...readJsonl(path.join(state.out, carried)).rows as unknown as FindingRow[]);
   }

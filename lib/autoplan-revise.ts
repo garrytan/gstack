@@ -34,7 +34,9 @@ import { sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
 import { parseScopeTokens } from './autoplan-scope';
 import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
-import { FILES, RunError, journal, now, pendingAmendments, readDecisions, readJournal, readState, voiceRows, writeState, type RunState } from './autoplan-state';
+import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
+import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, voiceRows, writeState, type RunState } from './autoplan-state';
+import { outsideConsent } from './outside-consent';
 
 export interface ReviseOptions { out: string; plan?: string; incorporates?: string[]; withdraw?: string[]; settle?: string[]; cwd: string }
 export interface ReviseResult { state: RunState; reopened: Phase[]; lines: string[] }
@@ -186,10 +188,25 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const opened = state.phase_order.filter(p => state.phases[p]?.snapshot);
   const changed = opened.filter(p => state.phases[p]!.snapshot !== newHash);
   const touched = state.phase_order.filter(p => changed.includes(p) || (p === 'eng' && opened.includes('eng') && changed.length > 0));
+  let crossfireEscalated = false;
+  if (state.crossfire) {
+    const offline = isOffline(process.env);
+    const consent = state.crossfire.disabled_reason === 'no_outside' || state.crossfire.mode === 'off' ? undefined : outsideConsent({ userInvoked: false });
+    const consentDenied = consent && !consent.allowed ? (offline ? 'offline' : 'consent_missing') : undefined;
+    const esc = escalateCrossfirePlan(state.crossfire, { planText: text, outsideAllowed: state.crossfire.disabled_reason !== 'no_outside', offline, consentDeniedReason: consentDenied });
+    if (esc.escalated) {
+      state.crossfire = esc.plan;
+      crossfireEscalated = true;
+      if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') state.outside_enabled = true;
+      if (esc.plan.size_risk === 'high_risk_irreversible' && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
+      journal(out, { event: 'crossfire_escalated', k, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
+    }
+  }
+  const highRiskNoQuiet = crossfireEscalated && state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);
-  // A lean run has one gate revision (R65): the owner's accepted changes apply without re-review whatever their severity.
-  const quiet = severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
+  // A lean run has one gate revision (R65): the owner's accepted changes apply without re-review unless risk escalated to high_risk_irreversible.
+  const quiet = !highRiskNoQuiet && severities.length > 0 && (!!state.lean || severities.every(([, sev]) => BELOW_HIGH.includes(sev))) && touched.length > 0 && !added.length
     && touched.every(p => state.phases[p]?.closed_at) && (!!state.lean || !(state.scope.docs_only && !detected.docs_only));
   // A phase that used its last round is not reopened: the delta becomes an owner gate item, so the cap neither loops nor hides it.
   const capped = quiet ? [] : touched.filter(p => atCap(state, p));
@@ -229,7 +246,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   fs.writeFileSync(path.join(staging, FILES.run), JSON.stringify({ state, renames, committed, settled }, null, 2) + '\n');
   publish(state, staging, renames, committed, settled);
   keepPlanFile(state.out, file);
-  const lines = [`REVISED: plan=${newHash.slice(0, 12)} reopened=${reopen.join(',') || 'none'}${added.length ? ` added=${added.join(',')}` : ''}${capped.length ? ` capped=${capped.join(',')}` : ''}`,
+  const lines = [`REVISED: plan=${newHash.slice(0, 12)} reopened=${reopen.join(',') || 'none'}${added.length ? ` added=${added.join(',')}` : ''}${capped.length ? ` capped=${capped.join(',')}` : ''}`, ...(crossfireEscalated && state.crossfire ? [`CROSSFIRE_ESCALATED: size_risk=${state.crossfire.size_risk} seats=${state.crossfire.planned_seats} signals=${state.crossfire.risk_signals.slice(0, 3).join(',') || 'none'}`] : []),
     ...(scaffoldedHeading ? [`SCAFFOLDED: added "${scaffoldedHeading}" (${state.scaffolded ? 'the run was scaffolded' : "the run's first plan had no section headings"}; copy at ${state.plan_source}; ${file} unchanged)`] : []),
     ...(inputFrom ? [`PLAN_INPUT: ${inputFrom} -> ${file} (drift checks and later revises read ${file}; pass --plan ${inputFrom} to go back)`] : []),
     ...(quiet ? [`APPLIED: ${incorporates.join(',')} without re-review (${state.lean ? 'lean run: one gate revision' : 'below High'}; plan +${delta.added} -${delta.removed} lines)`] : []), amendmentLine(state)];

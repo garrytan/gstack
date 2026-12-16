@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { renderWhatChanged } from './autoplan-crossfire';
 import { gateCost, gateCostSentence, priorChoices } from './autoplan-gate-cost';
 import { choiceLabel, type ChoiceSpec } from './choice-page';
 import { parseReply, recHash, type GateEli5, type GateItem } from './gate-list';
@@ -126,7 +127,8 @@ export function renderCaptainBrief(inputs: BriefInputs, o: { outDir: string; cap
   }
 
   const summary = eli5?.summary.trim() ? [`### ${ELI5_SECTION.title}`, '', eli5.summary.trim(), ''] : [];
-  const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', ''])];
+  const whatChangedBlock = list.what_changed ? [renderWhatChanged(list.what_changed), ''] : [];
+  const body = [...summary, ...sections.flatMap(s => [`### ${s.title}`, '', s.found?.body.trim() ? (eli5 ? s.found.body.trim() : capped(s.found.body.trim(), plan.file ?? 'plan.md')) : '_Not written for this plan yet._', '']), ...whatChangedBlock];
   const need: string[] = ['### What we need from you', ''];
   const letter = choiceLabel;
   const lettered = letteredItems(list, prior);

@@ -20,7 +20,7 @@ import { E2E_RECEIPT_SCHEMA } from './e2e-receipt';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
 export type Disposition = 'open' | 'accepted' | 'partially_accepted' | 'rejected' | 'deferred' | 'fixed';
-export type Voice = 'native' | 'outside';
+export type Voice = 'native' | 'outside' | 'seat-2';
 export type DecisionKind = 'auto' | 'approval' | 'user_challenge';
 export type DecisionStatus = 'pending' | 'approved' | 'overridden' | 'rejected' | 'auto_kept';
 export type TaskStatus = 'pending' | 'ready' | 'blocked_on_dependency' | 'blocked_on_decision' | 'in_progress' | 'done';
@@ -32,6 +32,7 @@ export interface FindingRow {
   schema_version: 1; run: string; id: string; phase: string; voice: Voice; severity: Severity; title: string;
   model?: string; file?: string; line?: number; disposition?: Disposition; resolution?: string;
   plan_items?: string[]; native_counterpart?: string | null; source?: string; changes?: 'scope' | 'cost' | 'direction' | 'packaging' | 'ordering';
+  evidence?: { kind?: 'file_line' | 'command' | 'test' | 'diff' | 'none'; ref?: string; quote?: string; verified?: boolean };
 }
 export interface DecisionRow {
   schema_version: 1; run: string; id: string; title: string; options: string[]; recommended: string | null;
@@ -64,7 +65,7 @@ export interface TimingFile {
   session_kind?: string; estimate?: Record<string, number | null>; [extra: string]: unknown;
 }
 export interface VoiceOutcome { status: VoiceStatus; model?: string; provider?: string; output?: string; [extra: string]: unknown }
-export interface RunPhase { snapshot?: string; native?: VoiceOutcome; outside?: VoiceOutcome }
+export interface RunPhase { snapshot?: string; native?: VoiceOutcome; outside?: VoiceOutcome; seats?: Partial<Record<Voice, VoiceOutcome>> }
 export interface RunManifest {
   schema_version: 1; run: string; status: RunStatus; required_phases: string[]; phases: Record<string, RunPhase>;
   artifacts: Record<string, { path: string; sha256: string }>; counts?: Record<string, number>;
@@ -208,10 +209,11 @@ export const ARTIFACT_SCHEMAS = {
     required: ['schema_version', 'run', 'id', 'phase', 'voice', 'severity', 'title'],
     properties: {
       schema_version: { const: 1 }, run: str, id: { ...str, description: '<run>-<phase>-<voice>-<n>' }, phase: str,
-      voice: { enum: ['native', 'outside'] }, model: str, severity: { enum: ['Critical', 'High', 'Medium', 'Low', 'Informational'] },
+      voice: { enum: ['native', 'outside', 'seat-2'] }, model: str, severity: { enum: ['Critical', 'High', 'Medium', 'Low', 'Informational'] },
       title: str, file: str, line: { type: 'integer' }, disposition: { enum: ['open', 'accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed'] },
       resolution: str, plan_items: strList, native_counterpart: nullableStr, source: str,
       changes: { enum: ['scope', 'cost', 'direction', 'packaging', 'ordering'] },
+      evidence: { type: 'object' },
     },
   },
   decisions: {
@@ -465,8 +467,12 @@ function checkPhases(m: RunManifest, out: ValidationError[]): void {
   for (const phase of m.required_phases ?? []) {
     const p = m.phases?.[phase];
     if (!p) { if (!stopped) out.push({ code: 'ARTIFACT_REVIEWER_MISSING', path: `run.json.phases.${phase}`, message: 'required phase absent' }); continue; }
-    for (const voice of ['native', 'outside'] as const) {
-      const v = p[voice];
+    const voices: Array<[string, VoiceOutcome | undefined]> = [
+      ['native', p.native],
+      ['outside', p.outside],
+      ...Object.entries(p.seats ?? {}).filter(([k]) => k !== 'native' && k !== 'outside'),
+    ];
+    for (const [voice, v] of voices) {
       if (!v || typeof v !== 'object') { out.push({ code: 'ARTIFACT_REVIEWER_MISSING', path: `run.json.phases.${phase}.${voice}`, message: 'voice has no outcome' }); continue; }
       checkSchema(v, voiceOutcome, `.phases.${phase}.${voice}`, out, 'run.json');
       if (['pending', 'running'].includes(String(v.status))) {
@@ -575,7 +581,11 @@ export function validateRun(runJson: string): ValidationResult {
 
 /** Voices bound from a hand-run record on the parent's attestation rather than a reviewer receipt. */
 function countAttested(m: RunManifest): number {
-  return (m.required_phases ?? []).reduce((n, p) => n + (['native', 'outside'] as const).filter(v => m.phases?.[p]?.[v]?.receipt === 'attested').length, 0);
+  return (m.required_phases ?? []).reduce((n, p) => {
+    const ph = m.phases?.[p];
+    const extras = Object.entries(ph?.seats ?? {}).filter(([k]) => k !== 'native' && k !== 'outside').map(([, v]) => v);
+    return n + [ph?.native, ph?.outside, ...extras].filter(v => v?.receipt === 'attested').length;
+  }, 0);
 }
 
 /** A complete run has no pending approval at its last gate revision and no pending plan amendment. */

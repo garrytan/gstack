@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { agentWords, ANSWERED_BY_RE, type GateItem } from './gate-list';
 import { settledIds } from './autoplan-confirm';
 import { sameProblem, type ConsensusRecord } from './autoplan-reconcile';
-import { FILES, RunError, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
 import { readLedger, release, setCap, summarize } from './spend-ledger';
 
 export const DEFAULT_MAX_ROUNDS = 2;
@@ -49,7 +49,7 @@ function openHigh(state: RunState, phase: string): number {
   const nativeHigh = new Set(native.filter(r => high(r.severity)).map(r => r.id));
   const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id)).map(r => r.outside_id));
   const answered = settledIds(state);
-  return [...native, ...voiceRows(state, phase, 'outside')]
+  return allPhaseRows(state, phase)
     .filter(r => !paired.has(r.id) && !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity)).length;
 }
 

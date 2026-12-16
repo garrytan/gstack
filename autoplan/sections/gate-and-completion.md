@@ -36,6 +36,8 @@ in an unattended run, never a warning; interactive runs follow the repair rule a
 
 **STOP here and present the one-page brief to the user.**
 
+Include the **What Actually Changed** block (plan line delta from original plan, key review deltas with verified-evidence provenance, strongest dissent, honest panel coverage banner when any seat was missing/capped/disabled, and advisory telemetry) right before final approval.
+
 Write `$_AP/gate.json` (shape: `gstack-gate --help`): one item per User Challenge
 (`uc<n>`, approval; `why` = you said / both recommend / why / blind spots / cost if
 wrong), per taste decision (`d<n>`, auto; `why` = principle and the alternative's

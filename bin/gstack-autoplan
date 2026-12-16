@@ -33,6 +33,7 @@
  * and bring an older run directory forward (lib/autoplan-migrate.ts) under the run lock.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { amendmentSteps, answerGate, closeDeferred, recommendGate } from '../lib/autoplan-gate';
 import { checkCeoOnlyFlags, finishRun, refuseCeoOnly } from '../lib/autoplan-ceo-only';
@@ -47,9 +48,10 @@ import { capyRelayLine } from '../lib/captain-brief';
 import { exportPublic } from '../lib/autoplan-public';
 import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
-import { FIX_LINES, KINDS, type AutoplanKind } from '../lib/autoplan-lean';
-import { pendingAmendments, type RunState, type Voice } from '../lib/autoplan-state';
-import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
+import { crossfireFamilyConflict, formatCrossfirePlanLine, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { captureDraft, FIX_LINES, KINDS, type AutoplanKind } from '../lib/autoplan-lean';
+import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
+import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { driverFile, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { createRunner, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
@@ -67,6 +69,7 @@ DRIVER: ${driverFile()}
   next    --kind fix   a bug fix needs no plan review (R65): prints AUTOPLAN: not needed and status=skipped, writes nothing (no --out or --plan);
           the PR still needs the bug's proof (a repro on current main or a failing test written first)
   next    --out <dir> [--plan <file>] [--kind feature|--full] [--base <ref>] [--plan-heading <text>] [--scaffold] [--ui|--no-ui] [--developer-tool] [--agent-primary] [--no-dx] [--docs-only] [--first-version] [--ceo-only]
+          [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--classify-only|--dry-run]
           [--no-outside] [--light] [--spend-cap <usd>] [--max-rounds <n>] [--estimate-usd <n>] [--deadline <min>] [--redispatch <attempt>] [--json]
           --kind feature (first next; the default for an unattended Capy run, GSTACK_CAPY=1): the lean run (R65): the eng phase alone with one
           native reviewer whose brief merges the CEO and Eng lenses (Design/DX when scope detects them), reads the draft code (git diff of
@@ -84,7 +87,7 @@ DRIVER: ${driverFile()}
           --carry-check-cap <usd> (first next): the most one delta check may reserve before a carry (default ${DEFAULT_CARRY_CHECK_CAP_USD.toFixed(2)})
           the first next prints REVIEW_ESTIMATE: the most the review can reserve at this scope and round cap
           prepare the current phase; one ATTEMPT: line per voice; ends awaiting_result
-  submit  --out <dir> --phase <p> --voice native|outside --result <file> | --record <file> [--attest <reason>]
+  submit  --out <dir> --phase <p> --voice native|outside | --seat seat-0|seat-1|seat-2 --result <file> | --record <file> [--attest <reason>]
           --model <id> [--attempt <id>] [--runner <r>] [--usage-usd <n>] [--reconcile <jsonl>] [--json]
           bind one reviewer result (receipt, canonical findings, model family) exactly once; closes the phase when both voices are in.
           --attempt may be omitted when exactly one attempt is open. --record takes a hand-run review: the gstack-findings fence,
@@ -97,7 +100,9 @@ DRIVER: ${driverFile()}
           --incorporates discharges the named accepted changes (the plan must change); when every one resolves below High and no phase
           comes into scope, the edit applies without re-review (APPLIED:); --withdraw (alone or with --plan) drops one;
           --settle records a packaging/ordering change that needs no plan edit and reopens nothing (ids: decision id or d4)
-  run     --out <dir> --plan <file> --native-model <id> --outside-model <id> [--runner codex-cli|api] [--native-runner api] ...
+  classify --plan <file> [--base <ref>] [--ambition narrow|standard|ambitious] [--crossfire auto|1|2|3|off] [--json]
+          preview the Adaptive Crossfire classification (size/risk, ambition, seats, signals) without creating a run directory
+  run     --out <dir> --plan <file> --native-model <id> --outside-model <id> [--seat2-model <id>] [--runner codex-cli|api] [--native-runner api] ...
           next in a loop, only when a runner executes both voices here (hosts without subagents: --native-runner api --runner api);
           the full run unless --kind feature (the lean run) or --kind fix (no review, nothing written);
           --deadline cancels the children it started; --max-tokens caps each api call's output (default 16384; OpenAI counts reasoning tokens in it), and a
@@ -145,6 +150,50 @@ The first next reads codex_reviews: disabled (or an unreadable config) records e
 not_run consent_missing outcome and dispatches none. Enable: gstack-config set codex_reviews enabled.
 ${exitTableHelp()}`;
 
+const KNOWN_FLAGS: Record<string, ReadonlySet<string>> = {
+  next: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--classify-only', '--dry-run', '--json']),
+  classify: new Set(['--plan', '--base', '--plan-heading', '--ambition', '--crossfire', '--no-outside', '--docs-only', '--json']),
+  submit: new Set(['--out', '--phase', '--voice', '--seat', '--result', '--record', '--attest', '--model', '--attempt', '--runner', '--usage-usd', '--reconcile', '--unavailable', '--failed', '--json']),
+  revise: new Set(['--out', '--plan', '--incorporates', '--withdraw', '--settle', '--json']),
+  run: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--native-model', '--outside-model', '--seat2-model', '--runner', '--native-runner', '--max-tokens', '--json']),
+  answer: new Set(['--out', '--gate-rev', '--reply', '--by', '--owner-reply', '--owner-reply-file', '--words-by', '--rec-hash', '--json']),
+  recommend: new Set(['--out', '--gate-rev', '--item', '--option', '--basis', '--by', '--json']),
+  resume: new Set(['--out', '--from', '--json']),
+  status: new Set(['--out', '--json']),
+  export: new Set(['--out', '--public', '--json']),
+  release: new Set(['--out', '--attempt', '--json']),
+  close: new Set(['--out', '--phase', '--deferred', '--by', '--json']),
+  budget: new Set(['--out', '--spend-cap', '--max-rounds', '--by', '--json']),
+  rule: new Set(['--out', '--revision', '--by', '--reason', '--owner-ref', '--json']),
+  check: new Set(['--out', '--attempt', '--result', '--model', '--unavailable', '--same-family', '--json']),
+  checkpoints: new Set(['--from', '--json']),
+  shadow: new Set(['--out', '--runs', '--json']),
+};
+const VALUE_FLAGS = new Set(['--out', '--plan', '--kind', '--base', '--plan-heading', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--carry-check-cap', '--ambition', '--crossfire', '--phase', '--voice', '--seat', '--result', '--record', '--attest', '--model', '--attempt', '--runner', '--usage-usd', '--reconcile', '--unavailable', '--failed', '--incorporates', '--withdraw', '--settle', '--native-model', '--outside-model', '--seat2-model', '--native-runner', '--max-tokens', '--gate-rev', '--reply', '--by', '--owner-reply', '--owner-reply-file', '--words-by', '--rec-hash', '--item', '--option', '--basis', '--from', '--public', '--deferred', '--revision', '--reason', '--owner-ref', '--same-family', '--runs']);
+
+function normalizeArgs(raw: string[]): string[] {
+  const out: string[] = [];
+  for (const a of raw) {
+    if (a.startsWith('--') && a.includes('=')) {
+      const idx = a.indexOf('=');
+      out.push(a.slice(0, idx), a.slice(idx + 1));
+    } else out.push(a);
+  }
+  return out;
+}
+
+function unknownFlag(cmd: string, args: string[]): string | undefined {
+  const known = KNOWN_FLAGS[cmd];
+  if (!known) return undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith('--')) continue;
+    if (!known.has(a)) return a;
+    if (VALUE_FLAGS.has(a)) i++;
+  }
+  return undefined;
+}
+
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
@@ -171,7 +220,7 @@ function nextLine(state: RunState, out: string): string {
  * Admission, then under the run lock: bring an existing run forward (GSTACK_VERSION_CHANGED, legacy decision ids)
  * and record an admission override as a deviation. Notices go to stdout before the command's own lines (stderr with --json).
  */
-function mutating(out: string, json: boolean, fn: () => number | Report): number | Report {
+function mutating(out: string, json: boolean, fn: () => number | Report, waitMs = 0): number | Report {
   const admission = admit(process.env);
   touchInstallLease(process.env);
   return withRunLock(out, () => {
@@ -193,7 +242,7 @@ function mutating(out: string, json: boolean, fn: () => number | Report): number
     if (typeof result !== 'number') return claimed(out, result);
     if (result === EXIT.ok) checkpointQuietly(out);
     return result;
-  });
+  }, { waitMs });
 }
 
 /**
@@ -248,9 +297,52 @@ function emit(json: boolean, lines: string[], payload: Record<string, unknown>):
   else process.stdout.write(lines.join('\n') + '\n');
 }
 
+function parseCrossfireArgs(rest: string[]): { ambition?: ReturnType<typeof parseAmbitionLevel> & string; crossfire?: ReturnType<typeof parseCrossfireMode> & string; crossfireExplicit: boolean; error?: string } {
+  const rawAmb = flag(rest, '--ambition');
+  const ambition = rawAmb !== undefined ? parseAmbitionLevel(rawAmb) : undefined;
+  if (rawAmb !== undefined && !ambition) return { crossfireExplicit: false, error: `--ambition must be narrow|standard|ambitious (got ${JSON.stringify(rawAmb)})` };
+  const rawCf = flag(rest, '--crossfire');
+  const crossfire = rawCf !== undefined ? parseCrossfireMode(rawCf) : undefined;
+  if (rawCf !== undefined && !crossfire) return { crossfireExplicit: false, error: `--crossfire must be auto|1|2|3|off (got ${JSON.stringify(rawCf)})` };
+  return { ...(ambition ? { ambition } : {}), ...(crossfire ? { crossfire } : {}), crossfireExplicit: rawCf !== undefined };
+}
+
+function doClassify(rest: string[], json: boolean): number {
+  const planFile = flag(rest, '--plan');
+  if (!planFile) return usage('classify needs --plan <file>');
+  const cfArgs = parseCrossfireArgs(rest);
+  if (cfArgs.error) return usage(cfArgs.error);
+  const abs = path.resolve(planFile);
+  if (!fs.existsSync(abs)) return usage(`plan not found: ${abs}`);
+  const planText = fs.readFileSync(abs, 'utf8');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
+  let diffText: string | undefined;
+  let changedFiles: string[] | undefined;
+  try {
+    const base = flag(rest, '--base');
+    if (base) {
+      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
+      if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+    }
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+  const plan = planCrossfire({
+    planText, diffText, changedFiles,
+    mode: cfArgs.crossfire ?? (rest.includes('--no-outside') ? 'off' : 'auto'),
+    ambitionFlag: cfArgs.ambition,
+    outsideEnabled: !rest.includes('--no-outside'),
+    offline: isOffline(process.env),
+    docsOnly: rest.includes('--docs-only'),
+  });
+  const line = formatCrossfirePlanLine(plan);
+  emit(json, [line], { crossfire: plan, line });
+  return EXIT.ok;
+}
+
 function doNext(out: string, rest: string[], price?: NextOptions['price']): Report {
   const cwd = process.cwd();
   const initLines: string[] = [];
+  const cfArgs = parseCrossfireArgs(rest);
+  if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const fresh = !fs.existsSync(path.join(out, FILES.run));
   if (!fresh) checkCeoOnlyFlags(rest, undefined, readState(out));
   if (fresh) {
@@ -266,14 +358,15 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
     if (shadow.line) initLines.push(shadow.line);
     initRun({ plan, out, cwd, kind: flag(rest, '--kind') as AutoplanKind | undefined, full: rest.includes('--full'), base: flag(rest, '--base'), planHeading: flag(rest, '--plan-heading'), outsideEnabled: !rest.includes('--no-outside'), spendCap: num(rest, '--spend-cap') ?? null, maxRounds,
       carryForward: !rest.includes('--no-carry-forward'), carryCheckCapUsd, ceoOnly, shadow: shadow.shadow,
-      deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}) } }, initLines);
+      ambition: cfArgs.ambition, crossfire: cfArgs.crossfire, crossfireExplicit: cfArgs.crossfireExplicit,
+      deadlineMin: num(rest, '--deadline'), light: rest.includes('--light'), scaffold: rest.includes('--scaffold'), scope: { ui, developerTool: rest.includes('--developer-tool'), agentPrimary: rest.includes('--agent-primary'), dx: rest.includes('--no-dx') ? false : undefined, ...(rest.includes('--docs-only') ? { docsOnly: true } : {}), ...(rest.includes('--first-version') ? { firstVersion: true } : {}), ...(cfArgs.ambition ? { ambition: cfArgs.ambition } : {}), ...(cfArgs.crossfire ? { crossfire: cfArgs.crossfire } : {}) } }, initLines);
   }
   const redispatch = rest.flatMap((a, i) => (a === '--redispatch' && rest[i + 1] ? [rest[i + 1]!] : []));
   const r = nextStep({ out, cwd, estimateUsd: num(rest, '--estimate-usd'), redispatch, price });
   moment = fresh ? 'init' : r.attempts.some(a => a.new) || r.lines.some(l => l.startsWith('PHASE_DEFERRED: ')) ? 'transition' : undefined;
   const status = r.state.status;
   return { head: [...initLines, ...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
-    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, out } };
+    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), out } };
 }
 
 /** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts) unless the gate would reopen review first. */
@@ -295,19 +388,22 @@ function gateCostField(state: RunState, out: string): Record<string, unknown> {
 }
 
 function doSubmit(out: string, rest: string[]): number | Report {
-  const phase = flag(rest, '--phase'); const voice = flag(rest, '--voice'); const result = flag(rest, '--result'); const record = flag(rest, '--record');
+  const phase = flag(rest, '--phase'); const rawSeat = flag(rest, '--seat') ?? flag(rest, '--voice'); const result = flag(rest, '--result'); const record = flag(rest, '--record');
   const model = flag(rest, '--model'); const attempt = flag(rest, '--attempt'); const unavailable = flag(rest, '--unavailable'); const failed = flag(rest, '--failed');
-  if (!phase || !voice) return usage('submit needs --phase and --voice');
-  if (voice !== 'native' && voice !== 'outside') return usage('--voice must be native or outside');
+  if (!phase || !rawSeat) return usage('submit needs --phase and --voice (or --seat)');
+  const voice = normalizeSeatId(rawSeat);
+  if (!voice) return usage(`--voice/--seat must be native|outside|seat-0|seat-1|seat-2 (got ${JSON.stringify(rawSeat)})`);
   const outcome = unavailable !== undefined || failed !== undefined;
-  if (outcome && (voice !== 'outside' || result || record || (unavailable !== undefined && failed !== undefined))) return usage('--unavailable|--failed "<reason>" records the outside voice only, without --result or --record');
+  if (outcome && (voice === 'native' || result || record || (unavailable !== undefined && failed !== undefined))) return usage('--unavailable|--failed "<reason>" records a non-native seat only, without --result or --record');
   if (!outcome && (!!result === !!record || !model)) return usage('submit needs exactly one of --result <file> | --record <file>, and --model <id>');
   moment = 'bound';
   const r = submitResult({ out, phase, voice, result: result ? path.resolve(result) : undefined, record: record ? path.resolve(record) : undefined, model, attempt, attest: flag(rest, '--attest'),
     unavailable, failed, runner: flag(rest, '--runner'), usageUsd: num(rest, '--usage-usd'), reconcile: flag(rest, '--reconcile'), cwd: process.cwd() });
   const status = r.state.status;
+  const boundAttempt = seatState(r.state.phases[phase], voice)?.attempt ?? attempt ?? null;
+  const cov = r.state.phases[phase]?.crossfire_coverage;
   return { head: [...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
-    payload: { run: r.state.run, status, phase, voice, attempt: r.state.phases[phase]?.[voice]?.attempt ?? attempt ?? null, closed: r.closed, findings: r.findings, gate_rev: r.state.gate_rev ?? null, out } };
+    payload: { run: r.state.run, status, phase, voice, attempt: boundAttempt, closed: r.closed, findings: r.findings, gate_rev: r.state.gate_rev ?? null, ...(cov ? { crossfire_coverage: cov } : {}), out } };
 }
 
 function doRevise(out: string, rest: string[]): number | Report {
@@ -371,19 +467,19 @@ function doRule(out: string, rest: string[], json: boolean): number {
 async function doRun(out: string, args: string[], json: boolean): Promise<number> {
   // run pays for both voices, so it starts the full run unless --kind feature asks for the lean one (R65).
   const rest = args.includes('--kind') ? args : [...args, '--full'];
-  const nativeModel = flag(rest, '--native-model'); const outsideModel = flag(rest, '--outside-model');
+  const nativeModel = flag(rest, '--native-model'); const outsideModel = flag(rest, '--outside-model'); const seat2Model = flag(rest, '--seat2-model');
   const outsideRunner = (flag(rest, '--runner') ?? 'codex-cli') as RunnerId; const nativeRunner = (flag(rest, '--native-runner') ?? 'api') as RunnerId;
   if (!nativeModel || !outsideModel) return usage('run needs --native-model and --outside-model (a runner must execute both voices)');
   if (nativeRunner !== 'api') return usage('--native-runner must be api: the only runner that can execute the native voice here');
   if (!['codex-cli', 'api'].includes(outsideRunner)) return usage('--runner must be codex-cli or api for run (host-subagent cannot execute here; use next/submit)');
-  const conflict = familyConflict(outsideModel, nativeModel);
+  const conflict = familyConflict(outsideModel, nativeModel) ?? (seat2Model ? crossfireFamilyConflict([{ seat: 'native', model: nativeModel }, { seat: 'outside', model: outsideModel }], seat2Model, 'seat-2') : undefined);
   if (conflict) throw new RunError('MODEL_FAMILY_CONFLICT', conflict, 3);
   const maxTokens = num(rest, '--max-tokens');
   if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens <= 0)) return usage('--max-tokens needs a positive integer');
   const deadline = num(rest, '--deadline');
   const deadlineAt = deadline ? Date.now() + deadline * 60_000 : undefined;
-  const modelOf = (voice: Voice) => (voice === 'native' ? nativeModel : outsideModel);
-  const isApi = (voice: Voice) => (voice === 'native' ? nativeRunner : outsideRunner) === 'api';
+  const modelOf = (voice: Voice) => (voice === 'native' ? nativeModel : voice === 'outside' ? outsideModel : (seat2Model ?? ''));
+  const isApi = (voice: Voice) => (voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner) === 'api';
   // An api call reserves its worst case (prompt bytes / 3 input tokens plus the output limit it is sent) and settles at its usage.
   const price = (voice: Voice, promptFile: string) => {
     const row = isApi(voice) ? pricingRow(modelOf(voice)) : undefined;
@@ -409,41 +505,71 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
     }
     emit(true, [], step.payload);
     const phase = state.phase_order.find(p => state.phases[p]?.snapshot && !state.phases[p]?.closed_at)!;
-    const lost = (['native', 'outside'] as const).flatMap(voice => (state.phases[phase]![voice]!.attempts ?? []).filter(a => a.state === 'dispatched' && a.sent_at).map(a => [voice, a.attempt] as const));
+    const phaseSeats = seatsOf(state.phases[phase]);
+    const lost = phaseSeats.flatMap(voice => (seatState(state.phases[phase], voice)?.attempts ?? []).filter(a => a.state === 'dispatched' && a.sent_at).map(a => [voice, a.attempt] as const));
     if (lost.length) { withRunLock(out, () => { for (const [voice, attempt] of lost) retireAttempt(out, phase as Phase, voice, attempt, 'unknown'); }); continue; }
-    for (const voice of ['native', 'outside'] as const) {
-      const v = state.phases[phase]![voice]!;
-      const open = v.attempts?.find(a => a.state === 'dispatched');
-      if (!open) continue;
-      const runnerId = voice === 'native' ? nativeRunner : outsideRunner;
+    const openSeats = phaseSeats.flatMap(voice => {
+      const open = seatState(state.phases[phase], voice)?.attempts?.find(a => a.state === 'dispatched');
+      return open ? [{ voice, open }] : [];
+    });
+    const launchable: typeof openSeats = [];
+    for (const s of openSeats) {
+      if (s.voice === 'seat-2' && !seat2Model) {
+        withRunLock(out, () => markSeatOutcome(out, phase as Phase, 'seat-2', 'unavailable', 'roster_capped: no 3rd model family configured (--seat2-model unset)', 'roster_capped'));
+      } else launchable.push(s);
+    }
+    const remaining = deadlineAt ? deadlineAt - Date.now() : apiTimeoutMs(maxTokens);
+    if (remaining <= 0) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); process.stdout.write(resultLineFor('interrupted', out) + '\n'); return EXIT.fail; }
+    // Preflight native runner before dispatching parallel seats so a missing native key bills zero calls.
+    if (launchable.some(s => s.voice === 'native')) {
+      const natAvail = createRunner(nativeRunner).available({ model: nativeModel });
+      if (!natAvail.ok) {
+        process.stderr.write(`gstack-autoplan run: native voice unavailable: runner_unavailable: ${natAvail.reason}\n`);
+        withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); });
+        process.stdout.write(resultLineFor('interrupted', out) + '\n');
+        return EXIT.fail;
+      }
+    }
+    const runOne = async ({ voice, open }: typeof launchable[number]) => {
+      const runnerId: RunnerId = voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner;
       const cost = price(voice, open.prompt);
-      if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost));
+      if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
+      withRunLock(out, () => markSent(out, phase as Phase, voice, open.attempt, true), { waitMs: 2_000 });
       const runner = createRunner(runnerId);
-      const remaining = deadlineAt ? deadlineAt - Date.now() : runnerId === 'api' ? apiTimeoutMs(maxTokens) : 300_000;
-      if (remaining <= 0) { withRunLock(out, () => { const s = readState(out); s.status = 'interrupted'; writeState(s); }); process.stdout.write(resultLineFor('interrupted', out) + '\n'); return EXIT.fail; }
-      const timer = deadlineAt ? setTimeout(() => runner.cancel(), remaining) : undefined;
-      withRunLock(out, () => markSent(out, phase as Phase, voice, open.attempt, true));
-      const res = await runner.run({ promptFile: open.prompt, outFile: `${open.result}.raw`, model: voice === 'native' ? nativeModel : outsideModel, timeoutMs: Math.min(remaining, runnerId === 'api' ? apiTimeoutMs(maxTokens) : 600_000), cwd: process.cwd(), gate: 'execution', maxTokens: runnerId === 'api' ? maxTokens ?? DEFAULT_MAX_TOKENS : maxTokens });
-      if (timer) clearTimeout(timer);
+      const rem = deadlineAt ? Math.max(1, deadlineAt - Date.now()) : runnerId === 'api' ? apiTimeoutMs(maxTokens) : 300_000;
+      const timer = deadlineAt ? setTimeout(() => runner.cancel(), rem) : undefined;
+      try {
+        const res = await runner.run({ promptFile: open.prompt, outFile: `${open.result}.raw`, model: modelOf(voice), timeoutMs: Math.min(rem, runnerId === 'api' ? apiTimeoutMs(maxTokens) : 600_000), cwd: process.cwd(), gate: 'execution', maxTokens: runnerId === 'api' ? maxTokens ?? DEFAULT_MAX_TOKENS : maxTokens });
+        return { voice, open, res };
+      } finally { if (timer) clearTimeout(timer); }
+    };
+    const parallelMode = launchable.length > 1 && (rest.includes('--crossfire') || (state.crossfire && state.crossfire.size_risk !== 'small_reversible'));
+    const outcomes: PromiseSettledResult<{ voice: Voice; open: any; res: any }>[] = parallelMode
+      ? await Promise.allSettled(launchable.map(runOne))
+      : await (async () => { const outArr: PromiseSettledResult<{ voice: Voice; open: any; res: any }>[] = []; for (const s of launchable) { try { const v = await runOne(s); outArr.push({ status: 'fulfilled', value: v }); if (s.voice === 'native' && v.res.status !== 'completed' && v.res.status !== 'unverified') break; } catch (reason) { outArr.push({ status: 'rejected', reason }); break; } } return outArr; })();
+    for (let i = 0; i < outcomes.length; i++) {
+      const item = outcomes[i]!;
+      const { voice, open } = launchable[i]!;
+      if (item.status === 'rejected') throw item.reason;
+      const { res } = item.value;
       if (!json) process.stdout.write(`VOICE: ${phase} ${voice} ${res.status} runner=${res.runner} model=${res.model ?? 'unknown'}\n`);
       const retire = () => { if (NOT_SENT.has(res.reason ?? '')) markSent(out, phase as Phase, voice, open.attempt, false); else retireAttempt(out, phase as Phase, voice, open.attempt, usdOf(voice, res.usage) ?? 'unknown'); };
       if (res.status === 'cancelled') { withRunLock(out, () => { retire(); const s = readState(out); s.status = 'interrupted'; writeState(s); }); process.stdout.write(resultLineFor('interrupted', out) + '\n'); return EXIT.fail; }
       if (res.status !== 'completed' && res.status !== 'unverified') {
-        if (voice === 'outside') { withRunLock(out, () => markOutside(out, phase as Phase, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`)); continue; }
+        if (voice !== 'native') { withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`)); continue; }
         process.stderr.write(`gstack-autoplan run: native voice ${res.status}${res.reason ? `: ${res.reason}` : ''}${res.detail ? `: ${res.detail}` : ''}\n`);
         withRunLock(out, () => { retire(); const s = readState(out); s.status = 'interrupted'; writeState(s); });
         process.stdout.write(resultLineFor('interrupted', out) + '\n');
         return EXIT.fail;
       }
       const usd = usdOf(voice, res.usage);
-      const usage = usd === undefined ? [] : ['--usage-usd', String(usd)];
+      const usageArgs = usd === undefined ? [] : ['--usage-usd', String(usd)];
       try {
-        const bound = withRunLock(out, () => doSubmit(out, ['--phase', phase, '--voice', voice, '--result', `${open.result}.raw`, '--model', res.model ?? modelOf(voice), '--attempt', open.attempt, '--runner', res.runner, ...usage]));
+        const bound = withRunLock(out, () => doSubmit(out, ['--phase', phase, '--seat', voice, '--result', `${open.result}.raw`, '--model', res.model ?? modelOf(voice), '--attempt', open.attempt, '--runner', res.runner, ...usageArgs]), { waitMs: 2_000 });
         if (typeof bound !== 'number') emit(true, [], bound.payload);
-      }
-      catch (e) {
-        if (voice !== 'outside' || !(e instanceof RunError)) { withRunLock(out, () => { retire(); const s = readState(out); s.status = 'interrupted'; writeState(s); }); throw e; }
-        withRunLock(out, () => markOutside(out, phase as Phase, 'unavailable', `${res.runner} result refused: ${e.code}`));
+      } catch (e) {
+        if (voice === 'native' || !(e instanceof RunError)) { withRunLock(out, () => { retire(); const s = readState(out); s.status = 'interrupted'; writeState(s); }); throw e; }
+        withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} result refused: ${e.code}`));
       }
     }
   }
@@ -462,15 +588,23 @@ function doShadow(rest: string[], json: boolean): number {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const [cmd, ...rest] = argv;
+  const [cmd, ...rawRest] = argv;
+  const rest = normalizeArgs(rawRest);
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
+  const badFlag = unknownFlag(cmd, rest);
+  if (badFlag) return usage(`unknown flag ${badFlag} for ${cmd}`);
+  if (cmd === 'classify' || (cmd === 'next' && (rest.includes('--classify-only') || rest.includes('--dry-run')))) return doClassify(rest, json);
   if (cmd === 'checkpoints') {
     const from = flag(rest, '--from');
     if (!from) return usage('checkpoints needs --from <checkpoint dir>');
     try { process.stdout.write(checkpointLines(from).join('\n') + '\n'); return EXIT.ok; }
     catch (e: any) { if (!(e instanceof RunError)) throw e; process.stderr.write(resultLine('gstack-autoplan checkpoints', e.code, e.detail) + '\n'); return EXIT.refused; }
+  }
+  if (cmd === 'next' || cmd === 'run') {
+    const cfPre = parseCrossfireArgs(rest);
+    if (cfPre.error) return usage(cfPre.error);
   }
   if ((cmd === 'next' || cmd === 'run') && rest.includes('--kind')) {
     const kind = flag(rest, '--kind');
@@ -488,7 +622,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     if (cmd === 'shadow') return doShadow(rest, json);
     if (cmd === 'next') return await publish(out, json, mutating(out, json, () => doNext(out, rest)));
-    if (cmd === 'submit') return await publish(out, json, mutating(out, json, () => doSubmit(out, rest)));
+    if (cmd === 'submit') return await publish(out, json, mutating(out, json, () => doSubmit(out, rest), 2_000));
     if (cmd === 'revise') return await publish(out, json, mutating(out, json, () => doRevise(out, rest)));
     if (cmd === 'close') return await publish(out, json, mutating(out, json, () => doClose(out, rest)));
     if (cmd === 'budget') return await publish(out, json, mutating(out, json, () => doBudget(out, rest, json)));

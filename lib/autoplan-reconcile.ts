@@ -12,6 +12,7 @@
  * against the same ids. The consensus table is rendered from these rows, so
  * the reconciliation is the completeness check a prose hash cannot be.
  */
+import type { CrossfireCluster, CrossfireCoverage, DissentSummary, FindingEvidence } from './autoplan-crossfire';
 import type { FindingRow, Severity, Voice } from './headless-artifacts';
 
 export const SEVERITIES: readonly Severity[] = ['Critical', 'High', 'Medium', 'Low', 'Informational'];
@@ -36,6 +37,8 @@ export interface CanonicalFinding {
   narrows_quote?: number;
   /** A confirm round's row naming the earlier challenge id the revised plan now fixes. */
   resolves?: string;
+  /** Optional concrete evidence backing a finding for verified-evidence conflict resolution. */
+  evidence?: FindingEvidence;
 }
 export const CHANGES = ['scope', 'cost', 'direction', 'packaging', 'ordering'] as const;
 /** Accepted changes of these kinds need no Implementation-plan edit: `revise --settle` records them. */
@@ -102,6 +105,13 @@ function parseFences(text: string, errors: string[]): { findings: CanonicalFindi
       if (Number.isInteger(row.owner_quote) && row.owner_quote > 0) finding.owner_quote = row.owner_quote;
       if (Number.isInteger(row.narrows_quote) && row.narrows_quote > 0) finding.narrows_quote = row.narrows_quote;
       if (typeof row.resolves === 'string' && row.resolves.trim()) finding.resolves = row.resolves.trim();
+      if (row.evidence && typeof row.evidence === 'object' && !Array.isArray(row.evidence)) {
+        const ev: FindingEvidence = {};
+        if (typeof row.evidence.kind === 'string' && ['file_line', 'command', 'test', 'diff', 'none'].includes(row.evidence.kind)) ev.kind = row.evidence.kind;
+        if (typeof row.evidence.ref === 'string' && row.evidence.ref.trim()) ev.ref = row.evidence.ref.trim();
+        if (typeof row.evidence.quote === 'string' && row.evidence.quote.trim()) ev.quote = row.evidence.quote.trim();
+        if (Object.keys(ev).length) finding.evidence = ev;
+      }
       if (row.changes !== undefined) {
         if (!(CHANGES as readonly unknown[]).includes(row.changes)) { errors.push(`findings row ${i + 1}: changes ${JSON.stringify(row.changes)} is not one of ${CHANGES.join('|')}`); return; }
         finding.changes = row.changes;
@@ -199,6 +209,7 @@ export function canonicalRows(findings: CanonicalFinding[], ctx: { run: string; 
     ...(f.user_challenge ? { user_challenge: true } : {}), ...(f.urgent ? { urgent: true } : {}),
     ...(f.suggested_owner ? { suggested_owner: f.suggested_owner } : {}), ...(f.dimension ? { dimension: f.dimension } : {}),
     ...(f.changes ? { changes: f.changes } : {}), ...(f.owner_quote ? { owner_quote: f.owner_quote } : {}), ...(f.narrows_quote ? { narrows_quote: f.narrows_quote } : {}), ...(f.resolves ? { resolves: f.resolves } : {}),
+    ...(f.evidence ? { evidence: f.evidence } : {}),
   } as FindingRow));
 }
 
@@ -333,6 +344,11 @@ export interface ConsensusRecord {
   rows: ReconciliationRow[]; native_only_ids: string[];
   /** CONFIRMED requires both voices completed. */
   coverage: 'both' | 'native_only' | 'outside_only' | 'none';
+  /** Adaptive Crossfire N-seat summary, clusters, verified evidence & strongest dissents (absent on legacy runs). */
+  seats?: Record<string, { model: string | null; provider: string | null; findings: number; by_severity: Record<Severity, number> }>;
+  crossfire_coverage?: CrossfireCoverage;
+  clusters?: CrossfireCluster[];
+  strongest_dissents?: DissentSummary[];
 }
 
 function bySeverity(rows: FindingRow[]): Record<Severity, number> {
@@ -374,5 +390,22 @@ export function renderConsensus(c: ConsensusRecord, findings: FindingRow[]): str
     ...c.rows.map(r => `| ${r.outside_id} ${title(r.outside_id)} | ${r.native_id ? `${r.native_id} ${title(r.native_id)}` : '—'} | ${r.disposition} | ${r.resolution} |`),
     ...c.native_only_ids.map(id => `| — | ${id} ${title(id)} | native_only | not raised by the outside voice |`),
   ];
+  if (c.crossfire_coverage) {
+    const cov = c.crossfire_coverage;
+    lines.push('', `ADAPTIVE CROSSFIRE COVERAGE (${c.phase}): status=${cov.status} completed=${cov.completed_seats}/${cov.planned_seats} families=${cov.distinct_families.length} [${cov.distinct_families.join(', ') || 'none'}]`);
+    if (cov.warning) lines.push(`WARNING: ${cov.warning}`);
+    if (c.clusters?.length) {
+      lines.push('', '| cluster | severity | disposition | basis | seats | summary |', '|---|---|---|---|---|---|');
+      for (const cl of c.clusters) {
+        lines.push(`| ${cl.cluster_id} | ${cl.winner.severity} | ${cl.disposition} | ${cl.resolution_basis} | ${cl.seats.join('+')} | ${cl.winner.title} |`);
+      }
+    }
+    if (c.strongest_dissents?.length) {
+      lines.push('', 'Strongest dissent:');
+      for (const d of c.strongest_dissents) {
+        lines.push(`- ${d.seat} (${d.family}, ${d.severity}${d.evidence_verified ? ', verified evidence' : ''}): ${d.position}`);
+      }
+    }
+  }
   return lines.join('\n') + '\n';
 }

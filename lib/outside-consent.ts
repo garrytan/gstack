@@ -46,7 +46,9 @@ export function readStoredCodexReviews(env: StateRootEnv = process.env): StoredC
   return { value: best };
 }
 
-export function envOutsideVoiceDisabled(env: StateRootEnv = process.env): '--no-voice' | 'CODEX_MODE=disabled' | null {
+export function envOutsideVoiceDisabled(env: StateRootEnv = process.env): '--no-voice' | 'CODEX_MODE=disabled' | 'GSTACK_OFFLINE=1' | null {
+  const offline = (env.GSTACK_OFFLINE ?? '').trim().toLowerCase();
+  if (offline === '1' || offline === 'true') return 'GSTACK_OFFLINE=1';
   const noVoice = (env.GSTACK_NO_VOICE ?? '').trim().toLowerCase();
   if (noVoice === '1' || noVoice === 'true') return '--no-voice';
   if ((env.CODEX_MODE ?? '').trim().toLowerCase() === 'disabled') return 'CODEX_MODE=disabled';
@@ -59,7 +61,7 @@ export function outsideConsent(opts: { userInvoked: boolean; env?: StateRootEnv 
   if (opts.userInvoked) return { allowed: true, source: 'user-invoked' };
   const envDisabled = envOutsideVoiceDisabled(opts.env);
   if (envDisabled) {
-    const envVar = envDisabled === '--no-voice' ? 'GSTACK_NO_VOICE' : 'CODEX_MODE';
+    const envVar = envDisabled === 'GSTACK_OFFLINE=1' ? 'GSTACK_OFFLINE' : envDisabled === '--no-voice' ? 'GSTACK_NO_VOICE' : 'CODEX_MODE';
     const line = `outside review: not run (outside reviews are turned off by environment variable (${envDisabled}), so no repository content was sent). Fix: unset ${envVar}, then re-run; /codex and /claude-code still run when you ask for them (https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#outside-review-consent-missing).`;
     return { allowed: false, lines: [line, CONSENT_MARKER] };
   }

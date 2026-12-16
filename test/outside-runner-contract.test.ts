@@ -529,10 +529,15 @@ describe('api runner (supplied-input review)', () => {
     expect(directCall.provider).toBe('openai');
 
     const countBeforeLocalRefusal = seen.length;
-    for (const unsupported of ['neon', 'carbon', 'argon']) {
-      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `alias-${unsupported}.md`), '--model', unsupported], { ...openaiEnv, ...anthropicEnv });
+    for (const googleAlias of ['neon', 'carbon', 'argon']) {
+      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `alias-${googleAlias}.md`), '--model', googleAlias], { ...openaiEnv, ...anthropicEnv });
       expect(refused.status).toBe(3);
-      expect(refused.stderr).toContain('no API adapter for model family google');
+      expect(refused.stderr).toContain('GEMINI_API_KEY');
+    }
+    for (const [model, fam] of [['grok-3', 'xai'], ['deepseek-r1', 'deepseek']] as const) {
+      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `unsupported-${fam}.md`), '--model', model], { ...openaiEnv, ...anthropicEnv });
+      expect(refused.status).toBe(3);
+      expect(refused.stderr).toContain(`no API adapter for model family ${fam}`);
     }
     expect(seen.length).toBe(countBeforeLocalRefusal);
   });
