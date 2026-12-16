@@ -143,6 +143,8 @@ export interface TemplateContext {
   modules?: ModuleFilter;
   /** Internal generator flag: inline lazy sections for self-contained autoplan sibling copies. */
   forceInlineSections?: boolean;
+  /** External-host fallback when root gstack dir is skipped (sidecar symlink or excluded): emit per-skill sections/preamble.md. */
+  perSkillSharedPreamble?: boolean;
 }
 
 /** A resolved loadout: which module ids it leaves out, and which ids can never be left out. */

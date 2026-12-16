@@ -451,10 +451,10 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
   });
 
   test('default --host gemini without --model emits model-overlays/gemini.md on the hot path within budget', () => {
-    const reviewPreamble = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-review', 'sections', 'preamble.md'), 'utf8');
+    const reviewPreamble = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack', 'references', 'preamble.md'), 'utf8');
     const browseSkill = fs.readFileSync(path.join(geminiOut, '.gemini-cli', 'skills', 'gstack-browse', 'SKILL.md'), 'utf8');
 
-    for (const [label, doc] of [['gstack-review/sections/preamble.md', reviewPreamble], ['gstack-browse/SKILL.md', browseSkill]] as const) {
+    for (const [label, doc] of [['gstack/references/preamble.md', reviewPreamble], ['gstack-browse/SKILL.md', browseSkill]] as const) {
       expect(doc, label).toContain('## Model-Specific Behavioral Patch (gemini)');
       expect(doc, label).toContain('never overrides `/review` verification depth');
       expect(doc, label).toContain('`findings: 0` without checking edge cases and caller contracts');
@@ -586,11 +586,12 @@ describe('Gemini CLI review local references, default hot-path overlay, prefligh
       const skillMd = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8');
       const edgeCase = fs.readFileSync(path.join(reviewDir, 'sections', 'edge-case-audit.md'), 'utf8');
       const sharedReuse = fs.readFileSync(path.join(reviewDir, 'sections', 'shared-code-reuse.md'), 'utf8');
-      const preamble = fs.readFileSync(path.join(reviewDir, 'sections', 'preamble.md'), 'utf8');
-      const shipPreamble = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack-ship', 'sections', 'preamble.md'), 'utf8');
+      const preamble = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack', 'references', 'preamble.md'), 'utf8');
+      const shipSkillMd = fs.readFileSync(path.join(outRoot, '.gemini-cli', 'skills', 'gstack-ship', 'SKILL.md'), 'utf8');
 
-      // Every Gemini skill must share one identical sections/preamble.md
-      expect(preamble, `${label}: Gemini shared preamble diverged between review and ship`).toBe(shipPreamble);
+      // Every Gemini tier-2+ skill shares the single canonical gstack/references/preamble.md
+      expect(skillMd, `${label}: review missing canonical preamble pointer`).toContain('../gstack/references/preamble.md');
+      expect(shipSkillMd, `${label}: ship missing canonical preamble pointer`).toContain('../gstack/references/preamble.md');
 
       for (const [name, text] of [
         ['SKILL.md', skillMd],

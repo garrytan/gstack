@@ -502,10 +502,10 @@ describe.skipIf(process.platform === 'win32')('./setup with operational_learning
       operational_learnings: 'off',
     });
     const renderedReviewSkill = fs.readFileSync(path.join(defaultRender(f), 'review/SKILL.md'), 'utf8');
-    const preambleMatch = renderedReviewSkill.match(/([^\s`"']+\/review\/sections\/preamble\.md)/);
-    expect(preambleMatch, 'installed skill prints rendered preamble section path').not.toBeNull();
+    const preambleMatch = renderedReviewSkill.match(/([^\s`"']+\/references\/preamble\.md)/);
+    expect(preambleMatch, 'installed skill prints rendered preamble reference path').not.toBeNull();
     const resolvedPreamble = preambleMatch![1]!.replace(/^~\//, f.home + '/');
-    expect(resolvedPreamble).toBe(path.join(defaultRender(f), 'review/sections/preamble.md'));
+    expect(resolvedPreamble).toBe(path.join(defaultRender(f), 'references/preamble.md'));
     const renderedPreamble = fs.readFileSync(resolvedPreamble, 'utf8');
     const fullRefMatch = renderedPreamble.match(/Full:([^\s\n]+)/);
     expect(fullRefMatch, 'rendered preamble stub prints Full: preamble reference path').not.toBeNull();

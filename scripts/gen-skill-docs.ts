@@ -87,6 +87,7 @@ interface RenderOptions {
   operationalLearnings: boolean;
   modules: ModuleFilter | null;
   forceInlineSections?: boolean;
+  perSkillSharedPreamble?: boolean;
 }
 
 export interface GeneratedArtifact {
@@ -956,6 +957,7 @@ function buildContext(
     preambleTier, model: options.model ?? getHostConfig(host).defaultModel, explicitModel: options.model != null && !options.implicitModel, interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode, operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
     ...(options.forceInlineSections ? { forceInlineSections: true } : {}),
+    ...(options.perSkillSharedPreamble ? { perSkillSharedPreamble: true } : {}),
   };
 }
 
@@ -1297,17 +1299,34 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
     diagnostics.push({ kind: 'error', host, message, relativePath: (error as { relativePath?: string })?.relativePath });
   }
 
+  function hasExternalRootSymlinkLoop(hostConfig: HostConfig, outputRoot: string): boolean {
+    const rootOut = path.join(outputRoot, hostConfig.hostSubdir, 'skills', 'gstack');
+    try {
+      return fs.realpathSync(rootOut) === fs.realpathSync(ROOT);
+    } catch {
+      return false;
+    }
+  }
+
   for (const host of hosts) {
     try {
       const hostConfig = getHostConfig(host);
+      const perSkillSharedPreamble = host !== 'claude' && (
+        Boolean(options.modules?.excluded.has('skill:gstack'))
+        || hasExternalRootSymlinkLoop(hostConfig, options.outputRoot)
+      );
+      const hostOptions: RenderOptions = perSkillSharedPreamble
+        ? { ...options, perSkillSharedPreamble: true }
+        : options;
       const tokenBudget: Array<{ skill: string; lines: number; tokens: number }> = [];
       const renderedNames = new Set<string>();
       let needsSharedPreamble = false;
+      let renderedPerSkillPreamble: string | null = null;
       for (const template of templates) {
         const skillDir = path.dirname(template.tmpl);
         if (!includesSkill(hostConfig, skillDir)) continue;
         if (options.modules?.excluded.has(`skill:${skillDir === '.' ? 'gstack' : skillDir}`)) continue;
-        const result = processTemplate(path.join(ROOT, template.tmpl), host, options);
+        const result = processTemplate(path.join(ROOT, template.tmpl), host, hostOptions);
         const relativePath = rel(result.outputPath);
         if (result.symlinkLoop) {
           diagnostics.push({ kind: 'skipped', relativePath, host, message: `SKIPPED (symlink loop): ${relativePath}` });
@@ -1316,10 +1335,31 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         }
         if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
+        if (perSkillSharedPreamble && result.needsSharedPreamble) {
+          if (renderedPerSkillPreamble === null) {
+            const sharedCtx: TemplateContext = {
+              skillName: 'gstack-shared-preamble',
+              tmplPath: 'SKILL.md.tmpl',
+              host,
+              paths: HOST_PATHS[host],
+              preambleTier: 2,
+              model: hostOptions.model ?? hostConfig.defaultModel,
+              explicitModel: hostOptions.model != null && !hostOptions.implicitModel,
+              explainLevel: hostOptions.explainLevel,
+              installRoot: hostOptions.installRoot,
+              planMode: hostOptions.planMode,
+              operationalLearnings: hostOptions.operationalLearnings,
+              modules: hostOptions.modules ?? undefined,
+              perSkillSharedPreamble: true,
+            };
+            renderedPerSkillPreamble = renderSharedPreamble(sharedCtx, hostConfig, hostOptions);
+          }
+          emit(path.join(path.dirname(result.outputPath), 'sections', SHARED_PREAMBLE_FILE), renderedPerSkillPreamble, 'preamble', host);
+        }
         if (result.autoplanSibling) {
           const siblingDir = path.basename(path.dirname(result.outputPath));
           const baseSibling = usesLazySections(host, skillDir)
-            ? processTemplate(path.join(ROOT, template.tmpl), host, { ...options, forceInlineSections: true }).content
+            ? processTemplate(path.join(ROOT, template.tmpl), host, { ...hostOptions, forceInlineSections: true }).content
             : result.content;
           const siblingContent = skillDir === 'plan-eng-review'
             ? baseSibling
@@ -1404,7 +1444,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         emit(path.join(options.outputRoot, SHIP_DRIVER_RELPATH), renderShipDriver(options), 'asset', host);
       }
 
-      if (needsSharedPreamble && (host === 'claude' || renderedNames.has('gstack'))) {
+      if (!perSkillSharedPreamble && needsSharedPreamble && (host === 'claude' || renderedNames.has('gstack'))) {
         const sharedCtx: TemplateContext = {
           skillName: 'gstack-shared-preamble',
           tmplPath: 'SKILL.md.tmpl',
@@ -1511,7 +1551,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
           }
         }
         // Remove stale per-skill sections/preamble.md copies superseded by references/preamble.md.
-        for (const name of renderedNames) {
+        if (!perSkillSharedPreamble && renderedNames.has('gstack')) for (const name of renderedNames) {
           const secDir = path.join(skillsRoot, name, 'sections');
           const legacy = path.join(secDir, SHARED_PREAMBLE_FILE);
           if (fs.existsSync(legacy) && !fs.lstatSync(legacy).isSymbolicLink()) {

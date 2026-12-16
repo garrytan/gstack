@@ -317,6 +317,48 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       );
       const { files } = exactSendSetForMarkdown(escapeTree);
       expect(files.map((f) => f.real)).not.toContain(fs.realpathSync(path.join(escapeTree, "README.md")));
+
+      // Customized render install: installed gstack-review/SKILL.md symlinks to a render tree
+      // whose references/preamble.md differs from the checkout's lean default. Both offline
+      // billing and exact send-set must price the served render's preamble, not the checkout's.
+      const stateRoot = path.join(tmp, "custom-state");
+      const customRender = path.join(stateRoot, "render", "claude");
+      fs.mkdirSync(path.join(customRender, "review"), { recursive: true });
+      fs.mkdirSync(path.join(customRender, "references"), { recursive: true });
+      const customPreamble = "# gstack shared preamble 999999999999\n" + "Customized full/model preamble line.\n".repeat(12);
+      fs.writeFileSync(path.join(customRender, "references", "preamble.md"), customPreamble, "utf8");
+      fs.writeFileSync(
+        path.join(customRender, "review", "SKILL.md"),
+        `---\nname: gstack-review\ndescription: Review\n---\n!\`bin/gstack-skill-load preamble ${customRender}/references/preamble.md\`\nBody.\n`,
+        "utf8",
+      );
+
+      const skillsRoot = path.join(tmp, "custom-skills");
+      const checkoutDir = path.join(skillsRoot, "gstack");
+      fs.mkdirSync(path.join(checkoutDir, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(checkoutDir, "references"), { recursive: true });
+      fs.writeFileSync(path.join(checkoutDir, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(checkoutDir, "setup"), "#!/usr/bin/env bash\n");
+      fs.writeFileSync(path.join(checkoutDir, "SKILL.md"), "---\nname: gstack\ndescription: Router\n---\nRouter.\n");
+      const checkoutPreamble = "# gstack shared preamble 111111111111\nLean.\n";
+      fs.writeFileSync(path.join(checkoutDir, "references", "preamble.md"), checkoutPreamble, "utf8");
+      fs.mkdirSync(path.join(skillsRoot, "gstack-review"), { recursive: true });
+      fs.symlinkSync(path.join(customRender, "review", "SKILL.md"), path.join(skillsRoot, "gstack-review", "SKILL.md"));
+
+      const customBill = buildBill(skillsRoot, { stateRoot });
+      const billedReview = customBill.skills.find((s) => s.name === "gstack-review")!;
+      expect(billedReview.forcedPreamble?.path).toBe("references/preamble.md");
+      expect(billedReview.forcedPreamble?.bytes).toBe(Buffer.byteLength(customPreamble, "utf8"));
+      expect(billedReview.forcedPreamble?.bytes).not.toBe(Buffer.byteLength(checkoutPreamble, "utf8"));
+
+      const customSend = exactSendSetForMarkdown(skillsRoot, { stateRoot });
+      expect(customSend.refused).toEqual([]);
+      expect(customSend.files.map((f) => f.real)).toContain(
+        fs.realpathSync(path.join(customRender, "references", "preamble.md")),
+      );
+      expect(customSend.files.map((f) => f.real)).not.toContain(
+        fs.realpathSync(path.join(checkoutDir, "references", "preamble.md")),
+      );
     });
   });
 

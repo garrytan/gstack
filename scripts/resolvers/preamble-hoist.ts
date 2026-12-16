@@ -112,10 +112,11 @@ function variantSubsections(own: string, shared: string): string | null {
 
 const claudeSharedPath = (ctx: TemplateContext) => `${ctx.paths.skillRoot}/${SHARED_PREAMBLE_PATH}`;
 
-/** Where the installed SKILL.md finds the host's single shared preamble file. */
+/** Where the installed SKILL.md finds the host's shared preamble file. */
 function sharedPath(ctx: TemplateContext): string {
-  return ctx.host === 'claude'
-    ? `\`${claudeSharedPath(ctx)}\``
+  if (ctx.host === 'claude') return `\`${claudeSharedPath(ctx)}\``;
+  return ctx.perSkillSharedPreamble
+    ? `\`sections/${SHARED_PREAMBLE_FILE}\` relative to this SKILL.md`
     : `\`../gstack/${SHARED_PREAMBLE_PATH}\` relative to this SKILL.md`;
 }
 

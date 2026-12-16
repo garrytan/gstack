@@ -233,18 +233,33 @@ describe('generator artifact and dry-run contract', () => {
     }
   }
 
-  test.skipIf(process.platform === 'win32')('repo-root sidecar symlink skips skill and metadata without touching source', async () => {
+  test.skipIf(process.platform === 'win32')('repo-root sidecar symlink skips skill and metadata without touching source, and falls back to per-skill host preamble', async () => {
     const outputRoot = fs.mkdtempSync(path.join(base, 'sidecar-'));
     const skills = path.join(outputRoot, '.agents/skills');
     fs.mkdirSync(skills, { recursive: true });
     fs.symlinkSync(ROOT, path.join(skills, 'gstack'), 'dir');
     const source = path.join(ROOT, 'SKILL.md');
+    const sourcePreamble = path.join(ROOT, 'references/preamble.md');
     const before = fs.statSync(source).mtimeMs;
-    const result = await runGeneration({ host: 'codex', outputRoot });
+    const beforePreamble = fs.statSync(sourcePreamble).mtimeMs;
+    const result = await runGeneration({ host: 'codex', outputRoot, model: 'gpt' });
     expect(result.exitCode).toBe(0);
     expect(result.diagnostics.some(d => d.kind === 'skipped' && d.relativePath === '.agents/skills/gstack/SKILL.md')).toBe(true);
     expect(result.artifacts.some(a => a.relativePath.startsWith('.agents/skills/gstack/'))).toBe(false);
     expect(fs.statSync(source).mtimeMs).toBe(before);
+    expect(fs.statSync(sourcePreamble).mtimeMs).toBe(beforePreamble);
+    // Dependent Codex skills must not dangle into the skipped Claude repo-root symlink
+    const reviewSkill = fs.readFileSync(path.join(skills, 'gstack-review/SKILL.md'), 'utf-8');
+    expect(reviewSkill).toContain('`sections/preamble.md` relative to this SKILL.md');
+    expect(reviewSkill).not.toContain('../gstack/references/preamble.md');
+    const reviewPreamblePath = path.join(skills, 'gstack-review/sections/preamble.md');
+    expect(fs.existsSync(reviewPreamblePath)).toBe(true);
+    const reviewPreamble = fs.readFileSync(reviewPreamblePath, 'utf-8');
+    const pointerId = reviewSkill.match(/gstack shared preamble `([0-9a-f]{12})`/)?.[1];
+    expect(pointerId).toBeTruthy();
+    expect(reviewPreamble).toContain(`# gstack shared preamble ${pointerId}`);
+    expect(reviewPreamble).toContain('## Model-Specific Behavioral Patch (gpt)');
+    expect(reviewPreamble).not.toContain('.claude/skills/gstack');
   });
 
   test('explicit content link root preserves literal dollar signs', async () => {
