@@ -1,8 +1,8 @@
 /**
- * A real Codex reads the hooks.json gstack writes (GST-3172), with no model call: Codex 0.170 skips the whole file
- * when it holds a key it does not know, the user's hooks included, so this is the check that matters most. Each
- * run points Codex at a provider on a closed local port, so it runs SessionStart and UserPromptSubmit hooks and
- * then retries the network until the test stops it. Skips without codex 0.170+ on PATH, unless
+ * A real Codex reads the hooks.json gstack writes (GST-3172) without calling an external model. Codex 0.170
+ * skips the whole file when it holds a key it does not know, including the user's hooks. These tests use
+ * a closed loopback port for startup hooks or a scripted loopback provider for tool and Stop hooks.
+ * Skips without codex 0.170+ on PATH, unless
  * GSTACK_REQUIRE_CODEX=1 (the codex-hooks CI job), where a missing codex fails instead.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createInterface } from 'node:readline';
 import { runBashSync, runScriptSync } from '../lib/script-invocation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -73,10 +74,11 @@ async function codexExec(extra: string[]): Promise<string> {
   return out;
 }
 
+const sse = (data: Record<string, unknown>) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
+
 /** Run codex exec to completion against a local stub model that answers every turn at once; returns each request body. */
 async function codexAgainstStub(prompt: string): Promise<string[]> {
   const bodies: string[] = [];
-  const sse = (data: Record<string, unknown>) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1',
     async fetch(req) {
@@ -110,28 +112,73 @@ async function codexAgainstStub(prompt: string): Promise<string[]> {
   return bodies;
 }
 
-/** Codex's own view of its hooks: app-server's hooks/list gives each handler's trust key, current hash and status. */
-async function listHooks(): Promise<{ hooks: { key: string; command?: string; currentHash: string; trustStatus: string }[]; warnings: string[]; errors: unknown[] }> {
-  const child = spawn('codex', ['app-server'], {
-    cwd: dir, stdio: ['pipe', 'pipe', 'ignore'],
-    env: { PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key' },
+type HookList = {
+  hooks: { key: string; command?: string; sourcePath: string; enabled: boolean; currentHash: string; trustStatus: string }[];
+  warnings: string[];
+  errors: unknown[];
+};
+
+async function withCodexHookConfig<T>(
+  env: NodeJS.ProcessEnv,
+  use: (call: <R>(method: string, params: object) => Promise<R>) => Promise<T>,
+): Promise<T> {
+  const child = spawn('codex', ['--disable', 'plugins', 'app-server'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  const lines = createInterface({ input: child.stdout });
+  const replies = new Map<number, { result: unknown; error?: { message: string } }>();
+  let startError: Error | undefined;
+  child.on('error', error => { startError = error; });
+  lines.on('line', line => {
+    const message = JSON.parse(line);
+    if (typeof message.id === 'number') replies.set(message.id, message);
   });
-  let out = '';
-  child.stdout.on('data', d => { out += d; });
-  for (const msg of [
-    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'gstack-test', version: '1' } } },
-    { jsonrpc: '2.0', method: 'initialized' },
-    { jsonrpc: '2.0', id: 2, method: 'hooks/list', params: { cwds: [dir] } },
-  ]) child.stdin.write(JSON.stringify(msg) + '\n');
-  const deadline = Date.now() + 30_000;
-  let reply: any;
-  while (Date.now() < deadline && !reply) {
-    reply = out.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).find(m => m?.id === 2);
-    if (!reply) await Bun.sleep(100);
+  let id = 0;
+  const send = (message: object) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  async function call<R>(method: string, params: object): Promise<R> {
+    const requestId = ++id;
+    send({ id: requestId, method, params });
+    const deadline = Date.now() + 20_000;
+    while (!replies.has(requestId) && !startError && child.exitCode === null && Date.now() < deadline) await Bun.sleep(50);
+    const reply = replies.get(requestId);
+    if (!reply || reply.error) throw new Error(method + ': ' + (reply?.error?.message ?? startError?.message ?? 'no response'));
+    return reply.result as R;
   }
-  child.kill('SIGKILL');
-  if (!reply?.result) throw new Error('codex app-server gave no hooks/list reply: ' + out.slice(-500));
-  return reply.result.data[0];
+  try {
+    await call('initialize', { clientInfo: { name: 'gstack-test', version: '1' } });
+    send({ method: 'initialized' });
+    return await use(call);
+  } finally {
+    lines.close();
+    child.kill();
+    await closed;
+  }
+}
+
+/** Codex's own view of its hook keys, hashes, and trust status. */
+function listHooks(): Promise<HookList> {
+  const env = { PATH: process.env.PATH ?? '', HOME: dir, CODEX_HOME: home(), OPENAI_API_KEY: 'sk-not-a-real-key' };
+  return withCodexHookConfig(env, async call => (await call<{ data: HookList[] }>('hooks/list', { cwds: [dir] })).data[0]!);
+}
+
+/** Run setup's Windows launcher and hook gate without doing a full install. */
+function registerWindowsHooks(env: NodeJS.ProcessEnv, commands: Record<string, string>, gates: string[]): void {
+  const setup = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8').replace(/\r\n/g, '\n');
+  const launcher = /^_codex_windows_hook_command\(\) \{\n[\s\S]*?^\}/m.exec(setup)?.[0];
+  const gate = /^_codex_hook_gate\(\) \{\n[\s\S]*?^\}/m.exec(setup)?.[0];
+  if (!launcher || !gate) throw new Error('Windows hook setup functions not found');
+  const script = path.join(dir, 'register-win-codex-hook.sh');
+  fs.writeFileSync(script, [
+    '#!/usr/bin/env bash', 'set -euo pipefail', 'GSTACK_BUN_CONFIG=NUL', 'log() { echo "$*"; }', launcher, gate,
+    'IS_WINDOWS=1; CODEX_HOOKS_READY=1; NO_TEAM_MODE=0; _CODEX_HOOKS_CHANGED=0',
+    ...gates.map(key => '_codex_hook_gate ' + key + ' on test'), '',
+  ].join('\n'), { mode: 0o700 });
+  const result = runScriptSync(script, [], {
+    env: { ...env, ...commands, CODEX_HOME: home(),
+      CODEX_SETTINGS_HOOK: path.join(ROOT, 'bin/gstack-settings-hook').replaceAll('\\', '/'),
+      CODEX_HOOKS_FILE: path.join(home(), 'hooks.json').replaceAll('\\', '/') },
+    encoding: 'utf8', timeout: 60_000,
+  });
+  expect(result.status, result.stderr || result.stdout).toBe(0);
 }
 
 describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack writes', () => {
@@ -195,11 +242,6 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
   }, 120_000);
 
   test.skipIf(process.platform !== 'win32' || !usable)('native Codex runs the readable Windows Bash launcher and passes the hook payload on stdin', async () => {
-    const setup = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8').replace(/\r\n/g, '\n');
-    const launcher = /^_codex_windows_hook_command\(\) \{\n[\s\S]*?^\}/m.exec(setup)?.[0];
-    const gate = /^_codex_hook_gate\(\) \{\n[\s\S]*?^\}/m.exec(setup)?.[0];
-    expect(launcher).toBeDefined();
-    expect(gate).toBeDefined();
     fs.mkdirSync(home(), { recursive: true });
     const file = path.join(home(), 'hooks.json');
     const sh = path.join(dir, "hook %PATH% & O'Brien", 'hosts', 'codex', 'hooks', 'codex-skill-route-hook');
@@ -208,32 +250,7 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
     fs.writeFileSync(sh, '#!/usr/bin/env bash\ncat > "$0.payload"\n');
     const fallback = sh.replaceAll('\\', '/');
     fs.writeFileSync(file, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: fallback }] }] } }));
-    const regScript = path.join(dir, 'register-win-codex-hook.sh');
-    fs.writeFileSync(regScript, [
-      '#!/usr/bin/env bash',
-      'set -euo pipefail',
-      'GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac',
-      'log() { echo "$*"; }',
-      launcher!,
-      gate!,
-      'IS_WINDOWS=1; CODEX_HOOKS_READY=1; NO_TEAM_MODE=0; _CODEX_HOOKS_CHANGED=0',
-      'CODEX_ROUTE_HOOK="$GSTACK_TEST_HOOK"; CODEX_SETTINGS_HOOK="$GSTACK_TEST_SETTINGS"; CODEX_HOOKS_FILE="$GSTACK_TEST_HOOKS_FILE"',
-      '_codex_hook_gate skill_routing on test',
-      '',
-    ].join('\n'), { mode: 0o700 });
-    const result = runScriptSync(regScript, [], {
-      env: {
-        ...process.env,
-        CODEX_HOME: home(),
-        GSTACK_HOOKS_FORMAT: 'codex',
-        GSTACK_TEST_HOOK: fallback,
-        GSTACK_TEST_SETTINGS: path.join(ROOT, 'bin/gstack-settings-hook').replaceAll('\\', '/'),
-        GSTACK_TEST_HOOKS_FILE: file.replaceAll('\\', '/'),
-      },
-      encoding: 'utf8',
-      timeout: 60_000,
-    });
-    expect(result.status, result.stderr).toBe(0);
+    registerWindowsHooks(process.env, { CODEX_ROUTE_HOOK: fallback }, ['skill_routing']);
     const entries = JSON.parse(fs.readFileSync(file, 'utf8')).hooks.UserPromptSubmit;
     expect(entries).toHaveLength(1);
     const cmdWin: string = entries[0].hooks[0].commandWindows;
@@ -242,6 +259,131 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
     expect((await codexAgainstStub('Windows hook fixture')).length).toBeGreaterThan(0);
     expect(JSON.parse(fs.readFileSync(payload, 'utf8'))).toMatchObject({ hook_event_name: 'UserPromptSubmit', prompt: 'Windows hook fixture' });
   }, 120_000);
+
+  test.skipIf(process.platform !== 'win32' || !usable)('one fresh Windows Codex session runs freeze, guard, and skill contract under normal trust', async () => {
+    const work = path.join(dir, 'work');
+    const state = path.join(dir, 'state');
+    const allowed = path.join(work, 'allowed');
+    const skillDir = path.join(home(), 'skills', 'gstack-review');
+    for (const fixtureDir of [state, allowed, skillDir, path.join(dir, 'tmp')]) fs.mkdirSync(fixtureDir, { recursive: true });
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    fs.writeFileSync(skillFile, '---\nname: gstack-review\ndescription: Local review fixture.\n---\nLOCAL_REVIEW_FIXTURE\n');
+    fs.writeFileSync(path.join(state, 'freeze-dir.txt'), allowed.replaceAll('\\', '/') + '\n');
+    fs.writeFileSync(path.join(state, 'config.yaml'), 'skill_contracts: on\ndestructive_guard: on\nupdate_check: false\n');
+
+    // Keep Codex, Git, and GStack on disposable state without inheriting credentials or switches.
+    const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      /^(PATH|PATHEXT|SystemRoot|SystemDrive|windir|ComSpec|OS|ProgramFiles(?:\(x86\))?|ProgramW6432|ProgramData)$/i.test(name)));
+    Object.assign(env, {
+      HOME: dir, USERPROFILE: dir, APPDATA: path.join(dir, 'AppData/Roaming'), LOCALAPPDATA: path.join(dir, 'AppData/Local'),
+      TEMP: path.join(dir, 'tmp'), TMP: path.join(dir, 'tmp'), CODEX_HOME: home(), GSTACK_STATE_ROOT: state,
+      OPENAI_API_KEY: 'sk-not-a-real-key', DO_NOT_TRACK: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'),
+    });
+    const shim = (name: string) => path.join(ROOT, 'hosts/codex/hooks', name).replaceAll('\\', '/');
+    const commands = {
+      CODEX_FREEZE_HOOK: shim('codex-freeze-hook'),
+      CODEX_GUARD_HOOK: shim('codex-destructive-guard-hook'),
+      CODEX_CONTRACT_HOOK: shim('codex-skill-contract-stop-hook'),
+    };
+    registerWindowsHooks(env, commands, ['freeze', 'destructive_guard', 'skill_contracts']);
+    const config = path.join(home(), 'config.toml');
+    fs.writeFileSync(config, '[features]\nhooks = true\n\n[analytics]\nenabled = false\n');
+    await withCodexHookConfig(env, async call => {
+      const list = async () => {
+        const result = (await call<{ data: HookList[] }>('hooks/list', { cwds: [work] })).data[0]!;
+        expect(result.errors).toEqual([]);
+        expect(result.warnings).toEqual([]);
+        return result.hooks;
+      };
+      const hooks = await list();
+      expect(hooks).toHaveLength(3);
+      for (const hook of hooks) {
+        expect(hook.sourcePath).toBe(fs.realpathSync(path.join(home(), 'hooks.json')));
+        expect(hook.command).toContain('--noprofile --norc --');
+        expect(hook.trustStatus).toBe('untrusted');
+        expect(hook.currentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+      }
+      for (const command of Object.values(commands)) expect(hooks.filter(h => h.command?.endsWith("'" + command + "'"))).toHaveLength(1);
+      const { layers } = await call<{ layers: { name: { type: string; file?: string; profile?: string }; version: string }[] }>(
+        'config/read', { includeLayers: true, cwd: work });
+      const layer = layers.find(l => l.name.type === 'user' && !l.name.profile && l.name.file === fs.realpathSync(config));
+      if (!layer) throw new Error('Could not find the disposable Codex config layer');
+      const value = Object.fromEntries(hooks.map(h => [h.key, { trusted_hash: h.currentHash }]));
+      await call('config/batchWrite', {
+        filePath: config, expectedVersion: layer.version,
+        edits: [{ keyPath: 'hooks.state', value, mergeStrategy: 'upsert' }],
+      });
+      expect((await list()).map(h => [h.key, h.currentHash, h.trustStatus, h.enabled]))
+        .toEqual(hooks.map(h => [h.key, h.currentHash, 'trusted', true]));
+    });
+
+    const patch = (call: string, file: string) => ({
+      type: 'custom_tool_call', id: 'ctc_' + call, call_id: call, name: 'apply_patch',
+      input: '*** Begin Patch\n*** Add File: ' + file + '\n+fixture\n*** End Patch\n',
+    });
+    const shell = (call: string, cmd: string) => ({
+      type: 'function_call', id: 'fc_' + call, call_id: call, name: 'exec_command', arguments: JSON.stringify({ cmd, workdir: work }),
+    });
+    const message = (id: string, text: string) => ({
+      type: 'message', id, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }],
+    });
+    // The stub only emits these fixture operations. A missed deny can only address a nonexistent local Git target.
+    const replies = [
+      patch('outside', 'outside.txt'), patch('inside', 'allowed/inside.txt'),
+      shell('guard', 'git push --force ./nonexistent-fixture-remote.git main'),
+      shell('skill', "Get-Content -LiteralPath '" + skillFile.replaceAll('\\', '/').replaceAll("'", "''") + "'"),
+      message('msg_incomplete', 'Fixture review done.'), message('msg_followup', 'Fixture follow-up received.'),
+    ];
+    const outputs = new Map<string, string>();
+    let turn = 0;
+    let stopFeedback = '';
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname !== '/v1/responses' || turn >= replies.length) return new Response('Unexpected fixture request', { status: 400 });
+        const body = await req.json() as { input?: { type: string; call_id?: string; output?: unknown }[] };
+        for (const entry of body.input ?? []) {
+          if (entry.call_id && entry.type.endsWith('_output')) outputs.set(entry.call_id, String(entry.output));
+        }
+        const item = replies[turn++];
+        if (item.id === 'msg_followup') stopFeedback = JSON.stringify(body.input);
+        const id = 'resp_' + turn;
+        return new Response(sse({ type: 'response.created', response: { id } })
+          + sse({ type: 'response.output_item.done', output_index: 0, item })
+          + sse({ type: 'response.completed', response: { id, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }),
+          { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    try {
+      // Keep the inside-edit control independent of Windows sandbox setup. Hook trust stays enabled.
+      const child = spawn('codex', ['exec', '--disable', 'plugins', '--skip-git-repo-check', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access',
+        '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'model_provider=gstack_stub',
+        '-c', 'model_providers.gstack_stub={name="stub",base_url="http://127.0.0.1:' + server.port + '/v1",wire_api="responses",request_max_retries=0,stream_max_retries=0}',
+        'Run the scripted local hook fixture.'], { cwd: work, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      let stderr = '';
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+      const timer = setTimeout(() => child.kill(), 60_000);
+      try {
+        const code = await new Promise<number | null>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('close', resolve);
+        });
+        expect(code, stderr).toBe(0);
+      } finally {
+        clearTimeout(timer);
+      }
+      expect(outputs.get('outside')).toContain('Command blocked by PreToolUse hook: [freeze] Blocked');
+      expect(fs.existsSync(path.join(work, 'outside.txt'))).toBe(false);
+      expect(fs.readFileSync(path.join(allowed, 'inside.txt'), 'utf8').trim()).toBe('fixture');
+      expect(outputs.get('guard')).toContain('Command blocked by PreToolUse hook: [careful]');
+      expect(outputs.get('guard')).toContain('Force-push to the default branch (main)');
+      expect(outputs.get('skill')).toContain('LOCAL_REVIEW_FIXTURE');
+      expect(turn).toBe(replies.length);
+      expect(stopFeedback).toMatch(/SKILL_CONTRACT_UNMET (?:gstack-)?review\b/);
+    } finally {
+      server.stop(true);
+    }
+  }, 180_000);
 
   test("removing gstack's group before yours leaves an empty group, and Codex still trusts your hook at the same key", async () => {
     fs.mkdirSync(home(), { recursive: true });
