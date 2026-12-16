@@ -1,17 +1,10 @@
-/**
- * Authoritative immutable review-log derivation for live convergence dispatch.
- *
- * Derives every round snapshot (rounds[0..n-1]) strictly from <branch>-reviews.jsonl
- * (plus verified derived findings_file and sibling Step 11 voice rows) and git ancestry.
- * Never trusts mutable self-authored convergence-state.json for round findings or closures;
- * reads convergence-state.json fail-closed ONLY for persisted rollback detection and
- * strictly monotonic successor-lineage constraints.
- */
+/** Authoritative immutable review-log derivation for live convergence dispatch. */
 import { spawnSync } from "./spawn-sync";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isOpenFinding } from "./headless-artifacts";
+import { fingerprintPath } from "./review-hunks";
 import {
   FUTURE_CLOCK_SKEW_MS,
   canonicalRootCauseKey,
@@ -93,17 +86,19 @@ function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolea
   });
   return r.status === 0;
 }
-function gitChangedFiles(cwd: string, fromRef: string, toSha: string, env: Env): Set<string> | null {
-  if (!fromRef.trim() || !SHA40_RE.test(toSha)) return null;
-  const r = spawnSync("git", ["diff", "--name-only", fromRef.trim(), toSha.toLowerCase()], {
-    cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" },
-  });
+const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
+function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env): Set<string> | null {
+  const f = fromRef.trim();
+  if (!HEX_SHA_RE.test(f) || !SHA40_RE.test(toSha)) return null;
+  const gEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
+  const rev = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${f}^{commit}`], { cwd, encoding: "utf8", timeout: 10_000, env: gEnv });
+  const fromCommit = String(rev.stdout ?? "").trim().toLowerCase();
+  if (rev.status !== 0 || !SHA40_RE.test(fromCommit)) return null;
+  if (!gitIsAncestor(cwd, prevHead, fromCommit, env) || !gitIsAncestor(cwd, fromCommit, toSha, env)) return null;
+  const r = spawnSync("git", ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", fromCommit, toSha.toLowerCase(), "--"], { cwd, encoding: "utf8", timeout: 10_000, env: gEnv });
   if (r.status !== 0) return null;
   const files = new Set<string>();
-  for (const l of String(r.stdout ?? "").split("\n")) {
-    const t = normText(l).replace(/^\.\//, "");
-    if (t) files.add(t);
-  }
+  for (const l of String(r.stdout ?? "").split("\n")) { const t = l.trim().replace(/^\.\//, ""); if (t) files.add(t); }
   return files;
 }
 
@@ -297,15 +292,22 @@ export function scanAuthoritativeReviewLog(
     const endWtree = typeof binding?.end_wtree === "string" ? binding.end_wtree.trim().toLowerCase() : null;
     const passNum = typeof parsed.pass === "number" && Number.isInteger(parsed.pass) && parsed.pass > 0 ? parsed.pass : null;
     const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
+    const vSource = typeof parsed.source === "string" && parsed.source.trim() ? parsed.source.trim().toLowerCase() : null;
+    const vPhase = typeof parsed.phase === "string" && parsed.phase.trim() ? parsed.phase.trim().toLowerCase() : null;
+    const vOutProv = typeof parsed.outside_provider === "string" && parsed.outside_provider.trim() ? parsed.outside_provider.trim().toLowerCase() : null;
+    const vOutSt = typeof parsed.outside_status === "string" && parsed.outside_status.trim() ? parsed.outside_status.trim().toLowerCase() : null;
+    const vComp = typeof parsed.completed === "boolean" ? parsed.completed : null;
     if (skill !== "review") {
       if (rawStatus === "skipped") {
         if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_skipped_voice_row", rounds: [], earliestTsMs };
         continue;
       }
       if (rawStatus === "unavailable") {
-        unavailableVoices.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree });
+        if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_unavailable_voice_row", rounds: [], earliestTsMs };
+        unavailableVoices.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp });
         continue;
       }
+      if (vComp === false || bindingState === "uncaptured") return { ok: false, reason: "incomplete_authoritative_voice_row", rounds: [], earliestTsMs };
     }
     const resolved = resolveAuthoritativeRowFindings(parsed, stateRoot, cwd);
     if (!resolved.ok) return { ok: false, reason: resolved.reason, rounds: [], earliestTsMs };
@@ -313,11 +315,12 @@ export function scanAuthoritativeReviewLog(
     if (skill === "review") {
       const isScoped = parsed.scope === "scoped" || parsed.scope === "fix-range" || (typeof parsed.fix_base === "string" && parsed.fix_base.trim().length > 0);
       const rangeBase = typeof parsed.range_base === "string" && parsed.range_base.trim() ? parsed.range_base.trim() : null;
+      if (rangeBase && !HEX_SHA_RE.test(rangeBase)) return { ok: false, reason: "invalid_range_base", rounds: [], earliestTsMs };
       const reviewScope = typeof parsed.review_scope === "string" && parsed.review_scope.trim() ? parsed.review_scope.trim().toLowerCase() : null;
       const readOnly = Boolean(opts?.readOnlyKeys?.has(`${head}:${tree}`) || (bindingState === "changed" && startWtree && opts?.readOnlyKeys?.has(`${head}:${startWtree}`)));
       shipRounds.push({ pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, status: String(parsed.status), findings: resolved.findings });
     } else {
-      voiceRows.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, findings: resolved.findings });
+      voiceRows.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, findings: resolved.findings });
     }
   }
   const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
@@ -327,7 +330,7 @@ export function scanAuthoritativeReviewLog(
 
 const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
 interface PrevOpenMeta {
-  severity: Severity; ref: string; titleNorm: string; pathNorm: string; categoryNorm: string;
+  severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
   rawRcId: string; aliases: string[]; defectFingerprint?: string;
   replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string;
 }
@@ -359,13 +362,16 @@ function mapLogFindingsForRound(
     if (isBlocking && (!rootCauseId || rootCauseId === "?::")) return { ok: false, reason: "unlocated_blocking_finding" };
     if (!rootCauseId) rootCauseId = `advisory-${roundNumber}-${idx + 1}`;
     const titleNorm = normText(raw.summary) || normText(raw.title);
-    const pathNorm = normText(raw.path) || normText(raw.file);
+    const fpPath = fingerprintPath(raw.fingerprint);
+    const rawFile = (typeof raw.path === "string" && raw.path.trim()) || (typeof raw.file === "string" && raw.file.trim()) || (fpPath && fpPath !== "?" ? fpPath.trim() : "");
+    const pathExact = rawFile ? rawFile.replace(/^\.\//, "") : "";
+    const pathNorm = normText(pathExact);
     const categoryNorm = normText(raw.category);
     let matchedPrevByTitle = false;
     if (isBlocking && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
       for (const [prevId, meta] of prevOpenIds.entries()) {
         if (directIds.has(prevId)) continue;
-        const pathsCompat = !pathNorm || pathNorm === "?" || !meta.pathNorm || meta.pathNorm === "?" || pathNorm === meta.pathNorm;
+        const pathsCompat = pathExact && meta.pathExact ? pathExact === meta.pathExact : (!pathNorm || pathNorm === "?" || !meta.pathNorm || meta.pathNorm === "?" || pathNorm === meta.pathNorm);
         if (titleNorm.length >= 8 && meta.titleNorm === titleNorm && pathsCompat) { rootCauseId = prevId; matchedPrevByTitle = true; break; }
       }
     }
@@ -400,7 +406,7 @@ function mapLogFindingsForRound(
       : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed");
     const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
 
-    const fallbackRef = typeof raw.path === "string" && raw.path.trim() ? `${raw.path.trim()}:${raw.line ?? ""}` : rootCauseId;
+    const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
     const evRes = mapFindingEvidence(raw.evidence, evalHead, roundNumber, fallbackRef);
     if (!evRes.ok) return evRes;
 
@@ -412,7 +418,7 @@ function mapLogFindingsForRound(
       const mergedAliases = [...new Set([...(prev?.aliases ?? []), ...allAliases])];
       nextOpen.set(rootCauseId, {
         severity: maxSev, ref: prev?.ref ?? fallbackRef, titleNorm: titleNorm || prev?.titleNorm || "",
-        pathNorm: pathNorm || prev?.pathNorm || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
+        pathNorm: pathNorm || prev?.pathNorm || "", pathExact: pathExact || prev?.pathExact || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
         rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, defectFingerprint: prev?.defectFingerprint ?? fp,
         replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom,
       });
@@ -439,8 +445,8 @@ function mapLogFindingsForRound(
     for (const [rcId, prevInfo] of prevOpenIds.entries()) {
       if (seenIds.has(rcId) || prevInfo.aliases.some((a) => seenIds.has(a))) continue;
       if (allowedImplicitFiles !== null) {
-        const normPath = prevInfo.pathNorm.replace(/^\.\//, "");
-        if (!normPath || normPath === "?" || !allowedImplicitFiles.has(normPath)) continue;
+        const exact = prevInfo.pathExact;
+        if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
       mapped.push({
         finding_id: `r${roundNumber}-closed-${rcId}`,
@@ -650,7 +656,7 @@ function buildAuthoritativeSnapshots(
       if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
       if (dup.isScoped) base.isScoped = true;
       if (dup.rangeBase && !base.rangeBase) base.rangeBase = dup.rangeBase;
-      if (dup.reviewScope === "diff-plus-blocking") base.reviewScope = "diff-plus-blocking";
+      if (dup.reviewScope === "diff-plus-blocking" || (dup.reviewScope === "frozen" && base.reviewScope !== "diff-plus-blocking")) base.reviewScope = dup.reviewScope;
     }
     return base;
   });
@@ -685,10 +691,13 @@ function buildAuthoritativeSnapshots(
     if (i > 0 && !gitIsAncestor(cwd, prevHead, evalHead, env)) return { ok: false, reason: "non_monotonic_git_ancestry" };
     const roundNumber = i + 1;
     const treeChanged = i > 0 && evalTree !== prevTree && evalHead !== prevHead;
-    const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "diff-plus-blocking");
-    const allowedImplicitFiles = needsRangeFiles
-      ? (gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, env) ?? new Set<string>())
-      : null;
+    const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "frozen" || row.reviewScope === "diff-plus-blocking");
+    let allowedImplicitFiles: Set<string> | null = null;
+    if (needsRangeFiles) {
+      const diffFiles = gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, prevHead, env);
+      if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
+      allowedImplicitFiles = diffFiles ?? new Set<string>();
+    }
     const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles);
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const recStartMs = Date.parse(rec.started_at);

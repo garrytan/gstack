@@ -3974,6 +3974,141 @@ EOF`);
     fs.rmSync(bState, { recursive: true, force: true });
     expect(r1.head).toBeTruthy();
   }, 60_000);
+
+  test("strict range_base validation (no git option injection or empty-tree bypass), fingerprint-only frozen closure, voice channel identity & digest pinning, active Round 3 mid-flight transient stop recovery, Round 3 voices guard parity, and critical tier floor", () => {
+    const tA = new Date(Date.now() - 120_000).toISOString();
+    const tB = new Date(Date.now() - 60_000).toISOString();
+
+    // 1. range_base option injection (--output=...) and empty-tree SHA fail closed without writing files
+    const fxInj = makeLiveRepo("feat/range-base-injection");
+    fxInj.commitFile("fixed.ts", "export const a = 1;\n", "add fixed");
+    const inj1 = fxInj.commitFile("untouched.ts", "export const u = 1;\n", "add untouched");
+    const inj2 = fxInj.commitFile("fixed.ts", "export const a = 2;\n", "edit fixed");
+    const canaryFile = path.join(fxInj.stateRoot, "injected-canary.txt");
+    fxInj.appendReviewRow(mkVerifiedReviewRow({
+      pass: 1, head: inj1.head, tree: inj1.tree, ts: tA, status: "issues_found",
+      findings: [
+        { fingerprint: "fixed.ts:1:security", severity: "CRITICAL", action: "open", evidence: { reproducer_type: "test_case", reference: "fixed.ts:1", revision_sha: inj1.head } } as any,
+        { fingerprint: "untouched.ts:1:security", severity: "CRITICAL", action: "open", evidence: { reproducer_type: "test_case", reference: "untouched.ts:1", revision_sha: inj1.head } } as any,
+      ],
+    }));
+    fxInj.appendReviewRow({
+      ...mkVerifiedReviewRow({ pass: 2, head: inj2.head, tree: inj2.tree, ts: tB, status: "clean", findings: [] }),
+      converged: true,
+      range_base: `--output=${canaryFile}`,
+      review_scope: "frozen",
+    });
+    fs.mkdirSync(path.dirname(fxInj.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxInj.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxInj.branch, slug: fxInj.slug, updated_at: tB,
+      rounds: [
+        { id: "inj-1", pass_id: "p1", round_kind: "full", source: "dispatch", head: inj1.head, tree: inj1.tree, started_at: tA, completed_at: tA, status: "issues_found", blocking_open: ["fixed.ts:1:security", "untouched.ts:1:security"], evidence_paths: [] },
+        { id: "inj-2", pass_id: "p2", round_kind: "full", source: "dispatch", head: inj2.head, tree: inj2.tree, started_at: tB, completed_at: tB, status: "clean", blocking_open: [], evidence_paths: [] },
+      ], stops: [],
+    }, null, 2) + "\n");
+    const derInj = deriveAuthoritativeConvergenceInput(fxInj.repoDir, fxInj.env, {
+      summary: branchRounds.readBranchRoundSummary(fxInj.repoDir, fxInj.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxInj.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(derInj.ok).toBe(false);
+    expect(derInj.reason).toBe("invalid_range_base");
+    expect(fs.existsSync(canaryFile)).toBe(false);
+
+    // Empty tree SHA as range_base also fails closed as invalid_range_base
+    const logFile = branchRounds.readBranchRoundSummary(fxInj.repoDir, fxInj.env, { base: "main" })!.review_log;
+    fs.writeFileSync(logFile, fs.readFileSync(logFile, "utf8").replace(`--output=${canaryFile}`, "4b825dc642cb6eb9a060e54bf8d69288fbee4904"));
+    const derEmptyTree = deriveAuthoritativeConvergenceInput(fxInj.repoDir, fxInj.env, {
+      summary: branchRounds.readBranchRoundSummary(fxInj.repoDir, fxInj.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxInj.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(derEmptyTree.ok).toBe(false);
+    expect(derEmptyTree.reason).toBe("invalid_range_base");
+
+    // 2. Canonical fingerprint-only Step 9.4 findings under frozen scope (with or without range_base) close fixed.ts and hold untouched.ts open
+    const fxFp = makeLiveRepo("feat/fingerprint-frozen");
+    fxFp.commitFile("fixed.ts", "export const a = 1;\n", "add fixed");
+    const fp1 = fxFp.commitFile("untouched.ts", "export const u = 1;\n", "add untouched");
+    const fp2 = fxFp.commitFile("fixed.ts", "export const a = 2;\n", "edit fixed");
+    fxFp.appendReviewRow(mkVerifiedReviewRow({
+      pass: 1, head: fp1.head, tree: fp1.tree, ts: tA, status: "issues_found",
+      findings: [
+        { fingerprint: "fixed.ts:1:security", severity: "CRITICAL", action: "open", evidence: { reproducer_type: "test_case", reference: "fixed.ts:1", revision_sha: fp1.head } } as any,
+        { fingerprint: "untouched.ts:1:security", severity: "CRITICAL", action: "open", evidence: { reproducer_type: "test_case", reference: "untouched.ts:1", revision_sha: fp1.head } } as any,
+      ],
+    }));
+    fxFp.appendReviewRow({
+      ...mkVerifiedReviewRow({ pass: 2, head: fp2.head, tree: fp2.tree, ts: tB, status: "clean", findings: [] }),
+      converged: true,
+      review_scope: "frozen",
+    });
+    fs.mkdirSync(path.dirname(fxFp.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxFp.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxFp.branch, slug: fxFp.slug, updated_at: tB,
+      rounds: [
+        { id: "fp-1", pass_id: "p1", round_kind: "full", source: "dispatch", head: fp1.head, tree: fp1.tree, started_at: tA, completed_at: tA, status: "issues_found", blocking_open: ["fixed.ts:1:security", "untouched.ts:1:security"], evidence_paths: [] },
+        { id: "fp-2", pass_id: "p2", round_kind: "full", source: "dispatch", head: fp2.head, tree: fp2.tree, started_at: tB, completed_at: tB, status: "clean", blocking_open: [], evidence_paths: [] },
+      ], stops: [],
+    }, null, 2) + "\n");
+    const derFp = deriveAuthoritativeConvergenceInput(fxFp.repoDir, fxFp.env, {
+      summary: branchRounds.readBranchRoundSummary(fxFp.repoDir, fxFp.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxFp.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(derFp.ok).toBe(true);
+    expect(derFp.input!.rounds[1]!.findings.some((f) => f.root_cause_id === "fixed.ts:1:security" && f.status === "verified_closed")).toBe(true);
+    expect(derFp.input!.rounds[1]!.findings.some((f) => f.root_cause_id === "untouched.ts:1:security")).toBe(false);
+
+    // 3. Native in-host adversarial-review CANNOT supersede outside codex unavailable voice row
+    const fxVCh = make12To3Fixture("feat/voice-channel-split");
+    fxVCh.fx.appendReviewRow({ skill: "adversarial-review", via: "ship", pass: 2, source: "codex", commit_full: fxVCh.h2, tree: fxVCh.t2, status: "unavailable", findings: [], timestamp: tA });
+    fxVCh.fx.appendReviewRow({ skill: "adversarial-review", via: "ship", pass: 2, source: "in-host", outside_status: "unavailable", commit_full: fxVCh.h2, tree: fxVCh.t2, status: "clean", findings: [], timestamp: tB });
+    const gateVCh = evaluateLiveConvergenceGate(fxVCh.fx.repoDir, fxVCh.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxVCh.fx.repoDir, fxVCh.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxVCh.fx.ledgerPath(), "utf8")),
+    });
+    expect(gateVCh.allowed).toBe(false);
+    expect(gateVCh.stopReasons).toContain("unavailable_authoritative_voice_row");
+
+    // 4. Round 3 gate-class plan nextStep=voices with blockingOpen blocks across rollback, fixed2, dirty tree, and cost ceiling
+    const fxR3V = make12To3Fixture("feat/r3-voices-guard");
+    const ledR3V = JSON.parse(fs.readFileSync(fxR3V.fx.ledgerPath(), "utf8"));
+    ledR3V.rounds.push({ id: "r3-step9", pass_id: "p3", round_kind: "full", source: "dispatch", head: fxR3V.h3, tree: fxR3V.t3, wtree: fxR3V.t3, started_at: tB, completed_at: tB, status: "issues_found", convergence_mode: true, convergence_round: 3, blocking_open: ["b1"], evidence_paths: [] });
+    fs.writeFileSync(fxR3V.fx.ledgerPath(), JSON.stringify(ledR3V, null, 2) + "\n");
+    const sumR3V = branchRounds.readBranchRoundSummary(fxR3V.fx.repoDir, fxR3V.fx.env, { base: "main" })!;
+    for (const badEnv of [
+      { ...fxR3V.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" },
+      { ...fxR3V.fx.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" },
+      { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160" },
+    ]) {
+      const r = branchRounds.evaluateDispatchGate(fxR3V.fx.repoDir, badEnv, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 3, last: "full", summary: sumR3V });
+      expect(r?.allowed).toBe(false);
+    }
+
+    // 5. Mid-flight transient stop (stop.at > started_at) does not block render on active convergence Round 3
+    const fxMid = make12To3Fixture("feat/midflight-transient-stop");
+    const ledMid = JSON.parse(fs.readFileSync(fxMid.fx.ledgerPath(), "utf8"));
+    const mfMid = path.join(fxMid.fx.stateRoot, "r3-mid");
+    fs.mkdirSync(mfMid, { recursive: true });
+    fs.writeFileSync(path.join(mfMid, "pass-manifest.json"), JSON.stringify({ pass: "p3", out: mfMid, bound_head: fxMid.h3, bound_tree: fxMid.t3, convergence_mode: true, convergence_round: 3, readers: ["specialist"] }));
+    ledMid.rounds.push({ id: "r3-mid", pass_id: "p3", round_kind: "full", source: "dispatch", head: fxMid.h3, tree: fxMid.t3, wtree: fxMid.t3, out: mfMid, started_at: new Date(Date.now() - 20_000).toISOString(), status: "in_progress", convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [] });
+    ledMid.stops.push({ at: new Date(Date.now() - 5_000).toISOString(), head: fxMid.h3, tree: fxMid.t3, rounds: 3, cap: 2, reason: "working tree changed during active convergence round", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" });
+    fs.writeFileSync(fxMid.fx.ledgerPath(), JSON.stringify(ledMid, null, 2) + "\n");
+    const midRender = branchRounds.evaluateDispatchGate(fxMid.fx.repoDir, fxMid.fx.env, { kind: "render", out: mfMid, role: "specialist" });
+    expect(midRender?.allowed).toBe(true);
+    expect(midRender?.mode).toBe("resume");
+
+    // 6. Critical tier floor after mapSeverity, findings_sha256 tamper rejection, status=passed empty rows, and persisted fixed2 non-transient
+    expect(resolveFindingBlockingAndSeverity({ severity: "high", severity_tier: "critical", blocking: false })).toEqual({ isBlocking: true, severity: "critical" });
+    expect(resolveAuthoritativeRowFindings({ status: "passed", findings: [] }, fxInj.stateRoot, fxInj.repoDir).ok).toBe(true);
+    const tmpF = path.join(fxInj.stateRoot, "tamper.jsonl");
+    fs.writeFileSync(tmpF, JSON.stringify({ id: "f1", severity: "CRITICAL", path: "a.ts", line: 1, action: "open" }) + "\n");
+    const badDig = resolveAuthoritativeRowFindings({ status: "issues_found", status_source: "derived", findings_file: tmpF, findings_sha256: "0".repeat(64) }, fxInj.stateRoot, fxInj.repoDir);
+    expect(badDig.ok).toBe(false);
+    if (!badDig.ok) expect(badDig.reason).toBe("findings_file_digest_mismatch");
+    expect(branchRounds.recordDispatchedRound).toBeFunction();
+  }, 60_000);
 });
 
 

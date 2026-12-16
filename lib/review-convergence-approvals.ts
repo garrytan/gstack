@@ -1,14 +1,5 @@
-/**
- * Authoritative Captain R4 approval-mirror verification for convergence-based review continuation.
- *
- * Reads the union of local approval ledgers (both branch-keyed gstack-approvals stores and
- * flat approvals/ledger.jsonl), explicit GSTACK_APPROVALS_DIR, single captain-* mirror, and
- * project-user-* mirrors under Capy Drive. Fails closed on symlinked, non-directory, escaping,
- * oversized (> 8 MiB), unreadable, or malformed/torn mirror ledgers, enforces strict
- * schema_version: 1 parsing, rejects self-actors and agent-paraphrased words_by, rejects
- * future-dated timestamps past FUTURE_CLOCK_SKEW_MS, and applies transitive numeric UTC sorting
- * (rejection/revocation wins ties).
- */
+/** Authoritative approval-mirror, findings resolution, and voice-row reconciliation helpers. */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -491,15 +482,14 @@ export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>)
   const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
   const rawLow = rawTrim.toLowerCase();
   const isExplicitP0 = rawLow === "p0" || (rawLow === "critical" && rawTrim !== "CRITICAL");
-  const isRawCrit = isExplicitP0 || rawLow === "critical";
   if (isExplicitP0) return { isBlocking: true, severity: "critical" };
   const mapped = mapSeverity(item.severity, item.severity_tier);
+  if (mapped === "critical") return { isBlocking: true, severity: "critical" };
+  const isRawCrit = rawLow === "critical";
   const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
   const explicitBlocking = item.blocking === true || hasGate || isRawCrit;
   const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory");
-  const severity: Severity | null = isRawCrit && mapped === "advisory"
-    ? "high"
-    : (isBlocking && mapped === "advisory" ? "medium" : mapped);
+  const severity: Severity | null = isRawCrit && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
   return { isBlocking, severity };
 }
 
@@ -510,6 +500,7 @@ export interface ReconcileRoundLike {
 export interface ReconcileVoiceLike {
   skill: string; idx: number; pass: number | null; head: string; tree: string;
   bindingState: string | null; startWtree: string | null; endWtree: string | null;
+  source?: string | null; phase?: string | null; outsideProvider?: string | null; outsideStatus?: string | null; completed?: boolean | null;
   scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings?: Array<Record<string, unknown>>;
 }
 
@@ -527,11 +518,18 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     if (v.head && r.head && r.bindingState !== "changed") return v.head === r.head;
     return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
   };
+  const isOutsideVoice = (v: ReconcileVoiceLike) => v.skill === "codex-review" || v.source === "codex" || v.source === "outside" || v.source === "host-subagent" || v.source === "outside-voice" || Boolean(v.outsideProvider);
+  const sameChannel = (uv: ReconcileVoiceLike, v: ReconcileVoiceLike) => {
+    if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured" || v.outsideStatus === "unavailable") return false;
+    if (isOutsideVoice(uv) !== isOutsideVoice(v)) return false;
+    if (!isOutsideVoice(uv) && uv.source && v.source && uv.source !== v.source) return false;
+    return !(uv.phase && v.phase && uv.phase !== v.phase);
+  };
   for (const uv of unavailableVoices) {
     const uvFixHits = shipRounds.map((r, i) => ({ r, i })).filter(({ r, i }) => !r.readOnly && matchesRound(r, i, uv, true));
     if (uvFixHits.length === 0 && shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, uv, false))) continue;
     const uvTree = evalTreeOf(uv, true);
-    const superseded = voiceRows.some((v) => v.idx > uv.idx && v.skill === uv.skill && ((uvTree && evalTreeOf(v, true) === uvTree) || uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true))));
+    const superseded = voiceRows.some((v) => v.idx > uv.idx && sameChannel(uv, v) && ((uvTree && evalTreeOf(v, true) === uvTree) || uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true))));
     if (!superseded) return { ok: false, reason: "unavailable_authoritative_voice_row" };
   }
   for (const v of voiceRows) {
@@ -659,8 +657,13 @@ export function resolveAuthoritativeRowFindings(
       });
       if (!okReal) return { ok: false, reason: "findings_file_escapes_roots" };
     } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    let text = "";
-    try { text = fs.readFileSync(filePath, "utf8"); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    let rawBuf: Buffer;
+    try { rawBuf = fs.readFileSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    if (typeof row.findings_sha256 === "string" && row.findings_sha256.trim()) {
+      const actualSha = createHash("sha256").update(rawBuf).digest("hex");
+      if (actualSha !== row.findings_sha256.trim().toLowerCase()) return { ok: false, reason: "findings_file_digest_mismatch" };
+    }
+    const text = rawBuf.toString("utf8");
     const rows: Array<Record<string, unknown>> = [];
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
@@ -685,7 +688,7 @@ export function resolveAuthoritativeRowFindings(
     || Number(row.findings_total ?? 0) > 0
     || Number(row.informational ?? 0) > 0
     || Number(row.blocking_count ?? 0) > 0
-    || row.status !== "clean";
+    || (typeof row.status !== "string" || !["clean", "passed"].includes(row.status.trim().toLowerCase()));
   if (claimedOpen) return { ok: false, reason: "review_row_missing_findings_payload" };
   return { ok: true, findings: [] };
 }
