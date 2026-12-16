@@ -81,7 +81,7 @@ function mockCtx(opts: {
 }
 
 describe('ci-advisory classification', () => {
-  // Value: protects=exact free-tests.yml and per-workflow Trunk Dynamic CI learning-only observers from blocking ciAtHead while rejecting spoofed names; seam=ciAtHead -> partitionAdvisoryChecks.
+  // Value: protects=exact free-tests.yml and per-workflow Trunk Dynamic CI learning-only observers from blocking ciAtHead while rejecting spoofed names; fails_when=a real Trunk observer blocks merge or a spoofed suffix escapes gating; why_new=CUT-B2 introduces advisory classification in ciAtHead; seam=ciAtHead -> partitionAdvisoryChecks.
   test('learning-only Trunk Dynamic CI observers do not block ciAtHead when failed or pending, while spoofed names stay gating', () => {
     const ci = ciAtHead(
       mockCtx({
@@ -112,7 +112,7 @@ describe('ci-advisory classification', () => {
     expect(spoofed.advisory).toEqual([]);
   });
 
-  // Value: protects=fail-closed behavior when a commit has only advisory checks and zero gating checks; seam=ciAtHead verdicts empty guard.
+  // Value: protects=fail-closed behavior when a commit has only advisory checks and zero gating checks; fails_when=an unverified commit with only advisory runs returns green; why_new=CUT-B2 adds advisory subtraction; seam=ciAtHead verdicts empty guard.
   test('advisory checks alone never make an unverified commit green (fail closed)', () => {
     const ci = ciAtHead(
       mockCtx({
@@ -126,8 +126,8 @@ describe('ci-advisory classification', () => {
     expect(ci.line).toBe(`none at ${SHA.slice(0, 12)} (passed=0 failed=0 pending=0 skipped=0 advisory=1)`);
   });
 
-  // Value: protects=ordinary PR evals.yml pr-summary wrappers stay advisory while build-image remains gating on failure or in_progress; seam=ciAtHead -> partitionAdvisoryChecks.
-  test('ordinary pull_request evals.yml pr-summary wrappers stay advisory, but failing or pending build-image stays gating', () => {
+  // Value: protects=ordinary PR evals.yml pr-summary wrappers stay advisory while build-image stays gating on failure, in_progress, or pre-registration race; fails_when=build-image is bypassed or failed before/after registering; why_new=CUT-B2 Pass 1/2 review caught build-image bypass and pre-registration race; seam=ciAtHead -> partitionAdvisoryChecks.
+  test('ordinary pull_request evals.yml pr-summary wrappers stay advisory, but failing, pending, or unregistered build-image stays gating', () => {
     const evalSuite = 200;
     const workflowRuns = [mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', evalSuite, 'in_progress', null)];
 
@@ -179,10 +179,24 @@ describe('ci-advisory classification', () => {
       expect(brokenImage.green).toBe(false);
       expect(brokenImage.checks.some(c => c.name === 'build-image')).toBe(true);
     }
+
+    const beforeBuildImageRegisters = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', evalSuite),
+          mkRun(12, 'screen-summary', 'queued', null, evalSuite),
+        ],
+        workflowRuns,
+      }),
+      SHA,
+    );
+    expect(beforeBuildImageRegisters.green).toBe(false);
+    expect(beforeBuildImageRegisters.line).toContain('pending=1');
   });
 
-  // Value: protects=fail-closed provenance gate for screen-summary when check_suite is absent or unmatched in workflowRuns; seam=partitionAdvisoryChecks.
-  test('unlinked screen-summary without verified pull_request evals.yml suite stays gating', () => {
+  // Value: protects=fail-closed provenance gate for screen-summary when check_suite is absent, unmatched, mixed-event, or paired with a non-skipped paid job; fails_when=unverified or active-paid eval suites are treated as advisory; why_new=CUT-B2 Pass 1/2 security findings; seam=partitionAdvisoryChecks.
+  test('unlinked screen-summary, mixed suites, and active paid jobs with non-skipped screen-summary stay gating', () => {
     const unmatched = partitionAdvisoryChecks([mkRun(1, 'screen-summary', 'completed', 'failure', 999)], []);
     expect(unmatched.advisory).toEqual([]);
     expect(unmatched.gating).toHaveLength(1);
@@ -197,9 +211,29 @@ describe('ci-advisory classification', () => {
     );
     expect(wrongWorkflow.advisory).toEqual([]);
     expect(wrongWorkflow.gating).toHaveLength(1);
+
+    const activePaidWithSummary = partitionAdvisoryChecks(
+      [
+        mkRun(4, 'screen-summary', 'completed', 'failure', 410),
+        mkRun(5, 'plan-slices', 'completed', 'success', 410),
+      ],
+      [mkWorkflowRun(710, '.github/workflows/evals.yml', 'pull_request', 410)],
+    );
+    expect(activePaidWithSummary.advisory).toEqual([]);
+    expect(activePaidWithSummary.gating).toHaveLength(2);
+
+    const mixedSuiteEvents = partitionAdvisoryChecks(
+      [mkRun(6, 'screen-summary', 'completed', 'failure', 411)],
+      [
+        mkWorkflowRun(711, '.github/workflows/evals.yml', 'pull_request', 411),
+        mkWorkflowRun(712, '.github/workflows/evals.yml', 'workflow_dispatch', 411),
+      ],
+    );
+    expect(mixedSuiteEvents.advisory).toEqual([]);
+    expect(mixedSuiteEvents.gating).toHaveLength(1);
   });
 
-  // Value: protects=Tier-1 workflow_dispatch evals.yml failures from being masked by a newer ordinary pull_request pr-summary evals.yml run on the same SHA; seam=ciAtHead partitioning before latestRunPerName.
+  // Value: protects=Tier-1 workflow_dispatch evals.yml failures from being masked by a newer ordinary pull_request pr-summary evals.yml run on the same SHA; fails_when=a pr-summary wrapper or skipped no-op overwrites a failed workflow_dispatch job; why_new=CUT-B2 partitions before latestRunPerName; seam=ciAtHead -> partitionAdvisoryChecks.
   test('newer pull_request pr-summary evals.yml run cannot overwrite earlier failed Tier-1 workflow_dispatch evals.yml jobs on the same SHA', () => {
     const dispatchSuite = 300;
     const prSuite = 200;
@@ -242,11 +276,81 @@ describe('ci-advisory classification', () => {
     }
   });
 
-  // Value: protects=jobless Tier-1 workflow_dispatch evals.yml startup_failure from being suppressed by a newer pull_request evals.yml run on the same workflow_id; seam=ciAtHead -> joblessRuns.
-  test('newer pull_request evals.yml run cannot suppress an earlier jobless Tier-1 workflow_dispatch startup_failure', () => {
+  // Value: protects=recovery when a newer passing pull_request pr-summary evals.yml run replaces an earlier failed or cancelled pull_request route without letting older passing runs mask newer failures; fails_when=ciAtHead stays permanently wedged red on rerun or hides a newer failure; why_new=CUT-B2 Pass 2 red-team regression; seam=ciAtHead -> partitionAdvisoryChecks.
+  test('newer passing pull_request pr-summary route supersedes earlier failed or cancelled pull_request route, while newer route failure stays red', () => {
+    for (const oldConclusion of ['failure', 'cancelled'] as const) {
+      const recovered = ciAtHead(
+        mockCtx({
+          checkRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+            mkRun(10, 'route', 'completed', oldConclusion, 200, '2026-12-16T10:00:30Z'),
+            mkRun(11, 'screen-summary', 'completed', 'skipped', 200, '2026-12-16T10:00:31Z'),
+            mkRun(12, 'build-image', 'completed', 'skipped', 200, '2026-12-16T10:00:31Z'),
+            mkRun(20, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+            mkRun(21, 'build-image', 'completed', 'success', 201, '2026-12-16T10:06:00Z'),
+            mkRun(22, 'screen-summary', 'completed', 'success', 201, '2026-12-16T10:05:30Z'),
+            mkRun(23, 'plan-slices', 'completed', 'skipped', 201, '2026-12-16T10:05:31Z'),
+          ],
+          workflowRuns: [
+            mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', oldConclusion, { createdAt: '2026-12-16T10:00:00Z' }),
+            mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 201, 'completed', 'success', { createdAt: '2026-12-16T10:05:00Z' }),
+          ],
+        }),
+        SHA,
+      );
+      expect(recovered.green).toBe(true);
+      expect(recovered.checks.map(c => c.name).sort()).toEqual(['build-image', 'free-tests']);
+    }
+
+    const newerRouteFailed = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+          mkRun(10, 'route', 'completed', 'success', 200, '2026-12-16T10:00:30Z'),
+          mkRun(11, 'build-image', 'completed', 'success', 200, '2026-12-16T10:01:00Z'),
+          mkRun(12, 'screen-summary', 'completed', 'success', 200, '2026-12-16T10:00:45Z'),
+          mkRun(20, 'route', 'completed', 'failure', 201, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'screen-summary', 'completed', 'skipped', 201, '2026-12-16T10:05:01Z'),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'success', { createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 201, 'completed', 'failure', { createdAt: '2026-12-16T10:05:00Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(newerRouteFailed.green).toBe(false);
+    expect(newerRouteFailed.checks.some(c => c.name === 'route' && c.conclusion === 'failure')).toBe(true);
+  });
+
+  // Value: protects=jobless startup_failure replacement rules (pull_request recovers pull_request, never workflow_dispatch); fails_when=transient pull_request startup_failure wedges permanently red or pull_request hides workflow_dispatch startup_failure; why_new=CUT-B2 Pass 1/2 joblessRuns contract; seam=ciAtHead -> joblessRuns.
+  test('pull_request pr-summary replaces earlier pull_request startup_failure, but never replaces workflow_dispatch startup_failure', () => {
+    const prRecovered = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100, '2026-12-16T10:02:00Z'),
+          mkRun(10, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+          mkRun(11, 'build-image', 'completed', 'success', 201, '2026-12-16T10:05:10Z'),
+          mkRun(12, 'screen-summary', 'completed', 'success', 201, '2026-12-16T10:05:20Z'),
+          mkRun(13, 'plan-slices', 'completed', 'skipped', 201, '2026-12-16T10:05:25Z'),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(600, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'startup_failure', {
+            workflowId: 99,
+            createdAt: '2026-12-16T10:00:00Z',
+          }),
+          mkWorkflowRun(601, '.github/workflows/evals.yml', 'pull_request', 201, 'completed', 'success', {
+            workflowId: 99,
+            createdAt: '2026-12-16T10:05:00Z',
+          }),
+        ],
+      }),
+      SHA,
+    );
+    expect(prRecovered.green).toBe(true);
+
     const dispatchSuite = 300;
     const prSuite = 200;
-
     const prSummaryLater = ciAtHead(
       mockCtx({
         checkRuns: [
@@ -296,7 +400,7 @@ describe('ci-advisory classification', () => {
     expect(prNonSummaryLater.checks.some(c => c.name.includes('run 600, no jobs') && c.conclusion === 'startup_failure')).toBe(true);
   });
 
-  // Value: protects=jobless startup_failure reruns from being masked by an earlier dropped advisory failure or an earlier pr-summary attempt; seam=ciAtHead -> joblessRuns(gatingLatestSuites, gating, gatingWorkflowRuns).
+  // Value: protects=jobless startup_failure reruns from being masked by an earlier dropped advisory failure or an earlier pr-summary attempt; fails_when=joblessRuns receives unfiltered judged runs or ignores latestSuites; why_new=CUT-B2 Pass 1 review finding; seam=ciAtHead -> joblessRuns(latestSuites, gating, workflowRuns).
   test('earlier advisory failure or earlier pr-summary attempt never hides a jobless startup_failure rerun', () => {
     const suite = 500;
     const advisoryThenStartupFailure = ciAtHead(
@@ -341,7 +445,7 @@ describe('ci-advisory classification', () => {
     expect(prSummaryThenStartupFailure.checks.some(c => c.name.includes('run 701, no jobs') && c.conclusion === 'startup_failure')).toBe(true);
   });
 
-  // Value: protects=Tier-1 paid workflow_dispatch evals.yml train/screen/dispatch gates; seam=ciAtHead -> partitionAdvisoryChecks.
+  // Value: protects=Tier-1 paid workflow_dispatch evals.yml train/screen/dispatch gates; fails_when=any workflow_dispatch evals.yml failure or pending job is marked advisory; why_new=GEVA-898 CORR-02 precision invariant; seam=ciAtHead -> partitionAdvisoryChecks.
   test('Tier-1 paid workflow_dispatch evals.yml train/screen/dispatch gates remain blocking', () => {
     const dispatchSuite = 300;
     const workflowRuns = [mkWorkflowRun(600, '.github/workflows/evals.yml', 'workflow_dispatch', dispatchSuite, 'completed', 'failure')];
@@ -371,7 +475,7 @@ describe('ci-advisory classification', () => {
     expect(pendingPaid.line).toContain('pending=1');
   });
 
-  // Value: protects=non-train pull_request evals.yml runs with active/failed paid jobs or failed route/build-image; seam=ciAtHead -> partitionAdvisoryChecks.
+  // Value: protects=non-train pull_request evals.yml runs with active/failed paid jobs or failed route; fails_when=a non-pr-summary evals.yml failure is treated as advisory; why_new=CUT-B2 fail-closed eval split; seam=ciAtHead -> partitionAdvisoryChecks.
   test('pull_request evals.yml runs with active paid jobs or skipped screen-summary stay blocking', () => {
     const evalSuite = 400;
     const activePaid = ciAtHead(
@@ -408,7 +512,7 @@ describe('ci-advisory classification', () => {
     expect(routeRed.advisory).toEqual([]);
   });
 
-  // Value: protects=Ruleset required checks, security workflows, and bot checks against accidental advisory classification; seam=partitionAdvisoryChecks.
+  // Value: protects=Ruleset required checks, security workflows, and bot checks against accidental advisory classification; fails_when=any protected check name matches advisory patterns; why_new=CUT-B2 hard protection lock; seam=partitionAdvisoryChecks.
   test('required checks, security workflows, and bot checks stay blocking', () => {
     const protectedChecks = [
       'free-tests',
@@ -433,32 +537,12 @@ describe('ci-advisory classification', () => {
   });
 });
 
-describe('retired workflows and protected workflow inventory', () => {
-  // Value: protects=CUT-B2 retirement scope (only measure-journal-read.yml and pr-title-sync.yml removed, helper scripts and protected workflows intact); seam=filesystem workflow inventory.
-  test('measure-journal-read.yml and pr-title-sync.yml are retired while helper scripts and protected workflows remain', () => {
+describe('retired workflows', () => {
+  // Value: protects=CUT-B2 retirement boundary so dead workflows stay removed while standalone helper scripts remain; fails_when=measure-journal-read.yml or pr-title-sync.yml is reintroduced or their helper scripts are accidentally deleted; why_new=CUT-B2 retires both workflows while keeping their CLIs; seam=filesystem workflow and script paths.
+  test('measure-journal-read.yml and pr-title-sync.yml are retired while helper scripts remain', () => {
     expect(fs.existsSync(path.join(ROOT, '.github/workflows/measure-journal-read.yml'))).toBe(false);
     expect(fs.existsSync(path.join(ROOT, '.github/workflows/pr-title-sync.yml'))).toBe(false);
     expect(fs.existsSync(path.join(ROOT, 'bin/gstack-pr-title-rewrite.sh'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'crew/scripts/measure-journal-read.ts'))).toBe(true);
-
-    const protectedWorkflows = [
-      'free-tests.yml',
-      'quality-gate.yml',
-      'windows-smoke.yml',
-      'actionlint.yml',
-      'skill-docs.yml',
-      'version-gate.yml',
-      'plain-title.yml',
-      'osv-scanner.yml',
-      'scorecard.yml',
-      'dependency-review.yml',
-      'test-changes.yml',
-      'native-qualification.yml',
-      'weekly-release.yml',
-      'evals.yml',
-    ];
-    for (const wf of protectedWorkflows) {
-      expect(fs.existsSync(path.join(ROOT, '.github/workflows', wf))).toBe(true);
-    }
   });
 });

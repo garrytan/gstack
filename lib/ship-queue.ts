@@ -238,15 +238,13 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   const latestSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
   const latestIds = new Set(latest.items.map(r => String(r.id ?? '')).filter(Boolean));
   const candidates = [...latest.items, ...all.items.filter(r => suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id && !latestIds.has(String(r.id)))];
-  const { gating: gatingCandidates, advisory: advisoryEntries, ordinaryPrEvalSuites } = partitionAdvisoryChecks(candidates, workflowRuns.items, latestSuites);
+  const { gating: gatingCandidates, advisory: advisoryEntries } = partitionAdvisoryChecks(candidates, workflowRuns.items, latestSuites);
   const gating = latestRunPerName(gatingCandidates);
   const latestAdvisoryRuns = new Set(latestRunPerName(advisoryEntries.map(e => e.run)));
   const advisory = advisoryEntries.filter(e => latestAdvisoryRuns.has(e.run)).map(e => e.check);
-  const gatingLatestSuites = new Set([...latestSuites].filter(s => !ordinaryPrEvalSuites.has(s)));
-  const gatingWorkflowRuns = workflowRuns.items.filter(w => !ordinaryPrEvalSuites.has(String(w.check_suite_id ?? '')));
   const checks = [
     ...gating.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
-    ...joblessRuns(gatingLatestSuites, gating, gatingWorkflowRuns),
+    ...joblessRuns(latestSuites, gating, workflowRuns.items),
   ];
   const verdicts = [
     ...checks.map(c => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed'),
