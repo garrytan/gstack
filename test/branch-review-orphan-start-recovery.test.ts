@@ -1003,4 +1003,351 @@ describe.skipIf(process.platform === 'win32')('0-reader orphan-start recovery an
     expect(vSum.evidence.valid).toBe(false);
     expect(vSum.records.find(r => r.id === 'step9-unlogged')?.status).toBe('in_progress');
   }, 90_000);
+
+  test('13. Docs-class authority (ruled rounds, owner-ruled edit:<path>, prior stop/receipt/code transitions, and isVoiceEligibleDispatch manifest branches)', () => {
+    // 13a: Docs-only voices_only AND REVIEW_CLASS: docs primary dispatches with owner-ruled CRITICAL certify evidence.valid=true
+    for (const mode of ['voices_only', 'docs_primary'] as const) {
+      const f = makeFixture(`feat/docs-ruled-${mode}`);
+      const d1 = f.commitFile('docs/guide.md', '# Guide v1\n', 'docs1');
+      const loc = branchRoundsPath(f.repo, f.env, f.branch);
+      const outDir = path.join(f.state, `docs-out-${mode}`);
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+        v: 1, pass: 'p1', base: 'main', out: outDir,
+        ...(mode === 'voices_only' ? { voices_only: true } : {}),
+        plan_lines: ['REVIEW_CLASS: docs runtime_lines=0'],
+        readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+      }));
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      fs.writeFileSync(loc.file, JSON.stringify({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: new Date().toISOString(),
+        rounds: [{
+          id: 'd1', round_kind: 'full', source: 'dispatch', ...(mode === 'voices_only' ? { voices_only: true } : {}),
+          pass_id: 'p1', out: outDir, head: d1.head, tree: d1.tree, wtree: d1.tree,
+          started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z',
+          status: 'issues_found', blocking_open: ['docs/guide.md:1:citation'], ruled_certifiable: true, evidence_paths: [],
+        }],
+        stops: [],
+      }));
+      expect(f.bin('gstack-approvals', [
+        'rule', '--finding', 'docs/guide.md:1:citation', '--head', d1.head,
+        '--reason', 'accepted as disclosed note', '--by', 'Garry Tan', '--words', 'ship with note',
+      ]).status).toBe(0);
+      const sum = readBranchRoundSummary(f.repo, f.env)!;
+      expect(sum.unresolved_blockers).toEqual([]);
+      expect(sum.evidence.valid).toBe(true);
+    }
+
+    // 13b: Owner-ruled edit:docs/guide.md after clean REVIEW_CLASS: docs dispatches clears cap stop
+    const fEdit = makeFixture('feat/docs-ruled-edit');
+    const e1 = fEdit.commitFile('docs/guide.md', '# Guide 1\n', 'd1');
+    const e2 = fEdit.commitFile('docs/guide.md', '# Guide 2\n', 'd2');
+    const e3 = fEdit.commitFile('docs/guide.md', '# Guide 3\n', 'd3');
+    const eLoc = branchRoundsPath(fEdit.repo, fEdit.env, fEdit.branch);
+    const eOut1 = path.join(fEdit.state, 'e-out1');
+    const eOut2 = path.join(fEdit.state, 'e-out2');
+    for (const [dir, pass] of [[eOut1, 'p1'], [eOut2, 'p2']] as const) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({
+        v: 1, pass, base: 'main', out: dir, plan_lines: ['REVIEW_CLASS: docs runtime_lines=0'],
+        readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected' }, { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+      }));
+    }
+    fs.mkdirSync(path.dirname(eLoc.file), { recursive: true });
+    fs.writeFileSync(eLoc.file, JSON.stringify({
+      v: 1, branch: fEdit.branch, slug: fEdit.slug, updated_at: new Date().toISOString(),
+      rounds: [
+        { id: 'd1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: eOut1, head: e1.head, tree: e1.tree, wtree: e1.tree, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        { id: 'd2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', out: eOut2, head: e2.head, tree: e2.tree, wtree: e2.tree, started_at: '2026-12-16T18:10:00Z', completed_at: '2026-12-16T18:15:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [{ at: '2026-12-16T18:20:00Z', head: e3.head, tree: e3.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' }],
+    }));
+    expect(fEdit.bin('gstack-approvals', [
+      'rule', '--finding', 'edit:docs/guide.md', '--head', e3.head,
+      '--reason', 'typo note', '--by', 'Garry Tan', '--words', 'rule typo edit',
+    ]).status).toBe(0);
+    expect(unresolvedCapStopAt(fEdit.repo, fEdit.env, { head: e3.head, tree: e3.tree, base: 'main' }).blocked).toBe(false);
+
+    // 13c: Pure docs branch with prior source:stop record + clean REVIEW_CLASS: docs dispatch on H2 stays valid & unblocked
+    const fStop = makeFixture('feat/docs-with-prior-stop');
+    const s1 = fStop.commitFile('docs/a.md', 'v1\n', 's1');
+    const s2 = fStop.commitFile('docs/a.md', 'v2\n', 's2');
+    const sLoc = branchRoundsPath(fStop.repo, fStop.env, fStop.branch);
+    const sOut2 = path.join(fStop.state, 's-out2');
+    fs.mkdirSync(sOut2, { recursive: true });
+    fs.writeFileSync(path.join(sOut2, 'pass-manifest.json'), JSON.stringify({
+      v: 1, pass: 'p2', base: 'main', out: sOut2, plan_lines: ['REVIEW_CLASS: docs runtime_lines=0'],
+      readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+    }));
+    fs.mkdirSync(path.dirname(sLoc.file), { recursive: true });
+    fs.writeFileSync(sLoc.file, JSON.stringify({
+      v: 1, branch: fStop.branch, slug: fStop.slug, updated_at: new Date().toISOString(),
+      rounds: [
+        { id: 'stop1', round_kind: 'full', source: 'stop', pass_id: 'p1', head: s1.head, tree: s1.tree, wtree: s1.tree, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z', status: 'stopped', blocking_open: [], evidence_paths: [] },
+        { id: 'd2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', out: sOut2, head: s2.head, tree: s2.tree, wtree: s2.tree, started_at: '2026-12-16T18:10:00Z', completed_at: '2026-12-16T18:15:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [{ at: '2026-12-16T18:16:00Z', head: s2.head, tree: s2.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' }],
+    }));
+    expect(readBranchRoundSummary(fStop.repo, fStop.env)!.evidence.valid).toBe(true);
+    expect(unresolvedCapStopAt(fStop.repo, fStop.env, { head: s2.head, tree: s2.tree, base: 'main' }).blocked).toBe(false);
+
+    // 13d: Transition from REVIEW_CLASS: code (H1, open blocker) to clean REVIEW_CLASS: docs primary dispatch (H2)
+    const fTrans = makeFixture('feat/code-to-docs-transition');
+    const tr1 = fTrans.commitFile('src/app.ts', 'export const a = 1;\n', 'code1');
+    const tr2 = fTrans.commitFile('docs/guide.md', '# Guide\n', 'docs2');
+    const trLoc = branchRoundsPath(fTrans.repo, fTrans.env, fTrans.branch);
+    const trOut2 = path.join(fTrans.state, 'tr-out2');
+    fs.mkdirSync(trOut2, { recursive: true });
+    fs.writeFileSync(path.join(trOut2, 'pass-manifest.json'), JSON.stringify({
+      v: 1, pass: 'p2', base: 'main', out: trOut2, plan_lines: ['REVIEW_CLASS: docs runtime_lines=0'],
+      readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected' }, { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+    }));
+    fs.mkdirSync(path.dirname(trLoc.file), { recursive: true });
+    fs.writeFileSync(trLoc.file, JSON.stringify({
+      v: 1, branch: fTrans.branch, slug: fTrans.slug, updated_at: new Date().toISOString(),
+      rounds: [
+        { id: 'c1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: tr1.head, tree: tr1.tree, wtree: tr1.tree, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z', status: 'issues_found', blocking_open: ['src/app.ts:1:bug'], evidence_paths: [] },
+        { id: 'd2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', out: trOut2, head: tr2.head, tree: tr2.tree, wtree: tr2.tree, started_at: '2026-12-16T18:10:00Z', completed_at: '2026-12-16T18:15:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [],
+    }));
+    const trSum = readBranchRoundSummary(fTrans.repo, fTrans.env)!;
+    expect(trSum.unresolved_blockers).toEqual([]);
+    expect(trSum.evidence.valid).toBe(true);
+
+    // 13e: isVoiceEligibleDispatch manifest branches: all-voices, REVIEW_CLASS: docs without specialists, vs negative specialist control
+    for (const variant of ['all_voices', 'docs_no_spec', 'has_spec'] as const) {
+      const fM = makeFixture(`feat/voice-elig-${variant}`);
+      const m1 = fM.commitFile('docs/m.md', 'm1\n', 'm1');
+      const mLoc = branchRoundsPath(fM.repo, fM.env, fM.branch);
+      const mOut = path.join(fM.state, `m-out-${variant}`);
+      fs.mkdirSync(mOut, { recursive: true });
+      fs.writeFileSync(path.join(mOut, 'pass-manifest.json'), JSON.stringify({
+        v: 1, pass: 'p1', base: 'main', out: mOut,
+        plan_lines: variant === 'docs_no_spec' ? ['REVIEW_CLASS: docs runtime_lines=0'] : ['REVIEW_CLASS: code runtime_lines=10'],
+        readers: variant === 'all_voices'
+          ? [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }]
+          : variant === 'docs_no_spec'
+            ? [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'created' }, { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }]
+            : [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'created' }, { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+      }));
+      fs.mkdirSync(path.dirname(mLoc.file), { recursive: true });
+      fs.writeFileSync(mLoc.file, JSON.stringify({
+        v: 1, branch: fM.branch, slug: fM.slug, updated_at: new Date().toISOString(),
+        rounds: [{ id: 'm1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: mOut, head: m1.head, tree: m1.tree, wtree: m1.tree, started_at: '2026-12-16T18:00:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+        stops: [],
+      }));
+      const tok = fM.bin('gstack-review-log', ['--start', 'adversarial-review']).out.trim().split('\n')[0]!;
+      expect(fM.bin('gstack-review-log', [
+        '--finish', tok,
+        JSON.stringify({ skill: 'adversarial-review', status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [], via: 'ship', completed: true, converged: true, cycles: 1, pass: 1, review_scope: 'frozen' }),
+      ]).status).toBe(0);
+      const mSum = readBranchRoundSummary(fM.repo, fM.env)!;
+      const rec = mSum.records.find(r => r.id === 'm1')!;
+      expect(rec.status).toBe(variant === 'has_spec' ? 'in_progress' : 'clean');
+      expect(rec.evidence_paths.includes(mLoc.reviewLog)).toBe(variant !== 'has_spec');
+    }
+  }, 60_000);
+
+  test('14. Same-tree reconcileRounds head preference (no H2->H1 steal or revocation bypass) and standalone dispatch_read_only_retryable 4-action matrix', () => {
+    // 14a: Same-tree H1 & H2: clean pass:1 row on commit_full=H2 binds to H2 dispatch (d2), never stealing into earlier H1 dispatch (d1)
+    for (const mode of ['revoked_read_only', 'normal_clean'] as const) {
+      const f = makeFixture(`feat/same-tree-${mode}`);
+      const h1 = f.commitFile('src/app.ts', 'export const s = 1;\n', 'h1');
+      // Empty commit shares exact same tree T1 as H1
+      f.git(['commit', '--allow-empty', '-m', 'h2 same tree']);
+      const h2 = f.head();
+      expect(h2.tree).toBe(h1.tree);
+      expect(h2.head).not.toBe(h1.head);
+      const loc = branchRoundsPath(f.repo, f.env, f.branch);
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      fs.writeFileSync(loc.file, JSON.stringify({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: new Date().toISOString(),
+        rounds: [
+          { id: 'd1', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: h1.head, tree: h1.tree, wtree: h1.tree, started_at: '2026-12-16T18:00:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] },
+          { id: 'd2', round_kind: 'full', source: 'dispatch', pass_id: 'p3', ...(mode === 'revoked_read_only' ? { read_only: true } : {}), head: h2.head, tree: h2.tree, wtree: h2.tree, started_at: '2026-12-16T18:05:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }));
+      if (mode === 'revoked_read_only') {
+        authorizeReadOnly(f, h2.head, 'approved');
+        authorizeReadOnly(f, h2.head, 'rejected');
+        // Add a second fix round so rounds >= cap triggers unresolvedCapStopAt revocation check
+        const led = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+        led.rounds.unshift({ id: 'd0', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: h1.head, tree: h1.tree, wtree: h1.tree, started_at: '2026-12-16T17:50:00Z', completed_at: '2026-12-16T17:55:00Z', status: 'issues_found', blocking_open: [], evidence_paths: [] });
+        fs.writeFileSync(loc.file, JSON.stringify(led));
+      }
+      const tok = f.bin('gstack-review-log', ['--start', 'review']).out.trim().split('\n')[0]!;
+      expect(f.bin('gstack-review-log', [
+        '--finish', tok,
+        JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [], via: 'ship', completed: true, converged: true, cycles: 1, pass: 1, review_scope: 'frozen' }),
+      ]).status).toBe(0);
+      const sum = readBranchRoundSummary(f.repo, f.env)!;
+      expect(sum.records.find(r => r.id === 'd1')!.status).toBe('in_progress');
+      expect(sum.records.find(r => r.id === 'd2')!.status).toBe('clean');
+      if (mode === 'revoked_read_only') {
+        expect(sum.records.find(r => r.id === 'd2')!.read_only_revoked).toBe(true);
+        expect(unresolvedCapStopAt(f.repo, f.env, { head: h2.head, tree: h2.tree, base: 'main' }).blocked).toBe(true);
+      } else {
+        expect(sum.evidence.valid).toBe(true);
+      }
+    }
+
+    // 14b: Standalone dispatch_read_only_retryable (NO sibling standalone review-log row) across approved/rejected/pending/standing
+    for (const outcome of ['approved', 'rejected', 'pending', 'standing'] as const) {
+      const f = makeFixture(`feat/retryable-matrix-${outcome}`);
+      const s = f.seedTwoRounds({ r2Status: 'clean' });
+      const loc = branchRoundsPath(f.repo, f.env, f.branch);
+      const retryOut = path.join(f.state, `retry-only-${outcome}`);
+      fs.mkdirSync(retryOut, { recursive: true });
+      fs.writeFileSync(path.join(retryOut, 'pass-manifest.json'), JSON.stringify({
+        v: 1, pass: 'p3', base: 'main', out: retryOut, read_only: true,
+        readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'failed' }],
+      }));
+      const led = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+      led.rounds.push({
+        id: 'ro-retryable', round_kind: 'full', source: 'dispatch', pass_id: 'p3', read_only: true, out: retryOut,
+        head: s.h3, tree: s.t3, wtree: s.t3, started_at: '2026-12-16T18:20:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [],
+      });
+      fs.writeFileSync(loc.file, JSON.stringify(led));
+      authorizeReadOnly(f, s.h3, 'approved');
+      if (outcome !== 'approved') authorizeReadOnly(f, s.h3, outcome);
+      const sum = readBranchRoundSummary(f.repo, f.env)!;
+      if (outcome === 'approved') {
+        expect(sum.records.some(r => r.read_only_revoked)).toBe(false);
+        expect(sum.revoked_read_only_points).toBeUndefined();
+        expect(unresolvedCapStopAt(f.repo, f.env, { head: s.h3, tree: s.t3, base: 'main' }).blocked).toBe(false);
+      } else {
+        expect(sum.revoked_read_only_points).toEqual([{ head: s.h3, tree: s.t3 }]);
+        expect(unresolvedCapStopAt(f.repo, f.env, { head: s.h3, tree: s.t3, base: 'main' }).blocked).toBe(true);
+        const h4 = f.commitFile('src/app.ts', 'export const afterRevoke = true;\n', 'h4');
+        expect(unresolvedCapStopAt(f.repo, f.env, { head: h4.head, tree: h4.tree, base: 'main' }).blocked).toBe(true);
+      }
+    }
+  }, 60_000);
+
+  test('15. abortUnusedReviewStart unlogged dispatch/voice_slots refusal, historical superseded_attempts & quarantined recovery, and lock-boundary TOCTOU', () => {
+    // 15a: abortUnusedReviewStart refuses on incomplete_retryable, unlogged judgedClean, and unlogged collected voice_slots on HEAD/tree
+    for (const kind of ['retryable', 'judged_clean', 'voice_slot'] as const) {
+      const f = makeFixture(`feat/abort-refuse-${kind}`);
+      const c1 = f.commitFile('src/app.ts', 'export const a = 1;\n', 'c1');
+      const loc = branchRoundsPath(f.repo, f.env, f.branch);
+      const outDir = path.join(f.state, `out-${kind}`);
+      fs.mkdirSync(outDir, { recursive: true });
+      const tok = f.bin('gstack-review-log', ['--start', 'review']).out.trim().split('\n')[0]!;
+      const startFile = path.join(f.state, 'projects', f.slug, '.review-starts', `${tok}.json`);
+      if (kind === 'retryable') {
+        fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+          v: 1, pass: 'p1', base: 'main', out: outDir,
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected' },
+            { reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'failed' },
+          ],
+        }));
+      } else if (kind === 'judged_clean') {
+        fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+          v: 1, pass: 'p1', base: 'main', out: outDir,
+          readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected' }],
+        }));
+        fs.writeFileSync(path.join(outDir, 'review-ledger.jsonl'), JSON.stringify({ kind: 'judged', pass: 'p1', clean: true }) + '\n');
+      } else {
+        fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+          v: 1, pass: 'p1-voices', base: 'main', out: outDir, voices_only: true,
+          readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+        }));
+      }
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      fs.writeFileSync(loc.file, JSON.stringify({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: new Date().toISOString(),
+        rounds: kind === 'voice_slot' ? [] : [{
+          id: `d-${kind}`, round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: outDir,
+          head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-16T18:00:00Z',
+          status: 'in_progress', blocking_open: [], evidence_paths: [],
+        }],
+        ...(kind === 'voice_slot' ? { voice_slots: [{ id: 'vs1', head: c1.head, tree: c1.tree, out: outDir, started_at: '2026-12-16T18:00:00Z' }] } : {}),
+        stops: [],
+      }));
+      const res = abortUnusedReviewStart(f.repo, tok, 'should refuse', f.env);
+      expect(res.ok).toBe(false);
+      expect(fs.existsSync(startFile)).toBe(true);
+    }
+
+    // 15b: Historical H1 superseded_attempts (rendered+failed) AND quarantined rendered reader do NOT DoS unrelated H2 0-reader abort
+    const fHist = makeFixture('feat/abort-historical-superseded-quarantine');
+    const h1 = fHist.commitFile('src/app.ts', 'export const a = 1;\n', 'h1');
+    const h2 = fHist.commitFile('src/app.ts', 'export const a = 2;\n', 'h2');
+    const hLoc = branchRoundsPath(fHist.repo, fHist.env, fHist.branch);
+    const supOut = path.join(fHist.state, 'h1-sup');
+    const liveOut = path.join(fHist.state, 'h1-live');
+    fs.mkdirSync(supOut, { recursive: true });
+    fs.mkdirSync(liveOut, { recursive: true });
+    fs.writeFileSync(path.join(supOut, 'pass-manifest.json'), JSON.stringify({
+      v: 1, pass: 'p1', base: 'main', out: supOut,
+      readers: [
+        { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered' },
+        { reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'failed' },
+      ],
+    }));
+    fs.writeFileSync(path.join(liveOut, 'pass-manifest.json'), JSON.stringify({
+      v: 1, pass: 'p1', base: 'main', out: liveOut,
+      readers: [
+        { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered', quarantined: true, superseded_by: 'specialist-batched#2' },
+        { reader: 'specialist-batched#2', role: 'specialist-batched', stage: 'specialists', state: 'collected' },
+      ],
+    }));
+    fs.mkdirSync(path.dirname(hLoc.file), { recursive: true });
+    fs.writeFileSync(hLoc.file, JSON.stringify({
+      v: 1, branch: fHist.branch, slug: fHist.slug, updated_at: new Date().toISOString(),
+      rounds: [{
+        id: 'h1-done', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: liveOut,
+        head: h1.head, tree: h1.tree, wtree: h1.tree, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z',
+        status: 'clean', blocking_open: [], evidence_paths: [],
+        superseded_attempts: [{ pass_id: 'p1', out: supOut, at: '2026-12-16T18:02:00Z', reason: 'retry' }],
+      }],
+      stops: [],
+    }));
+    const h2Tok = fHist.bin('gstack-review-log', ['--start', 'review']).out.trim().split('\n')[0]!;
+    const h2Res = abortUnusedReviewStart(fHist.repo, h2Tok, 'clean h2 orphan after historical h1 retry and quarantine', fHist.env);
+    expect(h2Res.ok).toBe(true);
+
+    // 15c: Lock-boundary TOCTOU: .aborting.* staging fails closed in bindReview, --finish CLI, and mark --log-start; already-aborted token also fails closed in --finish
+    const fRace = makeFixture('feat/abort-toctou');
+    const r1 = fRace.commitFile('src/app.ts', 'export const r = 1;\n', 'r1');
+    const raceTok = fRace.bin('gstack-review-log', ['--start', 'review']).out.trim().split('\n')[0]!;
+    const raceStarts = path.join(fRace.state, 'projects', fRace.slug, '.review-starts');
+    const racePrimary = path.join(raceStarts, `${raceTok}.json`);
+    const raceStaged = path.join(raceStarts, `${raceTok}.json.aborting.99999.1700000000000`);
+    fs.renameSync(racePrimary, raceStaged);
+    const rLoc = branchRoundsPath(fRace.repo, fRace.env, fRace.branch);
+    // bindReview directly fails closed on .aborting.* staging
+    expect(() => bindReview(
+      { skill: 'review', status: 'clean', completed: true, converged: true, findings: [] },
+      raceTok,
+      { ...fRace.env, GSTACK_REVIEW_DIR: path.join(fRace.state, 'projects', fRace.slug), GSTACK_REVIEW_REPO: fRace.repo, GSTACK_REVIEW_BRANCH: fRace.branch, GSTACK_REVIEW_LOG: rLoc.reviewLog, GSTACK_STAMP_WTREE: r1.tree },
+    )).toThrow(/--abort-start/);
+    // gstack-review-log --finish fails closed with exit 1 and writes zero rows
+    const finStaged = fRace.bin('gstack-review-log', [
+      '--finish', raceTok,
+      JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [], via: 'ship', completed: true, converged: true, cycles: 1, pass: 1 }),
+    ]);
+    expect(finStaged.status).toBe(1);
+    expect(fs.existsSync(rLoc.reviewLog)).toBe(false);
+    // gstack-review-dispatch mark --log-start fails closed on .aborting.* staging
+    const mfDir = path.join(fRace.state, 'race-mf');
+    fs.mkdirSync(mfDir, { recursive: true });
+    const mfPath = path.join(mfDir, 'pass-manifest.json');
+    fs.writeFileSync(mfPath, JSON.stringify({ v: 1, pass: 'p1', base: 'main', out: mfDir, ledger: path.join(mfDir, 'review-ledger.jsonl'), merged: path.join(mfDir, 'merged.jsonl'), diff_base: r1.head, next: 'full', readers: [] }));
+    const markRes = fRace.bin('gstack-review-dispatch', ['mark', '--manifest', mfPath, '--log-start', 'pass:review', '--token', raceTok]);
+    expect(markRes.status).toBe(1);
+    expect(JSON.parse(fs.readFileSync(mfPath, 'utf8')).log_starts).toBeUndefined();
+    // Complete the staged abort, then verify --finish on the already-aborted token ALSO fails closed
+    expect(abortUnusedReviewStart(fRace.repo, raceTok, 'resume staged abort', fRace.env).ok).toBe(true);
+    const logLinesBefore = fs.readFileSync(rLoc.reviewLog, 'utf8').trim().split('\n').length;
+    const finAfter = fRace.bin('gstack-review-log', [
+      '--finish', raceTok,
+      JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [], via: 'ship', completed: true, converged: true, cycles: 1, pass: 1 }),
+    ]);
+    expect(finAfter.status).toBe(1);
+    expect(fs.readFileSync(rLoc.reviewLog, 'utf8').trim().split('\n').length).toBe(logLinesBefore);
+  }, 60_000);
 });

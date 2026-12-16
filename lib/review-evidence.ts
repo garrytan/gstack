@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
@@ -376,16 +376,57 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
 
   let start;
-  if (/^[0-9a-f-]{36}$/.test(token)) {
-    const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
-    try {
-      const saved = readFileSync(file, 'utf8');
-      unlinkSync(file);
-      const parsed = JSON.parse(saved);
-      if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
-          parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
-    } catch (error: any) {
-      if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
+  if (/^[0-9a-f-]{36}$/i.test(token)) {
+    const normTok = token.toLowerCase();
+    const startsDir = join(env.GSTACK_REVIEW_DIR!, '.review-starts');
+    const primary = join(startsDir, `${normTok}.json`);
+    const file = normTok === token ? primary : join(startsDir, `${token}.json`);
+    let consumed = false;
+    for (const candidate of normTok === token ? [primary] : [file, primary]) {
+      try {
+        const saved = readFileSync(candidate, 'utf8');
+        unlinkSync(candidate);
+        consumed = true;
+        const parsed = JSON.parse(saved);
+        if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
+            parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
+        break;
+      } catch (error: any) {
+        if (error.code !== 'ENOENT') {
+          consumed = true;
+          console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
+          break;
+        }
+      }
+    }
+    if (!consumed) {
+      const abortPrefix = `${normTok}.json.aborting.`;
+      let abortInProgress = false;
+      try {
+        abortInProgress = readdirSync(startsDir).some(name => name.toLowerCase().startsWith(abortPrefix));
+      } catch { /* startsDir may not exist */ }
+      if (abortInProgress) {
+        throw new Error(`review-log: start token ${token} is currently being aborted via --abort-start`);
+      }
+      if (env.GSTACK_REVIEW_LOG) {
+        let alreadyAborted = false;
+        try {
+          const logText = readFileSync(env.GSTACK_REVIEW_LOG, 'utf8');
+          for (const line of logText.split('\n')) {
+            if (!line.toLowerCase().includes(normTok)) continue;
+            try {
+              const row = JSON.parse(line);
+              if (isAbortStartAuditRow(row) && typeof row.aborted_token === 'string' && row.aborted_token.trim().toLowerCase() === normTok) {
+                alreadyAborted = true;
+                break;
+              }
+            } catch { /* skip malformed line */ }
+          }
+        } catch { /* log may not exist yet */ }
+        if (alreadyAborted) {
+          throw new Error(`review-log: start token ${token} was already aborted via --abort-start`);
+        }
+      }
     }
   }
   if (rec.skill === 'review-fix-check') for (const key of ['fix_check_base', 'run', 'grant', 'pr', 'hunks']) delete rec[key];

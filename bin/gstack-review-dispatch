@@ -49,7 +49,9 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
-import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
+import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, readExactRevision, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
+import { withGateLock } from '../lib/ship-run-record';
+import { resolveStateRoot } from '../lib/state-root';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
@@ -893,10 +895,27 @@ function passStep(cmd: string): number {
     if (logStart) {
       const token = flag('--token');
       if (!token) { process.stderr.write('gstack-review-dispatch mark: --log-start <key> --token <t>\n'); return EXIT.usage; }
-      m.log_starts ??= {};
-      m.log_starts[logStart] ??= token;
-      writeManifest(file, m);
-      process.stdout.write(`LOG_START: ${logStart} token=${m.log_starts[logStart]}\n`);
+      const markRoot = checkoutRoot();
+      const applyLogStart = (): { ok: true; bound: string } | { ok: false; error: string } => {
+        const normTok = token.trim().toLowerCase();
+        const rev = readExactRevision(markRoot, process.env);
+        if (rev) {
+          const startsDir = path.join(resolveStateRoot(process.env), 'projects', rev.slug, '.review-starts');
+          const abortPrefix = `${normTok}.json.aborting.`;
+          let aborting = false;
+          try { aborting = fs.readdirSync(startsDir).some(name => name.toLowerCase().startsWith(abortPrefix)); } catch { /* ignore */ }
+          if (aborting) return { ok: false, error: `gstack-review-dispatch mark: start token ${token} is being aborted via --abort-start` };
+        }
+        const latest = readManifest(file);
+        latest.log_starts ??= {};
+        latest.log_starts[logStart] ??= token;
+        writeManifest(file, latest);
+        return { ok: true, bound: latest.log_starts[logStart]! };
+      };
+      const held = withGateLock(markRoot, applyLogStart);
+      if ('code' in held) { process.stderr.write(`gstack-review-dispatch mark: ${held.message}\n`); return EXIT.fail; }
+      if (!held.ok) { process.stderr.write(`${held.error}\n`); return EXIT.fail; }
+      process.stdout.write(`LOG_START: ${logStart} token=${held.bound}\n`);
       return EXIT.ok;
     }
     const before = flag('--before');
