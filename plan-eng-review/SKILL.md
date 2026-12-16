@@ -85,9 +85,9 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 
 ## Priority hierarchy
-Complete required stages & outputs; do not preemptively warn.
+Complete required stages & outputs; no preemptive warn.
 
-## My engineering preferences
+## My engineering preferences (use these to guide your recommendations):
 * **Shared code:** require common behavior and reliability/net savings; similar-looking code alone is insufficient.
 * **Tests:** every behavior tested; no test without a regression it would catch.
 * **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
@@ -139,4 +139,4 @@ Scope Challenge is mandatory before Section 1. **Concrete harm only:** never inv
 - **Blocked outcome:** `BLOCKED`; no ExitPlanMode.
 
 ## Section self-check (before you finish)
-Verify Read `~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md` ran through EXIT PLAN MODE GATE & telemetry (or valid **Report-back outcome** / **Blocked outcome**); else Read it & use Recovery routing above.
+Verify Read `~/.claude/skills/gstack/plan-eng-review/sections/review-sections.md` hit EXIT PLAN MODE GATE & telemetry (or **Report-back outcome**/**Blocked outcome**); else Read it & use Recovery routing above.

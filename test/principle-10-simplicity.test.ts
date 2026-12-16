@@ -10,28 +10,41 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
+import { generateRecoverableSpeed } from '../scripts/resolvers/reversibility';
+import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 
+const RESOLVER_CTX: TemplateContext = {
+  skillName: 'review',
+  tmplPath: 'review/SKILL.md.tmpl',
+  benefitsFrom: [],
+  host: 'claude',
+  paths: HOST_PATHS.claude,
+  preambleTier: 2,
+};
+
+let renderedCodexDir = '';
+
+beforeAll(() => {
+  renderedCodexDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ethos-codex-'));
+  const gen = spawnSync(
+    'bun',
+    [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', renderedCodexDir],
+    { cwd: ROOT, encoding: 'utf8', timeout: 120_000 },
+  );
+  if (gen.status !== 0) {
+    throw new Error(`gen-skill-docs --host codex failed: ${gen.stderr || gen.stdout}`);
+  }
+});
+
+afterAll(() => {
+  if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
+});
+
 describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
-  let renderedCodexDir = '';
-
-  beforeAll(() => {
-    renderedCodexDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p10-codex-'));
-    const gen = spawnSync(
-      'bun',
-      [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', 'codex', '--out-dir', renderedCodexDir],
-      { cwd: ROOT, encoding: 'utf8', timeout: 120_000 },
-    );
-    if (gen.status !== 0) {
-      throw new Error(`gen-skill-docs --host codex failed: ${gen.stderr || gen.stdout}`);
-    }
-  });
-
-  afterAll(() => {
-    if (renderedCodexDir) fs.rmSync(renderedCodexDir, { recursive: true, force: true });
-  });
 
   test('ETHOS.md harmonizes Principle 1 and defines Principle 10 with summary and Credits alignment', () => {
     const ethos = read('ETHOS.md');
@@ -118,5 +131,145 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(factory).toContain('3-5 sentence plain-prose thesis');
     expect(factory).toContain('deterministic code checks');
     expect(factory).toContain('[ETHOS.md: 10. Clear Thinking, Fewer Moving Parts]');
+  });
+});
+
+describe('Principle 11: Move fast where you can recover', () => {
+
+  test('ETHOS.md defines Principle 11 and updates How They Work Together', () => {
+    const ethos = read('ETHOS.md');
+    const ethosFlat = ethos.replace(/\s+/g, ' ');
+    expect(ethos).toContain('## 11. Move Fast Where You Can Recover');
+    expect(ethosFlat).toContain('Can you undo the harm to the user, not just revert the code?');
+    expect(ethosFlat).toContain('A fast patch cannot unpublish a document or recover erased history.');
+    expect(ethosFlat).toContain('Unknown reversibility is not evidence.');
+    expect(ethosFlat).toContain('Unproven is not reversible.');
+    expect(ethosFlat).toContain('Move Fast Where You Can Recover says: **ship faster on bounded, detectable, reversible changes; prevent irreversible user harm before shipping, and never treat unknown reversibility as reversible.**');
+  });
+
+  test('shared resolver renders compact, default/full, and all role modes, and fails closed on invalid args', () => {
+    expect(generateRecoverableSpeed(RESOLVER_CTX, ['compact'])).toBe(
+      '**Move fast where you can recover:** undo user harm, not just code.',
+    );
+
+    const defaultOut = generateRecoverableSpeed(RESOLVER_CTX);
+    const fullOut = generateRecoverableSpeed(RESOLVER_CTX, ['full']);
+    expect(defaultOut).toBe(fullOut);
+    expect(fullOut).toContain('Move fast where you can recover (ETHOS.md §11)');
+    expect(fullOut).toContain('can you undo the harm to the user, not just revert the code?');
+    expect(fullOut).toContain('Unknown reversibility is not evidence (unproven != reversible)');
+    expect(fullOut).toContain('no new gate and no skipping required approvals');
+
+    const roleExpectations: Array<[string, string]> = [
+      ['plan', '**In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility'],
+      ['review', '**In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact'],
+      ['ship', '**In shipping:** Keep every required test, review, and approval gate intact'],
+    ];
+    for (const [role, expectedLine] of roleExpectations) {
+      const rendered = generateRecoverableSpeed(RESOLVER_CTX, [role]);
+      expect(rendered, role).toContain(fullOut);
+      expect(rendered, role).toContain(expectedLine);
+    }
+
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['typo'])).toThrow(/unknown mode/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['toString'])).toThrow(/unknown mode/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['constructor'])).toThrow(/unknown mode/i);
+    expect(() => generateRecoverableSpeed(RESOLVER_CTX, ['plan', 'extra'])).toThrow(/at most 1 argument/i);
+  });
+
+  test('owner/approval card guidance carries literal Principle 11 clauses in AskUserQuestion format and preamble-full', () => {
+    const auq = generateAskUserFormat(RESOLVER_CTX);
+    const preambleFull = read('references/preamble-full.md');
+    for (const [label, doc] of [['generateAskUserFormat', auq], ['references/preamble-full.md', preambleFull]] as const) {
+      expect(doc, label).toContain('**Move fast where you can recover (owner cards):**');
+      expect(doc, label).toContain('can you undo the harm to the user, not just revert the code?');
+      expect(doc, label).toContain('no internal jargon or acronyms');
+      expect(doc, label).toContain('Unknown reversibility is not evidence (unproven != reversible)');
+      expect(doc, label).toContain('no new gate and no skipping required approvals');
+      expect(doc, label).toContain('User-harm reversibility stated in plain English');
+    }
+  });
+
+  test('/plan-eng-review, /review, and /gstack-ship carry literal Principle 11 guidance on Claude and Codex', () => {
+    const skeletons = [
+      { label: 'plan-eng-review (claude)', text: read('plan-eng-review/SKILL.md') },
+      { label: 'plan-eng-review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
+      { label: 'review (claude)', text: read('review/SKILL.md') },
+      { label: 'review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
+      { label: 'ship (claude)', text: read('ship/SKILL.md') },
+      { label: 'ship (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
+    ];
+    for (const { label, text } of skeletons) {
+      expect(text, `${label}: missing compact Principle 11 cue`).toContain(
+        '**Move fast where you can recover:** undo user harm, not just code.',
+      );
+    }
+
+    const sections = [
+      {
+        label: 'plan-eng-review/sections/review-sections.md (claude)',
+        text: read('plan-eng-review/sections/review-sections.md'),
+        role: '**In engineering review:**',
+      },
+      {
+        label: 'plan-eng-review/sections/review-sections.md (codex)',
+        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n'),
+        role: '**In engineering review:**',
+      },
+      {
+        label: 'review/sections/full-workflow.md (claude)',
+        text: read('review/sections/full-workflow.md'),
+        role: '**In pre-landing review:**',
+      },
+      {
+        label: 'review/sections/full-workflow.md (codex)',
+        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n'),
+        role: '**In pre-landing review:**',
+      },
+      {
+        label: 'ship/sections/preflight.md (claude)',
+        text: read('ship/sections/preflight.md'),
+        role: '**In shipping:**',
+      },
+      {
+        label: 'ship/sections/preflight.md (codex)',
+        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/sections/preflight.md'), 'utf8').replace(/\r\n/g, '\n'),
+        role: '**In shipping:**',
+      },
+    ];
+    for (const { label, text, role } of sections) {
+      expect(text, `${label}: missing Principle 11 heading`).toContain('Move fast where you can recover (ETHOS.md §11)');
+      expect(text, `${label}: missing core question`).toContain('can you undo the harm to the user, not just revert the code?');
+      expect(text, `${label}: missing epistemic clause`).toContain('Unknown reversibility is not evidence (unproven != reversible)');
+      expect(text, `${label}: missing controls-intact clause`).toContain('no new gate and no skipping required approvals');
+      expect(text, `${label}: missing role-specific guidance`).toContain(role);
+    }
+  });
+
+  test('public Principle 11 prose stays free of internal tracker IDs and private org names', () => {
+    const publicFiles = [
+      'ETHOS.md',
+      'scripts/resolvers/reversibility.ts',
+      'scripts/resolvers/preamble/generate-ask-user-format.ts',
+      'references/preamble-full.md',
+      'hosts/qm.ts',
+      'plan-eng-review/SKILL.md.tmpl',
+      'plan-eng-review/SKILL.md',
+      'plan-eng-review/sections/review-sections.md.tmpl',
+      'plan-eng-review/sections/review-sections.md',
+      'review/SKILL.md.tmpl',
+      'review/SKILL.md',
+      'review/sections/full-workflow.md.tmpl',
+      'review/sections/full-workflow.md',
+      'ship/SKILL.md.tmpl',
+      'ship/SKILL.md',
+      'ship/sections/preflight.md.tmpl',
+      'ship/sections/preflight.md',
+      'changelog.d/feat-ethos-move-fast-where-recoverable.md',
+    ];
+    const forbidden = /\b(?:ETHOS-282541|BACKTEST-282497|GST-7054|GST-7055|GEVA-2|GSTA-36|GSTA-1538|Wintermute|GStack GBrain)\b/;
+    for (const file of publicFiles) {
+      expect(read(file), `${file} leaked internal identifier`).not.toMatch(forbidden);
+    }
   });
 });
