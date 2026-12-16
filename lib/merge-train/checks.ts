@@ -26,56 +26,70 @@ const isPureReleaseMetadataFile = (filePath: string): boolean =>
   isCanonicalRepoPath(filePath)
   && (PURE_RELEASE_METADATA_EXACT.has(filePath) || (filePath !== 'changelog.d/README.md' && CHANGELOG_FRAGMENT_RE.test(filePath)));
 
-const POSIX_CLASSES: Readonly<Record<string, RegExp>> = Object.freeze(Object.assign(Object.create(null), {
-  alnum: /^[A-Za-z0-9]$/, alpha: /^[A-Za-z]$/, blank: /^[ \t]$/, cntrl: /^[\x00-\x1f\x7f]$/,
-  digit: /^[0-9]$/, graph: /^[!-~]$/, lower: /^[a-z]$/, print: /^[ -~]$/,
-  punct: /^[!-/:-@[-\`{-~]$/, space: /^[ \t\n\r\v\f]$/, upper: /^[A-Z]$/, xdigit: /^[0-9A-Fa-f]$/,
+const UTF8 = new TextEncoder();
+const B_SLASH = 0x2f, B_STAR = 0x2a, B_QMARK = 0x3f, B_LBRACK = 0x5b, B_RBRACK = 0x5d;
+const B_BSLASH = 0x5c, B_BANG = 0x21, B_CARET = 0x5e, B_DASH = 0x2d, B_COLON = 0x3a;
+
+const POSIX_CLASSES: Readonly<Record<string, (b: number) => boolean>> = Object.freeze(Object.assign(Object.create(null), {
+  alnum: (b: number) => (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a),
+  alpha: (b: number) => (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a),
+  blank: (b: number) => b === 0x20 || b === 0x09,
+  cntrl: (b: number) => b <= 0x1f || b === 0x7f,
+  digit: (b: number) => b >= 0x30 && b <= 0x39,
+  graph: (b: number) => b >= 0x21 && b <= 0x7e,
+  lower: (b: number) => b >= 0x61 && b <= 0x7a,
+  print: (b: number) => b >= 0x20 && b <= 0x7e,
+  punct: (b: number) => (b >= 0x21 && b <= 0x2f) || (b >= 0x3a && b <= 0x40) || (b >= 0x5b && b <= 0x60) || (b >= 0x7b && b <= 0x7e),
+  space: (b: number) => b === 0x20 || (b >= 0x09 && b <= 0x0d),
+  upper: (b: number) => b >= 0x41 && b <= 0x5a,
+  xdigit: (b: number) => (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66),
 }));
 
 type BracketItem =
-  | { readonly kind: 'char'; readonly ch: string }
-  | { readonly kind: 'range'; readonly lo: string; readonly hi: string }
-  | { readonly kind: 'class'; readonly re: RegExp };
+  | { readonly kind: 'byte'; readonly val: number }
+  | { readonly kind: 'range'; readonly lo: number; readonly hi: number }
+  | { readonly kind: 'class'; readonly fn: (b: number) => boolean };
 
 type ParsedBracket =
   | { readonly abort: true }
   | { readonly abort: false; readonly end: number; readonly negated: boolean; readonly items: readonly BracketItem[] };
 
-/** Single-pass Git wildmatch.c bracket parser returning abort (WM_ABORT_ALL) on unclosed '[' or unknown POSIX class before negation. */
-function parseBracketToken(pat: string, start: number): ParsedBracket {
+/** Single-pass Git wildmatch.c UTF-8 byte bracket parser returning abort (WM_ABORT_ALL) on unclosed '[' or unknown POSIX class. */
+function parseBracketToken(pat: Uint8Array, start: number): ParsedBracket {
   const m = pat.length;
   let j = start + 1;
   let negated = false;
-  if (j < m && (pat[j] === '!' || pat[j] === '^')) { negated = true; j += 1; }
+  if (j < m && (pat[j] === B_BANG || pat[j] === B_CARET)) { negated = true; j += 1; }
   const items: BracketItem[] = [];
   let first = true;
   while (j < m) {
-    if (!first && pat[j] === ']') return { abort: false, end: j, negated, items };
+    if (!first && pat[j] === B_RBRACK) return { abort: false, end: j, negated, items };
     first = false;
-    if (pat[j] === '[' && j + 1 < m && pat[j + 1] === ':') {
+    if (pat[j] === B_LBRACK && j + 1 < m && pat[j + 1] === B_COLON) {
       let k = j + 2;
-      while (k < m && pat[k] !== ']') k += 1;
-      if (k < m && pat[k] === ']' && k >= j + 3 && pat[k - 1] === ':') {
-        const className = pat.slice(j + 2, k - 1);
-        const re = Object.prototype.hasOwnProperty.call(POSIX_CLASSES, className) ? POSIX_CLASSES[className] : undefined;
-        if (!re) return { abort: true };
-        items.push({ kind: 'class', re });
+      while (k < m && pat[k] !== B_RBRACK) k += 1;
+      if (k < m && pat[k] === B_RBRACK && k >= j + 3 && pat[k - 1] === B_COLON) {
+        let className = '';
+        for (let x = j + 2; x < k - 1; x++) className += String.fromCharCode(pat[x]!);
+        const fn = Object.prototype.hasOwnProperty.call(POSIX_CLASSES, className) ? POSIX_CLASSES[className] : undefined;
+        if (!fn) return { abort: true };
+        items.push({ kind: 'class', fn });
         j = k + 1;
         continue;
       }
     }
-    let lo: string;
-    if (pat[j] === '\\') {
+    let lo: number;
+    if (pat[j] === B_BSLASH) {
       if (j + 1 >= m) return { abort: true };
       lo = pat[j + 1]!; j += 2;
     } else {
       lo = pat[j]!; j += 1;
     }
-    items.push({ kind: 'char', ch: lo });
-    if (j + 1 < m && pat[j] === '-' && pat[j + 1] !== ']') {
+    items.push({ kind: 'byte', val: lo });
+    if (j + 1 < m && pat[j] === B_DASH && pat[j + 1] !== B_RBRACK) {
       j += 1;
-      let hi: string;
-      if (pat[j] === '\\') {
+      let hi: number;
+      if (pat[j] === B_BSLASH) {
         if (j + 1 >= m) return { abort: true };
         hi = pat[j + 1]!; j += 2;
       } else {
@@ -87,75 +101,86 @@ function parseBracketToken(pat: string, start: number): ParsedBracket {
   return { abort: true };
 }
 
-function matchesBracketItems(items: readonly BracketItem[], ch: string): boolean {
+function matchesBracketItems(items: readonly BracketItem[], byte: number): boolean {
   for (const item of items) {
-    if (item.kind === 'char' && ch === item.ch) return true;
-    if (item.kind === 'range' && ch >= item.lo && ch <= item.hi) return true;
-    if (item.kind === 'class' && item.re.test(ch)) return true;
+    if (item.kind === 'byte' && byte === item.val) return true;
+    if (item.kind === 'range' && byte >= item.lo && byte <= item.hi) return true;
+    if (item.kind === 'class' && item.fn(byte)) return true;
   }
   return false;
 }
 
-function simpleWildcardIndex(match: string): number {
+function bytesEqualPrefix(a: Uint8Array, b: Uint8Array, len: number): boolean {
+  if (a.length < len || b.length < len) return false;
+  for (let i = 0; i < len; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function simpleWildcardIndex(match: Uint8Array): number {
   for (let i = 0; i < match.length; i++) {
-    const ch = match[i];
-    if (ch === '*' || ch === '?' || ch === '[' || ch === '\\') return i;
+    const b = match[i];
+    if (b === B_STAR || b === B_QMARK || b === B_LBRACK || b === B_BSLASH) return i;
   }
   return match.length;
 }
 
-/** Linear-space O(N*M) Git wildmatch(WM_PATHNAME) matcher with slash-boundary-gated '**' and 3-state WM_ABORT_ALL brackets. */
-function wildmatchPathname(text: string, pat: string): boolean {
+/** Linear-space O(N*M) Git wildmatch(WM_PATHNAME) UTF-8 byte matcher with slash-boundary '**', '**\/', and 3-state WM_ABORT_ALL brackets. */
+function wildmatchPathname(text: Uint8Array, pat: Uint8Array): boolean {
   const n = text.length, m = pat.length;
   let dp = new Uint8Array(n + 1);
   dp[0] = 1;
   let pi = 0;
   while (pi < m) {
-    const ch = pat[pi];
-    if (ch === '*') {
-      const atStartOrSlash = pi === 0 || pat[pi - 1] === '/';
+    const b = pat[pi]!;
+    if (b === B_STAR) {
+      const atStartOrSlash = pi === 0 || pat[pi - 1] === B_SLASH;
       let endStar = pi;
-      while (endStar < m && pat[endStar] === '*') endStar += 1;
+      while (endStar < m && pat[endStar] === B_STAR) endStar += 1;
       const isDouble = endStar - pi >= 2;
       if (isDouble && atStartOrSlash && endStar === m) {
         for (let ti = 0; ti <= n; ti++) if (dp[ti]) return true;
         return false;
       }
-      if (isDouble && atStartOrSlash && pat[endStar] === '/') {
+      if (isDouble && atStartOrSlash && pat[endStar] === B_SLASH) {
         const next = new Uint8Array(n + 1);
         let seen = false;
         for (let ti = 0; ti <= n; ti++) {
           if (dp[ti]) { next[ti] = 1; seen = true; }
-          if (seen && ti < n && text[ti] === '/') next[ti + 1] = 1;
+          if (seen && ti < n && text[ti] === B_SLASH) next[ti + 1] = 1;
         }
         dp = next;
         pi = endStar + 1;
         continue;
       }
-      for (let ti = 1; ti <= n; ti++) if (text[ti - 1] !== '/' && dp[ti - 1]) dp[ti] = 1;
+      if (isDouble && atStartOrSlash && pat[endStar] === B_BSLASH && endStar + 1 < m && pat[endStar + 1] === B_SLASH) {
+        for (let ti = 1; ti <= n; ti++) if (dp[ti - 1]) dp[ti] = 1;
+        pi = endStar;
+        continue;
+      }
+      for (let ti = 1; ti <= n; ti++) if (text[ti - 1] !== B_SLASH && dp[ti - 1]) dp[ti] = 1;
       pi = endStar;
       continue;
     }
     const next = new Uint8Array(n + 1);
-    if (ch === '?') {
-      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] !== '/') next[ti] = 1;
+    if (b === B_QMARK) {
+      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] !== B_SLASH) next[ti] = 1;
       pi += 1;
-    } else if (ch === '[') {
+    } else if (b === B_LBRACK) {
       const parsed = parseBracketToken(pat, pi);
       if (parsed.abort) return false;
       for (let ti = 1; ti <= n; ti++) {
-        if (!dp[ti - 1] || text[ti - 1] === '/') continue;
+        if (!dp[ti - 1] || text[ti - 1] === B_SLASH) continue;
         const hit = matchesBracketItems(parsed.items, text[ti - 1]!);
         if (parsed.negated ? !hit : hit) next[ti] = 1;
       }
       pi = parsed.end + 1;
-    } else if (ch === '\\') {
+    } else if (b === B_BSLASH) {
       if (pi + 1 >= m) return false;
-      const lit = pat[pi + 1];
+      const lit = pat[pi + 1]!;
       for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] === lit) next[ti] = 1;
       pi += 2;
     } else {
-      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] === ch) next[ti] = 1;
+      for (let ti = 1; ti <= n; ti++) if (dp[ti - 1] && text[ti - 1] === b) next[ti] = 1;
       pi += 1;
     }
     dp = next;
@@ -185,15 +210,17 @@ export function matchGitGlobPathspec(filePath: string, rawPattern: string): bool
   const match = normalizeGitPathspec(rawPattern);
   if (match === null) return false;
   if (match === '') return true;
-  if (match.endsWith('/')) {
-    if (cleanFile.startsWith(match)) return true;
-  } else if (cleanFile === match || cleanFile.startsWith(`${match}/`)) {
+  const fileBytes = UTF8.encode(cleanFile);
+  const matchBytes = UTF8.encode(match);
+  const matchLen = matchBytes.length;
+  if (matchLen <= fileBytes.length && bytesEqualPrefix(fileBytes, matchBytes, matchLen)
+    && (matchLen === fileBytes.length || fileBytes[matchLen] === B_SLASH || matchBytes[matchLen - 1] === B_SLASH)) {
     return true;
   }
-  const nowildcardLen = simpleWildcardIndex(match);
-  if (nowildcardLen === match.length) return false;
-  if (!cleanFile.startsWith(match.slice(0, nowildcardLen))) return false;
-  return wildmatchPathname(cleanFile.slice(nowildcardLen), match.slice(nowildcardLen));
+  const nowildcardLen = simpleWildcardIndex(matchBytes);
+  if (nowildcardLen === matchLen) return false;
+  if (!bytesEqualPrefix(fileBytes, matchBytes, nowildcardLen)) return false;
+  return wildmatchPathname(fileBytes.subarray(nowildcardLen), matchBytes.subarray(nowildcardLen));
 }
 
 /** Returns the first touched file matching any configured land.merge_commit_paths pathspec. */

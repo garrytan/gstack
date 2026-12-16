@@ -213,7 +213,7 @@ export function normalizeRemoteUrl(url: string): string {
         }
       }
     }
-    const stripped = GITHUB_NETWORK_SCHEMES.has(scheme)
+    const stripped = scheme !== 'file'
       ? raw.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#\\\s\x00-\x1f\x7f]*@/, '$1')
       : raw;
     return stripped.replace(/([^/])\.git$/, '$1').replace(/\/+$/, '');

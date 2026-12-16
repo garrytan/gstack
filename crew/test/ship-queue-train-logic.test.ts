@@ -86,6 +86,10 @@ describe('repo identity (GSTA-67, #3331 on 2026-10-21)', () => {
     expect(normalizeRemoteUrl('https://user:PASSWORD@gitlab.com/acme/widget.git')).toBe('https://gitlab.com/acme/widget');
     expect(normalizeRemoteUrl(['https://', 'user:p@ss', '@github.com/garrytan/gstack.git'].join(''))).toBe(canonical);
     expect(normalizeRemoteUrl(['https://', 'user:p@ss', '@gitlab.com/acme/widget.git'].join(''))).toBe('https://gitlab.com/acme/widget');
+    expect(normalizeRemoteUrl(['ftps://', 'user:secret', '@mirror.example/org/repo.git'].join(''))).toBe('ftps://mirror.example/org/repo');
+    expect(normalizeRemoteUrl(['git+https://', 'user:secret', '@gitlab.com/acme/widget.git'].join(''))).toBe('git+https://gitlab.com/acme/widget');
+    expect(normalizeRemoteUrl(['git-remote-s3://', 'key:secret', '@bucket/org/repo.git'].join(''))).toBe('git-remote-s3://bucket/org/repo');
+    expect(normalizeRemoteUrl('file:///Users/alice@work/repo.git')).toBe('file:///Users/alice@work/repo');
     expect(normalizeRemoteUrl('/tmp/fixture/origin.git')).toBe('/tmp/fixture/origin');
     for (const bad of [
       'evil.com:x@github.com/garrytan/gstack',
