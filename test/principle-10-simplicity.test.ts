@@ -154,7 +154,7 @@ describe('Principle 11: Move fast where you can recover', () => {
       '**Recoverable speed:** can harm be undone?',
     );
     expect(RECOVERABLE_SPEED_HOT_PATH).toBe(
-      'Recoverable speed:undo harm?,unknown!=reversible,controls intact',
+      'Recoverable:undo harm?,unknown!=reversible,keep controls',
     );
 
     const roleExpectations: Array<[string, string]> = [

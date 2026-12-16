@@ -12,7 +12,7 @@ import type { TemplateContext } from './types';
 const RECOVERABLE_SPEED_PRINCIPLE = 'Move fast where you can recover';
 
 export const RECOVERABLE_SPEED_HOT_PATH =
-  'Recoverable speed:undo harm?,unknown!=reversible,controls intact';
+  'Recoverable:undo harm?,unknown!=reversible,keep controls';
 
 const RECOVERABLE_SPEED_COMPACT =
   '**Recoverable speed:** can harm be undone?';
