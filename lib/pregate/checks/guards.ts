@@ -21,8 +21,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { findReusableGuardCheck, laneMapping, recordCiResult } from '../../ci-carry';
+import { findReusableGuardCheck, guardRuntimeIdentity, laneMapping, recordCiResult } from '../../ci-carry';
 import { wtreeFingerprint } from '../../script-invocation';
+import { resolveStateRoot } from '../../state-root';
 import { matchesAny } from '../../ship-policy';
 import type { Guard } from '../config';
 import { baseInputs, sha256 } from '../context';
@@ -34,26 +35,63 @@ import type { EnvironmentCause } from '../types';
 import type { CheckDef, CheckResult, PregateContext } from '../types';
 import { runScriptSync } from '../../script-invocation';
 
-interface GuardRun { guard: Guard; exit: number | null; timedOut: boolean; stalled: boolean; tail: string[]; log: string; environment: EnvironmentCause | null; prior?: string; carryNone?: string }
+interface GuardRun { guard: Guard; exit: number | null; timedOut: boolean; stalled: boolean; tail: string[]; log: string; environment: EnvironmentCause | null; prior?: string; source: 'local' | 'ci'; carryNone?: string }
 
 const EVIDENCE = path.resolve(import.meta.dir, '..', '..', '..', 'bin', 'gstack-evidence');
+const SLUG_BIN = path.resolve(import.meta.dir, '..', '..', '..', 'bin', 'gstack-slug');
+
+/**
+ * Return true if the per-command local evidence ledger has a newest local row at `ctx.wtree` for any selected guard
+ * whose exit code is non-zero at or after `passTs` (or has an unparseable timestamp). Runs only on a cache hit.
+ */
+function evidenceLedgerVeto(ctx: PregateContext, selected: readonly Guard[], env: NodeJS.ProcessEnv, passTs: number): boolean {
+  const home = resolveStateRoot(env);
+  if (home === '.gstack') return false;
+  const slugOut = runScriptSync(SLUG_BIN, [], { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 15_000 });
+  if (slugOut.status !== 0) return false;
+  const slug = /^SLUG=(.+)$/m.exec(String(slugOut.stdout ?? ''))?.[1]?.trim() || 'unknown';
+  const branch = /^BRANCH=(.+)$/m.exec(String(slugOut.stdout ?? ''))?.[1]?.trim() || 'no-branch';
+  const ledgerFile = path.join(home, 'projects', slug, `${branch}-evidence.jsonl`);
+  if (!fs.existsSync(ledgerFile)) return false;
+  const cmdHashes = new Set(selected.map(g => sha256(g.command)));
+  const latestByCmd = new Map<string, { exit: number; ts: number }>();
+  let text: string;
+  try { text = fs.readFileSync(ledgerFile, 'utf8'); } catch { return true; }
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let rec: { cmd_sha256?: string; wtree?: string; source?: string; exit?: number; ts?: string };
+    try { rec = JSON.parse(trimmed); } catch { continue; }
+    if (rec.wtree !== ctx.wtree || rec.source !== undefined || !rec.cmd_sha256 || !cmdHashes.has(rec.cmd_sha256)) continue;
+    const ts = rec.ts ? Date.parse(rec.ts) : NaN;
+    const exit = typeof rec.exit === 'number' ? rec.exit : 1;
+    const prev = latestByCmd.get(rec.cmd_sha256);
+    if (!prev || !Number.isFinite(ts) || !Number.isFinite(prev.ts) || ts >= prev.ts) {
+      latestByCmd.set(rec.cmd_sha256, { exit, ts });
+    }
+  }
+  for (const row of latestByCmd.values()) {
+    if (row.exit !== 0 && (!Number.isFinite(row.ts) || row.ts >= passTs)) return true;
+  }
+  return false;
+}
 
 /**
  * The pass that already covers this guard's exact command at this tree (GST-1186): a CI carry (or a CI skip the unchanged gate
  * decided, printed as not owed), else a same-tree local ledger pass under the runtime the guard would launch with.
  */
-function priorPass(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv): { prior?: string; carryNone?: string } {
+function priorPass(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv): { prior?: string; source?: 'local' | 'ci'; carryNone?: string } {
   const evidence = (args: string[]) => runScriptSync(EVIDENCE, args, { cwd: ctx.repoRoot, env, encoding: 'utf8', timeout: 600_000 });
   let carryNone: string | undefined;
   if (laneMapping(ctx.config.ship_lanes_from, guard.command)) {
     const ci = evidence(['record-ci', '--label', `guard-${guard.id}`, '--base', ctx.base, '--', guard.command]);
     const got = recordCiResult(String(ci.stderr ?? ''));
-    if (ci.status === 0 && got.runs) return { prior: got.notOwed ? `not owed: ${got.notOwed} runs=${got.runs}` : `carried runs=${got.runs}` };
+    if (ci.status === 0 && got.runs) return { prior: got.notOwed ? `not owed: ${got.notOwed} runs=${got.runs}` : `carried runs=${got.runs}`, source: 'ci' };
     carryNone = got.none ?? `record-ci exit ${ci.status}`;
   }
   const local = evidence(['passed', '--', guard.command]);
   const hit = /^PASSED: (.+)$/m.exec(String(local.stdout ?? ''))?.[1];
-  return local.status === 0 && hit ? { prior: `reused ${hit}`, carryNone } : { carryNone };
+  return local.status === 0 && hit ? { prior: `reused ${hit}`, source: 'local', carryNone } : { carryNone };
 }
 
 async function runGuard(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEnv, dir: string): Promise<GuardRun> {
@@ -65,7 +103,7 @@ async function runGuard(ctx: PregateContext, guard: Guard, env: NodeJS.ProcessEn
   // A guard that could not start, or whose own binary is off PATH (exit 127), is the machine's failure; a guard that ran and said no is the diff's,
   // whatever its output mentions (a test about rate limits must not read as a quota refusal, and a `bun run lint` whose script names a missing tool is the diff's).
   const environment = r.outcome === 'spawn-failed' ? { ...(classifyEnvironment(r.error ?? '', null) ?? launchCause('missing-binary', r.error ?? 'the guard could not be started')), proof: 'launch' as const } : r.outcome === 'exited' && r.exit === 127 ? classifyCommandEnvironment(guard.command, output, r.exit, env) : null;
-  return { guard, exit: r.exit, timedOut: r.outcome !== 'exited' && r.outcome !== 'spawn-failed', stalled: r.outcome === 'stalled', tail: output ? output.split('\n').slice(-15) : [], log, environment };
+  return { guard, exit: r.exit, timedOut: r.outcome !== 'exited' && r.outcome !== 'spawn-failed', stalled: r.outcome === 'stalled', tail: output ? output.split('\n').slice(-15) : [], log, environment, source: 'local' };
 }
 
 async function run(ctx: PregateContext): Promise<CheckResult> {
@@ -81,6 +119,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   }
   const runtime = launchRuntime(ctx.repoRoot, ctx.env);
   if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
+  const runtimeIdentity = guardRuntimeIdentity(runtime.env, runtime.label);
   if (ctx.ciCarry !== false && ctx.priorPregateFiles?.length) {
     const hit = findReusableGuardCheck(
       ctx.priorPregateFiles,
@@ -94,14 +133,16 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
         guardsHash: inputs.guards!,
         touchedHash: inputs.touched!,
         runtime: runtime.label,
+        runtimeIdentity,
       },
       () => { const fp = wtreeFingerprint({ cwd: ctx.repoRoot }); return 'tree' in fp ? fp.tree : null; },
+      passTs => evidenceLedgerVeto(ctx, selected, runtime.env, passTs),
     );
     if (hit) {
       return {
         ...base,
         status: 'pass',
-        inputs: { ...inputs, runtime: runtime.label },
+        inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: 'local' },
         lines: [
           `runtime: ${runtime.label}`,
           `GUARD_TREE_REUSE: reused ${selected.length} guard(s) at tree=${ctx.wtree.slice(0, 12)} head=${ctx.head.slice(0, 12)} key=${hit.key.slice(0, 12)} (from ${hit.recordedAt})`,
@@ -115,7 +156,7 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const runs: GuardRun[] = [];
   for (const g of selected) {
     const p = priorPass(ctx, g, runtime.env);
-    runs.push(p.prior ? { guard: g, exit: 0, timedOut: false, stalled: false, tail: [], log: '-', environment: null, ...p } : { ...(await runGuard(ctx, g, runtime.env, dir)), carryNone: p.carryNone });
+    runs.push(p.prior ? { guard: g, exit: 0, timedOut: false, stalled: false, tail: [], log: '-', environment: null, prior: p.prior, source: p.source ?? 'local', carryNone: p.carryNone } : { ...(await runGuard(ctx, g, runtime.env, dir)), carryNone: p.carryNone });
   }
   const lines = [`runtime: ${runtime.label}`];
   for (const r of runs) {
@@ -128,7 +169,8 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const blocked = runs.filter(r => r.environment);
   const failed = runs.filter(r => !r.timedOut && !r.environment && r.exit !== 0);
   const timedOut = runs.filter(r => r.timedOut);
-  const withRuns = { ...base, lines, inputs: { ...inputs, runtime: runtime.label } };
+  const allLocal = runs.every(r => r.source === 'local');
+  const withRuns = { ...base, lines, inputs: { ...inputs, runtime: runtime.label, runtime_identity: runtimeIdentity, source: allLocal ? 'local' : 'ci' } };
   const fixOf = (rs: GuardRun[]) => rs.map(r => `${r.guard.id}: ${r.guard.fix ?? `read ${r.log}, fix the failure, rerun gstack-pregate --only guards`}`).join('; ');
   if (failed.length) return { ...withRuns, status: 'fail', cause: 'diff', code: 'PREGATE_GUARD_FAILED', detail: `${failed.length} guard(s) failed: ${failed.map(r => r.guard.id).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}${blocked.length ? `; blocked by the environment: ${blocked.map(r => r.guard.id).join(', ')}` : ''}`, fix: fixOf(failed) };
   if (blocked.length) return environmentResult(withRuns, blocked[0]!.environment!, `${blocked.length} guard(s) could not run on this machine: ${blocked.map(r => `${r.guard.id} (${r.environment!.kind})`).join(', ')}${timedOut.length ? `; timed out: ${timedOut.map(r => r.guard.id).join(', ')}` : ''}`);
