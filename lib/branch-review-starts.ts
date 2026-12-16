@@ -630,13 +630,18 @@ export function isSelfDeadlockCapRefusal(
  * at the same (head, tree) with started_at > stop.at (for read-only verification passes, only
  * once completed). Never supersedes stops with blockers.
  */
+export function isAmbiguousStartReason(reason?: string): boolean {
+  return typeof reason === 'string' && /AMBIGUOUS_REVIEW_START|unconsumed unmatched review start\(s\)/i.test(reason);
+}
+
 export function isSupersededCapRefusal(
   stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true; transient_refusal?: true },
   rev: { head: string; tree: string },
   state: {
     rounds: number;
     cap: number;
-    records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string }[];
+    unconsumedStarts?: number;
+    records: readonly { source: string; voices_only?: true; read_only?: true; read_only_revoked?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string }[];
   },
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
@@ -645,10 +650,16 @@ export function isSupersededCapRefusal(
   if (!isReversible && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
   if (state.rounds < state.cap) return true;
+  if (
+    state.unconsumedStarts === 0
+    && isAmbiguousStartReason(stop.reason)
+    && !stop.unresolved_blockers.includes('?::')
+    && !stop.unresolved_blockers.some(b => b && b !== '?::')
+  ) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
-    if (r.source !== 'dispatch' || r.voices_only) return false;
+    if (r.source !== 'dispatch' || r.voices_only || r.read_only_revoked) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
     const mustBeCompleted = Boolean(r.read_only) || isReversible;
     if (mustBeCompleted && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
@@ -888,7 +899,7 @@ export function formatAmbiguousStartLines(params: {
     params.evidenceLine,
     `PRESERVED_EVIDENCE: ${params.preserved}`,
     `UNRESOLVED_BLOCKERS: ${params.blockers}`,
-    'HUMAN_DISPOSITION_REQUIRED: resume the original interrupted pass with its matching pass-manifest.json and record its result via gstack-review-log --finish <token>, or park branch for human reconciliation (crew/docs/troubleshooting.md#pr-round-cap)',
+    'HUMAN_DISPOSITION_REQUIRED: resume the original interrupted pass with its matching pass-manifest.json and record its result via gstack-review-log --finish <token>, release a proven unused 0-reader start on unchanged clean HEAD via gstack-review-log --abort-start <token> --reason \'<why>\', or park branch for human reconciliation (crew/docs/troubleshooting.md#pr-round-cap)',
   ];
 }
 
