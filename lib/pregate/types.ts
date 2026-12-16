@@ -2,7 +2,7 @@
  * pregate/types — the shapes every pre-gate check shares (plan C8). One check
  * per file under lib/pregate/checks/, registered in lib/pregate/index.ts.
  */
-import type { PregateCheck } from '../headless-artifacts';
+import type { PregateCheck, PregateFile } from '../headless-artifacts';
 import type { Registry } from '../regen';
 import type { RunSource } from '../run-evidence';
 import type { PregateConfig } from './config';
@@ -66,8 +66,10 @@ export interface PregateContext {
   policyFrom: 'base' | 'head';
   /** `--from-run`: a Free Tests run whose tree.json files count as passed for this tree (lanes, lib/run-evidence.ts verifyFromRun), with the base branch's run check or why it could not be built. The CI carry sets `runs`, every profile's verified run at this tree (`ref` is the remote gate's, else the first), and their files count together. */
   fromRun?: { ref: string; check: RunSource | { error: string }; runs?: Array<{ ref: string; profile: string }> };
-  /** `--no-ci-carry`: false skips the tests stage's automatic --from-run (lib/ci-carry.ts findCarry at HEAD's clean tree). */
+  /** `--no-ci-carry`: false skips the tests stage's automatic --from-run and same-tree guard reuse (lib/ci-carry.ts). */
   ciCarry?: boolean;
+  /** Prior pregate records (current output, sibling stage file, and by-tree mirror) eligible for strict same-tree guard reuse. */
+  priorPregateFiles?: PregateFile[];
   /** `--remote`: run the declared remote gate now, under this spend cap. */
   remote: { spendCapUsd: number } | null;
   env: NodeJS.ProcessEnv;

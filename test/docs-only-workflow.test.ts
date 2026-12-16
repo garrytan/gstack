@@ -15,13 +15,12 @@ const needs = (j: any) => [j.needs ?? []].flat();
 
 describe('docs-scope', () => {
   test('runs only on pull requests, with a two-commit checkout and the shared action', () => {
-    for (const jobs of [free, smoke]) {
-      const s = jobs['docs-scope'];
-      expect(s.if).toBe("github.event_name == 'pull_request'");
-      expect(s.permissions).toBeUndefined();
-      expect(s.steps[0].with['fetch-depth']).toBe(2);
-      expect(s.steps.filter((st: any) => st.uses === './.github/actions/docs-scope')).toHaveLength(1);
-    }
+    const s = free['docs-scope'];
+    expect(s.if).toBe("github.event_name == 'pull_request'");
+    expect(s.permissions).toBeUndefined();
+    expect(s.steps[0].with['fetch-depth']).toBe(2);
+    expect(s.steps.filter((st: any) => st.uses === './.github/actions/docs-scope')).toHaveLength(1);
+    expect(smoke['docs-scope']).toBeUndefined();
   });
   test('the action runs the base branch classifier and treats a missing classifier or an error as not docs-only', () => {
     const a = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github/actions/docs-scope/action.yml'), 'utf8')) as any;
@@ -68,13 +67,25 @@ describe('free-tests', () => {
   });
 });
 
-test('windows-smoke always runs, so its required check concludes success, and skips its steps only when docs-scope succeeded and said docs-only', () => {
+test('windows-smoke always runs in one job (no duplicate docs-scope runner), classifies pull requests fail-open in-job, and skips smoke steps only when docs-scope succeeded and said docs-only', () => {
   const job = smoke['windows-smoke'];
-  expect(needs(job)).toEqual(['docs-scope']);
-  expect(job.if).toBe(`${'$'}{{ !cancelled() }}`);
-  expect(job.env.DOCS_ONLY).toBe("${{ needs.docs-scope.result == 'success' && needs.docs-scope.outputs.docs_only == 'true' }}");
-  expect(job.steps[0].if).toBe("env.DOCS_ONLY == 'true'");
-  for (const s of job.steps.slice(1)) expect([s.name ?? s.uses, s.if]).toEqual([s.name ?? s.uses, expect.stringMatching(/(^|&& )env\.DOCS_ONLY != 'true'$/)]);
+  expect(needs(job)).toEqual([]);
+  expect(job.permissions).toBeUndefined();
+  expect(job.steps[0].with['fetch-depth']).toBe(2);
+  const scopeSteps = job.steps.filter((st: any) => st.uses === './.github/actions/docs-scope');
+  expect(scopeSteps).toHaveLength(1);
+  expect(scopeSteps[0].id).toBe('docs-scope');
+  expect(scopeSteps[0].if).toBe("github.event_name == 'pull_request'");
+  expect(scopeSteps[0]['continue-on-error']).toBe(true);
+  const gateIdx = job.steps.findIndex((st: any) => String(st.run ?? '').includes('DOCS_ONLY=true'));
+  expect(gateIdx).toBeGreaterThan(job.steps.indexOf(scopeSteps[0]));
+  expect(job.steps[gateIdx].env).toMatchObject({
+    DOCS_SCOPE_OUTCOME: '${{ steps.docs-scope.outcome }}',
+    DOCS_SCOPE_ONLY: '${{ steps.docs-scope.outputs.docs_only }}',
+  });
+  expect(job.steps[gateIdx].run).toContain('rm -rf .docs-scope-base');
+  expect(job.steps[gateIdx + 1].if).toBe("env.DOCS_ONLY == 'true'");
+  for (const s of job.steps.slice(gateIdx + 2)) expect([s.name ?? s.uses, s.if]).toEqual([s.name ?? s.uses, expect.stringMatching(/(^|&& )env\.DOCS_ONLY != 'true'$/)]);
 });
 
 test('every job that reads docs_only uses the fail-open-to-tests gate', () => {

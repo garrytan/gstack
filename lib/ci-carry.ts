@@ -30,8 +30,10 @@
  * completes, at least 60 s apart (lib/gh-poll.ts), bounded by a timeout, and
  * returns green, red with the failing jobs, still running, or none.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { PregateCheck, PregateFile } from './headless-artifacts';
 import { pollDelayMs } from './gh-poll';
 import { explicitPath } from './test-paths';
 import { normalPath, runChanged, runInventory, runReceiptFields, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
@@ -298,4 +300,70 @@ export function shipLanesErrors(raw: unknown, profileNames: readonly string[]): 
     } else if (!oneLine(o.inventory)) errors.push({ path: `${at}.inventory`, message: 'must be one command line under 512 characters that prints the lane\'s test files, one per line' });
   }
   return errors;
+}
+
+export interface GuardReuseTarget {
+  tree: string;
+  head: string;
+  base: string;
+  policy: string;
+  policyDigest?: string;
+  policyUserPath?: string;
+  guardsHash: string;
+  touchedHash: string;
+  runtime: string;
+}
+
+export interface GuardReuseHit {
+  check: PregateCheck;
+  key: string;
+  recordedAt: string;
+}
+
+/** Deterministic input-hash key over every input a local pregate guard depends on; any 1-byte tree, head, base, policy, selection, or runtime change produces a different key. */
+export function guardReuseKey(target: GuardReuseTarget): string {
+  const payload = [
+    target.tree,
+    target.head,
+    target.base,
+    target.policy,
+    target.policyDigest ?? '',
+    target.policyUserPath ?? '',
+    target.guardsHash,
+    target.touchedHash,
+    target.runtime,
+  ].join('\0');
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Find a verified passing `guards` check from prior pregate records at the exact same git working tree, head, base,
+ * policy, touched-file digest, selected guard commands, and launch runtime. Never reuses failing, incomplete, or warned
+ * guards, and re-verifies the live working-tree fingerprint before and after lookup.
+ */
+export function findReusableGuardCheck(
+  candidates: readonly (PregateFile | null | undefined)[],
+  target: GuardReuseTarget,
+  liveTree?: () => string | null,
+): GuardReuseHit | null {
+  if (!target.tree || !target.head || !target.guardsHash || !target.runtime) return null;
+  for (const cand of candidates) {
+    if (!cand) continue;
+    if (cand.tree !== target.tree || cand.head !== target.head || cand.base !== target.base) continue;
+    if (cand.policy !== target.policy || cand.policy_digest !== target.policyDigest || cand.policy_user_path !== target.policyUserPath) continue;
+    const guard = cand.checks.find(c => c.id === 'guards');
+    if (!guard || guard.status !== 'pass' || !guard.inputs) continue;
+    if (
+      guard.inputs.tree !== target.tree ||
+      guard.inputs.head !== target.head ||
+      guard.inputs.base !== target.base ||
+      guard.inputs.touched !== target.touchedHash ||
+      guard.inputs.guards !== target.guardsHash ||
+      guard.inputs.runtime !== target.runtime ||
+      guard.inputs.policy !== target.policyDigest
+    ) continue;
+    if (liveTree && liveTree() !== target.tree) return null;
+    return { check: guard, key: guardReuseKey(target), recordedAt: cand.generated_at ?? 'earlier' };
+  }
+  return null;
 }

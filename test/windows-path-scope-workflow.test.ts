@@ -130,12 +130,12 @@ function prRepo(files: string[], lines: Record<string, string> = {}) {
 }
 
 describe('windows-smoke stays on every pull request', () => {
-  test('no paths filter, one test job beside the Trunk observer, which always runs and skips its steps only when docs-scope said docs-only (R81)', () => {
+  test('no paths filter, one windows-smoke job (docs-scope folded in-job), which always runs and skips smoke steps only when docs-scope said docs-only (R81)', () => {
     expect(smoke.on.pull_request).toEqual({ branches: ['main'] });
     expect(smoke.on.push).toEqual({ branches: ['main'] });
-    expect(Object.keys(smoke.jobs)).toEqual(['trunk-dynamic-ci', 'docs-scope', 'windows-smoke']);
-    expect(smoke.jobs['windows-smoke'].if).toBe('${{ !cancelled() }}');
-    expect(smoke.jobs['windows-smoke'].needs).toBe('docs-scope');
+    expect(Object.keys(smoke.jobs)).toEqual(['windows-smoke']);
+    expect(smoke.jobs['windows-smoke'].needs).toBeUndefined();
+    expect(smoke.jobs['windows-smoke'].steps.some((st: any) => st.uses === './.github/actions/docs-scope')).toBe(true);
   });
 
   test('no Windows job that can skip is a required check, and the scoped aggregate always reports', () => {
@@ -203,7 +203,7 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(scoped.on.pull_request).toEqual({ branches: ['main'] });
     expect(scoped.on.workflow_dispatch.inputs.files).toMatchObject({ type: 'string', required: true });
     expect(scoped.permissions).toEqual({ contents: 'read' });
-    expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toEqual(['secrets.TRUNK_API_TOKEN']);
+    expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toBeNull();
     expect(scopedText).not.toContain('pull_request_target');
     expect(scoped.concurrency.group).toBe('windows-scoped-tests-${{ github.event.pull_request.number || github.run_id }}');
     const scope = scoped.jobs['windows-scope'];

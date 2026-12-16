@@ -21,7 +21,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { laneMapping, recordCiResult } from '../../ci-carry';
+import { findReusableGuardCheck, laneMapping, recordCiResult } from '../../ci-carry';
+import { wtreeFingerprint } from '../../script-invocation';
 import { matchesAny } from '../../ship-policy';
 import type { Guard } from '../config';
 import { baseInputs, sha256 } from '../context';
@@ -80,6 +81,36 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   }
   const runtime = launchRuntime(ctx.repoRoot, ctx.env);
   if (runtime.refusal) return { ...base, ...runtime.refusal, cause: 'environment', environment: launchCause('runtime', runtime.refusal.detail), lines: [`runtime: ${runtime.label}`, environmentLine(launchCause('runtime', runtime.refusal.detail))] };
+  if (ctx.ciCarry !== false && ctx.priorPregateFiles?.length) {
+    const hit = findReusableGuardCheck(
+      ctx.priorPregateFiles,
+      {
+        tree: ctx.wtree,
+        head: ctx.head,
+        base: `${ctx.baseRef}@${ctx.baseSha.slice(0, 12)}`,
+        policy: ctx.configLabel,
+        policyDigest: ctx.configDigest,
+        policyUserPath: ctx.absentUserPolicy,
+        guardsHash: inputs.guards!,
+        touchedHash: inputs.touched!,
+        runtime: runtime.label,
+      },
+      () => { const fp = wtreeFingerprint({ cwd: ctx.repoRoot }); return 'tree' in fp ? fp.tree : null; },
+    );
+    if (hit) {
+      return {
+        ...base,
+        status: 'pass',
+        inputs: { ...inputs, runtime: runtime.label },
+        lines: [
+          `runtime: ${runtime.label}`,
+          `GUARD_TREE_REUSE: reused ${selected.length} guard(s) at tree=${ctx.wtree.slice(0, 12)} head=${ctx.head.slice(0, 12)} key=${hit.key.slice(0, 12)} (from ${hit.recordedAt})`,
+          ...selected.map(g => `GUARD: ${g.id} reused tree=${ctx.wtree.slice(0, 12)}`),
+        ],
+        detail: `${selected.length} guard(s) passed: ${selected.map(g => g.id).join(', ')} (reused at tree ${ctx.wtree.slice(0, 12)})`,
+      };
+    }
+  }
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];
   for (const g of selected) {
