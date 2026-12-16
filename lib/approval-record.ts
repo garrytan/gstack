@@ -245,7 +245,8 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     const stop = k === 'scope' ? GRANT_STOP_SCOPE.exec(v) : null;
     const stopAt = stop ? v.indexOf(' stop=') + ' stop='.length : -1;
     const inStopRun = (f: Finding) => !!stop && f.id === 'pii.phone.e164' && f.line === 1 && f.col - 1 >= stopAt && f.col - 1 < stopAt + stop[1]!.length;
-    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f));
+    const inChannelSource = (f: Finding) => k === 'source' && f.id === 'pii.phone.e164' && f.line === 1 && /^[a-z0-9_-]+:-?\d+(?::\d+)+$/i.test(v.trim());
+    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f) && !inChannelSource(f));
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const id = 'a-' + createHash('sha256').update([fields.source, date, fields.ask, fields.words, fields.by].join('\u0000')).digest('hex').slice(0, 12);
