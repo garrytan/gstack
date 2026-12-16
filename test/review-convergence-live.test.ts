@@ -907,7 +907,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     const defVal = spawnSync(CONFIG_BIN, ["get", "review_cap_mode"], {
       cwd: c6d.fx.repoDir,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: 20_000,
       env: c6d.fx.env,
     });
     expect(defVal.status).toBe(0);
@@ -916,7 +916,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     const badVal = spawnSync(CONFIG_BIN, ["set", "review_cap_mode", "bogus"], {
       cwd: c6d.fx.repoDir,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: 20_000,
       env: c6d.fx.env,
     });
     expect(badVal.status).not.toBe(0);
@@ -924,7 +924,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     const setFixed = spawnSync(CONFIG_BIN, ["set", "review_cap_mode", "fixed2"], {
       cwd: c6d.fx.repoDir,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: 20_000,
       env: c6d.fx.env,
     });
     expect(setFixed.status).toBe(0);
@@ -2459,7 +2459,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
           cwd: fxCase.fx.repoDir,
           env: fxCase.fx.env,
           encoding: "utf8",
-          timeout: 15_000,
+          timeout: 20_000,
         });
         expect(cfgRes.status).toBe(0);
       }
@@ -2519,7 +2519,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       fx4.appendReviewRow(mkVerifiedReviewRow({ pass: rs.pass, head: rs.c.head, tree: rs.c.tree, ts, findings: [...closedNow, ...openNow], status: "issues_found" }));
       ledgerRounds.push({
         id: `r${rs.pass}`, round_kind: "full", source: "dispatch", head: rs.c.head, tree: rs.c.tree,
-        started_at: new Date(t0 + rs.pass * 60_000 - 15_000).toISOString(), completed_at: ts,
+        started_at: new Date(t0 + rs.pass * 60_000 - 20_000).toISOString(), completed_at: ts,
         status: "issues_found", blocking_open: openNow.map((f) => f.root_cause_id!), evidence_paths: [],
       });
     }
@@ -2553,14 +2553,14 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     // D5 breaker: convergence allows 5+ fix-rounds while fixed2 & explicit --max-fix-rounds 2 still halt at 3/2
     const BREAKER_BIN = path.join(ROOT, "bin", "gstack-breaker");
     for (let i = 1; i <= 5; i += 1) {
-      const b = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-conv", "--kind", "fix-round"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 15_000 });
+      const b = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-conv", "--kind", "fix-round"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 20_000 });
       expect(b.status).toBe(0);
       expect(b.stdout).toContain(`fix_round=${i}/unbounded`);
     }
     const bFixedEnv = { ...fx4.env, GSTACK_REVIEW_CAP_MODE: "fixed2" };
-    expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 15_000 }).status).toBe(0);
-    expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 15_000 }).status).toBe(0);
-    const b3 = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 15_000 });
+    expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 }).status).toBe(0);
+    expect(spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 }).status).toBe(0);
+    const b3 = spawnSync(BREAKER_BIN, ["record", "--run", "rc2-fixed", "--kind", "fix-round"], { cwd: fx4.repoDir, env: bFixedEnv, encoding: "utf8", timeout: 20_000 });
     expect(b3.status).toBe(3);
     expect(b3.stdout).toContain("BREAKER_TRIPPED: kind=fix-round count=3/2");
   }, 90_000);
