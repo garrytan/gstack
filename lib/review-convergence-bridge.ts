@@ -466,7 +466,7 @@ export function checkActiveConvergenceGuard(
   if (persisted.active) {
     return {
       allowed: false,
-      reason: `persisted convergence rollback/corrupt state (${persisted.reason ?? "rollback_active"}); halting active convergence round`,
+      reason: `persisted convergence rollback/corrupt state (${persisted.reason ?? "persisted_rollback_active"}); halting active convergence round`,
     };
   }
 

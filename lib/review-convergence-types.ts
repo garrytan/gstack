@@ -15,6 +15,7 @@ export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|working tr
 export function isTransientOrReversibleStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = reason.replace(/\bbranch=\S+/gi, "branch=<redacted>").replace(/\bbranch\s+\S+/gi, "branch <redacted>").replace(/\bmanifest\s+\S+/gi, "manifest <redacted>");
+  if (/invalid_fail_closed|persisted_rollback_active/i.test(sanitized)) return false;
   return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
 }
 export function isTransientOrReversibleStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true }): boolean {

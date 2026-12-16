@@ -556,8 +556,9 @@ function mergeMonotonicLineage(
       if (typeof item === "string" && item.trim()) {
         out.push(item.trim());
       } else if (isPlainObj(item) && typeof item.id === "string" && item.id.trim()) {
-        if (item.required === true && (item.present === false || item.passing === false)) {
-          return { ok: false, reason: "missing_inherited_reproducers" };
+        if (item.present === false || item.passing === false) {
+          if (item.required === true) return { ok: false, reason: "missing_inherited_reproducers" };
+          continue;
         }
         out.push(item.id.trim());
       }

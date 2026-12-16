@@ -518,11 +518,14 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     if (v.head && r.head && r.bindingState !== "changed") return v.head === r.head;
     return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
   };
-  const isOutsideVoice = (v: ReconcileVoiceLike) => v.skill === "codex-review" || v.source === "codex" || v.source === "outside" || v.source === "host-subagent" || v.source === "outside-voice" || Boolean(v.outsideProvider);
+  const isNativeSrc = (s?: string | null) => s === "in-host" || s === "claude";
+  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || v.source === "codex" || v.source === "outside" || v.source === "host-subagent" || v.source === "outside-voice" || Boolean(v.outsideProvider));
   const sameChannel = (uv: ReconcileVoiceLike, v: ReconcileVoiceLike) => {
     if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured" || v.outsideStatus === "unavailable") return false;
-    if (isOutsideVoice(uv) !== isOutsideVoice(v)) return false;
-    if (!isOutsideVoice(uv) && uv.source && v.source && uv.source !== v.source) return false;
+    const uvOut = isOutsideVoice(uv), vOut = isOutsideVoice(v);
+    if (uvOut !== vOut) return false;
+    if (vOut && v.outsideStatus && v.outsideStatus !== "completed") return false;
+    if (!uvOut && uv.source && v.source && uv.source !== v.source) return false;
     return !(uv.phase && v.phase && uv.phase !== v.phase);
   };
   for (const uv of unavailableVoices) {
@@ -621,6 +624,37 @@ export function resolveAuthoritativeRowFindings(
   cwd: string,
 ): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string } {
   if (!validateRowNumericFields(row)) return { ok: false, reason: "review_row_invalid_status_or_counts" };
+  if (typeof row.findings_file === "string" && row.findings_file.trim()) {
+    if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
+    if (Array.isArray(row.findings) && row.findings.length > 0) return { ok: false, reason: "hybrid_derived_findings_row" };
+    const filePath = path.resolve(row.findings_file.trim());
+    const tmpRoot = os.tmpdir();
+    if (!isContainedLocal(stateRoot, filePath) && !isContainedLocal(cwd, filePath) && !isContainedLocal(tmpRoot, filePath)) return { ok: false, reason: "findings_file_escapes_roots" };
+    let st: fs.Stats;
+    try { st = fs.lstatSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FINDINGS_FILE_BYTES) return { ok: false, reason: "findings_file_symlink_or_oversize" };
+    try {
+      const real = fs.realpathSync(filePath);
+      if (![stateRoot, cwd, tmpRoot].some((r) => { try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; } })) return { ok: false, reason: "findings_file_escapes_roots" };
+    } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    let rawBuf: Buffer;
+    try { rawBuf = fs.readFileSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    if (row.findings_sha256 !== undefined) {
+      if (typeof row.findings_sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(row.findings_sha256.trim())) return { ok: false, reason: "findings_file_digest_invalid" };
+      if (createHash("sha256").update(rawBuf).digest("hex") !== row.findings_sha256.trim().toLowerCase()) return { ok: false, reason: "findings_file_digest_mismatch" };
+    }
+    const rows: Array<Record<string, unknown>> = [];
+    for (const line of rawBuf.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "findings_file_malformed" }; }
+      if (!isPlainObjLocal(parsed)) return { ok: false, reason: "findings_file_malformed" };
+      rows.push(parsed);
+    }
+    const matched = matchDerivedFindings(row, rows);
+    if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
+    return { ok: true, findings: matched };
+  }
   if (row.findings !== undefined) {
     if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
     const list: Array<Record<string, unknown>> = [];
@@ -637,44 +671,6 @@ export function resolveAuthoritativeRowFindings(
       if (!validateClaimedInlineFindings(row, list)) return { ok: false, reason: "review_row_claimed_counts_mismatch" };
       return { ok: true, findings: list };
     }
-  }
-  if (typeof row.findings_file === "string" && row.findings_file.trim()) {
-    if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
-    const filePath = path.resolve(row.findings_file.trim());
-    const tmpRoot = os.tmpdir();
-    if (!isContainedLocal(stateRoot, filePath) && !isContainedLocal(cwd, filePath) && !isContainedLocal(tmpRoot, filePath)) {
-      return { ok: false, reason: "findings_file_escapes_roots" };
-    }
-    let st: fs.Stats;
-    try { st = fs.lstatSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FINDINGS_FILE_BYTES) {
-      return { ok: false, reason: "findings_file_symlink_or_oversize" };
-    }
-    try {
-      const real = fs.realpathSync(filePath);
-      const okReal = [stateRoot, cwd, tmpRoot].some((r) => {
-        try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; }
-      });
-      if (!okReal) return { ok: false, reason: "findings_file_escapes_roots" };
-    } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    let rawBuf: Buffer;
-    try { rawBuf = fs.readFileSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    if (typeof row.findings_sha256 === "string" && row.findings_sha256.trim()) {
-      const actualSha = createHash("sha256").update(rawBuf).digest("hex");
-      if (actualSha !== row.findings_sha256.trim().toLowerCase()) return { ok: false, reason: "findings_file_digest_mismatch" };
-    }
-    const text = rawBuf.toString("utf8");
-    const rows: Array<Record<string, unknown>> = [];
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      let parsed: unknown;
-      try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "findings_file_malformed" }; }
-      if (!isPlainObjLocal(parsed)) return { ok: false, reason: "findings_file_malformed" };
-      rows.push(parsed);
-    }
-    const matched = matchDerivedFindings(row, rows);
-    if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
-    return { ok: true, findings: matched };
   }
   if (row.status_source === "derived") {
     const matched = matchDerivedFindings(row, []);

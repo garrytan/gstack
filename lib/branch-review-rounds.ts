@@ -327,7 +327,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const isVoiceRow = row.skill !== 'review';
     let effectiveRow = row;
     let derivedFileFailed = false;
-    if ((!Array.isArray(row.findings) || row.findings.length === 0) && row.status_source === 'derived' && typeof row.findings_file === 'string' && row.findings_file.trim()) {
+    if (row.status_source === 'derived' && typeof row.findings_file === 'string' && row.findings_file.trim()) {
       const resolvedFile = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
       if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
       else if (!resolvedFile.ok) {

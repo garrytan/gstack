@@ -30,10 +30,10 @@ import * as branchStarts from "../lib/branch-review-starts";
 import { evaluateConvergence, evaluateRollback } from "../lib/review-convergence";
 import { createHash } from "node:crypto";
 import { initBreaker, resetBreaker, statusBreaker } from "../lib/breaker";
-import { resolveFindingBlockingAndSeverity, verifyR4ApprovalMirror } from "../lib/review-convergence-approvals";
+import { reconcileScannedVoiceRows, resolveFindingBlockingAndSeverity, verifyR4ApprovalMirror } from "../lib/review-convergence-approvals";
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, evaluateStatelessContinuationPolicy, hasAuthoritativePriorStopLock, resolveReviewCapMode } from "../lib/review-convergence-bridge";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, resolveAuthoritativeRowFindings } from "../lib/review-convergence-log";
-import { CONVERGENCE_ROLLBACK_ENV, CONVERGENCE_TOGGLE_ENV } from "../lib/review-convergence-types";
+import { CONVERGENCE_ROLLBACK_ENV, CONVERGENCE_TOGGLE_ENV, isTransientOrReversibleStopReason } from "../lib/review-convergence-types";
 import {
   convergenceShadowPath,
   convergenceStatePath,
@@ -4107,7 +4107,29 @@ EOF`);
     const badDig = resolveAuthoritativeRowFindings({ status: "issues_found", status_source: "derived", findings_file: tmpF, findings_sha256: "0".repeat(64) }, fxInj.stateRoot, fxInj.repoDir);
     expect(badDig.ok).toBe(false);
     if (!badDig.ok) expect(badDig.reason).toBe("findings_file_digest_mismatch");
-    expect(branchRounds.recordDispatchedRound).toBeFunction();
+    // Hybrid derived row carrying inline findings alongside findings_file fails closed instead of shadowing digest verification
+    const hyb = resolveAuthoritativeRowFindings({ status: "issues_found", status_source: "derived", findings_file: tmpF, findings_sha256: "0".repeat(64), findings: [{ id: "fake", severity: "CRITICAL", path: "a.ts", line: 1, action: "open" }] }, fxInj.stateRoot, fxInj.repoDir);
+    expect(hyb.ok).toBe(false);
+    if (!hyb.ok) expect(hyb.reason).toBe("hybrid_derived_findings_row");
+    // Native in-host row carrying outside_provider=codex + outside_status=skipped cannot supersede unavailable codex row
+    const hV = "a".repeat(40), tV = "b".repeat(40);
+    const vSplit = reconcileScannedVoiceRows(
+      [{ pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, findings: [] }],
+      [{ skill: "adversarial-review", idx: 2, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "in-host", phase: "adversarial", outsideProvider: "codex", outsideStatus: "skipped", completed: true, findings: [] }],
+      [{ skill: "adversarial-review", idx: 1, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "codex", phase: "adversarial", outsideProvider: "codex", outsideStatus: "unavailable", completed: false }],
+    );
+    expect(vSplit).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
+    // Persisted fixed2 & invalid_fail_closed halt reasons are never classified transient
+    expect(isTransientOrReversibleStopReason("persisted pilot_config.review_cap_mode=fixed2; halting")).toBe(false);
+    expect(isTransientOrReversibleStopReason("review_cap_mode=fixed2 (config:invalid_fail_closed); halting")).toBe(false);
+    // recordDispatchedRound honors postReview=true and refuses convergence continuation at cap
+    const postOut = path.join(fxR3V.fx.stateRoot, "post-rev");
+    fs.mkdirSync(postOut, { recursive: true });
+    const postRec = branchRounds.recordDispatchedRound(fxR3V.fx.repoDir, fxR3V.fx.env, {
+      out: postOut, passId: "p4", ledger: path.join(postOut, "l.jsonl"), merged: path.join(postOut, "m.jsonl"),
+      base: "main", postReview: true, nextStep: "stop", pass: 3, last: "full",
+    });
+    expect(postRec.ok).toBe(false);
   }, 60_000);
 });
 
