@@ -197,6 +197,7 @@ class CodexCliRunner implements OutsideRunner {
 
   available(req: Pick<RunnerRequest, 'env'>): { ok: true } | { ok: false; reason: string } {
     const env = req.env ?? process.env;
+    if (isOfflineEnv(env)) return { ok: false, reason: 'GSTACK_OFFLINE=1 disables network Codex CLI reviews' };
     const found = Bun.which('codex', { PATH: env.PATH ?? '' });
     return found ? { ok: true } : { ok: false, reason: 'codex CLI not on PATH' };
   }

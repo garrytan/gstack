@@ -167,35 +167,44 @@ export function parseAmbitionLevel(raw: string | undefined): AmbitionLevel | nul
 }
 
 const OWNER_WORDS_HEADING_RE = /^owner['’]?s?\s+words$/i;
+const parseHeading = (line: string): { level: number; title: string } | null => {
+  const m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line.trim());
+  return m ? { level: m[1]!.length, title: m[2]!.trim() } : null;
+};
+const capLines = (text: string, max = 1200): string => {
+  const out: string[] = []; let len = 0;
+  for (const line of text.split('\n')) {
+    if (len + line.length + (out.length ? 1 : 0) > max) break;
+    out.push(line); len += line.length + (out.length > 1 ? 1 : 0);
+  }
+  return out.join('\n').trim();
+};
+function stripOwnerWordsSections(planText: string): string {
+  const out: string[] = []; let ownerDepth: number | null = null;
+  for (const raw of planText.split('\n')) {
+    const h = parseHeading(raw);
+    if (h) {
+      if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null;
+      if (ownerDepth === null && OWNER_WORDS_HEADING_RE.test(h.title)) { ownerDepth = h.level; continue; }
+    }
+    if (ownerDepth === null) out.push(raw);
+  }
+  return out.join('\n');
+}
 
 /** Extract the user's original goal from non-owner Goal / Problem / Context sections of plan-source.md (never verbatim Owner's words). */
 export function extractOriginalGoal(planText: string): string {
-  const headings = [
-    /^#{1,3}\s+(?:Original\s+)?(?:User\s+)?Goal\b/im,
-    /^#{1,3}\s+Problem\b/im,
-    /^#{1,3}\s+Context\b/im,
-  ];
-  for (const re of headings) {
-    const m = re.exec(planText);
+  const clean = stripOwnerWordsSections(planText);
+  for (const re of [/^#{1,6}\s+(?:Original\s+)?(?:User\s+)?Goal\b/im, /^#{1,6}\s+Problem\b/im, /^#{1,6}\s+Context\b/im]) {
+    const m = re.exec(clean);
     if (!m) continue;
-    const after = planText.slice(m.index + m[0].length);
-    const next = after.search(/^#{1,3}\s+/m);
-    const body = (next === -1 ? after : after.slice(0, next)).trim();
-    if (body) return body.slice(0, 1200);
+    const after = clean.slice(m.index + m[0].length);
+    const next = after.search(/^#{1,6}\s+/m);
+    const body = capLines((next === -1 ? after : after.slice(0, next)).trim());
+    if (body) return body;
   }
-  const kept: string[] = [];
-  let inOwner = false;
-  for (const raw of planText.split('\n')) {
-    const line = raw.trim();
-    if (/^#{1,4}\s+/.test(line)) {
-      inOwner = OWNER_WORDS_HEADING_RE.test(line.replace(/^#{1,4}\s+/, '').trim());
-      if (inOwner) continue;
-    }
-    if (inOwner || !line || line.startsWith('<!--')) continue;
-    kept.push(line);
-    if (kept.length >= 8) break;
-  }
-  return kept.join('\n').slice(0, 1200) || '(no explicit goal section in plan)';
+  const kept = clean.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('<!--')).slice(0, 8).join('\n');
+  return capLines(kept) || '(no explicit goal section in plan)';
 }
 
 // ---------------------------------------------------------------------------
@@ -216,24 +225,29 @@ const RISK_RULES: readonly RiskRule[] = [
 
 const HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|oauth|security|rbac|permissions?|billing|payments?|stripe|invoices?|privacy|pii|gdpr|secrets?|crypto|kms|migrations?|schema|terraform|infra|\.github\/workflows)(?:\/|\.|$)/i;
 const SCOPE_EXCLUSION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|edit|editing)|(?:unrelated\s+to|excludes?)\b)/i;
+const COMMA_BOUNDED_EXCL_RE = /\b(?:without\s+(?:touching|modifying|changing|affecting|altering|involving|editing)|unrelated\s+to)\b/i;
+const AMBITION_NEG_RE = /\b(?:no|not|never|zero|non-|avoid(?:s|ing)?|without|do\s+not|don['’]t|doesn['’]t|does\s+not)\s+(?:[a-z0-9_./-]+\s+){0,5}$/i;
 const NO_CHANGE_BEFORE_RE = /\b(?:no|zero)\s+(?:[a-z0-9_./-]+\s+){0,2}$/i;
 const NO_CHANGE_AFTER_RE = /^\s+(?:[a-z0-9_./-]+\s+){0,2}(?:changes?|edits?|modifications?|updates?|impact|touching)\b/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*and\b|(?:,\s*|\band\s+)(?:add|adds|adding|create|creates|update|updates|modify|modifies|change|changes|run|runs|call|calls|write|writes|delete|deletes|drop|drops|remove|removes|export|exports|rotate|rotates|migrate|migrates|ship|ships|build|builds|implement|implements|enable|enables|send|sends|charge|charges|bill|bills|touch|touches|edit|edits|fix|fixes|refactor|refactors)\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:add|create|update|modify|change|run|call|write|delete|drop|remove|export|rotate|migrate|ship|build|implement|enable|send|charge|bill|touch|edit|fix|refactor)(?:s|es|ed|ing)?\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
-function isNegatedMatch(text: string, index: number, matchLen = 0): boolean {
+function isNegatedMatch(text: string, index: number, matchLen = 0, localNegation = false): boolean {
   const before = text.slice(Math.max(0, index - 100), index);
   const clause = before.split(/(?:[;!?\n]|\.(?=\s|$))/).at(-1) ?? before;
+  if (localNegation && AMBITION_NEG_RE.test(clause)) return true;
   if (NO_CHANGE_BEFORE_RE.test(clause) && NO_CHANGE_AFTER_RE.test(text.slice(index + matchLen, index + matchLen + 45))) return true;
   const neg = SCOPE_EXCLUSION_RE.exec(clause);
   if (!neg) return false;
-  return !CLAUSE_CONTRAST_RE.test(clause.slice(neg.index + neg[0].length));
+  const tail = clause.slice(neg.index + neg[0].length);
+  if (COMMA_BOUNDED_EXCL_RE.test(neg[0]) && tail.includes(',')) return false;
+  return !CLAUSE_CONTRAST_RE.test(tail);
 }
 
-function hasUnnegatedMatch(text: string, re: RegExp): boolean {
+function hasUnnegatedMatch(text: string, re: RegExp, localNegation = false): boolean {
   const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
   for (const m of text.matchAll(new RegExp(re.source, flags))) {
-    if (m.index !== undefined && !isNegatedMatch(text, m.index, m[0].length)) return true;
+    if (m.index !== undefined && !isNegatedMatch(text, m.index, m[0].length, localNegation)) return true;
   }
   return false;
 }
@@ -370,7 +384,7 @@ export function classifyAmbition(opts: { planText: string; goalText?: string; fl
     if (re.test(text)) narrowHits.push(id);
   }
   for (const [id, re] of AMBITIOUS_PATTERNS) {
-    if (hasUnnegatedMatch(text, re)) ambitiousHits.push(id);
+    if (hasUnnegatedMatch(text, re, true)) ambitiousHits.push(id);
   }
 
   if (narrowHits.length > 0) return { ambition: 'narrow', source: 'inferred', signals: narrowHits };
@@ -508,8 +522,10 @@ export function evaluateCrossfireCoverage(
     ? Math.max(1, Math.min(baseExpected, phaseExpectedSeats))
     : baseExpected;
 
+  const missingDisabledReason = missing.find(m => m.reason === 'offline' || m.reason === 'consent_missing')?.reason;
+  const effectiveDisabledReason = plan.disabled_reason ?? (expectedFamilies >= 2 ? missingDisabledReason : undefined);
   let status: CoverageStatus;
-  if (plan.disabled_reason && (plan.disabled_reason === 'crossfire_off' || plan.disabled_reason === 'no_outside' || plan.disabled_reason === 'offline' || plan.disabled_reason === 'consent_missing')) {
+  if (effectiveDisabledReason && (effectiveDisabledReason === 'crossfire_off' || effectiveDisabledReason === 'no_outside' || effectiveDisabledReason === 'offline' || effectiveDisabledReason === 'consent_missing')) {
     status = 'disabled';
   } else if (expectedFamilies === 1 && completed.length >= 1) {
     status = 'single_seat';
@@ -526,8 +542,9 @@ export function evaluateCrossfireCoverage(
   const canConfirm = families.length >= 2;
   const highRiskDegraded = plan.size_risk === 'high_risk_irreversible' && families.length < expectedFamilies;
   let warning: string | undefined;
-  if (status === 'disabled' && plan.size_risk === 'high_risk_irreversible') {
-    warning = `High-risk change reviewed with ${families.length}/${expectedFamilies} family only (${plan.disabled_reason}); independent cross-family verification did not run.`;
+  if (status === 'disabled' && (plan.size_risk === 'high_risk_irreversible' || (expectedFamilies >= 2 && families.length < expectedFamilies))) {
+    const label = plan.size_risk === 'high_risk_irreversible' ? 'High-risk' : 'Multi-family';
+    warning = `${label} change reviewed with ${families.length}/${expectedFamilies} family only (${effectiveDisabledReason}); independent cross-family verification did not run.`;
   } else if (status === 'roster_capped' || status === 'single_family' || status === 'degraded') {
     const missDesc = missing.map(m => `${m.seat}=${m.reason}`).join(', ') || 'insufficient distinct families';
     warning = `Coverage ${status}: ${families.length}/${expectedFamilies} distinct model families completed (${families.join(', ') || 'none'}); missing: ${missDesc}.`;
@@ -593,19 +610,17 @@ export function crossfirePromptBlock(plan: CrossfirePlan, seat: SeatId, totalSea
 // ---------------------------------------------------------------------------
 // 5. Verified-Evidence Check & N-Seat Union-Find Reconciliation
 // ---------------------------------------------------------------------------
-const SECRET_PATH_RE = /(?:^|\/)(?:\.env(?:\..+)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*(?:secret|credential|private[_-]?key).*|[^/]+\.(?:pem|key|p12|pfx))$/i;
+const SECRET_PATH_RE = /(?:^|\/)(?:\.env(?:\..+)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[^/]*(?:secret|credential|private[_-]?key)[^/]*|[^/]+\.(?:pem|key|p12|pfx))$/i;
 const isSecretPath = (p: string) => SECRET_PATH_RE.test(p.replace(/\\/g, '/'));
 
-function safeRealpathInside(cwd: string, relFile: string): string | null {
+function safeRealpathInside(cwd: string, relFile: string): { abs: string; rel: string } | null {
   try {
     const base = fs.realpathSync(cwd);
     const resolved = fs.realpathSync(path.resolve(base, relFile));
     const rel = path.relative(base, resolved);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-    return resolved;
-  } catch {
-    return null;
-  }
+    return { abs: resolved, rel };
+  } catch { return null; }
 }
 
 /** Verify whether a finding's cited file/line/quote actually matches files inside cwd. */
@@ -618,11 +633,9 @@ export function verifyFindingEvidence(row: FindingRow & { evidence?: FindingEvid
   const refPath = (refMatch ? refMatch[1] : ev.ref)?.trim() || row.file;
   const refLine = refMatch ? Number(refMatch[2]) : row.line;
   if (!refPath || isSecretPath(refPath)) return false;
-  const abs = safeRealpathInside(cwd, refPath);
-  if (!abs) return false;
-  let relReal = abs;
-  try { relReal = path.relative(fs.realpathSync(cwd), abs); } catch {}
-  if (isSecretPath(abs) || isSecretPath(relReal)) return false;
+  const hit = safeRealpathInside(cwd, refPath);
+  if (!hit || isSecretPath(hit.rel)) return false;
+  const abs = hit.abs;
   let content: string;
   try {
     const st = fs.statSync(abs);
@@ -727,12 +740,18 @@ export function buildWhatChanged(opts: {
   const stat = diffStat(ops);
   const changedSections = new Set<string>();
   const highlights: string[] = [];
-  let currentHeading = '(preamble)';
+  let currentHeading = '(preamble)'; let ownerDepth: number | null = null;
   for (const op of ops) {
-    if (/^#{1,4}\s+/.test(op.text)) currentHeading = op.text.replace(/^#{1,4}\s+/, '').trim();
+    const h = parseHeading(op.text);
+    if (h) {
+      currentHeading = h.title;
+      if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null;
+      if (ownerDepth === null && OWNER_WORDS_HEADING_RE.test(h.title)) ownerDepth = h.level;
+    }
     if (op.op !== ' ') {
       changedSections.add(currentHeading);
-      if (!OWNER_WORDS_HEADING_RE.test(currentHeading) && highlights.length < 6 && op.text.trim()) highlights.push(`${op.op} ${op.text.trim().slice(0, 110)}`);
+      const t = op.text.trim();
+      if (ownerDepth === null && highlights.length < 6 && t && t.length <= 110 && !/[`"“”]/.test(t)) highlights.push(`${op.op} ${t}`);
     }
   }
   const keyChanges: string[] = (opts.amendments ?? []).map(a => `[${a.status}] ${a.title}`);

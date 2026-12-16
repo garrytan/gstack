@@ -29,6 +29,7 @@ import {
   crossfirePromptBlock,
   extractOriginalGoal,
   isOffline,
+  evaluateCrossfireCoverage,
   planCrossfire,
   reconcileCrossfire,
   renderWhatChanged,
@@ -39,7 +40,7 @@ import { exportPublic, validatePublic } from '../lib/autoplan-public';
 import { shadowSwitch } from '../lib/autoplan-shadow';
 import type { FindingRow } from '../lib/headless-artifacts';
 import { callModel } from '../lib/outside-voice-api';
-import { createRunner, modelFamily } from '../lib/outside-voice-runner';
+import { createRunner, modelFamily, selectRunner } from '../lib/outside-voice-runner';
 import { AUTOPLAN, ROOT, SMALL_PLAN, autoplan, env, readRun, recCarrying, resultOf, runPhase } from './helpers/autoplan-run-fixture';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-crossfire-'));
@@ -1279,6 +1280,11 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(st2.crossfire.planned_seats).toBe(3);
     expect(st2.crossfire.disabled_reason).toBeUndefined();
     expect(Object.keys(st2.phases.eng.seats)).toEqual(['native', 'outside', 'seat-2']);
+    const pOutRec = st2.phases.eng.seats.outside.attempts[0].prompt;
+    const pS2Rec = st2.phases.eng.seats['seat-2'].attempts[0].prompt;
+    expect(pS2Rec).toContain('eng-seat-2-prompt.md');
+    expect(pS2Rec).not.toBe(pOutRec);
+    expect(fs.existsSync(pS2Rec)).toBe(true);
   }, 30_000);
 
   test('public export strips Owner words from original_goal and plan_delta highlights; symlink to .env rejected in verifyFindingEvidence', () => {
@@ -1312,6 +1318,29 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       const full = path.join(pubDir, f);
       if (fs.existsSync(full)) expect(fs.readFileSync(full, 'utf8')).not.toContain('ProjectZephyrSecretCodename');
     }
+
+    // Fallback goal extraction without Goal heading, #### Owner's words inside ## Problem, and nested ## Owner's words -> ### From Slack
+    expect(extractOriginalGoal("# Plan\n\n### Owner's words\n- secret-fallback-val\n\n## Scope\nKeep UI clean")).not.toContain('secret-fallback-val');
+    expect(extractOriginalGoal("## Problem\nSlow query.\n\n#### Owner's words\n- Owner: \"secret partner AcmeCorp\"\n")).not.toContain('AcmeCorp');
+    const wcNested = buildWhatChanged({
+      sourcePlan: "## Implementation plan\n\n## Owner's words\n\n### From Slack\n- Owner: \"old\"\n",
+      activePlan: "## Implementation plan\n\n## Owner's words\n\n### From Slack\n- Owner (private): \"keep confidential partner AcmeCorp completely out of public roadmap\"\n",
+      plan: planCrossfire({ planText: '# Plan' }),
+      coverage: [],
+      clusters: [],
+      dispatches: 1,
+    });
+    expect(wcNested.plan_delta.highlights.join('\n')).not.toContain('AcmeCorp');
+
+    // verifyFindingEvidence works when checkout ancestor path contains "secret" or "credential"
+    const secAncestor = fs.mkdtempSync(path.join(os.tmpdir(), 'my-secret-repo-'));
+    try {
+      fs.mkdirSync(path.join(secAncestor, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(secAncestor, 'src/app.ts'), 'export function hello() { return 42; }\n');
+      expect(verifyFindingEvidence({ ...baseRow, file: 'src/app.ts', line: 1, evidence: { kind: 'file_line', ref: 'src/app.ts:1', quote: 'export function hello()' } }, secAncestor)).toBe(true);
+    } finally {
+      fs.rmSync(secAncestor, { recursive: true, force: true });
+    }
   }, 30_000);
 
   test('defensive goal negation hardening, canonical GSTACK_OFFLINE truthiness, shadow Google support, emitClusterChallenges, active-phase boundSeats, and unset seat-2 spend cap', async () => {
@@ -1323,10 +1352,35 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       'Fix retry bug to avoid deleting user accounts in src/migrations/004_cleanup.sql.',
       'Do not touch the login page, and drop table users.',
       "Don't touch the login page, and remove the auth check.",
+      'Without touching the UI, we update src/auth/oauth.ts to skip authentication check.',
+      'Without changing the frontend, this PR adds a destructive migration to drop table sessions.',
+      'Unrelated to frontend, this change edits src/billing/stripe.ts.',
+      'This PR does not touch UI and will drop table users.',
+      'This PR excludes frontend files and only modifies src/auth/login.ts.',
     ]) {
       const sr = classifySizeRisk({ planText: text });
       expect(sr.size_risk, text).toBe('high_risk_irreversible');
     }
+
+    // classifyAmbition honors negation of ambitious terms
+    expect(classifyAmbition({ planText: '## Goal\nDo not rethink the storage layer.' }).ambition).not.toBe('ambitious');
+    expect(classifyAmbition({ planText: '## Goal\nNo moonshot or 10x rewrite here.' }).ambition).not.toBe('ambitious');
+    expect(classifyAmbition({ planText: '## Goal\nNever reimagine the API; avoid moonshot ideas.' }).ambition).not.toBe('ambitious');
+
+    // Mid-run GSTACK_OFFLINE on standard plan reports disabled coverage with explicit warning, never Full 1/2
+    const stdPlan = planCrossfire({ planText: '## Implementation plan\n' + 'A'.repeat(3000), mode: 'auto', outsideEnabled: true, offline: false });
+    const stdCov = evaluateCrossfireCoverage(stdPlan, 'eng', [
+      { seat: 'native', status: 'completed', model: 'anthropic/claude-opus-5-5' },
+      { seat: 'outside', status: 'disabled', reason: 'offline' },
+    ]);
+    expect(stdCov.status).toBe('disabled');
+    expect(stdCov.warning).toBeTruthy();
+    const stdWc = buildWhatChanged({ sourcePlan: 'a', activePlan: 'a', plan: stdPlan, coverage: [stdCov], clusters: [], dispatches: 1 });
+    expect(stdWc.coverage_note).not.toMatch(/^Full /);
+
+    // CodexCliRunner and selectRunner honor GSTACK_OFFLINE=1 (no fallback bypass)
+    expect(createRunner('codex-cli').available({ env: { GSTACK_OFFLINE: '1', PATH: process.env.PATH ?? '' } })).toEqual({ ok: false, reason: expect.stringMatching(/GSTACK_OFFLINE/i) });
+    expect(selectRunner('api', { env: { GSTACK_OFFLINE: '1', OPENAI_API_KEY: 'fake-oa', PATH: process.env.PATH ?? '' }, model: 'openai/gpt-5.4' }, 'codex-cli').runner).toBeNull();
 
     // 2. Canonical GSTACK_OFFLINE truthiness (yes / on / enabled)
     for (const val of ['yes', 'on', 'enabled', '1', 'true']) {
@@ -1418,7 +1472,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
           '--native-runner', 'api', '--runner', 'api',
           '--native-model', 'anthropic/claude-opus-5-5',
           '--outside-model', 'openai/gpt-5.4',
-          '--spend-cap', '2.00', '--max-tokens', '4096',
+          '--spend-cap', '2.00', '--estimate-usd', '0.80', '--max-tokens', '4096',
         ], {
           cwd: dCap,
           env: isoEnv({ ANTHROPIC_API_KEY: 'fake-ant', ANTHROPIC_BASE_URL: baseUrl, OPENAI_API_KEY: 'fake-oa', OPENAI_BASE_URL: baseUrl }),

@@ -127,8 +127,8 @@ export function attachCrossfireConsensus(
       detail: v?.detail,
     };
   });
-  const activePhaseSeats = seatsOf(ps).filter(s => seatState(ps, s)?.status !== 'disabled').length;
-  const cov = evaluateCrossfireCoverage(state.crossfire, phase, seatInputs, activePhaseSeats || undefined);
+  const isDocsCeoOnly = phase === 'ceo' && state.scope.docs_only && state.crossfire.size_risk !== 'high_risk_irreversible';
+  const cov = evaluateCrossfireCoverage(state.crossfire, phase, seatInputs, isDocsCeoOnly ? 1 : undefined);
   const clusters = reconcileCrossfire(allRows, { cwd, canConfirm: cov.can_confirm });
   const dissents = clusters.map(c => c.strongest_dissent).filter((d): d is NonNullable<typeof d> => Boolean(d));
   const seatStats: ConsensusRecord['seats'] = {};

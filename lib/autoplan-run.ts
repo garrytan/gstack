@@ -241,25 +241,26 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
       journal(state.out, { event: 'crossfire_escalated', phase, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
     }
   }
-  const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;
-  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire });
-  if (confirm) ps.confirm = confirm.confirm;
-  if (draft) ps.draft = draft; else delete ps.draft;
-  ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
-  ps.sections = { loaded: sections.loaded, skipped: sections.skipped, checklist: !!sections.checklist };
   const offlineNow = isOffline(process.env);
   if (!offlineNow && state.crossfire && (state.crossfire.disabled_reason === 'offline' || state.crossfire.disabled_reason === 'consent_missing')) {
     const cNow = outsideConsent({ userInvoked: false });
     if (cNow.allowed) {
-      const desired = state.crossfire.mode === 'off' ? 1
+      const baseDesired = state.crossfire.mode === 'off' ? 1
         : (state.crossfire.mode === '1' || state.crossfire.mode === '2' || state.crossfire.mode === '3') ? Number(state.crossfire.mode)
         : state.crossfire.size_risk === 'high_risk_irreversible' ? 3 : state.crossfire.size_risk === 'small_reversible' ? 1 : 2;
+      const desired = !state.lean && state.crossfire.mode === 'auto' ? Math.max(2, baseDesired) : baseDesired;
       const { disabled_reason: _dr, ...restCf } = state.crossfire;
       state.crossfire = { ...restCf, planned_seats: desired, seats: seatsForCount(desired) };
       state.outside_enabled = desired >= 2;
       delete state.outside_not_run;
     }
   }
+  const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;
+  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire });
+  if (confirm) ps.confirm = confirm.confirm;
+  if (draft) ps.draft = draft; else delete ps.draft;
+  ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
+  ps.sections = { loaded: sections.loaded, skipped: sections.skipped, checklist: !!sections.checklist };
   const notRun = offlineNow
     ? { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' }
     : (state.outside_not_run as { reason: string; detail: string } | undefined);
@@ -331,7 +332,7 @@ export function nextStep(o: NextOptions): NextResult {
   const activeSeats = seatsOf(ps);
   if (o.estimateUsd !== undefined) state.estimate_usd = o.estimateUsd;
   const estimate = attemptEstimate(state, o.estimateUsd, process.env);
-  const usdFor = (voice: Voice) => (state.estimate_usd === undefined ? o.price?.(voice, promptFor(ps, voice)) : undefined) ?? estimate.usd;
+  const usdFor = (voice: Voice) => { const p = o.price?.(voice, promptFor(ps, voice)); return p === 0 ? 0 : (state.estimate_usd === undefined ? p : undefined) ?? estimate.usd; };
   if (estimate.line && activeSeats.some(voice => usdFor(voice) === estimate.usd)) lines.push(estimate.line);
   if (first) lines.push(reviewEstimateLine(state, estimate.usd));
   const fresh = activeSeats.filter(voice => { const v = voiceState(state, phase!, voice); const open = openAttempt(v); return !voiceTerminal(v) && (!open || (open.state === 'execution_unknown' && o.redispatch?.includes(open.attempt))); });
