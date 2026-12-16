@@ -18,6 +18,9 @@ import {
   CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_TOGGLE_ENV,
+  DEFAULT_MAX_CUMULATIVE_COST_USD,
+  DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
+  TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   type ConvergenceDecision,
   type ResolvedCapMode,
   type ShadowBranchLedger,
@@ -30,11 +33,35 @@ type Env = NodeJS.ProcessEnv;
 
 export const REVIEW_CAP_MODE_ENV = "GSTACK_REVIEW_CAP_MODE";
 
+/**
+ * Legacy fixed two-round cap retained strictly for explicit opt-out (`fixed2` / rollback /
+ * fail-closed config) and legacy migration history normalization. Live continuation under
+ * default-ON convergence mode has ZERO numeric round cap and delegates solely to
+ * `evaluateConvergence`.
+ */
+export const LEGACY_FIXED_ROUND_CAP = 2;
+
 export interface ReviewCapModeResolution {
   mode: "convergence" | "fixed2";
   resolved: ResolvedCapMode;
   source: string;
   rollbackActive: boolean;
+}
+
+export interface ConvergencePolicyAuthority {
+  capMode: ReviewCapModeResolution;
+  allowsEvidenceGatedContinuation: boolean;
+  /** null in default-ON convergence mode; LEGACY_FIXED_ROUND_CAP (2) only under explicit fixed2/rollback opt-out. */
+  defaultMaxRounds: number | null;
+  /** null in default-ON convergence mode; LEGACY_FIXED_ROUND_CAP (2) only under explicit fixed2/rollback opt-out. */
+  defaultMaxFixRounds: number | null;
+}
+
+export interface StatelessContinuationDecision {
+  allowed: boolean;
+  step: "full" | "stop";
+  reason: string;
+  policy: ConvergencePolicyAuthority;
 }
 
 let cachedGstackVersion: string | null = null;
@@ -156,7 +183,53 @@ export function resolveReviewCapMode(env: Env = process.env): ReviewCapModeResol
   return { mode: "convergence", resolved: "default_on", source: "default", rollbackActive: false };
 }
 
-const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|AMBIGUOUS_REVIEW_START|review_cap_mode=fixed2|fixed2_opt_out|rollback_active|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open/i;
+export function resolveConvergencePolicy(env: Env = process.env): ConvergencePolicyAuthority {
+  const capMode = resolveReviewCapMode(env);
+  const conv = capMode.mode === "convergence";
+  return {
+    capMode,
+    allowsEvidenceGatedContinuation: conv,
+    defaultMaxRounds: conv ? null : LEGACY_FIXED_ROUND_CAP,
+    defaultMaxFixRounds: conv ? null : LEGACY_FIXED_ROUND_CAP,
+  };
+}
+
+export function isConvergenceContinuationDecision(
+  decision: Pick<ConvergenceDecision, "allow_continue" | "next_allowed_round">,
+): boolean {
+  return Boolean(
+    decision.allow_continue
+    && typeof decision.next_allowed_round === "number"
+    && Number.isInteger(decision.next_allowed_round)
+    && decision.next_allowed_round > LEGACY_FIXED_ROUND_CAP,
+  );
+}
+
+export function isActiveConvergenceRoundRecord(rec: { convergence_mode?: boolean; convergence_round?: number }): boolean {
+  return rec.convergence_mode === true
+    || (typeof rec.convergence_round === "number" && rec.convergence_round > LEGACY_FIXED_ROUND_CAP);
+}
+
+export function evaluateStatelessContinuationPolicy(
+  env: Env,
+  args: { nextPass: number; blockingOpen?: boolean },
+): StatelessContinuationDecision {
+  const policy = resolveConvergencePolicy(env);
+  if (!policy.allowsEvidenceGatedContinuation) {
+    const why = policy.capMode.rollbackActive
+      ? "convergence rollback is active; enforcing hard 2-round review cap"
+      : `review_cap_mode=fixed2 (${policy.capMode.source}); enforcing hard 2-round review cap`;
+    return { allowed: false, step: "stop", reason: why, policy };
+  }
+  return {
+    allowed: true,
+    step: "full",
+    reason: `convergence mode active (round ${args.nextPass}): evidence-gated continuation permitted pending immutable review-log verification at dispatch`,
+    policy,
+  };
+}
+
+export { TRANSIENT_OR_REVERSIBLE_REFUSAL_RE };
 
 export function hasAuthoritativePriorStopLock(
   ledger: ShadowBranchLedger,
@@ -260,8 +333,8 @@ export function evaluateLiveConvergenceGate(
   }
 
   const decision = evaluateConvergence(derived.input);
-  if (decision.allow_continue && typeof decision.next_allowed_round === "number" && decision.next_allowed_round >= 3) {
-    const roundNum = decision.next_allowed_round;
+  if (isConvergenceContinuationDecision(decision)) {
+    const roundNum = decision.next_allowed_round!;
     return {
       allowed: true,
       optedOut: false,
@@ -288,11 +361,79 @@ export function evaluateLiveConvergenceGate(
   };
 }
 
+function checkActiveConvergenceCeilings(
+  env: Env,
+  summary: ShadowBranchSummary,
+  persistedState: Record<string, unknown> | null,
+  nowMs: number,
+): string | null {
+  const pc = persistedState && typeof persistedState.pilot_config === "object" && persistedState.pilot_config !== null && !Array.isArray(persistedState.pilot_config)
+    ? (persistedState.pilot_config as Record<string, unknown>)
+    : null;
+  if (pc) {
+    if (pc.pilot_enabled === false) return "persisted pilot_config.pilot_enabled=false; halting active convergence round";
+    if (typeof pc.review_cap_mode === "string" && pc.review_cap_mode.trim().toLowerCase() === "fixed2") {
+      return "persisted pilot_config.review_cap_mode=fixed2; halting active convergence round";
+    }
+  }
+  const maxCost = typeof pc?.max_cumulative_cost_usd === "number" && Number.isFinite(pc.max_cumulative_cost_usd) && pc.max_cumulative_cost_usd >= 0
+    ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, pc.max_cumulative_cost_usd)
+    : DEFAULT_MAX_CUMULATIVE_COST_USD;
+  const maxHours = typeof pc?.max_cumulative_elapsed_hours === "number" && Number.isFinite(pc.max_cumulative_elapsed_hours) && pc.max_cumulative_elapsed_hours >= 0
+    ? Math.min(DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, pc.max_cumulative_elapsed_hours)
+    : DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
+
+  const lin = persistedState && typeof persistedState.lineage === "object" && persistedState.lineage !== null && !Array.isArray(persistedState.lineage)
+    ? (persistedState.lineage as Record<string, unknown>)
+    : null;
+  let envCost = 0;
+  for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
+    const raw = env[k];
+    if (raw === undefined || raw.trim() === "") continue;
+    const n = Number(raw.trim());
+    if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
+    if (n > envCost) envCost = n;
+  }
+  const preds = Array.isArray(lin?.predecessor_attempts) ? lin.predecessor_attempts : [];
+  const predCost = preds.reduce((acc, p) => {
+    const o = p && typeof p === "object" ? (p as Record<string, unknown>) : null;
+    const r = typeof o?.review_cost_usd === "number" && Number.isFinite(o.review_cost_usd) && o.review_cost_usd >= 0 ? o.review_cost_usd : 0;
+    const im = typeof o?.implementation_cost_usd === "number" && Number.isFinite(o.implementation_cost_usd) && o.implementation_cost_usd >= 0 ? o.implementation_cost_usd : 0;
+    return acc + r + im;
+  }, 0);
+  const curRev = typeof lin?.current_pr_review_cost_usd === "number" && Number.isFinite(lin.current_pr_review_cost_usd) && lin.current_pr_review_cost_usd >= 0 ? lin.current_pr_review_cost_usd : 0;
+  const curImpl = typeof lin?.current_pr_implementation_cost_usd === "number" && Number.isFinite(lin.current_pr_implementation_cost_usd) && lin.current_pr_implementation_cost_usd >= 0 ? lin.current_pr_implementation_cost_usd : 0;
+  const totalCost = Math.max(envCost, predCost + curRev + curImpl);
+  if (totalCost > maxCost) {
+    return `cumulative objective cost ($${totalCost.toFixed(2)}) exceeded ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
+  }
+  const predWall = preds.reduce((acc, p) => {
+    const o = p && typeof p === "object" ? (p as Record<string, unknown>) : null;
+    return acc + (typeof o?.elapsed_wall_seconds === "number" && Number.isFinite(o.elapsed_wall_seconds) && o.elapsed_wall_seconds >= 0 ? o.elapsed_wall_seconds : 0);
+  }, 0);
+  const curWall = typeof lin?.current_pr_elapsed_wall_seconds === "number" && Number.isFinite(lin.current_pr_elapsed_wall_seconds) && lin.current_pr_elapsed_wall_seconds >= 0 ? lin.current_pr_elapsed_wall_seconds : 0;
+  const startedMs = typeof lin?.objective_started_at_utc === "string" ? Date.parse(lin.objective_started_at_utc) : NaN;
+  const liveWall = Number.isFinite(startedMs) ? Math.max(0, Math.round((nowMs - startedMs) / 1000)) : 0;
+  const earliestRec = summary.records.reduce((min, r) => {
+    const ms = Date.parse(r.started_at);
+    return Number.isFinite(ms) && ms < min ? ms : min;
+  }, nowMs);
+  const recWall = Math.max(0, Math.round((nowMs - earliestRec) / 1000));
+  const totalWall = Math.max(liveWall, predWall + Math.max(curWall, recWall));
+  if (totalWall > maxHours * 3600) {
+    return `cumulative objective elapsed time (${totalWall}s) exceeded ceiling (${maxHours}h); halting active convergence round`;
+  }
+  return null;
+}
+
 export function checkActiveConvergenceGuard(
   cwd: string,
   env: Env,
   args: {
     summary: ShadowBranchSummary;
+    ledger?: ShadowBranchLedger;
+    prBody?: string;
+    isSupersededStop?: (s: ShadowBranchStop) => boolean;
     effectiveRound: number;
     cleanUnchangedTree: boolean;
     externalStopLocked?: boolean;
@@ -306,19 +447,25 @@ export function checkActiveConvergenceGuard(
       reason: "prior PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
+  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop)) {
+    return {
+      allowed: false,
+      reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
+    };
+  }
   if (args.hostedError) {
     return {
       allowed: false,
       reason: `PR_HISTORY_UNAVAILABLE: hosted PR history check failed (${args.hostedError})`,
     };
   }
-  const capMode = resolveReviewCapMode(env);
-  if (capMode.mode === "fixed2") {
+  const policy = resolveConvergencePolicy(env);
+  if (!policy.allowsEvidenceGatedContinuation) {
     return {
       allowed: false,
-      reason: capMode.rollbackActive
+      reason: policy.capMode.rollbackActive
         ? "convergence rollback is active; halting active convergence round"
-        : `review_cap_mode=fixed2 (${capMode.source}); halting active convergence round`,
+        : `review_cap_mode=fixed2 (${policy.capMode.source}); halting active convergence round`,
     };
   }
 
@@ -328,6 +475,11 @@ export function checkActiveConvergenceGuard(
       allowed: false,
       reason: `persisted convergence rollback/corrupt state (${persisted.reason ?? "rollback_active"}); halting active convergence round`,
     };
+  }
+
+  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.nowMs ?? Date.now());
+  if (ceilingErr) {
+    return { allowed: false, reason: ceilingErr };
   }
 
   if (!args.cleanUnchangedTree) {

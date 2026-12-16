@@ -12,7 +12,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
-import { parseRemoteUrl } from './git-host';
+import { detectGitHost, parseRemoteUrl } from './git-host';
+import { TRANSIENT_OR_REVERSIBLE_REFUSAL_RE } from './review-convergence-types';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -136,7 +137,7 @@ export function writeLedgerFileJson(file: string, ledger: { updated_at: string }
   fs.renameSync(tmp, file);
 }
 
-export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: number; priorFull: number; pass: number; last: 'none' | 'full' } {
+export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: number; priorFull: number; pass: number; last: 'none' | 'full'; blockingOpen: boolean } {
   const readInt = (flag: string): number => {
     const i = args.indexOf(flag);
     if (i < 0 || i + 1 >= args.length) return 0;
@@ -150,6 +151,7 @@ export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: nu
     priorFull: readInt('--prior-full'),
     pass: readInt('--pass'),
     last: lastVal === 'full' ? 'full' : 'none',
+    blockingOpen: args.includes('--blocking-open'),
   };
 }
 
@@ -574,7 +576,7 @@ export function isSelfDeadlockCapRefusal(
  * once completed). Never supersedes stops with blockers.
  */
 export function isSupersededCapRefusal(
-  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[] },
+  stop: { source: string; head: string; tree: string; at: string; unresolved_blockers: readonly string[]; reason?: string; reversible_opt_out?: true },
   rev: { head: string; tree: string },
   state: {
     rounds: number;
@@ -582,9 +584,12 @@ export function isSupersededCapRefusal(
     records: readonly { source: string; voices_only?: true; read_only?: true; status?: string; completed_at?: string; head: string; tree: string; started_at: string }[];
   },
 ): boolean {
-  if (stop.source !== 'cap-refusal' || stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
+  if (stop.source !== 'cap-refusal') return false;
+  const isReversible = stop.reversible_opt_out === true
+    || (typeof stop.reason === 'string' && TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(stop.reason));
+  if (!isReversible && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
-  if (state.rounds < state.cap) return true;
+  if (!isReversible && state.rounds < state.cap) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
@@ -903,6 +908,7 @@ export function discoverOpenPrHistory(
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
   if (origin.status !== 0 || !url || !parseRemoteUrl(url).hosted) return null;
+  if (detectGitHost(cwd).host !== 'github') return null;
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
@@ -970,7 +976,7 @@ export function discoverOpenPrHistory(
     if (heads.length === 0) return false;
     let existingHeads = 0;
     for (const h of heads) {
-      if (spawnSync('git', ['cat-file', '-e', `${h}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status !== 0) continue;
+      if (spawnSync('git', ['cat-file', '-e', `${h}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status !== 0) return false;
       existingHeads += 1;
       if (spawnSync('git', ['merge-base', '--is-ancestor', h, baseRef], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status !== 0) return false;
     }

@@ -11,6 +11,7 @@ export const TELEMETRY_CUTOVER = "pr-b-v2" as const;
 export const CONVERGENCE_TOGGLE_ENV = "GSTACK_REVIEW_CONVERGENCE_PILOT" as const;
 export const CONVERGENCE_DISABLED_ENV = "GSTACK_CONVERGENCE_DISABLED" as const;
 export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as const;
+export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|AMBIGUOUS_REVIEW_START|review_cap_mode=fixed2|fixed2_opt_out|rollback_active|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open/i;
 export const DEFAULT_MAX_ROUNDS = 4 as const;
 export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;
 export const DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS = 24;

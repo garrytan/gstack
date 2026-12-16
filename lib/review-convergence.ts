@@ -184,6 +184,7 @@ interface RoundDedup {
   rawSubstantive: number;
   cosmeticAdvisory: number;
   byRootCause: Map<string, DedupedRootCause>;
+  byAlias: Map<string, DedupedRootCause>;
   openCount: number;
   openHigh: number;
   maxSeverityRank: number;
@@ -195,6 +196,7 @@ interface RoundDedup {
 
 function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
   const byRootCause = new Map<string, DedupedRootCause>();
+  const byAlias = new Map<string, DedupedRootCause>();
   let rawSubstantive = 0;
   let cosmeticAdvisory = 0;
   let invalidEnum = false;
@@ -271,6 +273,7 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
   let unresolvedCritical = 0;
   let seriousRegression = 0;
   for (const rc of byRootCause.values()) {
+    for (const a of rc.aliases) byAlias.set(a, rc);
     if (!rc.is_open) continue;
     openCount += 1;
     if (rc.max_severity === "high") openHigh += 1;
@@ -285,6 +288,7 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
     rawSubstantive,
     cosmeticAdvisory,
     byRootCause,
+    byAlias,
     openCount,
     openHigh,
     maxSeverityRank,
@@ -388,9 +392,9 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
       else if (f.evidence!.revision_sha !== round.evaluated_head_sha) { staleEvidenceSha = true; invalidClosedRcs.add(trimmedRc); }
     }
     for (const id of [...priorOpen]) {
-      const rc = rd.byRootCause.get(id);
+      const rc = rd.byRootCause.get(id) ?? rd.byAlias.get(id);
       if (!rc) unaccountedPriorBlocker = true;
-      else if (rc.verified_closed && !rc.is_open && !invalidClosedRcs.has(id)) priorOpen.delete(id);
+      else if (rc.verified_closed && !rc.is_open && !invalidClosedRcs.has(rc.root_cause_id)) priorOpen.delete(id);
     }
     for (const rc of rd.byRootCause.values()) {
       if (rc.verified_closed && !invalidClosedRcs.has(rc.root_cause_id)) {
@@ -400,7 +404,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     }
   }
   for (const id of priorOpen) {
-    if (!curDedup.byRootCause.has(id)) unaccountedPriorBlocker = true;
+    if (!curDedup.byRootCause.has(id) && !curDedup.byAlias.has(id)) unaccountedPriorBlocker = true;
   }
 
   let verifiedClosures = 0;
@@ -413,14 +417,14 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     if (prevDedup.unresolvedCritical > 0 ? curDedup.unresolvedCritical >= prevDedup.unresolvedCritical : curDedup.unresolvedCritical > 0) severityEscalated = true;
     for (const [rcId, prevRc] of prevDedup.byRootCause.entries()) {
       if (!prevRc.is_open) continue;
-      const curRc = curDedup.byRootCause.get(rcId);
+      const curRc = curDedup.byRootCause.get(rcId) ?? [...prevRc.aliases].map((a) => curDedup.byAlias.get(a)).find(Boolean);
       if (!curRc) unaccountedPriorBlocker = true;
       else if (curRc.verified_closed && !curRc.is_open) verifiedClosures += 1;
       else if (curRc.is_open && curRc.max_rank > prevRc.max_rank) severityEscalated = true;
     }
     for (const [rcId, curRc] of curDedup.byRootCause.entries()) {
       if (!curRc.is_open) continue;
-      const prevRc = prevDedup.byRootCause.get(rcId);
+      const prevRc = prevDedup.byRootCause.get(rcId) ?? [...curRc.aliases].map((a) => prevDedup.byAlias.get(a)).find(Boolean);
       if (!prevRc || !prevRc.is_open) {
         newSubstantive += 1;
         if (curRc.max_severity === "high" || curRc.max_severity === "critical") severityEscalated = true;

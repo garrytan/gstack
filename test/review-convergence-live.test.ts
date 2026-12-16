@@ -476,7 +476,7 @@ function make12To3Fixture(branch: string, opts: { useLedgerIdOnly?: boolean; com
       // 9 closed (including both criticals and 4 highs)
       ...r1.slice(0, 9).map((f) => ({
         ...f,
-        action: "fixed",
+        action: "closed", status: "verified_closed",
         evidence: { reproducer_type: "test_case", reference: "test/r2-fix.test.ts", revision_sha: h2 },
       })),
       // 3 still open (2 medium, 1 low)
@@ -648,7 +648,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
           fingerprint: "ro-previously-closed",
           severity: "high",
           blocking: true,
-          action: "fixed",
+          action: "closed",
           status: "verified_closed",
           category: "correctness",
           path: "app.ts",
@@ -660,7 +660,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       (h2, r1) => [
         ...r1.slice(0, 10).map((f) => ({
           ...f,
-          action: "fixed",
+          action: "closed", status: "verified_closed",
           evidence: { reproducer_type: "test_case", reference: "test/ro-fix.test.ts", revision_sha: h2 },
         })),
         ...r1.slice(10, 12).map((f) => ({
@@ -710,7 +710,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "feat/case4-reopened-explicit",
       (h1) => makeFindings(12, "rx", h1, { severities: ["high", "medium", "low"] }),
       (h2, r1) => [
-        ...r1.slice(0, 9).map((f) => ({ ...f, action: "fixed" })),
+        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed" })),
         ...r1.slice(9, 11).map((f) => ({ ...f, action: "open" })),
         {
           ...r1[11]!,
@@ -771,7 +771,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     const c5b = setupTwoRoundFixture(
       "feat/case5b-binding-changed",
       (h1) => makeFindings(12, "bc", h1),
-      (h2, r1) => [...r1.slice(0, 9).map((f) => ({ ...f, action: "fixed" })), ...r1.slice(9, 12)],
+      (h2, r1) => [...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed" })), ...r1.slice(9, 12)],
       { r2RowOverrides: { bindingState: "changed" } },
     );
     const r5b = c5b.fx.runDispatch([
@@ -822,7 +822,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "feat/case5d-null-evidence",
       (h1) => makeFindings(12, "ne", h1),
       (_h2, r1) => [
-        ...r1.slice(0, 9).map((f) => ({ ...f, action: "fixed" })),
+        ...r1.slice(0, 9).map((f) => ({ ...f, action: "closed", status: "verified_closed" })),
         ...r1.slice(9, 11),
         { ...r1[11]!, action: "open", evidence: null },
       ],
@@ -937,7 +937,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
         tree: c2.tree,
         ts: new Date(now - 600_000).toISOString(),
         findings: [
-          ...all14.slice(0, 4).map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/r2-fix.test.ts", revision_sha: c2.head } })),
+          ...all14.slice(0, 4).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/r2-fix.test.ts", revision_sha: c2.head } })),
           ...all14.slice(4).map((f) => ({ ...f, action: "open", evidence: { reproducer_type: "test_case", reference: "test/r2-open.test.ts", revision_sha: c2.head } })),
         ],
       }),
@@ -979,7 +979,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
           tree: curTree,
           ts: new Date(now - (8 - round) * 50_000).toISOString(),
           findings: [
-            ...closedSlice.map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: `test/r${round}-fix.test.ts`, revision_sha: curHead } })),
+            ...closedSlice.map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: `test/r${round}-fix.test.ts`, revision_sha: curHead } })),
             ...openSlice.map((f) => ({ ...f, action: "open", evidence: { reproducer_type: "test_case", reference: `test/r${round}-open.test.ts`, revision_sha: curHead } })),
           ],
         }),
@@ -1826,7 +1826,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         ts: new Date(now - 150_000).toISOString(),
         findings: [
           { ...r1TenLowPlusHigh[0]!, evidence: { reproducer_type: "test_case", reference: "test/h1.test.ts", revision_sha: b2.head } },
-          ...r1TenLowPlusHigh.slice(1).map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/l-fixed.test.ts", revision_sha: b2.head } })),
+          ...r1TenLowPlusHigh.slice(1).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/l-fixed.test.ts", revision_sha: b2.head } })),
           { root_cause_id: "rc-h-introduced", severity: "high", blocking: true, action: "open", path: "app.ts", line: 99, summary: "Newly introduced high defect", evidence: { reproducer_type: "test_case", reference: "test/h2.test.ts", revision_sha: b2.head } },
         ],
       }),
@@ -1859,7 +1859,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
           tree: c.tree,
           ts: new Date(now - (10 - k) * 60_000).toISOString(),
           findings: [
-            ...closed.map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: `test/c${k}.test.ts`, revision_sha: c.head } })),
+            ...closed.map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: `test/c${k}.test.ts`, revision_sha: c.head } })),
             ...open.map((f) => ({ ...f, action: "open", evidence: { reproducer_type: "test_case", reference: `test/o${k}.test.ts`, revision_sha: c.head } })),
           ],
         }),
@@ -1875,7 +1875,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         tree: c5.tree,
         ts: new Date(now - 200_000).toISOString(),
         findings: [
-          { ...rcs[6]!, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/c5.test.ts", revision_sha: c5.head } },
+          { ...rcs[6]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/c5.test.ts", revision_sha: c5.head } },
           { ...rcs[7]!, action: "open", evidence: { reproducer_type: "test_case", reference: "test/o5.test.ts", revision_sha: c5.head } },
           { ...rcs[0]!, severity: "low", action: "open", reopened: true, evidence: { reproducer_type: "test_case", reference: "test/reopen5.test.ts", revision_sha: c5.head } },
         ],
@@ -1910,7 +1910,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         ts: new Date(now - 150_000).toISOString(),
         scopeDriftDetected: true,
         findings: [
-          ...sdFindings.slice(0, 4).map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/sd-fix.test.ts", revision_sha: d2.head } })),
+          ...sdFindings.slice(0, 4).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/sd-fix.test.ts", revision_sha: d2.head } })),
           ...sdFindings.slice(4).map((f) => ({ ...f, action: "open", evidence: { reproducer_type: "test_case", reference: "test/sd-open.test.ts", revision_sha: d2.head } })),
         ],
       }),
@@ -2497,7 +2497,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     const ledgerRounds: branchRounds.BranchRoundLedger["rounds"] = [];
     for (const rs of roundSpecs) {
       const ts = new Date(t0 + rs.pass * 60_000).toISOString();
-      const closedNow = fBase.slice(closedSoFar, closedSoFar + rs.closed).map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: `test/r${rs.pass}.ts`, revision_sha: rs.c.head } }));
+      const closedNow = fBase.slice(closedSoFar, closedSoFar + rs.closed).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: `test/r${rs.pass}.ts`, revision_sha: rs.c.head } }));
       closedSoFar += rs.closed;
       const openNow = fBase.slice(closedSoFar).map((f) => ({ ...f, action: "open", evidence: { reproducer_type: "test_case", reference: `test/r${rs.pass}o.ts`, revision_sha: rs.c.head } }));
       fx4.appendReviewRow(mkVerifiedReviewRow({ pass: rs.pass, head: rs.c.head, tree: rs.c.tree, ts, findings: [...closedNow, ...openNow], status: "issues_found" }));
@@ -2660,7 +2660,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         ...makeFindings(1, "d3f", h1),
       ],
       (h2, r1) => [
-        { ...r1[0]!, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/f1.ts", revision_sha: h2 } },
+        { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/f1.ts", revision_sha: h2 } },
         { root_cause_id: "rc-renamed-sneaky", defect_fingerprint: "FP-AUTH-NULL", replaces_root_cause_id: "rc-orig-1", severity: "high", blocking: true, action: "open", path: "b.ts", line: 9, evidence: { reproducer_type: "test_case", reference: "test/r.ts", revision_sha: h2 } },
         { ...r1[1]!, evidence: { reproducer_type: "test_case", reference: "test/o2.ts", revision_sha: h2 } },
       ],
@@ -2679,15 +2679,15 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         ...makeFindings(5, "d3", h1),
       ],
       (h2, r1) => [
-        { ...r1[0]!, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/f1.ts", revision_sha: h2 } },
-        ...r1.slice(1, 3).map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/f.ts", revision_sha: h2 } })),
+        { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/f1.ts", revision_sha: h2 } },
+        ...r1.slice(1, 3).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/f.ts", revision_sha: h2 } })),
         ...r1.slice(3).map((f) => ({ ...f, evidence: { reproducer_type: "test_case", reference: "test/o.ts", revision_sha: h2 } })),
       ],
     );
     const c3D3 = fxD3.fx.commitFile("app.ts", "export const v = 4;\n", "round 3 renamed reopen");
     const ts3D3 = new Date(Date.now() - 60_000).toISOString();
     const r3D3Findings = [
-      ...fxD3.r1Findings.slice(3, 5).map((f) => ({ ...f, action: "fixed", evidence: { reproducer_type: "test_case", reference: "test/f3.ts", revision_sha: c3D3.head } })),
+      ...fxD3.r1Findings.slice(3, 5).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/f3.ts", revision_sha: c3D3.head } })),
       { ...fxD3.r1Findings[5]!, evidence: { reproducer_type: "test_case", reference: "test/o3.ts", revision_sha: c3D3.head } },
       { root_cause_id: "rc-renamed-sneaky", defect_fingerprint: "FP-AUTH-NULL", replaces_root_cause_id: "rc-orig-1", severity: "high" as const, blocking: true, action: "open", path: "b.ts", line: 9, evidence: { reproducer_type: "test_case", reference: "test/r3.ts", revision_sha: c3D3.head } },
     ];
@@ -2809,5 +2809,331 @@ EOF`);
     expect(gateV.allowed).toBe(true);
     expect(gateV.convergenceRound).toBe(3);
   }, 90_000);
+  test("RC3 Spec #1 + Red-team #1 & #2: real bin/gstack-review-log Step 9.4 fixing passes with binary CRITICAL admit R3, explicit P0 stops, and recurring action:fixed halts churn", () => {
+    // 1. Real bin/gstack-review-log --start/--finish around working-tree edits (review_binding.state="changed", status="stopped", binary CRITICAL)
+    const fx = makeLiveRepo("feat/rc3-real-step94");
+    const reviewLogBin = path.join(ROOT, "bin", "gstack-review-log");
+    const runReviewLog = (args: string[]) =>
+      spawnSync("bash", [reviewLogBin, ...args], {
+        cwd: fx.repoDir,
+        env: fx.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+
+    // Round 1: dispatch pass p1, capture real --start token, edit app.ts (Step 9.4 auto-fix), log 4 binary CRITICAL auto-fixed findings -> commit
+    const p1 = fx.runDispatch(["pass", "--base", "main", "--out", path.join(fx.root, "out-p1"), "--pass", "p1", "--", "--gate-tagged", "0"]);
+    expect(p1.status).toBe(0);
+    const s1 = runReviewLog(["--start", "review"]);
+    expect(s1.status).toBe(0);
+    const tok1 = s1.stdout.trim().split("\n").pop()!.trim();
+    const h1 = fx.head();
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const v = 2; // step 9.4 pass 1 fix\n");
+    const f1 = runReviewLog([
+      JSON.stringify({
+        skill: "review", via: "ship", timestamp: new Date(Date.now() - 120_000).toISOString(),
+        status: "issues_found", issues_found: 4, critical: 4, informational: 0, completed: true, converged: false, pass: 1, review_scope: "frozen", commit: h1.slice(0, 7),
+        findings: [1, 2, 3, 4].map((i) => ({
+          fingerprint: `real-crit-${i}`, severity: "CRITICAL", action: "auto-fixed", path: "app.ts", line: i, summary: `Real bug ${i}`,
+          evidence: { reproducer_type: "test_case", reference: `test/r1-${i}.ts`, revision_sha: h1 },
+        })),
+      }),
+      "--finish", tok1,
+    ]);
+    expect(f1.status).toBe(0);
+    // Commit pass 1 fixes
+    const c2 = fx.commitFile("app.ts", "export const v = 2; // step 9.4 pass 1 fix\n", "step 9.4 pass 1 fixes");
+
+    // Round 2: dispatch pass p2, capture real --start token, edit app.ts, log 1 remaining binary CRITICAL auto-fixed finding (4 -> 1!) -> commit
+    const p2 = fx.runDispatch(["pass", "--base", "main", "--out", path.join(fx.root, "out-p2"), "--pass", "p2", "--", "--pass", "1", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(p2.status).toBe(0);
+    const s2 = runReviewLog(["--start", "review"]);
+    expect(s2.status).toBe(0);
+    const tok2 = s2.stdout.trim().split("\n").pop()!.trim();
+    fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const v = 3; // step 9.4 pass 2 fix\n");
+    const f2 = runReviewLog([
+      JSON.stringify({
+        skill: "review", via: "ship", timestamp: new Date(Date.now() - 30_000).toISOString(),
+        status: "issues_found", issues_found: 1, critical: 1, informational: 0, completed: true, converged: false, pass: 2, review_scope: "frozen", commit: c2.head.slice(0, 7),
+        findings: [{
+          fingerprint: "real-crit-4", severity: "CRITICAL", action: "auto-fixed", path: "app.ts", line: 4, summary: "Real bug 4",
+          evidence: { reproducer_type: "test_case", reference: "test/r2-4.ts", revision_sha: c2.head },
+        }],
+      }),
+      "--finish", tok2,
+    ]);
+    expect(f2.status).toBe(0);
+    fx.commitFile("app.ts", "export const v = 3; // step 9.4 pass 2 fix\n", "step 9.4 pass 2 fixes");
+
+    // Verify genuine review_binding.state === "changed" was stamped by bin/gstack-review-log
+    const rawLogRows = fs.readFileSync(fx.reviewLogPath(), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const finishRows = rawLogRows.filter((r) => r.event !== "start");
+    expect(finishRows.length).toBe(2);
+    expect(finishRows[0].review_binding?.state).toBe("changed");
+    expect(finishRows[1].review_binding?.state).toBe("changed");
+
+    // Round 3 MUST be admitted via actual gstack-review-dispatch!
+    const p3 = fx.runDispatch(["pass", "--base", "main", "--out", path.join(fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(p3.status).toBe(0);
+    expect(p3.stdout).toContain("CONVERGENCE_CONTINUE:");
+
+    // 2. Red-team #1 P0 control: explicit severity_tier: "critical" STILL triggers stop_critical_defect
+    const fxP0 = setupTwoRoundFixture(
+      "feat/rc3-p0-tier",
+      (h1p) => makeFindings(6, "p0", h1p, { severities: ["high", "high", "medium"] }),
+      (h2p, r1p) => [
+        ...r1p.slice(0, 5).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/p0-c.ts", revision_sha: h2p } })),
+        { ...r1p[5]!, severity: "CRITICAL" as unknown as "high", severity_tier: "critical", action: "open", evidence: { reproducer_type: "test_case", reference: "test/p0-o.ts", revision_sha: h2p } } as FindingSpec,
+      ],
+    );
+    const sumP0 = branchRounds.readBranchRoundSummary(fxP0.fx.repoDir, fxP0.fx.env, { base: "main" })!;
+    const ledP0 = JSON.parse(fs.readFileSync(fxP0.fx.ledgerPath(), "utf8"));
+    const gateP0 = evaluateLiveConvergenceGate(fxP0.fx.repoDir, fxP0.fx.env, { summary: sumP0, ledger: ledP0 });
+    expect(gateP0.allowed).toBe(false);
+    expect(gateP0.decision?.decision).toBe("stop_critical_defect");
+
+    // 3. Red-team #2 anti-churn: recurring R1 blockers logged with action:"fixed" in R2 stay OPEN (NOT verified_closed) and halt divergence/churn!
+    const fxChurn = setupTwoRoundFixture(
+      "feat/rc3-action-fixed-churn",
+      (h1c) => [
+        { root_cause_id: "rc-ch-1", severity: "high", blocking: true, action: "open", path: "a.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/c1.ts", revision_sha: h1c } },
+        { root_cause_id: "rc-ch-2", severity: "high", blocking: true, action: "open", path: "a.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/c2.ts", revision_sha: h1c } },
+      ],
+      (h2c) => [
+        { root_cause_id: "rc-ch-1", severity: "high", blocking: true, action: "fixed", path: "a.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/c1b.ts", revision_sha: h2c } },
+        { root_cause_id: "rc-ch-2", severity: "high", blocking: true, action: "fixed", path: "a.ts", line: 2, evidence: { reproducer_type: "test_case", reference: "test/c2b.ts", revision_sha: h2c } },
+        { root_cause_id: "rc-ch-3", severity: "medium", blocking: true, action: "auto-fixed", path: "a.ts", line: 3, evidence: { reproducer_type: "test_case", reference: "test/c3.ts", revision_sha: h2c } },
+      ],
+      { r2RowOverrides: { bindingState: "changed" } },
+    );
+    const sumCh = branchRounds.readBranchRoundSummary(fxChurn.fx.repoDir, fxChurn.fx.env, { base: "main" })!;
+    const ledCh = JSON.parse(fs.readFileSync(fxChurn.fx.ledgerPath(), "utf8"));
+    const gateCh = evaluateLiveConvergenceGate(fxChurn.fx.repoDir, fxChurn.fx.env, { summary: sumCh, ledger: ledCh });
+    expect(gateCh.allowed).toBe(false);
+    expect(gateCh.decision?.dedup_summary.deduped_open_substantive_count).toBe(3);
+    expect(gateCh.decision?.dedup_summary.verified_closures_count).toBe(0);
+  }, 90_000);
+
+  test("RC3 live root-cause identity preservation & single-authority cross-entrypoint identical-evidence parity", () => {
+    // G1a: Successor reopens predecessor closed_root_cause_ids:["rc-pred-closed-1"] with a brand-new defect_fingerprint -> live CLI MUST exit 3!
+    const fxG1a = setupTwoRoundFixture(
+      "feat/rc3-g1a-pred-reopen-new-fp",
+      (h1) => makeFindings(6, "g1a", h1, { severities: ["high", "medium", "low"] }),
+      (h2, r1) => [
+        ...r1.slice(0, 5).map((f) => ({ ...f, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/g1a-c.ts", revision_sha: h2 } })),
+        { root_cause_id: "rc-pred-closed-1", defect_fingerprint: "FP-BRAND-NEW-999", severity: "high", blocking: true, action: "open", path: "auth.ts", line: 10, evidence: { reproducer_type: "test_case", reference: "test/g1a-reopen.ts", revision_sha: h2 } },
+      ],
+    );
+    const stG1a = convergenceStatePath(fxG1a.fx.env, fxG1a.fx.slug, fxG1a.fx.branch);
+    fs.mkdirSync(path.dirname(stG1a), { recursive: true });
+    fs.writeFileSync(stG1a, JSON.stringify({
+      lineage: {
+        objective_id: "obj-g1a", supersedes_ref: "pr#801",
+        objective_started_at_utc: new Date(Date.now() - 3600_000).toISOString(),
+        material_redesign_declared: true, material_redesign_rationale: "Redesign", architectural_delta_summary: "Delta",
+        inherited_reproducers: ["rep-g1a"],
+        predecessor_attempts: [{
+          pr_ref: "pr#801", head_sha: "e".repeat(40), rounds_used: 2, elapsed_wall_seconds: 600,
+          review_cost_usd: 5, implementation_cost_usd: 5, disposition: "implementation_rejected",
+          preserved_reproducers: ["rep-g1a"], closed_root_cause_ids: ["rc-pred-closed-1"],
+          stopped_at_utc: new Date(Date.now() - 1800_000).toISOString(),
+        }],
+      },
+    }) + "\n");
+    const rG1a = fxG1a.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxG1a.fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(rG1a.status).toBe(3);
+
+    // G1b: Same-PR defect opened in R1 with {root_cause_id, defect_fingerprint}, closed cleanly in R2, reopened in R3 with {root_cause_id} alone -> live CLI MUST exit 3!
+    const fxG1b = setupTwoRoundFixture(
+      "feat/rc3-g1b-reopen-without-fp",
+      (h1) => [
+        { root_cause_id: "rc-orig-1", defect_fingerprint: "FP-AUTH-NULL", severity: "high", blocking: true, action: "open", path: "a.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/1.ts", revision_sha: h1 } },
+        ...makeFindings(5, "g1b", h1),
+      ],
+      (h2, r1) => [
+        // Implicitly close rc-orig-1 + g1b-1..2 by omitting them on new committed tree h2; keep g1b-3..5 open
+        ...r1.slice(3).map((f) => ({ ...f, evidence: { reproducer_type: "test_case", reference: "test/o2.ts", revision_sha: h2 } })),
+      ],
+    );
+    const c3G1b = fxG1b.fx.commitFile("app.ts", "export const v = 4;\n", "round 3 reopen without fp");
+    const ts3G1b = new Date(Date.now() - 60_000).toISOString();
+    fxG1b.fx.appendReviewRow(mkVerifiedReviewRow({
+      pass: 3, head: c3G1b.head, tree: c3G1b.tree, ts: ts3G1b,
+      findings: [
+        { ...fxG1b.r1Findings[5]!, evidence: { reproducer_type: "test_case", reference: "test/o3.ts", revision_sha: c3G1b.head } },
+        // Reopen rc-orig-1 WITHOUT defect_fingerprint!
+        { root_cause_id: "rc-orig-1", severity: "high", blocking: true, action: "open", path: "a.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/reopen3.ts", revision_sha: c3G1b.head } },
+      ],
+    }));
+    const ledG1b = JSON.parse(fs.readFileSync(fxG1b.fx.ledgerPath(), "utf8"));
+    ledG1b.rounds.push({
+      id: "r3-g1b", pass_id: "p3", out: path.join(fxG1b.fx.root, "out-p3"), ledger: path.join(fxG1b.fx.root, "out-p3", "review-ledger.jsonl"),
+      merged: path.join(fxG1b.fx.root, "out-p3", "merged.jsonl"), head: c3G1b.head, tree: c3G1b.tree, wtree: c3G1b.tree,
+      started_at: new Date(Date.now() - 120_000).toISOString(), completed_at: ts3G1b, status: "issues_found",
+      blocking_open: ["g1b-5", "rc-orig-1"], evidence_paths: [], convergence_mode: true, convergence_round: 3,
+    });
+    fs.writeFileSync(fxG1b.fx.ledgerPath(), JSON.stringify(ledG1b, null, 2) + "\n");
+    const c4G1b = fxG1b.fx.commitFile("app.ts", "export const v = 5;\n", "round 4 candidate");
+    expect(c4G1b.head).toHaveLength(40);
+    const rG1b = fxG1b.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxG1b.fx.root, "out-p4"), "--pass", "p4", "--", "--pass", "3", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(rG1b.status).toBe(3);
+
+    // Spec #3b: R1 opens {root_cause_id:"rc-1"} (no fp), R2 renames to {root_cause_id:"rc-renamed", replaces_root_cause_id:"rc-1", defect_fingerprint:"FP-SQLI-NEW"} -> 0 closures, stays flat -> HALTS!
+    const fxS3b = setupTwoRoundFixture(
+      "feat/rc3-spec3b-rename-new-fp",
+      (h1) => [
+        { root_cause_id: "rc-1", severity: "high", blocking: true, action: "open", path: "a.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: h1 } },
+      ],
+      (h2) => [
+        { root_cause_id: "rc-renamed", replaces_root_cause_id: "rc-1", defect_fingerprint: "FP-SQLI-NEW", severity: "high", blocking: true, action: "open", path: "b.ts", line: 9, evidence: { reproducer_type: "test_case", reference: "test/s2.ts", revision_sha: h2 } },
+      ],
+    );
+    const sumS3b = branchRounds.readBranchRoundSummary(fxS3b.fx.repoDir, fxS3b.fx.env, { base: "main" })!;
+    const ledS3b = JSON.parse(fs.readFileSync(fxS3b.fx.ledgerPath(), "utf8"));
+    const gateS3b = evaluateLiveConvergenceGate(fxS3b.fx.repoDir, fxS3b.fx.env, { summary: sumS3b, ledger: ledS3b });
+    expect(gateS3b.allowed).toBe(false);
+    expect(gateS3b.decision?.dedup_summary.verified_closures_count).toBe(0);
+    expect(gateS3b.decision?.dedup_summary.deduped_open_substantive_count).toBe(1);
+
+    // Single-authority cross-entrypoint identical-evidence parity: gstack-review-plan, gstack-review-dispatch, and gstack-breaker agree across default convergence, successor handoff with preserved cost, and fixed2/cost-ceiling stops
+    const fxPar = make12To3Fixture("feat/rc3-dry-entrypoint-parity");
+    const stPar = convergenceStatePath(fxPar.fx.env, fxPar.fx.slug, fxPar.fx.branch);
+    fs.mkdirSync(path.dirname(stPar), { recursive: true });
+    fs.writeFileSync(stPar, JSON.stringify({
+      lineage: {
+        objective_id: "obj-parity", supersedes_ref: "pr#901",
+        objective_started_at_utc: new Date(Date.now() - 1800_000).toISOString(),
+        material_redesign_declared: true, material_redesign_rationale: "Redesign", architectural_delta_summary: "Delta",
+        inherited_reproducers: ["rep-par"],
+        predecessor_attempts: [{
+          pr_ref: "pr#901", head_sha: "f".repeat(40), rounds_used: 2, elapsed_wall_seconds: 600,
+          review_cost_usd: 15, implementation_cost_usd: 10, disposition: "implementation_rejected",
+          preserved_reproducers: ["rep-par"], stopped_at_utc: new Date(Date.now() - 900_000).toISOString(),
+        }],
+      },
+    }) + "\n");
+    const breakerBin = path.join(ROOT, "bin", "gstack-breaker");
+    const runBrk = (args: string[], extraEnv: Record<string, string> = {}) =>
+      spawnSync("bun", ["--no-env-file", "--config=/dev/null", breakerBin, ...args], {
+        cwd: fxPar.fx.repoDir, env: { ...fxPar.fx.env, ...extraEnv }, encoding: "utf8", timeout: 30_000,
+      });
+    // Under default convergence: ALL THREE entry points permit Round 3
+    const planOk = fxPar.fx.runPlan(["--base", "main", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0", "--json"]);
+    expect(planOk.status).toBe(0);
+    expect(JSON.parse(String(planOk.stdout)).next.step).toBe("full");
+    expect(runBrk(["init", "--run", "par-run"]).status).toBe(0);
+    expect(runBrk(["record", "--run", "par-run", "--kind", "fix-round"]).status).toBe(0);
+    expect(runBrk(["record", "--run", "par-run", "--kind", "fix-round"]).status).toBe(0);
+    expect(runBrk(["record", "--run", "par-run", "--kind", "fix-round"]).status).toBe(0);
+    // Under fixed2 opt-out: ALL THREE entry points refuse Round 3 identically
+    const planStop = fxPar.fx.runPlan(["--base", "main", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0", "--json"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
+    expect(planStop.status).toBe(0);
+    expect(JSON.parse(String(planStop.stdout)).next.step).toBe("stop");
+    expect(fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-f2"), "--pass", "p3f2", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
+    expect(runBrk(["check", "--run", "par-run"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
+    // Switching back to default convergence: dispatch admits Round 3 cleanly (reversible opt-out + preserved successor cost $25 < $150)
+    const dispOk = fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-ok"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(dispOk.status).toBe(0);
+    expect(dispOk.stdout).toContain("CONVERGENCE_CONTINUE:");
+  }, 90_000);
+
+  test("RC3 Pass-2 security & lifecycle regressions: --blocking-open dispatch refusal, unfetched CLOSED PR stop lock, malformed persisted caps, via:ship isolation, reversible fixed2->voices, GitLab remote, and local stop/budget active-manifest guard", () => {
+    // Spec #2: gstack-review-dispatch pass refuses --blocking-open at rounds>=2 BEFORE creating pass-manifest.json
+    const fxBo = make12To3Fixture("feat/rc3-spec2-blocking-open");
+    const boOut = path.join(fxBo.fx.root, "out-p3-bo");
+    const rBo = fxBo.fx.runDispatch(["pass", "--base", "main", "--out", boOut, "--pass", "p3bo", "--", "--pass", "2", "--last", "full", "--blocking-open", "--gate-tagged", "0"]);
+    expect(rBo.status).toBe(3);
+    expect(fs.existsSync(path.join(boOut, "pass-manifest.json"))).toBe(false);
+
+    // Spec #4: CLOSED PR with 1 ancestor commit on main AND 1 un-fetched mark:stop commit keeps hasStopLock:true (never fails open)
+    const fxCl = makeLiveRepo("feat/rc3-spec4-unfetched-closed", { hostedUrl: "https://github.com/owner/live-converge.git" });
+    const mainSha = String(gitArgvIn(fxCl.repoDir, ["rev-parse", "main"], 10_000, fxCl.env).stdout ?? "").trim();
+    const closedBody = [
+      "Closed PR.",
+      "",
+      "```gstack-receipt-runs",
+      JSON.stringify({ run: "r-old", head: mainSha, mark: "pass", review_loop: { passes: 1, blocking_found: 0, deferred: 0 } }),
+      JSON.stringify({ run: "r-stop", head: "deadbeef".repeat(5), mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0 } }),
+      "```",
+    ].join("\n");
+    const ghCl = fxCl.wireHostedGh(`cat <<'EOF'
+${JSON.stringify([{ number: 77, state: "CLOSED", body: closedBody }])}
+EOF`);
+    const rCl = fxCl.runDispatch(["pass", "--base", "main", "--out", path.join(fxCl.root, "out-p1"), "--pass", "p1", "--", "--gate-tagged", "0"], ghCl.env);
+    expect(rCl.status).toBe(3);
+    expect(String(rCl.stdout) + String(rCl.stderr)).toContain("stop_retroactive_unlock_forbidden");
+
+    // Spec #7: Negative or NaN persisted pilot_config caps and lineage costs fail closed
+    const fxBadNum = make12To3Fixture("feat/rc3-spec7-bad-nums");
+    const stBN = convergenceStatePath(fxBadNum.fx.env, fxBadNum.fx.slug, fxBadNum.fx.branch);
+    fs.mkdirSync(path.dirname(stBN), { recursive: true });
+    fs.writeFileSync(stBN, JSON.stringify({ pilot_config: { max_cumulative_cost_usd: -5 }, lineage: { current_pr_review_cost_usd: -10 } }) + "\n");
+    const sumBN = branchRounds.readBranchRoundSummary(fxBadNum.fx.repoDir, fxBadNum.fx.env, { base: "main" })!;
+    const ledBN = JSON.parse(fs.readFileSync(fxBadNum.fx.ledgerPath(), "utf8"));
+    const gateBN = evaluateLiveConvergenceGate(fxBadNum.fx.repoDir, fxBadNum.fx.env, { summary: sumBN, ledger: ledBN });
+    expect(gateBN.allowed).toBe(false);
+
+    // Red-team #3: 30h-old plan-eng-review row (via omitted) does NOT poison 24h elapsed ceiling, AND standalone /review row (via omitted) does NOT shadow churning via:"ship" R2 row
+    const fxVia = make12To3Fixture("feat/rc3-rt3-via-ship-iso");
+    const oldPlanRow = JSON.stringify({ skill: "plan-eng-review", timestamp: new Date(Date.now() - 30 * 3600_000).toISOString(), status: "clean", commit_full: fxVia.h1, tree: fxVia.t1 });
+    const origLog = fs.readFileSync(fxVia.fx.reviewLogPath(), "utf8");
+    fs.writeFileSync(fxVia.fx.reviewLogPath(), oldPlanRow + "\n" + origLog);
+    const sumVia = branchRounds.readBranchRoundSummary(fxVia.fx.repoDir, fxVia.fx.env, { base: "main" })!;
+    const ledVia = JSON.parse(fs.readFileSync(fxVia.fx.ledgerPath(), "utf8"));
+    const gateVia = evaluateLiveConvergenceGate(fxVia.fx.repoDir, fxVia.fx.env, { summary: sumVia, ledger: ledVia });
+    expect(gateVia.allowed).toBe(true);
+    expect(gateVia.convergenceRound).toBe(3);
+
+    // Red-team #4: Reversible fixed2 refusal on H3 -> unset fixed2 -> admit & complete clean R3 on H3 -> Step 11 voices succeeds (not deadlocked by R2's unresolved_blockers)
+    const fxRt4 = make12To3Fixture("feat/rc3-rt4-fixed2-to-voices");
+    expect(fxRt4.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxRt4.fx.root, "out-f2"), "--pass", "p3f", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
+    const p3Dir = path.join(fxRt4.fx.root, "out-p3");
+    expect(fxRt4.fx.runDispatch(["pass", "--base", "main", "--out", p3Dir, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]).status).toBe(0);
+    // Complete R3 clean on H3
+    const h3 = fxRt4.fx.head();
+    const t3 = fxRt4.fx.tree();
+    const ts3 = new Date(Date.now() + 5_000).toISOString();
+    fxRt4.fx.appendReviewRow({ ...mkVerifiedReviewRow({ pass: 3, head: h3, tree: t3, ts: ts3, findings: [], status: "clean" }), converged: true });
+    const ledRt4 = JSON.parse(fs.readFileSync(fxRt4.fx.ledgerPath(), "utf8"));
+    const r3Rec = ledRt4.rounds[ledRt4.rounds.length - 1];
+    r3Rec.completed_at = ts3; r3Rec.status = "clean"; r3Rec.blocking_open = [];
+    fs.writeFileSync(fxRt4.fx.ledgerPath(), JSON.stringify(ledRt4, null, 2) + "\n");
+    const vGate = branchRounds.evaluateDispatchGate(fxRt4.fx.repoDir, fxRt4.fx.env, {
+      kind: "stage", manifestPath: path.join(p3Dir, "pass-manifest.json"), stage: "voices", base: "main",
+    });
+    expect(vGate?.allowed).toBe(true);
+
+    // Red-team #5: Non-GitHub remote (GitLab) succeeds on Round 1 instead of failing with PR_HISTORY_UNAVAILABLE
+    const fxGl = makeLiveRepo("feat/rc3-rt5-gitlab", { hostedUrl: "https://gitlab.com/acme/app.git" });
+    const rGl = fxGl.runDispatch(["pass", "--base", "main", "--out", path.join(fxGl.root, "out-p1"), "--pass", "p1", "--", "--gate-tagged", "0"]);
+    expect(rGl.status).toBe(0);
+
+    // Red-team #6: Active Round 3 convergence manifest blocks stage resume on local source:"stop" lock OR $200 env cost OR persisted pilot_config.review_cap_mode="fixed2"
+    const fxRt6 = make12To3Fixture("feat/rc3-rt6-active-guard");
+    const p3Rt6 = path.join(fxRt6.fx.root, "out-p3");
+    expect(fxRt6.fx.runDispatch(["pass", "--base", "main", "--out", p3Rt6, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]).status).toBe(0);
+    // 6a: $200 objective cost env blocks active stage
+    const gCost = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, {
+      kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
+    });
+    expect(gCost?.allowed).toBe(false);
+    // 6b: persisted pilot_config.review_cap_mode="fixed2" blocks active stage
+    const stRt6 = convergenceStatePath(fxRt6.fx.env, fxRt6.fx.slug, fxRt6.fx.branch);
+    fs.mkdirSync(path.dirname(stRt6), { recursive: true });
+    fs.writeFileSync(stRt6, JSON.stringify({ pilot_config: { review_cap_mode: "fixed2" } }) + "\n");
+    const gCfg = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, fxRt6.fx.env, {
+      kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
+    });
+    expect(gCfg?.allowed).toBe(false);
+    fs.rmSync(stRt6, { force: true });
+    // 6c: local recordBranchStop (source:"stop") blocks active stage
+    const stopRes = branchRounds.recordBranchStop(fxRt6.fx.repoDir, fxRt6.fx.env, { run: "stop-run", head: fxRt6.fx.head(), tree: fxRt6.fx.tree(), passes: 3, reason: "manual stop", unresolvedBlockers: ["b-10"], evidencePaths: [] });
+    expect(stopRes.ok).toBe(true);
+    const gStop = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, fxRt6.fx.env, {
+      kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
+    });
+    expect(gStop?.allowed).toBe(false);
+  }, 90_000);
 });
+
 

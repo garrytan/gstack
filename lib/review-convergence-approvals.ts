@@ -568,9 +568,19 @@ export function resolveAuthoritativeRowFindings(
 }
 
 export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
-  const src = typeof tierOverride === "string" && tierOverride.trim() ? tierOverride : raw;
-  if (typeof src !== "string") return null;
-  const s = src.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (typeof tierOverride === "string" && tierOverride.trim()) {
+    const t = tierOverride.trim().replace(/^\[|\]$/g, "").toLowerCase();
+    if (t === "critical" || t === "p0") return "critical";
+    if (t === "high" || t === "p1") return "high";
+    if (t === "medium" || t === "p2") return "medium";
+    if (t === "low" || t === "p3") return "low";
+    if (t === "informational" || t === "advisory" || t === "info" || t === "nit") return "advisory";
+    return null;
+  }
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^\[|\]$/g, "");
+  if (trimmed === "CRITICAL") return "high";
+  const s = trimmed.toLowerCase();
   if (s === "critical" || s === "p0") return "critical";
   if (s === "high" || s === "p1") return "high";
   if (s === "medium" || s === "p2") return "medium";

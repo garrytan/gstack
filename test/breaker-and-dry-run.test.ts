@@ -273,6 +273,25 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(third.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(third.stdout.trim()).toBe('BREAKER_TRIPPED: kind=fix-round count=3/2 reason=third review bounce');
 
+    // Single-authority mid-run opt-out: GSTACK_REVIEW_CAP_MODE=fixed2 flip on an already-initialized convergence breaker enforces cap immediately
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-midrun']).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-midrun', '--kind', 'fix-round']).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-midrun', '--kind', 'fix-round']).status).toBe(EXIT_OK);
+    const midStatus = runBin(BREAKER_BIN, ['status', '--run', 'fix-midrun', '--json'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    expect(midStatus.status).toBe(EXIT_OK);
+    expect(JSON.parse(midStatus.stdout).caps.maxFixRounds).toBe(2);
+    const midTrip = runBin(BREAKER_BIN, ['record', '--run', 'fix-midrun', '--kind', 'fix-round', '--reason', 'mid-run opt-out'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    expect(midTrip.status).toBe(EXIT_BREAKER_TRIPPED);
+    expect(midTrip.stdout.trim()).toBe('BREAKER_TRIPPED: kind=fix-round count=3/2 reason=mid-run opt-out');
+
+    // Spec #5: resetBreaker on missing or corrupt state respects fixed2 / disabled / rollback opt-outs
+    const rstFixed = runBin(BREAKER_BIN, ['reset', '--run', 'fix-rst-fixed2'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    expect(rstFixed.status).toBe(EXIT_OK);
+    expect(JSON.parse(runBin(BREAKER_BIN, ['status', '--run', 'fix-rst-fixed2', '--json'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).stdout).caps.maxFixRounds).toBe(2);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-rst-fixed2', '--kind', 'fix-round'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-rst-fixed2', '--kind', 'fix-round'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).status).toBe(EXIT_OK);
+    expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-rst-fixed2', '--kind', 'fix-round'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).status).toBe(EXIT_BREAKER_TRIPPED);
+
     const chk = runBin(BREAKER_BIN, ['check', '--run', 'fix-loop']);
     expect(chk.status).toBe(EXIT_BREAKER_TRIPPED);
     expect(chk.stdout).toContain('BREAKER_TRIPPED: kind=fix-round count=3/2');

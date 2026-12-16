@@ -49,7 +49,7 @@ import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
-import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
+import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
 
@@ -326,15 +326,15 @@ function main(): number {
         reason: `${plan.next.reason} (convergence-authorized round ${branchGate.convergenceRound}: ${branchGate.convergenceDecision?.decision ?? branchGate.mode})`,
       };
     }
-  } else if (plan.next.step === 'stop' && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2 && resolveReviewCapMode(process.env).mode === 'convergence') {
-    plan = planReview({
-      ...planBaseInput,
-      history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false },
-    });
-    plan.next = {
-      ...plan.next,
-      reason: `convergence mode active (round ${pass + 1}): evidence-gated continuation permitted pending immutable review-log verification at dispatch`,
-    };
+  } else if (plan.next.step === 'stop' && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
+    const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
+    if (stateless.allowed) {
+      plan = planReview({
+        ...planBaseInput,
+        history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false },
+      });
+      plan.next = { ...plan.next, reason: stateless.reason };
+    }
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);

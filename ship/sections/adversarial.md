@@ -340,12 +340,14 @@ in order before leaving Step 11:
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
    Under `review_scope frozen`, scope the queue first as Step 9.4 item 0 does; when
    nothing is `scope: fix`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise, check `gstack-review-plan`: on `NEXT: stop` (`PR_ROUND_CAP` on churn/ceiling
-   or `fixed2` at 2 rounds), STOP for Captain/human disposition instead of scheduling another
-   Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11 before the pending Step 11.5.
-   Step 9 completes full review before fixes; any further repair inserts its checks
-   ahead of remaining items. Fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's convergence/cap gate (`PR_ROUND_CAP` across all scopes).
+   Otherwise, delegate continuation to `gstack-review-plan` and `gstack-review-dispatch`:
+   productive convergence never stops on round count; on `NEXT: stop` (churn, regression,
+   budget ceiling, or explicit `fixed2` opt-out), STOP for Captain/human disposition instead of
+   scheduling another Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11
+   before the pending Step 11.5. Step 9 completes full review before fixes; any further repair
+   inserts its checks ahead of remaining items. Fresh reviews after code edits are not recovery
+   retries. Returning here or handing off never resets prior review history, cumulative cost/budget,
+   or Step 9's convergence/cap gate.
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.
 
