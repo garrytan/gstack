@@ -159,6 +159,8 @@ export interface ShipReceipt {
   no_stop?: Array<{ class: NoStopClass; reason: string; evidence: string }>;
   /** The second-model read (lib/outside-voice-record.ts, GST-4140): completed only by a recognized family other than native_family; missing coverage is unavailable or skipped. */
   outside_voice?: { status: 'completed' | 'unavailable' | 'skipped'; provider: string; model: string; family: string; native_family?: string; reason?: string };
+  /** Opt-in, default-OFF owner emergency-ship approval record (lib/emergency-ship.ts); absent on normal receipts. */
+  emergency_ship?: { approval_id: string; repo: string; pr: number; head_sha: string; tree_sha: string; base_sha: string; expires_at: string; skipped_gates: string[]; allow_skip_targeted_risk: boolean; revert_owner: string; revert_sla_min: number; post_merge_audit_required: true; post_merge_audit_sla_min: number; sha256_digest: string };
 }
 export const NO_STOP_CLASSES = ['scoped-fix-check', 'test-timeout-fix', 'pregate-flake-rerun', 'autoplan-regate'] as const;
 export type NoStopClass = typeof NO_STOP_CLASSES[number];
@@ -298,6 +300,7 @@ export const ARTIFACT_SCHEMAS = {
       review_exclude_fallback: { type: 'object', required: ['source', 'errors'], properties: { source: str, errors: strList } },
       docs_audit_read: { type: 'object', required: ['paths', 'reviewer', 'packet_sha256'], properties: { paths: strList, reviewer: str, packet_sha256: str } },
       outside_voice: { type: 'object', required: ['status', 'provider', 'model', 'family'], properties: { status: { enum: ['completed', 'unavailable', 'skipped'] }, provider: str, model: str, family: str, native_family: str, reason: str } },
+      emergency_ship: { type: 'object', required: ['approval_id', 'repo', 'pr', 'head_sha', 'tree_sha', 'base_sha', 'expires_at', 'skipped_gates', 'allow_skip_targeted_risk', 'revert_owner', 'revert_sla_min', 'post_merge_audit_required', 'post_merge_audit_sla_min', 'sha256_digest'], properties: { approval_id: str, repo: str, pr: { type: 'integer', minimum: 1 }, head_sha: str, tree_sha: str, base_sha: str, expires_at: str, skipped_gates: strList, allow_skip_targeted_risk: { type: 'boolean' }, revert_owner: str, revert_sla_min: { type: 'integer', minimum: 1 }, post_merge_audit_required: { const: true }, post_merge_audit_sla_min: { type: 'integer', minimum: 1 }, sha256_digest: str } },
       // Legacy (GST-3562 part 4): receipts written before fix-check and round grants were removed may carry these; nothing reads them.
       review_loop_exception: { type: 'object' }, review_round_grants: { type: 'array' }, cleared_by_grant: { type: 'object' },
       cleared_by_trailer: { type: 'array', items: { type: 'object', required: ['id', 'commit', 'review'], properties: { id: str, commit: str, review: str } } },

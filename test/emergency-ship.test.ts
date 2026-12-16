@@ -9,14 +9,18 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { EXIT } from '../lib/headless-artifacts';
+import { EXIT, validateFile, type ShipReceipt } from '../lib/headless-artifacts';
+import { isReceiptBlocked } from '../lib/pr-receipt-footer';
+import { scan } from '../lib/redact-engine';
 import { MERGE_KEY_VERSION } from '../lib/ship-policy';
+import { placeRunEntry } from '../lib/pr-review-history';
 import { extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { bindShippedReceipt } from '../lib/ship-receipt-depth';
 import {
   assertSafeEmergencyMergeArgs,
   consumeEmergencyNonce,
   emergencySafePush,
+  emergencyShipRowMeta,
   findOpenCriticalFindings,
   isForbiddenEmergencyPath,
   isNonceConsumed,
@@ -28,7 +32,7 @@ import {
   type EmergencyShipPin,
 } from '../lib/emergency-ship';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
-import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { branchRoundsPath, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { promptHash } from '../lib/review-brief-check';
 import { appendEvent, collect, recordJudgment, recordSent } from '../lib/review-ledger';
 
@@ -1401,5 +1405,84 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     const mirrorAfter = fs.readFileSync(mirrorAudit, 'utf8').trim().split('\n').filter(l => l.includes(idNdOk) && l.includes('"landed"')).length;
     expect(localAfter).toBe(1);
     expect(mirrorAfter).toBe(1);
+  });
+
+  test('Phase-2 hardening: unresolvedCapStopAt (#10), schema validation, PR receipt footer block, and post-#5499 convergence stops', () => {
+    const fx = setupFx();
+    const bCap = 'fix/p2-cap-stop';
+    const cap = makePrBranch(fx, '301', bCap, { 'src/p2-cap.ts': 'export const c = 1;\n', 'changelog.d/p2-cap.md': '- p2\n' });
+    const recCap = mintApproval(fx, { pr: '301', head: cap.head, tree: cap.tree, base: cap.base, branch: bCap, paths: 'src/p2-cap.ts,changelog.d/p2-cap.md', skipGates: 'review_depth' });
+    expect(recCap.status, recCap.err).toBe(0);
+    const idCap = JSON.parse(recCap.out).added[0] as string;
+    const bodyCap = path.join(fx.repo.root, 'body-301.md');
+    fs.writeFileSync(bodyCap, 'Phase 2 cap stop test.\n');
+    expect(writeEmergencyReceipt(fx, '301', idCap, bodyCap).status).toBe(0);
+    const cleanEmergencyBody = fs.readFileSync(bodyCap, 'utf8');
+    const emReceipt = extractReceipt(cleanEmergencyBody).receipt as ShipReceipt;
+    expect(emReceipt?.head).toBe(cap.head);
+
+    // #10: PR body carrying an unresolved stop at head + emergency receipt omitting review_loop MUST stay blocked
+    const bodyWithStop = placeRunEntry(cleanEmergencyBody, {
+      head: cap.head, tree: cap.tree, run: 'ship-prior-stop-301', mark: 'stop',
+      review_loop: { passes: 2, blocking_found: 3, deferred: 0 },
+    });
+    const capCheckNoLoop = unresolvedCapStopAt(fx.repo.work, fx.env, { branch: bCap, head: cap.head, tree: cap.tree, body: bodyWithStop, base: 'main' });
+    expect(capCheckNoLoop.blocked).toBe(true);
+
+    // #10b: Even if an emergency receipt also injects a review_loop with passes=1 blocking_found=0, emergency_ship cannot supersede an unresolved stop at head
+    const emWithLoop = { ...emReceipt, run: 'ship-em-301', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } };
+    const bodyWithStopAndEmLoop = placeRunEntry(
+      'Injected.\n\n' + renderReceiptBlock(emWithLoop),
+      { head: cap.head, tree: cap.tree, run: 'ship-prior-stop-301', mark: 'stop', review_loop: { passes: 2, blocking_found: 2, deferred: 0 } },
+    );
+    expect(unresolvedCapStopAt(fx.repo.work, fx.env, { branch: bCap, head: cap.head, tree: cap.tree, body: bodyWithStopAndEmLoop, base: 'main' }).blocked).toBe(true);
+
+    // #10c: gstack-ship-receipt verify fails closed when PR body has unresolved stop + emergency receipt
+    fs.writeFileSync(bodyCap, bodyWithStop);
+    const verifyStop = runBin(fx.repo, 'gstack-ship-receipt', ['verify', '--body', bodyCap, '--head', cap.head, '--base', 'main', '--accept-emergency-approval', idCap], fx.env);
+    expect(verifyStop.status).not.toBe(0);
+
+    // PR receipt footer: emergency-ship receipts must NEVER render a public Shipped-with-gstack footer
+    expect(isReceiptBlocked(emReceipt)).not.toBeNull();
+    expect(isReceiptBlocked(emReceipt)).toContain('emergency-ship');
+
+    // Schema validation: valid emergency_ship passes, malformed emergency_ship fails
+    const validFile = path.join(fx.repo.root, 'valid-em-receipt.json');
+    fs.writeFileSync(validFile, JSON.stringify(emReceipt));
+    expect(validateFile(validFile, 'ship-receipt')).toEqual([]);
+    const invalidFile = path.join(fx.repo.root, 'invalid-em-receipt.json');
+    fs.writeFileSync(invalidFile, JSON.stringify({ ...emReceipt, emergency_ship: { approval_id: idCap, post_merge_audit_required: false } }));
+    expect(validateFile(invalidFile, 'ship-receipt').length).toBeGreaterThan(0);
+
+    // Post-#5499 convergence stops & legacy unlocated '?::' stops fail closed in findOpenCriticalFindings
+    const { file: roundsFile } = branchRoundsPath(fx.repo.work, fx.env, bCap);
+    fs.mkdirSync(path.dirname(roundsFile), { recursive: true });
+    fs.writeFileSync(roundsFile, JSON.stringify({
+      schema_version: 1, branch: bCap, slug: 'acme/emergency-fixture', rounds: [],
+      stops: [{ at: new Date().toISOString(), run: 'ship-conv-301', head: cap.head, tree: cap.tree, rounds: 3, cap: 4, unresolved_blockers: [], reason: 'stop_critical_defect: unresolved security bug' }],
+    }));
+    expect(findOpenCriticalFindings(fx.repo.work, cap.head, cap.base, fx.env, { branch: bCap }).length).toBeGreaterThan(0);
+    fs.writeFileSync(roundsFile, JSON.stringify({
+      schema_version: 1, branch: bCap, slug: 'acme/emergency-fixture', rounds: [],
+      stops: [{ at: new Date().toISOString(), run: 'ship-unloc-301', head: cap.head, tree: cap.tree, rounds: 2, cap: 2, unresolved_blockers: ['?::'], reason: 'PR_ROUND_CAP' }],
+    }));
+    expect(findOpenCriticalFindings(fx.repo.work, cap.head, cap.base, fx.env, { branch: bCap }).length).toBeGreaterThan(0);
+
+    // All-digit 12-hex SHA prefix in emergencyShipRowMeta never triggers pii.phone.e164
+    const allDigitSha = '367120488513' + '1234567890'.repeat(2) + '12345678';
+    const metaDigit = emergencyShipRowMeta({
+      repo: REPO, pr: 301, head_sha: allDigitSha, tree_sha: allDigitSha, base_sha: allDigitSha,
+      nonce: '1234567890abcdef1234567890abcdef', issued_at: '2026-12-16T00:00:00Z', expires_at: '2026-12-16T00:15:00Z',
+      path_allowlist: ['src/p2-cap.ts'], max_lines: 10, skipped_gates: ['review_depth'], allow_skip_targeted_risk: false,
+      revert_owner: 'owner-team', revert_sla_min: 15, post_merge_audit_required: true, post_merge_audit_sla_min: 30,
+      owner_user_id: OWNER_ID, auth_channel: 'capy_native_approval', native_approval_key: 'card-301',
+    }, 'S1 hotfix');
+    expect(metaDigit.ask).toContain('at g367120488513');
+    expect(scan(metaDigit.ask).findings.filter(f => f.severity === 'HIGH' || f.severity === 'MEDIUM')).toEqual([]);
+
+    // Newly landed gate/queue/convergence files are forbidden in emergency path allowlist
+    for (const p of ['lib/review-convergence.ts', 'lib/pr-receipt-footer.ts', 'lib/pr-review-history.ts', 'lib/merge-queue/cli.ts', 'lib/merge-train/checks.ts', 'lib/no-stop.ts', 'lib/breaker.ts', 'bin/gstack-no-stop', 'bin/gstack-merge-queue']) {
+      expect(isForbiddenEmergencyPath(p), p).toBe(true);
+    }
   });
 });

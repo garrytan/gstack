@@ -11,6 +11,7 @@ import { ONE_LINE, openShipRunsOn } from './gate-dispositions';
 import { deriveReviewStatus, isOpenFinding, type ShipReceipt } from './headless-artifacts';
 import { scan } from './redact-engine';
 import type { ResultCodeName } from './result-codes';
+import { isPermanentConvergenceStop } from './review-convergence-types';
 import { isGatePath } from './review-depth';
 import type { TargetedClass } from './review-targeted';
 import { INTERNAL_ID, isGstackActor } from './ruled-notes';
@@ -60,17 +61,17 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const NATIVE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/;
 const SCOPE_RE = /^emergency_ship ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+) pr=([1-9]\d*) ([0-9a-f]{40}) ([0-9a-f]{40}) ([0-9a-f]{40})$/;
-const ASK_RE = /^emergency_ship ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*) at ([0-9a-f]{12}) \[([0-9a-f]{8})\]: (\S(?:.*\S)?)$/;
+const ASK_RE = /^emergency_ship ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d*) at g([0-9a-f]{12}) \[([0-9a-f]{8})\]: (\S(?:.*\S)?)$/;
 const AGENT_OR_RELAY_ACTOR_RE = /(?:^gstack\b|\b(?:agent|bot|captain|minder|relay|relayed|telegram|wintermute|subagent|claude|gemini|codex|opus|neon|astra|capy-ai|via)\b|\b[A-Z][A-Z0-9]*-[1-9]\d*\b)/i;
 const SPOOFED_WORDS_RE = /^\s*(?:APPROVED\s*:|relayed\s+from|via\s+telegram|via\s+wintermute)/i;
 const HOME_PATH_RE = /(?<![\w.~-])(?:\/(?:home|Users)\/[^\s/\\"']+\/|\/root\/|[A-Za-z]:[\\/]Users[\\/])/i;
 const CRITICAL_SEV_RE = /^\[?(?:CRITICAL|P0)\]?$/i;
 
 const FORBIDDEN_EXACT = new Set([
-  '.github/codeowners', 'codeowners', 'docs/codeowners', 'package.json', 'bun.lock', 'bun.lockb', 'lib/emergency-ship.ts', 'lib/approval-record.ts', 'lib/approval-citations.ts', 'lib/gate-dispositions.ts', 'lib/sealed-guard.ts', 'lib/plan-record.ts', 'lib/headless-artifacts.ts', 'lib/run-evidence.ts', 'lib/ci-carry.ts', 'lib/squash-message.ts', 'lib/branch-review-rounds.ts', 'lib/branch-review-starts.ts', 'lib/ruled-notes.ts', 'lib/ship-run-record.ts', 'lib/ship-patch.ts', 'lib/land-docs-only.ts', 'lib/state-root.ts', 'lib/spawn-sync.ts', 'lib/bin-context.ts', 'lib/gh-poll.ts', 'lib/vorflux-guard.ts', 'lib/result-codes.ts', 'lib/result-codes-data.ts', 'bin/gstack-approvals', 'bin/gstack-ship-receipt', 'bin/gstack-ship-queue', 'bin/gstack-ci-carry',
+  '.github/codeowners', 'codeowners', 'docs/codeowners', 'package.json', 'bun.lock', 'bun.lockb', 'lib/emergency-ship.ts', 'lib/approval-record.ts', 'lib/approval-citations.ts', 'lib/gate-dispositions.ts', 'lib/sealed-guard.ts', 'lib/plan-record.ts', 'lib/headless-artifacts.ts', 'lib/run-evidence.ts', 'lib/ci-carry.ts', 'lib/squash-message.ts', 'lib/branch-review-rounds.ts', 'lib/branch-review-starts.ts', 'lib/pr-receipt-footer.ts', 'lib/pr-review-history.ts', 'lib/no-stop.ts', 'lib/breaker.ts', 'lib/ruled-notes.ts', 'lib/ship-run-record.ts', 'lib/ship-patch.ts', 'lib/land-docs-only.ts', 'lib/state-root.ts', 'lib/spawn-sync.ts', 'lib/bin-context.ts', 'lib/gh-poll.ts', 'lib/vorflux-guard.ts', 'lib/result-codes.ts', 'lib/result-codes-data.ts', 'lib/result-codes-train.ts', 'bin/gstack-approvals', 'bin/gstack-ship-receipt', 'bin/gstack-ship-queue', 'bin/gstack-ci-carry', 'bin/gstack-no-stop', 'bin/gstack-merge-queue',
 ]);
 const FORBIDDEN_PREFIXES = [
-  '.github/workflows/', '.github/actions/', '.github/scripts/', '.github/docker/', '.gstack/', 'lib/pregate/', 'lib/gate-diff/', 'lib/review-', 'lib/ship-policy', 'lib/ship-queue', 'lib/ship-receipt', 'lib/land-merged-', 'lib/redact-', 'scripts/ci-', 'scripts/e2e-shard-reuse', 'scripts/test-free-shards', 'crew/lib/ship-', 'bin/gstack-pregate', 'bin/gstack-gate', 'bin/gstack-ci-gate', 'bin/gstack-verify-gate', 'bin/gstack-review-', 'bin/gstack-state-root', 'bin/gstack-paths',
+  '.github/workflows/', '.github/actions/', '.github/scripts/', '.github/docker/', '.gstack/', 'lib/pregate/', 'lib/gate-diff/', 'lib/merge-queue/', 'lib/merge-train/', 'lib/review-', 'lib/ship-policy', 'lib/ship-queue', 'lib/ship-receipt', 'lib/land-merged-', 'lib/redact-', 'scripts/ci-', 'scripts/e2e-shard-reuse', 'scripts/test-free-shards', 'crew/lib/ship-', 'bin/gstack-pregate', 'bin/gstack-gate', 'bin/gstack-ci-gate', 'bin/gstack-verify-gate', 'bin/gstack-review-', 'bin/gstack-state-root', 'bin/gstack-paths',
 ];
 const FORBIDDEN_DIRS = new Set(['.github/workflows', '.github/actions', '.github/scripts', '.github/docker', '.gstack', 'lib/pregate', 'lib/gate-diff']);
 const BROAD_WILDCARD_PREFIXES = new Set(['', '.', '.github', '.gstack', 'scripts', 'lib', 'bin', 'crew', 'crew/lib']);
@@ -251,7 +252,7 @@ export function emergencyShipDigest(row: Record<string, unknown>, pin: Omit<Emer
 
 export const emergencyShipRowMeta = (pin: Omit<EmergencyShipPin, 'sha256_digest'>, reason: string) => ({
   scope: `emergency_ship ${pin.repo} pr=${pin.pr} ${pin.head_sha} ${pin.tree_sha} ${pin.base_sha}`,
-  ask: `emergency_ship ${pin.repo}#${pin.pr} at ${pin.head_sha.slice(0, 12)} [${emergencyPinTag(pin)}]: ${reason}`,
+  ask: `emergency_ship ${pin.repo}#${pin.pr} at g${pin.head_sha.slice(0, 12)} [${emergencyPinTag(pin)}]: ${reason}`,
 });
 
 export function toReceiptEmergencyShip(row: EmergencyShipRow): ReceiptEmergencyShip {
@@ -415,9 +416,11 @@ function collectRoundsBlockers(roundsFile: string, headSha: string, headTree: st
     const tr = typeof s?.tree === 'string' ? s.tree.toLowerCase() : '';
     const blockers = cleanBlockerList(s?.unresolved_blockers);
     const legacyCount = typeof s?.blocking_found === 'number' ? s.blocking_found : 0;
-    if (!blockers.length && legacyCount <= 0) continue;
+    const hasUnlocated = Array.isArray(s?.unresolved_blockers) && s.unresolved_blockers.includes('?::');
+    const permStop = isPermanentConvergenceStop(s ?? {});
+    if (!blockers.length && legacyCount <= 0 && !hasUnlocated && !permStop) continue;
     if (h !== headSha && tr !== headTree && baseSet.has(h)) continue;
-    if (!isCleared(h, s?.at)) open.set(`rounds-stop:${h || 'unknown'}`, `unresolved stop with ${blockers.length || legacyCount} blocker(s) at ${(h || 'branch').slice(0, 12)}`);
+    if (!isCleared(h, s?.at)) open.set(`rounds-stop:${h || 'unknown'}`, `unresolved stop with ${blockers.length || legacyCount || 1} blocker(s) at ${(h || 'branch').slice(0, 12)}`);
   }
   for (const r of Array.isArray(ledger.rounds) ? ledger.rounds : []) {
     const h = typeof r?.head === 'string' ? r.head.toLowerCase() : '';

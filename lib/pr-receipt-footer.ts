@@ -204,6 +204,7 @@ function runMatchesReceipt(entry: ReceiptRun, receipt: ShipReceipt): boolean {
 
 /** Plain reason the receipt cannot carry a public footer (blocked, conditional, voided, abandoned, stopped), or null when eligible. */
 export function isReceiptBlocked(receipt: ShipReceipt, runs: readonly ReceiptRun[] = []): string | null {
+  if (receipt.emergency_ship) return 'receipt uses emergency-ship override';
   if (receipt.base_red) return 'receipt is paused on a failing base check (base_red)';
   if (recheckCarried(receipt)) return 'receipt was carried via a retired scoped re-check';
   const docs = (receipt as ShipReceipt & { docs?: { status?: unknown } }).docs;

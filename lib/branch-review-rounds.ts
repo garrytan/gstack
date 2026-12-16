@@ -2078,7 +2078,9 @@ export function unresolvedCapStopAt(
     if (stopAtHead && (stopAtHead.review_loop?.blocking_found ?? 0) > 0) {
       const hasRuled = (current?.ruled_notes?.length ?? 0) > 0 || getRuled().some(n => isAncestor(cwd, n.head, head));
       const hasCleanReceiptAtHead = current && current.head.toLowerCase() === head
-        && (current.review_loop?.blocking_found ?? 0) === 0 && current.run !== stopAtHead.run;
+        && !current.emergency_ship
+        && typeof current.review_loop?.passes === 'number' && current.review_loop.passes > 0
+        && current.review_loop.blocking_found === 0 && current.run !== stopAtHead.run;
       if (!hasRuled && !hasCleanReceiptAtHead && (!summary || !summary.evidence.valid || summary.evidence.head.toLowerCase() !== head)) {
         return {
           blocked: true,
