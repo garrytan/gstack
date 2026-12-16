@@ -467,6 +467,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ...(rowRuledCertifiable ? { ruled_certifiable: true as const } : {}),
           evidence_paths: [reviewLogPath],
         });
+        matchedIdx.add(baseRecords.length - 1);
       }
     }
   }

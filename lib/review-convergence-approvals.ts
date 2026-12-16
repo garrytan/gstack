@@ -625,10 +625,11 @@ export function resolveAuthoritativeRowFindings(
   cwd: string,
 ): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string } {
   if (!validateRowNumericFields(row)) return { ok: false, reason: "review_row_invalid_status_or_counts" };
-  if (typeof row.findings_file === "string" && row.findings_file.trim()) {
+  if (row.findings_file !== undefined && row.findings_file !== null) {
+    if (typeof row.findings_file !== "string" || !row.findings_file.trim()) return { ok: false, reason: "findings_file_invalid" };
     if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
     if (Array.isArray(row.findings) && row.findings.length > 0) return { ok: false, reason: "hybrid_derived_findings_row" };
-    const filePath = path.resolve(row.findings_file.trim());
+    const filePath = path.resolve(cwd, row.findings_file.trim());
     const tmpRoot = os.tmpdir();
     if (!isContainedLocal(stateRoot, filePath) && !isContainedLocal(cwd, filePath) && !isContainedLocal(tmpRoot, filePath)) return { ok: false, reason: "findings_file_escapes_roots" };
     let st: fs.Stats;
@@ -656,6 +657,7 @@ export function resolveAuthoritativeRowFindings(
     if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
     return { ok: true, findings: matched };
   }
+  if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: "orphan_findings_sha256" };
   if (row.findings !== undefined) {
     if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
     const list: Array<Record<string, unknown>> = [];

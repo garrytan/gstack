@@ -302,7 +302,9 @@ export function scanAuthoritativeReviewLog(
         if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_skipped_voice_row", rounds: [], earliestTsMs };
         continue;
       }
-      if (rawStatus === "unavailable") {
+      const isNonNativeOut = vSource !== "in-host" && vSource !== "claude" && (skill === "codex-review" || Boolean(vOutProv) || (vSource !== null && vSource !== ""));
+      const outFailedStatus = isNonNativeOut && vOutSt !== null && vOutSt !== "completed" && vOutSt !== "disabled" && vOutSt !== "skipped";
+      if (rawStatus === "unavailable" || outFailedStatus) {
         if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_unavailable_voice_row", rounds: [], earliestTsMs };
         unavailableVoices.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp });
         continue;

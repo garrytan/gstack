@@ -4152,6 +4152,27 @@ EOF`);
       [{ skill: "adversarial-review", idx: 1, pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, source: "claude-code", phase: "adversarial", outsideStatus: "unavailable", completed: false }],
     );
     expect(vRoSup).toEqual({ ok: false, reason: "unavailable_authoritative_voice_row" });
+    // Derived clean row on same pass/head/tree does NOT evict prior derived tampered/issues row
+    const cleanF = path.join(fxTamperClean.stateRoot, "clean.jsonl");
+    fs.writeFileSync(cleanF, "");
+    fxTamperClean.appendReviewRow({
+      skill: "review", via: "ship", pass: 1, commit_full: tc1.head, tree: tc1.tree, status: "clean", converged: true,
+      status_source: "derived", findings_file: cleanF, findings_sha256: createHash("sha256").update("").digest("hex"), completed: true,
+      review_binding: { state: "verified", start_wtree: tc1.tree, end_wtree: tc1.tree }, timestamp: tB,
+    });
+    expect(branchRounds.readBranchRoundSummary(fxTamperClean.repoDir, fxTamperClean.env, { base: "main" })!.evidence.valid).toBe(false);
+    // Unconsumed unmatched review start(s) at rounds>=2 is classified transient; non-native outside_status=unavailable with status=clean fails closed; orphan findings_sha256 fails closed
+    expect(isTransientOrReversibleStopReason("PR_ROUND_CAP: branch=feat/x rounds=2/2 (cap reached alongside unconsumed unmatched review start(s))")).toBe(true);
+    expect(resolveAuthoritativeRowFindings({ status: "clean", findings: [], findings_sha256: "a".repeat(64) }, fxInj.stateRoot, fxInj.repoDir).ok).toBe(false);
+    expect(resolveAuthoritativeRowFindings({ status: "clean", status_source: "derived", findings_file: "" }, fxInj.stateRoot, fxInj.repoDir).ok).toBe(false);
+    const fxOutClean = make12To3Fixture("feat/outside-status-unavail-clean");
+    fxOutClean.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, source: "codex", outside_status: "unavailable", commit_full: fxOutClean.h2, tree: fxOutClean.t2, status: "clean", completed: true, findings: [], timestamp: tB });
+    const gOutClean = evaluateLiveConvergenceGate(fxOutClean.fx.repoDir, fxOutClean.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fxOutClean.fx.repoDir, fxOutClean.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fxOutClean.fx.ledgerPath(), "utf8")),
+    });
+    expect(gOutClean.allowed).toBe(false);
+    expect(gOutClean.stopReasons).toContain("unavailable_authoritative_voice_row");
   }, 60_000);
 });
 
