@@ -15,6 +15,7 @@ import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive } from "./review-convergence-log";
 import {
+  CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_TOGGLE_ENV,
   type ConvergenceDecision,
@@ -112,6 +113,11 @@ export function resolveReviewCapMode(env: Env = process.env): ReviewCapModeResol
   const rb = env[CONVERGENCE_ROLLBACK_ENV]?.trim().toLowerCase();
   if (rb === "1" || rb === "true" || rb === "yes") {
     return { mode: "fixed2", resolved: "rollback", source: "env:rollback", rollbackActive: true };
+  }
+
+  const disEnv = env[CONVERGENCE_DISABLED_ENV]?.trim().toLowerCase();
+  if (disEnv === "1" || disEnv === "true" || disEnv === "yes") {
+    return { mode: "fixed2", resolved: "pilot0", source: "env:disabled", rollbackActive: false };
   }
 
   const pilotEnv = env[CONVERGENCE_TOGGLE_ENV]?.trim().toLowerCase();

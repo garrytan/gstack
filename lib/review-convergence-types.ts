@@ -4,9 +4,12 @@
  */
 
 export const CONVERGENCE_SCHEMA_VERSION = "1.0.0" as const;
+export const CONVERGENCE_SCHEMA_VERSION_V2 = "2.0.0" as const;
+export type ConvergenceSchemaVersion = typeof CONVERGENCE_SCHEMA_VERSION | typeof CONVERGENCE_SCHEMA_VERSION_V2;
 export const SHADOW_SCHEMA_VERSION = 2 as const;
 export const TELEMETRY_CUTOVER = "pr-b-v2" as const;
 export const CONVERGENCE_TOGGLE_ENV = "GSTACK_REVIEW_CONVERGENCE_PILOT" as const;
+export const CONVERGENCE_DISABLED_ENV = "GSTACK_CONVERGENCE_DISABLED" as const;
 export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as const;
 export const DEFAULT_MAX_ROUNDS = 4 as const;
 export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;
@@ -23,25 +26,13 @@ export type FindingStatus = "open" | "verified_closed" | "reopened" | "new_regre
 export type ReproducerType = "failing_regression_test" | "deterministic_command" | "trace_or_diff_proof" | "none";
 
 export type DecisionAction =
-  | "allow_normal_r2"
-  | "allow_autonomous_r3"
-  | "allow_autonomous_converging"
-  | "allow_captain_r4"
-  | "converged_zero_blockers"
-  | "advisory_only_no_extra_pass"
-  | "stop_hard_two_round_cap"
-  | "stop_rollback_active"
-  | "stop_retroactive_unlock_forbidden"
-  | "stop_anti_hindsight_violation"
-  | "stop_lineage_violation"
-  | "stop_stale_revision"
-  | "stop_evidence_incomplete"
-  | "stop_objective_cost_ceiling"
-  | "stop_objective_elapsed_ceiling"
-  | "stop_critical_defect"
-  | "stop_severe_regression"
-  | "stop_captain_rescope"
-  | "hard_stop_after_r4";
+  | "allow_normal_r2" | "allow_autonomous_r3" | "allow_converging_continue" | "allow_captain_r4"
+  | "converged_zero_blockers" | "advisory_only_no_extra_pass"
+  | "stop_hard_two_round_cap" | "stop_rollback_active" | "stop_retroactive_unlock_forbidden"
+  | "stop_anti_hindsight_violation" | "stop_lineage_violation" | "stop_stale_revision"
+  | "stop_evidence_incomplete" | "stop_objective_cost_ceiling" | "stop_objective_elapsed_ceiling"
+  | "stop_critical_defect" | "stop_severe_regression" | "stop_risk_escalation"
+  | "stop_captain_rescope" | "hard_stop_after_r4";
 
 export interface Evidence {
   revision_sha: string;
@@ -53,6 +44,8 @@ export interface Evidence {
 export interface Finding {
   finding_id: string;
   root_cause_id: string;
+  defect_fingerprint?: string | null;
+  replaces_root_cause_id?: string | null;
   parent_root_cause_id?: string | null;
   split_from?: string | null;
   renamed_from?: string | null;
@@ -74,6 +67,7 @@ export interface RoundSnapshot {
   model_families_used?: string[];
   scope_drift_detected: boolean;
   scope_drift_details?: string | null;
+  risk_escalation_detected?: boolean;
   round_review_cost_usd?: number;
   round_implementation_cost_usd?: number;
   findings: Finding[];
@@ -88,6 +82,8 @@ export interface PredecessorAttempt {
   implementation_cost_usd: number;
   disposition: StopDisposition;
   preserved_reproducers: string[];
+  closed_root_cause_ids?: string[];
+  open_root_cause_ids_at_stop?: string[];
   stopped_at_utc: string;
 }
 
@@ -109,6 +105,8 @@ export interface ObjectiveLineage {
   redesign_approved_by_captain?: string | null;
   inherited_reproducers: string[];
   claimed_cumulative_rounds?: number | null;
+  claimed_cumulative_cost_usd?: number | null;
+  claimed_cumulative_elapsed_wall_seconds?: number | null;
   prior_r171_stop_locked: boolean;
   prior_stopped_attempt_exists?: boolean;
 }
@@ -140,15 +138,16 @@ export interface RollbackState {
 export interface PilotPolicyConfig {
   pilot_enabled: boolean;
   toggle_env_var: typeof CONVERGENCE_TOGGLE_ENV;
+  review_cap_mode?: "convergence" | "fixed2";
   pilot_activated_at_utc?: string | null;
-  max_rounds: number | null;
+  max_rounds?: number | null;
   max_cumulative_cost_usd: number;
   max_cumulative_elapsed_hours: number;
   rollback_state: RollbackState;
 }
 
 export interface DecisionPointInput {
-  schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
+  schema_version: ConvergenceSchemaVersion;
   decision_timestamp_utc: string;
   current_head_sha: string;
   current_tree_sha?: string | null;
@@ -202,7 +201,7 @@ export interface GateResults {
 }
 
 export interface ConvergenceDecision {
-  schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
+  schema_version: ConvergenceSchemaVersion;
   decision: DecisionAction;
   trajectory: TrajectoryClass;
   allow_continue: boolean;
@@ -220,10 +219,13 @@ export interface ConvergenceDecision {
 }
 
 export interface RollbackEvaluationInput {
-  r3_r4_post_merge_escapes: number;
-  r3_r4_post_merge_reverts: number;
+  r3_r4_post_merge_escapes?: number;
+  r3_r4_post_merge_reverts?: number;
+  r3_plus_post_merge_escapes?: number;
+  r3_plus_post_merge_reverts?: number;
   merges_with_unresolved_verified_blockers: number;
   counter_reset_bypasses: number;
+  runaway_unstopped_loops?: number;
   pilot_cost_per_correct_shipment_usd: number;
   baseline_cost_per_correct_shipment_usd: number;
   pilot_median_elapsed_hours_to_safe_land: number;
@@ -239,6 +241,7 @@ export interface RollbackDecision {
   revert_to_hard_two_round_cap: boolean;
   triggered_reasons: string[];
   recommended_toggle_value: "0" | "1";
+  recommended_cap_mode?: "convergence" | "fixed2";
 }
 
 export const FORBIDDEN_HINDSIGHT_FIELDS: ReadonlySet<string> = new Set([
@@ -386,7 +389,7 @@ export type ResolvedCapMode =
 
 export interface ShadowConvergenceTelemetry {
   schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
-  shadow_schema_version: number;
+  shadow_schema_version: 2;
   telemetry_cutover: string;
   gstack_version: string;
   cap_mode: "convergence" | "fixed2";
@@ -525,7 +528,7 @@ function isValidRoundShape(r: unknown): boolean {
 }
 
 export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInput {
-  if (!isPlainObj(raw) || raw.schema_version !== CONVERGENCE_SCHEMA_VERSION) return false;
+  if (!isPlainObj(raw) || (raw.schema_version !== CONVERGENCE_SCHEMA_VERSION && raw.schema_version !== CONVERGENCE_SCHEMA_VERSION_V2)) return false;
   if (!isNonEmptyStr(raw.decision_timestamp_utc) || !isNonEmptyStr(raw.current_head_sha)) return false;
   if (raw.current_tree_sha !== undefined && raw.current_tree_sha !== null && typeof raw.current_tree_sha !== "string") return false;
   const lin = raw.lineage;

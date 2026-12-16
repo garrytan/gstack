@@ -46,7 +46,7 @@ function record(args: string[], json: boolean): number {
   if (NEEDS_RANGE.includes(cls) && !rangeBase) { process.stderr.write(`gstack-no-stop record: --class ${cls} needs --range-base <sha>\n`); return EXIT.usage; }
   const file = ledgerPath(process.cwd());
   if (!file) { process.stderr.write('gstack-no-stop record: not inside a git checkout\n'); return EXIT.fail; }
-  if (cls === 'scoped-fix-check') { process.stderr.write(`NO_STOP: refused ${cls} (removed with fix-check grants, GST-3562 part 4: a stop after round 2 goes to the lane's Captain, who ships it with notes or parks it); stop for the lane's Captain\n`); return EXIT.refused; }
+  if (cls === 'scoped-fix-check') { process.stderr.write(`NO_STOP: refused ${cls} (removed with fix-check grants, GST-3562 part 4: a convergence or fixed2 cap stop goes to the lane's Captain, who ships it with notes or parks it); stop for the lane's Captain\n`); return EXIT.refused; }
   let diff: string | undefined;
   if (rangeBase) {
     const d = git(['diff', '--no-color', '--no-ext-diff', '--no-renames', rangeBase, 'HEAD']);

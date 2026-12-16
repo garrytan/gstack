@@ -34,6 +34,8 @@ import {
 import { spawnSync } from "../lib/spawn-sync.ts";
 
 const FIXTURE_PATH = path.resolve(import.meta.dir, "fixtures/review-convergence-vectors-v1.json");
+const FIXTURE_V2_PATH = path.resolve(import.meta.dir, "fixtures/review-convergence-vectors-v2.json");
+const EXPECTED_V2_PAYLOAD_SHA256 = "b9ec9f3e607703b5b4a69577d6d81866cfe8be932961220a9c4054b39f72ecf8";
 const EXPECTED_PAYLOAD_SHA256 = "207292152a8f0f94e1ef2852edad631e780fbd0c8964b7b23932827e306aed2e";
 
 function mkFinding(
@@ -196,6 +198,82 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
       const actual = evaluateRollback(vec.input);
       expect(actual, vec.vector_id).toEqual(vec.expected);
     }
+  });
+});
+
+describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA-256 pinned)", () => {
+  const rawText = fs.readFileSync(FIXTURE_V2_PATH, "utf8");
+  const suite = JSON.parse(rawText) as {
+    schema_version: string;
+    parity_fields: string[];
+    decision_vectors: Array<{ vector_id: string; input: DecisionPointInput; expected: Record<string, unknown> }>;
+    rollback_vectors: Array<{ vector_id: string; input: RollbackEvaluationInput; expected: RollbackDecision }>;
+  };
+
+  test("pins exact canonical v2 payload SHA-256 checksum and public fixture hygiene", () => {
+    const digest = createHash("sha256").update(JSON.stringify({
+      schema_version: suite.schema_version,
+      parity_fields: suite.parity_fields,
+      decision_vectors: suite.decision_vectors.map((v) => ({ vector_id: v.vector_id, input: v.input, expected: v.expected })),
+      rollback_vectors: suite.rollback_vectors.map((v) => ({ vector_id: v.vector_id, input: v.input, expected: v.expected })),
+    })).digest("hex");
+    expect(digest).toBe(EXPECTED_V2_PAYLOAD_SHA256);
+    expect(suite.decision_vectors.length).toBe(45);
+    expect(suite.rollback_vectors.length).toBe(6);
+  });
+
+  test("matches 45/45 v2 decision vectors bit-for-bit across all 8 parity fields (incl. V20 critical stop and R5-R9+)", () => {
+    for (const vec of suite.decision_vectors) {
+      const actual = evaluateConvergence(vec.input) as unknown as Record<string, unknown>;
+      for (const field of suite.parity_fields) {
+        expect(actual[field], `${vec.vector_id}.${field}`).toEqual(vec.expected[field]);
+      }
+      if (actual.allow_continue === true) {
+        expect(actual.can_ship, `${vec.vector_id}.can_ship_when_continuing`).toBe(false);
+      }
+    }
+  });
+
+  test("matches 6/6 v2 rollback vectors bit-for-bit", () => {
+    for (const vec of suite.rollback_vectors) {
+      const actual = evaluateRollback(vec.input);
+      expect(actual, vec.vector_id).toEqual(vec.expected);
+    }
+  });
+
+  test("unbounded productive convergence continues past R12 -> R13 with zero numeric ceiling and V20 critical can_ship=false separation", () => {
+    const rounds: RoundSnapshot[] = [];
+    const rcs = Array.from({ length: 14 }, (_, i) => `rc_long_${i + 1}`);
+    for (let k = 1; k <= 12; k += 1) {
+      const sha = String(k).padStart(2, "0").repeat(20);
+      const keep = 14 - (k - 1);
+      const findings: Finding[] = [];
+      if (k > 1) findings.push(mkFinding(`c_${k}`, rcs[keep]!, "low", "verified_closed", sha));
+      for (let j = 0; j < keep; j += 1) findings.push(mkFinding(`o_${k}_${j}`, rcs[j]!, "low", "open", sha));
+      rounds.push({
+        round_number: k,
+        pr_ref: "synthetic/demo#912",
+        evaluated_head_sha: sha,
+        evaluated_tree_sha: null,
+        evaluated_at_utc: new Date(Date.parse("2026-12-14T10:00:00Z") + k * 300_000).toISOString(),
+        scope_drift_detected: false,
+        findings,
+      });
+    }
+    const r12 = evaluateConvergence({
+      ...mkBaseInput(),
+      schema_version: "2.0.0",
+      decision_timestamp_utc: "2026-12-14T23:59:00Z",
+      current_head_sha: rounds[11]!.evaluated_head_sha,
+      current_tree_sha: null,
+      rounds,
+      pilot_config: buildPilotPolicyConfig({}, {}),
+    });
+    expect(r12.decision).toBe("allow_converging_continue");
+    expect(r12.allow_continue).toBe(true);
+    expect(r12.can_ship).toBe(false);
+    expect(r12.next_allowed_round).toBe(13);
+    expect(r12.requires_captain_rationale).toBe(false);
   });
 });
 
@@ -545,7 +623,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       expect(res.can_ship).toBe(false);
       expect(res.next_allowed_round).toBe(checkRound + 1);
       expect(res.requires_captain_rationale).toBe(false);
-      expect(res.decision).toBe(checkRound === 2 ? "allow_autonomous_r3" : "allow_autonomous_converging");
+      expect(res.decision).toBe(checkRound === 2 ? "allow_autonomous_r3" : "allow_converging_continue");
     }
 
     // Legacy explicit max_rounds: 4 preserves v1 R4 Captain authorization and hard stop after R4
@@ -674,11 +752,13 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resMedReg.gate_results.zero_serious_regressions).toBe(false);
   });
 
-  test("Scenario 10: default-OFF GSTACK_REVIEW_CONVERGENCE_PILOT toggle & instant rollback", () => {
-    expect(isConvergencePilotEnabled({})).toBe(false);
-    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "0" })).toBe(false);
-    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "true" })).toBe(false);
+  test("Scenario 10: default-ON convergence toggle, explicit opt-outs (pilot=0, fixed2, disabled=1), and instant rollback", () => {
+    expect(isConvergencePilotEnabled({})).toBe(true);
     expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "1" })).toBe(true);
+    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "0" })).toBe(false);
+    expect(isConvergencePilotEnabled({ GSTACK_REVIEW_CAP_MODE: "fixed2" })).toBe(false);
+    expect(isConvergencePilotEnabled({ GSTACK_CONVERGENCE_DISABLED: "1" })).toBe(false);
+    expect(buildPilotPolicyConfig({}, { [CONVERGENCE_ROLLBACK_ENV]: "1" }).rollback_state.active).toBe(true);
 
     const base = mkBaseInput();
     const snapshotBefore = JSON.stringify(base);
@@ -1682,7 +1762,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       summary: sR3, ledger: lR3, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: r3State, nowMs,
     });
     expect(shAutonomousR4!.shadow_evaluation.evaluated).toBe(true);
-    expect(shAutonomousR4!.shadow_evaluation.would_decision).toBe("allow_autonomous_converging");
+    expect(shAutonomousR4!.shadow_evaluation.would_decision).toBe("allow_converging_continue");
     expect(shAutonomousR4!.shadow_evaluation.would_allow_continue).toBe(true);
     expect(shAutonomousR4!.shadow_evaluation.would_next_round).toBe(4);
     expect(shAutonomousR4!.shadow_evaluation.would_stop_reasons).toEqual([]);

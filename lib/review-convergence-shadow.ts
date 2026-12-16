@@ -23,11 +23,11 @@ import {
   computeShadowCost,
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_SCHEMA_VERSION,
+  CONVERGENCE_TOGGLE_ENV,
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   evaluateConvergence,
   hasForbiddenHindsightKey,
-  isConvergencePilotEnabled,
   isFiniteNonNegative,
   isStructurallyValidInput,
   mergeActiveIntervalsMs,
@@ -45,7 +45,6 @@ import { isOpenFinding } from "./headless-artifacts";
 import {
   buildShadowFindings,
   parseIsoUtcMs,
-  SHADOW_SCHEMA_VERSION,
   TELEMETRY_CUTOVER,
   type ShadowReviewLogMeta,
 } from "./review-convergence-types";
@@ -732,7 +731,7 @@ export function recordShadowConvergenceTelemetry(
     const liveActive = args.liveEnforcementActive === true;
     const entry: ShadowConvergenceTelemetry = {
       schema_version: CONVERGENCE_SCHEMA_VERSION,
-      shadow_schema_version: SHADOW_SCHEMA_VERSION,
+      shadow_schema_version: 2,
       telemetry_cutover: TELEMETRY_CUTOVER,
       gstack_version: resolveGstackVersion(),
       cap_mode: args.capMode ?? resolvedCap.mode,
@@ -744,7 +743,7 @@ export function recordShadowConvergenceTelemetry(
       observation_status: missingFields.length === 0 ? "complete" : "incomplete",
       missing_fields: missingFields,
       pilot_enabled: liveActive,
-      pilot_env_requested: isConvergencePilotEnabled(env),
+      pilot_env_requested: env[CONVERGENCE_TOGGLE_ENV] === "1",
       shadow_only: !liveActive,
       non_mutating: true,
       event_kind: args.eventKind,
