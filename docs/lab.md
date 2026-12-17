@@ -45,7 +45,7 @@ bin/gstack-lab off
 . ~/.local/share/gstack-labs/my-exp/rollback.env
 ```
 
-`use` is an alias for `on`, and `rollback` is an alias for `off`. To keep interactive Claude Code credentials intact, `CLAUDE_CONFIG_DIR` is left alone in interactive shells unless you pass `--isolated-claude-config` (unattended and headless sessions isolate it automatically).
+`use` is an alias for `on`, and `rollback` is an alias for `off`. To keep interactive Claude Code credentials intact, `CLAUDE_CONFIG_DIR` is left alone in interactive shells unless you pass `--isolated-claude-config` (unattended and headless sessions isolate it automatically). Without `--isolated-claude-config`, lab binaries on `PATH` and `channel=lab` provenance are active, while interactive Claude Code still reads stable `~/.claude/skills` until you pass `--isolated-claude-config`. Similarly, `CODEX_HOME` is redirected to `<lab>/codex` only when Codex skills are installed (`--host codex` or `--host auto`), keeping `~/.codex` credentials intact for Claude-only labs.
 
 ## Subcommands
 
@@ -80,8 +80,8 @@ git -C ~/.local/share/gstack-labs/my-exp/repo log --oneline origin/main..HEAD
 # 2. Export clean patches to a local directory
 git -C ~/.local/share/gstack-labs/my-exp/repo format-patch -o /tmp/my-exp-patches origin/main..HEAD
 
-# 3. Scan exported patches for secrets or local paths before applying them to a public branch
-bin/gstack-redact --repo-visibility public /tmp/my-exp-patches/*.patch
+# 3. Scan every exported patch for secrets or local paths before applying them to a public branch
+for f in /tmp/my-exp-patches/*.patch; do bin/gstack-redact --repo-visibility public --from-file "$f" || break; done
 ```
 
 Apply only the reviewed patches you want onto a fresh branch in a normal fork checkout, run the test suite, and open a pull request through your normal GitHub workflow.

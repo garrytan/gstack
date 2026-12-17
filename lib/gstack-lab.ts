@@ -27,6 +27,7 @@ const SAFE_GIT_ARGS = ['-c', 'protocol.ext.allow=never', '-c', 'core.hooksPath=/
 const STRIP_GIT_ENV_KEYS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX', 'GIT_SUPER_PREFIX'] as const;
 const SELF_REPO_ROOT = path.resolve(import.meta.dir, '..');
 const LOCK_UNREADABLE_GRACE_MS = 2000;
+const SAFE_BUNDLE_REF_RE = /^refs\/[A-Za-z0-9._\/-]+$/;
 const PREV_ENV_PAIRS = [
   ['GSTACK_CAPY_ROOT', 'GSTACK_LAB_PREV_CAPY_ROOT'],
   ['GSTACK_CLAUDE_INSTALL_ROOT', 'GSTACK_LAB_PREV_CLAUDE_INSTALL_ROOT'],
@@ -168,6 +169,16 @@ export function resolveLabsRoot(env: NodeJS.ProcessEnv = process.env): string {
   return root;
 }
 
+function assertContainedLabChild(childPath: string, expectedCanon: string, label: string, env: NodeJS.ProcessEnv): void {
+  const st = lstatOrNull(childPath);
+  if (st?.isSymbolicLink()) throw new LabError('LAB_PATH_UNSAFE', `refusing symlinked lab ${label}: ${childPath}`, EXIT.refused);
+  const canonChild = resolveCanonicalPath(childPath, true);
+  if (canonChild !== expectedCanon) {
+    throw new LabError('LAB_PATH_UNSAFE', `lab ${label} escapes lab directory: ${childPath}`, EXIT.refused);
+  }
+  assertNotProtectedPath(childPath, `lab ${label}`, env);
+}
+
 export function buildLabPaths(name: string, env: NodeJS.ProcessEnv = process.env): LabPaths {
   if (!isValidLabName(name)) {
     throw new LabError('LAB_INVALID_NAME', `invalid lab name ${JSON.stringify(name)}; expected /^[a-z0-9][a-z0-9-]{0,39}$/`, EXIT.usage);
@@ -183,7 +194,7 @@ export function buildLabPaths(name: string, env: NodeJS.ProcessEnv = process.env
     throw new LabError('LAB_PATH_UNSAFE', `lab directory escapes labs root: ${labDir}`, EXIT.refused);
   }
   assertNotProtectedPath(labDir, 'lab directory', env);
-  return {
+  const paths: LabPaths = {
     name, labsRoot, labDir,
     repoDir: path.join(labDir, 'repo'),
     setupStateDir: path.join(labDir, 'setup-state'),
@@ -193,6 +204,18 @@ export function buildLabPaths(name: string, env: NodeJS.ProcessEnv = process.env
     launchFile: path.join(labDir, 'launch.env'),
     rollbackFile: path.join(labDir, 'rollback.env'),
   };
+  for (const [label, p, rel] of [
+    ['repo', paths.repoDir, 'repo'],
+    ['setup-state', paths.setupStateDir, 'setup-state'],
+    ['claude', paths.claudeDir, 'claude'],
+    ['claude skills', paths.claudeSkillsDir, path.join('claude', 'skills')],
+    ['codex', paths.codexHomeDir, 'codex'],
+    ['launch file', paths.launchFile, 'launch.env'],
+    ['rollback file', paths.rollbackFile, 'rollback.env'],
+  ] as const) {
+    assertContainedLabChild(p, path.join(canonLab, rel), label, env);
+  }
+  return paths;
 }
 
 function runGit(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}) {
@@ -217,13 +240,43 @@ function isPidAlive(pid: number): boolean {
   catch (e: unknown) { return (e as NodeJS.ErrnoException)?.code === 'EPERM'; }
 }
 
+function acquireReapLock(reapPath: string): boolean {
+  const payload = JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() }) + '\n';
+  for (let i = 0; i < 2; i += 1) {
+    try {
+      const fd = fs.openSync(reapPath, 'wx', 0o600);
+      try { fs.writeFileSync(fd, payload, 'utf8'); } finally { fs.closeSync(fd); }
+      return true;
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') return false;
+      try {
+        const st = fs.lstatSync(reapPath);
+        if (!st.isFile() || st.isSymbolicLink()) return false;
+        let reapPid = 0;
+        try { reapPid = Number((JSON.parse(fs.readFileSync(reapPath, 'utf8')) as { pid?: unknown }).pid) || 0; } catch { reapPid = 0; }
+        const staleByPid = reapPid > 0 && !isPidAlive(reapPid);
+        const staleByAge = reapPid === 0 && Date.now() - st.mtimeMs >= LOCK_UNREADABLE_GRACE_MS;
+        if (i === 0 && (staleByPid || staleByAge)) { fs.unlinkSync(reapPath); continue; }
+      } catch (inner: unknown) {
+        if (i === 0 && (inner as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
 function tryReapStaleLock(lockPath: string, name: string): boolean {
   let st: fs.Stats;
   let raw = '';
   try {
     st = fs.lstatSync(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new LabError('LAB_PATH_UNSAFE', `refusing non-regular or symlinked lock file: ${lockPath}`, EXIT.refused);
+    }
     raw = fs.readFileSync(lockPath, 'utf8');
   } catch (e: unknown) {
+    if (e instanceof LabError) throw e;
     return (e as NodeJS.ErrnoException)?.code === 'ENOENT';
   }
   let holderPid = 0;
@@ -235,12 +288,7 @@ function tryReapStaleLock(lockPath: string, name: string): boolean {
     throw new LabError('LAB_LOCKED', `lab '${name}' lock is initializing (${lockPath})`, EXIT.refused);
   }
   const reapPath = `${lockPath}.reap`;
-  try {
-    const fd = fs.openSync(reapPath, 'wx', 0o600);
-    fs.closeSync(fd);
-  } catch {
-    return false;
-  }
+  if (!acquireReapLock(reapPath)) return false;
   try {
     const st2 = fs.lstatSync(lockPath);
     if (st2.dev === st.dev && st2.ino === st.ino && fs.readFileSync(lockPath, 'utf8') === raw) {
@@ -274,7 +322,7 @@ export function withLabLock<T>(labsRoot: string, name: string, fn: () => T): T {
           throw new LabError('LAB_LOCK_FAILED', `cannot acquire lock ${lockPath}: ${(e as Error).message}`);
         }
         if (attempt === 0 && tryReapStaleLock(lockPath, name)) continue;
-        throw new LabError('LAB_LOCKED', `could not acquire lock for lab '${name}' (${lockPath})`, EXIT.refused);
+        throw new LabError('LAB_LOCKED', `could not acquire lock for lab '${name}' (${lockPath}; reap=${lockPath}.reap)`, EXIT.refused);
       }
     }
   } finally {
@@ -285,25 +333,39 @@ export function withLabLock<T>(labsRoot: string, name: string, fn: () => T): T {
   finally { try { if (fs.readFileSync(lockPath, 'utf8').includes(token)) fs.unlinkSync(lockPath); } catch { /* removed */ } }
 }
 
-function repoOwnHooksDir(repoDir: string, env: NodeJS.ProcessEnv): string {
-  const gitDir = gitOrThrow(['rev-parse', '--git-dir'], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env });
-  const absGitDir = path.isAbsolute(gitDir) ? gitDir : path.resolve(repoDir, gitDir);
-  const absHooksDir = path.join(absGitDir, 'hooks');
+function assertStandaloneLabRepo(repoDir: string, env: NodeJS.ProcessEnv): string {
+  const repoSt = lstatOrNull(repoDir);
+  if (!repoSt || repoSt.isSymbolicLink() || !repoSt.isDirectory()) {
+    throw new LabError('LAB_PATH_UNSAFE', `refusing non-directory or symlinked lab repo: ${repoDir}`, EXIT.refused);
+  }
+  const dotGit = path.join(repoDir, '.git');
+  const dotGitSt = lstatOrNull(dotGit);
+  if (!dotGitSt || dotGitSt.isSymbolicLink() || !dotGitSt.isDirectory()) {
+    throw new LabError('LAB_PATH_UNSAFE', `lab repo must have a standalone .git directory (worktrees/symlinks refused): ${dotGit}`, EXIT.refused);
+  }
   const canonRepo = resolveCanonicalPath(repoDir, true);
-  const canonHooks = resolveCanonicalPath(absHooksDir, true);
-  if (!canonHooks.startsWith(canonRepo + path.sep)) {
+  const expectedGit = path.join(canonRepo, '.git');
+  const gitDir = gitOrThrow(['rev-parse', '--git-dir'], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env, exitCode: EXIT.refused });
+  const commonDir = gitOrThrow(['rev-parse', '--git-common-dir'], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env, exitCode: EXIT.refused });
+  const absGitDir = path.isAbsolute(gitDir) ? gitDir : path.resolve(repoDir, gitDir);
+  const absCommonDir = path.isAbsolute(commonDir) ? commonDir : path.resolve(repoDir, commonDir);
+  if (resolveCanonicalPath(absGitDir, true) !== expectedGit || resolveCanonicalPath(absCommonDir, true) !== expectedGit) {
+    throw new LabError('LAB_PATH_UNSAFE', `refusing lab repo whose gitdir/commondir escapes ${expectedGit}`, EXIT.refused);
+  }
+  const absHooksDir = path.join(expectedGit, 'hooks');
+  if (lstatOrNull(absHooksDir)?.isSymbolicLink() || !resolveCanonicalPath(absHooksDir, true).startsWith(canonRepo + path.sep)) {
     throw new LabError('LAB_PATH_UNSAFE', `refusing hooks directory outside lab clone: ${absHooksDir}`, EXIT.refused);
   }
   return absHooksDir;
 }
 
-export function ensurePushLock(repoDir: string, env: NodeJS.ProcessEnv = process.env): void {
+export function ensurePushLock(repoDir: string, env: NodeJS.ProcessEnv = process.env, hooksPathOverride?: string): void {
+  const absHooksDir = assertStandaloneLabRepo(repoDir, env);
   const remotesOut = gitOrThrow(['remote'], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env });
   for (const remote of remotesOut ? remotesOut.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : []) {
     // diff-guard-ok: bounded by clone remotes (typically 1); git config --replace-all updates one remote key per call
     gitOrThrow(['config', '--local', '--replace-all', `remote.${remote}.pushurl`, PUSH_LOCK_URL], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env });
   }
-  const absHooksDir = repoOwnHooksDir(repoDir, env);
   fs.mkdirSync(absHooksDir, { recursive: true });
   const hookPath = path.join(absHooksDir, 'pre-push');
   if (lstatOrNull(hookPath)?.isSymbolicLink()) fs.unlinkSync(hookPath);
@@ -316,8 +378,7 @@ export function ensurePushLock(repoDir: string, env: NodeJS.ProcessEnv = process
     fs.rmSync(tmpHook, { force: true });
     throw err;
   }
-  // Pin local core.hooksPath to this lab clone's own .git/hooks so global/system core.hooksPath cannot bypass or be overwritten
-  gitOrThrow(['config', '--local', 'core.hooksPath', absHooksDir], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env });
+  gitOrThrow(['config', '--local', '--replace-all', 'core.hooksPath', hooksPathOverride ?? absHooksDir], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env });
 }
 
 export function checkPushLock(repoDir: string, env: NodeJS.ProcessEnv = process.env): PushLockState {
@@ -336,22 +397,21 @@ export function checkPushLock(repoDir: string, env: NodeJS.ProcessEnv = process.
     const urls = pushUrls.get(name) ?? [];
     return { name, pushUrl: urls[0] ?? '', locked: urls.length > 0 && urls.every(u => u === PUSH_LOCK_URL) };
   });
-  const gitDirRes = runGit(['rev-parse', '--git-dir'], { cwd: repoDir, env });
-  const activeHooksRes = runGit(['rev-parse', '--git-path', 'hooks'], { cwd: repoDir, env });
   let hooksPathOverridden = true;
   let prePushHook = false;
-  if (gitDirRes.ok && gitDirRes.stdout && activeHooksRes.ok && activeHooksRes.stdout) {
-    const ownHooks = path.join(path.isAbsolute(gitDirRes.stdout) ? gitDirRes.stdout : path.resolve(repoDir, gitDirRes.stdout), 'hooks');
-    const activeHooks = path.isAbsolute(activeHooksRes.stdout) ? activeHooksRes.stdout : path.resolve(repoDir, activeHooksRes.stdout);
-    hooksPathOverridden = resolveCanonicalPath(activeHooks) !== resolveCanonicalPath(ownHooks);
-    if (!hooksPathOverridden) {
-      const hookPath = path.join(ownHooks, 'pre-push');
-      try {
+  try {
+    const ownHooks = assertStandaloneLabRepo(repoDir, env);
+    const activeHooksRes = runGit(['rev-parse', '--git-path', 'hooks'], { cwd: repoDir, env });
+    if (activeHooksRes.ok && activeHooksRes.stdout) {
+      const activeHooks = path.isAbsolute(activeHooksRes.stdout) ? activeHooksRes.stdout : path.resolve(repoDir, activeHooksRes.stdout);
+      hooksPathOverridden = resolveCanonicalPath(activeHooks) !== resolveCanonicalPath(ownHooks);
+      if (!hooksPathOverridden) {
+        const hookPath = path.join(ownHooks, 'pre-push');
         const st = fs.lstatSync(hookPath);
         if (st.isFile() && !st.isSymbolicLink() && (st.mode & 0o111) !== 0) prePushHook = fs.readFileSync(hookPath, 'utf8').includes('gstack-lab');
-      } catch { prePushHook = false; }
+      }
     }
-  }
+  } catch { hooksPathOverridden = true; prePushHook = false; }
   return { locked: remotesRes.ok && prePushHook && !hooksPathOverridden && remotes.every(r => r.locked), remotes, prePushHook, hooksPathOverridden };
 }
 
@@ -379,8 +439,11 @@ function writeMode0600Atomic(targetPath: string, content: string, env: NodeJS.Pr
   }
 }
 
-export function renderLaunchEnv(opts: { paths: LabPaths; headSha: string; launchFile: string; rollbackFile: string; isolatedClaudeConfig: boolean }): string {
-  const { paths, headSha, launchFile, rollbackFile, isolatedClaudeConfig } = opts;
+export function renderLaunchEnv(opts: {
+  paths: LabPaths; headSha: string; launchFile: string; rollbackFile: string;
+  isolatedClaudeConfig: boolean; isolatedCodexHome?: boolean;
+}): string {
+  const { paths, headSha, launchFile, rollbackFile, isolatedClaudeConfig, isolatedCodexHome = false } = opts;
   const binDir = path.join(paths.repoDir, 'bin');
   const lines = [
     '# gstack-lab launch environment (mode 0600). Apply with: . <this file>',
@@ -393,7 +456,9 @@ export function renderLaunchEnv(opts: { paths: LabPaths; headSha: string; launch
     `export ${LAB_HEAD_ENV}=${shq(headSha)}`,
     `export GSTACK_CAPY_ROOT=${shq(paths.repoDir)}`,
     `export GSTACK_CLAUDE_INSTALL_ROOT=${shq(paths.claudeSkillsDir)}`,
-    `export CODEX_HOME=${shq(paths.codexHomeDir)}`,
+    isolatedCodexHome
+      ? `export CODEX_HOME=${shq(paths.codexHomeDir)}`
+      : 'if [ "${GSTACK_LAB_PREV_CODEX_HOME+x}" = x ]; then export CODEX_HOME="$GSTACK_LAB_PREV_CODEX_HOME"; else unset CODEX_HOME; fi',
     `export GSTACK_PIN_REASON=${shq(`gstack-lab:${paths.name}`)}`,
     "export GSTACK_CAPY_AUTO_UPGRADE='0'",
     "export GSTACK_CAPY_SELF_UPGRADE='off'",
@@ -441,7 +506,7 @@ export function renderRollbackEnv(labsRoot = ''): string {
   ].join('\n');
 }
 
-function buildLabChildEnv(parentEnv: NodeJS.ProcessEnv, paths: LabPaths, headSha: string, isolatedClaude: boolean): NodeJS.ProcessEnv {
+function buildLabChildEnv(parentEnv: NodeJS.ProcessEnv, paths: LabPaths, headSha: string, isolatedClaude: boolean, isolatedCodex: boolean): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...parentEnv };
   if (next.GSTACK_LAB_PREV_CAPTURED !== '1') {
     next.GSTACK_LAB_PREV_CAPTURED = '1';
@@ -457,12 +522,14 @@ function buildLabChildEnv(parentEnv: NodeJS.ProcessEnv, paths: LabPaths, headSha
   next[LAB_HEAD_ENV] = headSha;
   next.GSTACK_CAPY_ROOT = paths.repoDir;
   next.GSTACK_CLAUDE_INSTALL_ROOT = paths.claudeSkillsDir;
-  next.CODEX_HOME = paths.codexHomeDir;
   next.GSTACK_PIN_REASON = `gstack-lab:${paths.name}`;
   next.GSTACK_CAPY_AUTO_UPGRADE = '0';
   next.GSTACK_CAPY_SELF_UPGRADE = 'off';
   next.GSTACK_LAB_LAUNCH_FILE = paths.launchFile;
   next.GSTACK_LAB_ROLLBACK_FILE = paths.rollbackFile;
+  if (isolatedCodex) next.CODEX_HOME = paths.codexHomeDir;
+  else if (next.GSTACK_LAB_PREV_CODEX_HOME !== undefined) next.CODEX_HOME = next.GSTACK_LAB_PREV_CODEX_HOME;
+  else delete next.CODEX_HOME;
   if (isolatedClaude) next.CLAUDE_CONFIG_DIR = paths.claudeDir;
   else if (next.GSTACK_LAB_PREV_CLAUDE_CONFIG_DIR !== undefined) next.CLAUDE_CONFIG_DIR = next.GSTACK_LAB_PREV_CLAUDE_CONFIG_DIR;
   else delete next.CLAUDE_CONFIG_DIR;
@@ -472,16 +539,25 @@ function buildLabChildEnv(parentEnv: NodeJS.ProcessEnv, paths: LabPaths, headSha
 const shouldIsolateClaudeConfig = (explicit: boolean, env: NodeJS.ProcessEnv): boolean =>
   explicit || env.GSTACK_CAPY === '1' || env.GSTACK_SESSION_KIND === 'unattended' || env.GSTACK_SESSION_KIND === 'spawned' || env.GSTACK_SESSION_KIND === 'headless';
 
+const shouldIsolateCodexHome = (paths: LabPaths, host: string): boolean =>
+  host === 'codex' || host === 'auto' || fs.existsSync(path.join(paths.codexHomeDir, 'skills'));
+
 const isGitBundleFile = (source: string): boolean => { try { return fs.statSync(source).isFile(); } catch { return false; } };
 
+function isSafeBundleRef(ref: string): boolean {
+  if (!ref || hasControlChars(ref) || ref.includes(':') || ref.includes('..') || /\s/.test(ref) || ref.startsWith('+') || ref.startsWith('-')) return false;
+  return ref === 'HEAD' || SAFE_BUNDLE_REF_RE.test(ref);
+}
+
 function pickBundleHead(headsOut: string, source: string): { sha: string; ref: string } {
-  const entries = headsOut.split(/\r?\n/).map(l => l.trim().split(/\s+/)).filter(p => p.length >= 2 && GIT_SHA40_RE.test(p[0]!));
+  const entries = headsOut.split(/\r?\n/).map(l => l.trim().split(/\s+/))
+    .filter(p => p.length === 2 && GIT_SHA40_RE.test(p[0]!) && isSafeBundleRef(p[1]!));
   const pick = entries.find(([, r]) => r === 'HEAD')
     ?? entries.find(([, r]) => r === 'refs/heads/main')
     ?? entries.find(([, r]) => r === 'refs/heads/stable')
     ?? entries.find(([, r]) => r!.startsWith('refs/heads/'))
     ?? entries[0];
-  if (!pick) throw new LabError('LAB_BUNDLE_INVALID', `bundle ${source} contains no valid refs`);
+  if (!pick) throw new LabError('LAB_BUNDLE_INVALID', `bundle ${source} contains no valid safe refs`);
   return { sha: pick[0]!, ref: pick[1]! };
 }
 
@@ -539,7 +615,7 @@ function initLabUnlocked(
   paths: LabPaths,
   opts: { from?: string; host: string; skipSetup: boolean; isolatedClaude: boolean; launchFile?: string },
   env: NodeJS.ProcessEnv,
-): { headSha: string; branch: string; setupRan: boolean } {
+): { headSha: string; branch: string; setupRan: boolean; isolatedCodex: boolean } {
   if (lstatOrNull(paths.labDir)) throw new LabError('LAB_ALREADY_EXISTS', `lab '${paths.name}' already exists at ${paths.labDir}`, EXIT.refused);
   const launchFile = validateEnvFileTarget(opts.launchFile ?? paths.launchFile, env);
   const { source, isBundle } = resolveCloneSource(opts.from, env);
@@ -555,19 +631,23 @@ function initLabUnlocked(
   try {
     gitOrThrow([...SAFE_GIT_ARGS, 'clone', '-q', '--no-hardlinks', '--', source, stageRepo], 'LAB_CLONE_FAILED', { env, timeout: 120_000 });
     if (isBundle) gitOrThrow([...SAFE_GIT_ARGS, 'bundle', 'verify', '--', source], 'LAB_BUNDLE_INVALID', { cwd: stageRepo, env });
-    const checkoutArgs = bundleStartSha ? ['checkout', '-q', '-B', `lab/${paths.name}`, bundleStartSha] : ['checkout', '-q', '-B', `lab/${paths.name}`];
+    const checkoutArgs = bundleStartSha
+      ? [...SAFE_GIT_ARGS, 'checkout', '-q', '-B', `lab/${paths.name}`, bundleStartSha]
+      : [...SAFE_GIT_ARGS, 'checkout', '-q', '-B', `lab/${paths.name}`];
     gitOrThrow(checkoutArgs, 'LAB_CLONE_FAILED', { cwd: stageRepo, env });
     gitOrThrow(['config', '--local', 'gstack.pinReason', `gstack-lab:${paths.name}`], 'LAB_CLONE_FAILED', { cwd: stageRepo, env });
     gitOrThrow(['config', '--local', 'gstack.labName', paths.name], 'LAB_CLONE_FAILED', { cwd: stageRepo, env });
+    // Install push locks and final hooksPath inside stageRepo before rename so there is zero unlocked window
+    ensurePushLock(stageRepo, env, path.join(paths.repoDir, '.git', 'hooks'));
     for (const sub of ['setup-state', 'claude', 'codex']) fs.mkdirSync(path.join(stageDir, sub), { recursive: true });
     fs.renameSync(stageDir, paths.labDir);
     moved = true;
-    ensurePushLock(paths.repoDir, env);
     const headSha = gitOrThrow(['rev-parse', 'HEAD'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env });
     const setupRan = opts.skipSetup ? false : runIsolatedLabSetup(paths, headSha, opts.host, env);
-    writeMode0600Atomic(launchFile, renderLaunchEnv({ paths, headSha, launchFile, rollbackFile: paths.rollbackFile, isolatedClaudeConfig: opts.isolatedClaude }), env);
+    const isolatedCodex = shouldIsolateCodexHome(paths, opts.host);
+    writeMode0600Atomic(launchFile, renderLaunchEnv({ paths, headSha, launchFile, rollbackFile: paths.rollbackFile, isolatedClaudeConfig: opts.isolatedClaude, isolatedCodexHome: isolatedCodex }), env);
     writeMode0600Atomic(paths.rollbackFile, renderRollbackEnv(paths.labsRoot), env);
-    return { headSha, branch: `lab/${paths.name}`, setupRan };
+    return { headSha, branch: `lab/${paths.name}`, setupRan, isolatedCodex };
   } catch (err) {
     fs.rmSync(moved ? paths.labDir : stageDir, { recursive: true, force: true });
     throw err;
@@ -575,7 +655,8 @@ function initLabUnlocked(
 }
 
 function reloadLabUnlocked(paths: LabPaths, fromArg: string | undefined, env: NodeJS.ProcessEnv): string {
-  if (gitOrThrow(['status', '--porcelain'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env })) {
+  assertStandaloneLabRepo(paths.repoDir, env);
+  if (gitOrThrow(['status', '--porcelain', '-unormal'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env })) {
     throw new LabError('LAB_RELOAD_DIRTY', `refusing reload: lab '${paths.name}' has uncommitted/untracked changes in ${paths.repoDir}; commit or stash them first`, EXIT.refused);
   }
   const prevHead = gitOrThrow(['rev-parse', 'HEAD'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env });
@@ -601,7 +682,7 @@ function reloadLabUnlocked(paths: LabPaths, fromArg: string | undefined, env: No
   if (!runGit(['merge-base', '--is-ancestor', 'HEAD', 'FETCH_HEAD'], { cwd: paths.repoDir, env }).ok) {
     throw new LabError('LAB_RELOAD_DIVERGED', `refusing reload: lab '${paths.name}' HEAD (${prevHead.slice(0, 12)}) is not an ancestor of fetched head; local lab commits are protected`, EXIT.refused);
   }
-  gitOrThrow(['merge', '-q', '--ff-only', 'FETCH_HEAD'], 'LAB_RELOAD_FAILED', { cwd: paths.repoDir, env });
+  gitOrThrow([...SAFE_GIT_ARGS, 'merge', '-q', '--ff-only', 'FETCH_HEAD'], 'LAB_RELOAD_FAILED', { cwd: paths.repoDir, env });
   ensurePushLock(paths.repoDir, env);
   return gitOrThrow(['rev-parse', 'HEAD'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env });
 }
@@ -609,7 +690,7 @@ function reloadLabUnlocked(paths: LabPaths, fromArg: string | undefined, env: No
 function inspectLab(paths: LabPaths, env: NodeJS.ProcessEnv): Record<string, unknown> {
   const head = runGit(['rev-parse', 'HEAD'], { cwd: paths.repoDir, env }).stdout;
   const branch = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: paths.repoDir, env }).stdout;
-  const porcelain = runGit(['status', '--porcelain'], { cwd: paths.repoDir, env }).stdout;
+  const porcelain = runGit(['status', '--porcelain', '-unormal'], { cwd: paths.repoDir, env }).stdout;
   const dirty_files = porcelain ? porcelain.split(/\r?\n/).filter(Boolean).length : 0;
   const push_lock = checkPushLock(paths.repoDir, env);
   const base_channel = resolveBaseChannel(env);
@@ -684,7 +765,7 @@ async function spawnUserCommand(cmd: string[], env: NodeJS.ProcessEnv): Promise<
 function listLabNames(labsRoot: string): string[] {
   if (!fs.existsSync(labsRoot)) return [];
   return fs.readdirSync(labsRoot, { withFileTypes: true })
-    .filter(e => e.isDirectory() && !e.isSymbolicLink() && isValidLabName(e.name) && fs.existsSync(path.join(labsRoot, e.name, 'repo', '.git')))
+    .filter(e => e.isDirectory() && !e.isSymbolicLink() && isValidLabName(e.name) && Boolean(lstatOrNull(path.join(labsRoot, e.name, 'repo', '.git'))?.isDirectory()))
     .map(e => e.name).sort();
 }
 
@@ -714,23 +795,27 @@ function handleOn(args: string[], env: NodeJS.ProcessEnv): number {
   const isoClaude = shouldIsolateClaudeConfig(flags.has('--isolated-claude-config'), env);
   const skipSetup = flags.has('--skip-setup');
   const info = withLabLock(paths.labsRoot, paths.name, () => {
-    if (!fs.existsSync(paths.repoDir)) {
+    if (!lstatOrNull(paths.labDir)) {
       const created = initLabUnlocked(paths, { from: vals['--from'], host, skipSetup, isolatedClaude: isoClaude, launchFile }, env);
-      return { headSha: created.headSha, initialized: true, setupRan: created.setupRan };
+      return { headSha: created.headSha, initialized: true, setupRan: created.setupRan, isolatedCodex: created.isolatedCodex };
     }
     if (vals['--from'] !== undefined) throw new LabError('LAB_ALREADY_EXISTS', `lab '${paths.name}' already exists; omit --from to activate or use 'gstack-lab run ${paths.name} --reload --from <src> -- <cmd>'`, EXIT.refused);
+    assertStandaloneLabRepo(paths.repoDir, env);
     ensurePushLock(paths.repoDir, env);
     const headSha = gitOrThrow(['rev-parse', 'HEAD'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env });
     const setupRan = skipSetup ? false : runIsolatedLabSetup(paths, headSha, host, env);
-    writeMode0600Atomic(launchFile, renderLaunchEnv({ paths, headSha, launchFile, rollbackFile: paths.rollbackFile, isolatedClaudeConfig: isoClaude }), env);
+    const isolatedCodex = shouldIsolateCodexHome(paths, host);
+    writeMode0600Atomic(launchFile, renderLaunchEnv({ paths, headSha, launchFile, rollbackFile: paths.rollbackFile, isolatedClaudeConfig: isoClaude, isolatedCodexHome: isolatedCodex }), env);
     writeMode0600Atomic(paths.rollbackFile, renderRollbackEnv(paths.labsRoot), env);
-    return { headSha, initialized: false, setupRan };
+    return { headSha, initialized: false, setupRan, isolatedCodex };
   });
   const workStateRoot = resolveStateRoot(env);
-  const payload = { ok: true, mode: 'on', name: paths.name, initialized: info.initialized, setup_ran: info.setupRan, repo: paths.repoDir, head: info.headSha, work_state_root: workStateRoot, setup_state_root: paths.setupStateDir, claude_skills: paths.claudeSkillsDir, claude_config_isolated: isoClaude, codex_home: paths.codexHomeDir, launch_file: launchFile, rollback_file: paths.rollbackFile };
+  const payload = { ok: true, mode: 'on', name: paths.name, initialized: info.initialized, setup_ran: info.setupRan, repo: paths.repoDir, head: info.headSha, work_state_root: workStateRoot, setup_state_root: paths.setupStateDir, claude_skills: paths.claudeSkillsDir, claude_config_isolated: isoClaude, codex_home: paths.codexHomeDir, codex_home_isolated: info.isolatedCodex, launch_file: launchFile, rollback_file: paths.rollbackFile };
   process.stdout.write(flags.has('--json') ? JSON.stringify(payload, null, 2) + '\n' : [
     'LAB_MODE: on', `LAB_NAME: ${paths.name}`, `LAB_ROOT: ${paths.repoDir}`, `LAB_HEAD: ${info.headSha}`,
-    `LAB_CLAUDE_SKILLS: ${paths.claudeSkillsDir}`, `LAB_CODEX_HOME: ${paths.codexHomeDir}`,
+    `LAB_CLAUDE_SKILLS: ${paths.claudeSkillsDir}`,
+    isoClaude ? `LAB_CLAUDE_CONFIG: isolated (${paths.claudeDir})` : 'LAB_CLAUDE_CONFIG: inherited (pass --isolated-claude-config to load lab Claude Code skills)',
+    `LAB_CODEX_HOME: ${info.isolatedCodex ? paths.codexHomeDir : 'inherited (Claude-only lab)'}`,
     `WORK_STATE_ROOT: ${workStateRoot} (shared work history preserved; writes tagged channel=lab)`,
     `LAB_LAUNCH_FILE: ${launchFile}`, `LAB_ROLLBACK_FILE: ${paths.rollbackFile}`,
     `NEXT: . ${shq(launchFile)}   # activate in this shell (no eval)`,
@@ -749,17 +834,19 @@ async function handleRun(args: string[], env: NodeJS.ProcessEnv): Promise<number
   if (vals['--from'] !== undefined && !flags.has('--reload')) throw new LabError('LAB_USAGE', '--from on run requires --reload', EXIT.usage);
   const host = validateHost(vals['--host'] ?? 'claude');
   const paths = buildLabPaths(name, env);
-  if (!fs.existsSync(path.join(paths.repoDir, '.git'))) throw new LabError('LAB_NOT_FOUND', `lab '${paths.name}' not found at ${paths.labDir}; run 'gstack-lab init ${paths.name}' first`);
+  if (!lstatOrNull(paths.labDir)) throw new LabError('LAB_NOT_FOUND', `lab '${paths.name}' not found at ${paths.labDir}; run 'gstack-lab init ${paths.name}' first`);
   const isoClaude = shouldIsolateClaudeConfig(flags.has('--isolated-claude-config'), env);
-  const headSha = withLabLock(paths.labsRoot, paths.name, () => {
+  const { headSha, isolatedCodex } = withLabLock(paths.labsRoot, paths.name, () => {
+    assertStandaloneLabRepo(paths.repoDir, env);
     const sha = flags.has('--reload') ? reloadLabUnlocked(paths, vals['--from'], env) : (ensurePushLock(paths.repoDir, env), gitOrThrow(['rev-parse', 'HEAD'], 'LAB_GIT_FAILED', { cwd: paths.repoDir, env }));
     if (!flags.has('--skip-setup')) runIsolatedLabSetup(paths, sha, host, env);
+    const isoCodex = shouldIsolateCodexHome(paths, host);
     if (flags.has('--reload')) {
-      writeMode0600Atomic(paths.launchFile, renderLaunchEnv({ paths, headSha: sha, launchFile: paths.launchFile, rollbackFile: paths.rollbackFile, isolatedClaudeConfig: isoClaude }), env);
+      writeMode0600Atomic(paths.launchFile, renderLaunchEnv({ paths, headSha: sha, launchFile: paths.launchFile, rollbackFile: paths.rollbackFile, isolatedClaudeConfig: isoClaude, isolatedCodexHome: isoCodex }), env);
     }
-    return sha;
+    return { headSha: sha, isolatedCodex: isoCodex };
   });
-  return spawnUserCommand(args.slice(sepIdx + 1), buildLabChildEnv(env, paths, headSha, isoClaude));
+  return spawnUserCommand(args.slice(sepIdx + 1), buildLabChildEnv(env, paths, headSha, isoClaude, isolatedCodex));
 }
 
 function handleOff(args: string[], env: NodeJS.ProcessEnv): number {
@@ -790,11 +877,11 @@ function handleStatus(args: string[], env: NodeJS.ProcessEnv): number {
   let focused: Record<string, unknown> | null = null;
   if (focusName) {
     const paths = buildLabPaths(focusName, env);
-    if (!fs.existsSync(path.join(paths.repoDir, '.git'))) throw new LabError('LAB_NOT_FOUND', `lab '${focusName}' not found at ${paths.labDir}`);
+    if (!lstatOrNull(path.join(paths.repoDir, '.git'))?.isDirectory()) throw new LabError('LAB_NOT_FOUND', `lab '${focusName}' not found at ${paths.labDir}`);
     focused = inspectLab(paths, env);
   }
   const available = listLabNames(labsRoot);
-  const payload = { ok: true, channel: prov.channel, active_lab: prov.lab_name ?? null, active_head: prov.tool_sha ?? (GIT_SHA40_RE.test(env[LAB_HEAD_ENV] ?? '') ? env[LAB_HEAD_ENV] : null), stable_root: stableRoot, stable_head: stableHead, work_state_root: workStateRoot, labs_root: labsRoot, labs: available, lab: focused };
+  const payload = { ok: true, channel: prov.channel, active_lab: prov.lab_name ?? null, active_head: prov.tool_sha ?? null, stable_root: stableRoot, stable_head: stableHead, work_state_root: workStateRoot, labs_root: labsRoot, labs: available, lab: focused };
   if (flags.has('--json')) { process.stdout.write(JSON.stringify(payload, null, 2) + '\n'); return EXIT.ok; }
   const lines = [
     `CHANNEL: ${prov.channel}`, `ACTIVE_LAB: ${prov.lab_name ?? 'none'}`,
@@ -830,16 +917,19 @@ function handleRemove(args: string[], env: NodeJS.ProcessEnv): number {
   const paths = buildLabPaths(name, env);
   if (!fs.existsSync(paths.labDir)) throw new LabError('LAB_NOT_FOUND', `lab '${name}' does not exist at ${paths.labDir}`);
   withLabLock(paths.labsRoot, paths.name, () => {
-    if (fs.existsSync(path.join(paths.repoDir, '.git')) && !flags.has('--force')) {
-      const dirty = gitOrThrow(['status', '--porcelain'], 'LAB_REMOVE_INSPECT_FAILED', { cwd: paths.repoDir, env, exitCode: EXIT.refused });
+    if (lstatOrNull(paths.repoDir) && !flags.has('--force')) {
+      assertStandaloneLabRepo(paths.repoDir, env);
+      const dirty = gitOrThrow(['status', '--porcelain', '-unormal'], 'LAB_REMOVE_INSPECT_FAILED', { cwd: paths.repoDir, env, exitCode: EXIT.refused });
       const dirtyFiles = dirty ? dirty.split(/\r?\n/).filter(Boolean).length : 0;
       const unbackedOut = gitOrThrow(['rev-list', '--count', '--all', '--not', '--remotes'], 'LAB_REMOVE_INSPECT_FAILED', { cwd: paths.repoDir, env, exitCode: EXIT.refused });
       const unbacked = Number(unbackedOut);
       if (!Number.isFinite(unbacked)) throw new LabError('LAB_REMOVE_INSPECT_FAILED', `unexpected git rev-list output for lab '${name}'`, EXIT.refused);
       const stashes = gitOrThrow(['stash', 'list'], 'LAB_REMOVE_INSPECT_FAILED', { cwd: paths.repoDir, env, exitCode: EXIT.refused });
       const stashCount = stashes ? stashes.split(/\r?\n/).filter(Boolean).length : 0;
-      if (dirtyFiles > 0 || unbacked > 0 || stashCount > 0) {
-        throw new LabError('LAB_UNCOMMITTED_OR_AHEAD', `refusing to remove lab '${name}' (dirty_files=${dirtyFiles}, unbacked_commits=${unbacked}, stashes=${stashCount}); export patches first or pass --force`, EXIT.refused);
+      const wts = gitOrThrow(['worktree', 'list', '--porcelain'], 'LAB_REMOVE_INSPECT_FAILED', { cwd: paths.repoDir, env, exitCode: EXIT.refused });
+      const linkedWorktrees = Math.max(0, wts.split(/\r?\n/).filter(l => l.startsWith('worktree ')).length - 1);
+      if (dirtyFiles > 0 || unbacked > 0 || stashCount > 0 || linkedWorktrees > 0) {
+        throw new LabError('LAB_UNCOMMITTED_OR_AHEAD', `refusing to remove lab '${name}' (dirty_files=${dirtyFiles}, unbacked_commits=${unbacked}, stashes=${stashCount}, linked_worktrees=${linkedWorktrees}); export patches first or pass --force`, EXIT.refused);
       }
     }
     fs.rmSync(paths.labDir, { recursive: true, force: true });

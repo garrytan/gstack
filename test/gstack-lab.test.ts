@@ -950,3 +950,121 @@ describe('Pass 1 security and cross-cutting hardening regressions', () => {
     expect(mlRes.stdout).not.toContain('INJECTED: evil');
   });
 });
+
+describe('Pass 2 and outside-voice hardening regressions', () => {
+  test('worktree lab repo, commondir escape, and symlinked <lab>/repo fail closed without mutating stable .git/config', () => {
+    const tmp = mkTmp('gstack-lab-standalone-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    const stablePushBefore = mustGit(stableDir, ['remote', 'get-url', '--push', 'origin']);
+
+    // 1. Worktree <lab>/repo must fail closed BEFORE modifying stable/.git/config
+    const wtLabDir = path.join(env.GSTACK_LABS_ROOT!, 'wt-lab');
+    fs.mkdirSync(wtLabDir, { recursive: true });
+    mustGit(stableDir, ['worktree', 'add', '-b', 'wt-branch', path.join(wtLabDir, 'repo'), 'HEAD']);
+    const wtOn = runLab(['on', 'wt-lab', '--skip-setup'], env);
+    expect(wtOn.status).toBe(EXIT.refused);
+    expect(wtOn.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(mustGit(stableDir, ['remote', 'get-url', '--push', 'origin'])).toBe(stablePushBefore);
+
+    // 2. Symlinked <lab>/repo -> stableDir fails closed in buildLabPaths without mutating stableDir
+    const symLabDir = path.join(env.GSTACK_LABS_ROOT!, 'sym-repo-lab');
+    fs.mkdirSync(symLabDir, { recursive: true });
+    fs.symlinkSync(stableDir, path.join(symLabDir, 'repo'));
+    const symOn = runLab(['on', 'sym-repo-lab', '--skip-setup'], env);
+    expect(symOn.status).toBe(EXIT.refused);
+    expect(symOn.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(mustGit(stableDir, ['remote', 'get-url', '--push', 'origin'])).toBe(stablePushBefore);
+    expect(fs.existsSync(path.join(stableDir, '.git', 'hooks', 'pre-push'))).toBe(false);
+
+    // 3. Tampered commondir inside <lab>/repo/.git fails closed without mutating stableDir
+    const cdLabDir = path.join(env.GSTACK_LABS_ROOT!, 'cd-lab');
+    const cdRepo = path.join(cdLabDir, 'repo');
+    fs.mkdirSync(cdRepo, { recursive: true });
+    mustGit(cdRepo, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(cdRepo, '.git', 'commondir'), path.join(stableDir, '.git') + '\n');
+    const cdOn = runLab(['on', 'cd-lab', '--skip-setup'], env);
+    expect(cdOn.status).toBe(EXIT.refused);
+    expect(cdOn.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(mustGit(stableDir, ['remote', 'get-url', '--push', 'origin'])).toBe(stablePushBefore);
+    const cdStatus = runLab(['status', 'cd-lab', '--json'], env);
+    expect(cdStatus.status).toBe(0);
+    expect(JSON.parse(cdStatus.stdout).lab.push_locked).toBe(false);
+
+    // 4. Lab directory existing without repo/.git fails closed instead of hitting enclosing repo
+    const brokenLabDir = path.join(env.GSTACK_LABS_ROOT!, 'broken-lab');
+    fs.mkdirSync(path.join(brokenLabDir, 'repo'), { recursive: true });
+    const brokenOn = runLab(['on', 'broken-lab', '--skip-setup'], env);
+    expect(brokenOn.status).toBe(EXIT.refused);
+    expect(brokenOn.stderr).toContain('LAB_PATH_UNSAFE');
+  });
+
+  test('orphaned .reap recovers, global post-checkout does not fire on init, duplicate hooksPath heals, and status.showUntrackedFiles=no still blocks remove', () => {
+    const tmp = mkTmp('gstack-lab-p2-edge-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const globalHooksDir = path.join(tmp, 'global-hooks');
+    fs.mkdirSync(globalHooksDir, { recursive: true });
+    const hookMarker = path.join(tmp, 'post-checkout-fired');
+    fs.writeFileSync(
+      path.join(globalHooksDir, 'post-checkout'),
+      `#!/usr/bin/env bash\ntouch ${JSON.stringify(hookMarker)}\n`,
+      { mode: 0o755 },
+    );
+    const globalGitCfg = path.join(tmp, 'gitconfig');
+    fs.writeFileSync(globalGitCfg, `[core]\n\thooksPath = ${globalHooksDir}\n[status]\n\tshowUntrackedFiles = no\n`);
+
+    const env = makeSandboxEnv(tmp, stableDir, { GIT_CONFIG_GLOBAL: globalGitCfg });
+
+    // Orphaned dead-PID lock + orphaned dead-PID .reap file recover cleanly
+    fs.mkdirSync(env.GSTACK_LABS_ROOT!, { recursive: true });
+    fs.writeFileSync(path.join(env.GSTACK_LABS_ROOT!, '.exp-reap.lock'), JSON.stringify({ pid: 999_999_999, token: 'dead' }) + '\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(env.GSTACK_LABS_ROOT!, '.exp-reap.lock.reap'), JSON.stringify({ pid: 999_999_999 }) + '\n', { mode: 0o600 });
+
+    const initRes = runLab(['init', 'exp-reap', '--skip-setup', '--json'], env);
+    expect(initRes.status).toBe(0);
+    const data = JSON.parse(initRes.stdout);
+
+    // Global post-checkout hook did NOT fire during init
+    expect(fs.existsSync(hookMarker)).toBe(false);
+
+    // Duplicate core.hooksPath entries self-heal on gstack-lab on
+    mustGit(data.repo, ['config', '--local', '--add', 'core.hooksPath', '/tmp/bogus-hooks'], env);
+    expect(runLab(['on', 'exp-reap', '--skip-setup'], env).status).toBe(0);
+    expect(JSON.parse(runLab(['status', 'exp-reap', '--json'], env).stdout).lab.push_locked).toBe(true);
+
+    // Untracked file still refuses remove even with status.showUntrackedFiles = no
+    fs.writeFileSync(path.join(data.repo, 'untracked-work.txt'), 'keep\n');
+    const rmRes = runLab(['remove', 'exp-reap'], env);
+    expect(rmRes.status).toBe(EXIT.refused);
+    expect(rmRes.stderr).toContain('LAB_UNCOMMITTED_OR_AHEAD');
+  });
+
+  test('Claude-only lab preserves CODEX_HOME, status --json hides stale GSTACK_LAB_HEAD on stable, and unsafe bundle ref is rejected', () => {
+    const tmp = mkTmp('gstack-lab-p2-misc-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir, { CODEX_HOME: '/user/codex' });
+
+    // Claude-only lab leaves CODEX_HOME inherited
+    const onClaude = JSON.parse(runLab(['on', 'claude-only', '--host', 'claude', '--skip-setup', '--json'], env).stdout);
+    expect(onClaude.codex_home_isolated).toBe(false);
+    const codexCheck = spawnSync('bash', ['-c', `set -euo pipefail; . "${onClaude.launch_file}"; echo "$CODEX_HOME"`], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(codexCheck.status).toBe(0);
+    expect(codexCheck.stdout.trim()).toBe('/user/codex');
+
+    // status --json does not leak GSTACK_LAB_HEAD when channel is stable
+    const stRes = runLab(['status', '--json'], { ...env, [LAB_ACTIVE_ENV]: 'off', [LAB_HEAD_ENV]: 'd'.repeat(40) });
+    expect(stRes.status).toBe(0);
+    const st = JSON.parse(stRes.stdout);
+    expect(st.channel).toBe('stable');
+    expect(st.active_lab).toBeNull();
+    expect(st.active_head).toBeNull();
+
+    // Crafted bundle with colon refspec fails closed on init
+    const bundlePath = path.join(tmp, 'crafted.bundle');
+    const headSha = mustGit(stableDir, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(bundlePath, `# v2 git bundle\n${headSha} refs/heads/x:refs/heads/pwned\n\n`);
+    const badInit = runLab(['init', 'bad-bundle', '--from', bundlePath, '--skip-setup'], env);
+    expect(badInit.status).not.toBe(0);
+    expect(badInit.stderr).toContain('LAB_BUNDLE_INVALID');
+  });
+});
