@@ -825,7 +825,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     expect(wrB.status).toBe(EXIT.refused);
     expect(wrB.err).toContain('RECEIPT_BLOCKER_OPEN');
 
-    // 2c. Also test a real 2/2 cap-refusal on an unreviewed H3/T3 AFTER a clean Round 2 + docs-only NEXT: targeted attempt on H3/T3
+    // 2c. Also test a real 2/2 cap-refusal on an unreviewed H3/T3 AFTER a clean Round 2 + docs-only NEXT: targeted attempt on H3/T3 (explicit fixed2 cap)
     const fH3 = makeFixture({ branch: 'feat/neg2-h3-targeted', kind: 'money' });
     completeStep9Only(fH3, path.join(fH3.workDir, 'run/p1'), 'p1');
     logReviewRow(fH3, 'review', { status: 'clean', pass: 1 });
@@ -840,15 +840,16 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     fs.writeFileSync(path.join(fH3.dir, 'docs/billing.md'), '# Billing\n\ncharge() now caps spend at 50 USD.\n');
     fH3.git('add', '-A');
     fH3.git('commit', '-qm', 'docs: add billing claim');
-    // Refused Pass 3 on H3/T3 writes a real 2/2 cap-refusal at H3/T3 with no subsequent round
+    const fixed2Env = { ...fH3.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    // Refused Pass 3 on H3/T3 under fixed2 writes a real 2/2 cap-refusal at H3/T3 with no subsequent round
     expect(runBin(fH3, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fH3.workDir, 'run/p3'), '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]).status).toBe(EXIT.refused);
+    ], fixed2Env).status).toBe(EXIT.refused);
     // Now NEXT: targeted on that same cap-refused H3/T3 MUST also refuse!
     const targRefused = runBin(fH3, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fH3.workDir, 'run/pt'), '--pass', 'pt',
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', cleanHead, '--targeted-ran', oldPatch,
-    ]);
+    ], fixed2Env);
     expect(targRefused.status).toBe(EXIT.refused);
     expect(targRefused.out + targRefused.err).toContain('PR_ROUND_CAP');
   }, 120_000);

@@ -1437,9 +1437,43 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     }
   }
 
+  const fixRecords = summary.records.filter(r => !r.read_only);
+  const lastCompletedRound = fixRecords
+    .filter(r => !r.voices_only && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
+    .at(-1);
+  const lastCompletedIdx = lastCompletedRound ? summary.records.indexOf(lastCompletedRound) : -1;
+  const lastRoundClean = Boolean(
+    lastCompletedRound
+    && lastCompletedIdx >= 0
+    && summary.records.slice(lastCompletedIdx).every(
+      r => r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
+    )
+    && !summary.records.some(
+      r => r.voices_only && r.head === lastCompletedRound.head && r.tree === lastCompletedRound.tree
+        && (r.status !== 'clean' || r.unlocated_blocking || r.blocking_open.length > 0),
+    ),
+  );
+  const postConvergenceNewHead = Boolean(
+    !opts.blockingOpen
+    && fixRecords.length === summary.rounds
+    && lastRoundClean
+    && lastCompletedRound
+    && summary.unresolved_blockers.length === 0
+    && !hasUnlocatedAtHead
+    && cleanTree
+    && lastCompletedRound.head !== rev.head
+    && lastCompletedRound.tree !== rev.tree
+    && isAncestor(cwd, lastCompletedRound.head, rev.head),
+  );
+
   let convReason: string | undefined;
   let reversibleOptOut = false;
-  if (!opts.postReview && !failedSameRev && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen)) && !opts.voicesOnly) {
+  if (
+    !opts.postReview
+    && !failedSameRev
+    && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen) || (opts.kind === 'render' && postConvergenceNewHead && !opts.blockingOpen))
+    && !opts.voicesOnly
+  ) {
     const conv = evaluateLiveConvergenceGate(cwd, env, {
       summary,
       ledger,
@@ -1447,6 +1481,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       prBody: effPrBody,
       prNumber: opts.hosted?.prNumber,
       hostedError: opts.hosted?.hostedError,
+      postConvergenceNewHead,
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary),
     });
     if (conv.allowed && conv.convergenceRound) {

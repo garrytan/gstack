@@ -277,6 +277,7 @@ export function evaluateLiveConvergenceGate(
     prNumber?: number | null;
     hostedError?: string;
     isSupersededStop?: (s: ShadowBranchStop) => boolean;
+    postConvergenceNewHead?: boolean;
     nowMs?: number;
   },
 ): LiveConvergenceGateResult {
@@ -353,6 +354,22 @@ export function evaluateLiveConvergenceGate(
 
   const decision = evaluateConvergence(derived.input);
   if (isConvergenceContinuationDecision(decision)) {
+    const sameUnfixedReviewedHead = decision.dedup_summary.previous_deduped_open_count === 0
+      && decision.dedup_summary.deduped_open_substantive_count > 0
+      && summary.unresolved_blockers.length > 0
+      && summary.revision.head === derived.input.current_head_sha
+      && summary.revision.tree === derived.input.current_tree_sha;
+    if (sameUnfixedReviewedHead) {
+      return {
+        allowed: false,
+        optedOut: false,
+        capMode,
+        decision,
+        stopReasons: ["unfixed_blockers_on_reviewed_head"],
+        reason: "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
+        lines: [],
+      };
+    }
     const roundNum = decision.next_allowed_round!;
     return {
       allowed: true,
@@ -368,6 +385,11 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
+  if (args.postConvergenceNewHead === true) {
+    const admitted = evaluatePostConvergenceNewHeadAdmission(env, summary, capMode, decision, persisted.state, args.nowMs ?? Date.now());
+    if (admitted) return admitted;
+  }
+
   const stopCodes = decision.stop_reasons.length > 0 ? decision.stop_reasons.join(",") : decision.decision;
   return {
     allowed: false,
@@ -377,6 +399,49 @@ export function evaluateLiveConvergenceGate(
     stopReasons: decision.stop_reasons,
     reason: `convergence stopped (${decision.decision}: ${stopCodes})`,
     lines: [],
+  };
+}
+
+function evaluatePostConvergenceNewHeadAdmission(
+  env: Env,
+  summary: ShadowBranchSummary,
+  capMode: ReviewCapModeResolution,
+  decision: ConvergenceDecision,
+  persistedState: Record<string, unknown> | null,
+  nowMs: number,
+): LiveConvergenceGateResult | null {
+  if (
+    (decision.decision !== "converged_zero_blockers" && decision.decision !== "advisory_only_no_extra_pass")
+    || decision.dedup_summary.deduped_open_substantive_count !== 0
+    || !decision.gate_results.within_cost_ceiling
+    || !decision.gate_results.within_elapsed_ceiling
+  ) {
+    return null;
+  }
+  const nextRound = Math.max(summary.rounds + 1, LEGACY_FIXED_ROUND_CAP + 1);
+  const ceilingErr = checkActiveConvergenceCeilings(env, summary, persistedState, nextRound, nowMs);
+  if (ceilingErr) {
+    return {
+      allowed: false,
+      optedOut: false,
+      capMode,
+      decision,
+      stopReasons: [ceilingErr.includes("stop_retroactive_unlock_forbidden") ? "stop_retroactive_unlock_forbidden" : "active_convergence_ceiling_reached"],
+      reason: `convergence fail-closed: ${ceilingErr}`,
+      lines: [],
+    };
+  }
+  return {
+    allowed: true,
+    optedOut: false,
+    capMode,
+    convergenceRound: nextRound,
+    decision,
+    stopReasons: [],
+    reason: `post-convergence new-HEAD fix pass admitted (round=${nextRound}; prior pass clean blocking=0)`,
+    lines: [
+      `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${nextRound} decision=post_convergence_new_head head=${summary.revision.head.slice(0, 12)}`,
+    ],
   };
 }
 
