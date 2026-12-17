@@ -1294,6 +1294,29 @@ describe('CLASSIFICATION_ATTR binding and Medium/Low non-inflation', () => {
       '- **Severity:** Low',
       '- **Blocks:** no',
     ], 'High'],
+    ['inline (FIXABLE) heading + Classification: FIXABLE + Severity: Low + Blocks: no lowers to Low (GST-1031 ruling A)', [
+      '### 1. Queue race in src/queue.ts:31 (FIXABLE)',
+      '**Classification:** FIXABLE',
+      '**Severity:** Low',
+      '**Blocks:** no',
+    ], 'Low'],
+    ['namesOnly heading + Classification: FIXABLE + explicit Severity: Low stays Low', [
+      '### 1. The HIGH write path skips lock in src/pay.ts:88',
+      '**Classification:** FIXABLE',
+      '**Severity:** Low',
+    ], 'Low'],
+    ['Classification: INVESTIGATE before Location and Severity stays one Medium row', [
+      '### 1. Unclear retry timeout',
+      '**Classification:** INVESTIGATE',
+      '**Location:** `src/net.ts:21`',
+      '**Severity:** Medium',
+    ], 'Medium'],
+    ['bulleted Classification: FIXABLE + Fix mentioning helper file stays one Low row', [
+      '- **Classification:** FIXABLE',
+      '- **Location:** `src/cache.ts:10`',
+      '- **Fix:** Also trim key in `src/cache-helper.ts:22`.',
+      '- **Severity:** Low',
+    ], 'Low'],
   ])('positive case: %s', (_name, lines, expected) => {
     const body = (lines as string[]).join('\n');
     for (const raises of [true, false]) {
@@ -1322,12 +1345,24 @@ describe('CLASSIFICATION_ATTR binding and Medium/Low non-inflation', () => {
       '**Classification:** FIXABLE',
       '**Severity:** High',
       '**Blocks:** no',
+      '',
+      '### 5. Duplicate lookup before severity line',
+      '**Classification:** FIXABLE',
+      '**Location:** `src/cache.ts:12`',
+      '**Severity:** Low',
     ].join('\n');
     for (const reader of ['outside-voice', 'red-team', 'fix-check', 'specialist/testing']) {
       for (const raises of [true, false]) {
-        expect(parseFindings(reader, body, raises).map(f => f.label)).toEqual(['Low', 'Medium', 'High', 'High']);
+        expect(parseFindings(reader, body, raises).map(f => f.label)).toEqual(['Low', 'Medium', 'High', 'High', 'Low']);
       }
     }
+  });
+
+  test('CLASSIFICATION_ATTR regex runs in linear time on adversarial repetition', () => {
+    const line = `**Classification:** ${'*'.repeat(50_000)}!`;
+    const t0 = performance.now();
+    expect(parseFindings('adversarial-native', line, true)).toEqual([]);
+    expect(performance.now() - t0).toBeLessThan(250);
   });
 });
 
@@ -1446,6 +1481,14 @@ describe('fail-closed negative controls for CLASSIFICATION_ATTR', () => {
       '**Classification:** FIXABLE',
       'This crashes the daemon on startup. Severity: High.',
     ]],
+    ['namesOnly heading ("the HIGH write path") + unrated Classification: FIXABLE blocks on both classes', [
+      '### 1. The HIGH write path skips lock in src/pay.ts:88',
+      '**Classification:** FIXABLE',
+    ]],
+    ['closingSummary prose heading + unrated Classification: FIXABLE blocks on both classes', [
+      '### 1. Lock skipped on debit; no CRITICAL findings.',
+      '**Classification:** FIXABLE',
+    ]],
     ['Classification line with extra CRITICAL prose does not match CLASSIFICATION_ATTR', [
       '### 1. [Low] Minor note',
       '**Classification:** FIXABLE — CRITICAL auth bypass in src/auth.ts:10',
@@ -1456,10 +1499,13 @@ describe('fail-closed negative controls for CLASSIFICATION_ATTR', () => {
       const found = parseFindings('adversarial-native', body, raises);
       const blocking = found.filter(f => (f.label.toUpperCase() === 'CRITICAL' || f.label.toUpperCase() === 'P0') && !statesNoBlocks(f.raw));
       expect(blocking.length).toBeGreaterThanOrEqual(1);
+      const res = collectAndVerifyClassAttr('adversarial-native', `REVIEWED_TREE: ${CLASS_ATTR_TREE}\nREVIEW_VERDICT: blocking=1\n\n${body}\n`, raises);
+      expect(res.collected.verdict?.agrees).toBe(true);
+      expect(res.lines.every(l => !l.id.includes('#v'))).toBe(true);
+      expect(res.verified.clean).toBe(true);
+      expect(res.blockers.length).toBeGreaterThanOrEqual(1);
+      expect(judge(res.lines, res.lines.map(l => ({ id: l.id, severity: 'Low', reason: 'attempting downgrade' }))).ok).toBe(false);
     }
-    const res = collectAndVerifyClassAttr('adversarial-native', `REVIEWED_TREE: ${CLASS_ATTR_TREE}\nREVIEW_VERDICT: blocking=1\n\n${body}\n`, true);
-    expect(res.blockers.length).toBeGreaterThanOrEqual(1);
-    expect(judge(res.lines, res.lines.map(l => ({ id: l.id, severity: 'Low', reason: 'attempting downgrade' }))).ok).toBe(false);
   });
 
   test('separate findings never merge across headings, blank lines, list-style breaks, or repeated/synonym Location attributes', () => {
@@ -1537,6 +1583,26 @@ describe('fail-closed negative controls for CLASSIFICATION_ATTR', () => {
         '| Medium | minor warning in src/log.ts:5 |',
         '**Classification:** FIXABLE',
       ].join('\n'), ['Medium', 'CRITICAL']],
+      ['heading with locus followed by blank line + Problem + distinct Location + unrated Classification: FIXABLE', [
+        '### 1. [Medium] Note in src/a.ts:1',
+        '',
+        '**Problem:** Auth bypass.',
+        '**Location:** src/auth.ts:40',
+        '**Classification:** FIXABLE',
+      ].join('\n'), ['Medium', 'CRITICAL']],
+      ['heading with extensionless bin/*:line followed by File with distinct bin/*:line + unrated Classification: FIXABLE', [
+        '### 1. [Medium] Minor note in bin/gstack-ship:12',
+        '**File:** bin/gstack-review:40',
+        '**Classification:** FIXABLE',
+      ].join('\n'), ['Medium', 'CRITICAL']],
+      ['contiguous bulleted unrated Classification: FIXABLE followed by synonym Path/Issue + Severity: Low never downgrades', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** src/auth.ts:10',
+        '- **Problem:** Auth bypass.',
+        '- **Path:** src/log.ts:20',
+        '- **Issue:** Minor note.',
+        '- **Severity:** Low',
+      ].join('\n'), ['CRITICAL', 'Low']],
       ['JSON finding followed by Classification: FIXABLE never corrupts JSON raw line', [
         '{"severity":"INFORMATIONAL","path":"src/log.ts","line":5,"summary":"minor warning"}',
         '**Classification:** FIXABLE',

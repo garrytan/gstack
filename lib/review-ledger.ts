@@ -219,7 +219,7 @@ const LOCUS = /[\w./-]+\.\w+:\d+/;
 /** A line that is only a finding's `Severity` or `Blocks` field ("Severity: High", "- Blocks: yes", "Severity High"). */
 const META = new RegExp(`^(?:[-*+]\\s+)?\\**\\s*(Severity|Blocks)\\**\\s*(?::|\\s+\\**(?:${LABELS}|yes|no)(?![A-Za-z0-9]))`, 'i');
 /** A finding's classification attribute line ("**Classification:** FIXABLE", "- **Classification:** FIXABLE", "Classification: INVESTIGATE") — binds to its owning finding without splitting into a standalone CRITICAL or promoting Medium/Low findings. */
-const CLASSIFICATION_ATTR = /^(?:[-*+]\s+)?\**\s*(?:Classification|Category|Class|Disposition)\**\s*:\**\s*[`*]*\s*(FIXABLE|INVESTIGATE)\s*[`*]*\s*\.?$/i;
+const CLASSIFICATION_ATTR = /^(?:[-*+]\s+)?\**\s*(?:Classification|Category|Class|Disposition)\**\s*:[*`\s]*(FIXABLE|INVESTIGATE)[*`\s]*\.?$/i;
 const FINDING_ATTR_LINE = /^(?:[-*+]\s+)?\**\s*(Location|File|Files|Line|Lines|Where|Path|Locus|Symbol|Function|Problem|Issue|Detail|Details|Description|Summary|Impact|Risk|Fix|Remediation|Evidence|Proof|Notes?|Why|Cause|Root cause|Rationale|Classification|Category|Class|Disposition|Severity|Blocks)\**\s*:\**/i;
 
 /** The severity and Blocks a prose finding's own fields state (GST-766): recorded beside the collected label, never in its place. */
@@ -361,9 +361,10 @@ const FIELD_BULLET_KEYS = new Set([
 ]);
 const ATTR_KEY_ALIASES: Record<string, string> = {
   classification: 'classification', category: 'classification', class: 'classification', disposition: 'classification',
-  location: 'location', locus: 'location', path: 'location', where: 'location',
+  location: 'location', locus: 'location', path: 'location', where: 'location', file: 'location', files: 'location',
   problem: 'problem', issue: 'problem',
 };
+const CROSS_FILE_BULLET_KEYS = new Set(['fix', 'remediation', 'resolution', 'suggestion', 'recommendation', 'mitigation', 'patch', 'workaround', 'verification', 'test', 'tests', 'reference', 'references']);
 const normAttrKey = (raw: string): string => {
   const k = raw.trim().toLowerCase().replace(/\s+/g, ' ');
   return ATTR_KEY_ALIASES[k] ?? k;
@@ -376,7 +377,7 @@ const bulletKeyOf = (t: string): string | null => {
 };
 
 function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupFieldBullets = true): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
-  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; explicitCrit?: boolean; classified?: boolean; classFixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string>; attrKeys?: Set<string> };
+  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; explicitCrit?: boolean; syntheticInfo?: boolean; classified?: boolean; classFixable?: boolean; classAttrLead?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string>; attrKeys?: Set<string> };
   const out: Finding[] = [];
   let section: string | null = null;
   let sound = false;
@@ -408,6 +409,14 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     if (field === undefined) return namesOnly(t) && !critical(t) ? 'INFORMATIONAL' : strongest(t);
     return critical(t) ? 'CRITICAL' : strongestOf([leadOf(t), field])!;
   };
+  const isSyntheticInfo = (t: string, continued: boolean, label: string | undefined) => {
+    if (label !== 'INFORMATIONAL') return false;
+    const led = /^(?:(?:[-*+]|\d+[.)])\s+)?\*\*([^*]+?)(?::\*\*|\*\*:)\s+(.+)$/.exec(t);
+    const summary = continued ? undefined : closingSummary(led && !ANY_LABEL.test(led[1]!) ? led[2]! : t);
+    if (summary) return summary.prose && !summary.labels.some(l => l.toUpperCase() === 'INFORMATIONAL');
+    return fieldOf(t) === undefined && namesOnly(t) && !critical(t);
+  };
+  const locusOf = (s: string) => PATH_LOCUS.exec(s)?.[0] ?? null;
   const push = (label: string, raw: string, fields: string[] = [], lead?: string): Finding => { const f = { label, raw, fields: new Set(fields), list: LIST_ITEM.test(raw), lead }; out.push(f); attrOwner = f; return f; };
   const owner = (): Finding | null => attrOwner;
   for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
@@ -425,6 +434,8 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     const blocks = BLOCKS_YES.test(t);
     const listItem = !indented && LIST_ITEM.test(t);
     const locus = LOCUS.test(t);
+    const lineLocusVal = locusOf(t);
+    const hasDiffLocus = (f: Finding | null) => { if (!f || !lineLocusVal) return false; const fl = locusOf(f.raw); return fl !== null && fl !== lineLocusVal; };
     const isBullet = /^[-*+]\s/.test(t);
     const attrMatch = groupFieldBullets ? FINDING_ATTR_LINE.exec(t) : null;
     const attrKey = attrMatch ? normAttrKey(attrMatch[1]!) : null;
@@ -439,39 +450,43 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       const target = canBind(current) ? current : canBind(own) ? own : null;
       if (target) {
         target.classified = true;
+        const hasExplicitCrit = [...stripClassFixable(target.raw).matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
         target.raw += ` | ${t}`;
         const clsWord = classMeta[1]!.toUpperCase();
         const tRank = rank(target.label) ?? 0;
-        if (tRank >= 4) target.explicitCrit = true;
-        const preserveOwnSeverity = role === 'adversarial-native' && clsWord === 'FIXABLE' && !BLOCKS_YES.test(target.raw) && ((tRank >= 1 && tRank <= 2) || (!fixableRaises && tRank >= 1));
-        if (role === 'adversarial-native' && clsWord === 'FIXABLE' && tRank < 4) target.classFixable = true;
+        if (hasExplicitCrit) target.explicitCrit = true;
+        const preserveOwnSeverity = role === 'adversarial-native' && clsWord === 'FIXABLE' && !BLOCKS_YES.test(target.raw) && !target.syntheticInfo && ((tRank >= 1 && tRank <= 2) || (!fixableRaises && tRank >= 1));
+        if (role === 'adversarial-native' && clsWord === 'FIXABLE' && !hasExplicitCrit) target.classFixable = true;
         if (!preserveOwnSeverity && label) target.label = stronger(target.label, label);
         prevBulletKeys = null;
         prevAttrKeys = null;
         continue;
       }
-      if (role === 'adversarial-native' && classMeta[1]!.toUpperCase() === 'FIXABLE') {
-        const secRank = inherited ? (rank(inherited) ?? 0) : 0;
-        const secFixable = inherited?.toUpperCase() === 'FIXABLE';
-        const initLabel = inherited
+      const clsWord = classMeta[1]!.toUpperCase();
+      const isNativeFixable = role === 'adversarial-native' && clsWord === 'FIXABLE';
+      const secRank = inherited ? (rank(inherited) ?? 0) : 0;
+      const secFixable = inherited?.toUpperCase() === 'FIXABLE';
+      const initLabel = isNativeFixable
+        ? (inherited
           ? (secRank >= 4 || (secRank >= 1 && secRank <= 2) || (!fixableRaises && secRank >= 1) ? inherited : named(classMeta[1]!))
-          : named(classMeta[1]!);
-        const created = push(initLabel, isBullet ? t : (head ? `${head} | ${t}` : t), [], inherited);
-        created.classified = true;
-        created.section = !!inherited;
-        created.fixable = secFixable;
-        if (secRank >= 4) created.explicitCrit = true;
-        else if (!secFixable) created.classFixable = true;
-        created.attrKeys = new Set(['classification', ...(prevAttrKeys ?? [])]);
-        if (isBullet) {
-          const bk = bulletKeyOf(t);
-          if (bk) created.bulletKeys = new Set([bk, ...(!afterGap && prevBulletKeys ? prevBulletKeys : [])]);
-        }
-        current = created;
-        prevBulletKeys = null;
-        prevAttrKeys = null;
-        continue;
+          : named(classMeta[1]!))
+        : (inherited ? stronger(inherited, classMeta[1]!) : classMeta[1]!);
+      const created = push(initLabel, isBullet ? t : (head ? `${head} | ${t}` : t), [], inherited);
+      created.classified = true;
+      created.section = !!inherited;
+      created.fixable = secFixable;
+      if (secRank >= 4 && !secFixable) created.explicitCrit = true;
+      else if (isNativeFixable && !secFixable) created.classFixable = true;
+      else if (!secFixable) created.classAttrLead = true;
+      created.attrKeys = new Set(['classification', ...(prevAttrKeys ?? [])]);
+      if (isBullet) {
+        const bk = bulletKeyOf(t);
+        if (bk) created.bulletKeys = new Set([bk, ...(!afterGap && prevBulletKeys ? prevBulletKeys : [])]);
       }
+      current = created;
+      prevBulletKeys = null;
+      prevAttrKeys = null;
+      continue;
     }
     const meta = listItem && locus ? null : META.exec(t);
     if (meta) {
@@ -482,12 +497,13 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       const own = owner();
       const metaTarget: Finding | null = current && !current.fields.has(field)
         ? current
-        : groupFieldBullets && own?.classFixable && !own.fields.has(field)
+        : groupFieldBullets && (own?.classFixable || own?.classAttrLead) && !own.fields.has(field)
           ? own
           : null;
       if (metaTarget) {
         metaTarget.fields.add(field);
         if (field === 'severity' && (blocks || t.match(BLOCKS_FIELD))) metaTarget.fields.add('blocks');
+        if (field === 'severity' && fieldOf(t) !== undefined) metaTarget.syntheticInfo = false;
         if (blocks) metaTarget.label = 'CRITICAL';
         else if (field === 'severity' && fieldOf(t) !== undefined && !critical(metaTarget.raw) && !metaTarget.explicitCrit) {
           const sevLabel = strongestOf([metaTarget.lead, label])!;
@@ -521,7 +537,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     }
     if (current?.heading && !current.fields.size && !label && !blocks && !/^#{1,6}\s/.test(t) && !NUMBERED_HEAD.test(t) && !t.startsWith('{')) {
       const dupAttr = attrKey !== null && !!current.attrKeys?.has(attrKey);
-      const diffHeadingLocus = attrKey !== null && afterGap && locus && LOCUS.test(current.raw) && LOCUS.exec(t)?.[0] !== LOCUS.exec(current.raw)?.[0];
+      const diffHeadingLocus = attrKey !== null && (afterGap || attrKey === 'location') && hasDiffLocus(current);
       if (!dupAttr && !diffHeadingLocus) {
         if (attrKey !== null) (current.attrKeys ??= new Set()).add(attrKey);
         current.raw += ` | ${t}`;
@@ -539,24 +555,28 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     const detail = listItem && /^[-*+]\s/.test(t) && !locus && !label && !section && !!current && !current.list && !current.fields.size;
     if (detail && !blocks) { current!.raw += ` | ${t}`; continue; }
     const bKey = groupFieldBullets && isBullet ? bulletKeyOf(t) : null;
+    const normBKey = bKey !== null ? normAttrKey(bKey) : null;
     const knownFieldBullet = bKey !== null && FIELD_BULLET_KEYS.has(bKey) && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
     const fieldBullet = groupFieldBullets && !afterGap && isBullet && !blocks && (!section || !!current?.classified)
       && !!current?.bulletKeys && !current.fields.size
-      && (bKey !== null ? !current.bulletKeys.has(bKey) && (knownFieldBullet || (!label && !locus)) : !label && !locus);
+      && (bKey !== null
+        ? !current.bulletKeys.has(bKey) && !current.attrKeys?.has(normBKey!)
+          && !(hasDiffLocus(current) && (normBKey === 'location' || (!!current.classFixable && !CROSS_FILE_BULLET_KEYS.has(normBKey!))))
+          && (knownFieldBullet || (!label && !locus))
+        : !label && !locus && !(hasDiffLocus(current) && !!current.classFixable));
     if (fieldBullet) {
       if (bKey !== null) {
         current!.bulletKeys!.add(bKey);
-        (current!.attrKeys ??= new Set()).add(normAttrKey(bKey));
+        (current!.attrKeys ??= new Set()).add(normBKey!);
       }
       current!.raw += ` | ${t}`;
       if (label) current!.label = stronger(current!.label, label);
       continue;
     }
     const own = owner();
-    const newLocusOnOwn = !!own && locus && LOCUS.test(own.raw) && LOCUS.exec(t)?.[0] !== LOCUS.exec(own.raw)?.[0]
-      && (afterGap || attrKey === 'location' || attrKey === 'file');
+    const newLocusOnOwn = hasDiffLocus(own) && (afterGap || attrKey === 'location');
     const classAttrBullet = attrKey !== null && !isBullet && !blocks && !section && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)
-      && !!own?.classFixable && !own.bulletKeys && !own.fields.size && !own.attrKeys?.has(attrKey) && !newLocusOnOwn;
+      && !!(own?.classFixable || own?.classAttrLead) && !own.bulletKeys && !own.fields.size && !own.attrKeys?.has(attrKey) && !newLocusOnOwn;
     if (classAttrBullet && own) {
       (own.attrKeys ??= new Set()).add(attrKey);
       own.raw += ` | ${t}`;
@@ -599,6 +619,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       current = push(blocks ? 'CRITICAL' : found, t, [], strongestOf([leadOf(t), inherited, fieldOf(t)]));
       current.fixable = inherited?.toUpperCase() === 'FIXABLE';
       current.section = !!inherited;
+      if (!inherited && !blocks && isSyntheticInfo(t, continued, label)) current.syntheticInfo = true;
       if (continued) current.context = before;
       current.heading = !indented && NUMBERED_HEAD.test(t);
       current.item = role === 'adversarial-native' && !indented && /^\d+[.)]\s/.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
@@ -634,7 +655,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   }
   const isMedLowClassFixableOnly = (f: Finding) => {
     const r = rank(f.label);
-    return groupFieldBullets && role === 'adversarial-native' && r !== null && r >= 1 && r <= 2 && !BLOCKS_YES.test(f.raw) && (rank(f.lead) ?? 0) < 4 && !f.explicitCrit && !f.fixable && !hasNonClassFixable(f.raw);
+    return groupFieldBullets && role === 'adversarial-native' && r !== null && r >= 1 && r <= 2 && !BLOCKS_YES.test(f.raw) && (rank(f.lead) ?? 0) < 4 && !f.explicitCrit && !f.syntheticInfo && !f.fixable && !hasNonClassFixable(f.raw);
   };
   const needsClassFixableRaise = (f: Finding) =>
     role === 'adversarial-native' && !!f.classFixable && !isMedLowClassFixableOnly(f) && !statesNoBlocks(f.raw);
