@@ -39,7 +39,7 @@ import {
 } from '../lib/lab-provenance';
 import { bindReview, isCrossChannelReviewToken, reviewFreshness } from '../lib/review-evidence';
 import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../lib/run-manifest';
-import { appendRows, buildRow, locate, readRecord, syncRecord } from '../lib/approval-record';
+import { appendRows, buildRow, importAutoplan, locate, readRecord, syncRecord } from '../lib/approval-record';
 import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
 import { isSupersededCapRefusal, readShipReviewRows, writeLedgerFileJson } from '../lib/branch-review-starts';
 import {
@@ -65,7 +65,9 @@ import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGate
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
 import { finishPlanLine, readStore, recordFinishPlan } from '../lib/plan-record';
-import { mirrorRun, mutateLedger, reviewPaths, unreservedDispatches } from '../lib/ship-budget';
+import { mirrorRun, mutateLedger, recordBlock, restoreRun, reviewPaths, unreservedDispatches, writeRecordBlock } from '../lib/ship-budget';
+import { cmdResume, cmdStart } from '../lib/ship-budget-cli';
+import { mirrorPregateFile, pregateMirrorPath } from '../lib/pregate/index';
 import { changeRunRecord, readRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { bindPreflightLedger, endClosedRun, liveRun } from '../lib/ship-run-live';
 import { stopReviewLoop } from '../lib/pr-review-history';
@@ -2168,7 +2170,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       review_log: stablePaths.reviewLog, reservations: [], handoffs: [],
     } as any;
     expect(unreservedDispatches(fakeBudgetLedger, stableEnv)).toEqual([]);
-    expect(unreservedDispatches(fakeBudgetLedger, labEnv).length).toBe(1);
+    expect(unreservedDispatches({ ...fakeBudgetLedger, tool_channel: 'lab', lab_name: 'exp-p6' }, labEnv).length).toBe(1);
 
     // 3. bin/gstack-review-read hides lab rows on stable by default and exposes them with --all-channels.
     const readStable = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-review-read')], {
@@ -2559,5 +2561,320 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(suBad.status).toBe(0);
     expect(suBad.stdout).toBe('');
     expect(suBad.stderr).toBe('');
+  });
+
+  test('Pass 9 hardening: cross-channel ship-run/budget/config/relink/setup containment and approvals guards', () => {
+    const repo = makeTmp('gstack-p9-repo-');
+    git(repo, ['init', '-b', 'feat/p9-guard']);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p9guard.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+
+    const stableHome = makeTmp('gstack-p9-stable-home-');
+    const stableSr = path.join(stableHome, '.gstack');
+    const labSr = makeTmp('gstack-p9-lab-sr-');
+    fs.mkdirSync(stableSr, { recursive: true });
+    const stableEnv = { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: stableSr, GSTACK_LAB_ACTIVE: '' };
+    const labEnv = { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: labSr, GSTACK_LAB_ACTIVE: 'exp-p9', GSTACK_LAB_HEAD: LAB_SHA };
+
+    // 1. Lab session cannot abandon --channel stable, and status omits --channel stable hint
+    const openedStable = changeRunRecord(repo, 'preflight', 'stable-run-p9', { head, beat_at: '2020-01-01T00:00:00Z' }, { env: stableEnv });
+    expect(openedStable.ok).toBe(true);
+    const stableRunFile = runRecordPath(repo, stableEnv);
+    const stableRecObj = JSON.parse(fs.readFileSync(stableRunFile, 'utf8'));
+    stableRecObj.beat_at = '2020-01-01T00:00:00Z';
+    fs.writeFileSync(stableRunFile, JSON.stringify(stableRecObj) + '\n', 'utf8');
+    const labStatus = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
+      cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(labStatus.status, labStatus.stderr).toBe(0);
+    expect(labStatus.stdout).toContain('OTHER_CHANNEL_RUN: channel=stable run=stable-run-p9');
+    expect(labStatus.stdout).not.toContain('abandon --channel stable');
+    const labAbandon = spawnSync(
+      'bun',
+      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'stable', '--run', 'stable-run-p9', '--by', 'tester', '--reason', 'bad cross-channel'],
+      { cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(labAbandon.status).toBe(3);
+    expect(labAbandon.stderr).toContain('SHIP_RUN_ABANDON_REFUSED');
+    expect(JSON.parse(fs.readFileSync(stableRunFile, 'utf8')).state).toBe('open');
+
+    // 2. ship-budget: recordBlock channel, restoreRun lab skip, rebuildLedger & cmdStart cross-channel refusals, unreservedDispatches exact channel
+    const ckptDir = makeTmp('gstack-p9-ckpt-');
+    const stableBudgetEnv = { ...stableEnv, GSTACK_SHIP_BUDGET_CHECKPOINT_DIR: ckptDir };
+    const labBudgetEnv = { ...labEnv, GSTACK_SHIP_BUDGET_CHECKPOINT_DIR: ckptDir };
+    const stableRecPath = path.join(stableSr, 'ship-record-p9.md');
+    const stableLedgerDir = path.join(stableSr, 'ship-runs', 'r-stable-p9');
+    const stableLedgerPath = path.join(stableLedgerDir, 'budget.json');
+    fs.mkdirSync(stableLedgerDir, { recursive: true });
+    const stableLedger: any = {
+      schema_version: 1, kind: 'gstack-ship-budget', run: 'r-stable-p9', dir: stableLedgerDir, file: stableLedgerPath, record: stableRecPath,
+      created_at: '2026-01-01T00:00:00.000Z', cap: 100000, tail: 1000, stop_overhead: 1000,
+      delegate: 'auto', role: 'parent',
+      meter: { contract: { meter: 'capy', unit: 'tokens' }, epoch: 1, baseline: 0, last: 1000 },
+      epochs: [], carried_used: 0, estimate_used: 0, unknown: 0, next_id: 1, reservations: [], handoffs: [], cap_raises: [],
+      tool_channel: 'stable',
+    };
+    fs.writeFileSync(stableLedgerPath, JSON.stringify(stableLedger, null, 2), 'utf8');
+    writeRecordBlock(stableRecPath, stableLedger);
+    expect(recordBlock(stableLedger)).toContain('channel=stable');
+    mirrorRun(stableLedger, stableBudgetEnv);
+    // Advance live stable ledger to meter.last=9999; lab resume must NEVER overwrite it from checkpoint
+    stableLedger.meter.last = 9999;
+    fs.writeFileSync(stableLedgerPath, JSON.stringify(stableLedger, null, 2), 'utf8');
+    expect(restoreRun('r-stable-p9', labBudgetEnv)).toBeUndefined();
+    expect(() => cmdResume(['--run', 'r-stable-p9', '--reading', '100'], { cwd: repo, env: labBudgetEnv })).toThrow();
+    expect(JSON.parse(fs.readFileSync(stableLedgerPath, 'utf8')).meter.last).toBe(9999);
+    // Delete stable ledger and verify lab --rebuild-from-record and lab cmdStart refuse cross-channel record block
+    fs.unlinkSync(stableLedgerPath);
+    expect(() => cmdResume(['--record', stableRecPath, '--rebuild-from-record', '--reading', '100'], { cwd: repo, env: labBudgetEnv })).toThrow(/refusing cross-channel budget resume/);
+    expect(fs.existsSync(stableLedgerPath)).toBe(false);
+    expect(() => cmdStart(['--record', stableRecPath, '--meter', 'estimate'], { cwd: repo, env: labBudgetEnv })).toThrow(/refusing cross-channel budget start/);
+    expect(fs.existsSync(stableLedgerPath)).toBe(false);
+    // Lab rebuild targeting an outside-state-root path in a lab-labeled record block is refused
+    const forgedLabRec = path.join(labSr, 'forged-lab-record.md');
+    fs.writeFileSync(
+      forgedLabRec,
+      '```gstack-budget\nrun=r-forged ledger=' + stableLedgerPath + ' role=parent channel=lab cap=100000 tail=1000 unit=tokens meter=capy epoch=1 baseline=0 used=0 reserved=0 unknown=0 stop=none handoff=none\n```\n',
+      'utf8',
+    );
+    expect(() => cmdResume(['--record', forgedLabRec, '--rebuild-from-record', '--reading', '100'], { cwd: repo, env: labBudgetEnv })).toThrow(/outside isolated GSTACK_STATE_ROOT/);
+    expect(fs.existsSync(stableLedgerPath)).toBe(false);
+    // unreservedDispatches filters by exact ledger channel: stable review row never trips lab ledger close
+    const revLog = path.join(labSr, 'reviews.jsonl');
+    fs.writeFileSync(revLog, JSON.stringify({ skill: 'review', timestamp: '2026-01-02T00:00:00.000Z', tool_channel: 'stable' }) + '\n', 'utf8');
+    const labLedgerOnly: any = { ...stableLedger, run: 'r-lab-p9', tool_channel: 'lab', lab_name: 'exp-p9', review_log: revLog };
+    expect(unreservedDispatches(labLedgerOnly, labBudgetEnv)).toEqual([]);
+
+    // 3. bin/gstack-config set/unset & gbrain-refresh traversal/trailing-slash refusals under lab
+    fs.writeFileSync(path.join(stableSr, 'config.yaml'), 'skill_prefix: false\n', 'utf8');
+    const setRefused = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-config'), 'set', 'skill_prefix', 'true'], {
+      cwd: stableHome, env: { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: '', GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_LAB_ACTIVE: 'exp-p9' }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(setRefused.status).toBe(1);
+    expect(fs.readFileSync(path.join(stableSr, 'config.yaml'), 'utf8')).toBe('skill_prefix: false\n');
+    const unsetRefused = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-config'), 'unset', 'skill_prefix'], {
+      cwd: stableHome, env: { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: '', GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_LAB_ACTIVE: 'exp-p9' }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(unsetRefused.status).toBe(1);
+    expect(fs.readFileSync(path.join(stableSr, 'config.yaml'), 'utf8')).toBe('skill_prefix: false\n');
+
+    // gbrain-refresh refuses nonexistent trailing-slash, dot, and .. traversal state/install roots under lab
+    const freshHome = makeTmp('gstack-p9-fresh-home-');
+    const isoRender = makeTmp('gstack-p9-iso-render-');
+    const isoInstall = makeTmp('gstack-p9-iso-install-');
+    for (const [badSr, badInst] of [
+      [path.join(freshHome, '.gstack') + '/', isoInstall],
+      [path.join(freshHome, '.gstack', '.'), isoInstall],
+      [path.join(freshHome, 'missing', '..', '.gstack'), isoInstall],
+      [path.join(freshHome, '.gstack', 'sub'), isoInstall],
+      [labSr, path.join(freshHome, '.claude', '.', 'skills')],
+      [labSr, path.join(freshHome, '.claude', 'skills', 'gstack')],
+    ]) {
+      const gbRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-config'), 'gbrain-refresh'], {
+        cwd: freshHome,
+        env: { ...process.env, HOME: freshHome, GSTACK_STATE_ROOT: badSr, GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_USER_RENDER_DIR: isoRender, GSTACK_CLAUDE_INSTALL_ROOT: badInst, GSTACK_LAB_ACTIVE: 'exp-p9' },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(gbRes.status, gbRes.stderr).toBe(0);
+      expect(fs.existsSync(path.join(freshHome, '.gstack', 'gbrain-detection.json'))).toBe(false);
+    }
+
+    // Per-install non-symlink Claude root: gbrain-refresh with gbrain absent must NEVER delete the per-install render dir
+    // (or rewrite skill paths back to ~/.claude/skills/gstack); it must re-render plain with --install-root "$INSTALL_DIR".
+    const perHome = makeTmp('gstack-p9-perinst-home-');
+    const perSr = makeTmp('gstack-p9-perinst-sr-');
+    const perSkills = makeTmp('gstack-p9-perinst-skills-');
+    const perClone = path.join(perSkills, 'gstack');
+    fs.mkdirSync(path.join(perClone, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(perClone, 'VERSION'), '1.0.0\n', 'utf8');
+    const fakeGenBin = path.join(perHome, 'fake-bin');
+    fs.mkdirSync(fakeGenBin, { recursive: true });
+    const genLog = path.join(perHome, 'bun-args.log');
+    const fakeBunScript = [
+      '#!/usr/bin/env bash',
+      'printf "%s\\n" "$@" >> ' + JSON.stringify(genLog),
+      'OUT=""',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = "--out-dir" ]; then OUT="$2"; shift 2; continue; fi',
+      '  shift',
+      'done',
+      '[ -n "$OUT" ] && mkdir -p "$OUT/qa" && printf -- "---\\nname: qa\\n---\\nBody\\n" > "$OUT/qa/SKILL.md"',
+      'exit 0',
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(fakeGenBin, 'bun'), fakeBunScript, { mode: 0o755 });
+    fs.writeFileSync(path.join(perClone, 'package.json'), '{"name":"gstack"}\n', 'utf8');
+    for (const f of ['gstack-patch-names', 'gstack-skill-name.sh', 'gstack-config', 'gstack-state-root.sh', 'gstack-lab-env.sh', 'gstack-claude-root.sh', 'gstack-install-registry.sh', 'gstack-render-claude.sh', 'gstack-lock.sh', 'gstack-relink']) {
+      fs.symlinkSync(path.resolve(__dirname, '..', 'bin', f), path.join(perClone, 'bin', f));
+    }
+    const detectScript = '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"gbrain_on_path":false,"gbrain_local_status":"no-cli"}\'\n';
+    fs.writeFileSync(path.join(perClone, 'bin', 'gstack-gbrain-detect'), detectScript, { mode: 0o755 });
+    const renderDirOut = spawnSync('bash', ['-c', '. ' + JSON.stringify(path.resolve(__dirname, '..', 'bin', 'gstack-install-registry.sh')) + ' && GSTACK_STATE_ROOT=' + JSON.stringify(perSr) + ' gstack_install_render_dir claude ' + JSON.stringify(perClone)], { encoding: 'utf8' });
+    const perRenderDir = renderDirOut.stdout.trim();
+    fs.mkdirSync(perRenderDir, { recursive: true });
+    fs.writeFileSync(path.join(perRenderDir, 'preexisting.txt'), 'kept\n', 'utf8');
+    const perGb = spawnSync('bash', [path.join(perClone, 'bin', 'gstack-config'), 'gbrain-refresh'], {
+      cwd: perHome,
+      env: {
+        ...process.env,
+        PATH: fakeGenBin + ':' + (process.env.PATH ?? ''),
+        HOME: perHome,
+        GSTACK_STATE_ROOT: perSr,
+        GSTACK_HOME: '',
+        GSTACK_STATE_DIR: '',
+        GSTACK_USER_RENDER_DIR: '',
+        GSTACK_CLAUDE_INSTALL_ROOT: perSkills,
+        GSTACK_LAB_ACTIVE: 'exp-p9',
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(perGb.status, perGb.stderr).toBe(0);
+    expect(fs.existsSync(perRenderDir)).toBe(true);
+    expect(fs.existsSync(path.join(perRenderDir, 'qa', 'SKILL.md'))).toBe(true);
+    const bunArgsLogged = fs.readFileSync(genLog, 'utf8');
+    expect(bunArgsLogged).toContain('--install-root');
+    expect(bunArgsLogged).toContain(perClone);
+
+    // 4. bin/gstack-relink refuses global $HOME/.claude/skills under lab AND keeps $INSTALL_DIR tracked SKILL.md untouched under per-install/lab
+    const relinkHome = makeTmp('gstack-p9-relink-home-');
+    const fakeGlobal = path.join(relinkHome, '.claude', 'skills', 'gstack');
+    fs.mkdirSync(fakeGlobal, { recursive: true });
+    const relinkRefused = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-relink')], {
+      cwd: relinkHome,
+      env: { ...process.env, HOME: relinkHome, GSTACK_STATE_ROOT: labSr, GSTACK_INSTALL_DIR: fakeGlobal, GSTACK_LAB_ACTIVE: 'exp-p9' },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(relinkRefused.status).toBe(1);
+    expect(relinkRefused.stderr).toContain('refusing to relink global');
+
+    // Clean checkout guard in gstack-relink under GSTACK_USER_RENDER_PER_INSTALL=1
+    const srcRoot = makeTmp('gstack-p9-relink-src-');
+    const labSkills = makeTmp('gstack-p9-relink-skills-');
+    const labRender = path.join(labSr, 'render', 'per-install');
+    fs.mkdirSync(path.join(srcRoot, 'qa'), { recursive: true });
+    fs.mkdirSync(path.join(srcRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(labRender, 'qa'), { recursive: true });
+    const origSkill = '---\nname: qa\ndescription: test\n---\nBody\n';
+    fs.writeFileSync(path.join(srcRoot, 'qa', 'SKILL.md'), origSkill, 'utf8');
+    fs.writeFileSync(path.join(labRender, 'qa', 'SKILL.md'), origSkill, 'utf8');
+    fs.symlinkSync(path.resolve(__dirname, '..', 'bin', 'gstack-patch-names'), path.join(srcRoot, 'bin', 'gstack-patch-names'));
+    fs.symlinkSync(path.resolve(__dirname, '..', 'bin', 'gstack-skill-name.sh'), path.join(srcRoot, 'bin', 'gstack-skill-name.sh'));
+    fs.symlinkSync(srcRoot, path.join(labSkills, 'gstack'));
+    fs.writeFileSync(path.join(labSr, 'config.yaml'), 'skill_prefix: true\n', 'utf8');
+    const relinkIso = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-relink')], {
+      cwd: relinkHome,
+      env: {
+        ...process.env,
+        HOME: relinkHome,
+        GSTACK_STATE_ROOT: labSr,
+        GSTACK_CLAUDE_INSTALL_ROOT: labSkills,
+        GSTACK_USER_RENDER_DIR: labRender,
+        GSTACK_USER_RENDER_PER_INSTALL: '1',
+        GSTACK_LAB_ACTIVE: 'exp-p9',
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(relinkIso.status, relinkIso.stderr).toBe(0);
+    // Tracked source checkout MUST stay untouched (name: qa), while render dir gets patched (name: gstack-qa)
+    expect(fs.readFileSync(path.join(srcRoot, 'qa', 'SKILL.md'), 'utf8')).toBe(origSkill);
+    expect(fs.readFileSync(path.join(labRender, 'qa', 'SKILL.md'), 'utf8')).toContain('name: gstack-qa');
+
+    // 5. setup --lab-mode rejects nested/overlapping containment paths ($HOME/.claude/skills/gstack, $HOME/.gstack/sub, $HOME/.codex/sub)
+    const setupHome = makeTmp('gstack-p9-setup-home-');
+    const setupCases: Array<{ args: string[]; env: Record<string, string>; expectErr: RegExp }> = [
+      {
+        args: ['--lab-mode', '--host', 'claude', '--claude-install-root', path.join(setupHome, '.claude', 'skills', 'gstack')],
+        env: { GSTACK_STATE_ROOT: labSr },
+        expectErr: /--claude-install-root/,
+      },
+      {
+        args: ['--lab-mode', '--host', 'claude', '--claude-install-root', path.join(setupHome, 'lab-skills')],
+        env: { GSTACK_STATE_ROOT: path.join(setupHome, '.gstack', 'sub') },
+        expectErr: /GSTACK_STATE_ROOT/,
+      },
+      {
+        args: ['--lab-mode', '--host', 'claude', '--claude-install-root', path.join(setupHome, 'lab-skills')],
+        env: { GSTACK_STATE_ROOT: labSr, GSTACK_USER_RENDER_DIR: path.join(setupHome, '.gstack', 'render') },
+        expectErr: /GSTACK_USER_RENDER_DIR/,
+      },
+      {
+        args: ['--lab-mode', '--host', 'codex'],
+        env: { GSTACK_STATE_ROOT: labSr, CODEX_HOME: path.join(setupHome, '.codex', 'sub') },
+        expectErr: /CODEX_HOME/,
+      },
+    ];
+    for (const c of setupCases) {
+      const r = spawnSync('bash', [path.resolve(__dirname, '..', 'setup'), ...c.args], {
+        cwd: path.resolve(__dirname, '..'),
+        env: { ...process.env, HOME: setupHome, GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_CLAUDE_INSTALL_ROOT: '', CODEX_HOME: '', GSTACK_USER_RENDER_DIR: '', ...c.env },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(c.expectErr);
+    }
+
+    // 6. gstack-ship-receipt carry fails fast in lab without mutating pregate mirror, and mirrorPregateFile skips in lab
+    const treeHash = 'abcdef0123456789abcdef0123456789abcdef01';
+    expect(mirrorPregateFile(treeHash, '{"ok":true}\n', labEnv)).toBe(false);
+    expect(fs.existsSync(pregateMirrorPath(treeHash, labEnv))).toBe(false);
+    const carryLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'carry', '--pr', '99', '--allow-repo-commands'], {
+      cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(carryLab.status).toBe(3);
+    expect(carryLab.stderr).toContain('LAB_PR_MUTATION_REFUSED');
+
+    // 7. Approvals: stable refuses lab rows in recordGateDisposition & appendRows; refused mirror reports 'unavailable'; importAutoplan passes env
+    const stableLoc = locate({ cwd: repo, env: stableEnv });
+    expect('code' in stableLoc).toBe(false);
+    if (!('code' in stableLoc)) {
+      const labRow = buildRow({ ask: 'lab ask', words: 'lab words', by: 'tester', scope: 'lab', pending: 'none', outcome: 'approved', date: '2026-12-16', source: 'lab-test' }, 'feat/p9-guard', new Date('2026-12-16T00:00:00Z'), undefined, labEnv);
+      expect('code' in labRow).toBe(false);
+      if (!('code' in labRow)) {
+        const appRes = appendRows(stableLoc, [labRow], stableEnv);
+        expect('code' in appRes).toBe(true);
+      }
+      const gateFields = gateDispositionRow('app.ts::f-1', 'ci', head, 'ok');
+      const labDisp = buildRow({ ...gateFields, words: 'approved', by: 'tester', source: 'gate' }, 'feat/p9-guard', new Date('2026-12-16T00:00:00Z'), undefined, labEnv);
+      expect('code' in labDisp).toBe(false);
+      if (!('code' in labDisp)) {
+        const gdRes = recordGateDisposition(repo, stableLoc, labDisp, stableEnv);
+        expect('code' in gdRes).toBe(true);
+      }
+      // Ephemeral session with mirror_refused and no files reports 'unavailable' (not 'empty')
+      const refusedLoc = {
+        ...stableLoc,
+        file: path.join(makeTmp('gstack-p9-missing-'), 'missing.jsonl'),
+        mirror: undefined,
+        mirror_refused: 'test refusal',
+        read_also: [path.join(stableSr, 'approvals', 'slug', 'missing.jsonl')],
+        ephemeral: true,
+      };
+      expect(readRecord(refusedLoc).state).toBe('unavailable');
+    }
+    // importAutoplan passes env so lab env produces a distinct lab-salted row id
+    const apDir = makeTmp('gstack-p9-ap-');
+    fs.writeFileSync(path.join(apDir, 'plan.md'), '# Test Plan\n', 'utf8');
+    fs.writeFileSync(
+      path.join(apDir, 'decisions.jsonl'),
+      JSON.stringify({ gate_rev: 1, title: 'Ship it', status: 'answered', answer: 'approve', answer_words: 'do it', answerer: 'human', answered_at: '2026-12-16T00:00:00Z' }) + '\n',
+      'utf8',
+    );
+    const apStable = importAutoplan(apDir, 'feat/p9-guard', 'tester', stableEnv);
+    const apLab = importAutoplan(apDir, 'feat/p9-guard', 'tester', labEnv);
+    expect(Array.isArray(apStable) && Array.isArray(apLab)).toBe(true);
+    if (Array.isArray(apStable) && Array.isArray(apLab)) {
+      expect(apStable[0]!.id).not.toBe(apLab[0]!.id);
+      expect(isLabOriginatedRecord(apLab[0]!)).toBe(true);
+      expect(isLabOriginatedRecord(apStable[0]!)).toBe(false);
+    }
   });
 });

@@ -534,7 +534,7 @@ export function recordBlock(l: Ledger): string {
   const t = tally(l);
   const open = l.handoffs.filter(h => !h.reconciled_at).map(h => h.sha).join(',') || 'none';
   const credits = creditsUsed(l);
-  return `run=${l.run} ledger=${l.file} role=${l.role} cap=${l.cap ?? 'none'} tail=${l.tail} unit=${l.meter.contract.unit} meter=${l.meter.contract.meter} epoch=${l.meter.epoch} baseline=${l.meter.baseline} used=${t.used}${credits === null ? '' : ` credits=${credits}`} reserved=${t.reserved} unknown=${t.unknown} stop=${l.stopped?.reason ?? 'none'} handoff=${open}${l.mode === 'observe' ? ' mode=observe' : ''}${l.meter_scope === 'tree' ? ' meter_scope=tree' : ''}`;
+  return `run=${l.run} ledger=${l.file} role=${l.role} channel=${isLabOriginatedRecord(l) ? 'lab' : 'stable'} cap=${l.cap ?? 'none'} tail=${l.tail} unit=${l.meter.contract.unit} meter=${l.meter.contract.meter} epoch=${l.meter.epoch} baseline=${l.meter.baseline} used=${t.used}${credits === null ? '' : ` credits=${credits}`} reserved=${t.reserved} unknown=${t.unknown} stop=${l.stopped?.reason ?? 'none'} handoff=${open}${l.mode === 'observe' ? ' mode=observe' : ''}${l.meter_scope === 'tree' ? ' meter_scope=tree' : ''}`;
 }
 
 /** The record's fenced gstack-budget block: written by the bin, never by the agent. */
@@ -674,7 +674,8 @@ export function unreservedDispatches(l: Ledger, env: NodeJS.ProcessEnv = process
   for (const line of lines) {
     let row: any;
     try { row = JSON.parse(line); } catch { continue; }
-    if (!isAuthoritativeForChannel(row, env)) continue;
+    void env;
+    if (isLabOriginatedRecord(row) !== isLabOriginatedRecord(l)) continue;
     const step = DIFF_REVIEW_STEP[row?.skill];
     const started = row?.review_binding?.started_at ?? row?.timestamp;
     if (!step || typeof started !== 'string' || Date.parse(started) < Date.parse(l.created_at)) continue;
@@ -711,16 +712,23 @@ export function mirrorRun(l: Ledger, env: NodeJS.ProcessEnv): void {
 
 /** Restore a run's ledger and record from its checkpoint when the original paths are gone. */
 export function restoreRun(run: string, env: NodeJS.ProcessEnv): { ledger: string; record: string | null; from: string } | undefined {
+  // Lab sessions never mirror to or restore from shared Capy Drive checkpoints (keeps stable ledgers immutable).
+  if (isLabSession(env)) return undefined;
   const dir = checkpointDir(env);
   if (!dir) return undefined;
   const from = path.join(dir, run);
   let binding: any;
   try { binding = JSON.parse(fs.readFileSync(path.join(from, 'binding.json'), 'utf8')); } catch { return undefined; }
   const ledgerText = fs.readFileSync(path.join(from, 'budget.json'));
-  if (binding.run !== run || sha256(ledgerText) !== binding.ledger_sha256 || JSON.parse(ledgerText.toString()).run !== run) {
+  let parsedLedger: any;
+  try { parsedLedger = JSON.parse(ledgerText.toString()); } catch { parsedLedger = undefined; }
+  if (binding.run !== run || sha256(ledgerText) !== binding.ledger_sha256 || parsedLedger?.run !== run) {
     throw budgetError('BUDGET_LEDGER_INVALID', `checkpoint ${from} is not bound to run ${run} (identity or sha256 mismatch)`);
   }
-  writePrivate(binding.ledger, ledgerText.toString());
+  if (isLabOriginatedRecord(parsedLedger) !== isLabSession(env)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget checkpoint restore for run ${run} (checkpoint belongs to ${isLabOriginatedRecord(parsedLedger) ? 'lab' : 'stable'} channel)`);
+  }
+  if (!fs.existsSync(binding.ledger)) writePrivate(binding.ledger, ledgerText.toString());
   if (binding.record && binding.record_sha256) {
     const recordText = fs.readFileSync(path.join(from, 'record.md'));
     if (sha256(recordText) !== binding.record_sha256) throw budgetError('BUDGET_LEDGER_INVALID', `checkpoint record ${from}/record.md sha256 mismatch`);

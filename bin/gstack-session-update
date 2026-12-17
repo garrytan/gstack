@@ -55,10 +55,10 @@ elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
 fi
 if [ -z "${GSTACK_DIR:-}" ]; then
   if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
-    [ -r "$_SU_BIN_DIR/gstack-claude-root.sh" ] || exit 0
-    . "$_SU_BIN_DIR/gstack-claude-root.sh" 2>/dev/null || exit 0
-    GSTACK_DIR="$(gstack_canonical_claude_root 2>/dev/null)" || exit 0
-    [ -n "$GSTACK_DIR" ] || exit 0
+    [ -r "$_SU_BIN_DIR/gstack-claude-root.sh" ] || exit 0  # best-effort: must never block a session start
+    . "$_SU_BIN_DIR/gstack-claude-root.sh" 2>/dev/null || exit 0  # best-effort: must never block a session start
+    GSTACK_DIR="$(gstack_canonical_claude_root 2>/dev/null)" || exit 0  # best-effort: must never block a session start
+    [ -n "$GSTACK_DIR" ] || exit 0  # best-effort: must never block a session start
   else
     GSTACK_DIR="$HOME/.claude/skills/gstack"
   fi

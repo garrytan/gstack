@@ -246,7 +246,10 @@ function main(argv: string[]): number {
   }
   if (cmd === 'render' || cmd === 'list') {
     const read = readRecord(loc);
-    if (read.restored) process.stderr.write(`gstack-approvals: read the Drive mirror ${loc.mirror} (no local copy on this machine; gstack-approvals sync restores it)\n`);
+    if (read.restored) {
+      const mirrorPath = loc.mirror ?? (loc.read_also ?? []).find(p => fs.existsSync(p)) ?? 'mirror';
+      process.stderr.write(`gstack-approvals: read the Drive mirror ${mirrorPath} (no local copy on this machine; gstack-approvals sync restores it)\n`);
+    }
     if (cmd === 'list' && json) process.stdout.write(JSON.stringify({ branch: loc.branch, state: read.state, rows: read.rows }) + '\n');
     else if (cmd === 'list') for (const r of read.rows) process.stdout.write(`${r.date} ${r.id} ${r.outcome} ${JSON.stringify(r.ask)} words=${JSON.stringify(r.words)} by=${JSON.stringify(r.by)}\n`);
     else {

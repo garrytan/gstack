@@ -371,6 +371,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     return rec;
   }
 
+  class CrossChannelTokenError extends Error {}
   let start;
   if (/^[0-9a-f-]{36}$/.test(token)) {
     const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
@@ -387,14 +388,14 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
       }
       if (isLabOriginatedRecord(parsed) !== isLabSession(env)) {
         // Cross-channel start token: never bind, unlink, or append a polluted row across channels.
-        throw Object.assign(new Error(`gstack-review-log: refusing cross-channel review start token ${token}`), { code: 'CROSS_CHANNEL_TOKEN' });
+        throw new CrossChannelTokenError(`gstack-review-log: refusing cross-channel review start token ${token}`);
       } else {
         unlinkSync(file);
         if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
             parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
       }
     } catch (error: any) {
-      if (error instanceof ReviewLogError || error?.code === 'CROSS_CHANNEL_TOKEN') throw error;
+      if (error instanceof ReviewLogError || error instanceof CrossChannelTokenError) throw error;
       if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
     }
   }

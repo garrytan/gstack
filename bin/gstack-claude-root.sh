@@ -39,16 +39,16 @@ gstack_validate_claude_install_root() {
     echo "gstack: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT contains control characters" >&2
     return 1
   fi
-  norm="$raw"
-  while :; do
-    if [ "${norm%/}" != "$norm" ]; then
-      norm="${norm%/}"
-    elif [ "${norm%/.}" != "$norm" ]; then
-      norm="${norm%/.}"
-    else
-      break
-    fi
+  norm=""
+  local _old_ifs="$IFS" _seg
+  IFS='/'
+  for _seg in $raw; do
+    case "$_seg" in
+      ''|'.') continue ;;
+      *) norm="${norm}/${_seg}" ;;
+    esac
   done
+  IFS="$_old_ifs"
   if [ -z "$norm" ]; then
     echo "gstack: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must not be filesystem root '/': $raw" >&2
     return 1

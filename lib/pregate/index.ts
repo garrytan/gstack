@@ -13,6 +13,7 @@
 import { spawnSync } from '../spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import { isLabSession } from '../lab-provenance';
 import * as path from 'node:path';
 import { ARTIFACT_SCHEMAS, checkSchema, type PregateException, type PregateFile, type PregateReceiptSubstitution, type PregateRemote, type ValidationError } from '../headless-artifacts';
 import { wtreeFingerprint, type WtreeResult } from '../script-invocation';
@@ -195,6 +196,7 @@ export function mirrorGap(file: PregateFile, base: string): string | null {
 
 /** Best-effort atomic publish of a pregate JSON payload to the shared by-tree mirror; returns true when published. */
 export function mirrorPregateFile(tree: string, json: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isLabSession(env)) return false;
   if (!/^[0-9a-f]{12,128}$/.test(tree)) return false;
   try {
     const mirror = pregateMirrorPath(tree, env);

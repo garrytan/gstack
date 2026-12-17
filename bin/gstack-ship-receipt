@@ -1220,6 +1220,10 @@ function cmdCarry(rest: string[], json: boolean): number {
   const pr = flag(rest, '--pr');
   if (pr !== undefined && !/^[1-9]\d*$/.test(pr)) { process.stderr.write(`gstack-ship-receipt carry: --pr must be a PR number, got ${JSON.stringify(pr.slice(0, 40))}\n`); return EXIT.usage; }
   if ((pr === undefined) === (bodyFile === undefined)) { process.stderr.write(`gstack-ship-receipt carry: pass --pr <n> or --body <file>, not both\n${HELP}\n`); return EXIT.usage; }
+  if (!bodyFile && !rest.includes('--dry-run') && isLabSession(process.env)) {
+    process.stderr.write('gstack-ship-receipt carry: LAB_PR_MUTATION_REFUSED: refusing to mutate a shared GitHub PR body from an experimental lab session; use --body <file> or --dry-run locally, or roll back to stable gstack before publishing\n');
+    return EXIT.refused;
+  }
   const repoRoot = git(['rev-parse', '--show-toplevel']);
   if (!repoRoot) { process.stderr.write('gstack-ship-receipt carry: run it inside the git checkout whose head carries the receipt\n'); return EXIT.usage; }
   if (rest.includes('--recheck')) { process.stderr.write('gstack-ship-receipt carry: --recheck is gone: a scoped re-check is advice only and never carries a receipt (GST-2673); run /gstack-ship on HEAD for the merge head\'s full review (docs/review-policy.md#rounds-per-pull-request)\n'); return EXIT.refused; }

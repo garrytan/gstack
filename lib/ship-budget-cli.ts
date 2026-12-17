@@ -297,6 +297,14 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     return { file, child: file !== named ? named : undefined };
   };
   let child: string | undefined;
+  const existingBlock = parseRecordBlock(record);
+  if (existingBlock) {
+    const blockChannel = existingBlock.channel ?? 'stable';
+    const blockIsLab = blockChannel === 'lab';
+    if ((blockChannel !== 'lab' && blockChannel !== 'stable') || blockIsLab !== isLabSession(ctx.env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget start against --record ${record} (record block belongs to channel ${blockChannel}; use a separate --record for ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+    }
+  }
   const begin = (prior: Ledger | undefined): Outcome => {
     if (prior && isLabOriginatedRecord(prior) !== isLabSession(ctx.env)) {
       throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget start against --record ${record} (existing run ${prior.run} belongs to channel ${isLabOriginatedRecord(prior) ? 'lab' : 'stable'}; use a separate --record for ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
@@ -599,9 +607,16 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
   let file: string;
   const record = str(o, 'record');
   const block = record ? parseRecordBlock(record) : undefined;
+  if (block) {
+    const blockChannel = block.channel ?? 'stable';
+    const blockIsLab = blockChannel === 'lab';
+    if ((blockChannel !== 'lab' && blockChannel !== 'stable') || blockIsLab !== isLabSession(ctx.env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget resume against --record ${record} (record block belongs to channel ${blockChannel}; current session is ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+    }
+  }
   const run = str(o, 'run') ?? block?.run;
   file = block?.ledger ?? ledgerFileFor({ run }, ctx.env);
-  if (!fs.existsSync(file) && run) {
+  if (!fs.existsSync(file) && run && !isLabSession(ctx.env)) {
     const restored = restoreRun(run, ctx.env);
     if (restored) { file = restored.ledger; lines.push(`RESTORED: ledger=${restored.ledger} record=${restored.record ?? 'none'} from=${restored.from}`); }
   }
@@ -677,6 +692,31 @@ function supersedeSuccessor(l: Ledger, env: NodeJS.ProcessEnv): string[] {
 function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Opts): void {
   const b = record ? parseRecordBlock(record) : undefined;
   if (!b?.run || !b.meter || !(b.meter in METER_CONTRACTS)) throw budgetError('BUDGET_LEDGER_INVALID', `${record ?? '--record'}: no usable gstack-budget block to rebuild from`);
+  const blockChannel = b.channel ?? 'stable';
+  if ((blockChannel !== 'lab' && blockChannel !== 'stable') || (blockChannel === 'lab') !== isLabSession(ctx.env)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel --rebuild-from-record on ${record ?? file} (record channel=${blockChannel}, session=${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+  }
+  if (isLabSession(ctx.env)) {
+    const canonExisting = (p: string): string => {
+      const abs = path.resolve(p);
+      const tail: string[] = [];
+      let cur = abs;
+      while (!fs.existsSync(cur)) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+      }
+      try { cur = fs.realpathSync(cur); } catch {}
+      return path.join(cur, ...tail);
+    };
+    const rootCanon = canonExisting(resolveStateRoot(ctx.env));
+    const fileCanon = canonExisting(file);
+    const rel = path.relative(rootCanon, fileCanon);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing lab --rebuild-from-record writing outside isolated GSTACK_STATE_ROOT (${file} not under ${rootCanon})`);
+    }
+  }
   const meter = b.meter as MeterKind;
   const reading = tokensOpt(o, 'reading');
   if (meter === 'capy' && reading === undefined) throw budgetError('BUDGET_READING_MISSING', 'resume --rebuild-from-record on meter=capy');

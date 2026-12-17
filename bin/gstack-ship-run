@@ -53,8 +53,13 @@ function main(argv: string[]): number {
       : { ...process.env, GSTACK_LAB_ACTIVE: '' };
     const otherRead = readRunRecord(cwd, undefined, otherEnv);
     const otherOpen = openRun(otherRead);
+    const otherNext = otherOpen
+      ? (otherChannel === 'lab'
+        ? otherOpen.detail.replace(/gstack-ship-run abandon /, 'gstack-ship-run abandon --channel lab ')
+        : 'switch back to stable (unset GSTACK_LAB_ACTIVE) to finish or abandon the stable /ship run')
+      : '';
     const otherSuffix = otherOpen && otherOpen.state !== 'stopped'
-      ? `OTHER_CHANNEL_RUN: channel=${otherChannel} run=${otherOpen.run} state=${otherOpen.state} file=${otherRead.file}\nNEXT_OTHER: ${otherOpen.detail.replace(/gstack-ship-run abandon /, `gstack-ship-run abandon --channel ${otherChannel} `)}\n`
+      ? `OTHER_CHANNEL_RUN: channel=${otherChannel} run=${otherOpen.run} state=${otherOpen.state} file=${otherRead.file}\nNEXT_OTHER: ${otherNext}\n`
       : '';
     if (read.kind === 'none') { process.stdout.write(`RUN_STATE: none (no /ship run record on this checkout)\n${otherSuffix}`); return EXIT.ok; }
     if (read.kind === 'unreadable') {
@@ -85,6 +90,10 @@ function main(argv: string[]): number {
   if (channelArg !== undefined && channelArg !== 'lab' && channelArg !== 'stable') {
     process.stderr.write('gstack-ship-run abandon: --channel must be lab or stable\n');
     return EXIT.usage;
+  }
+  if (isLabSession(process.env) && channelArg === 'stable') {
+    process.stderr.write(resultLineWithDocs('gstack-ship-run abandon', 'SHIP_RUN_ABANDON_REFUSED', 'refusing --channel stable from inside a lab session (GSTACK_LAB_ACTIVE is set); switch back to stable to abandon a stable /ship run; nothing changed') + '\n');
+    return EXIT.refused;
   }
   const targetEnv: NodeJS.ProcessEnv = channelArg === 'lab'
     ? { ...process.env, GSTACK_LAB_ACTIVE: 'lab' }

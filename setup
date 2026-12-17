@@ -1112,6 +1112,16 @@ _gstack_same_path() {
   b="$(_gstack_canon_path "$2")"
   [ "$a" = "$b" ]
 }
+_gstack_paths_overlap() {
+  local a b
+  a="$(_gstack_canon_path "$1")"
+  b="$(_gstack_canon_path "$2")"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  if [ "$a" = "$b" ]; then return 0; fi
+  case "$a" in "$b"/*) return 0 ;; esac
+  case "$b" in "$a"/*) return 0 ;; esac
+  return 1
+}
 if [ -n "$CLAUDE_INSTALL_ROOT_ARG" ]; then
   . "$SOURCE_GSTACK_DIR/bin/gstack-claude-root.sh" || exit 1
   _validated_claude_root="$(gstack_validate_claude_install_root "$CLAUDE_INSTALL_ROOT_ARG")" || exit 1
@@ -1153,9 +1163,20 @@ if [ "$LAB_MODE" -eq 1 ]; then
     esac
   fi
   _lab_default_sr="${HOME}/.gstack"
-  if _gstack_same_path "$GSTACK_STATE_ROOT" "$_lab_default_sr"; then
-    echo "gstack setup: --lab-mode requires an isolated GSTACK_STATE_ROOT (not $_lab_default_sr) so stable tool metadata is never overwritten." >&2
+  if _gstack_paths_overlap "$GSTACK_STATE_ROOT" "$_lab_default_sr"; then
+    echo "gstack setup: --lab-mode requires an isolated GSTACK_STATE_ROOT (not overlapping $_lab_default_sr) so stable tool metadata is never overwritten." >&2
     exit 1
+  fi
+  if [ -n "${GSTACK_USER_RENDER_DIR:-}" ]; then
+    case "/$GSTACK_USER_RENDER_DIR/" in
+      */../*)
+        echo "gstack setup: --lab-mode requires GSTACK_USER_RENDER_DIR without '..' segments: $GSTACK_USER_RENDER_DIR" >&2
+        exit 1 ;;
+    esac
+    if _gstack_paths_overlap "$GSTACK_USER_RENDER_DIR" "$_lab_default_sr"; then
+      echo "gstack setup: --lab-mode requires GSTACK_USER_RENDER_DIR outside $_lab_default_sr: $GSTACK_USER_RENDER_DIR" >&2
+      exit 1
+    fi
   fi
   export GSTACK_LAB_SETUP=1
   HARNESS_AUTO=0
@@ -2569,12 +2590,12 @@ elif [ "$HOST" = "openclaw" ] || [ "$HOST" = "hermes" ]; then
 fi
 if [ "$LAB_MODE" -eq 1 ]; then
   _lab_has_isolated_claude=0
-  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && ! _gstack_same_path "$GSTACK_CLAUDE_INSTALL_ROOT" "$HOME/.claude/skills"; then
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && ! _gstack_paths_overlap "$GSTACK_CLAUDE_INSTALL_ROOT" "$HOME/.claude/skills"; then
     _lab_has_isolated_claude=1
   fi
   _lab_has_isolated_codex=0
-  if [ -n "${CODEX_HOME:-}" ] && ! _gstack_same_path "$CODEX_HOME" "$HOME/.codex" \
-     && ! _gstack_same_path "$CODEX_SKILLS" "$HOME/.codex/skills"; then
+  if [ -n "${CODEX_HOME:-}" ] && ! _gstack_paths_overlap "$CODEX_HOME" "$HOME/.codex" \
+     && ! _gstack_paths_overlap "$CODEX_SKILLS" "$HOME/.codex/skills"; then
     _lab_has_isolated_codex=1
   fi
   if [ "$HOST" = "auto" ]; then
@@ -4889,10 +4910,14 @@ EOF
         exit 1
       fi
     else
-      # Patch name: fields BEFORE creating symlinks so link_claude_skill_dirs
-      # reads the correct (patched) name: values for symlink naming
-      "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
       _render_claude_install "$INSTALL_GSTACK_DIR" || true
+      # _render_claude_install already patches names inside the render dir; skip mutating tracked
+      # SKILL.md files in the source checkout when serving an out-of-tree per-install render.
+      if [ -z "$_CLAUDE_INSTALL_RENDER" ]; then
+        # Patch name: fields BEFORE creating symlinks so link_claude_skill_dirs
+        # reads the correct (patched) name: values for symlink naming
+        "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
+      fi
     fi
     link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
     link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"

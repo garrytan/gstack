@@ -86,12 +86,17 @@ function shipRunClear(cwd: string, base: string, run: string | undefined, r: Rep
   const otherEnv: NodeJS.ProcessEnv = otherChannel === 'lab'
     ? { ...process.env, GSTACK_LAB_ACTIVE: 'lab' }
     : { ...process.env, GSTACK_LAB_ACTIVE: '' };
-  const otherEnded = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(otherEnv), otherEnv);
-  if (otherEnded) r.add(otherEnded);
+  // Stable may auto-close an already-closed lab run; lab sessions keep stable run records strictly read-only.
+  if (otherChannel === 'lab') {
+    const otherEnded = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(otherEnv), otherEnv);
+    if (otherEnded) r.add(otherEnded);
+  }
   const otherRead = readRunRecord(cwd, undefined, otherEnv);
   const otherOpen = openRun(otherRead);
   if (otherOpen && otherOpen.state !== 'stopped') {
-    const channelHint = otherOpen.detail.replace(/gstack-ship-run abandon /, `gstack-ship-run abandon --channel ${otherChannel} `);
+    const channelHint = otherChannel === 'lab'
+      ? otherOpen.detail.replace(/gstack-ship-run abandon /, 'gstack-ship-run abandon --channel lab ')
+      : 'switch back to stable (unset GSTACK_LAB_ACTIVE) to finish or abandon the stable /ship run';
     r.stop(`/ship run ${otherOpen.run} is open on this checkout in the ${otherChannel} channel (${otherRead.file}; ${channelHint}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
     return false;
   }

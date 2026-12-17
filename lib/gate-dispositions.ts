@@ -130,8 +130,10 @@ export function openShipRunsOn(cwd: string, branch: string, env: Env = process.e
 
 /** Append one disposition row under the lock, refused while any /ship run is open on its branch in any worktree (the check and the append are one step). */
 export function recordGateDisposition(cwd: string, loc: StoreLocation, row: ApprovalRow, env: Env = process.env): ReturnType<typeof appendRows> {
-  if (isLabSession(env) && !isLabOriginatedRecord(row)) {
-    return { code: 'APPROVAL_RECORD_INVALID', message: 'gate disposition row was built without lab provenance while GSTACK_LAB_ACTIVE is set; rebuild with lab env before recording' };
+  if (isLabSession(env) !== isLabOriginatedRecord(row)) {
+    return { code: 'APPROVAL_RECORD_INVALID', message: isLabSession(env)
+      ? 'gate disposition row was built without lab provenance while GSTACK_LAB_ACTIVE is set; rebuild with lab env before recording'
+      : 'refusing to record a lab-originated gate disposition row in a stable session' };
   }
   const signed = { ...row, digest: gateDispositionDigest(row as unknown as Record<string, unknown>) } as ApprovalRow;
   if (!gateDispositions([signed], loc.branch).length) return { code: 'APPROVAL_RECORD_INVALID', message: 'the row would not count as a gate disposition (gstack-approvals dispositions would not list it: a 40-hex --head and one-line fields are required), so it would close nothing; nothing was written' };

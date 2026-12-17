@@ -212,7 +212,7 @@ export function readRecord(loc: StoreLocation): ReadResult {
     byId.set(r.id, r);
   }
   const rows = [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
-  const hasReadAlsoBacking = (loc.read_also?.length ?? 0) > 0;
+  const hasReadAlsoBacking = !loc.mirror_refused && (loc.read_also ?? []).some(p => fs.existsSync(path.dirname(path.dirname(p))));
   const known = fs.existsSync(loc.file)
     || (loc.mirror !== undefined && fs.existsSync(loc.mirror))
     || (loc.read_also ?? []).some(p => fs.existsSync(p));
@@ -326,6 +326,9 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
     }
   }
   const inLab = isLabSession(env);
+  if (!inLab && rows.some(r => isLabOriginatedRecord(r))) {
+    return { code: 'APPROVAL_RECORD_INVALID', message: 'refusing to append a lab-originated approval row in a stable session' };
+  }
   const have = new Set(readRecord(loc).rows.filter(r => inLab || !isLabOriginatedRecord(r)).map(r => r.id));
   const prov = stampToolProvenance(env);
   const fresh = rows.filter(r => !have.has(r.id)).map(r => {
@@ -337,9 +340,10 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
     fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
     for (const r of fresh) fs.appendFileSync(loc.file, JSON.stringify(r) + '\n', { encoding: 'utf8', mode: 0o600 });
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` }; }
-  // Never mirror lab-originated rows into shared Capy Drive (nor let lab sessions write shared Drive mirrors).
+  // Never mirror lab-originated rows into shared Capy Drive or outside the isolated lab state root.
+  const canMirrorInLab = !inLab || (loc.mirror !== undefined && !isSharedDriveMirror(loc) && contained(resolvedTarget(resolveStateRoot(env)), resolvedTarget(loc.mirror)));
   const allRows = readRecord(loc).rows;
-  const mirrorError = inLab && (!loc.mirror || isSharedDriveMirror(loc))
+  const mirrorError = !canMirrorInLab
     ? undefined
     : writeMirror(loc, inLab ? allRows : allRows.filter(r => !isLabOriginatedRecord(r)));
   return { added: fresh, skipped: rows.length - fresh.length, ...(mirrorError ? { mirrorError } : {}) };
@@ -357,7 +361,8 @@ export function syncRecord(loc: StoreLocation, env: Env = process.env): { rows: 
     fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, loc.file);
   } catch (e: any) { return { rows: rows.length, error: { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` } }; }
-  const error = inLab && (!loc.mirror || isSharedDriveMirror(loc))
+  const canMirrorInLab = !inLab || (loc.mirror !== undefined && !isSharedDriveMirror(loc) && contained(resolvedTarget(resolveStateRoot(env)), resolvedTarget(loc.mirror)));
+  const error = !canMirrorInLab
     ? undefined
     : writeMirror(loc, inLab ? rows : rows.filter(r => !isLabOriginatedRecord(r)));
   return { rows: rows.length, ...(error ? { error } : {}) };
@@ -500,7 +505,7 @@ export function autoplanRunId(runDir: string, run: Record<string, any>, rows: re
  * a whole gate carried forward (lib/autoplan-carry.ts) gets its own row naming the revision its words came from. Ids are stable,
  * so a rerun (or a retry after an interrupted import) adds nothing twice.
  */
-export function importAutoplan(runDir: string, branch: string, by?: string): ApprovalRow[] | RecordError {
+export function importAutoplan(runDir: string, branch: string, by?: string, env: Env = process.env): ApprovalRow[] | RecordError {
   const file = path.join(runDir, 'decisions.jsonl');
   if (!fs.existsSync(file)) return { code: 'BRIEF_INPUT_MISSING', message: `decisions.jsonl not in ${runDir}` };
   const rows: DecisionLike[] = [];
@@ -555,7 +560,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string): App
       outcome,
       date: first.answered_at!.slice(0, 10),
       source: `autoplan:${runId}@gate_rev=${rev}`,
-    }, branch, new Date(first.answered_at!), { id: runId, at: { ask: askHead.length, source: 'autoplan:'.length } });
+    }, branch, new Date(first.answered_at!), { id: runId, at: { ask: askHead.length, source: 'autoplan:'.length } }, env);
     if ('code' in built) return built;
     out.push(first.words_by ? { ...built, words_by: first.words_by } : built);
   }
