@@ -3082,4 +3082,109 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(disConflict[0].recommended).toBe('b');
     expect(disConflict[0].options.find((o: any) => o.key === 'b')!.changes_plan).toBe(true);
   }, 30_000);
+
+  test('preflight-aborted priced run upgrades fitReservation against --spend-cap on unpriced --seat2-model or --runner codex-cli retry', async () => {
+    // 1a. Priced --seat2-model aborts on native preflight (estimate_usd > 0), then retries with unpriced --seat2-model
+    const dS2 = mk('rt-priced-to-unpriced-s2');
+    const pS2 = path.join(dS2, 'plan.md');
+    fs.writeFileSync(pS2, '# Auth migration\n\n## Implementation plan\nDrop legacy sessions table in db/drop.sql and migrate auth tokens.\n\n## Review record\n');
+    const oS2 = path.join(dS2, 'run');
+    const rAbortS2 = autoplan(['run', '--out', oS2, '--plan', pS2, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'api', '--outside-model', 'openai/gpt-5.4', '--seat2-model', 'google/gemini-4-neon'], {
+      cwd: dS2,
+      env: isoEnv({ OPENAI_API_KEY: 'sk-test-openai', GEMINI_API_KEY: 'gm-test-key' }),
+    });
+    expect(rAbortS2.status).toBe(1);
+    const stAbortS2 = readRun(oS2);
+    expect(stAbortS2.status).toBe('interrupted');
+    expect(stAbortS2.phases.eng.seats['seat-2'].attempts[0].estimate_usd).toBeGreaterThan(0);
+
+    // 1b. Priced --runner api aborts on native preflight (outside estimate_usd > 0), then retries with --runner codex-cli
+    const dCodex = mk('rt-priced-to-codex-cli');
+    const pCodex = path.join(dCodex, 'plan.md');
+    fs.writeFileSync(pCodex, '# Auth migration\n\n## Implementation plan\nUpdate billing retry handling in src/billing.ts.\n\n## Review record\n');
+    const oCodex = path.join(dCodex, 'run');
+    const rAbortCodex = autoplan(['run', '--out', oCodex, '--plan', pCodex, '--no-ui', '--kind', 'feature', '--crossfire', '2', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'api', '--outside-model', 'openai/gpt-5.4'], {
+      cwd: dCodex,
+      env: isoEnv({ OPENAI_API_KEY: 'sk-test-openai' }),
+    });
+    expect(rAbortCodex.status).toBe(1);
+    const stAbortCodex = readRun(oCodex);
+    expect(stAbortCodex.status).toBe('interrupted');
+    expect(stAbortCodex.phases.eng.outside.attempts[0].estimate_usd).toBeGreaterThan(0);
+
+    let hits = 0;
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        hits++;
+        return new Response(JSON.stringify({ content: [{ type: 'text', text: 'INPUT: eng 0000\n\nClean.\n' }], usage: { input_tokens: 10, output_tokens: 10 } }), { headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const runAsync = (args: string[], cwd: string, envVars: Record<string, string>) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+        const cp = spawn('bun', [AUTOPLAN, ...args], { cwd, env: envVars });
+        let stdout = '', stderr = '';
+        cp.stdout.on('data', c => { stdout += c; });
+        cp.stderr.on('data', c => { stderr += c; });
+        cp.on('close', status => resolve({ status, stdout, stderr }));
+      });
+    try {
+      const base = 'http://127.0.0.1:' + srv.port;
+      const retryEnv = isoEnv({ ANTHROPIC_API_KEY: 'ak-test', OPENAI_API_KEY: 'ok-test', GEMINI_API_KEY: 'gk-test', ANTHROPIC_BASE_URL: base, OPENAI_BASE_URL: base, GEMINI_BASE_URL: base });
+      const rRetryS2 = await runAsync(['run', '--out', oS2, '--plan', pS2, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'api', '--outside-model', 'openai/gpt-5.4', '--seat2-model', 'google/gemini-unpriced-test-99'], dS2, retryEnv);
+      expect(rRetryS2.status).toBe(3);
+      expect(rRetryS2.stderr).toContain('SPEND_CAP_EXCEEDED');
+      expect(rRetryS2.stderr).toContain('eng seat-2');
+
+      const rRetryCodex = await runAsync(['run', '--out', oCodex, '--plan', pCodex, '--no-ui', '--kind', 'feature', '--crossfire', '2', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'codex-cli', '--outside-model', 'openai/gpt-5.4'], dCodex, retryEnv);
+      expect(rRetryCodex.status).toBe(3);
+      expect(rRetryCodex.stderr).toContain('SPEND_CAP_EXCEEDED');
+      expect(rRetryCodex.stderr).toContain('eng outside');
+      expect(hits).toBe(0);
+    } finally { srv.stop(true); }
+  }, 30_000);
+
+  test('resolveFindingGroup checks live severity spread so Round-2 confirm rounds excluding a settled Low member keep corroborated High findings', async () => {
+    const { emitClusterDisagrees, resolveFindingGroup } = await import('../lib/autoplan-gate-crossfire');
+    const nHigh: any = { id: 'r2n1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'Missing transaction lock', file: 'src/transfer.ts', line: 18, resolution: 'Add row-level lock on account transfer' };
+    const s2Med: any = { id: 'r2s1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Medium', title: 'Missing transaction lock', file: 'src/transfer.ts', line: 18, resolution: 'Wrap account transfer in serializable transaction', evidence: { kind: 'file_line', ref: 'src/transfer.ts:18', verified: true } };
+    const oLowSettled: any = { id: 'r2o1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Low', title: 'Missing transaction lock', file: 'src/transfer.ts', line: 18, resolution: 'Log lock acquisition', settled_by: 'r2-confirm' };
+    // Pre-filter cluster was marked disagree solely from High (1) vs settled Low (3) spread >= 2, with verified Medium as winner.
+    const clPreDisagree: any = {
+      cluster_id: 'cf-r2-settled-low',
+      members: [s2Med, nHigh, oLowSettled],
+      seats: ['native', 'outside', 'seat-2'],
+      families: ['anthropic', 'openai', 'google'],
+      disposition: 'disagree',
+      resolution_basis: 'verified_evidence',
+      winner: s2Med,
+      verified_count: 1,
+      summary: 'disagree pre-filter',
+    };
+    const disOut: any[] = [];
+    emitClusterDisagrees([clPreDisagree], {
+      phase: 'eng',
+      byId: new Map([['r2n1', nHigh], ['r2s1', s2Med], ['r2o1', oLowSettled]]),
+      challenged: new Set(),
+      nextD: () => 'd90',
+      push: (it) => disOut.push(it),
+    });
+    expect(disOut.length).toBe(0);
+
+    const resLive = resolveFindingGroup([nHigh, s2Med], clPreDisagree, [clPreDisagree]);
+    expect(resLive.severity).toBe('High');
+    expect(resLive.evBasis).toContain('src/transfer.ts:18');
+    expect(resLive.fixes).toContain('Wrap account transfer in serializable transaction');
+    expect(resLive.fixes).toContain('Add row-level lock on account transfer');
+
+    // Positive controls: live 2-tier spread (verified Low vs unverified High, or verified Medium vs unverified Critical) still refutes
+    const oLowLive: any = { ...oLowSettled, id: 'r2o2', settled_by: undefined, evidence: { kind: 'file_line', ref: 'src/transfer.ts:18', verified: true } };
+    const clLiveLow: any = { ...clPreDisagree, cluster_id: 'cf-live-low', members: [oLowLive, nHigh], winner: oLowLive };
+    expect(resolveFindingGroup([nHigh, oLowLive], clLiveLow, [clLiveLow]).severity).toBeNull();
+
+    const nCrit: any = { ...nHigh, id: 'r2n2', severity: 'Critical' };
+    const clLiveCrit: any = { ...clPreDisagree, cluster_id: 'cf-live-crit', members: [s2Med, nCrit], winner: s2Med };
+    expect(resolveFindingGroup([nCrit, s2Med], clLiveCrit, [clLiveCrit]).severity).toBeNull();
+  }, 30_000);
 });

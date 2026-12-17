@@ -585,8 +585,8 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       withRunLock(out, () => markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd()));
     }
     for (const { voice, open } of launchable) {
-      const cost = price(voice, open.prompt) ?? (open.estimate_usd <= 0 ? attemptEstimate(state, undefined, process.env).usd : undefined);
-      if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
+      const cost = price(voice, open.prompt) ?? attemptEstimate(state, undefined, process.env).usd;
+      withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
     }
     const runOne = async ({ voice, open }: typeof launchable[number]) => {
       const runnerId: RunnerId = voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner;
