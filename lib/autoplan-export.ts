@@ -70,8 +70,11 @@ export function aggregateFindings(state: RunState): FindingRow[] {
       }
     }
     for (const row of voiceRows(state, phase, 'seat-2')) {
+      const r = byOutside.get(row.id);
       const cp = clusterPeer.get(row.id);
-      out.push({ ...row, native_counterpart: cp?.nativeId ?? null, ...(cp ? { reconciliation: cp.disposition, reconciliation_resolution: cp.summary } : {}), ...deferred(row) } as FindingRow);
+      const nc = r ? (r.disposition === 'unverified' ? null : r.native_id ?? null) : (cp?.nativeId ?? null);
+      const rec = r ? { reconciliation: r.disposition, reconciliation_resolution: r.resolution } : cp ? { reconciliation: cp.disposition, reconciliation_resolution: cp.summary } : {};
+      out.push({ ...row, native_counterpart: nc, ...rec, ...deferred(row) } as FindingRow);
     }
     const carried = ps.deferred?.carried_file && path.join(state.out, ps.deferred.carried_file);
     if (carried && fs.existsSync(carried)) out.push(...(readJsonl(carried).rows as unknown as FindingRow[]).map(row => ({ ...row, native_counterpart: null, disposition: 'deferred' as const })));

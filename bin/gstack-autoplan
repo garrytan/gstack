@@ -326,7 +326,12 @@ function doClassify(rest: string[], json: boolean): number {
   if (!fs.existsSync(abs)) return usage(`plan not found: ${abs}`);
   const rawText = fs.readFileSync(abs, 'utf8');
   const heading = flag(rest, '--plan-heading');
-  const planText = heading ? (extractHeading(rawText, heading) ?? rawText) : rawText;
+  let planText = rawText;
+  if (heading) {
+    const extracted = extractHeading(rawText, heading);
+    if (!extracted) return usage(`heading ${JSON.stringify(heading)} not found in ${abs}`);
+    planText = extracted;
+  }
   const marker = readScopeMarker(rawText, abs)?.flags;
   const outsideEnabled = !rest.includes('--no-outside');
   const mode = !outsideEnabled ? 'off' : (cfArgs.crossfire ?? marker?.crossfire ?? 'auto');
@@ -343,7 +348,13 @@ function doClassify(rest: string[], json: boolean): number {
       if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
     }
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
-  const plan = planCrossfire({
+  const ceoOnly = rest.includes('--ceo-only');
+  const kind = flag(rest, '--kind');
+  const full = rest.includes('--full');
+  const sessionKind = process.env.GSTACK_SESSION_KIND ?? 'unattended';
+  const leanClassify = kind === 'feature' || (!full && !ceoOnly && !kind && sessionKind === 'unattended' && process.env.GSTACK_CAPY === '1');
+  const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
+  let plan = planCrossfire({
     planText, goalText: extractOriginalGoal(planText), diffText, changedFiles,
     mode,
     ambitionFlag: cfArgs.ambition,
@@ -351,8 +362,12 @@ function doClassify(rest: string[], json: boolean): number {
     outsideEnabled,
     offline,
     consentDeniedReason,
-    docsOnly: rest.includes('--docs-only') || Boolean(marker?.docsOnly),
+    docsOnly: (rest.includes('--docs-only') || Boolean(marker?.docsOnly)) && ceoOnly,
   });
+  if (!leanClassify && !cfExplicit && plan.mode === 'auto' && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
+    plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
+    delete plan.disabled_reason;
+  }
   const line = formatCrossfirePlanLine(plan);
   emit(json, [line], { crossfire: plan, line });
   return EXIT.ok;
@@ -535,11 +550,14 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       return open ? [{ voice, open }] : [];
     });
     const offlineNow = isOffline(process.env);
+    const consentNow = offlineNow ? undefined : outsideConsent({ userInvoked: false });
     const launchable: typeof openSeats = [];
     const deferredUnavailable: Array<{ voice: Voice; detail: string; reason: string }> = [];
     for (const s of openSeats) {
       if (s.voice !== 'native' && offlineNow) {
         deferredUnavailable.push({ voice: s.voice, detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats', reason: 'offline' });
+      } else if (s.voice !== 'native' && consentNow && !consentNow.allowed) {
+        deferredUnavailable.push({ voice: s.voice, detail: consentNow.lines[0] || 'outside review consent missing', reason: 'consent_missing' });
       } else if (s.voice === 'seat-2' && !seat2Model) {
         deferredUnavailable.push({ voice: 'seat-2', detail: 'roster_capped: no 3rd model family configured (--seat2-model unset)', reason: 'roster_capped' });
       } else launchable.push(s);

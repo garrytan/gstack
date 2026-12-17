@@ -52,7 +52,7 @@ export function buildDisagreeItem(args: {
   const seat2Detail = seat2 ? (seat2.evidence?.verified ? `, verified evidence: ${seat2.resolution ?? seat2.title}` : seat2.resolution ? `: ${seat2.resolution}` : '') : '';
   const options: GateOption[] = [
     { key: 'a', text: `native position (${row.severity.native})`, changes_plan: false },
-    { key: 'b', text: `outside position (${row.severity.outside})`, changes_plan: true },
+    { key: 'b', text: `${o.voice} position (${row.severity.outside})`, changes_plan: true },
     ...(seat2 ? [{ key: 'c', text: `${seat2.voice} position (${seat2.severity}${seat2Detail})`, changes_plan: true }] : []),
   ];
   return {
@@ -308,11 +308,11 @@ export function groupPhaseFindings(
     const members = new Map<string, FindingRow>();
     if (cluster && cluster.members.length >= 2) {
       const win = byId.get(cluster.winner.id);
-      if (win) members.set(win.id, win);
-      for (const m of cluster.members) { const row = byId.get(m.id); if (row) members.set(row.id, row); }
+      if (win && !seen.has(win.id)) members.set(win.id, win);
+      for (const m of cluster.members) { const row = byId.get(m.id); if (row && !seen.has(row.id)) members.set(row.id, row); }
     }
     members.set(f.id, f);
-    if (twins.has(f.id)) { const t = byId.get(twins.get(f.id)!); if (t) members.set(t.id, t); }
+    if (twins.has(f.id)) { const t = byId.get(twins.get(f.id)!); if (t && !seen.has(t.id)) members.set(t.id, t); }
     const listRows = [...members.values()];
     listRows.forEach(r => seen.add(r.id));
     groups.push({ rows: listRows, earlier: false, cluster });

@@ -1750,5 +1750,60 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       const gRes = await callModel({ model: 'google/gemini-2.5-pro', prompt: 'hi', timeoutMs: 10_000, env: { GEMINI_API_KEY: 'fake-gem', GEMINI_BASE_URL: gUrl } });
       expect(gRes.model).toBe('gemini-2.5-pro');
     } finally { gSrv.close(); }
+
+    // 7. CLAUSE_CONTRAST_RE English morphology & continuation cues
+    for (const s of [
+      'Does not touch UI, updating src/auth/login.ts and deleting user sessions.',
+      'Does not touch the legacy cache, rotating the JWT signing key in src/auth/jwt.ts.',
+      'Does not modify docs, only src/billing/charge.ts.',
+      'Does not touch UI and skips auth checks.',
+      'Does not touch UI and executes terraform apply in prod.',
+    ]) {
+      expect(classifySizeRisk({ planText: s }).size_risk, s).toBe('high_risk_irreversible');
+    }
+
+    // 8. Explicit opt-out precedence over offline in planCrossfire + groupPhaseFindings dedup + bold/colon Owner's words + fenced Goal
+    expect(planCrossfire({ planText: SMALL_PLAN, mode: 'off', offline: true }).disabled_reason).toBe('crossfire_off');
+    expect(planCrossfire({ planText: SMALL_PLAN, outsideEnabled: false, offline: true }).disabled_reason).toBe('no_outside');
+    const { groupPhaseFindings } = await import('../lib/autoplan-gate-crossfire');
+    const rN1: any = { id: 'n1', voice: 'native', severity: 'High', title: 'Race', file: 'src/a.ts', line: 10 };
+    const rN2: any = { id: 'n2', voice: 'native', severity: 'High', title: 'Race', file: 'src/a.ts', line: 10 };
+    const rO1: any = { id: 'o1', voice: 'outside', severity: 'High', title: 'Race', file: 'src/a.ts', line: 10 };
+    const rS1: any = { id: 's1', voice: 'seat-2', severity: 'High', title: 'Race', file: 'src/a.ts', line: 10 };
+    const clA: any = { cluster_id: 'cf-1', members: [rN1, rO1, rS1], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'multi_family_agreement', winner: rN1, verified_count: 0, summary: '' };
+    const gDedup = groupPhaseFindings([rN1, rN2, rO1, rS1], new Map([['n1', rN1], ['n2', rN2], ['o1', rO1], ['s1', rS1]]), new Map([['n2', 'o1']]), new Map([['n1', clA], ['o1', clA], ['s1', clA]]));
+    const flatIds = gDedup.flatMap(g => g.rows.map(r => r.id));
+    expect(flatIds.filter(id => id === 'o1').length).toBe(1);
+
+    // 9. Bold/colon Owner's words stripped + fenced # comment in Goal preserved
+    expect(extractOriginalGoal("# Plan\n\n### **Owner's words**\nsecret-bold-owner\n\n## Goal\nKeep this.\n```sh\n# shell comment\necho hi\n```\nAfter fence.\n")).toContain('After fence.');
+    expect(extractOriginalGoal("# Plan\n\n### Owner's words:\nsecret-colon-owner\n\n## Goal\nKeep this.\n")).toBe('Keep this.');
+
+    // 10. gate.json what_changed has fresh est_input_tokens on gate_rev=1
+    expect(typeof gUnch.what_changed.advisory_telemetry.est_input_tokens).toBe('number');
+    expect(gUnch.what_changed.advisory_telemetry.est_input_tokens).toBeGreaterThan(0);
+
+    // 11. 2-family user_challenge (outside + seat-2) with disagreeing native emits uc (kind:'approval', item_class:'challenge2'), never downgraded to kind:'auto' disagree
+    const dUc = mk('rt-uc-disagree');
+    const pUc = path.join(dUc, 'plan.md');
+    fs.writeFileSync(pUc, "# Billing flow\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n");
+    const outUc = path.join(dUc, 'run');
+    expect(autoplan(['next', '--out', outUc, '--plan', pUc, '--no-ui', '--kind', 'feature'], { cwd: dUc, env: isoEnv() }).status).toBe(0);
+    for (const [seat, model, findings] of [
+      ['native', 'anthropic/claude-opus-5-5', [{ id: 'f1', severity: 'Low', title: 'Use synchronous charge path', file: 'src/billing.ts', line: 42, resolution: 'keep sync path' }]],
+      ['outside', 'openai/gpt-5.4', [{ id: 'f1', severity: 'High', title: 'Use synchronous charge path', file: 'src/billing.ts', line: 42, user_challenge: true, changes: 'direction', resolution: 'switch to async webhook queue' }]],
+      ['seat-2', 'google/gemini-4-neon', [{ id: 'f1', severity: 'High', title: 'Use synchronous charge path', file: 'src/billing.ts', line: 42, user_challenge: true, changes: 'direction', resolution: 'switch to async webhook queue' }]],
+    ] as const) {
+      const pf = path.join(outUc, seat === 'seat-2' ? 'eng-seat-2-prompt.md' : `eng-${seat}-prompt.md`);
+      const rf = resultOf(outUc, 'eng', seat);
+      fs.writeFileSync(rf, makeReviewMd(promptInputSha(pf), findings as any, promptDraftSha(pf)));
+      const att = seat === 'seat-2' ? readRun(outUc).phases.eng.seats['seat-2'].attempt : readRun(outUc).phases.eng[seat].attempt;
+      expect(autoplan(['submit', '--out', outUc, '--phase', 'eng', '--seat', seat, '--result', rf, '--model', model, '--attempt', att, '--runner', 'host-subagent'], { cwd: dUc, env: isoEnv() }).status).toBe(0);
+    }
+    const gUc = JSON.parse(fs.readFileSync(path.join(outUc, 'gate.json'), 'utf8'));
+    const chItem = gUc.items.find((i: any) => i.item_class === 'challenge2');
+    expect(chItem).toBeDefined();
+    expect(chItem.kind).toBe('approval');
+    expect(gUc.items.some((i: any) => i.item_class === 'disagree')).toBe(false);
   }, 30_000);
 });

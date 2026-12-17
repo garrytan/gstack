@@ -167,6 +167,8 @@ export function parseAmbitionLevel(raw: string | undefined): AmbitionLevel | nul
 }
 
 const OWNER_WORDS_HEADING_RE = /^owner['’]?s?\s+words$/i;
+const normHeading = (s: string) => s.replace(/^[*_`]+|[*_`:]+$/g, '').trim();
+const isOwnerWordsTitle = (t: string) => OWNER_WORDS_HEADING_RE.test(normHeading(t));
 const parseHeading = (line: string): { level: number; title: string } | null => { const m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line.trim()); return m ? { level: m[1]!.length, title: m[2]!.trim() } : null; };
 const nextFence = (line: string, cur: string | null): string | null => { const m = /^\s*(`{3,}|~{3,})/.exec(line); if (!m) return cur; const f = m[1]!; return cur ? (f[0] === cur[0] && f.length >= cur.length && line.trim().slice(f.length).trim() === '' ? null : cur) : f; };
 const capLines = (text: string, max = 1200): string => {
@@ -179,27 +181,25 @@ function stripOwnerWordsSections(planText: string): string {
   for (const raw of planText.split('\n')) {
     const prevFence = fence; fence = nextFence(raw, fence);
     const h = !prevFence && !fence ? parseHeading(raw) : null;
-    if (h) {
-      if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null;
-      if (ownerDepth === null && OWNER_WORDS_HEADING_RE.test(h.title)) { ownerDepth = h.level; continue; }
-    }
+    if (h) { if (ownerDepth !== null && h.level <= ownerDepth) ownerDepth = null; if (ownerDepth === null && isOwnerWordsTitle(h.title)) { ownerDepth = h.level; continue; } }
     if (ownerDepth === null) out.push(raw);
   }
   return out.join('\n');
 }
-
 /** Extract the user's original goal from non-owner Goal / Problem / Context sections of plan-source.md (never verbatim Owner's words). */
 export function extractOriginalGoal(planText: string): string {
-  const clean = stripOwnerWordsSections(planText);
-  for (const re of [/^#{1,6}\s+(?:Original\s+)?(?:User\s+)?Goal\b/im, /^#{1,6}\s+Problem\b/im, /^#{1,6}\s+Context\b/im]) {
-    const m = re.exec(clean);
-    if (!m) continue;
-    const after = clean.slice(m.index + m[0].length);
-    const next = after.search(/^#{1,6}\s+/m);
-    const body = capLines((next === -1 ? after : after.slice(0, next)).trim());
-    if (body) return body;
+  const clean = stripOwnerWordsSections(planText), lines = clean.split('\n');
+  const secs: Array<{ title: string; start: number; end: number }> = []; let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const prev = fence; fence = nextFence(lines[i]!, fence);
+    const h = !prev && !fence ? parseHeading(lines[i]!) : null;
+    if (h) { if (secs.length) secs[secs.length - 1]!.end = i; secs.push({ title: normHeading(h.title), start: i + 1, end: lines.length }); }
   }
-  const kept = clean.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('<!--')).slice(0, 8).join('\n');
+  for (const re of [/^(?:Original\s+)?(?:User\s+)?Goal\b/i, /^Problem\b/i, /^Context\b/i]) {
+    const hit = secs.find(s => re.test(s.title));
+    if (hit) { const body = capLines(lines.slice(hit.start, hit.end).join('\n').trim()); if (body) return body; }
+  }
+  const kept = lines.map(l => l.trim()).filter(l => l && !l.startsWith('<!--')).slice(0, 8).join('\n');
   return capLines(kept) || '(no explicit goal section in plan)';
 }
 
@@ -225,7 +225,7 @@ const COMMA_BOUNDED_EXCL_RE = /\b(?:without\s+(?:touching|modifying|changing|aff
 const AMBITION_NEG_RE = /\b(?:no|not|never|zero|non-|avoid(?:s|ing)?|without|do\s+not|don['’]t|doesn['’]t|does\s+not)\s+(?:[a-z0-9_./-]+\s+){0,5}$/i;
 const NO_CHANGE_BEFORE_RE = /\b(?:no|zero)\s+(?:[a-z0-9_./-]+\s+){0,2}$/i;
 const NO_CHANGE_AFTER_RE = /^\s+(?:[a-z0-9_./-]+\s+){0,2}(?:changes?|edits?|modifications?|updates?|impact|touching)\b/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:add|create|update|change|run|call|write|delete|drop|remove|export|rotate|migrate|ship|build|implement|enable|send|charge|touch|edit|fix|refactor|deploy|bypass|disable|wipe|purge|leak|revoke|grant)(?:s|es|ed|ing)?|bill(?:s|ed)?)\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|only|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:creat|updat|chang|writ|delet|remov|rotat|migrat|enabl|charg|disabl|wip|purg|revok|execut|truncat|rewrit|replac|expos|introduc)(?:e[sd]?|ing)|(?:drop|ship|skip)(?:s|ped|ping)?|run(?:s|ning)?|(?:add|call|export|build|implement|send|touch|edit|fix|refactor|deploy|bypass|leak|grant|alter)(?:s|es|ed|ing)?|bill(?:s|ed)?)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
 function isNegatedMatch(text: string, index: number, matchLen = 0, localNegation = false): boolean {
@@ -415,20 +415,13 @@ export function planCrossfire(inp: PlanCrossfireInput): CrossfirePlan {
   let target = sr.size_risk === 'high_risk_irreversible' ? 3 : sr.size_risk === 'small_reversible' ? 1 : 2;
   let disabledReason: string | undefined;
 
-  if (mode === 'off') { target = 1; disabledReason = 'crossfire_off'; }
+  if (inp.outsideEnabled === false) { target = 1; disabledReason = 'no_outside'; }
+  else if (mode === 'off') { target = 1; disabledReason = 'crossfire_off'; }
   else if (mode === '1' || mode === '2' || mode === '3') { target = Number(mode); }
   else if (inp.docsOnly && sr.size_risk !== 'high_risk_irreversible') { target = 1; disabledReason = 'docs_only'; }
 
-  if (inp.offline) {
-    disabledReason = 'offline';
-    target = 1;
-  } else if (inp.consentDeniedReason) {
-    disabledReason = inp.consentDeniedReason;
-    target = 1;
-  } else if (inp.outsideEnabled === false) {
-    disabledReason = 'no_outside';
-    target = 1;
-  }
+  if (!disabledReason && inp.offline) { disabledReason = 'offline'; target = 1; }
+  else if (!disabledReason && inp.consentDeniedReason) { disabledReason = inp.consentDeniedReason; target = 1; }
 
   let rosterCapped = false;
   let distinctAvail: ModelFamily[] | undefined;
@@ -737,7 +730,7 @@ export function buildWhatChanged(opts: {
   let currentHeading = '(preamble)'; let srcOwner: number | null = null; let actOwner: number | null = null; let srcFence: string | null = null; let actFence: string | null = null;
   const track = (line: string, owner: number | null, fence: string | null) => {
     const nf = nextFence(line, fence), h = !fence && !nf ? parseHeading(line) : null;
-    let no = owner; if (h) { if (no !== null && h.level <= no) no = null; if (no === null && OWNER_WORDS_HEADING_RE.test(h.title)) no = h.level; }
+    let no = owner; if (h) { if (no !== null && h.level <= no) no = null; if (no === null && isOwnerWordsTitle(h.title)) no = h.level; }
     return { owner: no, fence: nf, h };
   };
   for (const op of ops) {

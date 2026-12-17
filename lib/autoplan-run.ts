@@ -253,17 +253,21 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     }
   }
   const offlineNow = isOffline(process.env);
-  if (!offlineNow && state.crossfire && (state.crossfire.disabled_reason === 'offline' || state.crossfire.disabled_reason === 'consent_missing')) {
+  const explicitOptOut = Boolean(state.crossfire && (state.crossfire.mode === 'off' || state.crossfire.disabled_reason === 'crossfire_off' || state.crossfire.disabled_reason === 'no_outside' || (state.scope.docs_only && state.ceo_only && state.crossfire.size_risk !== 'high_risk_irreversible')));
+  if (state.crossfire && !explicitOptOut) {
     const cNow = outsideConsent({ userInvoked: false });
-    if (cNow.allowed) {
-      const baseDesired = state.crossfire.mode === 'off' ? 1
-        : (state.crossfire.mode === '1' || state.crossfire.mode === '2' || state.crossfire.mode === '3') ? Number(state.crossfire.mode)
+    if (!offlineNow && cNow.allowed && (state.crossfire.disabled_reason === 'offline' || state.crossfire.disabled_reason === 'consent_missing')) {
+      const baseDesired = (state.crossfire.mode === '1' || state.crossfire.mode === '2' || state.crossfire.mode === '3') ? Number(state.crossfire.mode)
         : state.crossfire.size_risk === 'high_risk_irreversible' ? 3 : state.crossfire.size_risk === 'small_reversible' ? 1 : 2;
       const desired = !state.lean && state.crossfire.mode === 'auto' ? Math.max(2, baseDesired) : baseDesired;
       const { disabled_reason: _dr, ...restCf } = state.crossfire;
       state.crossfire = { ...restCf, planned_seats: desired, seats: seatsForCount(desired) };
       state.outside_enabled = desired >= 2;
       delete state.outside_not_run;
+    } else if (!offlineNow && !cNow.allowed && (state.crossfire.planned_seats >= 2 || state.outside_enabled)) {
+      state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'consent_missing' };
+      state.outside_enabled = false;
+      state.outside_not_run = { reason: 'consent_missing', detail: cNow.lines[0] };
     }
   }
   const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;

@@ -21,7 +21,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { exportRun } from './autoplan-export';
+import { dispatchStats, exportRun } from './autoplan-export';
 import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
@@ -111,10 +111,12 @@ export function closeDeferred(state: RunState, phase: Phase, o: { reason: string
   }
   syncSeatProjection(ps);
   const lines = releaseUndispatched(state);
-  const native = voiceRows(state, phase, 'native'), outside = voiceRows(state, phase, 'outside');
+  const native = voiceRows(state, phase, 'native');
+  const peerSeat: Voice = ps.outside?.status === 'completed' ? 'outside' : seatState(ps, 'seat-2')?.status === 'completed' ? 'seat-2' : 'outside';
+  const peerState = seatState(ps, peerSeat), outside = voiceRows(state, phase, peerSeat);
   const current: OpenRow[] = allPhaseRows(state, phase);
   const consensus = consensusRecord(phase, ps.native?.status === 'completed' ? { rows: native, model: ps.native.model } : null,
-    ps.outside?.status === 'completed' ? { rows: outside, model: ps.outside.model, provider: ps.outside.provider } : null, reconcile(native, outside, []));
+    peerState?.status === 'completed' ? { rows: outside, model: peerState.model, provider: peerState.provider } : null, reconcile(native, outside, []));
   attachCrossfireConsensus(state, phase, consensus, current);
   const answered = settledIds(state);
   const ids = new Set(current.map(r => r.id));
@@ -259,32 +261,32 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       const o = byId.get(row.outside_id)! as FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string };
       if (o.settled_by) continue;
       const n = (row.native_id ? byId.get(row.native_id) : undefined) as (FindingRow & { user_challenge?: boolean; changes?: string }) | undefined;
-      const ids = `${row.native_id}+${row.outside_id}`;
       if (o.user_challenge && n?.user_challenge && row.disposition !== 'new' && row.basis !== 'file') {
-        const extras = (clusterById.get(n.id)?.members ?? []).map(m => byId.get(m.id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by));
+        const extraIds = new Set([...(clusterById.get(n.id)?.members ?? []), ...(clusterById.get(o.id)?.members ?? [])].map(m => m.id));
+        const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by));
         const allCh: ChallengeRow[] = [n, o, ...extras];
         if (!directionIsOwners(owner, allCh)) { propose(allCh); continue; }
         allCh.forEach(m => challenged.add(m.id));
-        const chIds = allCh.map(m => m.id).join('+');
-        const title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
+        const chIds = allCh.map(m => m.id).join('+'), title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
         if (reran && allCh.every(m => !m.changes)) { push(agentDecision(`d${++d}`, title, phase, 'both voices recommend changing your stated direction'), chIds); continue; }
         const clus = clusterById.get(n.id) ?? clusterById.get(o.id);
         const verWin = clus?.resolution_basis === 'verified_evidence' && allCh.some(m => m.id === clus.winner.id) ? clus.winner : undefined;
-        const baseDef = challengeDefault(row, n, o);
-        const def = verWin?.resolution ? { recommended: 'b' as const, basis: `verified evidence (${verWin.evidence?.ref ?? verWin.file ?? verWin.voice})`, text: `accept the change (${verWin.resolution})` } : baseDef;
+        const def = verWin?.resolution ? { recommended: 'b' as const, basis: `verified evidence (${verWin.evidence?.ref ?? verWin.file ?? verWin.voice})`, text: `accept the change (${verWin.resolution})` } : challengeDefault(row, n, o);
         if (!quoted && def.recommended === 'a') { kept.push(`uc${uc + 1}`); keptIds.push(...allCh.map(m => m.id)); }
         push({ id: `uc${++uc}`, title, kind: 'approval', recommended: def.recommended, recommended_basis: def.basis, phase, item_class: 'challenge2', ...(heaviestChanges(allCh) ? { changes: heaviestChanges(allCh) } : {}),
           why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}`,
           options: [KEEP('keep your direction (the plan as reviewed)'), { key: 'b', text: def.text, changes_plan: true }] }, chIds);
-        continue;
-      }
-      if (row.disposition === 'disagree') {
-        challenged.add(o.id); challenged.add(n!.id);
-        const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n: n!, o, clusterById, challenged });
-        push(dis.item, dis.ids);
       }
     }
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: rs => propose(rs as ChallengeRow[]) });
+    for (const row of consensus.rows) {
+      if (row.disposition !== 'disagree') continue;
+      const o = byId.get(row.outside_id)! as FindingRow & { settled_by?: string }, n = row.native_id ? byId.get(row.native_id) : undefined;
+      if (!n || o.settled_by || challenged.has(o.id) || challenged.has(n.id)) continue;
+      challenged.add(o.id); challenged.add(n.id);
+      const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged });
+      push(dis.item, dis.ids);
+    }
     const twinOf = (id: string) => twins.get(id) ?? [...twins].find(([, out]) => out === id)?.[0];
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
@@ -420,6 +422,9 @@ export function finishGate(state: RunState): GateList {
   const gateRev = (state.gate_rev ?? 0) + 1;
   const gateFile = path.join(state.out, 'gate.json');
   const prev = previousGate(state.out, state.gate_rev ?? 0);
+  const freshStats = dispatchStats(state.out);
+  state.dispatches = freshStats.dispatches;
+  state.est_input_tokens = freshStats.est_input_tokens;
   const list = buildGate(state, gateRev);
   const kept = readDecisions(state.out).filter(r => r.gate_rev !== gateRev);
   const answered = new Map(kept.filter(r => r.origin && r.chosen != null && r.status !== 'pending').map(r => [r.origin!, r]));
