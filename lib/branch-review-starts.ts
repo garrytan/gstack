@@ -755,9 +755,10 @@ export function readUnconsumedStarts(
   try { files = fs.readdirSync(startsDir).sort(); } catch { return []; }
   const out: UnconsumedReviewStart[] = [];
   for (const name of files) {
-    if (!name.endsWith('.json')) continue;
-    const token = name.slice(0, -5);
-    if (!START_UUID.test(token) || boundTokens.has(token)) continue;
+    const suffix = name.endsWith('.aborting.json') ? '.aborting.json' : name.endsWith('.json') ? '.json' : '';
+    if (!suffix) continue;
+    const token = name.slice(0, -suffix.length);
+    if (!START_UUID.test(token) || (suffix === '.json' && boundTokens.has(token))) continue;
     const full = path.join(startsDir, name);
     try {
       const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
@@ -805,7 +806,7 @@ export function isInFlightPass1Start(
   if ((opts.pass ?? 0) !== 0 || (opts.last && opts.last !== 'none')) return false;
   if (unconsumedStarts.length !== 1) return false;
   const s = unconsumedStarts[0]!;
-  return s.skill === 'review' && s.wtree === currentWtree;
+  return s.skill === 'review' && s.wtree === currentWtree && !s.file.endsWith('.aborting.json');
 }
 
 export function matchesOriginalInterruptedManifest(
@@ -838,7 +839,7 @@ export function matchesOriginalInterruptedManifest(
       .filter((v): v is string => typeof v === 'string' && START_UUID.test(v.trim()))
       .map(v => v.trim()),
   );
-  return unconsumedStarts.every(s => manifestTokens.has(s.token));
+  return unconsumedStarts.every(s => !s.file.endsWith('.aborting.json') && manifestTokens.has(s.token));
 }
 
 export interface EvidenceFormatInput {
