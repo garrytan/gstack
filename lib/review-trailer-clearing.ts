@@ -12,6 +12,7 @@ import { branchKey } from './approval-record';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
 import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
+import { loadVerifiedDerivedFindings } from './review-derived-findings';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
@@ -559,9 +560,16 @@ function cleanReviewOf(
 }
 
 /** The rows that hold blocker `b` open, each with its finding. */
-const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
+const raisedBy = (repoRoot: string, rows: readonly Row[], b: OpenBlocker) => {
   const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-  return rows.flatMap(r => findingsOf(r).filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
+  return rows.flatMap(r => {
+    let items = findingsOf(r);
+    if (r.status_source === 'derived' && typeof r.findings_file === 'string') {
+      const loaded = loadVerifiedDerivedFindings(r, { repoRoot });
+      if (loaded.ok) items = loaded.rows;
+    }
+    return items.filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f }));
+  });
 };
 
 /**
@@ -584,7 +592,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
   const liveGateDispositions = o.open.length ? loadLiveGateDispositions(repoRoot, head, o.rows) : [];
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-    const raised = raisedBy(o.rows, b);
+    const raised = raisedBy(repoRoot, o.rows, b);
     if (!raised.length || raised.some(x => isGateFinding(x.f) || isSecurityClassFinding(x.f)) || isSecurityFinding(fp) || isSecurityFinding(id) || isSecurityLedgerId(id)) return [];
     const at = raised.map(x => String(x.r.commit_full));
     if (!at.every(c => SHA.test(c))) return [];
@@ -644,7 +652,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const m = /^(.+):([1-9]\d*):([^:\s]+)$/.exec(fp);
     const targetFile = m ? cleanRepoPath(m[1]) : undefined;
-    const matched = raisedBy(o.rows, b);
+    const matched = raisedBy(repoRoot, o.rows, b);
     const raised = matched.filter(x => x.f.fingerprint === fp);
     if (!m || !targetFile || !raised.length) return [];
     const isSec = isSecurityFinding(fp) || isSecurityLedgerId(id) || matched.some(x => isSecurityClassFinding(x.f));

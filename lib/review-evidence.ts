@@ -5,14 +5,18 @@ import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import {
+  allowedDerivedFindingsRoots,
   hasInvalidDerivedFindingsFileField,
   hasNonZeroDerivedCount,
+  isBorrowedDerivedFromString,
   isDerivedBlockingResolved,
   isDerivedCanonicalRulable,
   isDerivedOutsideDeferredAllowed,
   isGateTaggedFinding,
   isRank4Severity,
   loadVerifiedDerivedFindings,
+  parseJsonlBuffer,
+  readContainedFindingsFile,
   stampGateFindings,
   type DerivedFindingsReadOpts,
 } from './review-derived-findings';
@@ -283,28 +287,48 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * severity + disposition/action). A claimed value that disagrees rejects the
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
-export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
-  let read;
-  try { read = readJsonl(findingsPath); }
-  catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
-  if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
-  validateFindingLedgerIds(read.rows, rec);
+function deriveWithRows(
+  rec: Record<string, any>,
+  findingsPath: string,
+  _sessionKind?: string,
+  readOpts?: DerivedFindingsReadOpts,
+): { rec: Record<string, any>; rows: Record<string, any>[] } {
+  const hasControl = /[\x00-\x1f\x7f]/.test(findingsPath);
+  const resolvedPath = !hasControl && findingsPath.trim() ? resolve(findingsPath.trim()) : findingsPath;
+  const loaded = readContainedFindingsFile(resolvedPath, allowedDerivedFindingsRoots(readOpts));
+  if (!loaded.ok) {
+    const code = loaded.reason.includes('escapes allowed roots') || loaded.reason.includes('symlink, non-file, or oversize') || loaded.reason.includes('is invalid')
+      ? 'ARTIFACT_PATH_ESCAPE' : 'ARTIFACT_MISSING';
+    throw new ReviewLogError(code, resultLine('review-log', code, `${findingsPath}: ${loaded.reason}`));
+  }
+  const parsed = parseJsonlBuffer(loaded.rawBuf);
+  if (parsed.malformed) {
+    throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${findingsPath}: malformed JSONL`));
+  }
+  validateFindingLedgerIds(parsed.rows, rec);
   // --findings rows are re-verified on read without a trusted session kind, so gate findings in
   // findings files are always stamped unattended to keep writer and reader counts identical.
-  stampGateFindings(read.rows, 'unattended');
-  const derived = deriveReviewStatus(read.rows);
+  stampGateFindings(parsed.rows, 'unattended');
+  const derived = deriveReviewStatus(parsed.rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
     .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
+  const findingsSha = createHash('sha256').update(loaded.rawBuf).digest('hex');
+  return {
+    rec: { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha },
+    rows: parsed.rows,
+  };
 }
 
-function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  const out = deriveFromFindings(rec, findingsPath, sessionKind);
-  return { rec: out, rows: readJsonl(findingsPath).rows };
+export function deriveFromFindings(
+  rec: Record<string, any>,
+  findingsPath: string,
+  sessionKind?: string,
+  readOpts?: DerivedFindingsReadOpts,
+): Record<string, any> {
+  return deriveWithRows(rec, findingsPath, sessionKind, readOpts).rec;
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
@@ -314,7 +338,11 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
-  const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
+  const stateRoot = env.GSTACK_REVIEW_STATE_ROOT || env.GSTACK_STATE_ROOT || env.GSTACK_HOME;
+  const deriveReadOpts: DerivedFindingsReadOpts | undefined = (env.GSTACK_REVIEW_REPO || stateRoot)
+    ? { ...(env.GSTACK_REVIEW_REPO ? { repoRoot: env.GSTACK_REVIEW_REPO } : {}), ...(stateRoot ? { stateRoot } : {}) }
+    : undefined;
+  const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, deriveReadOpts) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
@@ -428,7 +456,8 @@ const FILE_HYDRATED_DERIVED_ROWS = new WeakSet<Record<string, any>>();
 
 export const isFileHydratedDerivedRow = (rec: Record<string, any>) =>
   FILE_HYDRATED_DERIVED_ROWS.has(rec) ||
-  (rec.status_source === 'derived' && typeof rec.findings_file === 'string' && rec.findings_from === rec.findings_file);
+  (rec.status_source === 'derived' && typeof rec.findings_file === 'string' && rec.findings_from === rec.findings_file) ||
+  isBorrowedDerivedFromString(rec.findings_from);
 
 const isDerivedSemanticsRow = (rec: Record<string, any>) =>
   rec.status_source === 'derived' || isFileHydratedDerivedRow(rec);
@@ -474,7 +503,7 @@ function withoutRuledNotes(
   const isOutside = (f: unknown) => isVerifiedOutsideDeferredForRow(rec, f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
   if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
+      rec.findings.filter(f => record(f) && isRank4Severity(f.severity)).length < Number(rec.critical ?? 0) ||
       rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
   const clearedByRuling = rec.findings.some(isRuled);
   const next = {
@@ -524,11 +553,13 @@ export function withCollectedFindings(rows: Record<string, any>[], opts?: Derive
         rec.status_source === 'derived' || rec.findings_file !== undefined || Boolean(rec.findings_unread)) continue;
     const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && same(r.commit_full, rec.commit_full) &&
       same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
-    if (pass && !listsNone(pass)) {
+    if (pass?.findings_unread) {
+      rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
+    } else if (pass && !listsNone(pass)) {
       rec.findings = structuredClone(pass.findings);
       rec.findings_from = `the pass ${pass.pass} review row${pass.findings_from ? ` (${pass.findings_from})` : ''}`;
       if (isFileHydratedDerivedRow(pass)) FILE_HYDRATED_DERIVED_ROWS.add(rec);
-    } else if (pass?.findings_unread) rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
+    }
   }
 }
 
@@ -554,7 +585,7 @@ export function rulingGap(
   }
   if (rec.scope === 'fix-range' || rec.completed !== true || rec.converged !== false || binding?.state !== 'incomplete' || !binding.start_wtree ||
       binding.start_wtree !== binding.end_wtree || !Array.isArray(rec.findings)) return;
-  const listedCritical = rec.findings.filter(f => record(f) && isCriticalFinding(f)).length;
+  const listedCritical = rec.findings.filter(f => record(f) && isRank4Severity(f.severity)).length;
   if (rec.findings.length < issues || listedCritical < critical) {
     return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
   }
@@ -602,7 +633,7 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   const isHybridDerived = rec.status_source === 'derived' && typeof rec.findings_file === 'string' &&
     !listsNone(rec) && rec.findings_from !== rec.findings_file;
   if (rec.status_source === 'derived' && typeof rec.findings_file === 'string' &&
-      (rec.findings_unread || isHybridDerived || (hasNonZeroDerivedCount(rec) && listsNone(rec)))) {
+      (rec.findings_unread || isHybridDerived || (hasNonZeroDerivedCount(rec) && (listsNone(rec) || rec.findings_from !== rec.findings_file)))) {
     return {
       status: 'UNVERIFIED',
       reason: rec.findings_unread

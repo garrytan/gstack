@@ -316,7 +316,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     }
   }
   const eligibility = evaluateReviewRun({
-    summary, rows: logged, files, run, since, base: resolvedBase,
+    summary, rows: logged, allRows: rows, files, run, since, base: resolvedBase,
     unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),
     reviewedTree, citationVerified, carriedFromTree,
     ...(scopeRoot ? { repoRoot: scopeRoot } : {}),

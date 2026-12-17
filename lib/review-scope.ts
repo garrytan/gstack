@@ -403,7 +403,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  */
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
-  disposed: boolean; action?: string; gate: boolean; ledgerId?: string; bareLedgerId?: string;
+  disposed: boolean; contradictory?: boolean; action?: string; gate: boolean; ledgerId?: string; bareLedgerId?: string;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
 
@@ -532,7 +532,7 @@ function applyFixTrailer(
   unbound: string[],
 ): void {
   const seenDirect = [...seen].filter(([k, s]) => k === t.finding || s.ledgerId === t.finding || s.fingerprint === t.finding);
-  if (seenDirect.length === 1) { seenDirect[0]![1].disposed = true; fixed.add(seenDirect[0]![0]); return; }
+  if (seenDirect.length === 1) { if (!seenDirect[0]![1].contradictory) { seenDirect[0]![1].disposed = true; fixed.add(seenDirect[0]![0]); } return; }
   if (seenDirect.length > 1) {
     unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: matches multiple findings (${seenDirect.map(([k, s]) => s.ledgerId ?? s.fingerprint ?? k).join(', ')})`);
     return;
@@ -551,7 +551,7 @@ function applyFixTrailer(
     ]);
     const total = distinctKeys.size + seenUnboundBare.length;
     if (total === 1 && seenUnboundBare.length === 0 && seenBare.length + onlyBare.length === 1) {
-      if (seenBare.length === 1) { seenBare[0]![1].disposed = true; fixed.add(seenBare[0]![0]); }
+      if (seenBare.length === 1) { if (!seenBare[0]![1].contradictory) { seenBare[0]![1].disposed = true; fixed.add(seenBare[0]![0]); } }
       else onlyBare[0]!.fixed = true;
       return;
     }
@@ -606,13 +606,13 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     if (hasInvalidDerivedFindingsFileField(row)) {
       rowFindings = [];
       unbound.push(`${rowLabel}: its findings_file path is missing or invalid`);
+    } else if (typeof row.findings_unread === 'string' && row.findings_unread.length > 0) {
+      rowFindings = [];
+      unbound.push(`${rowLabel}: ${row.findings_unread}`);
     } else if (row.status_source === 'derived' && typeof row.findings_file === 'string') {
       const hydratedFromFile = inlineFindings.length > 0 && row.findings_from === row.findings_file;
-      const needsDerived = Boolean(row.findings_unread) || row.status !== 'clean' || hasNonZeroDerivedCount(row) || inlineFindings.length > 0;
-      if (typeof row.findings_unread === 'string' && row.findings_unread.length > 0) {
-        rowFindings = [];
-        unbound.push(`${rowLabel}: ${row.findings_unread}`);
-      } else if (inlineFindings.length > 0 && !hydratedFromFile) {
+      const needsDerived = row.status !== 'clean' || hasNonZeroDerivedCount(row) || inlineFindings.length > 0;
+      if (inlineFindings.length > 0 && !hydratedFromFile) {
         rowFindings = [];
         unbound.push(`${rowLabel}: hybrid derived row carries inline findings alongside findings_file`);
       } else if (needsDerived) {
@@ -688,25 +688,19 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const actionDisposed = !derivedContradictory && DISPOSITIONS.includes(f.action);
       let nextDisposed: boolean;
       let nextAction: string | undefined;
+      const nextContradictory = derivedContradictory || (!!prior?.contradictory && !actionDisposed && !derivedFixed && !derivedCanonicalRulable);
       if (derivedContradictory) {
-        nextDisposed = false;
-        nextAction = prior?.action === 'fixed' || prior?.action === 'auto-fixed' ? 'open' : (prior?.action ?? 'open');
-        fixed.delete(id);
-        deferred.delete(id);
-        noted.delete(id);
+        nextDisposed = false; nextAction = 'open'; fixed.delete(id); deferred.delete(id); noted.delete(id);
       } else if (derivedCanonicalOpen) {
-        nextDisposed = derivedCanonicalRulable;
-        nextAction = 'open';
-        fixed.delete(id);
-        deferred.delete(id);
-        noted.delete(id);
+        nextDisposed = derivedCanonicalRulable; nextAction = 'open'; fixed.delete(id); deferred.delete(id); noted.delete(id);
       } else if (derivedFixed && typeof f.action !== 'string') {
-        nextDisposed = true;
-        nextAction = 'fixed';
+        nextDisposed = true; nextAction = 'fixed'; deferred.delete(id); noted.delete(id);
       } else {
-        nextDisposed = !!prior?.disposed || actionDisposed || derivedFixed;
+        nextDisposed = (!!prior?.disposed && !prior?.contradictory) || actionDisposed || derivedFixed;
         nextAction = typeof f.action === 'string' ? f.action : prior?.action;
-        if (nextAction === 'open') fixed.delete(id);
+        if (nextAction !== 'fixed' && nextAction !== 'auto-fixed' && !derivedFixed) fixed.delete(id);
+        if (nextAction !== 'deferred') deferred.delete(id);
+        if (nextAction !== 'noted') noted.delete(id);
       }
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
@@ -715,6 +709,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         blocks: classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f),
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true,
         disposed: nextDisposed,
+        ...(nextContradictory ? { contradictory: true } : {}),
         action: nextAction,
         gate: !!prior?.gate || isGateTaggedFinding(f),
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
@@ -756,7 +751,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
-  for (const [k, s] of blockers) if (!s.disposed && followedIds.has(k)) { s.disposed = true; fixed.add(k); }
+  for (const [k, s] of blockers) if (!s.disposed && !s.contradictory && followedIds.has(k)) { s.disposed = true; fixed.add(k); }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
   const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };

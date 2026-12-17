@@ -12,10 +12,13 @@ export const DERIVED_COUNT_KEYS = [
 
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 const GATE_ACTIONS = new Set(['kept', 'restored', 'open']);
+const NON_GATE_DERIVED_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted', 'skipped', 'open']);
 const DERIVED_CLOSED_DISPOSITIONS = new Set(['fixed']);
 const DERIVED_CLOSED_STATUSES = new Set(['resolved', 'fixed', 'closed']);
 const CANONICAL_RULABLE_DISPOSITIONS = new Set(['open', 'deferred', 'noted', 'skipped', 'accepted', 'partially_accepted', 'rejected']);
 const CANONICAL_RULABLE_STATUSES = new Set(['open', 'unresolved', 'deferred', 'noted', 'skipped']);
+const NON_FIXED_COMPAT_DISPOSITIONS = new Set(['deferred', 'noted', 'skipped', 'accepted', 'partially_accepted', 'rejected']);
+const NON_FIXED_COMPAT_STATUSES = new Set(['deferred', 'noted', 'skipped']);
 const APPROVAL_ID_RE = /^a-[0-9a-f]{12}$/;
 
 export interface DerivedFindingsReadOpts {
@@ -82,9 +85,20 @@ export function isDerivedContradictory(f: Record<string, any>): boolean {
   const disp = parseDerivedToken(f.disposition);
   const st = parseDerivedToken(f.status);
   if (disp === null || st === null) return true;
-  if (f.action === 'fixed' || f.action === 'auto-fixed') return !isDerivedBlockingResolved(f);
-  if (typeof f.action === 'string' && f.action !== 'open') {
-    return disp === 'open' || st === 'open' || st === 'unresolved';
+  if (f.action !== undefined) {
+    if (typeof f.action !== 'string' || !NON_GATE_DERIVED_ACTIONS.has(f.action)) return true;
+    if (f.action === 'fixed' || f.action === 'auto-fixed') return !isDerivedBlockingResolved(f);
+    if (f.action === 'open') {
+      return (disp !== undefined && !CANONICAL_RULABLE_DISPOSITIONS.has(disp))
+        || (st !== undefined && !CANONICAL_RULABLE_STATUSES.has(st));
+    }
+    return (disp !== undefined && !NON_FIXED_COMPAT_DISPOSITIONS.has(disp))
+      || (st !== undefined && !NON_FIXED_COMPAT_STATUSES.has(st));
+  }
+  if (disp !== undefined && !DERIVED_CLOSED_DISPOSITIONS.has(disp) && !CANONICAL_RULABLE_DISPOSITIONS.has(disp)) return true;
+  if (st !== undefined && !DERIVED_CLOSED_STATUSES.has(st) && !CANONICAL_RULABLE_STATUSES.has(st)) return true;
+  if (disp !== undefined && st !== undefined) {
+    return DERIVED_CLOSED_DISPOSITIONS.has(disp) !== DERIVED_CLOSED_STATUSES.has(st);
   }
   return false;
 }
@@ -168,9 +182,9 @@ export function readContainedFindingsFile(
   rawPath: string,
   allowedRoots: readonly string[],
 ): { ok: true; rawBuf: Buffer } | { ok: false; reason: string } {
+  if (/[\x00-\x1f\x7f]/.test(rawPath)) return { ok: false, reason: `its findings file ${JSON.stringify(rawPath)} is invalid` };
   const trimmed = rawPath.trim();
   if (!trimmed) return { ok: false, reason: 'its findings_file path is empty' };
-  if (trimmed.includes('\0')) return { ok: false, reason: `its findings file ${rawPath} is invalid` };
   if (!allowedRoots.length) return { ok: false, reason: 'its findings_file allowed roots are empty' };
   const isAbs = isAbsolute(trimmed);
   const filePath = isAbs ? resolve(trimmed) : resolve(allowedRoots[0]!, trimmed);
@@ -198,7 +212,7 @@ export function readContainedFindingsFile(
     const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
     fd = openSync(realPath, flags);
     const fst = fstatSync(fd);
-    if (!fst.isFile() || fst.size > MAX_COLLECTED_FINDINGS_BYTES) {
+    if (!fst.isFile() || fst.size > MAX_COLLECTED_FINDINGS_BYTES || fst.dev !== st.dev || fst.ino !== st.ino) {
       return { ok: false, reason: `its findings file ${rawPath} is a symlink, non-file, or oversize` };
     }
     const rawBuf = readFdBounded(fd, MAX_COLLECTED_FINDINGS_BYTES);
@@ -237,7 +251,11 @@ export function allowedDerivedFindingsRoots(opts?: DerivedFindingsReadOpts): str
   ];
 }
 
-const BORROWED_DERIVED_FROM = /^the pass (\d+) review row \((.+)\)$/;
+const BORROWED_DERIVED_FROM = /^the pass ([^ ]+) review row \((.+)\)$/;
+
+export function isBorrowedDerivedFromString(value: unknown): boolean {
+  return typeof value === 'string' && BORROWED_DERIVED_FROM.test(value);
+}
 
 export function findBorrowedDerivedSource(
   row: Record<string, any>,

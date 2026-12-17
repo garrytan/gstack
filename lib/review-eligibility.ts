@@ -96,8 +96,11 @@ function scalarProblem(
     || (row.issues_found !== undefined && row.issues_found !== null && (!Number.isSafeInteger(row.issues_found) || row.issues_found < 0));
   const invalidFileField = hasInvalidDerivedFindingsFileField(row);
   const isDerivedWithFile = row.status_source === 'derived' && typeof row.findings_file === 'string';
-  const needsDerivedCheck = invalidFileField || (isDerivedWithFile &&
-    (Boolean(row.findings_unread) || row.status !== 'clean' || hasNonZeroDerivedCount(row) || (Array.isArray(row.findings) && row.findings.length > 0)));
+  const isBorrowed = !isDerivedWithFile && Boolean(allRows && findBorrowedDerivedSource(row, allRows).borrowed);
+  const needsDerivedCheck = invalidFileField ||
+    (typeof row.findings_unread === 'string' && row.findings_unread.length > 0) ||
+    isBorrowed ||
+    (isDerivedWithFile && (row.status !== 'clean' || hasNonZeroDerivedCount(row) || (Array.isArray(row.findings) && row.findings.length > 0)));
   if (!hasClaim && !needsDerivedCheck) return;
   const resolved = resolveRowFindings(row, derivedFindings, opts, allRows);
   if ('error' in resolved) {
@@ -163,6 +166,7 @@ function isRealInside(target: string, rootReal: string): string | null {
 interface RunInput {
   summary: ReviewLoopSummary;
   rows: Row[];
+  allRows?: Row[];
   files: string[];
   run?: string;
   since: string;
@@ -363,7 +367,7 @@ export function evaluateReviewRun(input: RunInput) {
     (r.skill === 'review-late-defer' && r.status_source === 'derived' && r.findings_file !== undefined));
   const passes = dedupePassRows(rows);
   const readOpts = input.repoRoot || input.stateRoot ? { ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}), ...(input.stateRoot ? { stateRoot: input.stateRoot } : {}) } : undefined;
-  const problem = loopRows.map(r => scalarProblem(r, undefined, readOpts, rows)).find(Boolean) ?? hardProblem(summary);
+  const problem = loopRows.map(r => scalarProblem(r, undefined, readOpts, input.allRows ?? rows)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
   if (!passes.length) {
     if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };

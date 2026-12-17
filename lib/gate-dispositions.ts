@@ -199,7 +199,7 @@ export const gateDispositionText = (disposition: GateDisposition) => disposition
  */
 export function dispositionedOn(cwd: string, row: Record<string, any>, dispositions: readonly GateDisposition[]): GateDisposition[] {
   const open = new Set((Array.isArray(row?.findings) ? row.findings : [])
-    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
+    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate.trim().length > 0 && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
     .map((f: any) => gateKey(f.fingerprint, f.gate_id)));
   const mine = dispositions.filter(d => open.has(gateKey(d.finding, d.gate_id)));
   const holds = mine.length ? rowRange(cwd, row) : null;
@@ -242,7 +242,7 @@ export function showDispositioned(row: Record<string, any>, closed: readonly Gat
   if (!closed.length || !Array.isArray(row.findings)) return;
   row.gate_dispositions = closed.map(d => d.approval);
   for (const f of row.findings) {
-    const d = f && typeof f.gate === 'string' && f.gate ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
+    const d = f && typeof f.gate === 'string' && f.gate.trim().length > 0 ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
     if (d) Object.assign(f, { action: 'kept', reason: `owner disposition ${d.approval}: ${d.reason}`, disposition: d.approval });
   }
 }
