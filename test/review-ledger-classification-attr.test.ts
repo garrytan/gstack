@@ -33,7 +33,11 @@ afterEach(() => {
   for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-const TREE = `${'a'.repeat(40)} /workspace/sample-repo`;
+const SAMPLE_WORKDIR = (() => {
+  const p = path.resolve('/workspace/sample-repo');
+  try { return fs.realpathSync(p); } catch { return p; }
+})();
+const TREE = `${'a'.repeat(40)} ${SAMPLE_WORKDIR}`;
 
 function mkRunDir(): { dir: string; ledger: string; merged: string; outFile: string; briefFile: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-class-attr-'));
@@ -60,7 +64,7 @@ function collectAndVerify(reader: string, output: string, raises = true) {
     bytes: Buffer.byteLength(brief),
     pass: 'p1',
     stage: 'voices',
-    workdir: '/workspace/sample-repo',
+    workdir: SAMPLE_WORKDIR,
     tree: TREE,
     verdict: 1,
   });
