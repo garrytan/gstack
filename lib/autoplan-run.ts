@@ -124,7 +124,6 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const order: Phase[] = o.ceoOnly ? ['ceo'] : lean ? ['eng'] : phaseOrder(scope);
   const run = o.runId ?? `${path.basename(out)}-${Array.from(crypto.randomBytes(6), b => String.fromCharCode(97 + b % 26)).join('')}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`;
   const offline = isOffline(process.env);
-  const planText = fs.readFileSync(active, 'utf8');
   const sourceText = fs.readFileSync(source, 'utf8');
   const markerFlags = scope.marker ? (() => { try { return { ambition: scope.marker.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined, crossfire: scope.marker.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined }; } catch { return {}; } })() : {};
   const cfMode: CrossfireMode = o.outsideEnabled === false ? 'off' : (o.crossfire ?? markerFlags.crossfire ?? 'auto');
@@ -142,7 +141,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     } finally { fs.rmSync(tmpDiffDir, { recursive: true, force: true }); }
   }
   let crossfire: CrossfirePlan = planCrossfire({
-    planText,
+    planText: sourceText,
     goalText: extractOriginalGoal(sourceText),
     diffText: initDiffText,
     changedFiles: initChangedFiles,
@@ -359,6 +358,7 @@ export function nextStep(o: NextOptions): NextResult {
   const fresh = activeSeats.filter(voice => { const v = voiceState(state, phase!, voice); const open = openAttempt(v); return !voiceTerminal(v) && (!open || (open.state === 'execution_unknown' && o.redispatch?.includes(open.attempt))); });
   const resultOf = (voice: Voice, attempt: string) => path.join(state.out, attemptFile(phase!, voice, attempt.slice(state.run.length + 1), 'md'));
   fresh.forEach((voice, i) => bindPromptResult(promptFor(ps, voice), resultOf(voice, `${state.run}-a${state.attempt_counter + i + 1}`)));
+  if (fresh.length) writeState(state);
   const before = summarize(readLedger(path.join(state.out, FILES.spend), state.spend_cap_usd));
   const asked = fresh.reduce((sum, voice) => sum + usdFor(voice), 0);
   if (state.spend_cap_usd !== null && fresh.length && before.worst_case_usd + asked > state.spend_cap_usd + 1e-9) {
@@ -660,9 +660,12 @@ export function resumeRun(out: string): ResumeResult {
   }
   for (const r of rows) {
     if (r.event !== 'dispatched') continue;
-    const ps = state.phases[r.phase];
+    const numMatch = /-a(\d+)$/.exec(String(r.attempt ?? ''));
+    if (numMatch) state.attempt_counter = Math.max(state.attempt_counter, Number(numMatch[1]));
+    const phase = r.phase as Phase;
+    const ps = (state.phases[phase] ??= {});
     const seat = r.voice as Voice;
-    const v = seatState(ps, seat);
+    const v = voiceState(state, phase, seat);
     const a = v?.attempts?.find(x => x.attempt === r.attempt);
     if (terminal.has(r.attempt)) {
       const sub = rows.find(x => x.event === 'submitted' && x.attempt === r.attempt);
@@ -679,7 +682,7 @@ export function resumeRun(out: string): ResumeResult {
       }
       continue;
     }
-    if (!a && v) { (v.attempts ??= []).push({ attempt: r.attempt, state: 'execution_unknown', prompt: path.resolve(out, r.prompt), result: path.resolve(out, r.result), estimate_usd: r.estimate_usd ?? 0, dispatched_at: r.ts }); v.status = 'running'; }
+    if (!a) { (v.attempts ??= []).push({ attempt: r.attempt, state: 'execution_unknown', prompt: path.resolve(out, r.prompt), result: path.resolve(out, r.result), estimate_usd: r.estimate_usd ?? 0, dispatched_at: r.ts }); v.attempt = r.attempt; v.status = 'running'; }
     else if (a?.state === 'dispatched') a.state = 'execution_unknown';
     else continue;
     if (ps) syncSeatProjection(ps);

@@ -2005,5 +2005,56 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const invNext = autoplan(['next', '--out', dRel, '--crossfire', 'bogus'], { env: isoEnv() });
     expect(invNext.status).toBe(2);
     expect(invNext.stderr).toContain('(CROSSFIRE_FLAG_INVALID)');
+
+    // 28. Opposing High cluster member is included in clusterMemberIds (never leaks to contradicting d<n>) and surfaced in opposingNote
+    const chOppA: any = { id: 'oa1', voice: 'outside', severity: 'High', title: 'Rewrite auth', user_challenge: true, changes: 'direction', resolution: 'replace OAuth', evidence: { kind: 'file_line', ref: 'src/auth.ts:1', verified: true } };
+    const chOppB: any = { id: 'ob1', voice: 'seat-2', severity: 'High', title: 'Rewrite auth', user_challenge: true, changes: 'direction', resolution: 'replace OAuth' };
+    const oppHigh: any = { id: 'on1', voice: 'native', severity: 'High', title: 'Keep OAuth', resolution: 'keep OAuth, do not replace' };
+    const clOpp: any = { cluster_id: 'cf-opp', members: [chOppA, chOppB, oppHigh], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: chOppA, verified_count: 1, summary: '' };
+    const oppRes = resolveChallengeEvidence([clOpp], [chOppA, chOppB], new Map([['oa1', chOppA], ['ob1', chOppB], ['on1', oppHigh]]));
+    expect(oppRes.clusterMemberIds).toContain('on1');
+    expect(oppRes.opposingNote).toContain('keep OAuth');
+
+    // 29. carriedDisagreeItem preserves outside vs seat-2 disagree without native and appends keep-plan option
+    const { carriedDisagreeItem, attachCrossfireConsensus } = await import('../lib/autoplan-gate-crossfire');
+    const cOut: any = { id: 'co9', voice: 'outside', severity: 'Critical', title: 'Queue', resolution: 'use SQS' };
+    const cS2: any = { id: 'cs9', voice: 'seat-2', severity: 'High', title: 'Queue', resolution: 'use Redis' };
+    const cDis = carriedDisagreeItem({ id: 'd20', phase: 'eng', rows: [cOut, cS2], stillOpen: '; still open' });
+    expect(cDis).not.toBeNull();
+    expect(cDis!.item.item_class).toBe('disagree');
+    expect(cDis!.item.options.some(o => o.changes_plan === false)).toBe(true);
+
+    // 30. classifySizeRisk strips restore-point path boilerplate & ## Review record, and flags SECRET_PATH_RE files (.env / server.pem) as high_risk_irreversible
+    const boilerplatePlan = '<!-- /autoplan restore point: /tmp/stripe-billing-oauth/plan-restore.md -->\n# Tiny copy fix\n\n## Implementation plan\nUpdate button text in src/copy.ts.\n\n## Review record\nStripe billing DROP TABLE history\n';
+    expect(classifySizeRisk({ planText: boilerplatePlan }).size_risk).toBe('small_reversible');
+    expect(classifySizeRisk({ planText: '# Update config', changedFiles: ['.env'] }).size_risk).toBe('high_risk_irreversible');
+    expect(classifySizeRisk({ planText: '# Update tls', changedFiles: ['certs/server.pem'] }).size_risk).toBe('high_risk_irreversible');
+
+    // 31. attachCrossfireConsensus downgrades consensus.rows confirmed -> unverified when !can_confirm (single-family)
+    const dSf = mk('rt-single-fam-downgrade');
+    const fakeState: any = {
+      out: dSf, scope: { docs_only: false },
+      crossfire: planCrossfire({ planText: 'Small edit in src/a.ts', mode: '2', outsideEnabled: true }),
+      phases: { eng: { seats: { native: { status: 'completed', model: 'anthropic/claude-opus-5-5' }, outside: { status: 'completed', model: 'anthropic/claude-sonnet-4-6' } }, native: { status: 'completed', model: 'anthropic/claude-opus-5-5' }, outside: { status: 'completed', model: 'anthropic/claude-sonnet-4-6' } } },
+    };
+    const fakeCons: any = { confirmed: 1, unverified: 0, disagree: 0, new: 0, native_only: 0, rows: [{ outside_id: 'o1', native_id: 'n1', disposition: 'confirmed', basis: 'title', resolution: 'both agree', severity: { native: 'High', outside: 'High' } }] };
+    attachCrossfireConsensus(fakeState, 'eng', fakeCons, [], dSf);
+    expect(fakeCons.confirmed).toBe(0);
+    expect(fakeCons.unverified).toBe(1);
+    expect(fakeCons.rows[0].disposition).toBe('unverified');
+
+    // 32. resumeRun recovers orphaned dispatched journal entry when run.json crashed before writeState & advances attempt_counter
+    const { resumeRun } = await import('../lib/autoplan-run');
+    const dCrash = mk('rt-crash-orphan');
+    const pCrash = path.join(dCrash, 'plan.md');
+    fs.writeFileSync(pCrash, SMALL_PLAN);
+    const outCrash = path.join(dCrash, 'run');
+    initRun({ out: outCrash, plan: pCrash, cwd: dCrash, kind: 'feature', scope: { ui: false }, crossfire: '1', outsideEnabled: false });
+    const runPre = readRun(outCrash);
+    const orphanId = runPre.run + '-a1';
+    fs.appendFileSync(path.join(outCrash, 'attempts.jsonl'), JSON.stringify({ event: 'dispatched', attempt: orphanId, phase: 'eng', voice: 'native', prompt: 'eng-native-prompt.md', result: 'eng-native.a1.md', estimate_usd: 0.5, ts: new Date().toISOString() }) + '\n');
+    const resCrash = resumeRun(outCrash);
+    expect(resCrash.unknown).toContain(orphanId);
+    expect(readRun(outCrash).attempt_counter).toBeGreaterThanOrEqual(1);
   }, 30_000);
 });

@@ -11,8 +11,8 @@ import type { Phase } from './autoplan-prompts';
 import {
   buildWhatChanged,
   evaluateCrossfireCoverage,
-  nextFence,
   reconcileCrossfire,
+  stripPlanBoilerplate,
   seatsForCount,
   type CrossfireCluster,
   type CrossfireCoverage,
@@ -191,17 +191,60 @@ export function clusterPeersOf<T extends FindingRow & { settled_by?: string }>(
   return out;
 }
 
+/** Build a carried disagree item for unanswered earlier-round disagreements across any >=2 distinct seats. */
+export function carriedDisagreeItem(args: {
+  id: string;
+  phase: string;
+  rows: FindingRow[];
+  stillOpen: string;
+}): { item: GateItem; ids: string } | null {
+  const ordered = [
+    ...args.rows.filter(r => r.voice === 'native'),
+    ...args.rows.filter(r => r.voice === 'outside'),
+    ...args.rows.filter(r => r.voice !== 'native' && r.voice !== 'outside'),
+  ].slice(0, 3);
+  if (ordered.length < 2 || new Set(ordered.map(r => r.voice)).size < 2) return null;
+  const optLetters = ['a', 'b', 'c', 'd'] as const;
+  const hasNative = ordered[0]!.voice === 'native';
+  const options: GateOption[] = ordered.map((m, i) => {
+    const k = optLetters[i]!;
+    return {
+      key: k,
+      text: `${m.voice} position (${m.severity})`,
+      changes_plan: hasNative && i === 0 ? false : (hasNative ? true : (m.severity === 'Critical' || m.severity === 'High' || (m.severity === 'Medium' && Boolean(m.resolution)))),
+    };
+  });
+  if (!options.some(o => o.changes_plan === false)) {
+    const k = optLetters[options.length]!;
+    options.push({ key: k, text: 'keep the plan as reviewed (no plan change)', changes_plan: false });
+  }
+  const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
+  const cost = reopenList.length ? `${reopenList.join('/')} reopens ${args.phase}${args.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
+  return {
+    ids: ordered.map(r => r.id).join('+'),
+    item: {
+      id: args.id,
+      title: `${ordered[0]!.title} [${ordered.map(r => r.id).join(' vs ')}]`,
+      kind: 'auto', recommended: 'a', phase: args.phase, item_class: 'disagree',
+      why: `voices disagree: ${ordered.map(r => `${r.voice} ${r.severity}`).join(', ')}${args.stillOpen}`,
+      cost, options,
+    },
+  };
+}
+
 /** Resolve verified-evidence winner across one or more clusters for a multi-seat user challenge. */
 export function resolveChallengeEvidence(
   clusters: Array<CrossfireCluster | undefined>,
   challengers: Array<FindingRow & { user_challenge?: boolean; changes?: string }>,
   byId: Map<string, FindingRow>,
-): { verifiedChallenger?: { row: FindingRow & { user_challenge?: boolean; changes?: string }; ref: string }; verifiedDefender?: { row: FindingRow; ref: string }; corroboratingIds: string[] } {
+): { verifiedChallenger?: { row: FindingRow & { user_challenge?: boolean; changes?: string }; ref: string }; verifiedDefender?: { row: FindingRow; ref: string }; corroboratingIds: string[]; clusterMemberIds: string[]; opposingNote?: string } {
   const chIds = new Set(challengers.map(r => r.id));
   const seen = new Set<string>();
   const chHits: Array<{ row: FindingRow & { user_challenge?: boolean; changes?: string }; ref: string }> = [];
   const defHits: Array<{ row: FindingRow; ref: string }> = [];
   const corroboratingIds: string[] = [];
+  const clusterMemberIds: string[] = [];
+  const opposingRows: FindingRow[] = [];
   const isOpposing = (live: FindingRow) =>
     live.severity === 'Low' || live.severity === 'Informational'
     || challengers.some(ch => Boolean(live.resolution && ch.resolution && contradictory(live.resolution, ch.resolution)));
@@ -214,7 +257,11 @@ export function resolveChallengeEvidence(
       if (!live || live.settled_by) continue;
       const inCh = chIds.has(live.id);
       const opposing = !inCh && isOpposing(live);
-      if (!inCh && !opposing) corroboratingIds.push(live.id);
+      if (!inCh) {
+        clusterMemberIds.push(live.id);
+        if (opposing) opposingRows.push(live);
+        else corroboratingIds.push(live.id);
+      }
       if (!m.evidence?.verified) continue;
       const ref = m.evidence.ref ?? live.file ?? live.voice;
       if (inCh || !opposing) chHits.push({ row: live, ref });
@@ -224,9 +271,12 @@ export function resolveChallengeEvidence(
   const bySev = <T extends { row: FindingRow }>(a: T, b: T) => (CH_RANK[a.row.severity] ?? 9) - (CH_RANK[b.row.severity] ?? 9);
   chHits.sort(bySev);
   defHits.sort(bySev);
-  if (chHits[0]) return { verifiedChallenger: chHits[0], corroboratingIds };
-  if (defHits[0]) return { verifiedDefender: defHits[0], corroboratingIds };
-  return { corroboratingIds };
+  const opposingNote = opposingRows.length
+    ? opposingRows.map(r => `${r.voice} (${r.severity}): ${r.resolution ?? r.title}`).join('; ')
+    : undefined;
+  if (chHits[0]) return { verifiedChallenger: chHits[0], corroboratingIds, clusterMemberIds, ...(opposingNote ? { opposingNote } : {}) };
+  if (defHits[0]) return { verifiedDefender: defHits[0], corroboratingIds, clusterMemberIds, ...(opposingNote ? { opposingNote } : {}) };
+  return { corroboratingIds, clusterMemberIds, ...(opposingNote ? { opposingNote } : {}) };
 }
 
 export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, ctx: ClusterChallengeCtx): void {
@@ -240,8 +290,8 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
     if (!ctx.directionIsOwners(challengers.map(x => x.row))) { ctx.propose?.(challengers.map(x => x.row)); continue; }
     challengers.forEach(x => ctx.challenged.add(x.row.id));
     const rows = challengers.map(x => x.row);
-    const { verifiedChallenger, verifiedDefender, corroboratingIds } = resolveChallengeEvidence([c], rows, ctx.byId);
-    corroboratingIds.forEach(id => ctx.challenged.add(id));
+    const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([c], rows, ctx.byId);
+    clusterMemberIds.forEach(id => ctx.challenged.add(id));
     const primary = verifiedChallenger?.row ?? rows[0]!;
     const ids = rows.map(m => m.id).join('+');
     const title = `${primary.title} [${rows.map(m => m.id).join(' + ')}]`;
@@ -249,7 +299,6 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
     const sharedChanges = rows.every(m => m.changes && m.changes === rows[0]!.changes);
     const sharedRemedy = rows.every(m => m.resolution) && new Set(rows.map(m => remedyKey(m.resolution!))).size === 1;
     const defended = Boolean(verifiedDefender && !verifiedChallenger);
-    if (defended && verifiedDefender) ctx.challenged.add(verifiedDefender.row.id);
     const rec: 'a' | 'b' = defended
       ? 'a'
       : verifiedChallenger && primary.resolution ? 'b'
@@ -263,7 +312,7 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
     if (!ctx.quoted && rec === 'a') { ctx.kept.push(id); ctx.keptIds.push(...rows.map(m => m.id)); }
     const changes = ctx.heaviestChanges(rows);
     const remedyText = rows.map(m => `${m.voice}: ${m.resolution ?? 'no remedy stated'}`).join('; ');
-    const defNote = defended ? ` Verified defense (${verifiedDefender!.row.voice}): ${verifiedDefender!.row.title}.` : '';
+    const defNote = defended ? ` Verified defense (${verifiedDefender!.row.voice}): ${verifiedDefender!.row.title}.` : opposingNote ? ` Opposing view: ${opposingNote}.` : '';
     const keepText = defended ? `keep your direction (verified by ${verifiedDefender!.row.voice}: ${verifiedDefender!.row.title})` : 'keep your direction (the plan as reviewed)';
     ctx.push({ id, title, kind: 'approval', recommended: rec, recommended_basis: basis, phase: ctx.phase, item_class: 'challenge2', ...(changes ? { changes } : {}),
       why: `${c.summary}${defNote}${c.strongest_dissent ? ` Strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : ''}`,
@@ -348,7 +397,16 @@ export function attachCrossfireConsensus(
     ) as Record<FindingRow['severity'], number>;
     seatStats[seat] = { model: v.model ?? null, provider: v.provider ?? null, findings: rows.length, by_severity: bySev };
   }
-  if (!cov.can_confirm) consensus.confirmed = 0;
+  if (!cov.can_confirm) {
+    for (const r of consensus.rows) {
+      if (r.disposition === 'confirmed') {
+        r.disposition = 'unverified';
+        r.resolution = `${r.resolution} (single-family; cannot confirm)`;
+      }
+    }
+    consensus.confirmed = 0;
+    consensus.unverified = consensus.rows.filter(r => r.disposition === 'unverified').length;
+  }
   consensus.seats = seatStats;
   consensus.crossfire_coverage = cov;
   consensus.clusters = clusters;
@@ -386,27 +444,7 @@ export function crossfireCoverageItems(state: RunState, nextUc: () => string): G
 }
 
 /** Strip the autoplan restore-point header and wrapper boilerplate so unchanged plans diff to +0 / -0. */
-function normalizePlanForDiff(raw: string): string {
-  const noComment = raw.replace(/^<!--\s*\/autoplan restore point:[^>]*-->\r?\n?/, '');
-  const lines = noComment.split(/\r?\n/);
-  let fence: string | null = null, implIdx = -1, recIdx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const prevFence = fence;
-    fence = nextFence(line, fence);
-    if (prevFence || fence) continue;
-    if (implIdx < 0 && /^## Implementation plan\s*$/.test(line)) implIdx = i;
-    else if (recIdx < 0 && /^## Review record\b/.test(line)) recIdx = i;
-  }
-  if (recIdx < 0 && fence !== null) recIdx = lines.findIndex(l => /^## Review record\b/.test(l));
-  if (implIdx >= 0 && recIdx > implIdx) {
-    const pre = lines.slice(0, implIdx).join('\n').trim();
-    const implBody = lines.slice(implIdx + 1, recIdx).join('\n').trim();
-    return pre ? `${pre}\n\n${implBody}\n` : `${implBody}\n`;
-  }
-  if (recIdx >= 0) return `${lines.slice(0, recIdx).join('\n').trim()}\n`;
-  return `${noComment.trim()}\n`;
-}
+const normalizePlanForDiff = stripPlanBoilerplate;
 
 export function buildGateWhatChanged(state: RunState): WhatChangedSummary | undefined {
   if (!state.crossfire) return undefined;

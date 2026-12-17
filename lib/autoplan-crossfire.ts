@@ -172,12 +172,25 @@ const normHeading = (s: string) => s.replace(/^[*_`]+|[*_`:]+$/g, '').trim();
 const isOwnerWordsTitle = (t: string) => OWNER_WORDS_HEADING_RE.test(normHeading(t));
 const parseHeading = (line: string): { level: number; title: string } | null => { const m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line.trim()); return m ? { level: m[1]!.length, title: m[2]!.trim() } : null; };
 export const nextFence = (line: string, cur: string | null): string | null => {
-  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!m) return cur;
+  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line); if (!m) return cur;
   const f = m[1]!, rest = m[2]!;
-  if (cur) return f[0] === cur[0] && f.length >= cur.length && rest.trim() === '' ? null : cur;
-  return f[0] === '`' && rest.includes('`') ? null : f;
+  return cur ? (f[0] === cur[0] && f.length >= cur.length && rest.trim() === '' ? null : cur) : (f[0] === '`' && rest.includes('`') ? null : f);
 };
+/** Strip the autoplan restore-point header and ## Review record footer outside code fences. */
+export function stripPlanBoilerplate(raw: string): string {
+  const noComment = raw.replace(/^<!--\s*\/autoplan restore point:[^>]*-->\r?\n?/, '');
+  const lines = noComment.split(/\r?\n/);
+  let fence: string | null = null, implIdx = -1, recIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const prev = fence; fence = nextFence(lines[i]!, fence);
+    if (prev || fence) continue;
+    if (implIdx < 0 && /^## Implementation plan\s*$/.test(lines[i]!)) implIdx = i;
+    else if (recIdx < 0 && /^## Review record\b/.test(lines[i]!)) recIdx = i;
+  }
+  if (recIdx < 0 && fence !== null) recIdx = lines.findIndex(l => /^## Review record\b/.test(l));
+  if (implIdx >= 0 && recIdx > implIdx) { const pre = lines.slice(0, implIdx).join('\n').trim(), body = lines.slice(implIdx + 1, recIdx).join('\n').trim(); return pre ? `${pre}\n\n${body}\n` : `${body}\n`; }
+  return recIdx >= 0 ? `${lines.slice(0, recIdx).join('\n').trim()}\n` : `${noComment.trim()}\n`;
+}
 const capLines = (text: string, max = 1200): string => {
   const out: string[] = []; let len = 0;
   for (const line of text.split('\n')) { if (len + line.length + (out.length ? 1 : 0) > max) break; out.push(line); len += line.length + (out.length > 1 ? 1 : 0); }
@@ -312,49 +325,24 @@ export interface SizeRiskResult {
 }
 
 export function classifySizeRisk(inp: SizeRiskInput): SizeRiskResult {
-  const riskSignals = new Set<string>();
-  const scaleSignals: string[] = [];
-  const planPaths = extractPlanPaths(inp.planText);
-  const files = [...new Set([...planPaths, ...(inp.changedFiles ?? [])])];
+  const cleanPlan = stripPlanBoilerplate(inp.planText);
+  const riskSignals = new Set<string>(), scaleSignals: string[] = [];
+  const files = [...new Set([...extractPlanPaths(cleanPlan), ...(inp.changedFiles ?? [])])];
   const diffStats = inp.diffText ? countDiffLoc(inp.diffText) : { added: 0, removed: 0, changedLines: [] };
   const loc = diffStats.added + diffStats.removed;
-
-  for (const f of files) {
-    if (HIGH_RISK_PATH_RE.test(f)) riskSignals.add(`high_risk_path:${f}`);
-  }
-  for (const rule of RISK_RULES) {
-    if (hasUnnegatedMatch(inp.planText, rule.re)) riskSignals.add(`${rule.category}:${rule.id}`);
-  }
+  for (const f of files) if (HIGH_RISK_PATH_RE.test(f) || isSecretPath(f)) riskSignals.add(`high_risk_path:${f}`);
+  for (const rule of RISK_RULES) if (hasUnnegatedMatch(cleanPlan, rule.re)) riskSignals.add(`${rule.category}:${rule.id}`);
   if (diffStats.changedLines.length) {
     const codeText = diffStats.changedLines.join('\n');
-    for (const rule of RISK_RULES) {
-      if (rule.re.test(codeText)) riskSignals.add(`diff_${rule.category}:${rule.id}`);
-    }
+    for (const rule of RISK_RULES) if (rule.re.test(codeText)) riskSignals.add(`diff_${rule.category}:${rule.id}`);
   }
-
-  const filesCount = files.length;
-  const hasDiff = Boolean(inp.diffText && inp.diffText.trim().length > 0);
-  const mechanical = MECHANICAL_RE.test(inp.planText);
-  if (hasDiff) scaleSignals.push(`diff_files=${filesCount}`, `diff_loc=${loc}`);
-  else scaleSignals.push(`plan_files=${filesCount}`, `plan_chars=${inp.planText.length}`);
-  if (mechanical) scaleSignals.push('mechanical_migration_cue');
-
-  if (riskSignals.size > 0) {
-    return { size_risk: 'high_risk_irreversible', risk_signals: [...riskSignals], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: inp.ambition === 'narrow' };
-  }
-
+  const filesCount = files.length, hasDiff = Boolean(inp.diffText && inp.diffText.trim().length > 0), mechanical = MECHANICAL_RE.test(cleanPlan);
+  scaleSignals.push(...(hasDiff ? [`diff_files=${filesCount}`, `diff_loc=${loc}`] : [`plan_files=${filesCount}`, `plan_chars=${cleanPlan.length}`]), ...(mechanical ? ['mechanical_migration_cue'] : []));
+  if (riskSignals.size > 0) return { size_risk: 'high_risk_irreversible', risk_signals: [...riskSignals], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: inp.ambition === 'narrow' };
   const largeScale = filesCount >= 10 || loc >= 300;
-  if ((largeScale && (inp.ambition === 'narrow' || mechanical)) || (mechanical && (filesCount >= 6 || loc >= 150))) {
-    return { size_risk: 'large_narrow', risk_signals: [], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: true };
-  }
-
-  const multiSubsystem = /\b(?:new\s+(?:service|subsystem|architecture|protocol|storage\s+engine)|cross-cutting|multi-phase\s+rollout|public\s+api\s+redesign)\b/i.test(inp.planText);
-  const smallByDiff = hasDiff && filesCount <= 3 && loc <= 120 && inp.planText.length <= 2800 && !mechanical && !multiSubsystem;
-  const smallByPlan = !hasDiff && filesCount <= 3 && inp.planText.length <= 2800 && !mechanical && !multiSubsystem;
-  if (smallByDiff || smallByPlan) {
-    return { size_risk: 'small_reversible', risk_signals: [], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: inp.ambition === 'narrow' };
-  }
-
+  if ((largeScale && (inp.ambition === 'narrow' || mechanical)) || (mechanical && (filesCount >= 6 || loc >= 150))) return { size_risk: 'large_narrow', risk_signals: [], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: true };
+  const multiSubsystem = /\b(?:new\s+(?:service|subsystem|architecture|protocol|storage\s+engine)|cross-cutting|multi-phase\s+rollout|public\s+api\s+redesign)\b/i.test(cleanPlan);
+  if (filesCount <= 3 && (!hasDiff || loc <= 120) && cleanPlan.length <= 2800 && !mechanical && !multiSubsystem) return { size_risk: 'small_reversible', risk_signals: [], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: inp.ambition === 'narrow' };
   return { size_risk: 'standard', risk_signals: [], scale_signals: scaleSignals, files_count: filesCount, loc_changed: loc, anti_scope_creep: inp.ambition === 'narrow' };
 }
 

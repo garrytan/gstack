@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -275,10 +275,9 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         allCh.forEach(m => challenged.add(m.id));
         const chIds = allCh.map(m => m.id).join('+'), title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
         if (reran && allCh.every(m => !m.changes)) { push(agentDecision(`d${++d}`, title, phase, 'both voices recommend changing your stated direction'), chIds); continue; }
-        const { verifiedChallenger, verifiedDefender, corroboratingIds } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
-        corroboratingIds.forEach(id => challenged.add(id));
+        const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
+        clusterMemberIds.forEach(id => challenged.add(id));
         const defended = Boolean(verifiedDefender && !verifiedChallenger);
-        if (defended && verifiedDefender) challenged.add(verifiedDefender.row.id);
         const def = defended
           ? { recommended: 'a' as const, basis: `verified evidence defends plan (${verifiedDefender!.ref})`, text: challengeDefault(row, n, o).text }
           : verifiedChallenger?.row.resolution
@@ -286,8 +285,9 @@ export function buildGate(state: RunState, gateRev: number): GateList {
           : challengeDefault(row, n, o);
         if (!quoted && def.recommended === 'a') { kept.push(`uc${uc + 1}`); keptIds.push(...allCh.map(m => m.id)); }
         const keepOpt = KEEP(defended ? `keep your direction (verified by ${verifiedDefender!.row.voice}: ${verifiedDefender!.row.title})` : 'keep your direction (the plan as reviewed)');
+        const oppTail = defended ? `; verified defense (${verifiedDefender!.row.voice}): ${verifiedDefender!.row.title}` : opposingNote ? `; opposing view: ${opposingNote}` : '';
         push({ id: `uc${++uc}`, title, kind: 'approval', recommended: def.recommended, recommended_basis: def.basis, phase, item_class: 'challenge2', ...(heaviestChanges(allCh) ? { changes: heaviestChanges(allCh) } : {}),
-          why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}${defended ? `; verified defense (${verifiedDefender!.row.voice}): ${verifiedDefender!.row.title}` : ''}`,
+          why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}${oppTail}`,
           options: [keepOpt, { key: 'b', text: def.text, changes_plan: true }] }, chIds);
         continue;
       }
@@ -330,13 +330,11 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     const groups = groupPhaseFindings(allRows, byId, twins, clusterById);
     const stillOpen = '; raised in an earlier round and still open (the plan was revised before its gate was answered)';
     for (const g of carriedFindings(state, phase, allRows)) {
-      const n = g.rows.find(r => r.voice === 'native'), o = g.rows.find(r => r.voice === 'outside') ?? g.rows.find(r => r.voice === 'seat-2');
-      const s2 = o?.voice === 'outside' ? g.rows.find(r => r.voice === 'seat-2') : undefined;
       if (g.answered || g.rows.some(r => challenged.has(r.id))) continue;
-      if (g.item_class !== 'disagree' || !n || !o) { groups.push({ rows: g.rows, earlier: true }); continue; }
-      push({ id: `d${++d}`, title: `${n.title} [${n.id} vs ${o.id}${s2 ? ` vs ${s2.id}` : ''}]`, kind: 'auto', recommended: 'a', phase, item_class: 'disagree',
-        why: `voices disagree: native ${n.severity}, ${o.voice} ${o.severity}${s2 ? `, seat-2 ${s2.severity}` : ''}${stillOpen}`, cost: `${s2 ? 'b/c' : 'b'} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
-        options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `${o.voice} position (${o.severity})`, changes_plan: true }, ...(s2 ? [{ key: 'c', text: `seat-2 position (${s2.severity})`, changes_plan: true }] : [])] }, s2 ? `${n.id}+${o.id}+${s2.id}` : `${n.id}+${o.id}`);
+      const carriedDis = g.item_class === 'disagree' ? carriedDisagreeItem({ id: `d${d + 1}`, phase, rows: g.rows, stillOpen }) : null;
+      if (!carriedDis) { groups.push({ rows: g.rows, earlier: true }); continue; }
+      d++;
+      push(carriedDis.item, carriedDis.ids);
     }
     for (const { rows, earlier, cluster } of groups) {
       const open = (rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>).filter(g => !challenged.has(g.id) && !(g.user_challenge && directionIsOwners(owner, [g])) && !g.settled_by);
