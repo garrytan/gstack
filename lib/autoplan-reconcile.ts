@@ -246,12 +246,16 @@ export const sameProblem = (r: ReconciliationRow) => !!r.native_id && (r.basis =
 const level = (s: Severity) => SEVERITIES.indexOf(s);
 /** A remedy compared as words: case, punctuation and spacing ignored. */
 export const remedyKey = (text: string | undefined) => (text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const NEGATING = /\b(keep|leave|retain|not|no|never|without|avoid|remove|drop|revert|skip)\b|n't\b/;
-/** Opposite remedies: they name the same thing and exactly one of them keeps, drops or negates it. */
+const PRESERVING = /\b(keep|leave|retain)\b/;
+const REMOVING = /\b(not|no|never|without|avoid|remove|drop|revert|skip)\b|n't\b/;
+const NEGATED_PRESERVE = /\b(?:not|no|never|avoid|do\s+not|don\s+t|dont)\s+(?:keep|leave|retain)\b/;
+const STOP_POLARITY = /\b(keep|leave|retain|not|no|never|without|avoid|remove|drop|revert|skip)\b|n't\b/;
+const polarity = (k: string): -1 | 0 | 1 => (NEGATED_PRESERVE.test(k) ? -1 : PRESERVING.test(k) ? 0 : REMOVING.test(k) ? -1 : 1);
+/** Opposite remedies: they name the same thing and differ in polarity (preserve vs remove/negate vs change). */
 export function contradictory(a: string, b: string): boolean {
   const ka = remedyKey(a), kb = remedyKey(b);
-  if (NEGATING.test(ka) === NEGATING.test(kb)) return false;
-  const words = (k: string) => new Set(k.split(' ').filter(t => t.length > 3 && !NEGATING.test(t)));
+  if (polarity(ka) === polarity(kb)) return false;
+  const words = (k: string) => new Set(k.split(' ').filter(t => t.length > 3 && !STOP_POLARITY.test(t)));
   const wb = words(kb);
   return [...words(ka)].some(t => wb.has(t));
 }

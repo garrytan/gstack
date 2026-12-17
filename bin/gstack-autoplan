@@ -348,9 +348,13 @@ function doClassify(rest: string[], json: boolean): number {
   let changedFiles: string[] | undefined;
   try {
     const base = flag(rest, '--base') ?? leanInfo?.base;
-    if (base) {
-      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
-      if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+    if (base || leanClassify) {
+      try {
+        const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
+        if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+      } catch (err: unknown) {
+        if (base) throw new RunError('BASE_DIFF_FAILED', err instanceof Error ? err.message : String(err), EXIT.fail);
+      }
     }
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
   const scopeDetected = detectScope(abs, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs);
@@ -578,13 +582,13 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
         return EXIT.fail;
       }
     }
-    // Pre-fit all reservations sequentially before mutating unavailable peers or launching live seats.
+    // Release unavailable peer reservations first (after native preflight succeeded) so headroom is freed before fitting launchable seats.
+    for (const u of deferredUnavailable) {
+      withRunLock(out, () => markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd()));
+    }
     for (const { voice, open } of launchable) {
       const cost = price(voice, open.prompt);
       if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
-    }
-    for (const u of deferredUnavailable) {
-      withRunLock(out, () => markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd()));
     }
     const runOne = async ({ voice, open }: typeof launchable[number]) => {
       const runnerId: RunnerId = voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner;

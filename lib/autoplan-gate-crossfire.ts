@@ -124,13 +124,13 @@ export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireClus
 /** Emit explicit disagree items for multi-seat clusters (e.g. native vs seat-2 or verified lower-severity vs unverified High/Critical) not already emitted from consensus.rows. */
 export function emitClusterDisagrees(
   clusters: CrossfireCluster[] | undefined,
-  ctx: { phase: string; byId: Map<string, FindingRow>; challenged: Set<string>; nextD: () => string; push: (item: GateItem, ids: string) => void },
+  ctx: { phase: string; byId: Map<string, FindingRow>; challenged: Set<string>; isNarrowed?: (row: FindingRow) => boolean; nextD: () => string; push: (item: GateItem, ids: string) => void },
 ): void {
   for (const c of clusters ?? []) {
     if (c.disposition !== 'disagree' || c.members.length < 2) continue;
     const live = c.members.filter(m => {
       const row = ctx.byId.get(m.id) as (FindingRow & { settled_by?: string }) | undefined;
-      return Boolean(row && !row.settled_by && !ctx.challenged.has(m.id));
+      return Boolean(row && !row.settled_by && !ctx.challenged.has(m.id) && !ctx.isNarrowed?.(row));
     });
     if (live.length < 2 || new Set(live.map(m => m.voice)).size < 2) continue;
     const liveRanks = live.map(m => CH_RANK[m.severity] ?? 2);
@@ -259,8 +259,14 @@ export function resolveChallenge1Context<T extends FindingRow & { user_challenge
   byId: Map<string, FindingRow>,
   challenged: Set<string>,
 ): { rows: T[]; recommended: 'a' | 'b'; whyLead: string; whyTail: string; basis?: string; acceptText: string } {
-  const allowedIds = new Set([f.id, ...peers.map(p => p.id)]);
-  const ev = resolveChallengeEvidence(uniqueClusters([f, ...peers], clusterById), [f], byId, allowedIds);
+  const opposesF = (p: T) =>
+    p.severity === 'Low' || p.severity === 'Informational'
+    || Boolean(p.resolution && f.resolution && contradictory(p.resolution, f.resolution));
+  const verifiedIds = new Set(uniqueClusters([f, ...peers], clusterById).flatMap(c => c.members.filter(m => m.evidence?.verified).map(m => m.id)));
+  // Only absorb peers that are user_challenge, verified-evidence peers, or opposing defenders; never swallow an unverified High/Critical non-challenge defect.
+  const eligiblePeers = peers.filter(p => Boolean(p.user_challenge || verifiedIds.has(p.id) || opposesF(p)));
+  const allowedIds = new Set([f.id, ...eligiblePeers.map(p => p.id)]);
+  const ev = resolveChallengeEvidence(uniqueClusters([f, ...eligiblePeers], clusterById), [f], byId, allowedIds);
   const corrSet = new Set(ev.corroboratingIds);
   const corrRows: T[] = [];
   const seen = new Set<string>([f.id]);
@@ -269,16 +275,13 @@ export function resolveChallenge1Context<T extends FindingRow & { user_challenge
     const row = byId.get(id) as T | undefined;
     if (row && !row.settled_by) { seen.add(id); corrRows.push(row); }
   }
-  const opposesF = (p: T) =>
-    p.severity === 'Low' || p.severity === 'Informational'
-    || Boolean(p.resolution && f.resolution && contradictory(p.resolution, f.resolution));
-  for (const p of peers) {
+  for (const p of eligiblePeers) {
     if (seen.has(p.id) || challenged.has(p.id) || p.settled_by) continue;
     if (!opposesF(p) || corrSet.has(p.id)) { seen.add(p.id); corrRows.push(p); }
   }
   const rows: T[] = [f, ...corrRows];
   rows.forEach(r => challenged.add(r.id));
-  peers.forEach(p => challenged.add(p.id));
+  eligiblePeers.forEach(p => challenged.add(p.id));
   ev.clusterMemberIds.forEach(id => { if (allowedIds.has(id)) challenged.add(id); });
   const defended = Boolean(ev.verifiedDefender && !ev.verifiedChallenger);
   const multiVerified = !defended && rows.length >= 2 && Boolean(ev.verifiedChallenger);
@@ -573,9 +576,10 @@ export function crossfireCoverageItems(state: RunState, nextUc: () => string): G
   const sigs = degraded.map(
     c => `${c.phase}:${state.phases[c.phase]?.closed_at ?? ''}:${state.phases[c.phase]?.snapshot ?? ''}:${c.status}:${c.distinct_families.length}/${expected(c)}`,
   );
+  const optedOut = state.crossfire.disabled_reason === 'no_outside' || state.crossfire.disabled_reason === 'crossfire_off' || state.crossfire.mode === 'off';
   const options: GateOption[] = [
     { key: 'a', text: 'proceed acknowledging reduced cross-family coverage on this high-risk change', changes_plan: false },
-    { key: 'b', text: 'hold approval until the missing reviewer family completes', changes_plan: false },
+    { key: 'b', text: optedOut ? 're-enable external reviewers and hold approval until the missing reviewer family completes' : 'hold approval until the missing reviewer family completes', changes_plan: false },
   ];
   return [{
     id: nextUc(),

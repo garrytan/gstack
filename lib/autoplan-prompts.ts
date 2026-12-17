@@ -222,7 +222,10 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const cf = inp.crossfire;
   const totalSeats = cf?.planned_seats ?? 2;
   const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
-  const leanBrief = inp.lean?.brief ?? '';
+  const rawLeanBrief = inp.lean?.brief ?? '';
+  const leanBrief = totalSeats >= 2 && rawLeanBrief
+    ? rawLeanBrief.replace(/you are the one reviewer on this change\. No other phase or voice runs\./i, `you are one of ${totalSeats} independent Crossfire reviewers on this high-scrutiny change.`)
+    : rawLeanBrief;
   const leanReceipt = inp.lean?.receipt ?? '';
   const peerPrompt = (seat: SeatId, resFile: string) =>
     `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;

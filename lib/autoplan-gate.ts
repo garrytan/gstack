@@ -260,7 +260,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     const hasCluster2Challenge = (id?: string | null) => {
       const cl = id ? clusterById.get(id) : undefined;
       if (!cl || cl.families.length < 2) return false;
-      const ch = cl.members.map(m => byId.get(m.id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.user_challenge && !m.settled_by && !challenged.has(m.id)));
+      const ch = cl.members.map(m => byId.get(m.id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.user_challenge && !m.settled_by && !challenged.has(m.id) && !narrowedQuoteOf(owner, m)));
       return ch.length >= 2 && new Set(ch.map(m => m.voice)).size >= 2;
     };
     for (const row of consensus.rows) {
@@ -298,7 +298,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       }
     }
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), skipPeer: (r, base) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, base as ChallengeRow[]))), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
-    emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
+    emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), nextD: () => `d${++d}`, push });
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
       const peers = clusterPeersOf(f, byId, twins, clusterById, challenged);
@@ -323,8 +323,10 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       const ids = ch1.rows.map(r => r.id), idTag = ids.join(' + '), idOrigin = ids.join('+'), chg = heaviestChanges(ch1.rows);
       const why = `${ch1.whyLead}${carried.includes(f) ? '; raised in an earlier round and still open' : ''}${ch1.whyTail}`;
       if (reran && ch1.rows.every(r => !r.changes)) { push(agentDecision(`d${++d}`, `${f.title} [${idTag}]`, phase, why), idOrigin); continue; }
-      if (!quoted && ch1.recommended === 'a') { kept.push(`d${d + 1}`); keptIds.push(...ids); }
-      push({ id: `d${++d}`, title: `${f.title} [${idTag}]`, kind: 'auto', recommended: ch1.recommended, ...(ch1.basis ? { recommended_basis: ch1.basis } : {}), phase, item_class: 'challenge1', why, ...(chg ? { changes: chg } : {}),
+      const ch1Id = ch1.recommended === 'b' ? `uc${++uc}` : `d${++d}`;
+      const ch1Kind = ch1.recommended === 'b' ? 'approval' as const : 'auto' as const;
+      if (!quoted && ch1.recommended === 'a') { kept.push(ch1Id); keptIds.push(...ids); }
+      push({ id: ch1Id, title: `${f.title} [${idTag}]`, kind: ch1Kind, recommended: ch1.recommended, ...(ch1.basis ? { recommended_basis: ch1.basis } : {}), phase, item_class: 'challenge1', why, ...(chg ? { changes: chg } : {}),
         cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`, options: [KEEP('keep your direction'), { key: 'b', text: ch1.acceptText, changes_plan: true }] }, idOrigin);
     }
     // An open Critical or High finding the items above do not cover: rec applies its fix to the plan. An earlier round's
@@ -445,6 +447,7 @@ export function finishGate(state: RunState): GateList {
     const exact = item.origin && !item.origin.includes('|basis=') ? answered.get(item.origin) : undefined;
     const prev = exact ?? ownerSettled(kept, gateRev, item);
     if (!prev || !item.options.some(o => o.key === prev.chosen)) continue;
+    if ((item.item_class === 'coverage' || item.cap) && prev.chosen === 'b') continue;
     if (item.kind === 'approval' && [prev, kept.find(r => r.id === prev.carried_from)].some(r => r && agentWords(r))) continue;
     item.carried = { from: prev.carried_from ?? prev.id, chosen: prev.chosen!, gate_rev: prev.gate_rev };
     sources.set(item.id, prev);

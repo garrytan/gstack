@@ -229,10 +229,10 @@ export function extractOriginalGoal(planText: string): string {
 interface RiskRule { category: string; id: string; re: RegExp }
 
 const RISK_RULES: readonly RiskRule[] = [
-  { category: 'data_loss', id: 'drop_or_truncate', re: /\b(?:drop\s+(?:table|column|index|database|schema)|truncate\s+table|delete\s+from|delete(?:User|Account|Record|Table|Rows)|rmSync|unlinkSync|destructive\s+migration|irreversible\s+(?:delete|drop|migration|change)|wipe\s+(?:data|db|database|table)|rm\s+-rf|force[- ]delete|purge\s+(?:records|rows|users|data))\b/i },
+  { category: 'data_loss', id: 'drop_or_truncate', re: /\b(?:drop\s+(?:table|column|index|database|schema)|truncate\s+table|delete\s+from|delete(?:User|Account|Record|Table|Rows)|destructive\s+migration|irreversible\s+(?:delete|drop|migration|change)|wipe\s+(?:data|db|database|table)|rm\s+-rf|force[- ]delete|purge\s+(?:records|rows|users|data))\b/i },
   { category: 'data_loss', id: 'schema_data_loss', re: /\b(?:data\s+loss|backfill\s+in\s+place|alter\s+table\b[^.\n]{0,40}\bdrop|migration\b[^.\n]{0,40}\b(?:drop|delete|irreversible|destructive))\b/i },
   { category: 'security_auth', id: 'auth_or_access', re: /\b(?:auth(?:entication|orization)?\s+(?:bypass|middleware|checks?|flow|token|policy)|(?:bypass|skip|disable)\s+auth(?:entication|orization)?|skipAuth|bypassAuth|disableAuth|oauth|jwt|rbac|acl|session\s+cookie|csrf|xss|sql\s+injection|sandbox\s+escape|privilege\s+escalation|permission\s+checks?|verify(?:Token|Signature|Auth)|access\s+control|row[- ]level\s+security|rls\s+policy)\b/i },
-  { category: 'security_auth', id: 'secrets_or_crypto', re: /\b(?:api[- ]?key|secret\s+key|private\s+key|credential|password\s+hash|encrypt(?:ion)?|decrypt|signing\s+key|kms|vault|redact(?:ion)?\s+bypass|secret\s+leak)\b/i },
+  { category: 'security_auth', id: 'secrets_or_crypto', re: /\b(?:api[- ]?keys?|secret\s+keys?|private\s+keys?|credentials?|password\s+hash|encrypt(?:ion)?|decrypt|signing\s+keys?|kms|vault|redact(?:ion)?\s+bypass|secret\s+leak)\b/i },
   { category: 'privacy_pii', id: 'pii_or_privacy', re: /\b(?:pii|personal\s+data|gdpr|ccpa|hipaa|user\.email|social_security|ssn|user\s+privacy|telemetry\s+egress|export\s+user\s+data|third[- ]party\s+data\s+share|data\s+retention\s+delete|consent\s+bypass)\b/i },
   { category: 'billing_money', id: 'billing_or_payment', re: /\b(?:billing|stripe(?:\.[a-z]+)?|charge\s+customer|payment\s+(?:intent|method|charge|flow)|invoice|refund|payout|subscription\s+(?:cancel|charge|tier)|ledger\s+transfer|credit\s+card|wire\s+transfer)\b/i },
   { category: 'external_side_effect', id: 'external_action', re: /\b(?:send(?:Email|Mail|Sms|Message|Webhook)|blast\s+email|mass\s+(?:email|notification)|post\s+publicly|publish\s+to\s+(?:npm|pypi|prod|production|public)|deploy\s+to\s+prod|push\s+to\s+main|force[- ]push|webhook\s+dispatch|outbound\s+email)\b/i },
@@ -241,11 +241,11 @@ const RISK_RULES: readonly RiskRule[] = [
 
 const HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|oauth|security|rbac|permissions?|billing|payments?|stripe|invoices?|privacy|pii|gdpr|secrets?|crypto|kms|migrations?|schema|terraform|infra|\.github\/workflows)(?:\/|\.|$)/i;
 const SCOPE_EXCLUSION_RE = /\b(?:(?:does\s+not|doesn['’]t|do\s+not|don['’]t|won['’]t|will\s+not|without)\s+(?:touch|touching|modify|modifying|change|changing|affect|affecting|alter|altering|involve|involving|edit|editing)|(?:unrelated\s+to|excludes?)\b)/i;
-const COMMA_BOUNDED_EXCL_RE = /\b(?:without\s+(?:touching|modifying|changing|affecting|altering|involving|editing)|unrelated\s+to)\b/i;
+const COMMA_BOUNDED_EXCL_RE = /\b(?:without\s+(?:touching|modifying|changing|affecting|altering|involving|editing)|unrelated\s+to|excludes?)\b/i;
 const AMBITION_NEG_RE = /\b(?:no|not|never|zero|non-|avoid(?:s|ing)?|without|do\s+not|don['’]t|doesn['’]t|does\s+not)\s+(?:[a-z0-9_./-]+\s+){0,5}$/i;
 const NO_CHANGE_BEFORE_RE = /\b(?:no|zero)\s+(?:[a-z0-9_./-]+\s+){0,2}$/i;
 const NO_CHANGE_AFTER_RE = /^\s+(?:[a-z0-9_./-]+\s+){0,2}(?:changes?|edits?|modifications?|updates?|impact|touching)\b/i;
-const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead)\b|,\s*(?:and|only|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:creat|updat|chang|writ|delet|remov|rotat|migrat|enabl|charg|disabl|wip|purg|revok|execut|truncat|rewrit|replac|expos|introduc)(?:e[sd]?|ing)|(?:drop|ship|skip)(?:s|ped|ping)?|run(?:s|ning)?|(?:add|call|export|build|implement|send|touch|edit|fix|refactor|deploy|bypass|leak|grant|alter)(?:s|es|ed|ing)?|bill(?:s|ed)?)\b/i;
+const CLAUSE_CONTRAST_RE = /\b(?:but|however|except|though|although|yet|instead|while|before|after|when|in\s+order\s+to)\b|,\s*(?:and|only|we|this|it|the|that|our|pr|patch|change|code|fix)\b|\band\s+(?:will|must|can|should|may|only|also|still|directly|instead)\b|(?:,\s*|\band\s+)(?:modif(?:y|ies|ied|ying)|(?:creat|updat|chang|writ|delet|remov|rotat|migrat|enabl|charg|disabl|wip|purg|revok|execut|truncat|rewrit|replac|expos|introduc)(?:e[sd]?|ing)|(?:drop|ship|skip)(?:s|ped|ping)?|run(?:s|ning)?|(?:add|call|export|build|implement|send|touch|edit|fix|refactor|deploy|bypass|leak|grant|alter)(?:s|es|ed|ing)?|bill(?:s|ed)?)\b/i;
 const MECHANICAL_RE = /\b(?:mechanical|codemod|bulk\s+(?:rename|replace|update|edit)|rename\s+across|migrate\s+(?:imports|callers|tests|all|files)|sweep\s+across|find[- ]and[- ]replace|replace\s+all\s+callers|deprecate\s+and\s+replace)\b/i;
 
 function isNegatedMatch(text: string, index: number, matchLen = 0, localNegation = false): boolean {
@@ -297,13 +297,15 @@ export function crossfireFamilyConflict(existing: Array<{ seat: string; model: s
   return undefined;
 }
 
+const TEST_DIFF_PATH_RE = /(?:^|\/)(?:__tests__|tests?|spec|fixtures)\/|\.(?:test|spec)\.[jt]sx?$/i;
 function countDiffLoc(diffText: string): { added: number; removed: number; changedLines: string[] } {
-  let added = 0, removed = 0;
+  let added = 0, removed = 0, inTest = false;
   const changedLines: string[] = [];
   for (const line of diffText.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) continue;
-    if (line.startsWith('+')) { added++; changedLines.push(line.slice(1)); }
-    else if (line.startsWith('-')) { removed++; changedLines.push(line.slice(1)); }
+    if (line.startsWith('diff --git ')) { const m = / b\/(.+)$/.exec(line); inTest = Boolean(m && TEST_DIFF_PATH_RE.test(m[1]!)); continue; }
+    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) { added++; if (!inTest) changedLines.push(line.slice(1)); }
+    else if (line.startsWith('-')) { removed++; if (!inTest) changedLines.push(line.slice(1)); }
   }
   return { added, removed, changedLines };
 }

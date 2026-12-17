@@ -2199,4 +2199,145 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(resLeak.recommended).toBe('a');
     expect(chLeak.has('c1z')).toBe(false);
   }, 30_000);
+
+  test('Stage 3 voice regressions: contradictory polarity, no-carry coverage hold, challenge1 non-challenge preservation & uc approval, open-phase escalation reopen, test-diff filtering, failed settle, coverage gateCost, and multi-seat lean prompt', async () => {
+    const { contradictory } = await import('../lib/autoplan-reconcile');
+    const { gateCost } = await import('../lib/autoplan-gate-cost');
+    const { writePrompts } = await import('../lib/autoplan-prompts');
+    const { crossfireCoverageItems, resolveChallenge1Context } = await import('../lib/autoplan-gate-crossfire');
+
+    // 1. contradictory() separates preservation verbs (keep/leave/retain) from removal/negation verbs (remove/drop/revert/skip/not)
+    expect(contradictory('Keep Redis cache', 'Remove Redis cache')).toBe(true);
+    expect(contradictory('Retain session cookie', 'Drop session cookie')).toBe(true);
+    expect(contradictory('Keep OAuth middleware', 'Replace OAuth middleware')).toBe(true);
+    expect(contradictory('Do not keep Redis cache', 'Keep Redis cache')).toBe(true);
+    expect(contradictory('Remove Redis cache', 'Drop Redis cache')).toBe(false);
+    expect(contradictory('Keep Redis cache', 'Retain Redis cache')).toBe(false);
+
+    // 2. Test-file diff hunks & fs.rmSync/unlinkSync cleanup do not escalate routine small reversible runs; subordinate clauses still trigger
+    const cleanWithTestDiff = classifySizeRisk({
+      planText: '# Helper polish\n\n## Implementation plan\nRefine formatting in src/fmt.ts.\n',
+      diffText: [
+        'diff --git a/src/fmt.ts b/src/fmt.ts',
+        '+++ b/src/fmt.ts',
+        '+export const fmt = (s: string) => s.trim();',
+        'diff --git a/test/fmt.test.ts b/test/fmt.test.ts',
+        '+++ b/test/fmt.test.ts',
+        '+fs.rmSync(tmp, { recursive: true, force: true });',
+        '+const sample = "DROP TABLE users;";',
+      ].join('\n'),
+      changedFiles: ['src/fmt.ts', 'test/fmt.test.ts'],
+    });
+    expect(cleanWithTestDiff.size_risk).toBe('small_reversible');
+    expect(classifySizeRisk({ planText: 'Does not touch billing while rotating api keys in src/app.ts.' }).size_risk).toBe('high_risk_irreversible');
+    expect(classifySizeRisk({ planText: 'Excludes legacy logs, modifies auth middleware in src/app.ts.' }).size_risk).toBe('high_risk_irreversible');
+
+    // 3. resolveChallenge1Context never swallows unverified High/Critical non-challenge peers
+    const chF: any = { id: 'cf-1', voice: 'native', severity: 'Medium', title: 'Change architecture', user_challenge: true, changes: 'direction', resolution: 'rewrite queue' };
+    const bugPeer: any = { id: 'cf-2', voice: 'outside', severity: 'Critical', title: 'Change architecture', resolution: 'patch race condition' };
+    const clMix: any = { cluster_id: 'cf-m', members: [chF, bugPeer], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'unverified', resolution_basis: 'unverified_majority', winner: bugPeer, verified_count: 0, summary: '' };
+    const chMix = new Set<string>();
+    const resMix = resolveChallenge1Context(chF, [bugPeer], new Map([['cf-1', clMix], ['cf-2', clMix]]), new Map([['cf-1', chF], ['cf-2', bugPeer]]), chMix);
+    expect(resMix.rows.map(r => r.id)).toEqual(['cf-1']);
+    expect(chMix.has('cf-2')).toBe(false);
+
+    // 4. Multi-seat verified challenge1 reversal emits uc<n> (kind: 'approval')
+    const repo = mk('s3-ch1-approval');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'svc.ts'), 'export function run() { return 1; }\n');
+    const pCh1 = path.join(repo, 'plan.md');
+    fs.writeFileSync(pCh1, '# Billing retry\n\n## Implementation plan\nUpdate Stripe billing retry in src/svc.ts.\n\n## Review record\n');
+    const outCh1 = path.join(repo, 'run');
+    expect(autoplan(['next', '--out', outCh1, '--plan', pCh1, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const pN = path.join(outCh1, 'eng-native-prompt.md');
+    const pO = path.join(outCh1, 'eng-outside-prompt.md');
+    const rN = resultOf(outCh1, 'eng', 'native');
+    const rO = resultOf(outCh1, 'eng', 'outside');
+    fs.writeFileSync(rN, makeReviewMd(promptInputSha(pN), [
+      { id: 'N1', severity: 'High', title: 'Retry loop uses blocking sleep', file: 'src/svc.ts', line: 1, fix: 'switch to async backoff', user_challenge: true, changes: 'direction' },
+    ], promptDraftSha(pN)));
+    fs.writeFileSync(rO, makeReviewMd(promptInputSha(pO), [
+      { id: 'O1', severity: 'High', title: 'Retry loop uses blocking sleep', file: 'src/svc.ts', line: 1, fix: 'switch to async backoff', evidence: { kind: 'file_line', ref: 'src/svc.ts:1:1', quote: 'export function run() { return 1; }' } },
+    ], promptDraftSha(pO)));
+    expect(autoplan(['submit', '--out', outCh1, '--phase', 'eng', '--seat', 'native', '--result', rN, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outCh1).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outCh1, '--phase', 'eng', '--seat', 'outside', '--result', rO, '--model', 'openai/gpt-5.4', '--attempt', readRun(outCh1).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const gCh1 = JSON.parse(fs.readFileSync(path.join(outCh1, 'gate.json'), 'utf8'));
+    const ch1Item = gCh1.items.find((i: any) => i.item_class === 'challenge1');
+    expect(ch1Item).toBeDefined();
+    expect(ch1Item.recommended).toBe('b');
+    expect(ch1Item.kind).toBe('approval');
+    expect(ch1Item.id).toMatch(/^uc/);
+
+    // 5. Partial unexecuted coverage_hold ('b') is NOT carried across revise, no-op revise keeps gate_rev, and gateCost prices 3 seats + round grant
+    const dHold = mk('s3-cov-nocarry');
+    const pHold = path.join(dHold, 'plan.md');
+    fs.writeFileSync(pHold, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
+    const outHold = path.join(dHold, 'run');
+    expect(autoplan(['next', '--out', outHold, '--plan', pHold, '--no-ui', '--kind', 'feature', '--crossfire', 'off'], { env: isoEnv() }).status).toBe(0);
+    const pNH = path.join(outHold, 'eng-native-prompt.md');
+    const rNH = resultOf(outHold, 'eng', 'native');
+    fs.writeFileSync(rNH, makeReviewMd(promptInputSha(pNH), [], promptDraftSha(pNH)));
+    expect(autoplan(['submit', '--out', outHold, '--phase', 'eng', '--seat', 'native', '--result', rNH, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outHold).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    const gHold1 = JSON.parse(fs.readFileSync(path.join(outHold, 'gate.json'), 'utf8'));
+    const covHold = gHold1.items.find((i: any) => i.item_class === 'coverage');
+    expect(covHold.options.find((o: any) => o.key === 'b')?.text).toContain('re-enable external reviewers');
+    expect(autoplan(['answer', '--out', outHold, '--gate-rev', '1', '--by', 'human', '--reply', covHold.id + 'b'], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outHold).status).toBe('gate_pending');
+    expect(autoplan(['revise', '--out', outHold, '--plan', pHold], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outHold).gate_rev).toBe(1);
+    const gc = gateCost(outHold, gHold1, readRun(outHold), { defaultPerVoiceUsd: 1 });
+    expect(gc.reopens).toContain('eng');
+    expect(gc.voices).toBeGreaterThanOrEqual(3);
+    expect(gc.will_reopen).toContain('eng');
+    // Re-running finishGate on the same state must NOT carry the unexecuted 'b' hold on coverage
+    const { finishGate } = await import('../lib/autoplan-gate');
+    const stHold = readRun(outHold);
+    finishGate(stHold);
+    const gHold2 = JSON.parse(fs.readFileSync(path.join(outHold, 'gate.json'), 'utf8'));
+    expect(gHold2.items.find((i: any) => i.item_class === 'coverage')?.carried).toBeUndefined();
+
+    // 6. submit --failed mentioning 'roster_capped' still settles 'unknown' (never pre-send released)
+    const dFail = mk('s3-failed-settle');
+    const pFail = path.join(dFail, 'plan.md');
+    fs.writeFileSync(pFail, '# Billing\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
+    const outFail = path.join(dFail, 'run');
+    expect(autoplan(['next', '--out', outFail, '--plan', pFail, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '15', '--estimate-usd', '5'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outFail, '--phase', 'eng', '--seat', 'seat-2', '--failed', 'upstream error after roster_capped retry'], { env: isoEnv() }).status).toBe(0);
+    const spFail = JSON.parse(fs.readFileSync(path.join(outFail, 'spend.json'), 'utf8'));
+    expect(spFail.settled.some((s: any) => s.usd === 'unknown')).toBe(true);
+
+    // 7. Escalating via revise while ceo is already open (unclosed) with <3 seats reopens ceo even if Implementation plan hash is unchanged
+    const dOpenEsc = mk('s3-open-esc');
+    const pOpenEsc = path.join(dOpenEsc, 'plan.md');
+    fs.writeFileSync(pOpenEsc, '# Small util\n\n## Context\nMinor cleanup.\n\n## Implementation plan\nClean formatting in src/util.ts.\n\n## Review record\n');
+    const outOpenEsc = path.join(dOpenEsc, 'run');
+    expect(autoplan(['next', '--out', outOpenEsc, '--plan', pOpenEsc, '--no-ui', '--full', '--crossfire', 'auto'], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outOpenEsc).phases.ceo.closed_at).toBeUndefined();
+    expect(Object.keys(readRun(outOpenEsc).phases.ceo.seats)).toEqual(['native']);
+    // Change only ## Context to introduce DROP TABLE so Implementation plan hash stays identical while risk escalates
+    fs.writeFileSync(pOpenEsc, '# Small util\n\n## Context\nMust run DROP TABLE legacy_sessions first.\n\n## Implementation plan\nClean formatting in src/util.ts.\n\n## Review record\n');
+    const revOpen = autoplan(['revise', '--out', outOpenEsc, '--plan', pOpenEsc], { env: isoEnv() });
+    expect(revOpen.status).toBe(0);
+    expect(revOpen.stdout).toContain('reopened=ceo');
+    expect(autoplan(['next', '--out', outOpenEsc], { env: isoEnv() }).status).toBe(0);
+    expect(Object.keys(readRun(outOpenEsc).phases.ceo.seats)).toEqual(['native', 'outside', 'seat-2']);
+
+    // 8. Multi-seat lean prompt replaces single-reviewer contradiction
+    const dPr = mk('s3-lean-prompt');
+    const snapP = path.join(dPr, 'snap.md');
+    fs.writeFileSync(snapP, '# Snap\n');
+    const cf3 = planCrossfire({ planText: 'DROP TABLE users;', mode: 'auto', outsideEnabled: true });
+    const wr = writePrompts({
+      phase: 'eng',
+      snapshot: { nativePrompt: 'native', snapshotPath: snapP, sha256: 'a'.repeat(64) },
+      outDir: dPr,
+      priorConsensus: [],
+      sections: { loaded: [], skipped: [], checklist: '', line: '' },
+      lean: { brief: '\nLEAN RUN: you are the one reviewer on this change. No other phase or voice runs.\n', receipt: '' },
+      crossfire: cf3,
+    });
+    expect(fs.readFileSync(wr.outside, 'utf8')).not.toContain('you are the one reviewer');
+    expect(fs.readFileSync(wr.outside, 'utf8')).toContain('one of 3 independent Crossfire reviewers');
+    expect(crossfireCoverageItems({ phase_order: ['eng'], phases: {}, crossfire: cf3 } as any, () => 'uc1')).toEqual([]);
+  }, 30_000);
 });

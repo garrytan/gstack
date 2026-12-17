@@ -36,7 +36,7 @@ import { parseScopeTokens } from './autoplan-scope';
 import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
 import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
 import { hasUnansweredCoverageDegradation } from './autoplan-gate-crossfire';
-import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, voiceRows, writeState, type RunState } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatsOf, voiceRows, writeState, type RunState } from './autoplan-state';
 import { outsideConsent } from './outside-consent';
 
 export interface ReviseOptions { out: string; plan?: string; incorporates?: string[]; withdraw?: string[]; settle?: string[]; cwd: string }
@@ -205,14 +205,20 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     }
   }
   if (state.crossfire?.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
-  const escalatedClosed = crossfireEscalated && state.crossfire
+  const escalatedPhases = crossfireEscalated && state.crossfire
     ? opened.filter(p => {
-        const cov = state.phases[p]?.crossfire_coverage;
+        const ps = state.phases[p];
         const need = state.crossfire!.size_risk === 'high_risk_irreversible' ? 3 : state.crossfire!.planned_seats;
-        return Boolean(state.phases[p]?.closed_at && cov && cov.distinct_families.length < need);
+        if (!ps) return false;
+        if (ps.closed_at) return Boolean(ps.crossfire_coverage && ps.crossfire_coverage.distinct_families.length < need);
+        return seatsOf(ps).length < need;
       })
     : [];
-  if (escalatedClosed.length) touched = state.phase_order.filter(p => touched.includes(p) || escalatedClosed.includes(p));
+  if (escalatedPhases.length) {
+    const merged = new Set([...touched, ...escalatedPhases]);
+    if (opened.includes('eng') && [...merged].some(p => p !== 'eng')) merged.add('eng');
+    touched = state.phase_order.filter(p => merged.has(p));
+  }
   const highRiskNoQuiet = state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);
@@ -250,11 +256,12 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const settled = [...settleAmendments(state, incorporates, 'incorporated', at, { old_plan_sha256: oldHash, new_plan_sha256: newHash }), ...settleAmendments(state, withdraw, 'withdrawn', at, { by: 'owner' }),
     ...settleAmendments(state, settle, 'settled', at, { plan_sha256: evidence?.plan_sha256 }).map(r => ({ ...r, changes: evidence!.changes[r.decision as string] })),
     ...(quiet ? [{ event: 'applied_without_rereview', ...(state.lean ? { lean: true } : {}), k, decisions: incorporates, severities: Object.fromEntries(severities), phases: touched, old_plan_sha256: oldHash, new_plan_sha256: newHash }] : [])];
+  const prevStatus = state.status;
   const needsCoverageGate = reopen.length === 0 && hasUnansweredCoverageDegradation(state);
   if (amending) state.status = pendingAmendments(state).length ? 'amend_pending' : state.phase_order.some(p => !state.phases[p]?.closed_at) ? 'running' : (pendingDeltas(state).length || needsCoverageGate) ? 'gate_pending' : 'complete';
   else if (needsCoverageGate && state.status === 'complete') state.status = 'gate_pending';
-  // A quiet revise that ends at gate_pending still has an earlier capped delta or unanswered high-risk coverage waiting: the owner gets a new gate for it.
-  const regate = (capped.length > 0 || quiet || needsCoverageGate) && state.status === 'gate_pending';
+  // A quiet revise or state transition that ends at gate_pending still has an earlier capped delta or unanswered high-risk coverage waiting.
+  const regate = (capped.length > 0 || quiet || (needsCoverageGate && (amending || crossfireEscalated || prevStatus === 'complete'))) && state.status === 'gate_pending';
   const committed = { event: 'plan_revised', k, plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, source_file_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex'), reopened: reopen, added, at_gate_rev: atGate ?? null, ...(inputFrom ? { plan_input_from: inputFrom } : {}) };
   fs.writeFileSync(path.join(staging, FILES.run), JSON.stringify({ state, renames, committed, settled }, null, 2) + '\n');
   publish(state, staging, renames, committed, settled);

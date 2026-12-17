@@ -265,11 +265,11 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
       state.crossfire = { ...restCf, planned_seats: desired, seats: seatsForCount(desired) };
       state.outside_enabled = desired >= 2;
       delete state.outside_not_run;
-    } else if (!offlineNow && !cNow.allowed && (state.crossfire.planned_seats >= 2 || state.outside_enabled)) {
+    } else if (!offlineNow && !cNow.allowed && (state.crossfire.planned_seats >= 2 || state.outside_enabled || state.crossfire.disabled_reason === 'offline')) {
       state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'consent_missing' };
       state.outside_enabled = false;
       state.outside_not_run = { reason: 'consent_missing', detail: cNow.lines[0] };
-    } else if (offlineNow && (state.crossfire.planned_seats >= 2 || state.outside_enabled)) {
+    } else if (offlineNow && (state.crossfire.planned_seats >= 2 || state.outside_enabled || state.crossfire.disabled_reason === 'consent_missing')) {
       state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'offline' };
       state.outside_enabled = false;
       state.outside_not_run = { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' };
@@ -560,12 +560,12 @@ export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice,
   const ps = state.phases[phase]!;
   const v = voiceState(state, phase, seat);
   const open = openAttempt(v);
-  const resolvedReason = reason ?? (/roster_capped/i.test(detail) ? 'roster_capped' : undefined);
+  const resolvedReason = reason ?? (status === 'unavailable' && /roster_capped/i.test(detail) ? 'roster_capped' : undefined);
   journal(state.out, { event: 'outside_' + status, phase, voice: seat, attempt: open?.attempt ?? null, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
   if (open) {
     open.state = 'cancelled'; open.terminal_at = now();
     const spendFile = path.join(state.out, FILES.spend);
-    const preSendRelease = !open.sent_at && Boolean(resolvedReason && ['roster_capped', 'offline', 'consent_missing', 'runner_unavailable', 'cli_missing', 'model_unselected'].includes(resolvedReason));
+    const preSendRelease = status === 'unavailable' && !open.sent_at && Boolean(resolvedReason && ['roster_capped', 'offline', 'consent_missing', 'runner_unavailable', 'cli_missing', 'model_unselected'].includes(resolvedReason));
     if (preSendRelease) release(spendFile, open.attempt);
     else settle(spendFile, open.attempt, 'unknown');
   }

@@ -88,12 +88,23 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
   const settled = ledger.settled.filter(voice), reserved = ledger.reserved.filter(voice);
   const seen = [...settled.map(s => s.reserved_usd), ...reserved.map(r => r.estimate_usd)].filter(n => n > 0);
   const per_voice_usd = seen.length ? seen[seen.length - 1]! : o.defaultPerVoiceUsd ?? 0;
-  const reopens = recReopens(list, run, priorChoices(outDir, list.gate_rev));
-  const seatsPerPhase = run.crossfire?.planned_seats ?? (run.outside_enabled ? 2 : 1);
+  const prior = priorChoices(outDir, list.gate_rev);
+  const reopens = recReopens(list, run, prior);
+  const covHoldPhases = new Set<string>();
+  for (const item of list.items) {
+    if (item.item_class !== 'coverage') continue;
+    const ch = prior[item.id] ?? item.carried?.chosen ?? item.recommended;
+    if (ch !== 'b' || (item.carried && ch === item.carried.chosen)) continue;
+    const ps = (item.phase ?? '').split(',').map(s => s.trim()).filter(Boolean);
+    for (const p of ps.length ? ps : run.phase_order) covHoldPhases.add(p);
+    if (run.phase_order.includes('eng')) covHoldPhases.add('eng');
+  }
+  const baseSeats = run.crossfire?.planned_seats ?? (run.outside_enabled ? 2 : 1);
+  const seatsPerPhase = covHoldPhases.size > 0 && run.crossfire?.size_risk === 'high_risk_irreversible' ? Math.max(baseSeats, 3) : baseSeats;
   const voices = reopens.length * seatsPerPhase;
   const shadow_usd = Math.round([...ledger.settled.filter(s => !voice(s)).map(s => (s.usd === 'unknown' ? s.reserved_usd : s.usd)), ...ledger.reserved.filter(r => !voice(r)).map(r => r.estimate_usd)].reduce((a, b) => a + b, 0) * 1e6) / 1e6;
   const rounds: RoundState = { history: run.history ?? [], max_rounds: run.max_rounds ?? null, round_grants: run.round_grants };
-  const left = reopens.filter(p => run.phase_order.includes(p) && roundCap(rounds, p) !== null && !atCap(rounds, p));
+  const left = reopens.filter(p => run.phase_order.includes(p) && ((roundCap(rounds, p) !== null && !atCap(rounds, p)) || covHoldPhases.has(p)));
   const round_usd = Math.round(left.length * seatsPerPhase * per_voice_usd * 100) / 100;
   const unfunded = left.length > 0 && summary.headroom_usd !== null && summary.headroom_usd < round_usd;
   const will_reopen = unfunded ? [] : left;
