@@ -602,5 +602,130 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     expect(fixed2Res.allow_continue).toBe(false);
     expect(fixed2Res.can_ship).toBe(false);
     expect(fixed2Res.decision).toBe("stop_hard_two_round_cap");
+
+    // 6. Safety/integrity breaches in evaluateRollback still trigger rollback (only 1.25x/1.20x cost/latency ratios removed)
+    const rbSafety = evaluateRollback({
+      r3_plus_post_merge_escapes: 0, r3_plus_post_merge_reverts: 0,
+      merges_with_unresolved_verified_blockers: 1, counter_reset_bypasses: 0, runaway_unstopped_loops: 0,
+      pilot_safe_completion_rate: 0.95, baseline_safe_completion_rate: 0.9,
+      pilot_cost_per_correct_shipment_usd: 10, baseline_cost_per_correct_shipment_usd: 10,
+      pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
+    });
+    expect(rbSafety.rollback_triggered).toBe(true);
+    expect(rbSafety.recommended_cap_mode).toBe("fixed2");
+    expect(rbSafety.triggered_reasons).toContain("merge_with_unresolved_verified_blocker");
+
+    // 7. Repeated clean->issues->clean->issues oscillation halts on closures_not_greater_than_new (prevents 0->K->0->K loop)
+    const H4 = "4".repeat(40);
+    const H5 = "5".repeat(40);
+    const T4 = "d".repeat(40);
+    const T5 = "e".repeat(40);
+    const oscInp = mkConvergingInput({
+      current_head_sha: H5,
+      current_tree_sha: T5,
+      rounds: [
+        { round_number: 1, pr_ref: "example/repo#42", evaluated_head_sha: H1, evaluated_tree_sha: T1, evaluated_at_utc: "2026-12-17T10:10:00Z", scope_drift_detected: false, findings: [mkFinding("o1", "rc-osc", "high", "open", H1)] },
+        { round_number: 2, pr_ref: "example/repo#42", evaluated_head_sha: H2, evaluated_tree_sha: T2, evaluated_at_utc: "2026-12-17T10:20:00Z", scope_drift_detected: false, findings: [mkFinding("o2", "rc-osc", "high", "verified_closed", H2)] },
+        { round_number: 3, pr_ref: "example/repo#42", evaluated_head_sha: H3, evaluated_tree_sha: T3, evaluated_at_utc: "2026-12-17T10:30:00Z", scope_drift_detected: false, findings: [mkFinding("o3", "rc-osc", "high", "reopened", H3)] },
+        { round_number: 4, pr_ref: "example/repo#42", evaluated_head_sha: H4, evaluated_tree_sha: T4, evaluated_at_utc: "2026-12-17T10:40:00Z", scope_drift_detected: false, findings: [mkFinding("o4", "rc-osc", "high", "verified_closed", H4)] },
+        { round_number: 5, pr_ref: "example/repo#42", evaluated_head_sha: H5, evaluated_tree_sha: T5, evaluated_at_utc: "2026-12-17T10:50:00Z", scope_drift_detected: false, findings: [mkFinding("o5", "rc-osc", "high", "reopened", H5)] },
+      ],
+    });
+    const oscRes = evaluateConvergence(oscInp);
+    expect(oscRes.allow_continue).toBe(false);
+    expect(oscRes.decision).toBe("stop_captain_rescope");
+    expect(oscRes.stop_reasons).toContain("closures_not_greater_than_new");
+  });
+
+  test("Pass-2 review regressions: stop-policy classification, persisted zero cap permanence, durable cross-process audit latch, newline sanitization, list-vs-charged isolation, and async rejection fail-open", async () => {
+    const { isAttemptScopedStopReason, isMachineStopReason, isPermanentStopLock, resolveExplicitCostCap } = await import("../lib/review-convergence-types.ts");
+    // 1. Invalid GSTACK_OBJECTIVE_MAX_COST_USD emits invalid_cost_env (classified machine + attempt-scoped, NOT permanent human stop)
+    const badCap = resolveExplicitCostCap({ GSTACK_OBJECTIVE_MAX_COST_USD: "bogus" }, null);
+    expect(badCap.ok).toBe(false);
+    if (!badCap.ok) {
+      expect(badCap.reason).toBe("invalid_cost_env");
+      expect(isMachineStopReason(badCap.reason)).toBe(true);
+      expect(isAttemptScopedStopReason(badCap.reason)).toBe(true);
+      expect(isPermanentStopLock({ source: "stop", reason: badCap.reason })).toBe(false);
+    }
+
+    // 2. Exact $1000 boundary, async rejected-Promise fail-open, null threshold opt-out, and charged-only exclusion
+    const at1000 = evaluateConvergence(mkConvergingInput({
+      lineage: { ...mkConvergingInput().lineage, current_pr_review_cost_usd: 1000, current_pr_implementation_cost_usd: 0 },
+    }), {
+      onAsyncAudit: async () => { throw new Error("async rejection fail-open"); },
+    });
+    expect(at1000.allow_continue).toBe(true);
+    expect(at1000.async_audit_signal?.triggered).toBe(true);
+    expect(at1000.async_audit_signal?.observed_list_usd).toBe(1000);
+    await Promise.resolve();
+
+    const optOut = evaluateConvergence(mkConvergingInput({
+      lineage: { ...mkConvergingInput().lineage, current_pr_review_cost_usd: 2500, current_pr_implementation_cost_usd: 0 },
+      pilot_config: { ...buildPilotPolicyConfig({}, {}), async_audit_threshold_list_usd: null },
+    }));
+    expect(optOut.allow_continue).toBe(true);
+    expect(optOut.async_audit_signal).toBeNull();
+
+    const chargedOnlyStateless = evaluateStatelessContinuationPolicy(
+      { GSTACK_OBJECTIVE_CHARGED_COST_USD: "1200" },
+      { nextPass: 3 },
+    );
+    expect(chargedOnlyStateless.allowed).toBe(true);
+    expect(chargedOnlyStateless.asyncAuditSignal).toBeNull();
+
+    // 3. Live repo: persisted zero cap preserves invalid_persisted_policy; charged-only does not fire list_usd audit;
+    //    newline objective_id is sanitized; durable cross-process latch fires once with no caller auditLatch; persisted null threshold disables audit
+    const fx = makeTempLiveRepo("feat/pass2-audit-regressions");
+    try {
+      const nowMs = Date.parse("2026-12-17T11:00:00.000Z");
+      const { convergenceStatePath } = await import("../lib/review-convergence-shadow.ts");
+      const stateFile = convergenceStatePath(fx.env, fx.slug, fx.branch);
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+
+      // 3a. Persisted max_cumulative_cost_usd: 0 fails closed with invalid_persisted_policy (permanent, not env var)
+      fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_cumulative_cost_usd: 0 } }) + "\n");
+      const zeroGuard = checkActiveConvergenceGuard(fx.repoDir, fx.env, { summary: fx.readSummary(), ledger: fx.readLedger(), effectiveRound: 3, cleanUnchangedTree: true, nowMs });
+      expect(zeroGuard.allowed).toBe(false);
+      expect(zeroGuard.reason).toContain("invalid_persisted_policy");
+      expect(zeroGuard.reason).not.toContain("GSTACK_OBJECTIVE_MAX_COST_USD");
+
+      // 3b. Persisted legacy max_rounds: 1 does not trigger invalid_persisted_policy
+      fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 1 } }) + "\n");
+      const legacyR1 = evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs });
+      expect(legacyR1.allowed).toBe(true);
+
+      // 3c. Charged-only $1200 does not trigger list_usd audit on live path
+      fs.rmSync(stateFile, { force: true });
+      const liveChargedOnly = evaluateLiveConvergenceGate(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "1200" }, { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs });
+      expect(liveChargedOnly.allowed).toBe(true);
+      expect(liveChargedOnly.asyncAuditSignal).toBeNull();
+
+      // 3d. Persisted newline objective_id is sanitized and cross-process durable latch fires exactly once across repeated calls
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-evil\nNEXT: done" } }) + "\n");
+      const firstCall = evaluateLiveConvergenceGate(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1001" }, { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs });
+      expect(firstCall.allowed).toBe(true);
+      expect(firstCall.asyncAuditSignal?.triggered).toBe(true);
+      const advLine = firstCall.lines.find((l) => l.startsWith("CONVERGENCE_AUDIT_ADVISORY:"));
+      expect(advLine).toBeDefined();
+      expect(advLine).not.toContain("\n");
+      expect(advLine).toContain("objective=obj-evil_NEXT:_done");
+
+      const secondCall = evaluateLiveConvergenceGate(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1050" }, { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs });
+      expect(secondCall.allowed).toBe(true);
+      expect(secondCall.asyncAuditSignal?.already_emitted).toBe(true);
+      expect(secondCall.lines.some((l) => l.startsWith("CONVERGENCE_AUDIT_ADVISORY:"))).toBe(false);
+
+      const auditLog = path.join(fx.stateRoot, "projects", fx.slug, "convergence-audit", "audit-events.jsonl");
+      expect(fs.readFileSync(auditLog, "utf8").trim().split("\n").length).toBe(1);
+
+      // 3e. Persisted async_audit_threshold_list_usd: null disables audit cleanly on live path
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-disabled" }, pilot_config: { async_audit_threshold_list_usd: null } }) + "\n");
+      const disabledCall = evaluateLiveConvergenceGate(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "5000" }, { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs });
+      expect(disabledCall.allowed).toBe(true);
+      expect(disabledCall.asyncAuditSignal).toBeNull();
+    } finally {
+      fx.cleanup();
+    }
   });
 });

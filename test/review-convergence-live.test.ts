@@ -2978,7 +2978,7 @@ EOF`);
     const rG1a = fxG1a.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxG1a.fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(rG1a.status).toBe(0);
 
-    // G1b: Same-PR defect opened in R1 with {root_cause_id, defect_fingerprint}, closed cleanly in R2, reopened in R3 with {root_cause_id} alone -> live CLI MUST exit 3!
+    // G1b: Same-PR defect opened in R1 with {root_cause_id, defect_fingerprint}, closed cleanly in R2, reopened in R3 with {root_cause_id} alone -> preserves root-cause identity and emits resolved_defect_recurred advisory
     const fxG1b = setupTwoRoundFixture(
       "feat/rc3-g1b-reopen-without-fp",
       (h1) => [
@@ -3225,8 +3225,8 @@ EOF`);
       pilot_cost_per_correct_shipment_usd: 10, baseline_cost_per_correct_shipment_usd: 10,
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
-    expect(r7Mixed.rollback_triggered).toBe(false);
-    expect(r7Mixed.revert_to_hard_two_round_cap).toBe(false);
+    expect(r7Mixed.rollback_triggered).toBe(true);
+    expect(r7Mixed.revert_to_hard_two_round_cap).toBe(true);
     expect(r7Mixed.triggered_reasons).toContain("r3_plus_post_merge_escape_or_revert");
     const r7Conflict = evaluateRollback({
       r3_r4_post_merge_escapes: 2, r3_plus_post_merge_escapes: 0, r3_r4_post_merge_reverts: 0, r3_plus_post_merge_reverts: 0,
@@ -3235,8 +3235,8 @@ EOF`);
       pilot_cost_per_correct_shipment_usd: 10, baseline_cost_per_correct_shipment_usd: 10,
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
-    expect(r7Conflict.rollback_triggered).toBe(false);
-    expect(r7Conflict.revert_to_hard_two_round_cap).toBe(false);
+    expect(r7Conflict.rollback_triggered).toBe(true);
+    expect(r7Conflict.revert_to_hard_two_round_cap).toBe(true);
     expect(r7Conflict.triggered_reasons).toContain("invalid_rollback_metric");
 
     // S2: Permanent convergence stop after transient working_tree_dirty stop on same (head, tree) still persists durable stop-lock

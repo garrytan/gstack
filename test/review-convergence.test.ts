@@ -209,16 +209,13 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
     }
   });
 
-  test("matches 5/5 rollback vectors as observational telemetry with zero auto-fallback to fixed2", () => {
+  test("matches 5/5 rollback vectors (4/5 safety triggers bit-for-bit + RB05 cost/latency ratio removed)", () => {
     for (const vec of suite.rollback_vectors) {
       const actual = evaluateRollback(vec.input);
-      const expectedReasons = vec.expected.triggered_reasons.filter((r) => r !== "adverse_cost_or_latency_per_correct_shipment");
-      expect(actual, vec.vector_id).toEqual({
-        rollback_triggered: false,
-        revert_to_hard_two_round_cap: false,
-        triggered_reasons: expectedReasons,
-        recommended_toggle_value: "1",
-      });
+      const expected = vec.vector_id === "RB05_adverse_cost_latency_without_completion_gain_fires_rollback"
+        ? { rollback_triggered: false, revert_to_hard_two_round_cap: false, triggered_reasons: [], recommended_toggle_value: "1" as const }
+        : vec.expected;
+      expect(actual, vec.vector_id).toEqual(expected);
     }
   });
 });
@@ -279,17 +276,13 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
     }
   });
 
-  test("matches 6/6 v2 rollback vectors as observational telemetry with zero auto-fallback to fixed2", () => {
+  test("matches 6/6 v2 rollback vectors (5/6 safety triggers bit-for-bit + RB06 cost/latency ratio removed)", () => {
     for (const vec of suite.rollback_vectors) {
       const actual = evaluateRollback(vec.input);
-      const expectedReasons = vec.expected.triggered_reasons.filter((r) => r !== "adverse_cost_or_latency_per_correct_shipment");
-      expect(actual, vec.vector_id).toEqual({
-        rollback_triggered: false,
-        revert_to_hard_two_round_cap: false,
-        triggered_reasons: expectedReasons,
-        recommended_toggle_value: "1",
-        recommended_cap_mode: "convergence",
-      });
+      const expected = vec.vector_id === "RB06_adverse_cost_latency_without_completion_gain_fires_rollback"
+        ? { rollback_triggered: false, revert_to_hard_two_round_cap: false, triggered_reasons: [], recommended_toggle_value: "1" as const, recommended_cap_mode: "convergence" as const }
+        : vec.expected;
+      expect(actual, vec.vector_id).toEqual(expected);
     }
   });
 
@@ -982,7 +975,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(evaluateConvergence(legacyCap4).decision).toBe("stop_captain_rescope");
     expect(evaluateConvergence(legacyCap4).stop_reasons).toEqual(["closures_not_greater_than_new"]);
 
-    // 5. NaN rollback metric surfaces invalid_rollback_metric observationally without auto-reverting to fixed2
+    // 5. NaN or negative rollback metric fails closed by triggering rollback
     const nanRollback = evaluateRollback({
       r3_r4_post_merge_escapes: 0,
       r3_r4_post_merge_reverts: 0,
@@ -995,8 +988,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       pilot_safe_completion_rate: 0.9,
       baseline_safe_completion_rate: 0.8,
     });
-    expect(nanRollback.rollback_triggered).toBe(false);
-    expect(nanRollback.revert_to_hard_two_round_cap).toBe(false);
+    expect(nanRollback.rollback_triggered).toBe(true);
+    expect(nanRollback.revert_to_hard_two_round_cap).toBe(true);
     expect(nanRollback.triggered_reasons).toContain("invalid_rollback_metric");
 
     // 6. Multi-round silent omission: blocker open in R1 omitted from R2 and absent in R3 fails closed
@@ -2021,7 +2014,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(shRecovered!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
     expect(shRecovered!.shadow_evaluation.would_allow_continue).toBe(true);
 
-    // 7. Malformed cost env vars record parse errors; fail-closed clamp activates when an explicit cost cap is set
+    // 7. Malformed cost env vars always fail closed in shadow telemetry (matching live parity, with or without explicit cap)
     for (const badEnv of [
       { GSTACK_OBJECTIVE_COST_USD: "not-a-number" },
       { GSTACK_OBJECTIVE_LIST_COST_USD: "-5" },
@@ -2030,15 +2023,10 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       const shBadCostDefault = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, ...badEnv }, {
         summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
       });
-      expect(shBadCostDefault!.shadow_evaluation.would_allow_continue).toBe(true);
+      expect(shBadCostDefault!.shadow_evaluation.would_allow_continue).toBe(false);
+      expect(shBadCostDefault!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
       expect(shBadCostDefault!.cost.parse_errors.length).toBeGreaterThan(0);
       expect(shBadCostDefault!.missing_fields).toContain("cost.env_parse_error");
-
-      const shBadCostExplicit = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, ...badEnv, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, {
-        summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
-      });
-      expect(shBadCostExplicit!.shadow_evaluation.would_allow_continue).toBe(false);
-      expect(shBadCostExplicit!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
     }
     const shOverChargedDefault = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160" }, {
       summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,

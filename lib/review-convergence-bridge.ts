@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel } from "./lab-provenance";
+import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
@@ -350,7 +351,11 @@ export function evaluateLiveConvergenceGate(
     return failClosed(r, `convergence fail-closed: ${r}`);
   }
 
-  const decision = evaluateConvergence(derived.input, { onAsyncAudit: args.onAsyncAudit, auditLatch: args.auditLatch });
+  const durableLatch = args.auditLatch ?? loadDurableAuditLatch(env, summary.slug);
+  const decision = evaluateConvergence(derived.input, { onAsyncAudit: args.onAsyncAudit, auditLatch: durableLatch });
+  if (!args.auditLatch && decision.async_audit_signal?.triggered) {
+    recordDurableAuditEvent(env, summary.slug, summary.branch, decision.async_audit_signal);
+  }
   const auditLines = formatAuditAdvisoryLines(decision);
   if (isConvergenceContinuationDecision(decision)) {
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
@@ -418,10 +423,58 @@ export function evaluateLiveConvergenceGate(
   };
 }
 
+function sanitizeAuditToken(v: string): string {
+  return v.replace(/[\x00-\x1f\x7f\s]+/g, "_").slice(0, 200) || "unknown";
+}
+
+function durableAuditEventsPath(env: Env, slug: string): string | null {
+  if (!/^[a-zA-Z0-9._-]+$/.test(slug) || slug === "." || slug === "..") return null;
+  const stateRoot = resolveStateRoot(env);
+  const p = path.join(stateRoot, "projects", slug, "convergence-audit", "audit-events.jsonl");
+  return isSafePathUnderProjects(stateRoot, p) ? p : null;
+}
+
+function loadDurableAuditLatch(env: Env, slug: string): Set<string> {
+  const latch = new Set<string>();
+  const p = durableAuditEventsPath(env, slug);
+  if (!p) return latch;
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) return latch;
+    for (const line of fs.readFileSync(p, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line) as { objective_id?: unknown };
+        if (typeof row.objective_id === "string" && row.objective_id) latch.add(row.objective_id);
+      } catch { /* Ignore malformed tail line (fail-open advisory telemetry). */ }
+    }
+  } catch { /* Fail open on missing or unreadable audit log. */ }
+  return latch;
+}
+
+function recordDurableAuditEvent(env: Env, slug: string, branch: string, sig: AsyncAuditSignal): void {
+  const p = durableAuditEventsPath(env, slug);
+  if (!p) return;
+  try {
+    const dir = path.dirname(p);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stDir = fs.lstatSync(dir);
+    if (!stDir.isDirectory() || stDir.isSymbolicLink()) return;
+    try {
+      const st = fs.lstatSync(p);
+      if (!st.isFile() || st.isSymbolicLink()) return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return;
+    }
+    const row = JSON.stringify({ at_utc: new Date().toISOString(), slug, branch, ...sig }) + "\n";
+    fs.appendFileSync(p, row, { encoding: "utf8", mode: 0o600 });
+  } catch { /* Non-stopping advisory telemetry always fails open. */ }
+}
+
 function formatAuditAdvisoryLines(decision: ConvergenceDecision): string[] {
   const sig = decision.async_audit_signal;
   return sig?.triggered
-    ? [`CONVERGENCE_AUDIT_ADVISORY: objective=${sig.objective_id} round=${sig.round_number} list_usd=${sig.observed_list_usd.toFixed(2)} threshold=${sig.threshold_list_usd.toFixed(2)} non_stopping=true`]
+    ? [`CONVERGENCE_AUDIT_ADVISORY: objective=${sanitizeAuditToken(sig.objective_id)} round=${sig.round_number} list_usd=${sig.observed_list_usd.toFixed(2)} threshold=${sig.threshold_list_usd.toFixed(2)} non_stopping=true`]
     : [];
 }
 
@@ -507,9 +560,17 @@ function checkActiveConvergenceCeilings(
     if (d.priorStopLocked) return "persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
   }
   const costPolicy = resolveExplicitCostCap(env, d?.maxCost ?? null);
-  if (!costPolicy.ok) return "invalid GSTACK_OBJECTIVE_MAX_COST_USD; halting active convergence round";
+  if (!costPolicy.ok) {
+    return costPolicy.reason === "invalid_persisted_policy"
+      ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
+      : "invalid GSTACK_OBJECTIVE_MAX_COST_USD; halting active convergence round";
+  }
   const elapsedPolicy = resolveExplicitElapsedCap(env, d?.maxHours ?? null);
-  if (!elapsedPolicy.ok) return "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
+  if (!elapsedPolicy.ok) {
+    return elapsedPolicy.reason === "invalid_persisted_policy"
+      ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
+      : "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
+  }
   let envCost = 0;
   for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
     const raw = env[k];

@@ -324,7 +324,10 @@ function bindShadowDecisionInput(
   const costParseErrors: string[] = [];
   const costs = clampLiveCosts(raw, env, costParseErrors);
   const costEnvClamped = costParseErrors.length > 0;
-  const effectiveReviewUsd = costEnvClamped && costCap.ok && costCap.maxCostUsd !== null ? Math.max(costs.reviewUsd, costCap.maxCostUsd) : costs.reviewUsd;
+  if (!costCap.ok) return { ok: false, reason: costCap.reason };
+  if (!elapsedCap.ok) return { ok: false, reason: elapsedCap.reason };
+  if (costEnvClamped) return { ok: false, reason: "invalid_cost_env" };
+  const effectiveReviewUsd = costs.reviewUsd;
   const boundCaptainAuth = raw.captain_authorization
     ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
     : null;
@@ -592,7 +595,12 @@ function evaluateShadowOnly(
       isSupersededStop: opts.isSupersededStop,
     });
     if (!bound.ok) {
-      return { decision: null, summary: { evaluated: true, would_decision: "stop_anti_hindsight_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: [bound.reason] } };
+      const dec = bound.reason === "invalid_cost_env" ? "stop_objective_cost_ceiling"
+        : bound.reason === "invalid_elapsed_hours_env" ? "stop_objective_elapsed_ceiling"
+        : bound.reason === "invalid_persisted_policy" ? "stop_evidence_incomplete"
+        : "stop_anti_hindsight_violation";
+      const note = bound.reason === "invalid_cost_env" ? "cost_env_parse_error_clamped" : undefined;
+      return { decision: null, summary: { evaluated: true, would_decision: dec, would_allow_continue: false, would_next_round: null, would_stop_reasons: [bound.reason], ...(note ? { note } : {}) } };
     }
     const decision = evaluateConvergence(bound.input);
     if (alignment.isAncestorHead && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {

@@ -532,7 +532,16 @@ function evaluateRoundTwoPlus(
   const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
   const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
+  // Count prior issues->clean transitions so a 2nd+ clean->issues oscillation cannot bypass closures_not_greater_than_new
+  let priorCleanAfterIssues = 0;
+  let sawIssues = false;
+  for (let i = 0; i < input.rounds.length - 1; i++) {
+    const hasOpen = input.rounds[i]!.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed");
+    if (hasOpen) sawIssues = true;
+    else if (sawIssues) { priorCleanAfterIssues += 1; sawIssues = false; }
+  }
   const prevConvergedNewHead = prevOpen === 0
+    && priorCleanAfterIssues <= 1
     && Boolean(
       prevRound
       && prevRound.scope_drift_detected !== true
@@ -669,10 +678,13 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     within_elapsed_ceiling: withinElapsed,
   };
 
+  const listOnlyUsd = typeof input.lineage?.current_pr_list_cost_usd === "number" && Number.isFinite(input.lineage.current_pr_list_cost_usd)
+    ? input.lineage.current_pr_list_cost_usd
+    : (Number.isFinite(totals.objective_total_cost_usd) ? totals.objective_total_cost_usd : null);
   const asyncAuditSignal = evaluateAsyncAuditSignal({
     objectiveId: totals.objective_id,
     roundNumber: currentRound.round_number,
-    listUsd: Number.isFinite(totals.objective_total_cost_usd) ? totals.objective_total_cost_usd : null,
+    listUsd: listOnlyUsd,
     thresholdListUsd: pilotCfg?.async_audit_threshold_list_usd,
     auditLatch: opts?.auditLatch,
     onAsyncAudit: opts?.onAsyncAudit,
@@ -724,12 +736,13 @@ export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecisi
   if (input.merges_with_unresolved_verified_blockers > 0) reasons.push("merge_with_unresolved_verified_blocker");
   if (input.counter_reset_bypasses > 0) reasons.push("counter_reset_bypass_detected");
   if (runaways > 0) reasons.push("runaway_loop_unstopped");
-  // Safety metrics are reported observationally; cost/latency ratios never auto-revert to fixed2.
+  // Safety and integrity breaches trigger rollback; 1.25x cost / 1.20x latency ratios never auto-revert to fixed2.
+  const triggered = reasons.length > 0;
   return {
-    rollback_triggered: false,
-    revert_to_hard_two_round_cap: false,
+    rollback_triggered: triggered,
+    revert_to_hard_two_round_cap: triggered,
     triggered_reasons: sortedUnique(reasons),
-    recommended_toggle_value: "1",
-    ...(isV2Rb ? { recommended_cap_mode: "convergence" as const } : {}),
+    recommended_toggle_value: triggered ? "0" : "1",
+    ...(isV2Rb ? { recommended_cap_mode: (triggered ? "fixed2" : "convergence") as "fixed2" | "convergence" } : {}),
   };
 }

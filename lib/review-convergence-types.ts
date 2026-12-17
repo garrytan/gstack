@@ -113,6 +113,7 @@ export interface ObjectiveLineage {
   current_pr_elapsed_wall_seconds: number;
   current_pr_review_cost_usd: number;
   current_pr_implementation_cost_usd: number;
+  current_pr_list_cost_usd?: number | null;
   predecessor_attempts: PredecessorAttempt[];
   supersedes_ref: string | null;
   material_redesign_declared: boolean;
@@ -556,7 +557,7 @@ export function resolveExplicitCostCap(
 ): { ok: true; maxCostUsd: number | null } | { ok: false; reason: string } {
   const raw = env[OBJECTIVE_MAX_COST_ENV];
   const envVal = typeof raw === "string" && raw.trim() !== "" ? Number(raw.trim()) : null;
-  if (envVal !== null && !isFinitePositive(envVal)) return { ok: false, reason: "invalid_max_cost_env" };
+  if (envVal !== null && !isFinitePositive(envVal)) return { ok: false, reason: "invalid_cost_env" };
   if (persistedMaxCost !== null && !isFinitePositive(persistedMaxCost)) return { ok: false, reason: "invalid_persisted_policy" };
   const cap = envVal !== null && persistedMaxCost !== null ? Math.min(envVal, persistedMaxCost) : (envVal ?? persistedMaxCost);
   return { ok: true, maxCostUsd: cap };

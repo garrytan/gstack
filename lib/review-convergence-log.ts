@@ -71,19 +71,18 @@ function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: 
 
 export interface ValidatedPersistedState {
   rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2";
-  maxRounds: number | null; maxCost: number | null; maxHours: number | null;
+  maxRounds: number | null; maxCost: number | null; maxHours: number | null; asyncAuditThresholdListUsd?: number | null;
   startedMs: number | null; priorStopLocked: boolean;
-  predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number;
-  roundsRevUsd: number; roundsImplUsd: number;
+  predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number; roundsRevUsd: number; roundsImplUsd: number;
 }
 const optNonNeg = (v: unknown): number | null =>
   v === undefined || v === null ? 0 : (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
 function validatePersistedPilotCfg(pc: Record<string, unknown> | null):
-  | { ok: true; rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2"; maxRounds: number | null; maxCost: number | null; maxHours: number | null }
+  | { ok: true; rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2"; maxRounds: number | null; maxCost: number | null; maxHours: number | null; asyncAuditThresholdListUsd?: number | null }
   | { ok: false; reason: string } {
   let rollbackActive = false; let capMode: "convergence" | "fixed2" = "convergence"; let pilotEnabled = true;
-  let maxRounds: number | null = null; let maxCost: number | null = null; let maxHours: number | null = null;
+  let maxRounds: number | null = null; let maxCost: number | null = null; let maxHours: number | null = null; let asyncAuditThresholdListUsd: number | null | undefined;
   if (!pc) return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours };
   if (pc.rollback_state !== undefined && pc.rollback_state !== null) {
     if (!isPlainObj(pc.rollback_state) || (pc.rollback_state.active !== undefined && typeof pc.rollback_state.active !== "boolean")) return { ok: false, reason: "invalid_persisted_rollback_state" };
@@ -98,18 +97,22 @@ function validatePersistedPilotCfg(pc: Record<string, unknown> | null):
   }
   pilotEnabled = pc.pilot_enabled !== false && capMode !== "fixed2";
   if (pc.max_rounds !== undefined && pc.max_rounds !== null) {
-    if (typeof pc.max_rounds !== "number" || !Number.isInteger(pc.max_rounds) || pc.max_rounds < 2) return { ok: false, reason: "invalid_persisted_policy" };
+    if (typeof pc.max_rounds !== "number" || !Number.isInteger(pc.max_rounds) || pc.max_rounds < 1) return { ok: false, reason: "invalid_persisted_policy" };
     maxRounds = pc.max_rounds;
   }
   if (pc.max_cumulative_cost_usd !== undefined && pc.max_cumulative_cost_usd !== null) {
-    if (typeof pc.max_cumulative_cost_usd !== "number" || !Number.isFinite(pc.max_cumulative_cost_usd) || pc.max_cumulative_cost_usd < 0) return { ok: false, reason: "invalid_persisted_policy" };
+    if (typeof pc.max_cumulative_cost_usd !== "number" || !Number.isFinite(pc.max_cumulative_cost_usd) || pc.max_cumulative_cost_usd <= 0) return { ok: false, reason: "invalid_persisted_policy" };
     maxCost = pc.max_cumulative_cost_usd;
   }
   if (pc.max_cumulative_elapsed_hours !== undefined && pc.max_cumulative_elapsed_hours !== null) {
-    if (typeof pc.max_cumulative_elapsed_hours !== "number" || !Number.isFinite(pc.max_cumulative_elapsed_hours) || pc.max_cumulative_elapsed_hours < 0) return { ok: false, reason: "invalid_persisted_policy" };
+    if (typeof pc.max_cumulative_elapsed_hours !== "number" || !Number.isFinite(pc.max_cumulative_elapsed_hours) || pc.max_cumulative_elapsed_hours <= 0) return { ok: false, reason: "invalid_persisted_policy" };
     maxHours = pc.max_cumulative_elapsed_hours;
   }
-  return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours };
+  if (pc.async_audit_threshold_list_usd !== undefined) {
+    if (pc.async_audit_threshold_list_usd !== null && (typeof pc.async_audit_threshold_list_usd !== "number" || !Number.isFinite(pc.async_audit_threshold_list_usd) || pc.async_audit_threshold_list_usd <= 0)) return { ok: false, reason: "invalid_persisted_policy" };
+    asyncAuditThresholdListUsd = pc.async_audit_threshold_list_usd;
+  }
+  return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours, asyncAuditThresholdListUsd };
 }
 
 export function validatePersistedConvergenceState(
@@ -554,20 +557,19 @@ function mergeMonotonicLineage(
   const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;
   const parseErrors: string[] = [];
-  const envCost = [
-    parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors),
-    parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors),
-    parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors),
-  ].filter((v): v is number => v !== null);
+  const listEnvVals = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors)].filter((v): v is number => v !== null);
+  const chargedEnv = parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
-
   const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0);
   const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0);
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
   const predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
   const residualWallSec = Math.max(0, liveElapsedSec - predWall);
-  const envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
-  const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
+  const listEnvMax = listEnvVals.length > 0 ? Math.max(...listEnvVals) : 0;
+  const envTotal = chargedEnv !== null ? Math.max(listEnvMax, chargedEnv) : listEnvMax;
+  const baseCost = predCost + rawRevUsd + rawImplUsd;
+  const shortfall = Math.max(0, envTotal - baseCost);
+  const listOnlyUsd = Math.max(listEnvMax, baseCost);
   const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd)
     ? rawLin.claimed_cumulative_cost_usd
     : undefined;
@@ -584,6 +586,7 @@ function mergeMonotonicLineage(
     current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall,
     current_pr_implementation_cost_usd: rawImplUsd,
+    current_pr_list_cost_usd: listOnlyUsd,
     predecessor_attempts: preds,
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
@@ -767,12 +770,10 @@ export function deriveAuthoritativeConvergenceInput(
   const elapsedPolicy = resolveExplicitElapsedCap(env, pCfg?.maxHours ?? null);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const mergedPilotConfig: PilotPolicyConfig = {
-    pilot_enabled: pCfg ? pCfg.pilotEnabled : true,
-    toggle_env_var: CONVERGENCE_TOGGLE_ENV,
-    review_cap_mode: pCfg ? pCfg.capMode : "convergence",
-    max_rounds: null,
-    max_cumulative_cost_usd: costPolicy.maxCostUsd,
-    max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
+    pilot_enabled: pCfg ? pCfg.pilotEnabled : true, toggle_env_var: CONVERGENCE_TOGGLE_ENV,
+    review_cap_mode: pCfg ? pCfg.capMode : "convergence", max_rounds: null,
+    max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
+    ...(pCfg?.asyncAuditThresholdListUsd !== undefined ? { async_audit_threshold_list_usd: pCfg.asyncAuditThresholdListUsd } : {}),
     rollback_state: { active: pCfg ? pCfg.rollbackActive : false, triggered_reasons: [] },
   };
 
