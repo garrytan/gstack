@@ -5,9 +5,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ruledOn } from '../lib/gate-dispositions';
+import { hasNonZeroDerivedCount, readContainedFindingsFile } from '../lib/review-derived-findings';
 import { evaluateReviewRun, validateShipRow } from '../lib/review-eligibility';
-import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { deriveFromFindings, isFileHydratedDerivedRow, reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
+import { reviewRowKey, summarizeReviewLoop } from '../lib/review-scope';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -976,6 +977,263 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
         expect(relRow.findings_unread).toContain('escapes allowed roots');
         expect(reviewFreshness(relRow, WTREE)?.status).toBe('UNVERIFIED');
       }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('covers multi-pass derived transitions, borrowed companion rows, outside-defer disposition:open, owner rulings on canonical blockers, count/field validation, and review-late-defer', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-review-p2-fixes-'));
+    const stateRoot = path.join(tmp, 'state');
+    const repoDir = path.join(tmp, 'repo');
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+    const opts = { stateRoot, cwd: repoDir };
+    const fp = 'src/core.ts:42:security';
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    try {
+      // 1. Multi-pass: Pass 1 action:'open' + Pass 2 contradictory derived {action:'fixed', disposition:'deferred'} fails closed
+      const contraP2File = path.join(stateRoot, 'contra-p2.jsonl');
+      const contraP2Content = JSON.stringify({
+        fingerprint: fp, severity: 'Critical', blocking: true, action: 'fixed', disposition: 'deferred',
+      }) + '\n';
+      fs.writeFileSync(contraP2File, contraP2Content);
+      const pass1Open: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_found',
+        commit_full: commit1, timestamp: '2026-12-16T00:01:00Z',
+        findings: [{ fingerprint: fp, severity: 'CRITICAL', blocking: true, action: 'open' }],
+      };
+      const pass2Contra: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        commit_full: commit2, issues_found: 1, unresolved: 0, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+        findings_file: contraP2File, findings_sha256: sha256(contraP2Content), timestamp: '2026-12-16T00:02:00Z',
+      };
+      const contraMulti = summarizeReviewLoop([pass1Open, pass2Contra], '2026-12-16T00:00:00Z', [], [], [], opts);
+      expect(contraMulti.unrecorded).toBe(1);
+      expect(contraMulti.fixed).toBe(0);
+      expect(contraMulti.open).toContain(fp);
+      expect(evaluateReviewRun({
+        summary: contraMulti, rows: [pass1Open, pass2Contra], files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false, stateRoot,
+      }).refusal).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+      // 2. Multi-pass: Pass 1 action:'open' + Pass 2 canonical derived {disposition:'fixed'} clears open blocker
+      const fixedP2File = path.join(stateRoot, 'fixed-p2.jsonl');
+      const fixedP2Content = JSON.stringify({
+        fingerprint: fp, severity: 'Critical', blocking: true, disposition: 'fixed',
+      }) + '\n';
+      fs.writeFileSync(fixedP2File, fixedP2Content);
+      const pass2Fixed: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        commit_full: commit2, issues_found: 1, unresolved: 0, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+        findings_file: fixedP2File, findings_sha256: sha256(fixedP2Content), timestamp: '2026-12-16T00:02:00Z',
+      };
+      const fixedMulti = summarizeReviewLoop([pass1Open, pass2Fixed], '2026-12-16T00:00:00Z', [], [], [], opts);
+      expect(fixedMulti.fixed).toBe(1);
+      expect(fixedMulti.open).toBeUndefined();
+      expect(fixedMulti.unrecorded).toBeUndefined();
+      expect(evaluateReviewRun({
+        summary: fixedMulti, rows: [pass1Open, pass2Fixed], files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false, stateRoot,
+      }).refusal).toBeUndefined();
+
+      // 3. Multi-pass canonical re-open + single-pass contradictory non-fixed action
+      const reopenFile = path.join(stateRoot, 'reopen-p2.jsonl');
+      const reopenContent = JSON.stringify({
+        fingerprint: fp, severity: 'Critical', blocking: true, disposition: 'open',
+      }) + '\n';
+      fs.writeFileSync(reopenFile, reopenContent);
+      const pass1Fixed: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean',
+        commit_full: commit1, timestamp: '2026-12-16T00:01:00Z',
+        findings: [{ fingerprint: fp, severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+      };
+      const pass2Reopen: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        commit_full: commit2, issues_found: 1, unresolved: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        findings_file: reopenFile, findings_sha256: sha256(reopenContent), timestamp: '2026-12-16T00:02:00Z',
+      };
+      const reopenMulti = summarizeReviewLoop([pass1Fixed, pass2Reopen], '2026-12-16T00:00:00Z', [], [], [], opts);
+      expect(reopenMulti.fixed).toBe(0);
+      expect(reopenMulti.open).toContain(fp);
+
+      const contraDefFile = path.join(stateRoot, 'contra-def.jsonl');
+      const contraDefContent = JSON.stringify({
+        fingerprint: fp, severity: 'Critical', blocking: true, action: 'deferred', disposition: 'open',
+      }) + '\n';
+      fs.writeFileSync(contraDefFile, contraDefContent);
+      const contraDefRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        commit_full: commit1, issues_found: 1, unresolved: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        findings_file: contraDefFile, findings_sha256: sha256(contraDefContent), timestamp: '2026-12-16T00:01:00Z',
+      };
+      const contraDefSummary = summarizeReviewLoop([contraDefRow], '2026-12-16T00:00:00Z', [], [], [], opts);
+      expect(contraDefSummary.unrecorded).toBe(1);
+      expect(contraDefSummary.deferred).toBe(0);
+      expect(evaluateReviewRun({
+        summary: contraDefSummary, rows: [contraDefRow], files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false, stateRoot,
+      }).refusal).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+      // 4. Borrowed companion adversarial-review preserves derived semantics in-process AND cross-process after disposition stripping
+      const borrowedFile = path.join(stateRoot, 'borrowed-p0.jsonl');
+      const borrowedContent = [
+        JSON.stringify({ fingerprint: 'src/a.ts:1:sec', severity: 'P0', disposition: 'deferred' }),
+        JSON.stringify({ fingerprint: 'src/b.ts:2:sec', severity: 'Critical', action: 'open' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(borrowedFile, borrowedContent);
+      const derivedPass: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        commit_full: commit1, issues_found: 2, unresolved: 1, critical_gaps: 1, findings_total: 2, findings_open: 1, findings_resolved: 1,
+        completed: true, converged: false, findings_file: borrowedFile, findings_sha256: sha256(borrowedContent),
+        timestamp: '2026-12-16T00:01:00Z', review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      const companionAdv: Record<string, any> = {
+        skill: 'adversarial-review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_found', status_source: 'claimed',
+        commit_full: commit1, issues_found: 2, critical: 1, completed: true, converged: false,
+        timestamp: '2026-12-16T00:01:30Z', review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      const failedDerivedEdge: Record<string, any> = {
+        skill: 'edge-case-audit', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        commit_full: commit1, issues_found: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        findings_file: '/nonexistent/missing-edge.jsonl', findings_sha256: '0'.repeat(64),
+        completed: true, converged: false, timestamp: '2026-12-16T00:01:40Z',
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([derivedPass, companionAdv, failedDerivedEdge], opts);
+      expect(isFileHydratedDerivedRow(companionAdv)).toBe(true);
+      expect(failedDerivedEdge.findings_unread).toContain('escapes allowed roots');
+      expect(failedDerivedEdge.findings).toBeUndefined();
+      expect(reviewFreshness(companionAdv, WTREE, new Set(['src/b.ts:2:sec']), new Set())?.status).toBe('UNVERIFIED');
+      expect(reviewFreshness(companionAdv, WTREE, new Set(['src/a.ts:1:sec', 'src/b.ts:2:sec']), new Set())?.status).toBe('CURRENT');
+
+      const crossContraFile = path.join(stateRoot, 'cross-contra.jsonl');
+      const crossContraContent = JSON.stringify({
+        fingerprint: fp, severity: 'Critical', blocking: true, action: 'fixed', disposition: 'open',
+      }) + '\n';
+      fs.writeFileSync(crossContraFile, crossContraContent);
+      const crossPass: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        commit_full: commit1, issues_found: 1, unresolved: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        findings_file: crossContraFile, findings_sha256: sha256(crossContraContent), timestamp: '2026-12-16T00:01:00Z',
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      const crossComp: Record<string, any> = {
+        skill: 'adversarial-review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_found', status_source: 'claimed',
+        commit_full: commit1, issues_found: 1, critical: 1, timestamp: '2026-12-16T00:01:30Z',
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([crossPass, crossComp], opts);
+      const strippedRows = JSON.parse(JSON.stringify([crossPass, crossComp])).map((r: any) => {
+        for (const f of r.findings ?? []) delete f.disposition;
+        return r;
+      });
+      const crossSummary = summarizeReviewLoop(strippedRows, '2026-12-16T00:00:00Z', [], [], [], opts);
+      expect(crossSummary.unrecorded).toBe(1);
+      expect(crossSummary.fixed).toBe(0);
+      expect(evaluateReviewRun({
+        summary: crossSummary, rows: strippedRows, files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false, stateRoot,
+      }).refusal).toContain('REVIEW_UNRECORDED_BLOCKERS');
+
+      // 5. Outside-deferred with disposition:'open' stays UNVERIFIED on derived rows
+      const outOpenFile = path.join(stateRoot, 'outside-open.jsonl');
+      const outOpenContent = JSON.stringify({
+        fingerprint: 'README.md:1:bug', path: 'README.md', severity: 'CRITICAL', blocking: true,
+        action: 'deferred', locus: 'outside', scope: 'defer', disposition: 'open',
+      }) + '\n';
+      fs.writeFileSync(outOpenFile, outOpenContent);
+      const outOpenRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 1, unresolved: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        completed: true, converged: true, wtree: WTREE, findings_file: outOpenFile, findings_sha256: sha256(outOpenContent),
+        review_binding: { state: 'verified', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([outOpenRow], opts);
+      expect(reviewFreshness(outOpenRow, WTREE, new Set(), new Set(), undefined, () => true)?.status).toBe('UNVERIFIED');
+
+      // 6. Owner rulings clear canonical derived CRITICAL (disposition: deferred | accepted | rejected without action)
+      for (const disp of ['deferred', 'accepted', 'rejected'] as const) {
+        const canonFile = path.join(stateRoot, 'canon-' + disp + '.jsonl');
+        const canonContent = JSON.stringify({ fingerprint: fp, severity: 'Critical', blocking: true, disposition: disp }) + '\n';
+        fs.writeFileSync(canonFile, canonContent);
+        const canonRow: Record<string, any> = {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+          issues_found: 1, unresolved: 0, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+          completed: true, converged: true, wtree: WTREE, findings_file: canonFile, findings_sha256: sha256(canonContent),
+          timestamp: '2026-12-16T00:01:00Z', review_binding: { state: 'verified', start_wtree: WTREE, end_wtree: WTREE },
+        };
+        withCollectedFindings([canonRow], opts);
+        expect(reviewFreshness(canonRow, WTREE, new Set(), new Set())?.status, disp).toBe('UNVERIFIED');
+        expect(reviewFreshness(canonRow, WTREE, new Set([fp]), new Set())?.status, disp).toBe('CURRENT');
+        const canonSummary = summarizeReviewLoop([canonRow], '2026-12-16T00:00:00Z', [], [], [], opts);
+        expect(canonSummary.unrecorded, disp).toBeUndefined();
+        expect(canonSummary.open, disp).toContain(fp);
+      }
+
+      // 7. Non-numeric/omitted counts, null findings_file, non-clean 0-count derived row, negative critical, reviewRowKey, empty roots, deriveFromFindings parity, and hybrid review-late-defer
+      expect(hasNonZeroDerivedCount({ findings_total: '0', issues_found: '' })).toBe(true);
+      expect(hasNonZeroDerivedCount({ findings_total: 0, issues_found: 0, unresolved: false })).toBe(true);
+      expect(hasNonZeroDerivedCount({ findings_open: 0 })).toBe(true);
+      expect(hasNonZeroDerivedCount({ findings_total: 0, issues_found: 0, findings_open: 0, findings_resolved: 0, unresolved: 0, critical_gaps: 0 })).toBe(false);
+
+      const nullFileRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        issues_found: 2, findings_total: 2, findings_open: 0, findings_resolved: 2, findings_file: null,
+        completed: true, converged: true, wtree: WTREE, timestamp: '2026-12-16T00:01:00Z',
+        review_binding: { state: 'verified', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([nullFileRow], opts);
+      expect(nullFileRow.findings_unread).toBeDefined();
+      expect(reviewFreshness(nullFileRow, WTREE)?.status).toBe('UNVERIFIED');
+      expect(summarizeReviewLoop([nullFileRow], '2026-12-16T00:00:00Z', [], [], [], opts).unbound?.length).toBe(1);
+      expect(() => validateShipRow(nullFileRow)).toThrow('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      const nonCleanZeroRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 0, findings_total: 0, findings_open: 0, findings_resolved: 0,
+        findings_file: '/nonexistent/escaped.jsonl', findings_sha256: '0'.repeat(64),
+        timestamp: '2026-12-16T00:01:00Z',
+      };
+      expect(summarizeReviewLoop([nonCleanZeroRow], '2026-12-16T00:00:00Z', [], [], [], opts).unbound?.length).toBe(1);
+      expect(() => validateShipRow(nonCleanZeroRow)).toThrow('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      const negCritRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        issues_found: 0, critical: -1, findings_total: 0, findings_open: 0, findings_resolved: 0,
+        findings_file: path.join(stateRoot, 'missing-neg.jsonl'),
+      };
+      expect(() => validateShipRow(negCritRow)).toThrow('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      const badKeyRow = { skill: 'review', via: 'ship', pass: 1, commit_full: commit1, status_source: 'derived', findings_file: '/bad', findings_unread: 'bad', timestamp: '2026-12-16T00:01:00Z' };
+      const emptyKeyRow = { skill: 'review', via: 'ship', pass: 1, commit_full: commit1, findings: [], timestamp: '2026-12-16T00:02:00Z' };
+      expect(reviewRowKey(badKeyRow)).not.toBe(reviewRowKey(emptyKeyRow));
+      expect(summarizeReviewLoop([badKeyRow, emptyKeyRow], '2026-12-16T00:00:00Z', [], [], [], opts).unbound?.length).toBe(1);
+
+      expect(readContainedFindingsFile('rel.jsonl', [])).toEqual({ ok: false, reason: 'its findings_file allowed roots are empty' });
+
+      const gateFile = path.join(stateRoot, 'gate-interactive.jsonl');
+      fs.writeFileSync(gateFile, JSON.stringify({ fingerprint: 'src/g.ts:1:gate', gate: 'pregate', gate_id: 'g1', severity: 'CRITICAL', action: 'restored', disposition: 'fixed' }) + '\n');
+      const derivedGate = deriveFromFindings({ skill: 'review', via: 'ship' }, gateFile, 'interactive');
+      expect(derivedGate.status).toBe('issues_open');
+      expect(derivedGate.findings_open).toBe(1);
+      withCollectedFindings([derivedGate], opts);
+      expect(derivedGate.findings_unread).toBeUndefined();
+
+      const lateDeferRow: Record<string, any> = {
+        skill: 'review-late-defer', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        issues_found: 1, findings_total: 1, findings_open: 0, findings_resolved: 1,
+        findings_file: fixedP2File, findings_sha256: sha256(fixedP2Content),
+        findings: [{ fingerprint: fp, severity: 'CRITICAL', action: 'deferred' }],
+        timestamp: '2026-12-16T00:03:00Z',
+      };
+      expect(() => validateShipRow(lateDeferRow)).toThrow('hybrid derived row');
+      expect(evaluateReviewRun({
+        summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', rounds: 1 },
+        rows: [pass1Fixed, lateDeferRow], files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false, stateRoot,
+      }).refusal).toContain('hybrid derived row');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

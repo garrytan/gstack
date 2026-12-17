@@ -17,9 +17,13 @@
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import {
+  findBorrowedDerivedSource,
+  hasInvalidDerivedFindingsFileField,
   hasNonZeroDerivedCount,
   hydratedMatchesDiskRows,
   isDerivedBlockingResolved,
+  isDerivedCanonicalRulable,
+  isDerivedContradictory,
   isGateTaggedFinding,
   loadVerifiedDerivedFindings,
   type DerivedFindingsReadOpts,
@@ -281,17 +285,26 @@ export function rowTime(row: Record<string, any>): number {
 }
 
 /** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time and action when no identity exists) so distinct findings never collapse. */
-export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill, r.pass ?? null, r.commit_full ?? r.commit ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
-  if (!f || typeof f !== 'object') return '';
-  if (typeof f.ledger_id === 'string' && f.ledger_id) {
-    if (parsePassQualifiedLedgerId(f.ledger_id)) return f.ledger_id;
-    const ident = concreteFindingIdentity(f) ?? rowLocus(f);
-    return ident
-      ? `${f.ledger_id}\0${ident}`
-      : `${f.ledger_id}\0${r.review_binding?.started_at ?? r.timestamp ?? ''}\0${typeof f.action === 'string' ? f.action : ''}`;
-  }
-  return findingIdentity(f);
-}).sort()]);
+export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([
+  r.skill,
+  r.pass ?? null,
+  r.commit_full ?? r.commit ?? '',
+  r.status_source ?? null,
+  r.findings_file ?? null,
+  r.findings_sha256 ?? null,
+  r.findings_unread ?? null,
+  (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
+    if (!f || typeof f !== 'object') return '';
+    if (typeof f.ledger_id === 'string' && f.ledger_id) {
+      if (parsePassQualifiedLedgerId(f.ledger_id)) return f.ledger_id;
+      const ident = concreteFindingIdentity(f) ?? rowLocus(f);
+      return ident
+        ? `${f.ledger_id}\0${ident}`
+        : `${f.ledger_id}\0${r.review_binding?.started_at ?? r.timestamp ?? ''}\0${typeof f.action === 'string' ? f.action : ''}`;
+    }
+    return findingIdentity(f);
+  }).sort(),
+]);
 
 /**
  * A Step 11 late defer (a queued adversarial finding scoped `defer` after the
@@ -589,10 +602,13 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     const inlineFindings = Array.isArray(row.findings) ? row.findings : [];
     let rowFindings: any[] = inlineFindings;
     let fromVerifiedDerived = false;
-    if (row.status_source === 'derived' && typeof row.findings_file === 'string') {
+    const rowLabel = `row ${String(row.skill)} pass=${String(row.pass ?? '?')}`;
+    if (hasInvalidDerivedFindingsFileField(row)) {
+      rowFindings = [];
+      unbound.push(`${rowLabel}: its findings_file path is missing or invalid`);
+    } else if (row.status_source === 'derived' && typeof row.findings_file === 'string') {
       const hydratedFromFile = inlineFindings.length > 0 && row.findings_from === row.findings_file;
-      const needsDerived = Boolean(row.findings_unread) || hasNonZeroDerivedCount(row) || inlineFindings.length > 0;
-      const rowLabel = `row ${String(row.skill)} pass=${String(row.pass ?? '?')}`;
+      const needsDerived = Boolean(row.findings_unread) || row.status !== 'clean' || hasNonZeroDerivedCount(row) || inlineFindings.length > 0;
       if (typeof row.findings_unread === 'string' && row.findings_unread.length > 0) {
         rowFindings = [];
         unbound.push(`${rowLabel}: ${row.findings_unread}`);
@@ -612,6 +628,28 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
             ? loaded.rows.map((diskRow, idx) => (isGateTaggedFinding(diskRow) && inlineFindings[idx] && typeof inlineFindings[idx] === 'object' ? inlineFindings[idx] : diskRow))
             : loaded.rows;
           fromVerifiedDerived = true;
+        }
+      }
+    } else {
+      const borrowed = findBorrowedDerivedSource(row, rows);
+      if (borrowed.borrowed) {
+        if (!borrowed.source) {
+          rowFindings = [];
+          unbound.push(`${rowLabel}: borrowed derived findings source ${borrowed.findingsFile} not found`);
+        } else {
+          const loaded = loadVerifiedDerivedFindings(borrowed.source, readOpts);
+          if (!loaded.ok) {
+            rowFindings = [];
+            unbound.push(`${rowLabel}: ${loaded.reason}`);
+          } else if (inlineFindings.length > 0 && !hydratedMatchesDiskRows(inlineFindings, loaded.rows)) {
+            rowFindings = [];
+            unbound.push(`${rowLabel}: hydrated findings disagree with findings_file ${borrowed.findingsFile}`);
+          } else {
+            rowFindings = inlineFindings.length > 0
+              ? loaded.rows.map((diskRow, idx) => (isGateTaggedFinding(diskRow) && inlineFindings[idx] && typeof inlineFindings[idx] === 'object' ? inlineFindings[idx] : diskRow))
+              : loaded.rows;
+            fromVerifiedDerived = true;
+          }
         }
       }
     }
@@ -643,18 +681,41 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
-      const derivedContradictory = fromVerifiedDerived && !isGateTaggedFinding(f) &&
-        (f.action === 'fixed' || f.action === 'auto-fixed') && !isDerivedBlockingResolved(f);
+      const derivedContradictory = fromVerifiedDerived && isDerivedContradictory(f);
       const derivedFixed = fromVerifiedDerived && !derivedContradictory && isDerivedBlockingResolved(f);
+      const derivedCanonicalOpen = fromVerifiedDerived && !derivedContradictory && !derivedFixed && !isGateTaggedFinding(f) && f.action === undefined;
+      const derivedCanonicalRulable = derivedCanonicalOpen && isDerivedCanonicalRulable(f);
       const actionDisposed = !derivedContradictory && DISPOSITIONS.includes(f.action);
+      let nextDisposed: boolean;
+      let nextAction: string | undefined;
+      if (derivedContradictory) {
+        nextDisposed = false;
+        nextAction = prior?.action === 'fixed' || prior?.action === 'auto-fixed' ? 'open' : (prior?.action ?? 'open');
+        fixed.delete(id);
+        deferred.delete(id);
+        noted.delete(id);
+      } else if (derivedCanonicalOpen) {
+        nextDisposed = derivedCanonicalRulable;
+        nextAction = 'open';
+        fixed.delete(id);
+        deferred.delete(id);
+        noted.delete(id);
+      } else if (derivedFixed && typeof f.action !== 'string') {
+        nextDisposed = true;
+        nextAction = 'fixed';
+      } else {
+        nextDisposed = !!prior?.disposed || actionDisposed || derivedFixed;
+        nextAction = typeof f.action === 'string' ? f.action : prior?.action;
+        if (nextAction === 'open') fixed.delete(id);
+      }
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
         classified: classified || !!prior?.classified,
         blocks: classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f),
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true,
-        disposed: !!prior?.disposed || actionDisposed || derivedFixed,
-        action: typeof f.action === 'string' ? f.action : prior?.action,
+        disposed: nextDisposed,
+        action: nextAction,
         gate: !!prior?.gate || isGateTaggedFinding(f),
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),

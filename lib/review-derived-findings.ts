@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { deriveReviewStatus, isOpenFinding } from './headless-artifacts';
@@ -14,6 +14,8 @@ const SHA256_HEX = /^[0-9a-f]{64}$/i;
 const GATE_ACTIONS = new Set(['kept', 'restored', 'open']);
 const DERIVED_CLOSED_DISPOSITIONS = new Set(['fixed']);
 const DERIVED_CLOSED_STATUSES = new Set(['resolved', 'fixed', 'closed']);
+const CANONICAL_RULABLE_DISPOSITIONS = new Set(['open', 'deferred', 'noted', 'skipped', 'accepted', 'partially_accepted', 'rejected']);
+const CANONICAL_RULABLE_STATUSES = new Set(['open', 'unresolved', 'deferred', 'noted', 'skipped']);
 const APPROVAL_ID_RE = /^a-[0-9a-f]{12}$/;
 
 export interface DerivedFindingsReadOpts {
@@ -38,10 +40,53 @@ export function isRank4Severity(severity: unknown): boolean {
 }
 
 export function hasNonZeroDerivedCount(rec: Record<string, any>): boolean {
+  if (rec.findings_total !== 0 || rec.issues_found !== 0) return true;
   return DERIVED_COUNT_KEYS.some(key => {
     const v = rec[key];
-    return v !== undefined && v !== null && Number(v) !== 0;
+    if (v === undefined) return false;
+    return typeof v !== 'number' || !Number.isSafeInteger(v) || v !== 0;
   });
+}
+
+export function hasInvalidDerivedFindingsFileField(rec: Record<string, any>): boolean {
+  return rec.status_source === 'derived' && rec.findings_file !== undefined && typeof rec.findings_file !== 'string';
+}
+
+function parseDerivedToken(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  const norm = value.trim().toLowerCase();
+  return norm.length > 0 ? norm : null;
+}
+
+export function isDerivedOutsideDeferredAllowed(f: Record<string, any>): boolean {
+  const disp = parseDerivedToken(f.disposition);
+  const st = parseDerivedToken(f.status);
+  if (disp === null || st === null) return false;
+  return (!disp || disp === 'deferred') && (!st || st === 'deferred');
+}
+
+export function isDerivedCanonicalRulable(f: Record<string, any>): boolean {
+  if (isGateTaggedFinding(f) || f.action !== undefined) return false;
+  const disp = parseDerivedToken(f.disposition);
+  const st = parseDerivedToken(f.status);
+  if (disp === null || st === null) return false;
+  if (disp !== undefined) {
+    return CANONICAL_RULABLE_DISPOSITIONS.has(disp) && (st === undefined || CANONICAL_RULABLE_STATUSES.has(st));
+  }
+  return st !== undefined && CANONICAL_RULABLE_STATUSES.has(st);
+}
+
+export function isDerivedContradictory(f: Record<string, any>): boolean {
+  if (isGateTaggedFinding(f)) return false;
+  const disp = parseDerivedToken(f.disposition);
+  const st = parseDerivedToken(f.status);
+  if (disp === null || st === null) return true;
+  if (f.action === 'fixed' || f.action === 'auto-fixed') return !isDerivedBlockingResolved(f);
+  if (typeof f.action === 'string' && f.action !== 'open') {
+    return disp === 'open' || st === 'open' || st === 'unresolved';
+  }
+  return false;
 }
 
 /**
@@ -105,6 +150,20 @@ export function parseJsonlBuffer(rawBuf: Buffer): { rows: Record<string, any>[];
   return { rows, malformed: false };
 }
 
+function readFdBounded(fd: number, maxBytes: number): Buffer | null {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  while (true) {
+    const n = readSync(fd, buf, 0, buf.length, null);
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) return null;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export function readContainedFindingsFile(
   rawPath: string,
   allowedRoots: readonly string[],
@@ -112,6 +171,7 @@ export function readContainedFindingsFile(
   const trimmed = rawPath.trim();
   if (!trimmed) return { ok: false, reason: 'its findings_file path is empty' };
   if (trimmed.includes('\0')) return { ok: false, reason: `its findings file ${rawPath} is invalid` };
+  if (!allowedRoots.length) return { ok: false, reason: 'its findings_file allowed roots are empty' };
   const isAbs = isAbsolute(trimmed);
   const filePath = isAbs ? resolve(trimmed) : resolve(allowedRoots[0]!, trimmed);
   const roots = isAbs ? allowedRoots : [allowedRoots[0]!];
@@ -135,13 +195,14 @@ export function readContainedFindingsFile(
   }
   let fd: number | undefined;
   try {
-    fd = openSync(realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    fd = openSync(realPath, flags);
     const fst = fstatSync(fd);
     if (!fst.isFile() || fst.size > MAX_COLLECTED_FINDINGS_BYTES) {
       return { ok: false, reason: `its findings file ${rawPath} is a symlink, non-file, or oversize` };
     }
-    const rawBuf = readFileSync(fd);
-    if (rawBuf.length > MAX_COLLECTED_FINDINGS_BYTES) {
+    const rawBuf = readFdBounded(fd, MAX_COLLECTED_FINDINGS_BYTES);
+    if (!rawBuf) {
       return { ok: false, reason: `its findings file ${rawPath} is a symlink, non-file, or oversize` };
     }
     return { ok: true, rawBuf };
@@ -152,16 +213,50 @@ export function readContainedFindingsFile(
   }
 }
 
+function normalizeAllowedRoot(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (process.platform === 'win32') {
+    const m = /^\/([a-zA-Z])(?:\/(.*))?$/.exec(trimmed);
+    if (m) return `${m[1]!.toUpperCase()}:/${m[2] ?? ''}`;
+  }
+  return trimmed;
+}
+
 export function allowedDerivedFindingsRoots(opts?: DerivedFindingsReadOpts): string[] {
-  const cwd = opts?.cwd?.trim() || process.cwd();
-  const repoRoot = opts?.repoRoot?.trim() || '';
-  const stateRoot = opts?.stateRoot !== undefined ? opts.stateRoot.trim() : resolveStateRoot();
+  const cwd = normalizeAllowedRoot(opts?.cwd ?? '') || process.cwd();
+  const repoRoot = normalizeAllowedRoot(opts?.repoRoot ?? '');
+  const stateRoot = opts?.stateRoot !== undefined
+    ? normalizeAllowedRoot(opts.stateRoot)
+    : normalizeAllowedRoot(resolveStateRoot());
   return [
     cwd,
     ...(repoRoot && repoRoot !== cwd ? [repoRoot] : []),
     ...(stateRoot ? [stateRoot] : []),
     tmpdir(),
   ];
+}
+
+const BORROWED_DERIVED_FROM = /^the pass (\d+) review row \((.+)\)$/;
+
+export function findBorrowedDerivedSource(
+  row: Record<string, any>,
+  allRows: readonly Record<string, any>[],
+): { borrowed: false } | { borrowed: true; source?: Record<string, any>; findingsFile: string } {
+  if (row.status_source === 'derived' || typeof row.findings_from !== 'string') return { borrowed: false };
+  const m = BORROWED_DERIVED_FROM.exec(row.findings_from);
+  if (!m) return { borrowed: false };
+  const [, passStr, filePath] = m;
+  for (let i = allRows.length - 1; i >= 0; i--) {
+    const r = allRows[i];
+    if (!r || r.skill !== 'review' || r.status_source !== 'derived' || r.findings_file !== filePath) continue;
+    if (r.via !== row.via || String(r.pass) !== passStr) continue;
+    if (typeof row.commit_full === 'string' && typeof r.commit_full === 'string' && r.commit_full !== row.commit_full) continue;
+    if (typeof row.review_binding?.end_wtree === 'string' && typeof r.review_binding?.end_wtree === 'string' &&
+        r.review_binding.end_wtree !== row.review_binding.end_wtree) continue;
+    return { borrowed: true, source: r, findingsFile: filePath! };
+  }
+  return { borrowed: true, findingsFile: filePath! };
 }
 
 export function loadVerifiedDerivedFindings(

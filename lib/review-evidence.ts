@@ -5,8 +5,11 @@ import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import {
+  hasInvalidDerivedFindingsFileField,
   hasNonZeroDerivedCount,
   isDerivedBlockingResolved,
+  isDerivedCanonicalRulable,
+  isDerivedOutsideDeferredAllowed,
   isGateTaggedFinding,
   isRank4Severity,
   loadVerifiedDerivedFindings,
@@ -286,7 +289,9 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
   if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
   validateFindingLedgerIds(read.rows, rec);
-  stampGateFindings(read.rows, sessionKind);
+  // --findings rows are re-verified on read without a trusted session kind, so gate findings in
+  // findings files are always stamped unattended to keep writer and reader counts identical.
+  stampGateFindings(read.rows, 'unattended');
   const derived = deriveReviewStatus(read.rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
     .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
@@ -303,7 +308,7 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only']) delete rec[key];
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'findings_from', 'findings_unread', 'scope', 'fix_base', 'read_only']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
     throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');
   }
@@ -419,10 +424,23 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * the findings account for every claimed issue and critical; otherwise unchanged. A gate finding is taken out only when `gated`
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
-const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
+const FILE_HYDRATED_DERIVED_ROWS = new WeakSet<Record<string, any>>();
+
+export const isFileHydratedDerivedRow = (rec: Record<string, any>) =>
+  FILE_HYDRATED_DERIVED_ROWS.has(rec) ||
+  (rec.status_source === 'derived' && typeof rec.findings_file === 'string' && rec.findings_from === rec.findings_file);
+
+const isDerivedSemanticsRow = (rec: Record<string, any>) =>
+  rec.status_source === 'derived' || isFileHydratedDerivedRow(rec);
+
+const isVerifiedOutsideDeferredForRow = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
+  isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
+  (!isDerivedSemanticsRow(rec) || (record(f) && isDerivedOutsideDeferredAllowed(f)));
+
+const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>, derived = false) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
   (isGateTaggedFinding(f)
     ? typeof f.gate === 'string' && f.gate.trim().length > 0 && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`)
-    : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+    : (RULABLE.has(f.action) || (derived && isDerivedCanonicalRulable(f))) && ruled.has(f.fingerprint));
 
 const isNonBlockingInformationalNote = (f: Record<string, any>) =>
   typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
@@ -430,17 +448,16 @@ const isNonBlockingInformationalNote = (f: Record<string, any>) =>
   f.blocking !== true && !isGateTaggedFinding(f) &&
   f.disposition === undefined && f.status === undefined;
 
-const isFileHydratedDerivedRow = (rec: Record<string, any>) =>
-  rec.status_source === 'derived' && typeof rec.findings_file === 'string' && rec.findings_from === rec.findings_file;
-
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
-  if (isFileHydratedDerivedRow(rec) && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) {
+  const outsideDeferred = isVerifiedOutsideDeferredForRow(rec, f, hasEmptyPrDiff);
+  if (isDerivedSemanticsRow(rec) && isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && !outsideDeferred) return true;
+  if (isFileHydratedDerivedRow(rec) && record(f) && !outsideDeferred) {
     if (isGateTaggedFinding(f)) return true;
     if (isRank4Severity(f.severity) || f.blocking === true) return !isDerivedBlockingResolved(f);
     if (isDerivedBlockingResolved(f)) return false;
   }
   return holdsOpen(f, hasEmptyPrDiff) ||
-    (rec.status_source === 'derived' && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
+    (isDerivedSemanticsRow(rec) && record(f) && !outsideDeferred &&
       isOpenFinding(f) && !isNonBlockingInformationalNote(f));
 };
 
@@ -453,18 +470,19 @@ function withoutRuledNotes(
   if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
     return { rec, clearedByRuling: false };
   }
-  const isRuled = isRuledBy(ruled, gated);
-  const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
+  const isRuled = isRuledBy(ruled, gated, isDerivedSemanticsRow(rec));
+  const isOutside = (f: unknown) => isVerifiedOutsideDeferredForRow(rec, f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
   if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
       rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
   const clearedByRuling = rec.findings.some(isRuled);
-  return {
-    rec: { ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),
-      ...(rec.status_source === 'derived' ? { unresolved: 0, critical_gaps: 0, findings_open: 0 } : {}) },
-    clearedByRuling,
+  const next = {
+    ...rec, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: rec.findings.filter(f => !isRuled(f)),
+    ...(rec.status_source === 'derived' ? { unresolved: 0, critical_gaps: 0, findings_open: 0 } : {}),
   };
+  if (FILE_HYDRATED_DERIVED_ROWS.has(rec)) FILE_HYDRATED_DERIVED_ROWS.add(next);
+  return { rec: next, clearedByRuling };
 }
 
 const listsNone = (rec: Record<string, any>) => !Array.isArray(rec.findings) || rec.findings.length === 0;
@@ -484,6 +502,11 @@ export function withCollectedFindings(rows: Record<string, any>[], opts?: Derive
   for (const rec of rows) {
     delete rec.findings_from;
     delete rec.findings_unread;
+    FILE_HYDRATED_DERIVED_ROWS.delete(rec);
+    if (hasInvalidDerivedFindingsFileField(rec)) {
+      rec.findings_unread = 'its findings_file path is missing or invalid';
+      continue;
+    }
     if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string') continue;
     if (!listsNone(rec)) {
       rec.findings_unread = 'hybrid derived row carries inline findings alongside findings_file';
@@ -494,14 +517,17 @@ export function withCollectedFindings(rows: Record<string, any>[], opts?: Derive
     if (!loaded.ok) { rec.findings_unread = loaded.reason; continue; }
     rec.findings = loaded.rows;
     rec.findings_from = rec.findings_file;
+    FILE_HYDRATED_DERIVED_ROWS.add(rec);
   }
   for (const rec of rows) {
-    if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec)) continue;
+    if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec) ||
+        rec.status_source === 'derived' || rec.findings_file !== undefined || Boolean(rec.findings_unread)) continue;
     const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && same(r.commit_full, rec.commit_full) &&
       same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
     if (pass && !listsNone(pass)) {
       rec.findings = structuredClone(pass.findings);
       rec.findings_from = `the pass ${pass.pass} review row${pass.findings_from ? ` (${pass.findings_from})` : ''}`;
+      if (isFileHydratedDerivedRow(pass)) FILE_HYDRATED_DERIVED_ROWS.add(rec);
     } else if (pass?.findings_unread) rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
   }
 }
@@ -532,7 +558,7 @@ export function rulingGap(
   if (rec.findings.length < issues || listedCritical < critical) {
     return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
   }
-  const isRuled = isRuledBy(ruled, gated);
+  const isRuled = isRuledBy(ruled, gated, isDerivedSemanticsRow(rec));
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
     .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${isGateTaggedFinding(f) ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
@@ -570,6 +596,9 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
     if (!carried?.ok) return { status: 'STALE', reason: `working-tree content differs from reviewed content${carried ? ` (${carried.why})` : ''}` };
     merged = carried.note;
   }
+  if (hasInvalidDerivedFindingsFileField(rec)) {
+    return { status: 'UNVERIFIED', reason: 'derived findings file invalid: its findings_file path is missing or invalid' };
+  }
   const isHybridDerived = rec.status_source === 'derived' && typeof rec.findings_file === 'string' &&
     !listsNone(rec) && rec.findings_from !== rec.findings_file;
   if (rec.status_source === 'derived' && typeof rec.findings_file === 'string' &&
@@ -589,7 +618,9 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   rec = cleared;
   const isFileHydratedDerived = isFileHydratedDerivedRow(rec);
   const findingUnresolved = (f: unknown): boolean => {
-    if (isFileHydratedDerived && record(f) && !isVerifiedOutsideDeferred(f, rowOutsideDiff)) {
+    const outsideDeferred = isVerifiedOutsideDeferredForRow(rec, f, rowOutsideDiff);
+    if (isDerivedSemanticsRow(rec) && isVerifiedOutsideDeferred(f, rowOutsideDiff) && !outsideDeferred) return true;
+    if (isFileHydratedDerived && record(f) && !outsideDeferred) {
       if (isGateTaggedFinding(f)) return true;
       if (isRank4Severity(f.severity) || f.blocking === true) {
         return !isDerivedBlockingResolved(f);

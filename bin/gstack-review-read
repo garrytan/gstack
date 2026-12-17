@@ -55,7 +55,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
       ;;
   esac
   GSTACK_REVIEW_STATE_ROOT="$REVIEW_STATE_ROOT" GSTACK_REVIEW_REPO_ROOT="$REVIEW_REPO_ROOT" GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { isFileHydratedDerivedRow, prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
     let dispositions = [];
@@ -108,7 +108,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
-        const hydratedFromFile = rec.status_source === "derived" && typeof rec.findings_file === "string" && rec.findings_from === rec.findings_file;
+        const hydratedFromFile = isFileHydratedDerivedRow(rec);
         const isGate = f => (f.gate !== undefined && f.gate !== null && f.gate !== "" && f.gate !== false) || (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== "" && f.gate_id !== false);
         for (const f of Array.isArray(rec.findings) ? rec.findings : []) {
           if (f && typeof f === "object" && (!hydratedFromFile || isGate(f))) delete f.disposition;
