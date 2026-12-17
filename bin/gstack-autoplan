@@ -61,7 +61,7 @@ import { createRunner, expandModelAlias, familyConflict, type RunnerId } from '.
 import { DEFAULT_MAX_TOKENS, apiTimeoutMs } from '../lib/outside-voice-api';
 import { estimateCostUsd, pricingRow } from '../lib/pricing';
 import { resultLine } from '../lib/result-codes';
-import { release } from '../lib/spend-ledger';
+import { readLedger, release, summarize } from '../lib/spend-ledger';
 import { COORDINATOR_CONTRACT } from '../lib/coordinator-contract';
 import { claimShadow, runShadow, shadowBeforeAnswer, shadowSwitch, type ShadowClaim, type ShadowOutcome } from '../lib/autoplan-shadow';
 import { exportShadow, renderShadowExport } from '../lib/autoplan-shadow-reader';
@@ -580,14 +580,17 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
         return EXIT.fail;
       }
     }
-    // Release unavailable peer reservations first (after native preflight succeeded) so headroom is freed before fitting launchable seats.
-    for (const u of deferredUnavailable) {
-      withRunLock(out, () => markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd()));
-    }
-    for (const { voice, open } of launchable) {
-      const cost = price(voice, open.prompt) ?? (open.estimate_usd <= 0 ? attemptEstimate(state, undefined, process.env).usd : undefined);
-      if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
-    }
+    // Atomically pre-check all reservation upgrades against spend_cap_usd before closing unavailable peers or raising any seat.
+    withRunLock(out, () => {
+      const live = readState(out), ledger = readLedger(path.join(out, FILES.spend), live.spend_cap_usd);
+      const rUsd = (att?: string) => (att ? ledger.reserved.find(r => r.attempt === att)?.estimate_usd ?? 0 : 0);
+      const ups = launchable.map(({ voice, open }) => { const cur = seatState(live.phases[phase], voice)?.attempts?.find(a => a.attempt === open.attempt), cost = price(voice, open.prompt) ?? attemptEstimate(live, undefined, process.env).usd, up = Boolean(cur && cost > cur.estimate_usd + 1e-9); return { voice, open: cur ?? open, cost, up, delta: up ? Math.round(cost * 1e6) / 1e6 - rUsd(cur!.attempt) : 0 }; });
+      const freed = deferredUnavailable.reduce((s, u) => s + rUsd(seatState(live.phases[phase], u.voice)?.attempts?.find(a => a.state === 'dispatched' && !a.sent_at)?.attempt), 0);
+      const over = ups.filter(u => u.up), projected = Math.round((summarize(ledger).worst_case_usd - freed + over.reduce((s, u) => s + u.delta, 0)) * 1e6) / 1e6;
+      if (live.spend_cap_usd !== null && over.length && projected > live.spend_cap_usd) throw new RunError('SPEND_CAP_EXCEEDED', `${over.map(u => `${u.open.attempt} (${phase} ${u.voice})`).join(', ')} can cost ${projected}, past the cap ${live.spend_cap_usd}`, 3);
+      for (const u of deferredUnavailable) markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd());
+      for (const { voice, open, cost, up } of ups) if (up) fitReservation(out, phase as Phase, voice, open.attempt, cost);
+    }, { waitMs: 2_000 });
     const runOne = async ({ voice, open }: typeof launchable[number]) => {
       const runnerId: RunnerId = voice === 'native' ? nativeRunner : voice === 'seat-2' ? 'api' : outsideRunner;
       withRunLock(out, () => markSent(out, phase as Phase, voice, open.attempt, true), { waitMs: 2_000 });
