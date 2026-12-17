@@ -447,7 +447,12 @@ describe('skill permission manifest', () => {
       .sort();
     expect(skillDirs.length).toBeGreaterThanOrEqual(60);
 
-    for (const dir of skillDirs) {
+    for (const listed of [...SENSITIVE_MUTATING_SKILLS, ...READ_ONLY_SKILLS]) {
+      expect(skillDirs, `manifest list entry ${listed} must match an existing skill dir`).toContain(listed);
+    }
+
+    const targets = ['.', ...skillDirs];
+    for (const dir of targets) {
       const tmplPath = path.join(ROOT, dir, 'SKILL.md.tmpl');
       const renderedPath = path.join(ROOT, dir, 'SKILL.md');
       const tmpl = parseFrontmatter(tmplPath);

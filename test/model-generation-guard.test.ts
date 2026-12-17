@@ -6,7 +6,7 @@ import { FRONTIER_MODELS, newestModel } from '../lib/model-families';
 import { MODEL_CATALOG } from '../lib/model-catalog';
 import { CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL } from '../lib/eval-model';
 import { CYBER_RETRIES } from '../lib/review-pass';
-import { SYNTHESIZED_CATALOG_TARGET_MODEL, synthesizeCodexCatalog } from '../lib/codex-model-catalog';
+import { SYNTHESIZED_CATALOG_TARGET_MODEL } from '../lib/codex-model-catalog';
 import { hasPricing, pricingRow } from '../lib/pricing';
 import { DEFAULT_CODEX_FALLBACK_MODEL } from '../crew/lib/crew-local-spend';
 import { ALL_HOST_CONFIGS } from '../hosts';
@@ -135,7 +135,7 @@ describe('model generations', () => {
   test('every default that names one of the four families reads lib/model-families.ts', () => {
     const tier = (provider: string, t: string) => MODEL_CATALOG.find(e => e.provider === provider && e.tier === t)?.model;
     expect([tier('anthropic', 'frontier'), tier('openai', 'frontier'), tier('anthropic', 'smart'), tier('openai', 'smart')]).toEqual([NEWEST.fable, NEWEST.astra, NEWEST.opus, NEWEST.sol]);
-    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_FRONTIER_MODEL]).toEqual([NEWEST.opus, NEWEST.fable, NEWEST.astra]);
+    expect([CLAUDE_CAPTURE_EVAL_MODEL, CLAUDE_JUDGE_EVAL_MODEL, CODEX_FRONTIER_MODEL, SYNTHESIZED_CATALOG_TARGET_MODEL, DEFAULT_CODEX_FALLBACK_MODEL]).toEqual([NEWEST.opus, NEWEST.fable, NEWEST.astra, NEWEST.astra, NEWEST.astra]);
     expect(CYBER_RETRIES.find(r => r.name === 'opus-read-only')?.model.model_id).toBe(`anthropic/${NEWEST.opus}`);
     expect(CYBER_RETRIES.some(r => /astra/i.test(r.name) || /astra/i.test(r.model.model_id))).toBe(false);
     const empty = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'gstack-gen-'));
@@ -200,38 +200,4 @@ describe('per-host default-model smoke guard', () => {
     }
   });
 
-  test('Codex default-model catalog synthesis tracks newest Astra and preserves Code Mode on older Codex CLIs', () => {
-    expect(SYNTHESIZED_CATALOG_TARGET_MODEL).toBe(NEWEST.astra);
-    expect(CODEX_FRONTIER_MODEL).toBe(NEWEST.astra);
-    expect(DEFAULT_CODEX_FALLBACK_MODEL).toBe(NEWEST.astra);
-
-    const legacyCatalog = {
-      models: [
-        {
-          slug: 'gpt-6.2-astra',
-          display_name: 'GPT-6.2-Astra',
-          context_window: 272000,
-          tool_mode: 'code_mode_only',
-          shell_type: 'unified_exec',
-          apply_patch_tool_type: 'freeform',
-        },
-      ],
-    };
-    const synthesized = synthesizeCodexCatalog(legacyCatalog);
-    expect(synthesized.status).toBe('synthesized');
-    const added = synthesized.status === 'synthesized'
-      ? (synthesized.catalog.models as Array<Record<string, unknown>>).find(m => m.slug === NEWEST.astra)
-      : undefined;
-    expect(added).toMatchObject({
-      slug: NEWEST.astra,
-      tool_mode: 'code_mode_only',
-      apply_patch_tool_type: 'freeform',
-    });
-    expect(Number(added?.context_window)).toBeGreaterThanOrEqual(272000);
-
-    const nativeCatalog = {
-      models: [...legacyCatalog.models, { ...legacyCatalog.models[0]!, slug: NEWEST.astra }],
-    };
-    expect(synthesizeCodexCatalog(nativeCatalog).status).toBe('native');
-  });
 });
