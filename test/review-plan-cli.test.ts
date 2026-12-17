@@ -569,13 +569,15 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
     });
     expect(numPlan.status, numPlan.stderr).toBe(0);
     expect(numPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full /m);
+    expect(numPlan.stdout).toContain('full round 2 of 2, the last');
     expect(numPlan.stdout).toContain('DISPATCH: outside-voice');
 
-    // Explicit --pass 1 without --last full also preserves outside-voice
+    // Explicit --pass 1 without --last full also preserves outside-voice and aligned pass-2 reason
     const numPlanExplicit = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1'], {
       cwd: rNum.dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: rNum.state },
     });
     expect(numPlanExplicit.status, numPlanExplicit.stderr).toBe(0);
+    expect(numPlanExplicit.stdout).toMatch(/^NEXT: full \(pass 2 reviews/m);
     expect(numPlanExplicit.stdout).toContain('DISPATCH: outside-voice');
 
     // Zero / leading-zero / pass-0 forms are also refused after pass 1 before consuming a round
@@ -586,7 +588,7 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
       expect(badDisp.status, badId + ': ' + badDisp.stderr).toBe(2);
     }
 
-    // Omitted --pass + --prior-rounds 1 --prior-full 1 after pass 1 enforces PR_ROUND_CAP under fixed2 (isolated repo so cap-refusal stop does not alter rNum)
+    // Explicit --pass 1 (both with and without --last full) + --prior-rounds 1 --prior-full 1 after pass 1 enforces PR_ROUND_CAP (isolated repo so cap-refusal stop does not alter rNum)
     const rCap = repo({ 'src/c.ts': 'export const c = 1;\n' });
     const gitCap = (...a: string[]) => spawnSync('git', a, { cwd: rCap.dir, encoding: 'utf8', timeout: 10_000 });
     const slugCap = spawnSync(path.join(import.meta.dir, '..', 'bin', 'gstack-slug'), ['--get', 'REPO_SLUG'], {
@@ -600,6 +602,23 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
     fs.writeFileSync(path.join(rCap.dir, 'src/c.ts'), 'export const c = 2;\n');
     gitCap('add', '.'); gitCap('commit', '-qm', 'fix: cap pass 1');
     const capEnv = { ...process.env, GSTACK_STATE_ROOT: rCap.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const capNoLastPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--prior-rounds', '1', '--prior-full', '1', '--json'], {
+      cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
+    }).stdout);
+    expect(capNoLastPlan.next.step).toBe('stop');
+    expect(capNoLastPlan.next.reason).toContain('PR_ROUND_CAP');
+    const capNoLastConvPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--prior-rounds', '1', '--prior-full', '1', '--json'], {
+      cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: rCap.state },
+    }).stdout);
+    expect(capNoLastConvPlan.next.step).toBe('stop');
+    expect(capNoLastConvPlan.next.reason).toContain('PR_ROUND_CAP');
+    const capNoLastDispDir = path.join(rCap.dir, '.gstack', 'tmp', 'cap-nolast-blocked');
+    const capNoLastDisp = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p2', '--out', capNoLastDispDir, '--', '--gate-tagged', '0', '--pass', '1', '--prior-rounds', '1', '--prior-full', '1'], {
+      cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
+    });
+    expect(capNoLastDisp.status).toBe(0);
+    expect(capNoLastDisp.stdout).toContain('PASS: none');
+    expect(fs.existsSync(path.join(capNoLastDispDir, 'pass-manifest.json'))).toBe(false);
     const capPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1', '--json'], {
       cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
     }).stdout);

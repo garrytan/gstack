@@ -273,17 +273,20 @@ function main(): number {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: noLastAfterPass ? null : (platform?.ok ? platform.review : null) }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
   };
-  const planHistoryInput = noLastAfterPass
+  const planHistoryInput = noLastAfterPass && !(explicitPass && effectivePriorFull > 0)
     ? { priorRounds: Math.max(priorRounds, branchSummary?.rounds ?? 0, effectivePass), priorFull: Math.max(priorFull, branchSummary?.full ?? 0, effectivePass), fullPasses: 0, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview }
     : { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: effectivePass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
   let plan = planReview({
     ...planBaseInput,
     history: planHistoryInput,
   });
-  if (alignedFromLog && plan.next.step === 'full' && plan.next.reason.startsWith('pass 1')) {
+  if (noLastAfterPass && plan.next.step === 'full' && plan.next.reason.startsWith('pass 1')) {
+    const passLabel = alignedFromLog
+      ? `pass ${effectivePass + 1} (aligned with ${effectivePass} logged pass${effectivePass === 1 ? '' : 'es'} in /ship run ${logged.run})`
+      : `pass ${effectivePass + 1}`;
     plan.next = {
       ...plan.next,
-      reason: `pass ${effectivePass + 1} reviews the whole diff (aligned with ${effectivePass} logged pass${effectivePass === 1 ? '' : 'es'} in /ship run ${logged.run})`,
+      reason: plan.next.reason.replace(/^pass 1\b/, passLabel),
     };
   }
   if (ruledAll) plan.next.reason = `every edit since --range-base is ruled a note (RULED_EDIT), so the range plans as no fix (docs/ship-policy.md#ruled-edits): ${plan.next.reason}`;
