@@ -1539,10 +1539,55 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     }
   }
 
+  const authSummaryRecords = summary.records.filter(r => isAuthoritativeForChannel(r, env));
+  const fixRecords = authSummaryRecords.filter(r => !r.read_only);
+  const lastCompletedRound = fixRecords
+    .filter(r => !r.voices_only && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
+    .at(-1);
+  const lastCompletedIdx = lastCompletedRound ? authSummaryRecords.indexOf(lastCompletedRound) : -1;
+  const cleanTail = lastCompletedIdx >= 0 ? authSummaryRecords.slice(lastCompletedIdx) : [];
+  const lastRoundClean = Boolean(
+    lastCompletedRound
+    && lastCompletedIdx >= 0
+    && cleanTail.every(
+      r => r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
+    )
+    && !authSummaryRecords.some(
+      r => r.voices_only && r.head === lastCompletedRound.head && r.tree === lastCompletedRound.tree
+        && (r.status !== 'clean' || r.unlocated_blocking || r.blocking_open.length > 0),
+    ),
+  );
+  const latestCleanTail = cleanTail.at(-1) ?? lastCompletedRound;
+  const postConvergenceNewHead = Boolean(
+    !opts.blockingOpen
+    && !summary.evidence.valid
+    && !authSummaryRecords.some(
+      r => r.head === rev.head && r.tree === rev.tree
+        && r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
+    )
+    && fixRecords.length === summary.rounds
+    && lastRoundClean
+    && lastCompletedRound
+    && latestCleanTail
+    && summary.unresolved_blockers.length === 0
+    && !hasUnlocatedAtHead
+    && cleanTree
+    && lastCompletedRound.head !== rev.head
+    && lastCompletedRound.tree !== rev.tree
+    && cleanTail.every(r => r.tree !== rev.tree)
+    && isAncestor(cwd, lastCompletedRound.head, rev.head)
+    && isAncestor(cwd, latestCleanTail.head, rev.head),
+  );
+
   let convReason: string | undefined;
   let reversibleOptOut = false;
   let transientRefusal = false;
-  if (!opts.postReview && !failedSameRev && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen)) && !opts.voicesOnly) {
+  if (
+    !opts.postReview
+    && !failedSameRev
+    && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen))
+    && !opts.voicesOnly
+  ) {
     const conv = evaluateLiveConvergenceGate(cwd, env, {
       summary,
       ledger,
@@ -1550,6 +1595,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       prBody: effPrBody,
       prNumber: opts.hosted?.prNumber,
       hostedError: opts.hosted?.hostedError,
+      postConvergenceNewHead,
+      requireNewCommitForOpenBlockers: opts.kind !== 'plan',
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
     });
     if (conv.allowed && conv.convergenceRound) {
