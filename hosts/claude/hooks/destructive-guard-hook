@@ -6,6 +6,8 @@
 # FAIL-TO-ASK: exits 0, and if bun is missing or crashes while destructive_guard
 # is on, emits an ask decision interactively (or a systemMessage headlessly)
 # instead of silently allowing the command.
+set +e
+unset BASH_ENV
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 _gstack_switch_is_off() {
   local _v="$1"
@@ -35,9 +37,11 @@ _gstack_guard_fail_to_ask() {
   elif [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-state-root.sh" ]; then
     # shellcheck source=../../../bin/gstack-state-root.sh
     . "${HERE_POSIX}/../../../bin/gstack-state-root.sh"
-    gstack_config_select destructive_guard
+    gstack_config_select destructive_guard 2>/dev/null || true
     if [ -n "${_gstack_cfg_value:-}" ]; then
       _gstack_switch_is_off "${_gstack_cfg_value}" && exit 0
+    elif [ -e "${_gstack_sr_root}" ] && { [ ! -d "${_gstack_sr_root}" ] || [ ! -x "${_gstack_sr_root}" ]; }; then
+      exit 0
     elif [ -e "${_gstack_sr_root}/config.yaml" ] && { [ ! -f "${_gstack_sr_root}/config.yaml" ] || [ ! -r "${_gstack_sr_root}/config.yaml" ]; }; then
       exit 0
     fi
@@ -74,11 +78,11 @@ case "$0" in
   */*) _dir="${0%/*}"; _dir="${_dir:-/}" ;;
   *) _dir="." ;;
 esac
-HERE_POSIX="$(cd -- "$_dir" 2>/dev/null && pwd)" || _gstack_guard_fail_to_ask
+HERE_POSIX="$(CDPATH="" cd -- "$_dir" >/dev/null 2>&1 && pwd -P)" || _gstack_guard_fail_to_ask
 HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
-_out="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/destructive-guard-hook.ts")"
-_rc=$?
+_rc=0
+_out="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/destructive-guard-hook.ts")" || _rc=$?
 if [ "$_rc" -ne 0 ]; then
   _gstack_guard_fail_to_ask
 fi

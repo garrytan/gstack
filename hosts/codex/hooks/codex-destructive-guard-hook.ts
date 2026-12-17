@@ -85,7 +85,7 @@ async function main(): Promise<void> {
     return;
   }
   const input = bytes.toString('utf8');
-  const careful = await carefulDecision(bytes);
+  const careful = await carefulDecision(bytes, { timeoutMs: Math.min(6500, Math.max(500, deadlineMs - Date.now() - 1500)) });
   if (!careful) return;
   const resolved = 'raw' in careful ? failToAskDecision('classifier returned malformed output') : careful;
   let kindEnv: NodeJS.ProcessEnv = process.env;

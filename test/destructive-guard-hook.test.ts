@@ -294,30 +294,71 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     }
   });
 
-  test('BASH_ENV chatter cannot downgrade interactive ask/deny or corrupt JSON in TS hooks or bash shims', () => {
+  test('BASH_ENV chatter cannot downgrade interactive/headless deny, break benign commands, or corrupt JSON in TS hooks or bash shims', () => {
     const noisyEnv = path.join(state, 'bash-env.sh');
     fs.writeFileSync(noisyEnv, 'echo "NOISY_LINE"\n');
     const destructive = payload('rm -rf /var/data');
+    const catastrophic = payload('rm -rf /');
+    const benignNonPrefilter = payload('npm test');
     const claudeTsPath = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
     const codexTsPath = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts');
+    const runTs = (script: string, input: string, extra: Record<string, string>) =>
+      spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+        input,
+        env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv, ...extra },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
 
-    const claudeTs = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', claudeTsPath], {
-      input: destructive,
-      env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv, CLAUDE_CODE_ENTRYPOINT: 'cli' },
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
-    expect(claudeTs.status).toBe(0);
-    expect(decision(claudeTs.stdout.trim()).permissionDecision).toBe('ask');
+    // Destructive ask preserves real classifier reason (never malformed-output fallback).
+    const claudeAsk = runTs(claudeTsPath, destructive, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+    expect(claudeAsk.status).toBe(0);
+    expect(decision(claudeAsk.stdout.trim()).permissionDecision).toBe('ask');
+    expect(decision(claudeAsk.stdout.trim()).permissionDecisionReason).not.toContain('malformed output');
 
-    const codexTs = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', codexTsPath], {
-      input: destructive,
-      env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv },
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
-    expect(codexTs.status).toBe(0);
-    expect(decision(codexTs.stdout.trim()).permissionDecision).toBe('deny');
+    const codexAsk = runTs(codexTsPath, destructive, {});
+    expect(codexAsk.status).toBe(0);
+    expect(decision(codexAsk.stdout.trim()).permissionDecision).toBe('deny');
+    expect(decision(codexAsk.stdout.trim()).permissionDecisionReason).not.toContain('malformed output');
+
+    // Catastrophic rm -rf / preserves hard deny (never downgraded to ask or headless warning) under noisy BASH_ENV.
+    for (const extra of [{ CLAUDE_CODE_ENTRYPOINT: 'cli' }, { CI: '1', GSTACK_HEADLESS: '1' }] as Record<string, string>[]) {
+      const cDeny = runTs(claudeTsPath, catastrophic, extra);
+      expect(cDeny.status).toBe(0);
+      expect(decision(cDeny.stdout.trim()).permissionDecision).toBe('deny');
+      expect(decision(cDeny.stdout.trim()).permissionDecisionReason).not.toContain('malformed output');
+      expect(decision(cDeny.stdout.trim()).permissionDecisionReason).not.toContain('destructive_guard');
+
+      const xDeny = runTs(codexTsPath, catastrophic, extra);
+      expect(xDeny.status).toBe(0);
+      expect(decision(xDeny.stdout.trim()).permissionDecision).toBe('deny');
+      expect(decision(xDeny.stdout.trim()).permissionDecisionReason).not.toContain('malformed output');
+    }
+
+    // Non-prefiltered benign command stays allowed ({}) under noisy BASH_ENV.
+    const claudeBenign = runTs(claudeTsPath, benignNonPrefilter, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+    expect(claudeBenign.status).toBe(0);
+    expect(JSON.parse(claudeBenign.stdout.trim())).toEqual({});
+    const codexBenign = runTs(codexTsPath, benignNonPrefilter, {});
+    expect(codexBenign.status).toBe(0);
+    expect(codexBenign.stdout.trim()).toBe('');
+
+    // errexit via BASH_ENV or SHELLOPTS=errexit must not abort bash shim fail-to-ask when bun is missing.
+    const errexitEnv = path.join(state, 'errexit.sh');
+    fs.writeFileSync(errexitEnv, 'set -e\n');
+    const bashBin0 = spawnSync('which', ['bash'], { encoding: 'utf8', timeout: 5000 }).stdout.trim() || '/bin/bash';
+    for (const [shimPath, expected] of [[SHIM, 'ask'], [CODEX_SHIM, 'deny']] as const) {
+      for (const extra of [{ BASH_ENV: errexitEnv }, { SHELLOPTS: 'errexit' }] as Record<string, string>[]) {
+        const er = spawnSync(bashBin0, [shimPath], {
+          input: destructive,
+          env: { PATH: '/nonexistent', HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli', ...extra },
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        expect(er.status).toBe(0);
+        expect(decision(er.stdout.trim()).permissionDecision).toBe(expected);
+      }
+    }
 
     // Also prove noisy gstack-session-kind output in the bash fallback never downgrades or breaks JSON.
     const fx = makeStubbedCheckout('#!/usr/bin/env bash\nexit 1\n');
@@ -450,4 +491,77 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       fs.rmSync(execDir, { recursive: true, force: true });
     }
   });
+
+  test('missing/wrong hookEventName, NUL-only input, hanging classifier grandchild, and unreadable config.yaml behave safely', () => {
+    const destructive = payload('rm -rf /var/data');
+    // Missing or wrong hookEventName in classifier output fails to ask.
+    for (const badJson of [
+      '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no event"}}',
+      '{"hookSpecificOutput":{"hookEventName":"PostToolUse","permissionDecision":"ask","permissionDecisionReason":"wrong event"}}',
+    ]) {
+      const fx = makeStubbedCheckout(`#!/usr/bin/env bash\nprintf '%s\\n' '${badJson}'\n`);
+      try {
+        const r = run(fx.claudeShim, destructive, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+        expect(r.code).toBe(0);
+        expect(decision(r.stdout).permissionDecision).toBe('ask');
+        expect(decision(r.stdout).permissionDecisionReason).toContain('classifier returned invalid decision');
+      } finally {
+        fx.cleanup();
+      }
+    }
+
+    // NUL-only input fails to ask rather than bypassing check-careful.sh.
+    const nulRun = spawnSync('bash', [SHIM], {
+      input: Buffer.from([0, 0, 0]),
+      env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(nulRun.status).toBe(0);
+    expect(decision((nulRun.stdout ?? '').trim()).permissionDecision).toBe('ask');
+
+    // Hanging classifier grandchild (sleep 12) must not hold stderr open past the hook's 10s budget.
+    const slowFx = makeStubbedCheckout('#!/usr/bin/env bash\nsleep 12\n');
+    try {
+      const t0 = Date.now();
+      const r = spawnSync('bash', [slowFx.claudeShim], {
+        input: destructive,
+        env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+        encoding: 'utf8',
+        timeout: 9_500,
+      });
+      expect(r.error).toBeUndefined();
+      expect(r.status).toBe(0);
+      expect(Date.now() - t0).toBeLessThan(9_500);
+      expect(decision((r.stdout ?? '').trim()).permissionDecision).toBe('ask');
+      expect(decision((r.stdout ?? '').trim()).permissionDecisionReason).toContain('timed out');
+    } finally {
+      slowFx.cleanup();
+    }
+
+    // Unreadable config.yaml (chmod 000) in bash shim fallback stays silent with no stderr leak (matches readSkillSwitch).
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-unreadable-cfg-'));
+      const cfgFile = path.join(cfgDir, 'config.yaml');
+      fs.writeFileSync(cfgFile, 'destructive_guard: off\n');
+      fs.chmodSync(cfgFile, 0o000);
+      const bashBin = spawnSync('which', ['bash'], { encoding: 'utf8', timeout: 5000 }).stdout.trim() || '/bin/bash';
+      try {
+        for (const shimPath of [SHIM, CODEX_SHIM]) {
+          const r = spawnSync(bashBin, [shimPath], {
+            input: destructive,
+            env: { PATH: '/nonexistent', HOME: cfgDir, GSTACK_STATE_ROOT: cfgDir, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+            encoding: 'utf8',
+            timeout: 15_000,
+          });
+          expect(r.status).toBe(0);
+          expect((r.stdout ?? '').trim()).toBe('');
+          expect(r.stderr ?? '').not.toContain('Permission denied');
+        }
+      } finally {
+        fs.chmodSync(cfgFile, 0o600);
+        fs.rmSync(cfgDir, { recursive: true, force: true });
+      }
+    }
+  }, 20_000);
 });

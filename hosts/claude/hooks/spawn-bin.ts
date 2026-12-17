@@ -43,11 +43,20 @@ export function runBin(name: string, args: string[], opts: SpawnSyncOptions) {
 
 const VALID_SESSION_KINDS = new Set(['interactive', 'headless', 'unattended', 'spawned']);
 
+/** Clone an env object without BASH_ENV (case-insensitive for Windows), so child bash scripts cannot emit startup chatter or set -e. */
+export function envWithoutBashEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === 'BASH_ENV') continue;
+    clean[k] = v;
+  }
+  return clean;
+}
+
 /** gstack-session-kind's verdict (unattended, spawned, headless or interactive), or '' when it fails or prints unexpected output. */
 export function sessionKind(timeoutMs: number, env?: NodeJS.ProcessEnv): string {
   if (timeoutMs <= 0) return '';
-  const childEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
-  delete childEnv.BASH_ENV;
+  const childEnv = envWithoutBashEnv(env ?? process.env);
   const r = runBin('gstack-session-kind', [], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: childEnv });
   if (r.error || r.status !== 0) return '';
   const val = String(r.stdout ?? '').replace(/\r/g, '').trim();

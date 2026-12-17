@@ -158,8 +158,17 @@ function isValidClassifierDecision(value: unknown): value is CarefulDecision {
   const rec = h as Record<string, unknown>;
   if (rec.permissionDecision !== 'ask' && rec.permissionDecision !== 'deny') return false;
   if (rec.permissionDecisionReason !== undefined && typeof rec.permissionDecisionReason !== 'string') return false;
-  if (rec.hookEventName !== undefined && typeof rec.hookEventName !== 'string') return false;
+  if (rec.hookEventName !== 'PreToolUse') return false;
   return true;
+}
+
+function cleanChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (k.toUpperCase() === 'BASH_ENV') continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 /**
@@ -176,9 +185,10 @@ export async function carefulDecision(
   if (input !== undefined) {
     const text = typeof input === 'string' ? input : Buffer.from(input).toString('utf8');
     if (!text.trim()) return failToAskDecision('empty hook input');
+    if (text.includes('\0')) return failToAskDecision('invalid hook input');
   }
   let args: string[] = [];
-  let env: NodeJS.ProcessEnv | undefined;
+  let childEnv = cleanChildEnv(process.env);
   try {
     const payload = input === undefined ? null : parseHookPayload(typeof input === 'string' ? new TextEncoder().encode(input) : input);
     if (payload) {
@@ -186,18 +196,18 @@ export async function carefulDecision(
       const fields = process.platform === 'win32' ? null : hookFields(payload, ['command']);
       if (fields && Buffer.byteLength(fields.frame) <= MAX_FIELDS_BYTES) {
         args = [HOOK_FIELDS_FLAG];
-        env = { ...process.env, [HOOK_FIELDS_ENV]: fields.frame };
+        childEnv = { ...childEnv, [HOOK_FIELDS_ENV]: fields.frame };
       }
     }
   } catch {
     args = [];
-    env = undefined;
+    childEnv = cleanChildEnv(process.env);
   }
   const classifierTimeoutMs = opts?.timeoutMs ?? CLASSIFIER_TIMEOUT_MS;
   let r: { stdout?: string | null; status: number | null; signal?: NodeJS.Signals | null; error?: Error };
   try {
     const { resolveWindowsBashCached, runScriptSync } = await import('../../../lib/script-invocation');
-    r = runScriptSync(CHECK, args, { stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'], input, encoding: 'utf8', timeout: classifierTimeoutMs, ...(env ? { env } : {}) }, {
+    r = runScriptSync(CHECK, args, { stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'ignore'], input, encoding: 'utf8', timeout: classifierTimeoutMs, env: childEnv }, {
       resolve: () => resolveWindowsBashCached(path.join(resolveStateRoot(), 'cache', 'windows-bash.json')),
     });
   } catch {
@@ -253,7 +263,7 @@ async function main(): Promise<void> {
     await emitFailToAsk('could not read hook input', deadlineMs);
     return;
   }
-  const careful = await carefulDecision(bytes);
+  const careful = await carefulDecision(bytes, { timeoutMs: Math.min(CLASSIFIER_TIMEOUT_MS, Math.max(500, deadlineMs - Date.now() - 1500)) });
   if (!careful) return;
   const decision = 'raw' in careful ? failToAskDecision('classifier returned malformed output').decision : careful.decision;
   const kind = decision.hookSpecificOutput?.permissionDecision === 'ask'
