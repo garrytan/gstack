@@ -12,6 +12,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { renderWhatChanged } from './autoplan-crossfire';
 import { gateCost, gateCostSentence, priorChoices } from './autoplan-gate-cost';
 import { droppedRequests, renderOwnerPage, wordKey } from './autoplan-owner-text';
 import { decisionId, PAGE_SIZE, renderGate, type GateList } from './gate-list';
@@ -110,7 +111,8 @@ export function renderBrief(inputs: BriefInputs, o: { page?: number; summary?: s
     '### Summary',
     '',
     plainSummary(inputs, o.summary),
-    ...(o.outDir && inputs.run ? ['', gateCostSentence(gateCost(o.outDir, inputs.gate, { phase_order: inputs.run.phase_order ?? [], outside_enabled: inputs.run.outside_enabled !== false, spend_cap_usd: inputs.run.spend_cap_usd ?? null, scope_flags: inputs.run.scope_flags, lean: inputs.run.lean }))] : []),
+    ...(o.outDir && inputs.run ? ['', gateCostSentence(gateCost(o.outDir, inputs.gate, { phase_order: inputs.run.phase_order ?? [], outside_enabled: inputs.run.outside_enabled !== false, spend_cap_usd: inputs.run.spend_cap_usd ?? null, scope_flags: inputs.run.scope_flags, lean: inputs.run.lean, crossfire: inputs.run.crossfire }))] : []),
+    ...(inputs.gate.what_changed ? ['', renderWhatChanged(inputs.gate.what_changed)] : []),
     '',
     '### Decisions',
     '',

@@ -36,7 +36,7 @@ async function fake(name: string, script: Array<Record<string, unknown>>) {
   const port = Number(fs.readFileSync(path.join(dir, 'port'), 'utf8'));
   const state = path.join(dir, 'state');
   fs.mkdirSync(state, { recursive: true });
-  const env = { HOME: state, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, ANTHROPIC_API_KEY: 'sk-fake-anthropic', OPENAI_API_KEY: 'sk-fake-openai', ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` };
+  const env = { HOME: state, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, GSTACK_OFFLINE: '', ANTHROPIC_API_KEY: 'sk-fake-anthropic', OPENAI_API_KEY: 'sk-fake-openai', ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` };
   return { dir, env, requests: () => rows(path.join(dir, 'requests.jsonl')), receipts: () => rows(path.join(state, 'security', 'egress.jsonl')) };
 }
 
