@@ -577,17 +577,82 @@ function prFileBlobs(workdir: string, mergeBase: string, commit: string): Map<st
   return map;
 }
 
-function filePatchId(workdir: string, baseSha: string, commitSha: string, file: string): string | null {
-  const diff = spawnSync('git', ['diff', '-U0', '--no-ext-diff', '--no-color', '--binary', baseSha, commitSha, '--', file], {
+function unquoteGitPath(raw: string): string {
+  if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const bytes: number[] = [];
+  const inner = raw.slice(1, -1);
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf8'));
+      continue;
+    }
+    const nxt = inner[++i];
+    if (nxt === undefined) break;
+    if (nxt >= '0' && nxt <= '7' && i + 2 < inner.length && /^[0-7]{3}$/.test(inner.slice(i, i + 3))) {
+      bytes.push(parseInt(inner.slice(i, i + 3), 8));
+      i += 2;
+    } else {
+      const esc: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+      bytes.push(esc[nxt] ?? nxt.charCodeAt(0));
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseDiffGitPath(headerLine: string): string | null {
+  if (!headerLine.startsWith('diff --git ')) return null;
+  const rest = headerLine.slice('diff --git '.length);
+  if (rest.length < 5 || rest.length % 2 === 0) return null;
+  const mid = (rest.length - 1) / 2;
+  if (rest[mid] !== ' ') return null;
+  const left = unquoteGitPath(rest.slice(0, mid));
+  const right = unquoteGitPath(rest.slice(mid + 1));
+  if (!left.startsWith('a/') || !right.startsWith('b/')) return null;
+  const lp = left.slice(2).replace(/\\/g, '/');
+  return lp === right.slice(2).replace(/\\/g, '/') ? lp : null;
+}
+
+function batchFilePatchIds(workdir: string, baseSha: string, commitSha: string, wantedFiles: readonly string[]): Map<string, string> | null {
+  if (!wantedFiles.length) return new Map();
+  const diff = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-ext-diff', '--no-color', '--binary', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--end-of-options', baseSha, commitSha], {
     cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: GIT_MAX_BUFFER,
   });
   if (diff.status !== 0) return null;
-  if (!diff.stdout) return '';
+  const wanted = new Set(wantedFiles);
+  const sections = new Map<string, string[]>();
+  let curFile: string | null = null;
+  for (const line of (diff.stdout ?? '').split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const parsed = parseDiffGitPath(line);
+      curFile = parsed && wanted.has(parsed) ? parsed : null;
+      if (curFile) sections.set(curFile, [line]);
+    } else if (curFile) {
+      sections.get(curFile)!.push(line);
+    }
+  }
+  const chunks: string[] = [];
+  const idxToFile = new Map<string, string>();
+  for (let i = 0; i < wantedFiles.length; i++) {
+    const f = wantedFiles[i]!;
+    const sec = sections.get(f);
+    if (!sec) return null;
+    const tag = String(i + 1).padStart(40, '0');
+    idxToFile.set(tag, f);
+    chunks.push(`commit ${tag}\n${sec.join('\n')}\n`);
+  }
   const pid = spawnSync('git', ['patch-id', '--stable'], {
-    cwd: workdir, encoding: 'utf8', input: diff.stdout, timeout: 30_000, maxBuffer: GIT_MAX_BUFFER,
+    cwd: workdir, encoding: 'utf8', input: chunks.join(''), timeout: 30_000, maxBuffer: GIT_MAX_BUFFER,
   });
   if (pid.status !== 0) return null;
-  return (pid.stdout ?? '').trim().split(/\s+/)[0] ?? '';
+  const out = new Map<string, string>();
+  for (const line of (pid.stdout ?? '').split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2) continue;
+    const f = idxToFile.get(parts[1]!);
+    if (f) out.set(f, parts[0]!);
+  }
+  return out.size === wantedFiles.length ? out : null;
 }
 
 function uniqueMergeBaseLocal(workdir: string, baseRef: string, commit: string): string | null {
@@ -658,25 +723,34 @@ export function hasRealCodeChangeSincePriorPass(input: NetPrChangeInput): boolea
 
   const changedAll = new Set<string>();
   const changedCode = new Set<string>();
+  const needPatchFiles: string[] = [];
   const allFiles = new Set<string>([...priorPr.keys(), ...latestPr.keys()]);
   for (const file of allFiles) {
+    if (isPathExcludedByManifests(file, latestManifests)) continue;
     const p = priorPr.get(file);
     const l = latestPr.get(file);
-    let changed = false;
     if (!p || !l) {
-      changed = true;
+      changedAll.add(file);
+      if (!isDocPath(file)) changedCode.add(file);
     } else if (priorMb === latestMb) {
-      changed = p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob;
+      if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) {
+        changedAll.add(file);
+        if (!isDocPath(file)) changedCode.add(file);
+      }
     } else if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) {
-      const pId = filePatchId(workdir, priorMb, resolvedPrior, file);
-      const lId = filePatchId(workdir, latestMb, expectedHead, file);
-      if (pId === null || lId === null) return false;
-      changed = pId !== lId;
+      needPatchFiles.push(file);
     }
-    if (!changed) continue;
-    if (isPathExcludedByManifests(file, latestManifests)) continue;
-    changedAll.add(file);
-    if (!isDocPath(file)) changedCode.add(file);
+  }
+  if (needPatchFiles.length > 0) {
+    const priorPatchIds = batchFilePatchIds(workdir, priorMb, resolvedPrior, needPatchFiles);
+    const latestPatchIds = batchFilePatchIds(workdir, latestMb, expectedHead, needPatchFiles);
+    if (!priorPatchIds || !latestPatchIds) return false;
+    for (const file of needPatchFiles) {
+      if (priorPatchIds.get(file) !== latestPatchIds.get(file)) {
+        changedAll.add(file);
+        if (!isDocPath(file)) changedCode.add(file);
+      }
+    }
   }
 
   const locatedBlockerFiles = new Set<string>();
