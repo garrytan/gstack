@@ -2541,18 +2541,22 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(planStop.stdout).toContain("NEXT: stop");
     }
 
-    // D4 stateless: --pass 2/4/7/12 with BOTH --fixed-blocking and --blocking-open continue (non-read-only) in convergence mode and stop under opt-out
+    // D4 stateless: --pass 2/4/7/12 with --fixed-blocking continues (non-read-only) in convergence mode and stops under opt-out; unfixed --blocking-open stays NEXT: stop in both modes
     const fxStateless = makeLiveRepo("feat/rc2-d4-stateless");
     fxStateless.commitFile("st.ts", "export const st = 1;\n", "stateless edit");
     for (const pNum of ["2", "4", "7", "12"]) {
-      for (const fl of ["--fixed-blocking", "--blocking-open"]) {
-        const ok = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
-        expect(ok.status).toBe(0);
-        expect(ok.stdout, `pass=${pNum} ${fl}`).toContain("NEXT: full");
-        expect(ok.stdout, `pass=${pNum} ${fl} not read-only`).not.toContain("READ_ONLY:");
-        const off = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
-        expect(off.stdout, `disabled pass=${pNum} ${fl}`).toContain("NEXT: stop");
-      }
+      const ok = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
+      expect(ok.status).toBe(0);
+      expect(ok.stdout, `pass=${pNum} --fixed-blocking`).toContain("NEXT: full");
+      expect(ok.stdout, `pass=${pNum} --fixed-blocking not read-only`).not.toContain("READ_ONLY:");
+      const off = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
+      expect(off.stdout, `disabled pass=${pNum} --fixed-blocking`).toContain("NEXT: stop");
+      const bo = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
+      expect(bo.status).toBe(0);
+      expect(bo.stdout, `pass=${pNum} --blocking-open`).toContain("NEXT: stop");
+      expect(bo.stdout, `pass=${pNum} --blocking-open no NEXT: full`).not.toContain("NEXT: full");
+      const boOff = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
+      expect(boOff.stdout, `disabled pass=${pNum} --blocking-open`).toContain("NEXT: stop");
     }
 
     // D5 breaker: convergence allows 5+ fix-rounds while fixed2 & explicit --max-fix-rounds 2 still halt at 3/2

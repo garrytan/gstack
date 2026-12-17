@@ -307,7 +307,7 @@ function main(): number {
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || has('--blocking-open'));
   if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
@@ -330,7 +330,7 @@ function main(): number {
     }
   } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
     const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
-    if (stateless.allowed) {
+    if (stateless.allowed && !has('--blocking-open')) {
       plan = planReview({
         ...planBaseInput,
         history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false },
@@ -340,6 +340,9 @@ function main(): number {
       plan.next = { step: 'stop', reason: stateless.reason };
       plan.dispatches = [];
     }
+  } else if (has('--blocking-open') && plan.next.step !== 'stop') {
+    plan.next = { step: 'stop', reason: '--blocking-open: fix open blockers before dispatching another pass' };
+    plan.dispatches = [];
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);

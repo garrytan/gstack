@@ -241,6 +241,14 @@ export function evaluateStatelessContinuationPolicy(
   if (!elapsedPolicy.ok) {
     return { allowed: false, step: "stop", reason: `invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting convergence continuation (${elapsedPolicy.reason})`, policy };
   }
+  if (args.blockingOpen) {
+    return {
+      allowed: false,
+      step: "stop",
+      reason: "--blocking-open: fix open blockers before dispatching another pass",
+      policy,
+    };
+  }
   return {
     allowed: true,
     step: "full",

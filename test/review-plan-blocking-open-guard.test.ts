@@ -23,13 +23,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, readBranchRoundLedger, readBranchRoundSummary, recordCapRefusal } from '../lib/branch-review-rounds';
+import { evaluateStatelessContinuationPolicy, isTransientOrReversibleStopReason } from '../lib/review-convergence-bridge';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PLAN_BIN = path.join(ROOT, 'bin', 'gstack-review-plan');
 const DISPATCH_BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
 const LOG_BIN = path.join(ROOT, 'bin', 'gstack-review-log');
 const READ_BIN = path.join(ROOT, 'bin', 'gstack-review-read');
+const RECEIPT_BIN = path.join(ROOT, 'bin', 'gstack-ship-receipt');
 
 const owned: string[] = [];
 
@@ -314,6 +316,15 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     expect(fixedJson.branch_round_cap?.mode).toBe('convergence-continue');
     expect(fixedJson.branch_round_cap?.convergence_round).toBe(3);
 
+    // Dispatch pass with --fixed-blocking admits Round 3 after the earlier exit-3 transient --blocking-open refusal
+    const fixedDispatchOut = path.join(fx.dir, 'out-p3-admitted');
+    const fixedDispatch = fx.dispatch([
+      'pass', '--base', 'main', '--out', fixedDispatchOut, '--pass', 'p3-admitted', '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0',
+    ]);
+    expect(fixedDispatch.status, String(fixedDispatch.stderr)).toBe(0);
+    expect(String(fixedDispatch.stdout)).toContain('CONVERGENCE_CONTINUE:');
+    expect(fs.existsSync(path.join(fixedDispatchOut, 'pass-manifest.json'))).toBe(true);
+
     // Complete Pass 3 verifying Finding B closed -> CURRENT + NEXT: done
     fx.logPass({
       skill: 'review',
@@ -524,5 +535,212 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     expect(retryOkJson.next.step).toBe('full');
     expect(retryOkJson.branch_round_cap?.blocked).toBe(false);
     expect(retryOkJson.branch_round_cap?.mode).toBe('retry-incomplete');
+
+    const retryRecOut = path.join(fx.dir, 'out-p3-retry-rec');
+    const retryRec = fx.dispatch([
+      'pass', '--base', 'main', '--out', retryRecOut, '--pass', 'p3-retry-rec', '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0',
+    ]);
+    expect(retryRec.status, String(retryRec.stderr)).toBe(0);
+    expect(String(retryRec.stdout)).toContain('ROUND_RETRY:');
+    expect(fs.existsSync(path.join(retryRecOut, 'pass-manifest.json'))).toBe(true);
+  }, 60_000);
+
+  test('sub-cap rounds<cap, 0-round/r1-failed stateless --last none, and stateless pass>=2 enforce --blocking-open consistently across plan and dispatch', () => {
+    // 1. Fresh 0-round branch: --last none and --pass 2 --last full both stay NEXT: stop under --blocking-open and match dispatch exit 3
+    const fresh = makeConvergingTwoBlockerFixture('feat/blocking-open-fresh');
+    const freshNone = fresh.plan(['--base', 'main', '--last', 'none', '--blocking-open', '--gate-tagged', '0', '--json']);
+    expect(freshNone.status, String(freshNone.stderr)).toBe(0);
+    const freshNoneJson = JSON.parse(String(freshNone.stdout));
+    expect(freshNoneJson.next.step).toBe('stop');
+    expect(freshNoneJson.dispatches).toEqual([]);
+    expect(freshNoneJson.branch_round_cap?.blocked).toBe(true);
+
+    const freshNoneDisp = fresh.dispatch(['pass', '--base', 'main', '--out', path.join(fresh.dir, 'out-fresh-none'), '--pass', 'p1-bo', '--', '--last', 'none', '--blocking-open', '--gate-tagged', '0']);
+    expect(freshNoneDisp.status).toBe(3);
+
+    const freshPass2 = fresh.plan(['--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0', '--json']);
+    expect(freshPass2.status, String(freshPass2.stderr)).toBe(0);
+    const freshPass2Json = JSON.parse(String(freshPass2.stdout));
+    expect(freshPass2Json.next.step).toBe('stop');
+    expect(freshPass2Json.dispatches).toEqual([]);
+
+    expect(evaluateStatelessContinuationPolicy(fresh.env, { nextPass: 3, blockingOpen: true }).allowed).toBe(false);
+    expect(evaluateStatelessContinuationPolicy(fresh.env, { nextPass: 3, blockingOpen: true }).step).toBe('stop');
+    expect(evaluateStatelessContinuationPolicy(fresh.env, { nextPass: 3, blockingOpen: false }).allowed).toBe(true);
+
+    // 2. r1-failed (incomplete retryable Pass 1 -> branchSummary.rounds===0): --last none --blocking-open stays NEXT: stop and dispatch exits 3
+    const r1Fx = makeConvergingTwoBlockerFixture('feat/blocking-open-r1-failed');
+    const r1Sum = readBranchRoundSummary(r1Fx.repo, r1Fx.env, { base: 'main' })!;
+    const r1FailDir = path.join(r1Fx.dir, 'r1-failed');
+    fs.mkdirSync(r1FailDir, { recursive: true });
+    fs.writeFileSync(path.join(r1FailDir, 'pass-manifest.json'), JSON.stringify({ v: 1, pass: 'p1', out: r1FailDir, bound_head: r1Fx.head(), bound_tree: r1Fx.tree(), readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed', error: 'failed' }] }));
+    fs.mkdirSync(path.dirname(r1Sum.file), { recursive: true });
+    fs.writeFileSync(r1Sum.file, JSON.stringify({
+      v: 1, branch: r1Sum.branch, slug: r1Sum.slug, updated_at: new Date().toISOString(),
+      rounds: [{ id: 'r1-failed', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: r1Fx.head(), tree: r1Fx.tree(), wtree: r1Fx.tree(), out: r1FailDir, started_at: new Date().toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+      stops: [],
+    }, null, 2) + '\n');
+
+    const r1Plan = r1Fx.plan(['--base', 'main', '--last', 'none', '--blocking-open', '--gate-tagged', '0', '--json']);
+    expect(r1Plan.status, String(r1Plan.stderr)).toBe(0);
+    expect(JSON.parse(String(r1Plan.stdout)).next.step).toBe('stop');
+    expect(r1Fx.dispatch(['pass', '--base', 'main', '--out', path.join(r1Fx.dir, 'out-r1-bo'), '--pass', 'p1-bo', '--', '--last', 'none', '--blocking-open', '--gate-tagged', '0']).status).toBe(3);
+
+    // 3. Sub-cap rounds=1/2 with failed Pass 2 on HEAD + unreviewed gate-class pass --voices refuse --blocking-open, then recover cleanly when --blocking-open is cleared
+    const subFx = makeConvergingTwoBlockerFixture('feat/blocking-open-subcap', { gateFile: true });
+    const h1 = subFx.head();
+    const s1 = subFx.shortHead();
+    subFx.logPass({
+      skill: 'review', timestamp: new Date(Date.now() - 15_000).toISOString(), status: 'issues_found',
+      issues_found: 1, critical: 0, informational: 0, quality_score: 7.0, specialists: {},
+      findings: [{ fingerprint: 'src/math.ts:2:div-zero', root_cause_id: 'rc-div-zero', severity: 'high', blocking: true, status: 'open', action: 'open', path: 'src/math.ts', line: 2, summary: 'Guard b === 0', evidence: { reproducer_type: 'test_case', reference: 'test/math.test.ts', revision_sha: h1 } }],
+      commit: s1, via: 'ship', completed: true, converged: false, cycles: 1, pass: 1, review_scope: 'frozen', range_base: null,
+    });
+    fs.writeFileSync(path.join(subFx.repo, 'src', 'math.ts'), 'export function div(a: number, b: number): number {\n  if (b === 0) throw new RangeError("div by zero");\n  return a / b;\n}\n');
+    subFx.git('add', 'src/math.ts');
+    subFx.git('commit', '-m', 'fix: guard div zero');
+    const h2 = subFx.head();
+    const t2 = subFx.tree();
+    const subSum = readBranchRoundSummary(subFx.repo, subFx.env, { base: 'main' })!;
+    expect(subSum.rounds).toBe(1);
+    const subFailDir = path.join(subFx.dir, 'r2-failed');
+    fs.mkdirSync(subFailDir, { recursive: true });
+    fs.writeFileSync(path.join(subFailDir, 'pass-manifest.json'), JSON.stringify({ v: 1, pass: 'p2', out: subFailDir, bound_head: h2, bound_tree: t2, readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed', error: 'failed' }] }));
+    const subLed = readBranchRoundLedger(subSum.file, subSum.branch, subSum.slug);
+    subLed.rounds.push({ id: 'r2-failed', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: h2, tree: t2, wtree: t2, out: subFailDir, started_at: new Date().toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] });
+    fs.mkdirSync(path.dirname(subSum.file), { recursive: true });
+    fs.writeFileSync(subSum.file, JSON.stringify(subLed, null, 2) + '\n');
+
+    const subPlan = subFx.plan(['--base', 'main', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0', '--json']);
+    expect(subPlan.status, String(subPlan.stderr)).toBe(0);
+    const subPlanJson = JSON.parse(String(subPlan.stdout));
+    expect(subPlanJson.next.step).toBe('stop');
+    expect(subPlanJson.dispatches).toEqual([]);
+    expect(subPlanJson.branch_round_cap?.blocked).toBe(true);
+
+    const subDispOut = path.join(subFx.dir, 'out-subcap-bo');
+    expect(subFx.dispatch(['pass', '--base', 'main', '--out', subDispOut, '--pass', 'p2-bo', '--', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0']).status).toBe(3);
+    expect(fs.existsSync(path.join(subDispOut, 'pass-manifest.json'))).toBe(false);
+    expect(readBranchRoundLedger(subSum.file, subSum.branch, subSum.slug).rounds.length).toBe(1);
+
+    // Unreviewed gate-class pass --voices at rounds=1/2 with --blocking-open is also refused
+    expect(subFx.dispatch(['pass', '--voices', '--base', 'main', '--out', path.join(subFx.dir, 'out-subcap-v'), '--pass', 'p1-v', '--', '--pass', '1', '--last', 'full', '--blocking-open', '--gate-tagged', '0']).status).toBe(3);
+
+    // Dropping --blocking-open recovers r2-failed via retry-incomplete cleanly despite earlier transient --blocking-open refusal
+    const subRecOut = path.join(subFx.dir, 'out-subcap-rec');
+    const subRec = subFx.dispatch(['pass', '--base', 'main', '--out', subRecOut, '--pass', 'p2-rec', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', h1, '--gate-tagged', '0']);
+    expect(subRec.status, String(subRec.stderr)).toBe(0);
+    expect(String(subRec.stdout)).toContain('ROUND_RETRY:');
+  }, 60_000);
+
+  test('reviewed gate-class Step-11 voices stay unblocked after transient --blocking-open refusal and while standalone voice slot is live; permanent stops & postReview stay locked across ship-receipt stop', () => {
+    // 1. Reviewed gate-class head with open blocker: transient --blocking-open refusal MUST NOT deadlock Step-11 voices across plan, stage --stage voices, or pass --voices
+    const vFx = makeConvergingTwoBlockerFixture('feat/blocking-open-voices-live', { gateFile: true });
+    const { head2 } = seedTwoRoundPartialFix(vFx);
+    const tree2 = vFx.tree();
+    const vSum = readBranchRoundSummary(vFx.repo, vFx.env, { base: 'main' })!;
+    const p2Dir = path.join(vFx.dir, 'p2-shared');
+    fs.mkdirSync(p2Dir, { recursive: true });
+    const p2Manifest = path.join(p2Dir, 'pass-manifest.json');
+    fs.writeFileSync(p2Manifest, JSON.stringify({
+      pass: 'p2', out: p2Dir, bound_head: head2, bound_tree: tree2,
+      readers: [
+        { name: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected' },
+        { name: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'planned' },
+        { name: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'planned' },
+      ],
+      plan_lines: ['REVIEW_CLASS: gate bin/gstack-review-plan', 'REVIEW_DEPTH: full class=gate'],
+    }));
+    const vLed = readBranchRoundLedger(vSum.file, vSum.branch, vSum.slug);
+    vLed.rounds.push({
+      id: 'r2-step9', pass_id: 'p2', round_kind: 'full', source: 'dispatch',
+      head: head2, tree: tree2, wtree: tree2, out: p2Dir,
+      started_at: new Date(Date.now() - 8_000).toISOString(), completed_at: new Date(Date.now() - 4_000).toISOString(),
+      status: 'issues_found', blocking_open: ['src/format.ts:2:nan-format'], evidence_paths: [],
+    });
+    fs.mkdirSync(path.dirname(vSum.file), { recursive: true });
+    fs.writeFileSync(vSum.file, JSON.stringify(vLed, null, 2) + '\n');
+
+    // Trigger exit-3 transient --blocking-open refusal (records cap-refusal stop with populated unresolved_blockers)
+    expect(vFx.dispatch(['pass', '--base', 'main', '--out', path.join(vFx.dir, 'out-bo-refuse'), '--pass', 'p3-bo', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0']).status).toBe(3);
+
+    // All 3 Step-11 voice entry points stay unblocked on reviewed gate-class head
+    const vPlanAfter = vFx.plan(['--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0', '--json']);
+    expect(vPlanAfter.status, String(vPlanAfter.stderr)).toBe(0);
+    const vPlanAfterJson = JSON.parse(String(vPlanAfter.stdout));
+    expect(vPlanAfterJson.next.step).toBe('voices');
+    expect(vPlanAfterJson.branch_round_cap?.blocked).toBe(false);
+
+    const stageVoices = evaluateDispatchGate(vFx.repo, vFx.env, { kind: 'stage', manifestPath: p2Manifest, stage: 'voices', base: 'main' });
+    expect(stageVoices?.allowed, stageVoices?.reason).toBe(true);
+
+    const vOut = path.join(vFx.dir, 'out-voices-ok');
+    const vPass = vFx.dispatch(['pass', '--voices', '--base', 'main', '--out', vOut, '--pass', 'p2-v', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0']);
+    expect(vPass.status, String(vPass.stderr)).toBe(0);
+
+    // Read-only gstack-review-plan keeps NEXT: voices while standalone voice slot is in flight, while duplicate pass --voices is still refused
+    const vPlanWhileLive = vFx.plan(['--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0', '--json']);
+    expect(vPlanWhileLive.status, String(vPlanWhileLive.stderr)).toBe(0);
+    expect(JSON.parse(String(vPlanWhileLive.stdout)).next.step).toBe('voices');
+    expect(vFx.dispatch(['pass', '--voices', '--base', 'main', '--out', path.join(vFx.dir, 'out-voices-dup'), '--pass', 'p2-v2', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0']).status).toBe(3);
+
+    // 2. Permanent convergence ceiling (GSTACK_OBJECTIVE_COST_USD=200) is NOT masked by --blocking-open
+    const costFx = makeConvergingTwoBlockerFixture('feat/blocking-open-cost-ceiling');
+    seedTwoRoundPartialFix(costFx);
+    const costDisp = costFx.dispatch(
+      ['pass', '--base', 'main', '--out', path.join(costFx.dir, 'out-cost'), '--pass', 'p3-cost', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0'],
+      { GSTACK_OBJECTIVE_COST_USD: '200' },
+    );
+    expect(costDisp.status).toBe(3);
+    expect(String(costDisp.stdout)).toContain('stop_objective_cost_ceiling');
+    const costSum = readBranchRoundSummary(costFx.repo, costFx.env, { base: 'main' })!;
+    const costStop = readBranchRoundLedger(costSum.file, costSum.branch, costSum.slug).stops.at(-1)!;
+    expect(costStop.transient_refusal).toBeUndefined();
+    expect(isTransientOrReversibleStopReason(costStop.reason)).toBe(false);
+
+    // 3. Explicit gstack-ship-receipt stop after a transient --blocking-open refusal stays permanently locked on H3 (stop_retroactive_unlock_forbidden)
+    const stopFx = makeConvergingTwoBlockerFixture('feat/blocking-open-stop-lock');
+    const ts0 = new Date(Date.now() - 60_000).toISOString();
+    seedTwoRoundPartialFix(stopFx);
+    expect(stopFx.dispatch(['pass', '--base', 'main', '--out', path.join(stopFx.dir, 'out-bo'), '--pass', 'p3-bo', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0']).status).toBe(3);
+    const bodyPath = path.join(stopFx.dir, 'pr-body.md');
+    fs.writeFileSync(bodyPath, '## Summary\n\nOpen PR.\n');
+    const stopCli = run('bun', [...bunIsolationArgs(), RECEIPT_BIN, 'stop', '--body', bodyPath, '--run', 'run-stop-lock', '--since', ts0], stopFx.repo, stopFx.env);
+    expect(stopCli.status, String(stopCli.stdout) + String(stopCli.stderr)).toBe(0);
+    const stopBody = fs.readFileSync(bodyPath, 'utf8');
+    expect(stopBody).not.toContain('--blocking-open');
+    const stopSum = readBranchRoundSummary(stopFx.repo, stopFx.env, { base: 'main' })!;
+    const recordedStop = readBranchRoundLedger(stopSum.file, stopSum.branch, stopSum.slug).stops.at(-1)!;
+    expect(recordedStop.source).toBe('stop');
+    expect(recordedStop.reversible_opt_out).toBeUndefined();
+    fs.writeFileSync(path.join(stopFx.repo, 'src', 'format.ts'), 'export function fmt(v: number): string { if (!Number.isFinite(v)) throw new RangeError("bad"); return v.toFixed(2); }\n');
+    stopFx.git('add', 'src/format.ts');
+    stopFx.git('commit', '-m', 'fix: attempt unlock after explicit stop');
+    const gateAfterStop = evaluateDispatchGate(stopFx.repo, stopFx.env, { kind: 'pass', nextStep: 'full', pass: 2, last: 'full', blockingOpen: false, base: 'main', prBody: stopBody });
+    expect(gateAfterStop?.allowed).toBe(false);
+    expect(gateAfterStop?.reason).toContain('stop_retroactive_unlock_forbidden');
+
+    // 4. postReview + blockingOpen at rounds >= cap stays non-transient and permanently locks subsequent gstack-ship-receipt stop
+    const postFx = makeConvergingTwoBlockerFixture('feat/blocking-open-post-review');
+    const postTs0 = new Date(Date.now() - 60_000).toISOString();
+    seedTwoRoundPartialFix(postFx);
+    const postGate = evaluateDispatchGate(postFx.repo, postFx.env, { kind: 'pass', nextStep: 'stop', postReview: true, blockingOpen: true, pass: 2, last: 'full', base: 'main' });
+    expect(postGate?.allowed).toBe(false);
+    expect(postGate?.reason).not.toContain('--blocking-open');
+    expect(isTransientOrReversibleStopReason(postGate?.reason)).toBe(false);
+    recordCapRefusal(postFx.repo, postFx.env, { reason: postGate?.reason, reversibleOptOut: postGate?.reversibleOptOut === true, pass: 2, last: 'full' });
+    const postSum = readBranchRoundSummary(postFx.repo, postFx.env, { base: 'main' })!;
+    const postCapStop = readBranchRoundLedger(postSum.file, postSum.branch, postSum.slug).stops.at(-1)!;
+    expect(postCapStop.transient_refusal).toBeUndefined();
+    expect(postCapStop.reversible_opt_out).toBeUndefined();
+    const postBodyPath = path.join(postFx.dir, 'post-body.md');
+    fs.writeFileSync(postBodyPath, '## Summary\n\nPost-review stop.\n');
+    expect(run('bun', [...bunIsolationArgs(), RECEIPT_BIN, 'stop', '--body', postBodyPath, '--run', 'run-post-stop', '--since', postTs0], postFx.repo, postFx.env).status).toBe(0);
+    fs.writeFileSync(path.join(postFx.repo, 'src', 'format.ts'), 'export function fmt(v: number): string { if (!Number.isFinite(v)) throw new RangeError("bad"); return v.toFixed(2); }\n');
+    postFx.git('add', 'src/format.ts');
+    postFx.git('commit', '-m', 'fix: attempt unlock after post-review stop');
+    const postAfterStop = evaluateDispatchGate(postFx.repo, postFx.env, { kind: 'pass', nextStep: 'full', pass: 2, last: 'full', blockingOpen: false, base: 'main', prBody: fs.readFileSync(postBodyPath, 'utf8') });
+    expect(postAfterStop?.allowed).toBe(false);
+    expect(postAfterStop?.reason).toContain('stop_retroactive_unlock_forbidden');
   }, 60_000);
 });

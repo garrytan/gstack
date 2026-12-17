@@ -2009,10 +2009,16 @@ function cmdStop(rest: string[]): number {
   const latestStopAtRev = preStopBranch?.stops.filter(s =>
     (s.head === found.head && s.tree === found.tree) || (Boolean(curHead && curTree) && s.head === curHead && s.tree === curTree),
   ).at(-1);
-  const latestIsRev = Boolean(latestStopAtRev && isTransientOrReversibleStop(latestStopAtRev));
+  const latestIsBlockingOpenTransient = Boolean(
+    latestStopAtRev
+    && latestStopAtRev.source === 'cap-refusal'
+    && latestStopAtRev.reversible_opt_out !== true
+    && /--blocking-open/i.test(latestStopAtRev.reason ?? ''),
+  );
+  const latestIsRev = Boolean(latestStopAtRev && isTransientOrReversibleStop(latestStopAtRev) && !latestIsBlockingOpenTransient);
   const latestIsAttemptScoped = Boolean(latestStopAtRev && isAttemptScopedStopReason(latestStopAtRev.reason));
   const stopCapMode = resolveReviewCapMode(process.env);
-  const reversibleModeReason = !hasBranchPermStop && (!latestStopAtRev || latestIsRev)
+  const reversibleModeReason = !hasBranchPermStop && (!latestStopAtRev || latestIsRev || latestIsBlockingOpenTransient)
     && stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed'
     ? (stopCapMode.rollbackActive ? 'convergence rollback is active; enforcing hard 2-round review cap' : `review_cap_mode=fixed2 (${stopCapMode.source}); enforcing hard 2-round review cap`)
     : undefined;
@@ -2026,7 +2032,11 @@ function cmdStop(rest: string[]): number {
     ? explicitStopReason
     : (inheritedMachineReason ? sanitizeStopReason(inheritedMachineReason) : undefined);
   const isExplicitHumanStop = explicitCanApply ? explicitIsHuman : (hasBranchPermStop && priorExplicitHuman);
-  const isReversibleStop = !hasBranchPermStop && !isExplicitHumanStop && Boolean(rawStopMarkerReason && isTransientOrReversibleStopReason(rawStopMarkerReason));
+  const isReversibleStop = !hasBranchPermStop && !isExplicitHumanStop && Boolean(
+    rawStopMarkerReason
+    && isTransientOrReversibleStopReason(rawStopMarkerReason)
+    && (latestStopAtRev?.reversible_opt_out === true || Boolean(reversibleModeReason) || !/--blocking-open/i.test(rawStopMarkerReason)),
+  );
   let stopMarkerReason = rawStopMarkerReason;
   let stopBodyToPost: string | null = null;
   if (read?.ok) {
