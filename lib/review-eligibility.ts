@@ -305,25 +305,30 @@ function dedupePassRows(rows: Row[]): Row[] {
   return [...byKey.values()];
 }
 
-function parseReaderCoverage(reader: string): { base: string; slice?: { i: number; k: number } } {
-  const m = /^(.+)#([1-9]\d*)\/([1-9]\d*)$/.exec(reader);
-  const rawBase = m && Number(m[2]) <= Number(m[3]) ? m[1]! : reader;
-  const base = roleOf(rawBase) === 'outside-voice' ? 'outside-voice' : rawBase;
-  if (!m) return { base };
-  const i = Number(m[2]), k = Number(m[3]);
-  return i <= k ? { base, slice: { i, k } } : { base };
+function parseReaderCoverage(reader: string): { base: string; slice?: { i: number; k: number }; invalid?: true } {
+  const m = /^([^#]+)#([1-9]\d*)\/([1-9]\d*)$/.exec(reader);
+  if (m) {
+    const rawBase = m[1]!;
+    const i = Number(m[2]), k = Number(m[3]);
+    if (i > k) return { base: reader, invalid: true };
+    const base = roleOf(rawBase) === 'outside-voice' ? 'outside-voice' : rawBase;
+    return { base, slice: { i, k } };
+  }
+  if (reader.includes('#')) return { base: reader, invalid: true };
+  const base = roleOf(reader) === 'outside-voice' ? 'outside-voice' : reader;
+  return { base };
 }
 
 function isCoveredInLaterPass(reader: string, passNum: number, cleanByPass: Map<number, Set<string>>): boolean {
-  const { base, slice } = parseReaderCoverage(reader);
+  const target = parseReaderCoverage(reader);
+  if (target.invalid) return false;
   for (const [laterPass, readers] of cleanByPass) {
     if (laterPass <= passNum) continue;
     const allSlices = new Map<number, Set<number>>();
     for (const r of readers) {
       const parsed = parseReaderCoverage(r);
-      if (parsed.base !== base) continue;
+      if (parsed.invalid || parsed.base !== target.base) continue;
       if (!parsed.slice) return true;
-      if (slice && parsed.slice.i === slice.i && parsed.slice.k === slice.k) return true;
       let set = allSlices.get(parsed.slice.k);
       if (!set) { set = new Set(); allSlices.set(parsed.slice.k, set); }
       set.add(parsed.slice.i);

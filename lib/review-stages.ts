@@ -186,7 +186,8 @@ function collectLedgerEvidence(ledgerFile: string, inPassDir: boolean): Map<stri
     const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
     const label = nth > 1 ? `${reader}@${nth}` : reader;
     const brief = v.rows.filter(r => r.kind === 'BRIEF' && r.reader === label).at(-1);
-    const output = v.rows.filter(r => r.kind === 'OUTPUT' && r.reader === label).at(-1);
+    const episodeOutputs = v.rows.filter(r => r.kind === 'OUTPUT' && r.reader === label);
+    const output = episodeOutputs.find(r => r.status === 'MISMATCH' || r.status === 'NOT_REVIEWED') ?? episodeOutputs.at(-1);
     const blocked = blockedByReader.get(reader);
     const inside = events.slice(at + 1, next).filter(e => e.reader === reader);
     const insideOutputs = inside.filter(e => e.event === 'output');

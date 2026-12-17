@@ -717,7 +717,7 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
 }
 /** The outside voice may fail without blocking (ship/sections/adversarial.md): its failure is recorded as unavailable coverage, never as a review. */
 export const mayBeUnavailable = (reader: string) => roleOf(reader) === 'outside-voice';
-const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && mayBeUnavailable(String(o.reader));
+const unavailableOutput = (o: LedgerEvent) => typeof o.unavailable === 'string' && o.unavailable.trim().length > 0 && mayBeUnavailable(String(o.reader));
 const provenance = (o: LedgerEvent) => (o.outside && typeof o.outside === 'object' ? o.outside as OutsideProvenance : undefined);
 /** A collected read by the lane's own family (GST-4140): never outside coverage, so verify fails it. */
 const sameFamilyOutput = (o: LedgerEvent) => { const p = provenance(o); return !unavailableOutput(o) && !!p?.native_family && p.native_family !== 'unknown' && p.family !== 'unknown' && p.family === p.native_family; };
@@ -909,7 +909,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
  * review field.
  */
 function reviewed(o: LedgerEvent, render?: LedgerEvent): boolean {
-  if (o.tree_ok === false || typeof o.incomplete_input === 'string' || unavailableOutput(o)) return false;
+  if (!isCleanTreeOk(o.tree_ok) || o.incomplete_input !== undefined || o.unavailable !== undefined || o.blocked_kind !== undefined) return false;
   const text = unchangedOutput(o);
   if (!treeHolds(render, text)) return false;
   if (text !== undefined && !checkRequiredInput(text).ok) return false;
@@ -931,7 +931,12 @@ const collectedIds = (events: LedgerEvent[]) => {
 export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
 type Episode = { at: number; next: number; reader: string; validReader: boolean; label: string; retryOf?: string };
-const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
+const validSliceSuffix = (reader: string): string | null => {
+  const k = reader.indexOf('#');
+  if (k < 0) return '';
+  const m = /^#([1-9]\d*)\/([1-9]\d*)$/.exec(reader.slice(k));
+  return m && Number(m[1]) <= Number(m[2]) ? reader.slice(k) : null;
+};
 const isValidReader = (r: unknown): r is string => typeof r === 'string' && r.trim().length > 0;
 const isCleanTreeOk = (v: unknown): boolean => v === undefined || v === true;
 
@@ -941,20 +946,21 @@ export function renderTreeSha(e: LedgerEvent | undefined): string | undefined {
   return m ? m[1]!.toLowerCase() : undefined;
 }
 
+function sameTreeBinding(a: LedgerEvent | undefined, b: LedgerEvent | undefined): boolean {
+  const ta = renderTreeSha(a), tb = renderTreeSha(b);
+  if (!ta || !tb || ta !== tb) return false;
+  return (a!.tree as string).trim() === (b!.tree as string).trim();
+}
+
 function outputTreeMatchesRender(o: LedgerEvent, render?: LedgerEvent): boolean {
-  const outSha = renderTreeSha(o);
-  if (!outSha) return false;
-  if (render && render.tree !== undefined) {
-    const renderSha = renderTreeSha(render);
-    return !!renderSha && outSha === renderSha;
-  }
+  if (!renderTreeSha(o)) return false;
+  if (render && render.tree !== undefined) return sameTreeBinding(o, render);
   return true;
 }
 
 function compatibleTrees(a: LedgerEvent | undefined, b: LedgerEvent | undefined): boolean {
   if (a?.tree === undefined && b?.tree === undefined) return true;
-  const ta = renderTreeSha(a), tb = renderTreeSha(b);
-  return !!ta && !!tb && ta === tb;
+  return sameTreeBinding(a, b);
 }
 
 function buildEpisodes(events: readonly LedgerEvent[]): Episode[] {
@@ -977,11 +983,16 @@ function buildEpisodes(events: readonly LedgerEvent[]): Episode[] {
 }
 
 function isStrictUnavailableOutput(reader: string, o: LedgerEvent, checkFiles: boolean): boolean {
-  if (!isValidReader(reader) || !mayBeUnavailable(reader) || typeof o.unavailable !== 'string') return false;
+  if (!isValidReader(reader) || !mayBeUnavailable(reader) || typeof o.unavailable !== 'string' || o.unavailable.trim().length === 0) return false;
   if (checkFiles) return true;
-  return o.unavailable.trim().length > 0 && o.review === false && Array.isArray(o.ids) && o.ids.length === 0
+  return o.review === false && Array.isArray(o.ids) && o.ids.length === 0
     && o.tree === undefined && o.reported_tree === undefined && o.tree_ok === undefined
-    && typeof o.incomplete_input !== 'string' && o.blocked_kind === undefined;
+    && o.incomplete_input === undefined && o.blocked_kind === undefined;
+}
+
+function isConsistentReportedTree(o: LedgerEvent): boolean {
+  return (o.reported_tree === o.tree && isCleanTreeOk(o.tree_ok))
+    || (o.reported_tree === 'none' && o.tree_ok === undefined);
 }
 
 function isLegitReturnedRefusal(
@@ -992,7 +1003,7 @@ function isLegitReturnedRefusal(
   text?: string,
   explicitIncomplete?: boolean,
 ): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
-  if (!isValidReader(reader) || explicitIncomplete || typeof o.incomplete_input === 'string' || o.unavailable !== undefined || o.tree_ok === false) return null;
+  if (!isValidReader(reader) || explicitIncomplete || o.incomplete_input !== undefined || o.unavailable !== undefined || o.tree_ok === false) return null;
   if (checkFiles) {
     const txt = text !== undefined ? text : unchangedOutput(o);
     const ic = explicitIncomplete !== undefined ? explicitIncomplete : (txt !== undefined ? !checkRequiredInput(txt).ok && !!checkRequiredInput(txt).explicit : false);
@@ -1005,7 +1016,7 @@ function isLegitReturnedRefusal(
   if (o.tree === undefined) {
     if (o.reported_tree !== undefined || o.tree_ok !== undefined) return null;
   } else {
-    if (!outputTreeMatchesRender(o, render) || !isCleanTreeOk(o.tree_ok) || (o.reported_tree !== o.tree && o.reported_tree !== 'none')) return null;
+    if (!outputTreeMatchesRender(o, render) || !isConsistentReportedTree(o)) return null;
   }
   return {
     code: o.refusal_code === 'cyber_policy_refused' ? 'cyber_policy_refused' : 'review_refused',
@@ -1017,7 +1028,7 @@ function isCleanOutput(o: LedgerEvent, render: LedgerEvent | undefined, checkFil
   if (sameFamilyOutput(o)) return false;
   if (checkFiles) return reviewed(o, render);
   return (o.review === true || o.review === undefined) && (o.ids === undefined || Array.isArray(o.ids))
-    && isCleanTreeOk(o.tree_ok) && typeof o.incomplete_input !== 'string'
+    && isCleanTreeOk(o.tree_ok) && o.incomplete_input === undefined
     && o.unavailable === undefined && o.blocked_kind === undefined
     && typeof o.tree === 'string' && o.reported_tree === o.tree && outputTreeMatchesRender(o, render);
 }
@@ -1030,10 +1041,10 @@ function isWellFormedRefusedOutput(reader: string, o: LedgerEvent, render: Ledge
   if (o.blocked_kind !== undefined) return false;
   if (checkFiles) return true;
   if (!outputTreeMatchesRender(o, render)) return false;
-  if (o.tree_ok === false) return typeof o.incomplete_input !== 'string' && typeof o.reported_tree === 'string' && o.reported_tree !== o.tree;
-  if (!isCleanTreeOk(o.tree_ok)) return false;
-  if (typeof o.incomplete_input === 'string') return o.incomplete_input.trim().length > 0 && (o.reported_tree === o.tree || o.reported_tree === 'none');
-  return o.reported_tree === o.tree || o.reported_tree === 'none';
+  if (o.tree_ok === false) return o.incomplete_input === undefined && typeof o.reported_tree === 'string' && o.reported_tree !== o.tree;
+  if (!isConsistentReportedTree(o)) return false;
+  if (o.incomplete_input !== undefined) return typeof o.incomplete_input === 'string' && o.incomplete_input.trim().length > 0;
+  return true;
 }
 
 /** Unique recorded render tree strings from verified BRIEF MATCH episodes (preserving episode @N labels). */
@@ -1075,6 +1086,7 @@ interface AnalyzedEpisode {
   sent: IndexedEvent[];
   mismatchedSends: number;
   voidedSends: number;
+  hasRenderSha: boolean;
   mustHaveSent: boolean;
   lastMatchIdx: number;
   outputsAfterLastMatch: IndexedEvent[];
@@ -1085,10 +1097,13 @@ interface AnalyzedEpisode {
   firstCancel?: IndexedEvent;
   cancelValid: boolean;
   lateAfterCancel: boolean;
+  hasUnhashedAbort: boolean;
   quarantined: boolean;
+  hasPostQuarantineActivity: boolean;
   rootRetryTarget?: string;
   abortedBefore: (idx: number) => boolean;
   sendOkFor: (idx: number, afterIdx?: number) => boolean;
+  quarantinedBefore: (idx: number) => boolean;
   quarantinedAfter: (idx: number) => boolean;
 }
 
@@ -1104,39 +1119,47 @@ function analyzeEpisode(events: readonly LedgerEvent[], p: Episode, opts: EvalOp
   const r = events[p.at]!;
   const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > p.at && i < p.next && e.reader === p.reader);
   const sent = inside.filter(({ e }) => e.event === 'sent');
+  const hasRenderSha = typeof r.sha256 === 'string' && r.sha256.length > 0;
+  const matchesRenderSha = (v: unknown): boolean => hasRenderSha && v === r.sha256;
   let mismatchedSends = 0, voidedSends = 0;
-  for (const s of sent.filter(({ e }) => e.sha256 !== r.sha256)) {
-    const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && e.sha256 === r.sha256)));
+  for (const s of sent.filter(({ e }) => !matchesRenderSha(e.sha256))) {
+    const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && matchesRenderSha(e.sha256))));
     if (after?.e.event === 'sent') voidedSends++; else mismatchedSends++;
   }
-  const hasRenderSha = typeof r.sha256 === 'string' && r.sha256.length > 0;
   const mustHaveSent = opts.requireSent || sent.length > 0 || hasRenderSha;
-  const lastMatch = [...sent].reverse().find(({ e }) => e.sha256 === r.sha256);
+  const lastMatch = [...sent].reverse().find(({ e }) => matchesRenderSha(e.sha256));
   const lastMatchIdx = lastMatch ? lastMatch.i : -1;
-  const firstBlocked = inside.find(({ e }) => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.brief_sha === r.sha256);
+  const firstBlocked = inside.find(({ e }) => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && typeof e.reason === 'string' && e.reason.trim().length > 0 && matchesRenderSha(e.brief_sha));
   const blockedValid = firstBlocked !== undefined && !inside.some(({ e, i }) => i < firstBlocked.i && (e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled'));
   const lateAfterBlocked = blockedValid && inside.some(({ e, i }) => i > firstBlocked!.i && (e.event === 'sent' || e.event === 'output'));
-  const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && e.rendered === r.sha256);
+  const firstCancel = inside.find(({ e }) => e.event === 'cancelled' && typeof e.reason === 'string' && e.reason.trim().length > 0 && matchesRenderSha(e.rendered));
   const cancelValid = !blockedValid && firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined' || e.event === 'blocked'));
   const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
+  const isUnhashedAbort = (e: LedgerEvent) => !hasRenderSha && ((e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible') || e.event === 'cancelled');
+  const hasUnhashedAbort = inside.some(({ e }) => isUnhashedAbort(e));
   const quarantined = inside.some(({ e }) => e.event === 'quarantined');
-  const abortedBefore = (idx: number) => (blockedValid && firstBlocked!.i < idx) || (cancelValid && firstCancel!.i < idx);
+  const quarantinedBefore = (idx: number) => inside.some(({ e, i }) => i < idx && e.event === 'quarantined');
+  const quarantinedAfter = (idx: number) => inside.some(({ e, i }) => i > idx && e.event === 'quarantined');
+  const hasPostQuarantineActivity = quarantined && inside.some(({ e, i }) => quarantinedBefore(i) && (e.event === 'sent' || e.event === 'output'));
+  const abortedBefore = (idx: number) => (blockedValid && firstBlocked!.i < idx)
+    || (cancelValid && firstCancel!.i < idx)
+    || inside.some(({ e, i }) => i < idx && isUnhashedAbort(e));
   const sendOkFor = (idx: number, afterIdx = p.at) => {
     if (!mustHaveSent) return true;
     const prev = inside.filter(({ e, i }) => i > afterIdx && i < idx && e.event === 'sent').at(-1);
-    return !!prev && prev.e.sha256 === r.sha256;
+    return !!prev && matchesRenderSha(prev.e.sha256);
   };
-  const quarantinedAfter = (idx: number) => inside.some(({ e, i }) => i > idx && e.event === 'quarantined');
   const outputsAfterLastMatch = mustHaveSent
     ? (lastMatchIdx >= 0 ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatchIdx) : [])
     : inside.filter(({ e }) => e.event === 'output');
   const hasTrailingUncollectedSend = mustHaveSent && lastMatchIdx >= 0
-    && !outputsAfterLastMatch.some(({ e, i }) => !abortedBefore(i) && !quarantinedAfter(i)
+    && !outputsAfterLastMatch.some(({ e, i }) => !abortedBefore(i) && !quarantinedBefore(i)
       && (isCleanOutput(e, r, opts.checkFiles) || isWellFormedRefusedOutput(p.reader, e, r, opts.checkFiles)));
   return {
-    p, r, inside, sent, mismatchedSends, voidedSends, mustHaveSent, lastMatchIdx, outputsAfterLastMatch,
+    p, r, inside, sent, mismatchedSends, voidedSends, hasRenderSha, mustHaveSent, lastMatchIdx, outputsAfterLastMatch,
     hasTrailingUncollectedSend, firstBlocked, blockedValid, lateAfterBlocked, firstCancel, cancelValid,
-    lateAfterCancel, quarantined, abortedBefore, sendOkFor, quarantinedAfter,
+    lateAfterCancel, hasUnhashedAbort, quarantined, hasPostQuarantineActivity, abortedBefore, sendOkFor,
+    quarantinedBefore, quarantinedAfter,
   };
 }
 
@@ -1146,16 +1169,35 @@ function analyzeAllEpisodes(events: readonly LedgerEvent[], opts: EvalOptions): 
   const byAt = new Map(episodes.map(ep => [ep.p.at, ep]));
   const cleanAt = new Set<number>();
   for (const ep of episodes) {
-    if (!ep.p.validReader || ep.quarantined || ep.mismatchedSends > 0 || ep.blockedValid || ep.cancelValid) continue;
+    if (!ep.p.validReader || ep.quarantined || ep.mismatchedSends > 0 || ep.blockedValid || ep.cancelValid || ep.hasUnhashedAbort) continue;
     if (ep.mustHaveSent && ep.lastMatchIdx < 0) continue;
-    if (ep.outputsAfterLastMatch.some(({ e, i }) => !ep.abortedBefore(i) && ep.sendOkFor(i, ep.p.at) && isCleanOutput(e, ep.r, opts.checkFiles))) {
-      cleanAt.add(ep.p.at);
-    }
+    if (!ep.outputsAfterLastMatch.length) continue;
+    const allAfterClean = ep.outputsAfterLastMatch.every(({ e, i }) => !ep.abortedBefore(i) && !ep.quarantinedBefore(i)
+      && !ep.quarantinedAfter(i) && ep.sendOkFor(i, ep.p.at) && isCleanOutput(e, ep.r, opts.checkFiles));
+    if (!allAfterClean) continue;
+    const priorOutputs = ep.mustHaveSent ? ep.inside.filter(({ e, i }) => e.event === 'output' && i < ep.lastMatchIdx) : [];
+    const allPriorValid = priorOutputs.every(({ e, i }) => !ep.abortedBefore(i) && !ep.quarantinedBefore(i)
+      && ep.sendOkFor(i, ep.p.at) && (isCleanOutput(e, ep.r, opts.checkFiles) || isWellFormedRefusedOutput(ep.p.reader, e, ep.r, opts.checkFiles)));
+    if (allPriorValid) cleanAt.add(ep.p.at);
   }
+  const isRetriableEpisode = (ep: AnalyzedEpisode): boolean => {
+    if (!ep.p.validReader || !ep.hasRenderSha || !ep.mustHaveSent || ep.lastMatchIdx < 0) return false;
+    if (ep.quarantined || ep.mismatchedSends > 0 || ep.blockedValid || ep.cancelValid || ep.hasUnhashedAbort || ep.hasTrailingUncollectedSend) return false;
+    if (cleanAt.has(ep.p.at) || !ep.outputsAfterLastMatch.length) return false;
+    const isRetriableOut = (e: LedgerEvent) => !!isLegitReturnedRefusal(ep.p.reader, e, ep.r, opts.checkFiles) || isStrictUnavailableOutput(ep.p.reader, e, opts.checkFiles);
+    if (!ep.outputsAfterLastMatch.every(({ e, i }) => !ep.abortedBefore(i) && !ep.quarantinedBefore(i) && !ep.quarantinedAfter(i) && ep.sendOkFor(i, ep.p.at) && isRetriableOut(e))) return false;
+    const priorOutputs = ep.inside.filter(({ e, i }) => e.event === 'output' && i < ep.lastMatchIdx);
+    return priorOutputs.every(({ e, i }) => !ep.abortedBefore(i) && !ep.quarantinedBefore(i) && !ep.quarantinedAfter(i) && ep.sendOkFor(i, ep.p.at)
+      && (isCleanOutput(e, ep.r, opts.checkFiles) || isRetriableOut(e)));
+  };
   const prevRetryTarget = (ep: AnalyzedEpisode): AnalyzedEpisode | undefined => {
     const target = ep.p.retryOf;
-    if (!target || target === ep.p.reader || sliceSuffix(ep.p.reader) !== sliceSuffix(target)) return undefined;
-    return episodes.filter(prev => prev.p.at < ep.p.at && prev.p.validReader && prev.p.reader === target && compatibleTrees(prev.r, ep.r)).at(-1);
+    if (!target || target === ep.p.reader) return undefined;
+    if (roleOf(ep.p.reader) !== 'outside-voice' || roleOf(target) !== 'outside-voice') return undefined;
+    const epSlice = validSliceSuffix(ep.p.reader), targetSlice = validSliceSuffix(target);
+    if (epSlice === null || epSlice !== targetSlice) return undefined;
+    const prev = episodes.filter(cand => cand.p.at < ep.p.at && cand.p.validReader && cand.p.reader === target && compatibleTrees(cand.r, ep.r)).at(-1);
+    return prev && isRetriableEpisode(prev) ? prev : undefined;
   };
   const chainsToEpisode = (later: AnalyzedEpisode, target: AnalyzedEpisode): boolean => {
     const seen = new Set<number>();
@@ -1186,16 +1228,14 @@ function analyzeAllEpisodes(events: readonly LedgerEvent[], opts: EvalOptions): 
   const retriedClean = new Set<number>();
   const resolvedAt = new Set<number>(cleanAt);
   for (const ep of episodes) {
-    if (!ep.p.validReader || ep.quarantined || ep.mismatchedSends > 0 || ep.blockedValid || ep.cancelValid || ep.hasTrailingUncollectedSend) continue;
-    if (ep.mustHaveSent && ep.lastMatchIdx < 0) continue;
-    const role = roleOf(ep.p.reader), suffix = sliceSuffix(ep.p.reader);
-    const hasRetry = episodes.some(q => q.p.at > ep.p.at && q.p.validReader && q.p.reader !== ep.p.reader && cleanAt.has(q.p.at)
+    if (!isRetriableEpisode(ep)) continue;
+    const epSlice = validSliceSuffix(ep.p.reader);
+    if (epSlice === null) continue;
+    const hasRetry = episodes.some(q => q.p.at > ep.p.at && q.p.validReader && q.p.reader !== ep.p.reader
+      && q.hasRenderSha && q.mustHaveSent && cleanAt.has(q.p.at)
       && compatibleTrees(ep.r, q.r)
-      && (chainsToEpisode(q, ep) || (role === 'outside-voice' && roleOf(q.p.reader) === 'outside-voice' && sliceSuffix(q.p.reader) === suffix)));
-    if (!hasRetry) continue;
-    const hasRetriableAfterLastMatch = ep.outputsAfterLastMatch.some(({ e, i }) => !ep.abortedBefore(i) && ep.sendOkFor(i, ep.p.at)
-      && (!!isLegitReturnedRefusal(ep.p.reader, e, ep.r, opts.checkFiles) || isStrictUnavailableOutput(ep.p.reader, e, opts.checkFiles)));
-    if (hasRetriableAfterLastMatch) {
+      && (chainsToEpisode(q, ep) || (roleOf(ep.p.reader) === 'outside-voice' && roleOf(q.p.reader) === 'outside-voice' && validSliceSuffix(q.p.reader) === epSlice)));
+    if (hasRetry) {
       retriedClean.add(ep.p.at);
       resolvedAt.add(ep.p.at);
     }
@@ -1225,45 +1265,55 @@ function evaluateOutputDisposition(events: readonly LedgerEvent[], analysis: Led
   const omittedTreeOk = unavail || (refusal && o.tree === undefined);
   const hasValidTreeFields = typeof o.tree === 'string' && o.reported_tree === o.tree && isCleanTreeOk(o.tree_ok) && outputTreeMatchesRender(o, render);
 
-  if (!reader || !ep || ep.abortedBefore(i) || !ep.sendOkFor(i, ep.p.at) || ep.mismatchedSends > 0 || sameFamilyOutput(o)) {
-    const disposition = (!hasValidTreeFields && !omittedTreeOk) || !reader || sameFamilyOutput(o) ? 'mismatch' : 'incomplete';
-    return { index: i, reader, disposition, omittedTreeOk: !!reader && !sameFamilyOutput(o) && omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false };
+  if (!reader || !ep || ep.abortedBefore(i) || ep.quarantinedBefore(i) || !ep.sendOkFor(i, ep.p.at) || ep.mismatchedSends > 0 || sameFamilyOutput(o)) {
+    const disposition = (!hasValidTreeFields && !omittedTreeOk) || !reader || sameFamilyOutput(o) || Boolean(ep?.quarantinedBefore(i)) ? 'mismatch' : 'incomplete';
+    return { index: i, reader, disposition, omittedTreeOk: !!reader && !sameFamilyOutput(o) && !ep?.quarantinedBefore(i) && omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false };
   }
 
-  const sameReaderResolvedLater = analysis.episodes.some(q => q.p.at > ep.p.at && q.p.validReader && q.p.reader === reader && analysis.resolvedAt.has(q.p.at) && compatibleTrees(render, q.r));
+  const sameReaderResolvedLater = ep.hasRenderSha && ep.mustHaveSent && analysis.episodes.some(q => q.p.at > ep.p.at && q.p.validReader && q.p.reader === reader
+    && q.hasRenderSha && q.mustHaveSent && analysis.resolvedAt.has(q.p.at) && compatibleTrees(render, q.r));
   const retryTarget = ep.rootRetryTarget;
+  const cleanQuarantinedPre = ep.quarantinedAfter(i) && !ep.hasPostQuarantineActivity && !ep.hasTrailingUncollectedSend;
 
   if (isCleanOutput(o, render, opts.checkFiles)) {
-    if (ep.quarantined) {
+    if (ep.quarantinedAfter(i)) {
+      if (!cleanQuarantinedPre) {
+        return { index: i, reader, disposition: 'mismatch', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false };
+      }
       return { index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: true, ...(retryTarget ? { retryTarget } : {}) };
     }
     if (ep.hasTrailingUncollectedSend) {
       return { index: i, reader, disposition: 'incomplete', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false };
     }
     const latestSendOutput = !ep.mustHaveSent || i > ep.lastMatchIdx;
-    return { index: i, reader, disposition: 'accepted', omittedTreeOk: false, cleanForLaterPass: latestSendOutput, resolvedTargetForLaterPass: false, coverageTree: o.tree, validRefusedForLaterPass: false };
+    return { index: i, reader, disposition: 'accepted', omittedTreeOk: false, cleanForLaterPass: latestSendOutput && analysis.cleanAt.has(ep.p.at), resolvedTargetForLaterPass: false, coverageTree: o.tree, validRefusedForLaterPass: false };
   }
 
   if (!isWellFormedRefusedOutput(reader, o, render, opts.checkFiles)) {
     return { index: i, reader, disposition: !hasValidTreeFields ? 'mismatch' : 'incomplete', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false };
   }
 
-  if (ep.quarantined) {
+  if (ep.quarantinedAfter(i)) {
+    if (!cleanQuarantinedPre) {
+      return { index: i, reader, disposition: 'mismatch', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false };
+    }
     return { index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: true, ...(retryTarget ? { retryTarget } : {}) };
   }
 
   const trailingUncollected = ep.hasTrailingUncollectedSend;
-  const replacedInEp = !trailingUncollected && events.slice(i + 1, ep.p.next).some((e, off) => {
-    const laterIdx = i + 1 + off;
-    return e.event === 'output' && e.reader === reader
-      && (!ep.mustHaveSent || laterIdx > ep.lastMatchIdx)
-      && !ep.abortedBefore(laterIdx)
-      && !ep.quarantinedAfter(laterIdx)
-      && ep.sendOkFor(laterIdx, i)
-      && isCleanOutput(e, render, opts.checkFiles);
-  });
+  const replacedInEp = !trailingUncollected && ep.hasRenderSha && ep.mustHaveSent && analysis.cleanAt.has(ep.p.at)
+    && events.slice(i + 1, ep.p.next).some((e, off) => {
+      const laterIdx = i + 1 + off;
+      return e.event === 'output' && e.reader === reader
+        && laterIdx > ep.lastMatchIdx
+        && !ep.abortedBefore(laterIdx)
+        && !ep.quarantinedBefore(laterIdx)
+        && !ep.quarantinedAfter(laterIdx)
+        && ep.sendOkFor(laterIdx, i)
+        && isCleanOutput(e, render, opts.checkFiles);
+    });
   const replacedByRetry = !trailingUncollected && (refusal || unavail) && analysis.retriedClean.has(ep.p.at) && analysis.resolvedAt.has(ep.p.at);
-  const latestUnavail = !ep.mustHaveSent || i > ep.lastMatchIdx || ep.outputsAfterLastMatch.some(({ e, i: li }) => !ep.abortedBefore(li) && !ep.quarantinedAfter(li) && isStrictUnavailableOutput(reader, e, opts.checkFiles));
+  const latestUnavail = ep.outputsAfterLastMatch.length > 0 && ep.outputsAfterLastMatch.every(({ e, i: li }) => !ep.abortedBefore(li) && !ep.quarantinedBefore(li) && !ep.quarantinedAfter(li) && isStrictUnavailableOutput(reader, e, opts.checkFiles));
   const replacedByResume = !trailingUncollected && unavail && sameReaderResolvedLater && latestUnavail;
   if (replacedInEp || replacedByRetry || replacedByResume) {
     return { index: i, reader, disposition: 'voided', omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: replacedByRetry, ...(replacedByRetry ? { coverageTree: render?.tree } : {}), validRefusedForLaterPass: true, ...(retryTarget ? { retryTarget } : {}) };
@@ -1321,8 +1371,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     let fileNow = '';
     try { fileNow = !overwritten && typeof r.file === 'string' && fs.existsSync(r.file) ? promptHash(fs.readFileSync(r.file, 'utf8')) : ''; } catch { /* unreadable */ }
     voided += epVoided;
-    const collected = outputs.some(({ e }) => isCleanOutput(e, r, true));
-    const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
+    const collected = analysis.cleanAt.has(p.at);
+    const unavailable = !collected && outputs.length > 0 && outputs.every(({ e, i }) => !ep.abortedBefore(i) && !ep.quarantinedBefore(i) && !ep.quarantinedAfter(i) && ep.sendOkFor(i, p.at) && isStrictUnavailableOutput(p.reader, e, true));
     const refusalRetried = !collected && !unavailable && analysis.retriedClean.has(p.at) && outputs.some(({ e }) => !!isLegitReturnedRefusal(p.reader, e, r, true));
     const blockedSupersededClean = blockedValid && !lateAfterBlocked
       && episodes.some(q => q.p.at > p.at && q.p.validReader && q.p.reader === p.reader && analysis.cleanAt.has(q.p.at) && compatibleTrees(r, q.r));
@@ -1338,7 +1388,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     let payloadNow: string | null = null;
     if (!overwritten && payload && typeof payload.file === 'string') { try { payloadNow = createHash('sha256').update(fs.readFileSync(payload.file)).digest('hex'); } catch { payloadNow = ''; } }
     const tampered = (fileNow && fileNow !== r.sha256 ? ' file_changed_since_render' : '') + (payloadNow !== null && payloadNow !== payload!.sha256 ? ' payload_changed_since_render' : '');
-    const quarantine = quarantined ? (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED') : null;
+    const badQuarantine = ep.hasPostQuarantineActivity || (ep.hasTrailingUncollectedSend && ep.inside.some(({ e }) => e.event === 'output'));
+    const quarantine = quarantined ? (badQuarantine ? 'MISMATCH' : (p.next < events.length ? 'SUPERSEDED' : 'QUARANTINED')) : null;
     const finalStatus = quarantine ?? (tampered ? 'MISMATCH' : status);
     const cancelDetail = cancelValid && !quarantine && !tampered && !mismatched
       ? `${finalStatus === 'SUPERSEDED' ? ' cancelled' : ''} reason=${JSON.stringify(String(firstCancel!.e.reason).trim())}${lateAfterCancel ? ' late_after_cancel' : ''}`
@@ -1369,8 +1420,13 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     const reader = isValidReader(o.reader) ? o.reader : String(o.reader ?? '');
     const ep = validReader ? episodes.find(q => q.p.validReader && q.p.reader === reader && q.p.at < i && i < q.p.next) : undefined;
     const p = ep?.p;
+    if (ep && ep.quarantinedBefore(i)) {
+      rows.push({ kind: 'OUTPUT', reader: p!.label, status: 'MISMATCH', detail: `sha=${short(o.sha256)} findings=${idsOf(o).length} output_after_quarantine` });
+      continue;
+    }
     if (ep && ep.quarantinedAfter(i)) {
-      rows.push({ kind: 'OUTPUT', reader: p!.label, status: p!.next < events.length ? 'SUPERSEDED' : 'QUARANTINED', detail: `sha=${short(o.sha256)} findings=${idsOf(o).length} quarantined` });
+      const badQ = ep.hasPostQuarantineActivity || ep.hasTrailingUncollectedSend;
+      rows.push({ kind: 'OUTPUT', reader: p!.label, status: badQ ? 'MISMATCH' : (p!.next < events.length ? 'SUPERSEDED' : 'QUARANTINED'), detail: `sha=${short(o.sha256)} findings=${idsOf(o).length} quarantined${badQ ? ' late_after_quarantine' : ''}` });
       continue;
     }
     let status = 'MATCH';
@@ -1422,7 +1478,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
         return e.event === 'output' && e.reader === reader && laterIdx > ep!.lastMatchIdx
           && !ep!.abortedBefore(laterIdx) && !ep!.quarantined && ep!.sendOkFor(laterIdx, i) && isCleanOutput(e, render, true);
       });
-      const replaced = review > 0 && !ep!.hasTrailingUncollectedSend;
+      const replaced = review > 0 && !ep!.hasTrailingUncollectedSend && !!p && analysis.cleanAt.has(p.at);
       const inputCheck = text !== undefined ? checkRequiredInput(text) : { ok: true };
       const explicitIncomplete = !inputCheck.ok && !!inputCheck.explicit;
       const refusal = outputRefusal(reader, o, text, explicitIncomplete, render);

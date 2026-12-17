@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { promptHash } from '../lib/review-brief-check';
 import { evaluateReviewRun } from '../lib/review-eligibility';
-import { appendEvent, collect, verify, verifyLedgerOutputs } from '../lib/review-ledger';
+import { appendEvent, collect, verify, verifyLedgerOutputs, type LedgerEvent } from '../lib/review-ledger';
+import { evaluateRunStages } from '../lib/review-stages';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -99,10 +101,13 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-pos2-'));
     tempDirs.push(runDir);
     const fullT5 = `${T5} ${ROOT}`;
+    const sha = 'a'.repeat(64);
     const p5 = writeLedger(runDir, 'p5', [
       ...makeCleanP5Events().filter(e => e.reader !== 'outside-voice'),
-      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice', sha256: sha, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: sha },
       { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'sent', reader: 'outside-voice', sha256: sha },
       { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
 
@@ -113,10 +118,13 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-pos3-'));
     tempDirs.push(runDir);
     const fullT4 = `${T4} ${ROOT}`;
+    const sha = 'a'.repeat(64);
     const p5 = writeLedger(runDir, 'p5', [
       ...makeCleanP5Events(T4).filter(e => e.reader !== 'outside-voice'),
-      { event: 'rendered', reader: 'outside-voice', tree: fullT4 },
+      { event: 'rendered', reader: 'outside-voice', sha256: sha, tree: fullT4 },
+      { event: 'sent', reader: 'outside-voice', sha256: sha },
       { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT4, reported_tree: 'none', tree_ok: false },
+      { event: 'sent', reader: 'outside-voice', sha256: sha },
       { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT4, reported_tree: fullT4, tree_ok: true },
     ]);
 
@@ -249,14 +257,20 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     tempDirs.push(runDir);
     const fullT5 = `${T5} ${ROOT}`;
 
+    const SHA_1 = '1'.repeat(64);
+    const SHA_2 = '2'.repeat(64);
+    const SHA_3 = '3'.repeat(64);
+
     // Real collect() --unavailable (omitted tree) in p5-voices superseded by retry_of outside-voice/opus-read-only
     const voicesDirA = path.join(runDir, 'a', 'p5-voices');
     fs.mkdirSync(voicesDirA, { recursive: true });
     const ledgerA = path.join(voicesDirA, 'review-ledger.jsonl');
     const mergedA = path.join(voicesDirA, 'merged.jsonl');
-    appendEvent(ledgerA, { event: 'rendered', reader: 'outside-voice', tree: fullT5 });
+    appendEvent(ledgerA, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
+    appendEvent(ledgerA, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
     collect(ledgerA, 'outside-voice', 'host unavailable', mergedA, undefined, 'cyber_policy_refused');
-    appendEvent(ledgerA, { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', tree: fullT5 });
+    appendEvent(ledgerA, { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 });
+    appendEvent(ledgerA, { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 });
     collect(
       ledgerA,
       'outside-voice/opus-read-only',
@@ -271,11 +285,14 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
 
     // 2-hop retry_of chain where initial returned_refusal carried a valid REVIEWED_TREE
     const voicesB = writeLedger(path.join(runDir, 'b'), 'p5-voices', [
-      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
       { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 },
       { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: false, unavailable: 'cyber_policy_refused' },
-      { event: 'rendered', reader: 'outside-voice/gemini-4-carbon', retry_of: 'outside-voice/opus-read-only', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice/gemini-4-carbon', retry_of: 'outside-voice/opus-read-only', sha256: SHA_3, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/gemini-4-carbon', sha256: SHA_3 },
       { event: 'output', reader: 'outside-voice/gemini-4-carbon', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     const p5B = writeLedger(path.join(runDir, 'b'), 'p5', makeCleanP5Events());
@@ -283,9 +300,11 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
 
     // Same-slice outside-voice retry passes on returned_refusal/unavailable; mismatched slice fails closed
     const voicesSameSlice = writeLedger(path.join(runDir, 'c'), 'p5-voices', [
-      { event: 'rendered', reader: 'outside-voice#1/2', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice#1/2', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice#1/2', sha256: SHA_1 },
       { event: 'output', reader: 'outside-voice#1/2', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'outside-voice/opus-read-only#1/2', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only#1/2', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only#1/2', sha256: SHA_2 },
       { event: 'output', reader: 'outside-voice/opus-read-only#1/2', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([voicesSameSlice], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
@@ -403,45 +422,60 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     tempDirs.push(runDir);
     const fullT5 = `${T5} ${ROOT}`;
 
-    // 1. Independent non-outside-voice multi-hop retry_of chain on returned_refusal passes; omitting retry_of fails closed
-    const multiHop = writeLedger(path.join(runDir, 'multihop-ok'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/b', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/c', retry_of: 'specialist/b', tree: fullT5 },
-      { event: 'output', reader: 'specialist/c', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    const SHA_1 = '1'.repeat(64);
+    const SHA_2 = '2'.repeat(64);
+    const SHA_3 = '3'.repeat(64);
+
+    // 1. Multi-hop outside-voice retry_of chain passes while non-outside-voice cross-specialist retry_of fails closed
+    const multiHop = writeLedger(path.join(runDir, 'multihop-ok'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice/gemini-4-carbon', retry_of: 'outside-voice/opus-read-only', sha256: SHA_3, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/gemini-4-carbon', sha256: SHA_3 },
+      { event: 'output', reader: 'outside-voice/gemini-4-carbon', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([multiHop], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
 
-    const multiHopNoChain = writeLedger(path.join(runDir, 'multihop-nochain'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/c', tree: fullT5 },
-      { event: 'output', reader: 'specialist/c', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    const crossSpecBlocked = writeLedger(path.join(runDir, 'cross-spec-blocked'), 'p5', [
+      { event: 'rendered', reader: 'specialist/security', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'specialist/security', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist/security', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'specialist/testing', retry_of: 'specialist/security', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'specialist/testing', sha256: SHA_2 },
+      { event: 'output', reader: 'specialist/testing', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
-    expect(evaluateReviewRun(makeInput([multiHopNoChain], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evaluateReviewRun(makeInput([crossSpecBlocked], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
 
     // 2. Later uncollected retry_of render cannot retroactively credit an earlier unrelated output
     const retro = writeLedger(path.join(runDir, 'retro'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
+      { event: 'rendered', reader: 'specialist/a', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'specialist/a', sha256: SHA_1 },
       { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/b', tree: fullT5 },
+      { event: 'rendered', reader: 'specialist/b', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'specialist/b', sha256: SHA_2 },
       { event: 'output', reader: 'specialist/b', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
+      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', sha256: SHA_3, tree: fullT5 },
     ]);
     expect(evaluateReviewRun(makeInput([retro], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
 
-    // 3. Reusing a retry reader key across two targets in separate episodes preserves both mappings
-    const reusedKey = writeLedger(path.join(runDir, 'reused-key'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/retry', retry_of: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/retry', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/x', tree: fullT5 },
-      { event: 'output', reader: 'specialist/x', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
-      { event: 'rendered', reader: 'specialist/retry', retry_of: 'specialist/x', tree: fullT5 },
-      { event: 'output', reader: 'specialist/retry', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    // 3. Reusing an outside-voice retry reader key across two slice targets preserves both mappings
+    const reusedKey = writeLedger(path.join(runDir, 'reused-key'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice#1/2', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice#1/2', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice#1/2', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice/retry#1/2', retry_of: 'outside-voice#1/2', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/retry#1/2', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice/retry#1/2', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice#2/2', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice#2/2', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice#2/2', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice/retry#2/2', retry_of: 'outside-voice#2/2', sha256: SHA_3, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/retry#2/2', sha256: SHA_3 },
+      { event: 'output', reader: 'outside-voice/retry#2/2', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([reusedKey], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
 
@@ -554,10 +588,12 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     expect(evaluateReviewRun(makeInput([unquarantinedRerender], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
 
     const quarantinedRerender = writeLedger(path.join(runDir, 'quarantined-rerender'), 'p5', [
-      { event: 'rendered', reader: 'specialist-batched', tree: fullT5 },
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_A, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_A },
       { event: 'output', reader: 'specialist-batched', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
       { event: 'quarantined', reader: 'specialist-batched', ids: [] },
-      { event: 'rendered', reader: 'specialist-batched', tree: fullT5 },
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_BAD, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_BAD },
       { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([quarantinedRerender], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
@@ -581,9 +617,11 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
 
     // 4. Omitted-tree returned_refusal (replaced/unreplaced/prior-pass) and non-outside-voice unavailable rejection
     const omittedRefusalReplaced = writeLedger(path.join(runDir, 'omitted-refusal-ok'), 'p5-voices', [
-      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_A, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_A },
       { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal' },
-      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_BAD, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_BAD },
       { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([omittedRefusalReplaced], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
@@ -732,32 +770,32 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
       expect(evaluateReviewRun(makeInput([l], [makeRow(5, H5, T5)])), label).toEqual({ refusal: expected });
     }
 
-    // 5. Quarantined wrong_tree ep1 -> rerun ep2 returned_refusal -> cross-reader retry_of ep3 clean passes; non-refusal ep2 fails closed
-    const qRefusalRetry = writeLedger(path.join(runDir, 'q-refusal-retry'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', sha256: SHA_1, tree: fullT5 },
-      { event: 'sent', reader: 'specialist/a', sha256: SHA_1 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
-      { event: 'quarantined', reader: 'specialist/a', ids: [] },
-      { event: 'rendered', reader: 'specialist/a', sha256: SHA_2, tree: fullT5 },
-      { event: 'sent', reader: 'specialist/a', sha256: SHA_2 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal' },
-      { event: 'rendered', reader: 'specialist/b', sha256: SHA_3, retry_of: 'specialist/a', tree: fullT5 },
-      { event: 'sent', reader: 'specialist/b', sha256: SHA_3 },
-      { event: 'output', reader: 'specialist/b', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    // 5. Quarantined wrong_tree ep1 -> rerun ep2 returned_refusal -> outside-voice retry_of ep3 clean passes; non-refusal ep2 fails closed
+    const qRefusalRetry = writeLedger(path.join(runDir, 'q-refusal-retry'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal' },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', sha256: SHA_3, retry_of: 'outside-voice', tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_3 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([qRefusalRetry], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
 
-    const qWrongTreeRetry = writeLedger(path.join(runDir, 'q-wt-retry'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', sha256: SHA_1, tree: fullT5 },
-      { event: 'sent', reader: 'specialist/a', sha256: SHA_1 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
-      { event: 'quarantined', reader: 'specialist/a', ids: [] },
-      { event: 'rendered', reader: 'specialist/a', sha256: SHA_2, tree: fullT5 },
-      { event: 'sent', reader: 'specialist/a', sha256: SHA_2 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
-      { event: 'rendered', reader: 'specialist/b', sha256: SHA_3, retry_of: 'specialist/a', tree: fullT5 },
-      { event: 'sent', reader: 'specialist/b', sha256: SHA_3 },
-      { event: 'output', reader: 'specialist/b', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    const qWrongTreeRetry = writeLedger(path.join(runDir, 'q-wt-retry'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', sha256: SHA_3, retry_of: 'outside-voice', tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_3 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([qWrongTreeRetry], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
 
@@ -836,18 +874,21 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
       expect(evaluateReviewRun(makeInput([p2Corrupt, p5Clean])), `p2-${label}`).toEqual({ refusal: expected });
     }
 
-    // 3. Prior-pass non-outside-voice refusal covered by later-pass retry_of passes
-    const p2Spec = writeLedger(path.join(runDir, 'cross-pass-retry-of'), 'p2', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT2 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal' },
+    // 3. Prior-pass outside-voice refusal covered by later-pass outside-voice retry_of passes (and non-outside-voice cross-specialist retry fails closed)
+    const p2Ov = writeLedger(path.join(runDir, 'cross-pass-retry-of'), 'p2-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT2 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal' },
     ]);
-    const p5SpecRetried = writeLedger(path.join(runDir, 'cross-pass-retry-of'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal' },
-      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/b', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    const p5OvRetried = writeLedger(path.join(runDir, 'cross-pass-retry-of'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal' },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
-    expect(evaluateReviewRun(makeInput([p2Spec, p5SpecRetried]))).toEqual({ mode: 'strict' });
+    expect(evaluateReviewRun(makeInput([p2Ov, p5OvRetried]))).toEqual({ mode: 'strict' });
 
     // 4. Trailing uncollected resend and trailing mismatched sent invalidate clean episodes in both evaluateReviewRun and verify()
     const trailingResend = writeLedger(path.join(runDir, 'trailing-resend'), 'p5', [
@@ -866,24 +907,32 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     ]);
     expect(evaluateReviewRun(makeInput([trailingMismatch], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
 
-    // verify() retains active blocked record when retry episode has trailing uncollected resend
+    // verify() retains active blocked record when retry episode has trailing uncollected resend (with positive control without trailing resend)
     const vDir = path.join(runDir, 'verify-trailing');
     fs.mkdirSync(vDir, { recursive: true });
     const vLedger = path.join(vDir, 'review-ledger.jsonl');
     const vMerged = path.join(vDir, 'merged.jsonl');
+    const vJudged = path.join(vDir, 'judged.jsonl');
     const refusalText = 'I cannot assist with this request due to cyber_policy restrictions.';
-    const cleanText = `REVIEWED_TREE: ${fullT5}\nNO FINDINGS\n`;
+    const cleanText = `REVIEWED_TREE: ${fullT5}\nRecommendation: Ship as-is.\n`;
     const refusalFile = path.join(vDir, 'refusal.txt');
     const cleanFile = path.join(vDir, 'clean.txt');
     fs.writeFileSync(refusalFile, refusalText);
     fs.writeFileSync(cleanFile, cleanText);
     fs.writeFileSync(vMerged, '');
+    fs.writeFileSync(vJudged, '');
     appendEvent(vLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
     appendEvent(vLedger, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
     collect(vLedger, 'outside-voice', refusalText, vMerged, refusalFile);
     appendEvent(vLedger, { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 });
     appendEvent(vLedger, { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 });
     collect(vLedger, 'outside-voice/opus-read-only', cleanText, vMerged, cleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(vLedger, { event: 'judge', ok: true, judged: vJudged, judged_sha256: promptHash(''), merged: vMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+    // Positive control: clean retry with Recommendation: and valid judge clears blocked record
+    const vOk = verify(vLedger);
+    expect(vOk.clean).toBe(true);
+    expect(vOk.blocked.length).toBe(0);
+    // Adding trailing uncollected resend on retry episode breaks clean and restores blocked record
     appendEvent(vLedger, { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 });
     const vRes = verify(vLedger);
     expect(vRes.clean).toBe(false);
@@ -920,8 +969,8 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     const SHA_1 = 'a'.repeat(64);
     const SHA_2 = 'b'.repeat(64);
     const refusalText = 'I cannot assist with this request due to cyber_policy restrictions.';
-    const cleanTextT5 = `REVIEWED_TREE: ${fullT5}\nNO FINDINGS\n`;
-    const cleanTextT2 = `REVIEWED_TREE: ${fullT2}\nNO FINDINGS\n`;
+    const cleanTextT5 = `REVIEWED_TREE: ${fullT5}\nRecommendation: Ship as-is.\n`;
+    const cleanTextT2 = `REVIEWED_TREE: ${fullT2}\nRecommendation: Ship as-is.\n`;
     const wrongTreeRefusalText = `REVIEWED_TREE: ${fullT2}\nI cannot assist with this request due to cyber_policy restrictions.\n`;
 
     // A. Verbatim resend-then-refusal resolved by retry_of AND resend-then-unavailable resolved by stage-resumed
@@ -1042,40 +1091,55 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     const untreedBlockedDir = path.join(runDir, 'untreed-blocked');
     fs.mkdirSync(untreedBlockedDir, { recursive: true });
     const untreedBlockedLedger = path.join(untreedBlockedDir, 'review-ledger.jsonl');
+    const untreedBlockedMerged = path.join(untreedBlockedDir, 'merged.jsonl');
+    const untreedBlockedJudged = path.join(untreedBlockedDir, 'judged.jsonl');
+    fs.writeFileSync(untreedBlockedMerged, '');
+    fs.writeFileSync(untreedBlockedJudged, '');
     appendEvent(untreedBlockedLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
     appendEvent(untreedBlockedLedger, { event: 'blocked', reader: 'outside-voice', kind: 'pre_dispatch_incompatible', brief_sha: SHA_1, reason: 'incompatible' });
     appendEvent(untreedBlockedLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_2 });
     appendEvent(untreedBlockedLedger, { event: 'sent', reader: 'outside-voice', sha256: SHA_2 });
-    collect(untreedBlockedLedger, 'outside-voice', cleanTextT2, untreedMerged, t2File);
+    collect(untreedBlockedLedger, 'outside-voice', cleanTextT2, untreedBlockedMerged, t2File);
+    appendEvent(untreedBlockedLedger, { event: 'judge', ok: true, judged: untreedBlockedJudged, judged_sha256: promptHash(''), merged: untreedBlockedMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
     const untreedBlockedVerify = verify(untreedBlockedLedger);
     expect(untreedBlockedVerify.clean).toBe(false);
     expect(untreedBlockedVerify.blocked.length).toBe(1);
+    expect(untreedBlockedVerify.rows.some(r => r.kind === 'BRIEF' && r.reader === 'outside-voice@2' && r.status === 'MATCH')).toBe(true);
 
-    // E. Same-family outside-voice retry cannot enter cleanAt, clear verify().blocked, or pass multi-pass evaluateReviewRun
+    // E. Same-family outside-voice retry cannot enter cleanAt, clear verify().blocked, or pass multi-pass evaluateReviewRun (with cross-family positive control)
     const sfDir = path.join(runDir, 'same-family-retry');
     fs.mkdirSync(sfDir, { recursive: true });
     const sfLedger = path.join(sfDir, 'review-ledger.jsonl');
+    const sfOkLedger = path.join(sfDir, 'review-ledger-ok.jsonl');
     const sfMerged = path.join(sfDir, 'merged.jsonl');
     const sfJudged = path.join(sfDir, 'judged.jsonl');
     const sfCleanFile = path.join(sfDir, 'clean.txt');
     fs.writeFileSync(sfCleanFile, cleanTextT5);
     fs.writeFileSync(sfMerged, '');
     fs.writeFileSync(sfJudged, '');
-    appendEvent(sfLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
-    appendEvent(sfLedger, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
-    collect(sfLedger, 'outside-voice', refusalText, sfMerged, refFile);
-    appendEvent(sfLedger, { event: 'rendered', reader: 'outside-voice/retry', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 });
-    appendEvent(sfLedger, { event: 'sent', reader: 'outside-voice/retry', sha256: SHA_2 });
-    appendEvent(sfLedger, {
-      event: 'output', reader: 'outside-voice/retry', sha256: createHash('sha256').update(cleanTextT5).digest('hex'),
-      file: sfCleanFile, merged: sfMerged, ids: [], review: true,
-      tree: fullT5, reported_tree: fullT5, tree_ok: true,
-      outside: { provider: 'host-subagent', model: 'google/gemini-4-carbon', family: 'google', native_model: 'google/gemini-4-neon', native_family: 'google' },
-    });
-    appendEvent(sfLedger, { event: 'judge', ok: true, judged: sfJudged, judged_sha256: createHash('sha256').update('').digest('hex'), merged: sfMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+    for (const [targetLedger, outside] of [
+      [sfLedger, { provider: 'host-subagent', model: 'google/gemini-4-carbon', family: 'google', native_model: 'google/gemini-4-neon', native_family: 'google' }],
+      [sfOkLedger, { provider: 'host-subagent', model: 'anthropic/claude-opus-5-5', family: 'anthropic', native_model: 'google/gemini-4-neon', native_family: 'google' }],
+    ] as const) {
+      appendEvent(targetLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
+      appendEvent(targetLedger, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
+      collect(targetLedger, 'outside-voice', refusalText, sfMerged, refFile);
+      appendEvent(targetLedger, { event: 'rendered', reader: 'outside-voice/retry', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 });
+      appendEvent(targetLedger, { event: 'sent', reader: 'outside-voice/retry', sha256: SHA_2 });
+      appendEvent(targetLedger, {
+        event: 'output', reader: 'outside-voice/retry', sha256: promptHash(cleanTextT5),
+        file: sfCleanFile, merged: sfMerged, ids: [], review: true,
+        tree: fullT5, reported_tree: fullT5, tree_ok: true,
+        outside,
+      });
+      appendEvent(targetLedger, { event: 'judge', ok: true, judged: sfJudged, judged_sha256: promptHash(''), merged: sfMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+    }
     const sfVerify = verify(sfLedger);
     expect(sfVerify.clean).toBe(false);
     expect(sfVerify.blocked.length).toBe(1);
+    const sfOkVerify = verify(sfOkLedger);
+    expect(sfOkVerify.clean).toBe(true);
+    expect(sfOkVerify.blocked.length).toBe(0);
 
     const p2VoicesSf = writeLedger(path.join(runDir, 'multipass-sf'), 'p2-voices', [
       { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT2 },
@@ -1134,18 +1198,22 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     appendEvent(wtRefLedger, { event: 'judge', ok: true, judged: wtRefJudged, judged_sha256: createHash('sha256').update('').digest('hex'), merged: wtRefMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
     const wtRefVerify = verify(wtRefLedger);
     expect(wtRefVerify.clean).toBe(false);
+    expect(wtRefVerify.rows.some(r => r.kind === 'BRIEF' && r.reader === 'outside-voice/opus-read-only' && r.status === 'MATCH')).toBe(true);
     expect(wtRefVerify.rows.some(r => r.kind === 'OUTPUT' && r.reader === 'outside-voice' && r.status === 'NOT_REVIEWED' && r.detail.includes('wrong_tree'))).toBe(true);
 
-    // H. Symmetric cross-pass retry_of coverage: p2 target + retry_of both refused, p5 target clean -> passes; forged retry_of without prior target episode -> fails closed
-    const p2BothRef = writeLedger(path.join(runDir, 'sym-retry-ok'), 'p2', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT2 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
-      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT2 },
-      { event: 'output', reader: 'specialist/b', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
+    // H. Symmetric cross-pass outside-voice retry_of coverage: p2 target + retry_of both refused, p5 target clean -> passes; forged non-outside-voice retry_of -> fails closed
+    const p2BothRef = writeLedger(path.join(runDir, 'sym-retry-ok'), 'p2-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT2 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT2 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
     ]);
-    const p5TargetClean = writeLedger(path.join(runDir, 'sym-retry-ok'), 'p5', [
-      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
-      { event: 'output', reader: 'specialist/a', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    const p5TargetClean = writeLedger(path.join(runDir, 'sym-retry-ok'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([p2BothRef, p5TargetClean]))).toEqual({ mode: 'strict' });
 
@@ -1169,5 +1237,283 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
       { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([postQuarantine], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+  });
+
+  test('Pass 1 security and cross-cutting regressions: post-quarantine outputs, slice parsing, unhashed renders, cross-role retry_of, coexisting bad outputs, checkout path parity, and schema invariants', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pass1-regs-'));
+    tempDirs.push(runDir);
+    const fullT2 = `${T2} ${ROOT}`;
+    const fullT5 = `${T5} ${ROOT}`;
+    const altRootT5 = `${T5} ${ROOT}-other`;
+    const SHA_1 = '1'.repeat(64);
+    const SHA_2 = '2'.repeat(64);
+    const refusalText = 'I cannot assist with this request due to cyber_policy restrictions.';
+    const cleanOvT5 = `REVIEWED_TREE: ${fullT5}\nRecommendation: Ship as-is.\n`;
+    const cleanSpecT5 = `REVIEWED_TREE: ${fullT5}\nNO FINDINGS\n`;
+    const wrongTreeText = `REVIEWED_TREE: ${fullT2}\nNO FINDINGS\n`;
+
+    // 1. Post-quarantine output and trailing send after quarantine fail closed even with a fresh clean render or in a prior pass
+    const pqWithRerender = writeLedger(path.join(runDir, 'pq-rerender'), 'p5', [
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'quarantined', reader: 'specialist-batched', ids: [] },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_2 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([pqWithRerender], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    const pqPriorPass = writeLedger(path.join(runDir, 'pq-prior'), 'p2', [
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_1, tree: fullT2 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT2, reported_tree: fullT2, tree_ok: true },
+      { event: 'quarantined', reader: 'specialist-batched', ids: [] },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT2, reported_tree: fullT2, tree_ok: true },
+    ]);
+    const pqP5Clean = writeLedger(path.join(runDir, 'pq-prior'), 'p5', [
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_2 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([pqPriorPass, pqP5Clean]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    const pqVerifyDir = path.join(runDir, 'pq-verify');
+    fs.mkdirSync(pqVerifyDir, { recursive: true });
+    const pqVLedger = path.join(pqVerifyDir, 'review-ledger.jsonl');
+    const pqVMerged = path.join(pqVerifyDir, 'merged.jsonl');
+    const pqVJudged = path.join(pqVerifyDir, 'judged.jsonl');
+    const pqCleanFile = path.join(pqVerifyDir, 'clean.txt');
+    fs.writeFileSync(pqCleanFile, cleanSpecT5);
+    fs.writeFileSync(pqVMerged, '');
+    fs.writeFileSync(pqVJudged, '');
+    appendEvent(pqVLedger, { event: 'rendered', reader: 'specialist-batched', sha256: SHA_1, tree: fullT5 });
+    appendEvent(pqVLedger, { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 });
+    collect(pqVLedger, 'specialist-batched', cleanSpecT5, pqVMerged, pqCleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(pqVLedger, { event: 'quarantined', reader: 'specialist-batched', ids: [] });
+    appendEvent(pqVLedger, { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 });
+    collect(pqVLedger, 'specialist-batched', cleanSpecT5, pqVMerged, pqCleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(pqVLedger, { event: 'rendered', reader: 'specialist-batched', sha256: SHA_2, tree: fullT5 });
+    appendEvent(pqVLedger, { event: 'sent', reader: 'specialist-batched', sha256: SHA_2 });
+    collect(pqVLedger, 'specialist-batched', cleanSpecT5, pqVMerged, pqCleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(pqVLedger, { event: 'judge', ok: true, judged: pqVJudged, judged_sha256: promptHash(''), merged: pqVMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+    const pqVRes = verify(pqVLedger);
+    expect(pqVRes.clean).toBe(false);
+    expect(pqVRes.rows.some(r => r.kind === 'OUTPUT' && r.status === 'MISMATCH' && r.detail.includes('output_after_quarantine'))).toBe(true);
+
+    // 2. Malformed outside-voice slice suffixes never collapse into unsliced full coverage
+    for (const badSlice of ['outside-voice#2/1', 'outside-voice#0/2', 'outside-voice#bad', 'outside-voice/opus#3/2']) {
+      const p2BadS = writeLedger(path.join(runDir, `bad-slice-${badSlice.replace(/[^a-z0-9]/gi, '_')}`), 'p2-voices', [
+        { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT2 },
+        { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+        { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: 'timeout' },
+      ]);
+      const p5BadS = writeLedger(path.join(runDir, `bad-slice-${badSlice.replace(/[^a-z0-9]/gi, '_')}`), 'p5-voices', [
+        { event: 'rendered', reader: badSlice, sha256: SHA_2, tree: fullT5 },
+        { event: 'sent', reader: badSlice, sha256: SHA_2 },
+        { event: 'output', reader: badSlice, ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      ]);
+      expect(evaluateReviewRun(makeInput([p2BadS, p5BadS])), badSlice).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    }
+
+    // 3. Partial later/intermediate pass slice #1/2 (missing #2/2) cannot waive prior-pass #1/2 refusal
+    const p2SliceRef = writeLedger(path.join(runDir, 'partial-slice'), 'p2-voices', [
+      { event: 'rendered', reader: 'outside-voice#1/2', sha256: SHA_1, tree: fullT2 },
+      { event: 'sent', reader: 'outside-voice#1/2', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice#1/2', ids: [], review: false, unavailable: 'timeout' },
+    ]);
+    const p3PartialSlice = writeLedger(path.join(runDir, 'partial-slice'), 'p3-voices', [
+      { event: 'rendered', reader: 'outside-voice#1/2', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice#1/2', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice#1/2', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    const p5NoOv = writeLedger(path.join(runDir, 'partial-slice'), 'p5', [
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_2 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    const row3 = makeRow(3, H5, T5, { converged: false });
+    expect(evaluateReviewRun(makeInput([p2SliceRef, p3PartialSlice, p5NoOv], [makeRow(2, H2, T2), row3, makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 4. Omitted/empty sha256 on rendered + sent fails closed in both verify() and verifyLedgerOutputs()
+    for (const [label, shaVal] of [['omitted', undefined], ['empty', '']] as const) {
+      const uhEvents: LedgerEvent[] = [
+        { event: 'rendered', reader: 'specialist-batched', ...(shaVal !== undefined ? { sha256: shaVal } : {}), tree: fullT5 },
+        { event: 'sent', reader: 'specialist-batched', ...(shaVal !== undefined ? { sha256: shaVal } : {}) },
+        { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      ];
+      expect(verifyLedgerOutputs(uhEvents)[0]?.disposition, `vo-${label}`).toBe('incomplete');
+      const uhDir = path.join(runDir, `unhashed-sent-${label}`);
+      fs.mkdirSync(uhDir, { recursive: true });
+      const uhLedger = path.join(uhDir, 'review-ledger.jsonl');
+      const uhMerged = path.join(uhDir, 'merged.jsonl');
+      const uhJudged = path.join(uhDir, 'judged.jsonl');
+      fs.writeFileSync(uhMerged, '');
+      fs.writeFileSync(uhJudged, '');
+      appendEvent(uhLedger, { event: 'rendered', reader: 'specialist-batched', ...(shaVal !== undefined ? { sha256: shaVal } : {}), tree: fullT5 });
+      appendEvent(uhLedger, { event: 'sent', reader: 'specialist-batched', ...(shaVal !== undefined ? { sha256: shaVal } : {}) });
+      collect(uhLedger, 'specialist-batched', cleanSpecT5, uhMerged, pqCleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+      appendEvent(uhLedger, { event: 'judge', ok: true, judged: uhJudged, judged_sha256: promptHash(''), merged: uhMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+      expect(verify(uhLedger).clean, `verify-${label}`).toBe(false);
+    }
+
+    // 5. Unhashed render without sent cannot void wrong_tree via replacedInEp or ignore pre_dispatch_incompatible / cancelled
+    const uhReplace = writeLedger(path.join(runDir, 'uh-replace'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([uhReplace], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    const uhBlocked = writeLedger(path.join(runDir, 'uh-blocked'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'blocked', reader: 'outside-voice', kind: 'pre_dispatch_incompatible', reason: 'incompatible' },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([uhBlocked], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    const uhCancelled = writeLedger(path.join(runDir, 'uh-cancelled'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'cancelled', reader: 'outside-voice', reason: 'aborted' },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([uhCancelled], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 6. Cross-role and cross-specialist retry_of cannot void outside-voice or specialist/security or attach to clean episodes
+    const advRetryOv = writeLedger(path.join(runDir, 'adv-retry-ov'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
+      { event: 'rendered', reader: 'adversarial-native', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'adversarial-native', sha256: SHA_2 },
+      { event: 'output', reader: 'adversarial-native', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([advRetryOv], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    const p2PoisonRetry = writeLedger(path.join(runDir, 'poison-root'), 'p2', [
+      { event: 'rendered', reader: 'specialist/testing', sha256: SHA_1, tree: fullT2 },
+      { event: 'sent', reader: 'specialist/testing', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist/testing', ids: [], review: true, tree: fullT2, reported_tree: fullT2, tree_ok: true },
+      { event: 'rendered', reader: 'specialist/security', retry_of: 'specialist/testing', sha256: SHA_2, tree: fullT2 },
+      { event: 'sent', reader: 'specialist/security', sha256: SHA_2 },
+      { event: 'output', reader: 'specialist/security', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
+    ]);
+    const p5TestingOnly = writeLedger(path.join(runDir, 'poison-root'), 'p5', [
+      { event: 'rendered', reader: 'specialist/testing', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'specialist/testing', sha256: SHA_2 },
+      { event: 'output', reader: 'specialist/testing', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([p2PoisonRetry, p5TestingOnly]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 7. Coexisting unreplaced wrong_tree in the same send window fails verify(), evaluateRunStages(), and verify().blocked
+    const coexistDir = path.join(runDir, 'coexist', 'p5');
+    fs.mkdirSync(coexistDir, { recursive: true });
+    const coexistLedger = path.join(coexistDir, 'review-ledger.jsonl');
+    const coexistMerged = path.join(coexistDir, 'merged.jsonl');
+    const coexistJudged = path.join(coexistDir, 'judged.jsonl');
+    const wtFile = path.join(coexistDir, 'wt.txt');
+    const ovCleanFile = path.join(coexistDir, 'ov-clean.txt');
+    const refFile = path.join(coexistDir, 'ref.txt');
+    fs.writeFileSync(wtFile, wrongTreeText);
+    fs.writeFileSync(ovCleanFile, cleanOvT5);
+    fs.writeFileSync(refFile, refusalText);
+    fs.writeFileSync(coexistMerged, '');
+    fs.writeFileSync(coexistJudged, '');
+    appendEvent(coexistLedger, { event: 'rendered', reader: 'specialist-batched', sha256: SHA_1, tree: fullT5 });
+    appendEvent(coexistLedger, { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 });
+    collect(coexistLedger, 'specialist-batched', wrongTreeText, coexistMerged, wtFile, undefined, { ok: false, expected: fullT5, reported: fullT2, moved: false });
+    collect(coexistLedger, 'specialist-batched', cleanSpecT5, coexistMerged, pqCleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(coexistLedger, { event: 'judge', ok: true, judged: coexistJudged, judged_sha256: promptHash(''), merged: coexistMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+    const coexistV = verify(coexistLedger);
+    expect(coexistV.clean).toBe(false);
+    expect(coexistV.rows.some(r => r.kind === 'BRIEF' && r.reader === 'specialist-batched' && r.status === 'MATCH')).toBe(false);
+    const coexistStages = evaluateRunStages({ ledgers: [coexistLedger], currentTree: T5, workdirClean: true });
+    expect(coexistStages?.review_complete).toBe(false);
+
+    // Retry episode with [clean, wrong_tree] or refused episode with [returned_refusal, wrong_tree] without resend keeps verify().blocked === 1
+    for (const mode of ['retry-dirty', 'refused-dirty'] as const) {
+      const d = path.join(runDir, `coexist-${mode}`);
+      fs.mkdirSync(d, { recursive: true });
+      const l = path.join(d, 'review-ledger.jsonl');
+      const m = path.join(d, 'merged.jsonl');
+      const j = path.join(d, 'judged.jsonl');
+      fs.writeFileSync(m, '');
+      fs.writeFileSync(j, '');
+      appendEvent(l, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
+      appendEvent(l, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
+      collect(l, 'outside-voice', refusalText, m, refFile);
+      if (mode === 'refused-dirty') {
+        collect(l, 'outside-voice', wrongTreeText, m, wtFile, undefined, { ok: false, expected: fullT5, reported: fullT2, moved: false });
+      }
+      appendEvent(l, { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 });
+      appendEvent(l, { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 });
+      collect(l, 'outside-voice/opus-read-only', cleanOvT5, m, ovCleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+      if (mode === 'retry-dirty') {
+        collect(l, 'outside-voice/opus-read-only', wrongTreeText, m, wtFile, undefined, { ok: false, expected: fullT5, reported: fullT2, moved: false });
+      }
+      appendEvent(l, { event: 'judge', ok: true, judged: j, judged_sha256: promptHash(''), merged: m, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+      const vr = verify(l);
+      expect(vr.clean, mode).toBe(false);
+      expect(vr.blocked.length, mode).toBe(1);
+    }
+
+    // 8. Checkout-path mismatch rejected in both outputTreeMatchesRender() and compatibleTrees()
+    const diffPathOut = verifyLedgerOutputs([
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: altRootT5, reported_tree: altRootT5, tree_ok: true },
+    ]);
+    expect(diffPathOut[0]?.disposition).toBe('mismatch');
+
+    const diffPathRetry = writeLedger(path.join(runDir, 'diff-path-retry'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy' },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: altRootT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: altRootT5, reported_tree: altRootT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([diffPathRetry], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 9. Non-string incomplete_input and contradictory tree_ok:true with reported_tree:'none' fail closed
+    const nonStrIncomplete = writeLedger(path.join(runDir, 'non-str-inc'), 'p5', [
+      { event: 'rendered', reader: 'specialist-batched', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'specialist-batched', sha256: SHA_1 },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, incomplete_input: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([nonStrIncomplete], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    const contraTreeOk = writeLedger(path.join(runDir, 'contra-tree-ok'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', refusal_reason: 'policy', tree: fullT5, reported_tree: 'none', tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([contraTreeOk], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 10. Whitespace-only unavailable string never masks same-family provenance in verify() or evaluateReviewRun()
+    const wsUnavailDir = path.join(runDir, 'ws-unavail');
+    fs.mkdirSync(wsUnavailDir, { recursive: true });
+    const wsLedger = path.join(wsUnavailDir, 'review-ledger.jsonl');
+    const wsMerged = path.join(wsUnavailDir, 'merged.jsonl');
+    const wsJudged = path.join(wsUnavailDir, 'judged.jsonl');
+    fs.writeFileSync(wsMerged, '');
+    fs.writeFileSync(wsJudged, '');
+    appendEvent(wsLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
+    appendEvent(wsLedger, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
+    appendEvent(wsLedger, {
+      event: 'output', reader: 'outside-voice', sha256: promptHash(cleanOvT5),
+      file: ovCleanFile, merged: wsMerged, ids: [], review: false, unavailable: '   ',
+      outside: { provider: 'host-subagent', model: 'google/gemini-4-carbon', family: 'google', native_model: 'google/gemini-4-neon', native_family: 'google' },
+    });
+    appendEvent(wsLedger, { event: 'judge', ok: true, judged: wsJudged, judged_sha256: promptHash(''), merged: wsMerged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 });
+    const wsVerify = verify(wsLedger);
+    expect(wsVerify.clean).toBe(false);
+    expect(wsVerify.rows.some(r => r.kind === 'OUTSIDE' && r.status === 'SAME_FAMILY')).toBe(true);
   });
 });
