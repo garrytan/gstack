@@ -30,7 +30,7 @@ export interface ChangelogEntry { version: string; date: string; changes: Change
 export interface FragmentSource { pr: number | null; files: string[]; changes: Change[]; file?: string; error?: string }
 /** The commit that added a version's heading: its pull request (null for a release commit), its files, and the fragments it folded in path order. */
 export interface VersionSource { pr: number | null; files: string[]; fragments: FragmentSource[] }
-export interface NotesSources { versions: Record<string, VersionSource> }
+export interface NotesSources { versions: Record<string, VersionSource>; error?: string }
 export interface NotesInput { repo: string; name?: string; version: string; date: string; prevVersion: string | null; prevTag: string | null; entries: ChangelogEntry[]; hotfix: boolean; first?: boolean; exception?: Exception | null; sources?: NotesSources }
 
 const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -141,7 +141,7 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
   if (!from) return out;
   const range = ['--first-parent', '--diff-merges=first-parent', '--no-renames', from + '..' + to];
   const log = git(['log', '--format=%x00%H%x09%s', '--name-status', ...range]);
-  if (!log.ok) return out;
+  if (!log.ok) return { versions: {}, error: 'git log --name-status failed' };
   const commits = new Map<string, { pr: number | null; stamp: boolean; files: string[]; folded: string[] }>();
   for (const block of log.out.split('\0').filter(b => b.trim())) {
     const [head, ...rest] = block.split('\n');
@@ -152,10 +152,16 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
   }
   const fragment = (fold: string, file: string): FragmentSource => {
     const added = git(['log', '-1', '--no-patch', '--first-parent', '--diff-merges=first-parent', '--diff-filter=A', '--format=%H%x09%s', fold + '^', '--', file]);
-    const [sha, subject = ''] = added.ok ? added.out.split('\t') : [];
+    if (!added.ok) {
+      return { pr: null, files: [], changes: [], file, error: 'git log --diff-filter=A for ' + file + ' failed' };
+    }
+    const [sha, subject = ''] = added.out.split('\t');
     const pr = sha ? prOf(subject) : null;
     const filesRes = sha ? git(['show', '--diff-merges=first-parent', '--no-renames', '--format=', '--name-only', sha]) : null;
-    const files = filesRes?.ok ? filesRes.out.split('\n').filter(Boolean) : [];
+    if (filesRes && !filesRes.ok) {
+      return { pr, files: [], changes: [], file, error: 'git show --name-only ' + sha + ' failed' };
+    }
+    const files = filesRes ? filesRes.out.split('\n').filter(Boolean) : [];
     const shown = git(['show', fold + '^:' + file]);
     if (!shown.ok) {
       return { pr, files, changes: [], file, error: 'git show ' + fold + '^:' + file + ' failed' };
@@ -167,7 +173,8 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
     return { pr, files, changes: changesIn(parsed.body.split('\n')), file };
   };
   const headings = git(['log', '--format=%x00%H', '-p', '--unified=0', ...range, '--', 'CHANGELOG.md']);
-  if (headings.ok) for (const block of headings.out.split('\0').filter(b => b.trim())) {
+  if (!headings.ok) return { versions: {}, error: 'git log -p CHANGELOG.md failed' };
+  for (const block of headings.out.split('\0').filter(b => b.trim())) {
     const sha = block.slice(0, 40);
     const c = commits.get(sha);
     if (!c) continue;
@@ -197,6 +204,7 @@ export function releaseNotes(n: NotesInput): Notes {
     .sort((a, b) => compareVersions(b.version, a.version));
   if (!span.length) return { ok: false, why: 'CHANGELOG.md at the release has no entry for v' + n.version + (n.prevVersion ? ' or any version since v' + n.prevVersion : '') };
   if (compareVersions(span[0]!.version, n.version) !== 0) return { ok: false, why: 'CHANGELOG.md at the release has no entry for v' + n.version + ', only for the older v' + span[0]!.version + '; write the entry before cutting the release' };
+  if (n.sources?.error) return { ok: false, why: 'cannot read changelog sources: ' + n.sources.error };
   const grouped: Record<Group, string[]> = { new: [], fix: [], maintainers: [] };
   const empty: string[] = [];
   const malformed: string[] = [];

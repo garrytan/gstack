@@ -749,6 +749,28 @@ describe.skipIf(process.platform === 'win32')(
       expect(fs.existsSync(path.join(projGstackRepo, 'precious.txt'))).toBe(true);
     }, 30_000);
 
+    test('failing find refuses with exit 2 in _check_project_keep when cwd is inside git-clone installRoot with .gstack/', () => {
+      git(['init', '-q'], installRoot);
+      const inInstallGstack = path.join(installRoot, '.gstack', 'nested-note.txt');
+      writeFile(inInstallGstack, 'keep me\n');
+
+      const findShimDir = path.join(outerTmp, 'find-shim-in-install');
+      fs.mkdirSync(findShimDir, { recursive: true });
+      const findShim = path.join(findShimDir, 'find');
+      fs.writeFileSync(findShim, '#!/usr/bin/env bash\nexit 1\n');
+      fs.chmodSync(findShim, 0o755);
+
+      const r = runUninstall(['--force'], {
+        cwd: installRoot,
+        env: { PATH: findShimDir + ':' + (process.env.PATH ?? ''), GSTACK_DIR: installRoot },
+      });
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stderr).toContain('find could not scan');
+      expect(r.stderr).toContain('.gstack/');
+      expect(fs.existsSync(inInstallGstack)).toBe(true);
+      expect(fs.readFileSync(inInstallGstack, 'utf-8')).toBe('keep me\n');
+    }, 30_000);
+
     test('copy-mode Claude skill hardlink to installRoot survives via -ef guard without sibling personal files', () => {
       const copySkill = path.join(sandboxHome, '.claude', 'skills', 'qa');
       fs.rmSync(copySkill, { recursive: true, force: true });

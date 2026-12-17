@@ -2087,6 +2087,28 @@ describe('release-cut: notes', () => {
       expect(showFailNotes.why).toContain('changelog.d/b-good.md');
       expect(showFailNotes.why).toContain('git show');
     }
+
+    // Enclosing changeSources git log / headings / diff-filter=A / show --name-only failures must fail closed.
+    for (const [label, brokenGit, expectedNeedle] of [
+      ['git log --name-status failure', ((args: string[]) => (args[0] === 'log' && args.includes('--name-status') ? { ok: false, out: 'fatal: missing object' } : f.git(args))) as Git, 'git log --name-status failed'],
+      ['git log -p CHANGELOG.md failure', ((args: string[]) => (args[0] === 'log' && args.includes('CHANGELOG.md') ? { ok: false, out: 'fatal: promisor failed' } : f.git(args))) as Git, 'git log -p CHANGELOG.md failed'],
+      ['git log --diff-filter=A failure', ((args: string[]) => (args[0] === 'log' && args.includes('--diff-filter=A') ? { ok: false, out: 'fatal: shallow' } : f.git(args))) as Git, 'diff-filter=A'],
+      ['git show --name-only failure', ((args: string[]) => (args[0] === 'show' && args.includes('--name-only') ? { ok: false, out: 'fatal: bad tree' } : f.git(args))) as Git, '--name-only'],
+    ] as const) {
+      const s = changeSources(brokenGit, prevSha, 'origin/main');
+      const r = releaseNotes({
+        repo: 'o/r',
+        version: '1.0.4',
+        date: '2026-12-16',
+        prevVersion: '1.0.3',
+        prevTag: 'v1.0.3',
+        entries: changelogEntries(fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8')),
+        hotfix: false,
+        sources: s,
+      });
+      expect(r.ok, label).toBe(false);
+      if (!r.ok) expect(r.why, label).toContain(expectedNeedle);
+    }
   });
 });
 

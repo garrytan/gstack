@@ -395,7 +395,14 @@ describe('gstack-release-stamp open', () => {
         '|---|---|',
         '| a | b |',
         '',
-        '- Added support for **these options:**',
+        '<details>',
+        '<!-- note with ` unpaired backtick -->',
+        '</details>',
+        '<details><summary>Fix `tick</summary>body</details>',
+        '<!-- one --> <!-- two',
+        'still hidden inside chained comment',
+        '-->',
+        '- Added support for **these options: **',
         '',
         '```sh',
         'foo --bar',
@@ -403,6 +410,8 @@ describe('gstack-release-stamp open', () => {
         '',
         '- Fixed crash (**TRACK-1234**).',
         '- Fixed leak *(TRACK-5678)*.',
+        '- Fixed race _(TRACK-9012)_.',
+        '- Preserve `*(TRACK-1111)*` and `Helper (TRACK-2222)` in code spans.',
         '',
       ].join('\n'),
     });
@@ -431,7 +440,14 @@ describe('gstack-release-stamp open', () => {
       '- Added support for these options',
       '- Fixed crash.',
       '- Fixed leak.',
+      '- Fixed race.',
+      '- Preserve `*(TRACK-1111)*` and `Helper (TRACK-2222)` in code spans.',
     ]);
+    // Direct stripInternalIssueCodes boundary checks (**, ***, _, __, code spans).
+    expect(releaseNoteLead('**(TRACK-123)**')).toBe('');
+    expect(releaseNoteLead('***(TRACK-123)***')).toBe('');
+    expect(releaseNoteLead('_(TRACK-123)_')).toBe('');
+    expect(releaseNoteLead('__(TRACK-123)__')).toBe('');
   }, 15_000);
 
   test('openRelease fails closed before pushing when a fragment yields an empty or half-formed bullet', () => {
@@ -445,6 +461,7 @@ describe('gstack-release-stamp open', () => {
       ['unclosed bold in bullet', '- **Unclosed bold title\n'],
       ['bolded internal-code-only bullet', '- (**TRACK-1234**)\n'],
       ['bare bold label with code-span asterisk', '- **Run `foo * bar`:**\n\n```sh\necho 1\n```\n'],
+      ['bare bold label colon outside ** before fence', '- **Scoped CI path filters**:\n\n```sh\necho 1\n```\n'],
     ] as const) {
       const badRepo = landed({ 'bad.md': body });
       badRepo.git('config', 'diff.noprefix', 'true');
@@ -509,6 +526,17 @@ describe('gstack-release-stamp open', () => {
         'First real fix.',
         'Second real fix.',
       ]);
+    }
+
+    // parseFragment rejects unclosed code fences, HTML comments, and <details> blocks at EOF.
+    for (const [label, text, needle] of [
+      ['unclosed fence', '- Valid bullet.\n```sh\necho 1\n', 'unclosed code fence'],
+      ['unclosed comment', '- Valid bullet.\n<!-- hidden\n', 'unclosed HTML comment'],
+      ['unclosed details', '- Valid bullet.\n<details>\nhidden\n', 'unclosed <details>'],
+    ] as const) {
+      const parsed = parseFragment('changelog.d/unclosed.md', text);
+      expect('code' in parsed, label).toBe(true);
+      if ('code' in parsed) expect(parsed.message, label).toContain(needle);
     }
   }, 60_000);
 });

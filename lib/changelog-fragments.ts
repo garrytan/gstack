@@ -58,6 +58,11 @@ export function parseFragment(rel: string, text: string): Fragment | FragmentErr
   if (!lines.length) return bad('the fragment has no entry text');
   const heading = lines.find(l => /^##\s/.test(l) && headingVersion(l));
   if (heading) return bad(`a fragment carries no release heading (the merge step writes it), found ${JSON.stringify(heading.trim())}`);
+  const block: BlockState = { fence: null, inHtmlComment: false, detailsDepth: 0 };
+  for (const line of lines) advanceBlockState(line.trimEnd(), block);
+  if (block.fence !== null) return bad(`unclosed code fence (${block.fence}) at end of fragment`);
+  if (block.inHtmlComment) return bad('unclosed HTML comment (<!--) at end of fragment');
+  if (block.detailsDepth > 0) return bad('unclosed <details> block at end of fragment');
   return { path: rel, body: lines.join('\n'), bump, ...(important ? { important } : {}) };
 }
 
@@ -142,28 +147,82 @@ export function isFenceClose(line: string, openFence: string): boolean {
   return !!close && close[0] === openFence[0] && close.length >= openFence.length;
 }
 
-/** Return a copy of `line` with inline code spans blanked out so HTML tag scanning ignores code. */
-function stripInlineCodeSpans(line: string): string {
-  let out = '';
-  let openTicks = 0;
-  for (let i = 0; i < line.length; ) {
-    const step = stepCodeSpan(line, i, openTicks);
-    if (step) {
-      openTicks = step.openTicks;
-      out += ' '.repeat(step.next - i);
-      i = step.next;
-      continue;
+/**
+ * CommonMark §6.1 backtick code-span matcher: given `text[i] === '`'`, return the index right
+ * after the matching closing backtick run of identical length, or null when unpaired (literal text).
+ */
+function findCodeSpanEnd(text: string, i: number): number | null {
+  let j = i;
+  while (j < text.length && text[j] === '`') j++;
+  const run = j - i;
+  if (run === 0) return null;
+  for (let p = j; p < text.length; ) {
+    if (text[p] === '`') {
+      let q = p;
+      while (q < text.length && text[q] === '`') q++;
+      if (q - p === run) return q;
+      p = q;
+    } else {
+      p++;
     }
-    out += openTicks === 0 ? line[i]! : ' ';
-    i++;
   }
-  return out;
+  return null;
 }
 
 interface BlockState {
   fence: string | null;
   inHtmlComment: boolean;
   detailsDepth: number;
+}
+
+/**
+ * Scan one line left-to-right for HTML comments and `<details>` / `</details>` tags.
+ * Checks comments before inline code spans, requires paired CommonMark backtick runs so unpaired
+ * backticks stay literal, and scans comment tails even when `detailsDepth === 0`.
+ */
+function scanHtmlBlockLine(line: string, state: BlockState): void {
+  for (let i = 0; i < line.length; ) {
+    if (state.inHtmlComment) {
+      const end = line.indexOf('-->', i);
+      if (end === -1) return;
+      state.inHtmlComment = false;
+      i = end + 3;
+      continue;
+    }
+    if (line.startsWith('<!--', i)) {
+      state.inHtmlComment = true;
+      i += 4;
+      continue;
+    }
+    if (line[i] === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (line[i] === '`') {
+      const closeEnd = findCodeSpanEnd(line, i);
+      if (closeEnd !== null) {
+        i = closeEnd;
+        continue;
+      }
+      while (i < line.length && line[i] === '`') i++;
+      continue;
+    }
+    if (line[i] === '<') {
+      const rest = line.slice(i);
+      if (/^<details(?:[ \t>]|$)/i.test(rest)) {
+        state.detailsDepth++;
+        i += 8;
+        continue;
+      }
+      const closeMatch = /^<\/details\s*>/i.exec(rest);
+      if (closeMatch) {
+        state.detailsDepth = Math.max(0, state.detailsDepth - 1);
+        i += closeMatch[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
 }
 
 /**
@@ -176,18 +235,7 @@ function advanceBlockState(line: string, state: BlockState): boolean {
     return true;
   }
   if (state.inHtmlComment) {
-    const end = line.indexOf('-->');
-    if (end !== -1) {
-      state.inHtmlComment = false;
-      if (state.detailsDepth > 0) {
-        const tail = stripInlineCodeSpans(line.slice(end + 3)).replace(/<!--[\s\S]*?-->/g, '');
-        const commentStart = tail.indexOf('<!--');
-        if (commentStart !== -1) state.inHtmlComment = true;
-        const active = commentStart === -1 ? tail : tail.slice(0, commentStart);
-        state.detailsDepth += active.match(/<details(?:[ \t>]|$)/gi)?.length ?? 0;
-        state.detailsDepth = Math.max(0, state.detailsDepth - (active.match(/<\/details\s*>/gi)?.length ?? 0));
-      }
-    }
+    scanHtmlBlockLine(line, state);
     return true;
   }
   const openFence = matchFenceOpen(line);
@@ -195,27 +243,8 @@ function advanceBlockState(line: string, state: BlockState): boolean {
     state.fence = openFence;
     return true;
   }
-  if (state.detailsDepth > 0) {
-    const stripped = stripInlineCodeSpans(line).replace(/<!--[\s\S]*?-->/g, '');
-    const commentStart = stripped.indexOf('<!--');
-    if (commentStart !== -1) state.inHtmlComment = true;
-    const active = commentStart === -1 ? stripped : stripped.slice(0, commentStart);
-    state.detailsDepth += active.match(/<details(?:[ \t>]|$)/gi)?.length ?? 0;
-    state.detailsDepth = Math.max(0, state.detailsDepth - (active.match(/<\/details\s*>/gi)?.length ?? 0));
-    return true;
-  }
-  if (/^[ \t]{0,3}<!--/.test(line)) {
-    if (!line.includes('-->')) state.inHtmlComment = true;
-    return true;
-  }
-  if (/^[ \t]{0,3}<details(?:[ \t>]|$)/i.test(line)) {
-    const stripped = stripInlineCodeSpans(line).replace(/<!--[\s\S]*?-->/g, '');
-    const commentStart = stripped.indexOf('<!--');
-    if (commentStart !== -1) state.inHtmlComment = true;
-    const active = commentStart === -1 ? stripped : stripped.slice(0, commentStart);
-    const opened = active.match(/<details(?:[ \t>]|$)/gi)?.length ?? 1;
-    const closed = active.match(/<\/details\s*>/gi)?.length ?? 0;
-    state.detailsDepth = Math.max(0, opened - closed);
+  if (state.detailsDepth > 0 || /^[ \t]{0,3}(?:<!--|<details(?:[ \t>]|$))/i.test(line)) {
+    scanHtmlBlockLine(line, state);
     return true;
   }
   return false;
@@ -358,9 +387,11 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
     if (t.kind === 'bullet' && endsColon && next && next.heading === t.heading && next.kind === 'block') {
       const trimmed = t.text.trim();
       const bold = leadingBoldSpan(trimmed);
-      const isBareBoldLabel = bold !== null && trimmed === `**${bold}**` && /:$/.test(bold.trim());
+      const isBareBoldLabel =
+        bold !== null &&
+        ((trimmed === `**${bold}**` && /:$/.test(bold.trim())) || trimmed.replace(/:+$/, '').trim() === `**${bold}**`);
       if (!isBareBoldLabel) {
-        const normalized = trimmed.replace(/:+$/, '').replace(/:+(\*\*)$/, '$1').replace(/:+$/, '').trim();
+        const normalized = trimmed.replace(/:+$/, '').replace(/:+\s*(\*\*)$/, '$1').replace(/:+$/, '').trim();
         out.push({ text: normalized, heading: t.heading });
         continue;
       }
@@ -465,13 +496,48 @@ function hasUnclosedCodeSpan(text: string): boolean {
   return openTicks !== 0;
 }
 
-/** Strip internal issue-tracker parentheticals (plain or italic-wrapped) while keeping CVE- and GHSA- advisories. */
+const ISSUE_CODE_TOKEN = '(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\\d+';
+const ISSUE_CODE_GROUP = `\\(${ISSUE_CODE_TOKEN}(?:(?:,\\s*|\\s+and\\s+)${ISSUE_CODE_TOKEN})*\\)`;
+const ISSUE_CODE_PATTERNS = [
+  new RegExp(`\\s*(?<!\\*)\\*\\*\\*${ISSUE_CODE_GROUP}\\*\\*\\*(?!\\*)`, 'g'),
+  new RegExp(`\\s*(?<!\\*)\\*\\*${ISSUE_CODE_GROUP}\\*\\*(?!\\*)`, 'g'),
+  new RegExp(`\\s*(?<!\\*)\\*${ISSUE_CODE_GROUP}\\*(?!\\*)`, 'g'),
+  new RegExp(`\\s*(?<!_)__${ISSUE_CODE_GROUP}__(?!_)`, 'g'),
+  new RegExp(`\\s*(?<!_)_${ISSUE_CODE_GROUP}_(?!_)`, 'g'),
+  new RegExp(`\\s*${ISSUE_CODE_GROUP}`, 'g'),
+];
+
+function stripIssueCodesFromProse(segment: string): string {
+  let out = segment;
+  for (const re of ISSUE_CODE_PATTERNS) out = out.replace(re, '');
+  return out;
+}
+
+/** Strip internal issue-tracker parentheticals outside inline code spans while keeping CVE- and GHSA- advisories. */
 export function stripInternalIssueCodes(text: string): string {
-  const code = '(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\\d+';
-  const group = `\\(${code}(?:(?:,\\s*|\\s+and\\s+)${code})*\\)`;
-  return text
-    .replace(new RegExp(`\\s*\\*${group}\\*`, 'g'), '')
-    .replace(new RegExp(`\\s*${group}`, 'g'), '');
+  let out = '';
+  let proseStart = 0;
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === '`') {
+      const closeEnd = findCodeSpanEnd(text, i);
+      if (closeEnd !== null) {
+        if (i > proseStart) out += stripIssueCodesFromProse(text.slice(proseStart, i));
+        out += text.slice(i, closeEnd);
+        i = closeEnd;
+        proseStart = i;
+        continue;
+      }
+      while (i < text.length && text[i] === '`') i++;
+      continue;
+    }
+    i++;
+  }
+  if (proseStart < text.length) out += stripIssueCodesFromProse(text.slice(proseStart));
+  return out;
 }
 
 /** First sentence of prose, ignoring sentence punctuation inside inline code spans and open bold spans. */
