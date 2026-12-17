@@ -97,14 +97,17 @@ function classifyPrEvalSuites(
   const evalsPrSuites = new Set<string>();
   const nonOrdinarySuites = new Set<string>();
   const failedWorkflowSuites = new Set<string>();
+  const cancelledWorkflowSuites = new Set<string>();
   for (const w of workflowRuns) {
     const suite = String(w.check_suite_id ?? '');
     if (!suite) continue;
     const isPrEvals = EVALS_WORKFLOW_PATH_RE.test(String(w.path ?? '')) && String(w.event ?? '') === 'pull_request';
     if (isPrEvals) {
       evalsPrSuites.add(suite);
-      if (w.status === 'completed' && !PASSING_CONCLUSIONS.has(String(w.conclusion ?? ''))) {
-        failedWorkflowSuites.add(suite);
+      if (w.status === 'completed') {
+        const conc = String(w.conclusion ?? '');
+        if (conc === 'cancelled') cancelledWorkflowSuites.add(suite);
+        else if (!PASSING_CONCLUSIONS.has(conc)) failedWorkflowSuites.add(suite);
       }
     } else {
       nonOrdinarySuites.add(suite);
@@ -128,7 +131,10 @@ function classifyPrEvalSuites(
     if (hasNonSkippedPaidJob) continue;
     prNoPaidEvalsSuites.add(suite);
     const hasExplainingFailure = runs.some(
-      r => r.status === 'completed' && !PASSING_CONCLUSIONS.has(String(r.conclusion ?? '')),
+      r => !isLearningObserverCheck(String(r.name ?? ''))
+        && r.status === 'completed'
+        && !PASSING_CONCLUSIONS.has(String(r.conclusion ?? ''))
+        && String(r.conclusion ?? '') !== 'cancelled',
     );
     if (failedWorkflowSuites.has(suite) && !hasExplainingFailure) {
       unexplainedFailedEvalSuites.add(suite);
@@ -137,6 +143,7 @@ function classifyPrEvalSuites(
     const hasPrSummary = runs.some(r => String(r.name ?? '') === 'screen-summary' && !isSkipped(r));
     const buildImageRan = runs.some(r => String(r.name ?? '') === 'build-image' && !isSkipped(r));
     if (!hasPrSummary || !buildImageRan) continue;
+    if (cancelledWorkflowSuites.has(suite)) continue;
     if (failedWorkflowSuites.has(suite) && !hasExplainingFailure) continue;
     ordinaryPrEvalSuites.add(suite);
   }

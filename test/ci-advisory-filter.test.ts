@@ -838,7 +838,128 @@ describe('ci-advisory classification', () => {
     expect(unexplainedWithPassingImageAndPassingSummary.green).toBe(false);
     expect(unexplainedWithPassingImageAndPassingSummary.checks.some(c => c.name.includes('run 504, no jobs'))).toBe(true);
   });
+  // Value: protects=hasExplainingFailure from accepting Trunk learning observers or cancelled check runs as explaining a completed/failure evals.yml workflow, and verifies evaluateCheckSuites cross-event parity with ciAtHead; fails_when=a failed Trunk observer or cancelled screen-summary masks a completed/failure evals.yml run or evaluateCheckSuites lets pull_request supersede workflow_dispatch startup_failure; why_new=CUT-B2 Pass 5 specialist + red-team security findings; seam=ciAtHead -> partitionAdvisoryChecks and evaluateCheckSuites.
+  test('Trunk observers and cancelled runs never explain completed/failure evals.yml, and evaluateCheckSuites mirrors cross-event joblessRuns protection', async () => {
+    const { evaluateCheckSuites } = await import('../lib/merge-queue/check-suites');
+
+    for (const summaryCheck of [
+      mkRun(12, 'screen-summary', 'completed', 'success', 200),
+      mkRun(12, 'screen-summary', 'in_progress', null, 200),
+      mkRun(12, 'screen-summary', 'completed', 'skipped', 200),
+    ]) {
+      const trunkOnlyFail = ciAtHead(
+        mockCtx({
+          checkRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100),
+            mkRun(10, 'route', 'completed', 'success', 200),
+            mkRun(11, 'build-image', 'completed', 'success', 200),
+            summaryCheck,
+            mkRun(13, 'Trunk Dynamic CI (learning only, evals)', 'completed', 'failure', 200),
+          ],
+          workflowRuns: [mkWorkflowRun(505, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+        }),
+        SHA,
+      );
+      expect(trunkOnlyFail.green).toBe(false);
+    }
+
+    const cancelledSummaryOnFailedWf = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'success', 200),
+          mkRun(12, 'screen-summary', 'completed', 'cancelled', 200),
+        ],
+        workflowRuns: [mkWorkflowRun(506, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+      }),
+      SHA,
+    );
+    expect(cancelledSummaryOnFailedWf.green).toBe(false);
+
+    const csPrBlocked = evaluateCheckSuites(
+      {
+        totalCount: 2,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            id: 'CS_200',
+            status: 'COMPLETED',
+            conclusion: 'STARTUP_FAILURE',
+            createdAt: '2026-12-16T00:00:00Z',
+            workflowRun: { databaseId: 500, runNumber: 1, runAttempt: 1, event: 'workflow_dispatch', createdAt: '2026-12-16T00:00:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 0 },
+          },
+          {
+            id: 'CS_201',
+            status: 'COMPLETED',
+            conclusion: 'SUCCESS',
+            createdAt: '2026-12-16T00:01:00Z',
+            workflowRun: { databaseId: 501, runNumber: 2, runAttempt: 1, event: 'pull_request', createdAt: '2026-12-16T00:01:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 1 },
+          },
+        ],
+      },
+      [{ id: '11', name: 'build-image', isRequired: false, status: 'COMPLETED', conclusion: 'SUCCESS', link: 'https://example/11', completedAt: '2026-12-16T00:02:00Z', checkSuite: { id: 'CS_201' } }],
+    );
+    expect(csPrBlocked.kind).toBe('failed');
+
+    const csUnknownEvent = evaluateCheckSuites(
+      {
+        totalCount: 2,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            id: 'CS_200',
+            status: 'COMPLETED',
+            conclusion: 'STARTUP_FAILURE',
+            createdAt: '2026-12-16T00:00:00Z',
+            workflowRun: { databaseId: 500, runNumber: 1, runAttempt: 1, createdAt: '2026-12-16T00:00:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 0 },
+          },
+          {
+            id: 'CS_201',
+            status: 'COMPLETED',
+            conclusion: 'SUCCESS',
+            createdAt: '2026-12-16T00:01:00Z',
+            workflowRun: { databaseId: 501, runNumber: 2, runAttempt: 1, createdAt: '2026-12-16T00:01:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 1 },
+          },
+        ],
+      },
+      [{ id: '11', name: 'build-image', isRequired: false, status: 'COMPLETED', conclusion: 'SUCCESS', link: 'https://example/11', completedAt: '2026-12-16T00:02:00Z', checkSuite: { id: 'CS_201' } }],
+    );
+    expect(csUnknownEvent).toEqual({ kind: 'fallback', reason: 'jobless_failed_suite_event_unknown' });
+
+    const csSameEventOk = evaluateCheckSuites(
+      {
+        totalCount: 2,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            id: 'CS_200',
+            status: 'COMPLETED',
+            conclusion: 'STARTUP_FAILURE',
+            createdAt: '2026-12-16T00:00:00Z',
+            workflowRun: { databaseId: 500, runNumber: 1, runAttempt: 1, event: 'pull_request', createdAt: '2026-12-16T00:00:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 0 },
+          },
+          {
+            id: 'CS_201',
+            status: 'COMPLETED',
+            conclusion: 'SUCCESS',
+            createdAt: '2026-12-16T00:01:00Z',
+            workflowRun: { databaseId: 501, runNumber: 2, runAttempt: 1, event: 'pull_request', createdAt: '2026-12-16T00:01:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 1 },
+          },
+        ],
+      },
+      [{ id: '11', name: 'build-image', isRequired: false, status: 'COMPLETED', conclusion: 'SUCCESS', link: 'https://example/11', completedAt: '2026-12-16T00:02:00Z', checkSuite: { id: 'CS_201' } }],
+    );
+    expect(csSameEventOk).toEqual({ kind: 'ok' });
+  });
 });
+
 
 
 
