@@ -291,16 +291,17 @@ export function translateCiAuditError(err: CiAuditError): ComplexityKillerError 
   return new ComplexityKillerError(hit.code, hit.exit, err.message, err.code);
 }
 
-function runGit(repoRoot: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
-  const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-C', repoRoot, ...args], {
+function runGit(repoRoot: string, args: string[], trim = true): { ok: boolean; stdout: string; stderr: string } {
+  const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-c', 'core.quotePath=false', '-C', repoRoot, ...args], {
     encoding: 'utf8',
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 8 * 1024 * 1024,
     env: { ...offlineGitEnv(), GIT_NO_LAZY_FETCH: '1' },
   });
+  const rawOut = String(res.stdout ?? '');
   return {
     ok: res.status === 0 && !res.error,
-    stdout: String(res.stdout ?? '').trim(),
+    stdout: trim ? rawOut.trim() : rawOut.replace(/\r?\n$/, ''),
     stderr: String(res.stderr ?? '').trim(),
   };
 }
@@ -318,6 +319,11 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
   const shallowRes = runGit(repoRoot, ['rev-parse', '--is-shallow-repository']);
   if (shallowRes.ok && shallowRes.stdout === 'true') return empty('shallow_clone', true, true, auditedSha);
 
+  const prefixRes = runGit(repoRoot, ['rev-parse', '--show-prefix'], false);
+  if (!prefixRes.ok) return empty('git_prefix_unavailable', true, false, auditedSha);
+  const rawPrefix = prefixRes.stdout.replace(/\\/g, '/');
+  const prefix = rawPrefix ? (rawPrefix.endsWith('/') ? rawPrefix : rawPrefix + '/') : '';
+
   const untilMs = Date.parse(today + 'T23:59:59Z');
   const sinceIso = new Date((Number.isNaN(untilMs) ? Date.now() : untilMs) - gitDays * 86_400_000)
     .toISOString()
@@ -325,7 +331,8 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
   const log = runGit(repoRoot, [
     'log', '--since=' + sinceIso, '--until=' + today + 'T23:59:59Z',
     '--max-count=300', '--name-only', '--format=__COMMIT__%H%x09%s',
-  ]);
+    ...(prefix ? ['--', '.'] : []),
+  ], false);
   if (!log.ok) return empty('git_log_unavailable', true, false, auditedSha);
 
   let revertsCount = 0;
@@ -334,22 +341,25 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
   const commitSubjectsBySha: Record<string, string> = Object.create(null);
   let currentSubject = '';
   for (const rawLine of log.stdout.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
+    const line = rawLine.replace(/\r$/, '');
+    if (!line.trim()) continue;
     if (line.startsWith('__COMMIT__')) {
       const payload = line.slice('__COMMIT__'.length);
       const tab = payload.indexOf('\t');
       const sha = tab >= 0 ? payload.slice(0, tab) : payload;
-      currentSubject = tab >= 0 ? payload.slice(tab + 1) : '';
+      currentSubject = tab >= 0 ? payload.slice(tab + 1).trim() : '';
       if (sha) commitSubjectsBySha[sha] = currentSubject;
       if (/^Revert\s+"/i.test(currentSubject)) revertsCount++;
       continue;
     }
     const posix = line.replace(/\\/g, '/');
-    churnByPath[posix] = (churnByPath[posix] ?? 0) + 1;
-    if (!recentCommitsByPath[posix]) recentCommitsByPath[posix] = [];
-    if (recentCommitsByPath[posix].length < 5 && currentSubject) {
-      recentCommitsByPath[posix].push(currentSubject);
+    if (prefix && !posix.startsWith(prefix)) continue;
+    const relPath = prefix ? posix.slice(prefix.length) : posix;
+    if (!relPath) continue;
+    churnByPath[relPath] = (churnByPath[relPath] ?? 0) + 1;
+    if (!recentCommitsByPath[relPath]) recentCommitsByPath[relPath] = [];
+    if (recentCommitsByPath[relPath].length < 5 && currentSubject) {
+      recentCommitsByPath[relPath].push(currentSubject);
     }
   }
   return {

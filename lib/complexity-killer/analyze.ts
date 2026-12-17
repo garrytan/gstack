@@ -25,13 +25,9 @@ export const RANKING_KEYS = [
   'id (ascii asc)',
 ] as const;
 
-const PROVENANCE_RANK: Readonly<Record<Provenance, number>> = {
-  measured: 3, structural_zero_harm: 2, estimated: 1, unknown: 0,
-};
+const PROVENANCE_RANK: Readonly<Record<Provenance, number>> = { measured: 3, structural_zero_harm: 2, estimated: 1, unknown: 0 };
 
-const ACTIONABLE_DISPOSITIONS = new Set<Disposition>([
-  'remove', 'narrow', 'merge', 'move_off_critical_path', 'make_advisory',
-]);
+const ACTIONABLE_DISPOSITIONS = new Set<Disposition>(['remove', 'narrow', 'merge', 'move_off_critical_path', 'make_advisory']);
 
 const STRUCTURAL_ZERO_HARM_CI_IDS = new Set(['CI-04', 'CI-06', 'CI-10', 'CI-14']);
 // Only deterministic lossless prose findings qualify (heuristic 50% overlap DUPLICATE_HOST_PROSE stays UNKNOWN / needs_evidence).
@@ -48,9 +44,7 @@ const PURE_LINT_LINE_RE = /^(?:(?:\.\/)?node_modules\/\.bin\/)?(?:eslint|biome|p
 const FILE_ADDRESSED_TRIGGER_EVENTS = new Set(['workflow_call', 'workflow_dispatch']);
 const EXACT_TRIGGER_EVENTS = new Set(['schedule', 'workflow_run']);
 const TIER1_TRIGGER_EVENTS = new Set(['release', 'deployment', 'deployment_status', 'registry_package']);
-const HANDLED_TRIGGER_KEYS = new Set([
-  'paths', 'branches', 'paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'workflows', 'inputs', 'secrets',
-]);
+const HANDLED_TRIGGER_KEYS = new Set(['paths', 'branches', 'paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'workflows', 'inputs', 'secrets']);
 
 const TIER1_PATTERNS: ReadonlyArray<{ re: RegExp; failureClass: FailureClass; label: string }> = [
   { re: /\b(?:gitleaks|trufflehog|gstack-redact|secret[-_ ]?scan|credential[-_ ]?scan|pii|privacy|redact|detect-secrets|talisman)\b/i, failureClass: 'secret_pii_leak', label: 'secret or privacy scanning' },
@@ -99,25 +93,39 @@ function extractDefaultsShell(defaults: unknown): unknown {
 }
 
 function isAllowedEffectiveShell(shell: unknown, runsOn: WorkflowJob['runsOn']): boolean {
-  if (shell !== undefined && shell !== null) {
-    return typeof shell === 'string' && STANDARD_SHELL_RE.test(shell.trim());
-  }
-  return runsOn.kind === 'literal' && !runsOn.unresolved && runsOn.labels.length > 0
-    && runsOn.labels.every((l) => POSIX_RUNNER_RE.test(l.trim()));
+  if (shell != null) return typeof shell === 'string' && STANDARD_SHELL_RE.test(shell.trim());
+  return runsOn.kind === 'literal' && !runsOn.unresolved && runsOn.labels.length > 0 && runsOn.labels.every((l) => POSIX_RUNNER_RE.test(l.trim()));
+}
+
+function hasNonEmptyEnv(val: unknown): boolean {
+  if (val == null) return false;
+  return typeof val === 'object' && !Array.isArray(val) ? Object.keys(val as Record<string, unknown>).length > 0 : true;
+}
+
+function hasUnsafePureLintPerms(perms: unknown): boolean {
+  if (perms == null) return false;
+  if (typeof perms === 'string') return perms.trim().toLowerCase() !== 'read-all';
+  if (typeof perms !== 'object' || Array.isArray(perms)) return true;
+  return Object.values(perms as Record<string, unknown>).some((v) => typeof v !== 'string' || !/^(?:read|none)$/i.test(v.trim()));
 }
 
 function jobInspectionBlob(wf: ParsedWorkflow, job: WorkflowJob, topPerms: string[]): string {
   const parts: string[] = [wf.file, wf.name ?? '', job.id, job.name ?? '', ...topPerms];
+  if (wf.env != null) parts.push('env:' + safeStr(wf.env));
   if (job.uses) parts.push('uses:' + job.uses);
-  if (job.raw?.with !== undefined && job.raw?.with !== null) parts.push('with:' + safeStr(job.raw.with));
-  if (job.raw?.secrets !== undefined && job.raw?.secrets !== null) parts.push('secrets:' + safeStr(job.raw.secrets));
+  if (job.raw?.with != null) parts.push('with:' + safeStr(job.raw.with));
+  if (job.raw?.secrets != null) parts.push('secrets:' + safeStr(job.raw.secrets));
+  const jobEnv = job.raw?.env ?? job.env;
+  if (jobEnv != null) parts.push('env:' + safeStr(jobEnv));
   const rawEnv = job.raw?.environment ?? job.environment;
-  if (rawEnv !== undefined && rawEnv !== null) parts.push('environment:' + safeStr(rawEnv));
+  if (rawEnv != null) parts.push('environment:' + safeStr(rawEnv));
   parts.push(...formatPermissions(job.raw?.permissions));
   for (const step of job.steps) {
     if (step.name) parts.push(step.name);
     if (step.uses) parts.push('uses:' + step.uses);
-    if (step.with !== undefined && step.with !== null) parts.push('with:' + safeStr(step.with).replace(/"restore-keys":/g, '"cache-fallback-keys":'));
+    const stepEnv = rawStepOf(job, step.index).env ?? step.env;
+    if (stepEnv != null) parts.push('env:' + safeStr(stepEnv));
+    if (step.with != null) parts.push('with:' + safeStr(step.with).replace(/"restore-keys":/g, '"cache-fallback-keys":'));
     if (step.run) parts.push(step.run);
   }
   return parts.join('\n');
@@ -131,16 +139,18 @@ function rawStepOf(job: WorkflowJob, index: number): Record<string, unknown> {
 
 export function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
   const jobs = Object.values(wf.jobs);
-  if (jobs.length === 0) return false;
+  if (jobs.length === 0 || hasNonEmptyEnv(wf.env) || hasUnsafePureLintPerms(wf.permissions)) return false;
+  if (wf.triggerNames.some((ev) => ev.trim().toLowerCase() === 'pull_request_target')) return false;
   const wfShell = extractDefaultsShell(wf.defaults);
   let sawLintCmd = false;
   for (const job of jobs) {
     if (job.uses || job.continueOnError || job.steps.length === 0 || isFalsyLiteralIf(job.raw?.if)) return false;
+    if (hasNonEmptyEnv(job.raw?.env ?? job.env) || job.raw?.container != null || job.raw?.services != null || hasUnsafePureLintPerms(job.raw?.permissions)) return false;
     const jobShell = extractDefaultsShell(job.raw?.defaults);
     for (const step of job.steps) {
       const rawStep = rawStepOf(job, step.index);
-      if (rawStep['continue-on-error'] !== undefined && rawStep['continue-on-error'] !== false) return false;
-      if (isFalsyLiteralIf(rawStep['if'])) return false;
+      if (hasNonEmptyEnv(rawStep['env'] ?? step.env)) return false;
+      if ((rawStep['continue-on-error'] !== undefined && rawStep['continue-on-error'] !== false) || isFalsyLiteralIf(rawStep['if'])) return false;
       if (step.uses) {
         if (!SAFE_LINT_SETUP_ACTION_RE.test(step.uses.trim()) || step.run) return false;
         continue;
@@ -153,17 +163,14 @@ export function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
       let stepLintLines = 0;
       for (const rawLine of normalized.split('\n')) {
         const line = rawLine.trim();
-        if (!line) continue;
-        if (line.startsWith('#')) continue;
-        let inSingle = false;
-        let inDouble = false;
+        if (!line || line.startsWith('#')) continue;
+        let inSingle = false, inDouble = false;
         for (const ch of line) {
           if (ch === "'" && !inDouble) inSingle = !inSingle;
           else if (ch === '"' && !inSingle) inDouble = !inDouble;
         }
         if (inSingle || inDouble || SHELL_UNSAFE_RE.test(line) || !PURE_LINT_LINE_RE.test(line)) return false;
-        stepLintLines++;
-        sawLintCmd = true;
+        stepLintLines++; sawLintCmd = true;
       }
       if (stepLintLines === 0) return false;
     }
@@ -175,36 +182,21 @@ export function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
 export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
   const reasons: string[] = [];
   let firstClass: FailureClass = 'unproven_or_unknown';
+  const addTier1 = (cls: FailureClass, msg: string) => { reasons.push(msg); if (firstClass === 'unproven_or_unknown') firstClass = cls; };
   const topPerms = formatPermissions(wf.permissions);
   const jobList = Object.values(wf.jobs);
   for (const evName of wf.triggerNames) {
-    if (TIER1_TRIGGER_EVENTS.has(evName)) {
-      reasons.push('workflow triggers on "' + evName + '"');
-      if (firstClass === 'unproven_or_unknown') firstClass = 'prod_reliability';
-    }
+    if (TIER1_TRIGGER_EVENTS.has(evName)) addTier1('prod_reliability', 'workflow triggers on "' + evName + '"');
   }
-  if (jobList.length === 0 && topPerms.length > 0) {
-    const topBlob = topPerms.join('\n');
-    for (const pat of TIER1_PATTERNS) {
-      if (pat.re.test(topBlob)) {
-        reasons.push('workflow permissions contain ' + pat.label);
-        if (firstClass === 'unproven_or_unknown') firstClass = pat.failureClass;
-      }
-    }
+  if (jobList.length === 0 && (topPerms.length > 0 || wf.env != null)) {
+    const topBlob = [...topPerms, ...(wf.env != null ? ['env:' + safeStr(wf.env)] : [])].join('\n');
+    for (const pat of TIER1_PATTERNS) if (pat.re.test(topBlob)) addTier1(pat.failureClass, 'workflow permissions/env contain ' + pat.label);
   }
   for (const job of jobList) {
     const rawEnv = job.raw?.environment ?? job.environment;
-    if (rawEnv !== undefined && rawEnv !== null) {
-      reasons.push('job "' + job.id + '" targets deployment environment "' + safeStr(rawEnv) + '"');
-      if (firstClass === 'unproven_or_unknown') firstClass = 'prod_reliability';
-    }
+    if (rawEnv != null) addTier1('prod_reliability', 'job "' + job.id + '" targets deployment environment "' + safeStr(rawEnv) + '"');
     const blob = jobInspectionBlob(wf, job, topPerms);
-    for (const pat of TIER1_PATTERNS) {
-      if (pat.re.test(blob)) {
-        reasons.push('job "' + job.id + '" contains ' + pat.label);
-        if (firstClass === 'unproven_or_unknown') firstClass = pat.failureClass;
-      }
-    }
+    for (const pat of TIER1_PATTERNS) if (pat.re.test(blob)) addTier1(pat.failureClass, 'job "' + job.id + '" contains ' + pat.label);
   }
   if (reasons.length > 0) return { tier: 'tier1_irreversible', failureClass: firstClass, reasons };
   if (isPureLintWorkflow(wf)) return { tier: 'tier2_reversible', failureClass: 'flow_efficiency', reasons: ['positively verified pure lint/typecheck/formatting workflow (no opaque scripts or Tier-1 guards)'] };
@@ -540,6 +532,7 @@ function buildRemoteLiveOnlyCandidates(ev: CollectedEvidence, seenFiles: Set<str
 }
 
 function selectActiveBackstopWorkflows(ev: CollectedEvidence, sortedWorkflows: ParsedWorkflow[]): ParsedWorkflow[] {
+  if (ev.worktree.workflowsFailed.length > 0) return [];
   if (ev.liveCi.mode === 'offline') return sortedWorkflows;
   const liveWfList = ev.liveCi.runtime?.workflows as (Array<{ path?: string; state?: string }> & { truncated?: boolean }) | undefined;
   if (!liveWfList || ev.liveCi.truncated || ev.liveCi.runtime?.truncated || liveWfList.truncated) return [];
@@ -575,7 +568,7 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
   for (const wf of sortedWorkflows) {
     seenFiles.add(wf.file);
     const harmCls = harmByFile.get(wf.file)!;
-    const backstops = detectWorkflowBackstops(wf, retainedWorkflows);
+    const backstops = isWorkflowReferenced(wf, referencedKeys) ? [] : detectWorkflowBackstops(wf, retainedWorkflows);
     const backstopFiles = [...(coverMap.get(wf.file) ?? [])].sort(compareAscii);
     const live: LiveWorkflowCatchStats | undefined = ev.liveCi.workflowStats[wf.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[wf.file] ?? 0) : null;
