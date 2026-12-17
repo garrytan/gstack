@@ -1,0 +1,1 @@
+- Serialize branch review round ledger writes in `lib/branch-review-starts.ts` with `withFileLock` and `atomicWriteSync`, and add `withLedgerFileLock` / `updateLedgerFileJson` for locked atomic read-modify-write updates with fail-closed lock contention and stale-lock reclamation.

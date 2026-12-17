@@ -23,7 +23,9 @@ import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
 import { isOfflineEnv } from './default-base';
+import { atomicWriteSync } from './fs-atomic';
 import { spawnSync } from './spawn-sync';
+import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
 
 export const START_UUID = /^[0-9a-f-]{36}$/i;
@@ -133,14 +135,90 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean }>(
+export interface BranchLedgerFileBase {
+  v: 1;
+  branch: string;
+  slug: string;
+  updated_at: string;
+  rounds: unknown[];
+  stops: unknown[];
+  voice_slots?: unknown[];
+  external_prior_rounds?: number;
+  external_prior_full?: number;
+  external_prior_stop_locked?: true;
+  external_prior_hard_stop_locked?: boolean;
+}
+
+export interface LedgerLockOptions {
+  timeoutMs?: number;
+  staleMs?: number;
+}
+
+const heldLedgerLocks = new Set<string>();
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function';
+}
+
+function validateLockOptions(lockOpts?: LedgerLockOptions): void {
+  if (lockOpts?.timeoutMs !== undefined && (!Number.isFinite(lockOpts.timeoutMs) || lockOpts.timeoutMs < 0)) {
+    throw new RangeError(`invalid ledger lock timeoutMs: ${String(lockOpts.timeoutMs)}`);
+  }
+  if (lockOpts?.staleMs !== undefined && (!Number.isFinite(lockOpts.staleMs) || lockOpts.staleMs < 0)) {
+    throw new RangeError(`invalid ledger lock staleMs: ${String(lockOpts.staleMs)}`);
+  }
+}
+
+function runSyncLockCallback<T>(fn: () => T, label: string): T {
+  const result = fn();
+  if (isThenable(result)) {
+    if (result instanceof Promise) result.catch(() => {});
+    throw new TypeError(`${label} callback must be synchronous`);
+  }
+  return result;
+}
+
+export function withLedgerFileLock<T>(
+  file: string,
+  fn: () => T,
+  lockOpts?: LedgerLockOptions,
+): T {
+  if (!file || !file.trim()) {
+    throw new Error('branch review round ledger path must be non-empty');
+  }
+  validateLockOptions(lockOpts);
+  const abs = path.resolve(file);
+  const dir = path.dirname(abs);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lockKey = path.join(canonicalPath(dir), path.basename(abs));
+  if (heldLedgerLocks.has(lockKey)) {
+    return runSyncLockCallback(fn, 'withLedgerFileLock');
+  }
+  return withFileLock(lockKey, () => {
+    heldLedgerLocks.add(lockKey);
+    try {
+      return runSyncLockCallback(fn, 'withLedgerFileLock');
+    } finally {
+      heldLedgerLocks.delete(lockKey);
+    }
+  }, lockOpts);
+}
+
+export function readLedgerFileJson<T extends BranchLedgerFileBase>(
   file: string,
   branch: string,
   slug: string,
 ): T {
   const empty = (): T => ({ v: 1, branch, slug, updated_at: new Date().toISOString(), rounds: [], stops: [] }) as unknown as T;
-  if (!fs.existsSync(file)) return empty();
-  const raw = fs.readFileSync(file, 'utf8').trim();
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8').trim();
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return empty();
+    throw err;
+  }
   if (!raw) return empty();
   const parsed = JSON.parse(raw) as Partial<T>;
   if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.rounds) || !Array.isArray(parsed.stops)) {
@@ -161,7 +239,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
   } as unknown as T;
 }
 
-export function writeLedgerFileJson<
+function writeLedgerFileJsonUnlocked<
   T extends { updated_at: string; v?: unknown; rounds?: unknown[]; stops?: unknown[]; external_prior_stop_locked?: unknown },
 >(
   file: string,
@@ -171,9 +249,42 @@ export function writeLedgerFileJson<
   guardBranchLedgerWrite(file, ledger, env);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   ledger.updated_at = new Date().toISOString();
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  atomicWriteSync(file, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
+}
+
+export function writeLedgerFileJson<
+  T extends { updated_at: string; v?: unknown; rounds?: unknown[]; stops?: unknown[]; external_prior_stop_locked?: unknown },
+>(
+  file: string,
+  ledger: T,
+  env: Env = process.env,
+  lockOpts?: LedgerLockOptions,
+): void {
+  validateLockOptions(lockOpts);
+  if (ledger.v !== 1) {
+    guardBranchLedgerWrite(file, ledger, env);
+  }
+  withLedgerFileLock(file, () => {
+    writeLedgerFileJsonUnlocked(file, ledger, env);
+  }, lockOpts);
+}
+
+export function updateLedgerFileJson<T extends BranchLedgerFileBase>(
+  file: string,
+  branch: string,
+  slug: string,
+  mutate: (ledger: T) => boolean | void,
+  env: Env = process.env,
+  lockOpts?: LedgerLockOptions,
+): T {
+  return withLedgerFileLock(file, () => {
+    const ledger = readLedgerFileJson<T>(file, branch, slug);
+    const shouldWrite = runSyncLockCallback(() => mutate(ledger), 'updateLedgerFileJson');
+    if (shouldWrite !== false) {
+      writeLedgerFileJsonUnlocked(file, ledger, env);
+    }
+    return ledger;
+  }, lockOpts);
 }
 
 export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: number; priorFull: number; pass: number; last: 'none' | 'full'; blockingOpen: boolean } {
