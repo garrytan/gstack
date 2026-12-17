@@ -1392,6 +1392,52 @@ describe('FINDING_ATTR_LINE: non-bulleted Classification: FIXABLE attribute bind
     ].join('\n');
     expect(parseFindings('adversarial-native', wrappedCrit, true).map(f => f.label)).toEqual(['CRITICAL']);
 
+    // Closed fence directly after an open Medium finding (no blank line) still collects inner CRITICAL / High / JSON findings
+    const directFenceCrit = [
+      '1. Medium: stale cache in src/cache.ts:3',
+      '```',
+      'CRITICAL: auth bypass in src/auth.ts:10',
+      'Blocks: yes',
+      '```',
+    ].join('\n');
+    {
+      const c = mkPassDir('p1-voices');
+      const outFile = path.join(c.dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, directFenceCrit);
+      const col = collect(c.ledger, 'adversarial-native', directFenceCrit, c.merged, outFile);
+      expect(col.lines.map(l => l.label)).toEqual(['Medium', 'CRITICAL']);
+      expect(ledgerBlockers(c.ledger)).toEqual([{ id: 'adversarial-native#2', locus: 'src/auth.ts:10' }]);
+    }
+    const directFenceMixedSpoof = [
+      '1. CRITICAL: outer auth bypass in src/auth.ts:10',
+      '```',
+      'Blocks: no',
+      'CRITICAL: inner token leak in src/tok.ts:20',
+      '```',
+    ].join('\n');
+    {
+      const c = mkPassDir('p1-voices');
+      const outFile = path.join(c.dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, directFenceMixedSpoof);
+      collect(c.ledger, 'adversarial-native', directFenceMixedSpoof, c.merged, outFile);
+      expect(ledgerBlockers(c.ledger)).toHaveLength(2);
+    }
+    const directFenceHigh = [
+      '1. Medium: stale cache in src/cache.ts:3',
+      '```',
+      'Race condition in src/auth.ts:10',
+      'Severity: High',
+      '```',
+    ].join('\n');
+    expect(parseFindings('adversarial-native', directFenceHigh, true).map(f => f.label)).toEqual(['Medium', 'High']);
+    const directFenceJson = [
+      '1. Medium: stale cache in src/cache.ts:3',
+      '```json',
+      '{"severity":"CRITICAL","path":"src/auth.ts","line":10,"summary":"auth bypass"}',
+      '```',
+    ].join('\n');
+    expect(parseFindings('specialist/security', directFenceJson, true).map(f => f.label)).toEqual(['Medium', 'CRITICAL']);
+
     // Unclosed fence + CRITICAL + later closed fence keeps the intervening CRITICAL blocker
     const multiFence = [
       '```ts',

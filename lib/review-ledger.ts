@@ -475,25 +475,30 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, m
       const closeIdx = fences.closedPairs.get(idx);
       if (closeIdx !== undefined) {
         if (!indented) sound = false;
+        let innerFinding = false;
         if (!gap && current !== null) {
+          let innerLocus = false;
+          let innerMeta = false;
           for (let k = idx + 1; k < closeIdx; k++) {
             const inner = rawLines[k]!.trim();
+            if (!inner) continue;
+            if (LOCUS.test(inner)) innerLocus = true;
+            const isMeta = META.test(inner);
+            if (isMeta) innerMeta = true;
+            if (BLOCKS_YES.test(inner) || hasRank4(inner) || (!isMeta && ANY_LABEL.test(inner))
+              || (isMeta && (rank(fieldOf(inner)) ?? 0) >= 3) || (innerLocus && innerMeta)) { innerFinding = true; break; }
             if (inner.startsWith('{')) {
-              try {
-                const o = JSON.parse(inner) as Record<string, unknown>;
-                if (typeof o.severity === 'string') { push(o.severity, inner, [], o.severity); current = null; }
-              } catch { /* non-JSON inside code fence */ }
+              try { if (typeof (JSON.parse(inner) as Record<string, unknown>).severity === 'string') { innerFinding = true; break; } } catch { /* non-JSON inside code fence */ }
             }
           }
-          idx = closeIdx;
-          continue;
+          if (!innerFinding) { idx = closeIdx; continue; }
         }
-        if (gap) { current = null; head = ''; prevAttr = null; prev = ''; }
+        if (gap || innerFinding) { current = null; head = ''; prevAttr = null; prev = ''; gap = true; }
         fenceClosers.add(closeIdx);
         continue;
       }
-      if (fenceClosers.has(idx)) { if (!indented) sound = false; continue; }
-      if (fences.unclosedOpeners.has(idx)) { if (!indented) sound = false; current = null; head = ''; prevAttr = null; prev = ''; continue; }
+      if (fenceClosers.has(idx)) { if (!indented) sound = false; current = null; head = ''; prevAttr = null; prev = ''; gap = true; continue; }
+      if (fences.unclosedOpeners.has(idx)) { if (!indented) sound = false; current = null; head = ''; prevAttr = null; prev = ''; gap = true; continue; }
     }
     if (!t) { gap = true; prev = ''; prevAttr = null; continue; }
     if (!treeSeen && isReviewedTreeLine(t)) { treeSeen = true; continue; }
