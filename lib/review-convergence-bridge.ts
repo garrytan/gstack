@@ -23,7 +23,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
-
+  earliestRecordStartMs,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
@@ -31,6 +31,7 @@ import {
   type ResolvedCapMode,
   type ShadowBranchLedger,
   type ShadowBranchStop,
+  type ShadowBranchRound,
   type ShadowBranchSummary,
 } from "./review-convergence-types";
 import { receiptRuns } from "./ship-receipt";
@@ -389,6 +390,7 @@ function checkActiveConvergenceCeilings(
   persistedState: Record<string, unknown> | null,
   effectiveRound: number,
   nowMs: number,
+  extraRecords?: readonly ShadowBranchRound[],
 ): string | null {
   const val = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (val && !val.ok) return `invalid persisted convergence state (${val.reason}); halting active convergence round`;
@@ -419,12 +421,9 @@ function checkActiveConvergenceCeilings(
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
   }
   const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
-  const authRecords = summary.records.filter((r) => isAuthoritativeForChannel(r, env));
-  const earliestRec = authRecords.reduce((min, r) => {
-    const ms = Date.parse(r.started_at);
-    return Number.isFinite(ms) && ms < min ? ms : min;
-  }, nowMs);
-  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(authRecords, nowMs);
+  const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
+  const earliestRec = earliestRecordStartMs(allRecords, nowMs);
+  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
   const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
@@ -444,6 +443,7 @@ export function checkActiveConvergenceGuard(
     cleanUnchangedTree: boolean;
     externalStopLocked?: boolean;
     hostedError?: string;
+    extraRecords?: readonly ShadowBranchRound[];
     nowMs?: number;
   },
 ): ActiveConvergenceGuardResult {
@@ -483,7 +483,7 @@ export function checkActiveConvergenceGuard(
     };
   }
 
-  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.effectiveRound, args.nowMs ?? Date.now());
+  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.effectiveRound, args.nowMs ?? Date.now(), args.extraRecords);
   if (ceilingErr) {
     return { allowed: false, reason: ceilingErr };
   }
