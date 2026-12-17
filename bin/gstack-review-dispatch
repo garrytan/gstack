@@ -381,10 +381,13 @@ function auditFetch(): number {
   const verdict = auditVerdict(hits);
   const audit = { policy_digest: readers.digest, events: parsed.length, events_sha256: eventsDigest(text), hits, verdict, enforced: false };
   if (m && file) {
-    const r = m.readers.find(x => x.reader === flag('--reader'));
-    if (!r) throw new BriefError(`no reader ${flag('--reader')} in pass ${m.pass}`);
-    Object.assign(r, { fetch_audit: audit });
-    writeManifest(file, m);
+    withFileLock(canonicalPath(file), () => {
+      const latest = readManifest(file);
+      const r = latest.readers.find(x => x.reader === flag('--reader'));
+      if (!r) throw new BriefError(`no reader ${flag('--reader')} in pass ${latest.pass}`);
+      Object.assign(r, { fetch_audit: audit });
+      writeManifest(file, latest);
+    });
   }
   for (const h of hits) process.stdout.write(`FETCH_HIT: ${h.severity} rule=${h.rule} tool=${h.tool} target=${JSON.stringify(h.target)}\n`);
   process.stdout.write(`FETCH_AUDIT: verdict=${verdict} hits=${hits.filter(h => h.severity === 'violation').length} notes=${hits.filter(h => h.severity === 'note').length} events=${parsed.length} sha256=${audit.events_sha256.slice(0, 12)} ${readersLine(readers)} (a note: the per-stage sweep enforces the rule, gstack-review-dispatch sweep)\n`);
@@ -409,32 +412,50 @@ function sweep(): number {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const f = path.join(dir, `${stage}-${s.attempt}-start.json`);
       fs.writeFileSync(f, JSON.stringify(inv) + '\n', { mode: 0o600 });
-      s.start = { at: new Date(inv.at).toISOString(), file: f, ...(inv.partial ? { partial: inv.partial } : {}) };
-      writeManifest(file, m);
+      const startEntry = { at: new Date(inv.at).toISOString(), file: f, ...(inv.partial ? { partial: inv.partial } : {}) };
+      const saved = withFileLock(canonicalPath(file), () => {
+        const latest = readManifest(file);
+        const ls = ((latest.sweeps ??= {})[stage] ??= { attempt: 1 });
+        if (!ls.start) {
+          const lb = Object.entries(latest.sweeps).flatMap(([x, sx]) => (sx.start ? [] : rerunBlocked(x as Stage, sx)));
+          if (lb.length) return { blocked: lb } as const;
+          ls.start = startEntry;
+          writeManifest(file, latest);
+        }
+        return { attempt: ls.attempt, start: ls.start } as const;
+      });
+      if ('blocked' in saved) { process.stdout.write(saved.blocked.join('\n') + '\n'); return EXIT.refused; }
+      process.stdout.write(`FETCH_SWEEP: start stage=${stage} attempt=${saved.attempt} file=${saved.start.file}${saved.start.partial ? ` partial=${JSON.stringify(saved.start.partial)}` : ''}\n`);
+      return EXIT.ok;
     }
     process.stdout.write(`FETCH_SWEEP: start stage=${stage} attempt=${s.attempt} file=${s.start.file}${s.start.partial ? ` partial=${JSON.stringify(s.start.partial)}` : ''}\n`);
     return EXIT.ok;
   }
-  const readers = m.readers.filter(r => r.stage === stage && (r.attempt ?? 1) === s.attempt).map(r => r.reader);
   if (s.end) { process.stdout.write(`FETCH_SWEEP: ${s.end.verdict} stage=${stage} attempt=${s.attempt} found=${s.end.found.length} (recorded)\n`); return EXIT.ok; }
   let start: Inventory | null = null;
   try { start = s.start ? JSON.parse(fs.readFileSync(s.start.file, 'utf8')) as Inventory : null; } catch { start = null; }
   const { found, ignored = [], verdict, partial } = sweepResult(start, start ? inventory(start.roots, checkout) : null);
-  s.end = { at: new Date().toISOString(), verdict, found, ...(ignored.length ? { ignored } : {}), ...(partial ? { partial } : {}) };
-  appendEvent(m.ledger, { event: 'fetch-sweep', pass: m.pass, stage, attempt: s.attempt, verdict, found, ...(ignored.length ? { ignored } : {}), readers, ...(partial ? { partial } : {}) });
-  const lines = [`FETCH_SWEEP: ${verdict} stage=${stage} attempt=${s.attempt} found=${found.length}${partial ? ` partial=${JSON.stringify(partial)} (a note: the sweep could not cover every root)` : ''}`, ...ignoredLines(stage, s.attempt, ignored)];
-  if (verdict !== 'violation') { writeManifest(file, m); process.stdout.write(lines.join('\n') + '\n'); return EXIT.ok; }
-  lines.push(...foundLines(stage, s.attempt, found, readers));
-  const q = quarantineStage(m, stage, s.attempt);
-  lines.push(...q.lines);
-  const spent = s.attempt > 1;
-  if (!spent) m.sweeps[stage] = { attempt: s.attempt + 1, history: [...(s.history ?? []), { attempt: s.attempt, start: s.start, end: s.end }] };
-  writeManifest(file, m);
-  lines.push(spent
-    ? `FETCH_RERUN_SPENT: stage=${stage} (its one rerun fetched too, so the pass stops; deal with the paths above, then start a fresh pass under a new --pass and --out; crew/docs/troubleshooting.md#fetch-rerun-spent)`
-    : `RERUN: stage=${stage} readers=${q.reruns.map(r => r.reader).join(',')} (one fresh attempt per slot, not a review round; verify refuses until they are collected and the stage sweeps clean)`);
-  process.stdout.write(lines.join('\n') + '\n');
-  return spent ? EXIT.refused : EXIT.ok;
+  return withFileLock(canonicalPath(m.ledger), () => withFileLock(canonicalPath(file), () => {
+    const latest = readManifest(file);
+    const ls = ((latest.sweeps ??= {})[stage] ??= { attempt: 1 });
+    if (ls.end) { process.stdout.write(`FETCH_SWEEP: ${ls.end.verdict} stage=${stage} attempt=${ls.attempt} found=${ls.end.found.length} (recorded)\n`); return EXIT.ok; }
+    const readers = latest.readers.filter(r => r.stage === stage && (r.attempt ?? 1) === ls.attempt).map(r => r.reader);
+    ls.end = { at: new Date().toISOString(), verdict, found, ...(ignored.length ? { ignored } : {}), ...(partial ? { partial } : {}) };
+    appendEvent(latest.ledger, { event: 'fetch-sweep', pass: latest.pass, stage, attempt: ls.attempt, verdict, found, ...(ignored.length ? { ignored } : {}), readers, ...(partial ? { partial } : {}) });
+    const lines = [`FETCH_SWEEP: ${verdict} stage=${stage} attempt=${ls.attempt} found=${found.length}${partial ? ` partial=${JSON.stringify(partial)} (a note: the sweep could not cover every root)` : ''}`, ...ignoredLines(stage, ls.attempt, ignored)];
+    if (verdict !== 'violation') { writeManifest(file, latest); process.stdout.write(lines.join('\n') + '\n'); return EXIT.ok; }
+    lines.push(...foundLines(stage, ls.attempt, found, readers));
+    const q = quarantineStage(latest, stage, ls.attempt);
+    lines.push(...q.lines);
+    const spent = ls.attempt > 1;
+    if (!spent) latest.sweeps[stage] = { attempt: ls.attempt + 1, history: [...(ls.history ?? []), { attempt: ls.attempt, start: ls.start, end: ls.end }] };
+    writeManifest(file, latest);
+    lines.push(spent
+      ? `FETCH_RERUN_SPENT: stage=${stage} (its one rerun fetched too, so the pass stops; deal with the paths above, then start a fresh pass under a new --pass and --out; crew/docs/troubleshooting.md#fetch-rerun-spent)`
+      : `RERUN: stage=${stage} readers=${q.reruns.map(r => r.reader).join(',')} (one fresh attempt per slot, not a review round; verify refuses until they are collected and the stage sweeps clean)`);
+    process.stdout.write(lines.join('\n') + '\n');
+    return spent ? EXIT.refused : EXIT.ok;
+  }));
 }
 
 const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
@@ -859,7 +880,7 @@ function passStep(cmd: string): number {
     for (const r of pending) {
       if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
     }
-    const done = withFileLock(file, () => {
+    const done = withFileLock(canonicalPath(file), () => {
       const latest = readManifest(file);
       for (const lr of latest.readers.filter(r => r.stage === stage && r.state === 'planned')) {
         if (lr.docs_only && !outsideDocsScopeAt(stageWorkdir, lr.diff_base ?? latest.diff_base)) delete lr.docs_only;
@@ -888,7 +909,7 @@ function passStep(cmd: string): number {
         .map(([k, v]) => [k, v!.model_id!]),
     );
     const refusedModelId = r.model?.model_id ?? readerModels[r.reader];
-    const next = withFileLock(file, () => {
+    const next = withFileLock(canonicalPath(file), () => {
       const latest = readManifest(file);
       const lr = latest.readers.find(x => x.reader === r.reader) ?? r;
       const planned = planCyberRetry(latest, lr, taken, refusedModelId, readerModels);
@@ -922,7 +943,7 @@ function passStep(cmd: string): number {
       }
       const reviewDir = path.join(resolveStateRoot(process.env), 'projects', rev.slug);
       const reviewLogPath = branchRoundsPath(markRoot, process.env, rev.branch).reviewLog;
-      const applyLogStart = (): { ok: true; bound: string } | { ok: false; error: string } => withFileLock(file, () => {
+      const applyLogStart = (): { ok: true; bound: string } | { ok: false; error: string } => withFileLock(canonicalPath(file), () => {
         const normTok = token.trim().toLowerCase();
         const startsDir = path.join(reviewDir, '.review-starts');
         const abortPrefix = `${normTok}.json.aborting.`;
@@ -969,7 +990,7 @@ function passStep(cmd: string): number {
       const [tokens, credits] = before.split(',').map(Number);
       if (!Number.isFinite(tokens) || !Number.isFinite(credits)) { process.stderr.write('gstack-review-dispatch mark: --before <tokens>,<credits> [--voices]\n'); return EXIT.usage; }
       const key = own.includes('--voices') ? 'before_voices' : 'before';
-      const saved = withFileLock(file, () => {
+      const saved = withFileLock(canonicalPath(file), () => {
         const latest = readManifest(file);
         latest[key] ??= { tokens: tokens!, credits: credits! };
         writeManifest(file, latest);
@@ -983,7 +1004,7 @@ function passStep(cmd: string): number {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
       const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
       if (!tree.ok) {
-        withFileLock(file, () => {
+        withFileLock(canonicalPath(file), () => {
           const latest = readManifest(file);
           markReader(latest, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
           writeManifest(file, latest);
@@ -992,7 +1013,7 @@ function passStep(cmd: string): number {
         return EXIT.fail;
       }
     }
-    const { latest, r } = withFileLock(file, () => {
+    const { latest, r } = withFileLock(canonicalPath(file), () => {
       const latest = readManifest(file);
       const r = markReader(latest, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
       writeManifest(file, latest);
@@ -1098,7 +1119,7 @@ function resumeStage(): number {
   r.state = 'planned';
   r.resume_attempts = check.attempt;
   appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
-  withFileLock(file, () => {
+  withFileLock(canonicalPath(file), () => {
     const latest = readManifest(file);
     const lr = latest.readers.find(x => x.reader === r.reader) ?? r;
     delete lr.file; delete lr.sha256; delete lr.bytes; delete lr.chunks; delete lr.findings_sha256; delete lr.tree; delete lr.path; delete lr.output; delete lr.error; delete lr.state_at;
@@ -1224,22 +1245,25 @@ function main(): number {
     const reason = flag('--reason');
     if (!reader || !reason?.trim()) { process.stderr.write('gstack-review-dispatch incompatible: needs --role and a non-empty --reason <why>\n'); return EXIT.usage; }
     const mf = flag('--manifest');
-    const plan = mf ? readManifest(mf) : undefined;
-    const planReader = plan?.readers.find(x => x.reader === reader);
-    if (planReader && !['rendered', 'intent', 'queued'].includes(planReader.state)) {
-      process.stderr.write(`gstack-review-dispatch incompatible: reader ${reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
-      return EXIT.fail;
-    }
     return withFileLock(canonicalPath(ledger), () => {
-      const rawPass = flag('--pass');
-      const r = recordPreDispatchIncompatible(ledger, reader, { pass: rawPass ? normalizePassId(rawPass) : plan?.pass, reason, nextAction: flag('--next-action') });
-      if (!r.ok) { process.stderr.write(`gstack-review-dispatch incompatible: ${r.error}\n`); return EXIT.fail; }
-      if (mf && plan && planReader) {
-        markReader(plan, reader, 'failed', { error: `pre_dispatch_incompatible: ${r.record.reason}` });
-        writeManifest(mf, plan);
-      }
-      process.stdout.write(`${formatReviewBlockedLine(r.record)}\n${gateOutcomeLine(`Outside review (${reader})`, 'pre_dispatch_incompatible', r.record.reason)}\n`);
-      return EXIT.ok;
+      const apply = () => {
+        const plan = mf ? readManifest(mf) : undefined;
+        const planReader = plan?.readers.find(x => x.reader === reader);
+        if (planReader && !['rendered', 'intent', 'queued'].includes(planReader.state)) {
+          process.stderr.write(`gstack-review-dispatch incompatible: reader ${reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
+          return EXIT.fail;
+        }
+        const rawPass = flag('--pass');
+        const r = recordPreDispatchIncompatible(ledger, reader, { pass: rawPass ? normalizePassId(rawPass) : plan?.pass, reason, nextAction: flag('--next-action') });
+        if (!r.ok) { process.stderr.write(`gstack-review-dispatch incompatible: ${r.error}\n`); return EXIT.fail; }
+        if (mf && plan && planReader) {
+          markReader(plan, reader, 'failed', { error: `pre_dispatch_incompatible: ${r.record.reason}` });
+          writeManifest(mf, plan);
+        }
+        process.stdout.write(`${formatReviewBlockedLine(r.record)}\n${gateOutcomeLine(`Outside review (${reader})`, 'pre_dispatch_incompatible', r.record.reason)}\n`);
+        return EXIT.ok;
+      };
+      return mf ? withFileLock(canonicalPath(mf), apply) : apply();
     });
   }
   if (cmd === 'collect') {
@@ -1305,20 +1329,28 @@ function main(): number {
       try { plan = mf ? readManifest(mf) : undefined; } catch (e) { process.stderr.write(`gstack-review-dispatch collect: ${(e as Error).message}; native FIXABLE collects as CRITICAL\n`); }
       const effectiveTree = refusalWithoutTree && tree && !tree.ok ? undefined : tree;
       const r = collect(ledger, reader, output, merged, path.resolve(outFile!), unavailable, effectiveTree, fixableRaises(plan && path.resolve(plan.ledger) === path.resolve(ledger) ? plan.plan_lines : undefined), outside);
+      const markCollectFailed = (err: string) => {
+        if (!mf || !plan) return;
+        withFileLock(canonicalPath(mf), () => {
+          const latest = readManifest(mf);
+          markReader(latest, reader, 'failed', { output: outFile, error: err });
+          writeManifest(mf, latest);
+        });
+      };
       if (effectiveTree && !effectiveTree.ok) {
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `reviewed another tree: ${effectiveTree.reported}` }); writeManifest(mf, plan); }
+        markCollectFailed(`reviewed another tree: ${effectiveTree.reported}`);
         process.stdout.write(wrongTree(reader, effectiveTree));
         return EXIT.fail;
       }
       if (r.incompleteInput) {
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `missing required input: ${r.incompleteInput}` }); writeManifest(mf, plan); }
+        markCollectFailed(`missing required input: ${r.incompleteInput}`);
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} missing_required_input=${JSON.stringify(r.incompleteInput)} (the reader reported a missing or unreadable required review input; nothing merged; verify reports this brief NOT_COLLECTED and OUTPUT NOT_REVIEWED)\n`);
         return EXIT.fail;
       }
       if (unavailable !== undefined) { process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(unavailable)} (missing outside coverage: unavailable, never clean)\n`); return EXIT.ok; }
       if (!r.review && r.returnedRefusal) {
         const errPrefix = r.returnedRefusal.code === 'cyber_policy_refused' ? 'returned_refusal (refused under cyber_policy)' : 'returned_refusal';
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `${errPrefix}: ${r.returnedRefusal.reason}` }); writeManifest(mf, plan); }
+        markCollectFailed(`${errPrefix}: ${r.returnedRefusal.reason}`);
         const nextAction = DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal;
         const passId = typeof rendered?.pass === 'string' && rendered.pass.trim() ? rendered.pass.trim() : (plan?.pass ?? 'none');
         const briefSha = typeof rendered?.sha256 === 'string' ? rendered.sha256 : 'none';
