@@ -696,7 +696,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { pass?: number; next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { pass?: number; next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -751,7 +751,16 @@ function pass(): number {
     const expectedNext = p.pass + 1;
     const runRec = readRunRecord(root);
     const isOpenRun = runRec.kind === 'record' && runRec.record.state === 'open';
-    if (idNum <= p.pass || (isOpenRun && idNum !== expectedNext)) {
+    const priorRounds = Math.max(
+      planHistory.priorRounds ?? 0,
+      typeof p.branch_round_cap?.rounds === 'number' && Number.isInteger(p.branch_round_cap.rounds)
+        ? Math.max(0, p.branch_round_cap.rounds - p.pass)
+        : 0,
+    );
+    const cumulativeNext = priorRounds + expectedNext;
+    const stale = p.pass > 0 && idNum <= p.pass;
+    const mismatchInOpenRun = isOpenRun && idNum !== expectedNext && idNum !== cumulativeNext;
+    if (stale || mismatchInOpenRun) {
       const runNote = isOpenRun ? ` in /ship run ${runRec.record.run}` : '';
       process.stderr.write(`gstack-review-dispatch pass: --pass ${id} does not match the plan's next pass p${expectedNext} (${p.pass} full pass${p.pass === 1 ? '' : 'es'} already finished${runNote}); rerun with --pass p${expectedNext} (no review round consumed)\n`);
       return EXIT.usage;
