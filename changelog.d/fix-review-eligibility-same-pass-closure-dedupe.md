@@ -1,0 +1,1 @@
+Collapse consistent verified-clean same-pass review rows on the same commit and tree during review eligibility checks so follow-up closure rows no longer trigger `REVIEW_EVIDENCE_AMBIGUOUS`, while still failing closed on conflicting statuses, open findings, differing commits or trees, or unverified bindings.

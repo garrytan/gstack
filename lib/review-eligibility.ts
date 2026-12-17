@@ -294,7 +294,44 @@ function hardProblem(loop: Row): string | undefined {
   if (loop.refusal) return String(loop.refusal);
 }
 
-function dedupePassRows(rows: Row[]): Row[] {
+const CLOSED_FINDING_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted', 'skipped', 'kept', 'restored']);
+const CLOSED_FINDING_STATUSES = new Set(['resolved', 'fixed', 'closed', 'auto-fixed', 'deferred', 'noted', 'skipped', 'kept', 'restored', 'accepted', 'partially_accepted', 'rejected']);
+const CLOSED_FINDING_DISPOSITIONS = new Set(['accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed', 'auto-fixed', 'resolved', 'closed', 'noted', 'skipped', 'kept', 'restored']);
+
+function isVerifiedCleanPassRow(r: Row): boolean {
+  if (!positive(r.pass) || !validScope(r.review_scope)) return false;
+  if (r.completed !== true || r.converged !== true) return false;
+  const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+  if (st !== 'clean' && st !== 'passed') return false;
+  for (const k of ['issues_found', 'critical', 'findings_open', 'unresolved', 'critical_gaps'] as const) {
+    if (r[k] !== undefined && r[k] !== null && r[k] !== 0) return false;
+  }
+  if (r.review_binding?.state !== 'verified') return false;
+  const tree = typeof r.tree === 'string' && TREE_SHA.test(r.tree) ? r.tree : '';
+  if (!tree) return false;
+  if (r.wtree !== tree || r.review_binding?.start_wtree !== tree || r.review_binding?.end_wtree !== tree) return false;
+  if (r.findings !== undefined && !Array.isArray(r.findings)) return false;
+  if (Array.isArray(r.findings)) {
+    for (const f of r.findings) {
+      if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
+      if (f.reopened === true || f.is_regression === true) return false;
+      if (f.action !== undefined && f.action !== null && typeof f.action !== 'string') return false;
+      if (f.status !== undefined && f.status !== null && typeof f.status !== 'string') return false;
+      if (f.disposition !== undefined && f.disposition !== null && typeof f.disposition !== 'string') return false;
+      const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+      const fst = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
+      const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+      if (!act && !fst && !disp) return false;
+      if (act && !CLOSED_FINDING_ACTIONS.has(act)) return false;
+      if (fst && !CLOSED_FINDING_STATUSES.has(fst)) return false;
+      if (disp && !CLOSED_FINDING_DISPOSITIONS.has(disp)) return false;
+      if (act === 'noted' && f.blocking === true) return false;
+    }
+  }
+  return true;
+}
+
+export function dedupePassRows(rows: Row[]): Row[] {
   const byKey = new Map<string, Row>();
   rows.filter(r => r.skill === 'review').forEach((r, i) => {
     const head = r.commit_full ?? r.commit;
@@ -302,7 +339,35 @@ function dedupePassRows(rows: Row[]): Row[] {
     if (byKey.has(key)) byKey.delete(key);
     byKey.set(key, r);
   });
-  return [...byKey.values()];
+  const deduped = [...byKey.values()];
+  const groups = new Map<string, number[]>();
+  deduped.forEach((r, idx) => {
+    const commitFull = typeof r.commit_full === 'string' ? r.commit_full.toLowerCase() : '';
+    const head = TREE_SHA.test(commitFull) ? commitFull : '';
+    const tree = typeof r.tree === 'string' && TREE_SHA.test(r.tree) ? r.tree : '';
+    if (!positive(r.pass) || !head || !tree) return;
+    const gk = JSON.stringify([r.pass, head, tree]);
+    const list = groups.get(gk) ?? [];
+    list.push(idx);
+    groups.set(gk, list);
+  });
+  const drop = new Set<number>();
+  const mergedAt = new Map<number, Row>();
+  for (const idxs of groups.values()) {
+    if (idxs.length <= 1) continue;
+    const groupRows = idxs.map(i => deduped[i]!);
+    const scope = groupRows[0]!.review_scope;
+    if (!groupRows.every(isVerifiedCleanPassRow) || groupRows.some(gr => gr.review_scope !== scope)) continue;
+    const mergedFindings: Row[] = [];
+    for (const gr of groupRows) {
+      if (Array.isArray(gr.findings)) mergedFindings.push(...gr.findings);
+    }
+    const lastIdx = idxs[idxs.length - 1]!;
+    const base = groupRows[groupRows.length - 1]!;
+    for (let j = 0; j < idxs.length - 1; j++) drop.add(idxs[j]!);
+    mergedAt.set(lastIdx, mergedFindings.length ? { ...base, findings: mergedFindings } : base);
+  }
+  return deduped.flatMap((r, idx) => (drop.has(idx) ? [] : [mergedAt.get(idx) ?? r]));
 }
 
 export function evaluateReviewRun(input: RunInput) {
