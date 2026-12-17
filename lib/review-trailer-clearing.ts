@@ -531,22 +531,20 @@ function hasExplicitDiffBase(row: Row): boolean {
 }
 
 /**
- * Whether a verified review row's effective diff covered the whole PR (`mergeBase..commit_full`).
- * Explicitly checks `diff_base` first so a narrower or invalid `diff_base` always fails closed
- * even when `range_base` is null or `review_scope === 'all'`.
+ * Whether a verified review row's effective diff covered the whole PR (`reviewMergeBase..commit_full`).
+ * Requires exact equality against the review commit's merge-base with `baseRef` (older ancestors can
+ * cancel branch changes and hide defects) and checks `diff_base` first so a mismatched or invalid
+ * `diff_base` always fails closed even when `range_base` is null or `review_scope === 'all'`.
  */
 function coversWholePr(repoRoot: string, row: Row, mergeBase?: string): boolean {
   if (row.review_scope === 'scoped' || row.review_scope === 'fix-range') return false;
   const mb = mergeBase && SHA.test(mergeBase) ? mergeBase.toLowerCase() : '';
-  const reviewCommit = SHA.test(String(row.commit_full)) ? String(row.commit_full).toLowerCase() : '';
-  const coversBase = (ref: string | null): boolean =>
-    !!ref && !!mb && (ref === mb || ancestor(repoRoot, ref, mb))
-    && (!reviewCommit || ancestor(repoRoot, ref, reviewCommit));
+  const matchesMergeBase = (ref: string | null): boolean => !!ref && !!mb && ref === mb;
   if (hasExplicitDiffBase(row)) {
-    return coversBase(resolveCommitRef(repoRoot, row.diff_base));
+    return matchesMergeBase(resolveCommitRef(repoRoot, row.diff_base));
   }
   if (row.range_base == null) return true;
-  if (coversBase(resolveCommitRef(repoRoot, row.range_base))) return true;
+  if (matchesMergeBase(resolveCommitRef(repoRoot, row.range_base))) return true;
   return row.review_scope === 'all';
 }
 
@@ -555,9 +553,9 @@ function coversWholePr(repoRoot: string, row: Row, mergeBase?: string): boolean 
  * `after`, finished and converged, bound to its own committed tree on this branch with `fix` inside its range and its commit, and
  * left nothing open (allowlisted clean/passed status, zero issues_found/critical/findings_open, verified derived findings_file,
  * no open inline findings, and no sibling voice, review-late-defer, or later review/review-fix-check/voice row on
- * review.commit_full..head with open blockers). `whole` also requires it to have read the whole PR (via `coversWholePr`: no narrower
- * `diff_base`, with `range_base` null, `diff_base` or `range_base` at or before `mergeBase`, or `review_scope === 'all'`),
- * not only a repeat round's partial range.
+ * review.commit_full..head with open blockers). `whole` also requires it to have read the whole PR (via `coversWholePr`: no
+ * mismatched `diff_base`, with `range_base` null, `diff_base` or `range_base` equal to the review commit's merge-base, or
+ * `review_scope === 'all'`), not only a repeat round's partial range.
  */
 function cleanReviewOf(
   repoRoot: string,
@@ -570,7 +568,7 @@ function cleanReviewOf(
   outsideCheckerFor?: (commit?: string) => ((path: string) => boolean) | undefined,
   liveRulings: readonly RuledNote[] = [],
   liveGateDispositions: readonly GateDisposition[] = [],
-  mergeBase?: string,
+  mergeBaseFor?: (commit: string) => string | undefined,
 ): Row | undefined {
   const inRange = (r: Row): boolean => {
     if (r.range_base != null && !resolveCommitRef(repoRoot, r.range_base)) return false;
@@ -588,7 +586,7 @@ function cleanReviewOf(
     if (r.converged !== true || r.review_binding?.state !== 'verified' || !inRange(r)) return false;
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;
     if (!SHA.test(String(r.commit_full)) || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase() || !ancestor(repoRoot, fix, r.commit_full) || !ancestor(repoRoot, r.commit_full, head)) return false;
-    if (whole && !coversWholePr(repoRoot, r, mergeBase)) return false;
+    if (whole && !coversWholePr(repoRoot, r, mergeBaseFor?.(r.commit_full as string))) return false;
     const reviewOutsideDiff = (r.review_scope === undefined || r.review_scope === 'frozen') && outsideCheckerFor
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
@@ -677,8 +675,15 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
   const baseRef = safeBaseRef(o.baseRef);
   if (!repoRoot || !baseRef || !SHA.test(String(o.head))) return [];
   const head = o.head;
-  const mergeBaseRaw = git(repoRoot, ['merge-base', '--end-of-options', baseRef, head])?.trim().toLowerCase();
-  const mergeBase = mergeBaseRaw && SHA.test(mergeBaseRaw) ? mergeBaseRaw : undefined;
+  const mergeBaseCache = new Map<string, string | undefined>();
+  const mergeBaseFor = (commit: string): string | undefined => {
+    const key = commit.toLowerCase();
+    if (!mergeBaseCache.has(key)) {
+      const raw = git(repoRoot, ['merge-base', '--end-of-options', baseRef, key])?.trim().toLowerCase();
+      mergeBaseCache.set(key, raw && SHA.test(raw) ? raw : undefined);
+    }
+    return mergeBaseCache.get(key);
+  };
   const outsideCheckerFor = makeOutsideDiffFactory(repoRoot, baseRef, head);
   const liveRulings = o.open.length ? loadLiveRulings(repoRoot, head) : [];
   const liveGateDispositions = o.open.length ? loadLiveGateDispositions(repoRoot, head, o.rows) : [];
@@ -728,7 +733,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
         outsideCheckerFor,
         liveRulings,
         liveGateDispositions,
-        mergeBase,
+        mergeBaseFor,
       );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }

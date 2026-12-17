@@ -208,6 +208,57 @@ describe('clearByReview whole-PR pass recognition', () => {
     }
   });
 
+  test('negative: pre-merge-base ancestor diff_base/range_base that cancels a branch change fails closed', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-whole-pr-ancestor-'));
+    ownedDirs.push(dir);
+    git(dir, ['init', '-b', 'main']);
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 1;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'ancestor A with value = 1']);
+    const ancestorA = git(dir, ['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 2;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'merge-base B with value = 2']);
+    const mergeBaseB = git(dir, ['rev-parse', 'HEAD']);
+
+    git(dir, ['checkout', '-b', 'feat/ancestor-cancel']);
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 3;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'branch introduces value = 3']);
+    const h1 = git(dir, ['rev-parse', 'HEAD']);
+    const t1 = git(dir, ['rev-parse', 'HEAD^{tree}']);
+
+    // Reverts value to 1 (matching ancestor A, so git diff A..h2 is empty while git diff B..h2 still diverges!).
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 1;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'change value back to ancestor A value']);
+    const h2 = git(dir, ['rev-parse', 'HEAD']);
+    const t2 = git(dir, ['rev-parse', 'HEAD^{tree}']);
+
+    const openRow = mkOpenRow(h1, t1);
+    const ancestorCases: Array<[string, Record<string, unknown>]> = [
+      ['ancestor diff_base with branch range_base', { range_base: h1, diff_base: ancestorA }],
+      ['ancestor diff_base with null range_base', { range_base: null, diff_base: ancestorA }],
+      ['ancestor diff_base with review_scope=all', { review_scope: 'all', range_base: h1, diff_base: ancestorA }],
+      ['ancestor range_base under frozen scope', { review_scope: 'frozen', range_base: ancestorA }],
+    ];
+    for (const [label, overrides] of ancestorCases) {
+      const row = mkCleanRow(h2, t2, overrides);
+      expect(
+        clearByReview(dir, { head: h2, baseRef: 'main', rows: [openRow, row], open: OPEN }),
+        label,
+      ).toEqual([]);
+    }
+
+    // Positive control: exact merge-base B clears because git diff B..h2 actually shows the branch change.
+    const exactBase = mkCleanRow(h2, t2, { range_base: h1, diff_base: mergeBaseB });
+    expect(clearByReview(dir, { head: h2, baseRef: 'main', rows: [openRow, exactBase], open: OPEN })).toEqual([
+      { id: 'p1/specialist#1', commit: h2, review: h2 },
+    ]);
+  });
+
   test('negative: untouched finding line still fails closed even on a whole-PR diff_base pass', () => {
     const f = mkFixtureRepo();
     const otherLineOpen = {
