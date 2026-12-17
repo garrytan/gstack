@@ -219,6 +219,7 @@ export function buildLabPaths(name: string, env: NodeJS.ProcessEnv = process.env
     ['claude skills', paths.claudeSkillsDir, path.join('claude', 'skills')],
     ['codex', paths.codexHomeDir, 'codex'],
     ['codex skills', path.join(paths.codexHomeDir, 'skills'), path.join('codex', 'skills')],
+    ['codex gstack root', path.join(paths.codexHomeDir, 'skills', 'gstack'), path.join('codex', 'skills', 'gstack')],
     ['setup stamp', path.join(paths.setupStateDir, '.lab-setup-head'), path.join('setup-state', '.lab-setup-head')],
     ['launch file', paths.launchFile, 'launch.env'],
     ['rollback file', paths.rollbackFile, 'rollback.env'],
@@ -472,12 +473,25 @@ function writeMode0600Atomic(targetPath: string, content: string, env: NodeJS.Pr
   }
 }
 
+function isDirSafe(p: string): boolean {
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}
+
+function resolveLabGstackRoot(paths: LabPaths, isolatedCodexHome: boolean): string {
+  if (isolatedCodexHome) {
+    const codexRoot = path.join(paths.codexHomeDir, 'skills', 'gstack');
+    if (isDirSafe(path.join(codexRoot, 'bin')) && isDirSafe(path.join(codexRoot, 'lib'))) return codexRoot;
+  }
+  return paths.repoDir;
+}
+
 export function renderLaunchEnv(opts: {
   paths: LabPaths; headSha: string; launchFile: string; rollbackFile: string;
   isolatedClaudeConfig: boolean; isolatedCodexHome?: boolean;
 }): string {
   const { paths, headSha, launchFile, rollbackFile, isolatedClaudeConfig, isolatedCodexHome = false } = opts;
   const binDir = path.join(paths.repoDir, 'bin');
+  const gstackRoot = resolveLabGstackRoot(paths, isolatedCodexHome);
   const lines = [
     '# gstack-lab launch environment (mode 0600). Apply with: . <this file>',
     '# Rolling back restores prior variables without touching user work.',
@@ -488,7 +502,7 @@ export function renderLaunchEnv(opts: {
     `export ${LAB_ACTIVE_ENV}=${shq(paths.name)}`,
     `export ${LAB_HEAD_ENV}=${shq(headSha)}`,
     `export GSTACK_CAPY_ROOT=${shq(paths.repoDir)}`,
-    `export GSTACK_ROOT=${shq(paths.repoDir)}`,
+    `export GSTACK_ROOT=${shq(gstackRoot)}`,
     `export GSTACK_CLAUDE_INSTALL_ROOT=${shq(paths.claudeSkillsDir)}`,
     isolatedCodexHome
       ? `export CODEX_HOME=${shq(paths.codexHomeDir)}`
@@ -556,7 +570,7 @@ function buildLabChildEnv(parentEnv: NodeJS.ProcessEnv, paths: LabPaths, headSha
   next[LAB_ACTIVE_ENV] = paths.name;
   next[LAB_HEAD_ENV] = headSha;
   next.GSTACK_CAPY_ROOT = paths.repoDir;
-  next.GSTACK_ROOT = paths.repoDir;
+  next.GSTACK_ROOT = resolveLabGstackRoot(paths, isolatedCodex);
   next.GSTACK_CLAUDE_INSTALL_ROOT = paths.claudeSkillsDir;
   next.GSTACK_PIN_REASON = `gstack-lab:${paths.name}`;
   next.GSTACK_CAPY_AUTO_UPGRADE = '0';
@@ -641,7 +655,8 @@ function runIsolatedLabSetup(paths: LabPaths, headSha: string, host: string, env
   delete setupEnv.GSTACK_USER_RENDER_DIR;
   const res = runScriptSync(setupScript, setupArgs, { cwd: paths.repoDir, env: setupEnv, encoding: 'utf8', input: '', timeout: 180_000 });
   if (res.status !== 0) {
-    const detail = `${res.stderr ?? ''}\n${res.stdout ?? ''}`.trim().split(/\r?\n/).slice(-8).join(' | ');
+    const detail = [res.error?.message, res.signal ? `signal ${res.signal}` : '', res.stderr ?? '', res.stdout ?? '']
+      .filter(Boolean).join('\n').trim().split(/\r?\n/).slice(-8).join(' | ');
     throw new LabError('LAB_SETUP_FAILED', `isolated ./setup --lab-mode failed (exit ${res.status ?? 1}): ${detail}`);
   }
   writeMode0600Atomic(stampFile, `${wantStamp}\n`, env);

@@ -1227,4 +1227,53 @@ describe('Pass 3 containment, lock, list, and redact-loop regressions', () => {
       `FB_STABLE:${stableDir}`,
     ]);
   });
+
+  test('Codex lab sets GSTACK_ROOT to codex/skills/gstack when populated, rejects symlinked codex/skills/gstack, and surfaces setup spawn errors', () => {
+    const tmp = mkTmp('gstack-lab-codex-root-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    const codexLab = JSON.parse(runLab(['init', 'exp-codex-rt', '--skip-setup', '--json'], env).stdout);
+    const codexRoot = path.join(path.dirname(codexLab.repo), 'codex', 'skills', 'gstack');
+    fs.mkdirSync(path.join(codexRoot, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(codexRoot, 'lib'), { recursive: true });
+
+    // Codex host prefers <lab>/codex/skills/gstack over <lab>/repo in both launch.env and run
+    const onCodex = JSON.parse(runLab(['on', 'exp-codex-rt', '--host', 'codex', '--skip-setup', '--json'], env).stdout);
+    expect(fs.readFileSync(onCodex.launch_file, 'utf8')).toContain(`export GSTACK_ROOT='${codexRoot}'`);
+    const runCodex = runLab(['run', 'exp-codex-rt', '--host', 'codex', '--skip-setup', '--', 'bash', '-c', 'printf "%s" "$GSTACK_ROOT"'], {
+      ...env,
+      GSTACK_ROOT: stableDir,
+    });
+    expect(runCodex.status).toBe(0);
+    expect(runCodex.stdout.trim()).toBe(codexRoot);
+
+    // Fallback rollback clears codex/skills/gstack GSTACK_ROOT as well
+    const fb = spawnSync('bash', ['-c', `export GSTACK_ROOT="${codexRoot}"; . "${onCodex.rollback_file}"; printf "%s" "${'${GSTACK_ROOT-<unset>}'}"`], {
+      env, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(fb.status).toBe(0);
+    expect(fb.stdout.trim()).toBe('<unset>');
+
+    // Claude-only lab without codex/skills keeps GSTACK_ROOT on <lab>/repo
+    const claudeLab = JSON.parse(runLab(['init', 'exp-claude-rt', '--host', 'claude', '--skip-setup', '--json'], env).stdout);
+    expect(fs.readFileSync(claudeLab.launch_file, 'utf8')).toContain(`export GSTACK_ROOT='${claudeLab.repo}'`);
+
+    // Symlinked codex/skills/gstack escaping lab dir fails closed with LAB_PATH_UNSAFE
+    const symLab = JSON.parse(runLab(['init', 'exp-codex-gstack-sym', '--skip-setup', '--json'], env).stdout);
+    const outside = path.join(tmp, 'outside-codex-gstack');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.mkdirSync(path.join(path.dirname(symLab.repo), 'codex', 'skills'), { recursive: true });
+    fs.symlinkSync(outside, path.join(path.dirname(symLab.repo), 'codex', 'skills', 'gstack'));
+    const symRes = runLab(['on', 'exp-codex-gstack-sym', '--host', 'codex', '--skip-setup'], env);
+    expect(symRes.status).toBe(EXIT.refused);
+    expect(symRes.stderr).toContain('LAB_PATH_UNSAFE');
+
+    // Non-executable setup script surfaces spawn error message in LAB_SETUP_FAILED
+    const eaccesLab = JSON.parse(runLab(['init', 'exp-eacces', '--skip-setup', '--json'], env).stdout);
+    fs.chmodSync(path.join(eaccesLab.repo, 'setup'), 0o644);
+    const failRes = runLab(['on', 'exp-eacces', '--host', 'claude'], env);
+    expect(failRes.status).toBe(EXIT.fail);
+    expect(failRes.stderr).toContain('LAB_SETUP_FAILED');
+    expect(failRes.stderr).toMatch(/EACCES|permission denied/i);
+  });
 });
