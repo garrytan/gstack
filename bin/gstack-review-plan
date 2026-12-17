@@ -327,7 +327,7 @@ function main(): number {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       }
       plan.dispatches = [];
-    } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll) {
+    } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll && !planHistoryInput.blockingOpen) {
       const convHistory = last === 'none'
         ? { ...planHistoryInput, priorRounds: 1, priorFull: 1, fullPasses: 0 }
         : { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false };
@@ -352,6 +352,10 @@ function main(): number {
       plan.next = { step: 'stop', reason: stateless.reason };
       plan.dispatches = [];
     }
+  } else if (has('--blocking-open') && plan.next.step !== 'stop') {
+    const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: true });
+    plan.next = { step: 'stop', reason: stateless.reason };
+    plan.dispatches = [];
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
@@ -384,6 +388,7 @@ function main(): number {
       reversible_opt_out: branchGate.reversibleOptOut === true,
       transient_refusal: branchGate.transientRefusal === true,
       soft_stop_only: branchGate.softStopOnly === true,
+      skip_cap_refusal_record: branchGate.skipCapRefusalRecord === true,
       reason: branchGate.reason ?? null,
       head: branchSummary.revision.head,
       tree: branchSummary.revision.tree,
