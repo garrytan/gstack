@@ -214,6 +214,26 @@ describe('stamped train prefixes', () => {
     expect(cl.indexOf('- intervening release')).toBeLessThan(cl.indexOf('- third historical 1.0.0.0 entry'));
   }, 60_000);
 
+  function makeStampedPair(r: FixtureRepo, baseSha: string, pinSha: string, fragFile: string, mergedCl: string, stampedCl: string) {
+    r.git('checkout', '-q', '-f', '--detach', pinSha);
+    fs.writeFileSync(path.join(r.work, 'CHANGELOG.md'), mergedCl);
+    r.git('add', '-A');
+    const merged = r.git('commit-tree', r.git('write-tree'), '-p', baseSha, '-p', pinSha, '-m', 'merged');
+
+    fs.writeFileSync(path.join(r.work, 'VERSION'), '1.2.4.0\n');
+    const pkg = JSON.parse(fs.readFileSync(path.join(r.work, 'package.json'), 'utf8'));
+    fs.writeFileSync(path.join(r.work, 'package.json'), JSON.stringify({ ...pkg, version: '1.2.4' }, null, 2) + '\n');
+    const lock = JSON.parse(fs.readFileSync(path.join(r.work, 'package-lock.json'), 'utf8'));
+    lock.version = '1.2.4';
+    lock.packages[''].version = '1.2.4';
+    fs.writeFileSync(path.join(r.work, 'package-lock.json'), JSON.stringify(lock, null, 2) + '\n');
+    fs.rmSync(path.join(r.work, 'changelog.d', fragFile));
+    fs.writeFileSync(path.join(r.work, 'CHANGELOG.md'), stampedCl);
+    r.git('add', '-A');
+    const stamped = r.git('commit-tree', r.git('write-tree'), '-p', baseSha, '-p', pinSha, '-m', 'stamped');
+    return { merged, stamped };
+  }
+
   test('inherited duplicate version headings: rewriting either copy, dropping a copy, or reordering is refused (#5594)', () => {
     const r = makeFixtureRepo({ policy: POLICY, prefix: 'train-stamp-' }); repos.push(r);
     const first = '## [1.0.0.0] - 2026-01-03\n\n- first historical entry';
@@ -242,54 +262,43 @@ describe('stamped train prefixes', () => {
     r.git('commit', '-qam', 'base changelog with distinct and identical duplicate headings');
     r.git('push', '-q', 'origin', 'main');
 
-    const runMutatedPin = (name: string, mutate: (cl: string) => string) => {
-      r.git('checkout', '-q', '-B', name, 'origin/main');
-      fs.writeFileSync(path.join(r.work, name + '.txt'), name + '\n');
-      fs.writeFileSync(path.join(r.work, 'CHANGELOG.md'), mutate(baseChangelog));
-      fs.mkdirSync(path.join(r.work, 'changelog.d'), { recursive: true });
-      fs.writeFileSync(path.join(r.work, 'changelog.d', name + '.md'), `- ${name} change\n`);
-      r.git('add', '-A');
-      r.git('commit', '-q', '-m', name);
-      return stampChain(chain(r, [['1', r.git('rev-parse', 'HEAD')]]));
-    };
-
-    const clean = runMutatedPin('clean-unmodified', cl => cl);
-    if ('code' in clean) throw new Error(`${clean.code}: ${clean.message}`);
-
-    const editFirstBody = runMutatedPin('edit-first-body', cl => cl.replace('- first historical entry', '- tampered first entry'));
+    r.git('checkout', '-q', '-B', 'edit-first-body', 'origin/main');
+    fs.writeFileSync(path.join(r.work, 'edit-first-body.txt'), 'edit-first-body\n');
+    fs.writeFileSync(path.join(r.work, 'CHANGELOG.md'), baseChangelog.replace('- first historical entry', '- tampered first entry'));
+    fs.mkdirSync(path.join(r.work, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(r.work, 'changelog.d', 'edit-first-body.md'), '- edit-first-body change\n');
+    r.git('add', '-A');
+    r.git('commit', '-q', '-m', 'edit-first-body');
+    const editFirstBody = stampChain(chain(r, [['1', r.git('rev-parse', 'HEAD')]]));
     expect('code' in editFirstBody ? editFirstBody : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
     expect('code' in editFirstBody ? editFirstBody.message : '').toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
 
-    const editSecondBody = runMutatedPin('edit-second-body', cl => cl.replace('- second historical entry', '- tampered second entry'));
-    expect('code' in editSecondBody ? editSecondBody : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in editSecondBody ? editSecondBody.message : '').toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
+    const baseSha = r.git('rev-parse', 'origin/main');
+    const a = pin(r, 'a', 'origin/main', '- a change\n');
+    const o = chain(r, [['1', a]]);
+    const prepend = (cl: string) => cl.replace('# Changelog\n\n', '# Changelog\n\n## [1.2.4.0] - 2026-10-29\n\n- a change\n\n');
+    const checkMutation = (mutate: (cl: string) => string) => {
+      const cl = mutate(baseChangelog);
+      const { merged, stamped } = makeStampedPair(r, baseSha, a, 'a.md', cl, prepend(cl));
+      return stampMismatch(o, merged, stamped, o.plain[1]!.tree);
+    };
 
-    const editFirstHeading = runMutatedPin('edit-first-heading', cl => cl.replace('## [1.0.0.0] - 2026-01-03', '## [1.0.0.0] - 2026-09-09'));
-    expect('code' in editFirstHeading ? editFirstHeading : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in editFirstHeading ? editFirstHeading.message : '').toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
+    expect(checkMutation(cl => cl)).toBeNull();
+    expect(checkMutation(cl => cl.replace('- second historical entry', '- tampered second entry'))).toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
+    expect(checkMutation(cl => cl.replace('## [1.0.0.0] - 2026-01-03', '## [1.0.0.0] - 2026-09-09'))).toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
 
-    const dropFirst = runMutatedPin('drop-first', cl => cl.replace(`${first}\n\n`, ''));
-    expect('code' in dropFirst ? dropFirst : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in dropFirst ? dropFirst.message : '').toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
-    expect('code' in dropFirst ? dropFirst.message : '').not.toContain('[1.2.3.0]');
-    expect('code' in dropFirst ? dropFirst.message : '').not.toContain('[0.9.0.0]');
+    const dropFirst = checkMutation(cl => cl.replace(`${first}\n\n`, ''));
+    expect(dropFirst).toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
+    expect(dropFirst).not.toContain('[1.2.3.0]');
+    expect(dropFirst).not.toContain('[0.9.0.0]');
 
-    const dropSecond = runMutatedPin('drop-second', cl => cl.replace(`${second}\n\n`, ''));
-    expect('code' in dropSecond ? dropSecond : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in dropSecond ? dropSecond.message : '').toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
-    expect('code' in dropSecond ? dropSecond.message : '').not.toContain('[1.2.3.0]');
+    const dropSecond = checkMutation(cl => cl.replace(`${second}\n\n`, ''));
+    expect(dropSecond).toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
+    expect(dropSecond).not.toContain('[1.2.3.0]');
 
-    const dropIdentical = runMutatedPin('drop-identical', cl => cl.replace(`${dupSame}\n\n${dupSame}`, dupSame));
-    expect('code' in dropIdentical ? dropIdentical : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in dropIdentical ? dropIdentical.message : '').toContain('the stamp rewrote or dropped the earlier release entry [0.8.0.0] in CHANGELOG.md');
-
-    const swapDuplicates = runMutatedPin('swap-duplicates', cl => cl.replace(`${first}\n\n${mid}\n\n${second}`, `${second}\n\n${mid}\n\n${first}`));
-    expect('code' in swapDuplicates ? swapDuplicates : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in swapDuplicates ? swapDuplicates.message : '').toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
-
-    const crossReorder = runMutatedPin('cross-reorder', cl => cl.replace(`${first}\n\n${mid}`, `${mid}\n\n${first}`));
-    expect('code' in crossReorder ? crossReorder : null).toMatchObject({ code: 'QUEUE_TRAIN_STAMP_MISMATCH' });
-    expect('code' in crossReorder ? crossReorder.message : '').toContain('the stamp reordered earlier release entries [1.0.0.0], [0.9.0.0] in CHANGELOG.md');
+    expect(checkMutation(cl => cl.replace(`${dupSame}\n\n${dupSame}`, dupSame))).toContain('the stamp rewrote or dropped the earlier release entry [0.8.0.0] in CHANGELOG.md');
+    expect(checkMutation(cl => cl.replace(`${first}\n\n${mid}\n\n${second}`, `${second}\n\n${mid}\n\n${first}`))).toContain('the stamp rewrote or dropped the earlier release entry [1.0.0.0] in CHANGELOG.md');
+    expect(checkMutation(cl => cl.replace(`${first}\n\n${mid}`, `${mid}\n\n${first}`))).toContain('the stamp reordered earlier release entries [1.0.0.0], [0.9.0.0] in CHANGELOG.md');
   }, 60_000);
 
   test('stampMismatch handles prepending a top section whose version matches an existing heading (#5594)', () => {
@@ -315,46 +324,16 @@ describe('stamped train prefixes', () => {
     const baseSha = r.git('rev-parse', 'origin/main');
     const a = pin(r, 'a', 'origin/main', '- new top 1.2.4.0 entry\n');
     const o = chain(r, [['1', a]]);
-
-    const makePair = (mergedCl: string, stampedCl: string) => {
-      r.git('checkout', '-q', '-f', '--detach', a);
-      fs.writeFileSync(path.join(r.work, 'CHANGELOG.md'), mergedCl);
-      r.git('add', '-A');
-      const merged = r.git('commit-tree', r.git('write-tree'), '-p', baseSha, '-p', a, '-m', 'merged');
-
-      fs.writeFileSync(path.join(r.work, 'VERSION'), '1.2.4.0\n');
-      const pkg = JSON.parse(fs.readFileSync(path.join(r.work, 'package.json'), 'utf8'));
-      fs.writeFileSync(path.join(r.work, 'package.json'), JSON.stringify({ ...pkg, version: '1.2.4' }, null, 2) + '\n');
-      const lock = JSON.parse(fs.readFileSync(path.join(r.work, 'package-lock.json'), 'utf8'));
-      lock.version = '1.2.4';
-      lock.packages[''].version = '1.2.4';
-      fs.writeFileSync(path.join(r.work, 'package-lock.json'), JSON.stringify(lock, null, 2) + '\n');
-      fs.rmSync(path.join(r.work, 'changelog.d', 'a.md'));
-      fs.writeFileSync(path.join(r.work, 'CHANGELOG.md'), stampedCl);
-      r.git('add', '-A');
-      const stamped = r.git('commit-tree', r.git('write-tree'), '-p', baseSha, '-p', a, '-m', 'stamped');
-      return { merged, stamped };
+    const prepend = (cl: string) => cl.replace('# Changelog\n\n', '# Changelog\n\n## [1.2.4.0] - 2026-10-29\n\n- new top 1.2.4.0 entry\n\n');
+    const check = (cl: string) => {
+      const { merged, stamped } = makeStampedPair(r, baseSha, a, 'a.md', cl, prepend(cl));
+      return stampMismatch(o, merged, stamped, o.plain[1]!.tree);
     };
 
-    const prepend = (cl: string) => cl.replace('# Changelog\n\n', '# Changelog\n\n## [1.2.4.0] - 2026-10-29\n\n- new top 1.2.4.0 entry\n\n');
-
-    const intact = makePair(baseCl, prepend(baseCl));
-    expect(stampMismatch(o, intact.merged, intact.stamped, o.plain[1]!.tree)).toBeNull();
-
-    const editedCopy1Cl = baseCl.replace('- older historical 1.2.4.0 copy one', '- tampered copy one');
-    const editedCopy1 = makePair(editedCopy1Cl, prepend(editedCopy1Cl));
-    expect(stampMismatch(o, editedCopy1.merged, editedCopy1.stamped, o.plain[1]!.tree)).toContain('the stamp rewrote or dropped the earlier release entry [1.2.4.0] in CHANGELOG.md');
-
-    const editedCopy2Cl = baseCl.replace('- older historical 1.2.4.0 copy two', '- tampered copy two');
-    const editedCopy2 = makePair(editedCopy2Cl, prepend(editedCopy2Cl));
-    expect(stampMismatch(o, editedCopy2.merged, editedCopy2.stamped, o.plain[1]!.tree)).toContain('the stamp rewrote or dropped the earlier release entry [1.2.4.0] in CHANGELOG.md');
-
-    const droppedCopy1Cl = baseCl.replace(`${hist1}\n\n`, '');
-    const droppedCopy1 = makePair(droppedCopy1Cl, prepend(droppedCopy1Cl));
-    expect(stampMismatch(o, droppedCopy1.merged, droppedCopy1.stamped, o.plain[1]!.tree)).toContain('the stamp rewrote or dropped the earlier release entry [1.2.4.0] in CHANGELOG.md');
-
-    const movedCopy1Cl = baseCl.replace(`## [1.2.3.0] - 2026-01-01\n\n- base release\n\n${hist1}`, `${hist1}\n\n## [1.2.3.0] - 2026-01-01\n\n- base release`);
-    const movedCopy1 = makePair(movedCopy1Cl, prepend(movedCopy1Cl));
-    expect(stampMismatch(o, movedCopy1.merged, movedCopy1.stamped, o.plain[1]!.tree)).toContain('the stamp reordered earlier release entries [1.2.3.0], [1.2.4.0] in CHANGELOG.md');
+    expect(check(baseCl)).toBeNull();
+    expect(check(baseCl.replace('- older historical 1.2.4.0 copy one', '- tampered copy one'))).toContain('the stamp rewrote or dropped the earlier release entry [1.2.4.0] in CHANGELOG.md');
+    expect(check(baseCl.replace('- older historical 1.2.4.0 copy two', '- tampered copy two'))).toContain('the stamp rewrote or dropped the earlier release entry [1.2.4.0] in CHANGELOG.md');
+    expect(check(baseCl.replace(`${hist1}\n\n`, ''))).toContain('the stamp rewrote or dropped the earlier release entry [1.2.4.0] in CHANGELOG.md');
+    expect(check(baseCl.replace(`## [1.2.3.0] - 2026-01-01\n\n- base release\n\n${hist1}`, `${hist1}\n\n## [1.2.3.0] - 2026-01-01\n\n- base release`))).toContain('the stamp reordered earlier release entries [1.2.3.0], [1.2.4.0] in CHANGELOG.md');
   }, 60_000);
 });
