@@ -97,7 +97,7 @@ const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.f
 const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
 const isRank4 = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 const isKnownBelowFloorSeverity = (s: unknown): boolean =>
-  typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
+  typeof s === 'string' && /^(?:high|medium|p2|informational|advisory|info|nit|minor|low|p3|non_blocking|non-blocking|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 const isNonBlockingAllowedSeverity = (s: unknown): boolean =>
   s === undefined || isKnownBelowFloorSeverity(s)
   || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
@@ -226,11 +226,29 @@ function buildVerifiedGates(exact: readonly GateDisposition[], ranged: readonly 
   return { verified, display };
 }
 
-const isNonBlockingInformationalNote = (f: Row): boolean =>
-  typeof f.severity === 'string' && f.severity.trim().toLowerCase() === 'informational'
-  && (f.action === 'skipped' || f.action === 'noted')
-  && f.blocking !== true && !isGateFinding(f)
-  && f.disposition === undefined && f.status === undefined;
+const NON_BLOCKING_MINOR_SEVERITIES = new Set([
+  'informational', 'advisory', 'info', 'nit', 'minor', 'low', 'p3', 'non_blocking', 'non-blocking',
+]);
+const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
+
+const isNonBlockingInformationalNote = (f: Row): boolean => {
+  if (typeof f.severity !== 'string') return false;
+  const sev = f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!NON_BLOCKING_MINOR_SEVERITIES.has(sev)) return false;
+  if (f.blocking !== undefined && f.blocking !== null && f.blocking !== false) return false;
+  if (isGateFinding(f)) return false;
+  const act = parseFindingToken(f.action);
+  const disp = parseFindingToken(f.disposition);
+  const st = parseFindingToken(f.status);
+  if (act === null || disp === null || st === null) return false;
+  if (!act && !disp && !st) return false;
+  if (act && !NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
+  if (disp && !NON_BLOCKING_NOTE_DISPOSITIONS.has(disp) && !(f.blocking === false && disp === 'deferred')) return false;
+  if (st && !NON_BLOCKING_NOTE_STATUSES.has(st)) return false;
+  return true;
+};
 
 function isRuledByOwner(f: Row, ruledFps?: ReadonlySet<string>, derived = false): boolean {
   if (!ruledFps?.size || isGateFinding(f) || typeof f.fingerprint !== 'string' || !ruledFps.has(f.fingerprint)) return false;
@@ -275,7 +293,8 @@ function isOpenFindingItem(
     && (!disp || disp === 'deferred') && (!st || st === 'deferred') && getOutsideDiff) {
     if (isVerifiedOutsideDeferred(f, getOutsideDiff())) return false;
   }
-  if (derived && isOpenFinding(f) && !isNonBlockingInformationalNote(f)) return true;
+  if (isNonBlockingInformationalNote(f)) return false;
+  if (derived && isOpenFinding(f)) return true;
   const belowFloor = (f.blocking === false && isNonBlockingAllowedSeverity(f.severity))
     || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity));
   if (!act && !disp && !st) return true;
@@ -544,7 +563,16 @@ function cleanReviewOf(
     if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || r.scope === 'fix-range' || r.scope === 'scoped') return false;
     if (!(rowTime(r) > after) || (whole && r.range_base != null)) return false;
     const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
-    const openCount = r.findings_open !== undefined && r.findings_open !== null ? r.findings_open : r.issues_found;
+    const claimedIssues = r.issues_found ?? 0;
+    const allRecordedMinorNotes = CLEAN_STATUS.has(st) && r.status_source !== 'derived' && typeof r.findings_from !== 'string'
+      && isZeroCount(r.critical)
+      && typeof claimedIssues === 'number' && Number.isFinite(claimedIssues) && claimedIssues >= 0
+      && Array.isArray(r.findings) && r.findings.length > 0
+      && r.findings.length >= claimedIssues
+      && r.findings.every((f: unknown) => isPlainRecord(f) && isNonBlockingInformationalNote(f));
+    const openCount = r.findings_open !== undefined && r.findings_open !== null
+      ? r.findings_open
+      : (allRecordedMinorNotes ? 0 : r.issues_found);
     if (!CLEAN_STATUS.has(st) || !isZeroCount(openCount) || !isZeroCount(r.critical) || !isZeroCount(r.findings_open) || !isZeroCount(r.unresolved) || !isZeroCount(r.critical_gaps)) return false;
     if (r.converged !== true || r.review_binding?.state !== 'verified' || !inRange(r.range_base)) return false;
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;

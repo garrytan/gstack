@@ -412,7 +412,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
 
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
-    ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
+    ((f.action === 'deferred' || f.action === 'noted' || f.action === 'non_blocking' || f.action === 'non-blocking') &&
+      (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
     (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
@@ -433,11 +434,37 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
   (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
-const isNonBlockingInformationalNote = (f: Record<string, any>) =>
-  typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
-  (f.action === 'skipped' || f.action === 'noted') &&
-  f.blocking !== true && !f.gate && !f.gate_id &&
-  f.disposition === undefined && f.status === undefined;
+const NON_BLOCKING_MINOR_SEVERITIES = new Set([
+  'informational', 'advisory', 'info', 'nit', 'minor', 'low', 'p3', 'non_blocking', 'non-blocking',
+]);
+const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
+
+const parseOptionalNoteToken = (v: unknown): string | null => {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const isNonBlockingInformationalNote = (f: Record<string, any>): boolean => {
+  if (typeof f.severity !== 'string') return false;
+  const sev = f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!NON_BLOCKING_MINOR_SEVERITIES.has(sev)) return false;
+  if (f.blocking !== undefined && f.blocking !== null && f.blocking !== false) return false;
+  if ((f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false) ||
+      (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false)) return false;
+  const act = parseOptionalNoteToken(f.action);
+  const disp = parseOptionalNoteToken(f.disposition);
+  const st = parseOptionalNoteToken(f.status);
+  if (act === null || disp === null || st === null) return false;
+  if (!act && !disp && !st) return false;
+  if (act && !NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
+  if (disp && !NON_BLOCKING_NOTE_DISPOSITIONS.has(disp) && !(f.blocking === false && disp === 'deferred')) return false;
+  if (st && !NON_BLOCKING_NOTE_STATUSES.has(st)) return false;
+  return true;
+};
 
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   holdsOpen(f, hasEmptyPrDiff) ||
@@ -573,7 +600,14 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   // longer counts against it. Claimed rows keep the conservative reading of
   // issues_found, and the legacy `critical` and Codex counters stay as they were.
   rec = cleared;
-  const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
+  const claimedIssues = rec.issues_found ?? 0;
+  const allRecordedMinorNotes = rec.status === 'clean' && rec.status_source !== 'derived' && !rec.findings_from &&
+    (rec.critical ?? 0) === 0 &&
+    typeof claimedIssues === 'number' && Number.isFinite(claimedIssues) && claimedIssues >= 0 &&
+    Array.isArray(rec.findings) && rec.findings.length > 0 &&
+    rec.findings.length >= claimedIssues &&
+    rec.findings.every(f => record(f) && isNonBlockingInformationalNote(f) && !unresolvedFinding(f, rowOutsideDiff));
+  const open = typeof rec.findings_open === 'number' ? rec.findings_open : (allRecordedMinorNotes ? 0 : rec.issues_found);
   if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
       (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
