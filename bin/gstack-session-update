@@ -42,7 +42,25 @@
 
 set +e
 
-GSTACK_DIR="${GSTACK_DIR:-$HOME/.claude/skills/gstack}"
+_SU_LAB_RAW="${GSTACK_LAB_ACTIVE:-}"
+case "$_SU_LAB_RAW" in
+  *$'\n'*|*$'\r'*) exit 0 ;;
+  *)
+    _SU_LAB_TRIM="${_SU_LAB_RAW#"${_SU_LAB_RAW%%[![:space:]]*}"}"
+    _SU_LAB_TRIM="${_SU_LAB_TRIM%"${_SU_LAB_TRIM##*[![:space:]]}"}"
+    case "$(printf '%s' "$_SU_LAB_TRIM" | tr '[:upper:]' '[:lower:]')" in
+      ""|0|false|off|no) ;;
+      *) exit 0 ;;
+    esac
+    ;;
+esac
+if [ -z "${GSTACK_DIR:-}" ]; then
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ -r "$(cd "$(dirname "$0")" && pwd)/gstack-claude-root.sh" ]; then
+    . "$(cd "$(dirname "$0")" && pwd)/gstack-claude-root.sh" 2>/dev/null && GSTACK_DIR="$(gstack_canonical_claude_root)" || GSTACK_DIR="$HOME/.claude/skills/gstack"
+  else
+    GSTACK_DIR="$HOME/.claude/skills/gstack"
+  fi
+fi
 # Hook: source the state-root twin (never spawn gstack-paths); a broken
 # install exits 0 silently, like every other error here.
 . "$(cd "$(dirname "$0")" && pwd)/gstack-state-root.sh" 2>/dev/null || exit 0  # best-effort: must never block a session start

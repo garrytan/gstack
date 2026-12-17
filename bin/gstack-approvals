@@ -284,7 +284,7 @@ function main(argv: string[]): number {
     return EXIT.ok;
   }
   if (cmd === 'sync') {
-    const s = syncRecord(loc);
+    const s = syncRecord(loc, process.env);
     process.stdout.write(`APPROVAL_SYNCED: rows=${s.rows} ${recorded(loc)}\n`);
     return s.error ? fail(cmd, s.error) : EXIT.ok;
   }

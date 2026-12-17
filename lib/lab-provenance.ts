@@ -62,7 +62,17 @@ export function normalizeToolSha(value: unknown): string | undefined {
  * stable stamps after rollback.
  */
 export function resolveToolProvenance(env: ProvenanceEnv = process.env): ToolProvenance {
-  const rawLab = typeof env[LAB_ACTIVE_ENV] === 'string' ? env[LAB_ACTIVE_ENV]!.trim() : '';
+  const rawInput = typeof env[LAB_ACTIVE_ENV] === 'string' ? env[LAB_ACTIVE_ENV]! : '';
+  // Reject control characters (including CR/LF) BEFORE trimming so TS and bash parsers agree fail-closed.
+  if (/[\x00-\x1f\x7f]/.test(rawInput)) {
+    const toolSha = normalizeToolSha(env[LAB_HEAD_ENV]) ?? normalizeToolSha(env[TOOL_SHA_ENV]);
+    return {
+      channel: 'lab',
+      lab_name: 'invalid',
+      ...(toolSha ? { tool_sha: toolSha } : {}),
+    };
+  }
+  const rawLab = rawInput.trim();
   const activeLab = rawLab.length > 0 && !FALSY_LAB_VALUES.has(rawLab.toLowerCase());
   if (activeLab) {
     const toolSha = normalizeToolSha(env[LAB_HEAD_ENV]) ?? normalizeToolSha(env[TOOL_SHA_ENV]);
@@ -240,14 +250,15 @@ function guardLedgerCollection(
 ): unknown[] | undefined {
   const preservedStable: Array<Record<string, unknown>> = [];
   const stableQuota = new Map<string, number>();
+  const unkeyedStableQuota = new Map<string, number>();
   const labQueues = new Map<string, Array<{ payload: string; prov: StampedProvenanceFields }>>();
   if (Array.isArray(existingList)) {
     for (const item of existingList) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const rec = item as Record<string, unknown>;
       const key = keyOf(rec);
-      if (key === null) continue;
       if (isLabOriginatedRecord(rec)) {
+        if (key === null) continue;
         const entry = { payload: canonicalPayloadWithoutProvenance(rec), prov: extractRoundProvenance(rec) };
         const q = labQueues.get(key);
         if (q) q.push(entry);
@@ -255,7 +266,12 @@ function guardLedgerCollection(
         continue;
       }
       preservedStable.push(structuredClone(rec));
-      stableQuota.set(key, (stableQuota.get(key) ?? 0) + 1);
+      if (key !== null) {
+        stableQuota.set(key, (stableQuota.get(key) ?? 0) + 1);
+      } else {
+        const pKey = canonicalPayloadWithoutProvenance(rec);
+        unkeyedStableQuota.set(pKey, (unkeyedStableQuota.get(pKey) ?? 0) + 1);
+      }
     }
   }
 
@@ -269,11 +285,20 @@ function guardLedgerCollection(
     }
     const rec = item as Record<string, unknown>;
     const key = keyOf(rec);
-    if (!isLabOriginatedRecord(rec) && key !== null) {
-      const rem = stableQuota.get(key) ?? 0;
-      if (rem > 0) {
-        stableQuota.set(key, rem - 1);
-        continue;
+    if (!isLabOriginatedRecord(rec)) {
+      if (key !== null) {
+        const rem = stableQuota.get(key) ?? 0;
+        if (rem > 0) {
+          stableQuota.set(key, rem - 1);
+          continue;
+        }
+      } else {
+        const pKey = canonicalPayloadWithoutProvenance(rec);
+        const rem = unkeyedStableQuota.get(pKey) ?? 0;
+        if (rem > 0) {
+          unkeyedStableQuota.set(pKey, rem - 1);
+          continue;
+        }
       }
     } else if (key !== null) {
       const lq = labQueues.get(key);

@@ -23,7 +23,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withFileLock } from './spend-ledger';
 import type { RunOwner } from './ship-run-record';
-import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { capyDriveFolder } from './autoplan-checkpoint';
@@ -107,6 +107,7 @@ export interface Ledger {
   stopped?: { at: string; reason: string; step: string; next: string }; closed_at?: string;
   /** The checkout the run ships and the harness it runs under (GST-3546): lib/ship-run-live.ts stops counting an ended or dead run as open. */
   checkout?: string; owner?: RunOwner;
+  tool_channel?: 'lab' | 'stable'; lab_name?: string; tool_sha?: string;
   /** Where the 100-minute clock starts (lib/ship-clock.ts): created_at, or the resume after a time stop. */
   clock_from?: string;
   /** The run a later start on the same record opened instead of re-attaching this one (GST-4109); resume clears it. */
@@ -690,6 +691,7 @@ const sha256 = (text: string | Buffer) => crypto.createHash('sha256').update(tex
 
 /** Mirror the ledger and record, bound to the run id and their hashes. */
 export function mirrorRun(l: Ledger, env: NodeJS.ProcessEnv): void {
+  if (isLabSession(env) || isLabOriginatedRecord(l)) return;
   const dir = checkpointDir(env);
   if (!dir) return;
   const into = path.join(dir, l.run);

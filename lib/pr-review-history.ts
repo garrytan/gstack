@@ -11,6 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
+import { isLabOriginatedRecord } from './lab-provenance';
 
 export interface PrReviewHistory {
   /** /ship runs that reviewed (stubs and carries excluded). */
@@ -562,7 +563,8 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
     && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs);
   const deduped = new Map<string, Record<string, any>>();
   for (const [i, r] of rows.filter(inRun).entries()) {
-    const key = r.commit_full || r.commit ? stopRowKey(r) : `#${i}`;
+    const chan = isLabOriginatedRecord(r) ? 'lab' : 'stable';
+    const key = r.commit_full || r.commit ? `${chan}:${stopRowKey(r)}` : `#${i}`;
     if (deduped.has(key)) deduped.delete(key);
     deduped.set(key, r);
   }

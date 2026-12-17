@@ -80,9 +80,17 @@ case "$TEL_START" in ''|*[!0-9]*) ;; *) _TEL_DUR=$(( _TEL_END - TEL_START )) ;; 
 # with its harness pid), so a finished run stops blocking gstack-upgrade (GST-1205).
 [ -n "$SESSION_ID" ] && "$_BIN/gstack-lease" release --pid "${SESSION_ID%%-*}" --run "$SESSION_ID" >/dev/null 2>&1 || true
 _SHIP_RUN_NAME="gstack-ship-run"
-case "$(printf '%s' "${GSTACK_LAB_ACTIVE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-  ""|0|false|off|no) ;;
-  *) _SHIP_RUN_NAME="gstack-ship-run.lab" ;;
+_SE_LAB_RAW="${GSTACK_LAB_ACTIVE:-}"
+case "$_SE_LAB_RAW" in
+  *$'\n'*|*$'\r'*) _SHIP_RUN_NAME="gstack-ship-run.lab" ;;
+  *)
+    _SE_LAB_TRIM="${_SE_LAB_RAW#"${_SE_LAB_RAW%%[![:space:]]*}"}"
+    _SE_LAB_TRIM="${_SE_LAB_TRIM%"${_SE_LAB_TRIM##*[![:space:]]}"}"
+    case "$(printf '%s' "$_SE_LAB_TRIM" | tr '[:upper:]' '[:lower:]')" in
+      ""|0|false|off|no) ;;
+      *) _SHIP_RUN_NAME="gstack-ship-run.lab" ;;
+    esac
+    ;;
 esac
 _SHIP_RUN=$(git rev-parse --git-path "$_SHIP_RUN_NAME" 2>/dev/null || true)
 [ -n "$SESSION_ID" ] && [ -n "$_SHIP_RUN" ] && [ -f "$_SHIP_RUN" ] && "$_BIN/gstack-ship-run" skill-end --run "$SESSION_ID" >/dev/null 2>&1 || true

@@ -139,7 +139,8 @@ function invalid(o: any): string | null {
   return null;
 }
 
-export function readRunRecord(cwd: string, file = runRecordPath(cwd)): RunRead {
+export function readRunRecord(cwd: string, file?: string, env: NodeJS.ProcessEnv = process.env): RunRead {
+  file = file ?? runRecordPath(cwd, env);
   if (!file) return { kind: 'none', file };
   let bytes: Buffer;
   try { bytes = fs.readFileSync(file); } catch (e: any) { return e?.code === 'ENOENT' ? { kind: 'none', file } : { kind: 'unreadable', file, why: `cannot read it (${e?.code ?? e?.message})` }; }
@@ -198,9 +199,9 @@ export type RunChange = { ok: true; record: RunRecord | null; from: From } | { o
  * caller's own `check` on what it read, then write a temp file and rename it over the record (finish removes it). A beat touches only
  * beat_at. Nothing is written when any check fails.
  */
-export function changeRunRecord(cwd: string, cmd: RunCommand, run: string, patch: Partial<RunRecord> = {}, o: { waitMs?: number; check?: (read: RunRead) => string | null } = {}): RunChange {
+export function changeRunRecord(cwd: string, cmd: RunCommand, run: string, patch: Partial<RunRecord> = {}, o: { waitMs?: number; check?: (read: RunRead) => string | null; env?: NodeJS.ProcessEnv } = {}): RunChange {
   const held = withGateLock(cwd, (): RunChange => { try {
-    const read = readRunRecord(cwd);
+    const read = readRunRecord(cwd, undefined, o.env ?? process.env);
     if (!read.file) return { ok: false, why: 'not inside a git checkout' };
     const from: From = read.kind === 'record' ? read.record.state : read.kind;
     const owner = recordRun(read);
@@ -229,11 +230,11 @@ export function changeRunRecord(cwd: string, cmd: RunCommand, run: string, patch
  * gstack-review-log --start/--finish beat the run that owns this checkout's open or stopped record. The token cap's budget marker
  * names a budget run id (lib/ship-budget.ts), never the /ship run id, so it cannot pick the run. A beat never fails the review log.
  */
-export function beatFromReview(cwd: string): void {
+export function beatFromReview(cwd: string, env: NodeJS.ProcessEnv = process.env): void {
   try {
-    const read = readRunRecord(cwd);
+    const read = readRunRecord(cwd, undefined, env);
     if (read.kind !== 'record' || !openRun(read)) return;
-    changeRunRecord(cwd, 'beat', read.record.run, {}, { waitMs: 2_000 });
+    changeRunRecord(cwd, 'beat', read.record.run, {}, { waitMs: 2_000, env });
   } catch { /* a beat is advisory */ }
 }
 

@@ -316,6 +316,18 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
   return { rec: out, rows: readJsonl(findingsPath).rows };
 }
 
+/** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */
+export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!token || !env.GSTACK_REVIEW_STARTS_DIR) return false;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(join(env.GSTACK_REVIEW_STARTS_DIR, `${token}.json`), 'utf8'));
+    return isLabOriginatedRecord(parsed) !== isLabSession(env);
+  } catch {
+    return false;
+  }
+}
+
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
   for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {

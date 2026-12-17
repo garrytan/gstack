@@ -1497,7 +1497,8 @@ claude	"*) ;;
     if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ]; then _rf_args+=(--global); fi
     _rf_claude_cfg=""
     if [ "$_rf_host" = claude ] && [ "$_rf_scope" = global ] && [ -n "$_rf_dest" ] && [ "$_rf_dest" != "-" ] \
-      && ! _gstack_same_path "$_rf_dest" "$HOME/.claude/skills"; then
+      && ! _gstack_same_path "$_rf_dest" "$HOME/.claude/skills" \
+      && ! _gstack_same_path "$_rf_dest/gstack" "$HOME/.claude/skills/gstack"; then
       _rf_args+=(--claude-install-root "$_rf_dest")
       if [ "$(basename -- "$_rf_dest")" = "skills" ]; then
         _rf_claude_cfg="$(dirname -- "$_rf_dest")"
@@ -1577,7 +1578,7 @@ EOF
 fi
 INSTALL_SKILLS_DIR="$(dirname "$INSTALL_GSTACK_DIR")"
 BROWSE_BIN="$SOURCE_GSTACK_DIR/browse/dist/browse"
-if [ -n "${GSTACK_SETUP_REFRESH_CHILD:-}" ] && [ -n "${GSTACK_SETUP_CODEX_SKILLS:-}" ]; then
+if [ "${LAB_MODE:-0}" -eq 0 ] && [ -n "${GSTACK_SETUP_REFRESH_CHILD:-}" ] && [ -n "${GSTACK_SETUP_CODEX_SKILLS:-}" ]; then
   CODEX_SKILLS="$GSTACK_SETUP_CODEX_SKILLS"
 else
   CODEX_SKILLS="${CODEX_HOME:-$HOME/.codex}/skills"
@@ -2572,7 +2573,8 @@ if [ "$LAB_MODE" -eq 1 ]; then
     _lab_has_isolated_claude=1
   fi
   _lab_has_isolated_codex=0
-  if [ -n "${CODEX_HOME:-}" ] && ! _gstack_same_path "$CODEX_HOME" "$HOME/.codex"; then
+  if [ -n "${CODEX_HOME:-}" ] && ! _gstack_same_path "$CODEX_HOME" "$HOME/.codex" \
+     && ! _gstack_same_path "$CODEX_SKILLS" "$HOME/.codex/skills"; then
     _lab_has_isolated_codex=1
   fi
   if [ "$HOST" = "auto" ]; then
@@ -5640,7 +5642,7 @@ if [ "$TEAM_MODE" -eq 1 ]; then
   # system; add-event re-points stale paths in place instead of appending).
   # stderr stays attached (zero silent settings mutations — a fail-closed
   # parse error or lock give-up must reach the user).
-  if [ -x "$SETTINGS_HOOK" ] && [ -n "$HOOK_CMD" ]; then
+  if [ "${LAB_MODE:-0}" -eq 0 ] && [ -x "$SETTINGS_HOOK" ] && [ -n "$HOOK_CMD" ]; then
     "$SETTINGS_HOOK" add-event --event SessionStart --command "$HOOK_CMD" --source gstack-session-update >/dev/null || true
   elif [ -z "$HOOK_CMD" ]; then
     if _hook_refused bin/gstack-session-update; then

@@ -409,8 +409,12 @@ _serve_rendered_assets() {
 
 _link_root_skill_alias() {
   local target="$SKILLS_DIR/_gstack-command"
+  local root_src="$INSTALL_DIR/SKILL.md"
+  if [ -n "${RENDER_DIR:-}" ] && [ -f "$RENDER_DIR/SKILL.md" ]; then
+    root_src="$RENDER_DIR/SKILL.md"
+  fi
 
-  [ -f "$INSTALL_DIR/SKILL.md" ] || return 0
+  [ -f "$root_src" ] || return 0
   # Same ownership gate as every other entry (#2119): a user's own
   # `_gstack-command` skill is reported and left alone, never overwritten.
   if { [ -e "$target" ] || [ -L "$target" ]; } && ! _entry_is_ours "$target" ""; then
@@ -427,7 +431,7 @@ _link_root_skill_alias() {
   # a fresh copy — remove any prior symlink first so the redirect can never
   # write through it into the generated source.
   rm -f "$target/SKILL.md"
-  sed "1,/^---\$/ s/^name:[[:space:]].*/name: _gstack-command/" "$INSTALL_DIR/SKILL.md" > "$target/SKILL.md"
+  sed "1,/^---\$/ s/^name:[[:space:]].*/name: _gstack-command/" "$root_src" > "$target/SKILL.md"
   # The rewritten copy is a real file on every platform: the marker, not the
   # banner, is what proves it ours on the next run — written only for a
   # directory we created (or already marked), never one we merely wrote into.

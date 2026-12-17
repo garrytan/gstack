@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { resultLine } from './result-codes';
 import { readRunRecord, thisRunOwner } from './ship-run-record';
+import { stampToolProvenance } from './lab-provenance';
 import { endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
 import { withFileLock } from './spend-ledger';
@@ -298,7 +299,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
   let child: string | undefined;
   const begin = (prior: Ledger | undefined): Outcome => {
     const open = prior && !prior.closed_at ? prior : undefined;
-    const newer = open && !open.stopped && !liveRecord(open, ctx.cwd) ? newerRun(open, ctx.cwd) : undefined;
+    const newer = open && !open.stopped && !liveRecord(open, ctx.cwd, ctx.env) ? newerRun(open, ctx.cwd, ctx.env) : undefined;
     if (open && !newer) {
       const out = reattach(open, o, ctx, rawCap === undefined ? undefined : cap, scope === 'tree' || parentCounter);
       if (child && open.record) writeRecordBlock(open.record, readLedger(child));
@@ -329,6 +330,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
       ...(callFloor !== undefined ? { call_floor: callFloor } : {}), ...(mode === 'observe' ? { mode } : {}),
       ...(scope === 'tree' || parentCounter ? { meter_scope: 'tree' as const } : {}),
       ...(checkout ? { checkout } : {}), ...(owner ? { owner } : {}),
+      ...stampToolProvenance(ctx.env),
     };
     if (meter === 'capy' && tokensOpt(o, 'reading') === undefined) throw budgetError('BUDGET_READING_MISSING', 'start --meter capy');
     if (meter === 'capy') l.meter.baseline = tokensOpt(o, 'reading')!;
@@ -415,8 +417,8 @@ const RESTART_MS = 5 * 60_000;
  * after its start. While it is, start always re-attaches the run (GST-4132, reattach), whatever this start's --token-cap says. A /ship
  * that ended (its record finished, stopped, abandoned or removed) is superseded untouched: the thread's later counter is never charged to it.
  */
-const liveRecord = (l: Ledger, cwd: string) => {
-  const read = readRunRecord(gitToplevel(cwd) || cwd);
+const liveRecord = (l: Ledger, cwd: string, env: NodeJS.ProcessEnv = process.env) => {
+  const read = readRunRecord(gitToplevel(cwd) || cwd, undefined, env);
   return read.kind === 'record' && read.record.state === 'open' && (l.ship_run ? l.ship_run === read.record.run : Date.parse(read.record.started_at) >= Date.parse(l.created_at));
 };
 /** Whether an open, unstopped ledger is already past its cap at this start's reading, or past 100 active minutes: a stop its next note would record, since an observe run stops lazily. */
@@ -426,9 +428,9 @@ function lapsed(prior: Ledger, o: Opts, env: NodeJS.ProcessEnv): boolean {
   const t = tally(trial);
   return (trial.cap !== null && t.used + t.unknown > trial.cap) || (trial.mode === 'observe' && runClock(trial, env).active > TIME_LIMIT_MIN);
 }
-function newerRun(l: Ledger, cwd: string): string | undefined {
+function newerRun(l: Ledger, cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (l.notes?.length || l.steps_done?.length || l.handoffs.length || l.reservations.length > 1 || l.reservations.some(r => r.state !== 'open')) return 'already ran past its start';
-  const read = readRunRecord(gitToplevel(cwd) || cwd);
+  const read = readRunRecord(gitToplevel(cwd) || cwd, undefined, env);
   if (read.kind === 'record' && read.record.state !== 'open' && Date.parse(read.record.started_at) >= Date.parse(l.created_at)) return `belongs to /ship run ${read.record.run}, which passed preflight and is ${read.record.state}`;
   if (Date.now() - Date.parse(l.created_at) > RESTART_MS) return `started over ${RESTART_MS / 60_000} minutes ago`;
   return undefined;
@@ -520,7 +522,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
     if (l.marker && !l.superseded_by) { try { fs.unlinkSync(l.marker); } catch {} }
     return { stdout: lines, exit: 0 };
   });
-  const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env)) : null;
+  const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env), ctx.env) : null;
   return ended ? { ...out, stdout: [...out.stdout, ended] } : out;
 }
 
@@ -687,6 +689,7 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
     epochs: [], carried_used: num('used'), estimate_used: 0, unknown: num('unknown') + num('reserved'), next_id: 1, reservations: [], handoffs: [], cap_raises: [],
     ...(() => { try { return { marker: reviewPaths(ctx.cwd, ctx.env).marker, review_log: reviewPaths(ctx.cwd, ctx.env).reviewLog }; } catch { return {}; } })(),
     ...(b.mode === 'observe' ? { mode: 'observe' as const } : {}), ...(b.meter_scope === 'tree' ? { meter_scope: 'tree' as const } : {}),
+    ...stampToolProvenance(ctx.env),
   };
   if (meter === 'estimate') l.estimate_used = 0;
   fs.mkdirSync(l.dir, { recursive: true, mode: 0o700 });

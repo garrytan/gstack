@@ -37,7 +37,7 @@ import { slugFromEnvironment } from './bin-context';
 import { firstTitle } from './markdown-sections';
 import { scan, type Finding } from './redact-engine';
 import type { ResultCodeName } from './result-codes';
-import { isLabOriginatedRecord, isLabSession, stampToolProvenance, type ToolChannel } from './lab-provenance';
+import { isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 
@@ -136,7 +136,25 @@ export function locate(o: { cwd: string; env: Env; branch?: string }): StoreLoca
     if (fixture && escapes(roots[0]!)) mirror_refused = `mirror ${path.join(roots[0]![1], rel)} (${roots[0]![0]}) resolves to ${resolvedTarget(path.join(roots[0]![1], rel))}, outside the temp root ${tmpRoot}, and ${fixture}; a fixture never writes a real Drive, so point HOME or GSTACK_APPROVALS_DIR inside the fixture or set GSTACK_APPROVALS_MIRROR=0 (the local row is kept)`;
     if (fixture) roots = roots.filter(r => !escapes(r));
   }
-  const [chosen, ...rest] = mirror_refused ? [undefined, ...roots] : roots;
+  // In lab mode, never select a shared Capy Drive root (or an external dir outside stateRoot) as writable mirror:
+  // demote shared mirrors to read_also so lab sessions observe existing stable approvals without mutating shared Drive.
+  let chosen: [MirrorSource, string] | undefined;
+  let rest: Array<[MirrorSource, string]>;
+  if (mirror_refused) {
+    chosen = undefined;
+    rest = roots;
+  } else if (isLabSession(o.env)) {
+    const first = roots[0];
+    if (first && first[0] === 'GSTACK_APPROVALS_DIR' && contained(resolvedTarget(stateRoot), resolvedTarget(path.join(first[1], rel)))) {
+      chosen = first;
+      rest = roots.slice(1);
+    } else {
+      chosen = undefined;
+      rest = roots;
+    }
+  } else {
+    [chosen, ...rest] = roots;
+  }
   return {
     file, mirror: chosen ? path.join(chosen[1], rel) : undefined, mirror_source: chosen?.[0], read_also: rest.map(r => path.join(r![1], rel)),
     ...(mirror_refused ? { mirror_refused } : {}), branch, slug, ephemeral: o.env.GSTACK_EPHEMERAL === '1',
@@ -294,22 +312,38 @@ function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | und
 
 export interface AppendResult { added: ApprovalRow[]; skipped: number; mirrorError?: RecordError }
 
+const isSharedDriveMirror = (loc: StoreLocation) => loc.mirror_source === 'captain drive' || loc.mirror_source === 'project-user drive';
+
 /** Append rows not already present (by id) as single-line appends, then mirror the merged record. */
 export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = process.env): AppendResult | RecordError {
+  for (const r of rows) {
+    if (!r || typeof r !== 'object' || (r as any).schema_version !== 1) {
+      return { code: 'APPROVAL_RECORD_INVALID', message: 'approval row must have schema_version 1' };
+    }
+  }
   const inLab = isLabSession(env);
   const have = new Set(readRecord(loc).rows.filter(r => inLab || !isLabOriginatedRecord(r)).map(r => r.id));
-  const labProv = inLab ? stampToolProvenance(env) : null;
-  const fresh = rows.filter(r => !have.has(r.id)).map(r => (labProv ? { ...r, ...labProv } : r));
+  const prov = stampToolProvenance(env);
+  const fresh = rows.filter(r => !have.has(r.id)).map(r => {
+    const clean: Record<string, unknown> = { ...(r as unknown as Record<string, unknown>) };
+    for (const k of PROVENANCE_SPOOF_KEYS) delete clean[k];
+    return { ...clean, ...prov } as unknown as ApprovalRow;
+  });
   try {
     fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
     for (const r of fresh) fs.appendFileSync(loc.file, JSON.stringify(r) + '\n', { encoding: 'utf8', mode: 0o600 });
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` }; }
-  const mirrorError = writeMirror(loc, readRecord(loc).rows);
+  // Never mirror lab-originated rows into shared Capy Drive (nor let lab sessions write shared Drive mirrors).
+  const allRows = readRecord(loc).rows;
+  const mirrorError = inLab && (!loc.mirror || isSharedDriveMirror(loc))
+    ? undefined
+    : writeMirror(loc, inLab ? allRows : allRows.filter(r => !isLabOriginatedRecord(r)));
   return { added: fresh, skipped: rows.length - fresh.length, ...(mirrorError ? { mirrorError } : {}) };
 }
 
 /** Re-mirror the merged record (after a failed mirror write, or to restore a local copy from the mirror). */
-export function syncRecord(loc: StoreLocation): { rows: number; error?: RecordError } {
+export function syncRecord(loc: StoreLocation, env: Env = process.env): { rows: number; error?: RecordError } {
+  const inLab = isLabSession(env);
   const { rows } = readRecord(loc);
   try {
     const extra = [...new Set(readNonV1Lines(loc.file))];
@@ -319,7 +353,9 @@ export function syncRecord(loc: StoreLocation): { rows: number; error?: RecordEr
     fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
     fs.renameSync(tmp, loc.file);
   } catch (e: any) { return { rows: rows.length, error: { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` } }; }
-  const error = writeMirror(loc, rows);
+  const error = inLab && (!loc.mirror || isSharedDriveMirror(loc))
+    ? undefined
+    : writeMirror(loc, inLab ? rows : rows.filter(r => !isLabOriginatedRecord(r)));
   return { rows: rows.length, ...(error ? { error } : {}) };
 }
 

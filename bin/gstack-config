@@ -1558,6 +1558,23 @@ $_gstack_legacy_root"
         # worktree — bin/dev-setup owns that flow), and look like a real
         # gstack clone.
         INSTALL_DIR="$HOME/.claude/skills/gstack"
+        if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ -r "$(dirname "$0")/gstack-claude-root.sh" ]; then
+          . "$(dirname "$0")/gstack-claude-root.sh" 2>/dev/null && INSTALL_DIR="$(gstack_canonical_claude_root)" || true
+        fi
+        _CFG_LAB_RAW="${GSTACK_LAB_ACTIVE:-}"
+        _CFG_LAB_ON=0
+        case "$_CFG_LAB_RAW" in
+          *$'\n'*|*$'\r'*) _CFG_LAB_ON=1 ;;
+          *)
+            _CFG_LAB_TRIM="${_CFG_LAB_RAW#"${_CFG_LAB_RAW%%[![:space:]]*}"}"
+            _CFG_LAB_TRIM="${_CFG_LAB_TRIM%"${_CFG_LAB_TRIM##*[![:space:]]}"}"
+            case "$(printf '%s' "$_CFG_LAB_TRIM" | tr '[:upper:]' '[:lower:]')" in ""|0|false|off|no) ;; *) _CFG_LAB_ON=1 ;; esac
+            ;;
+        esac
+        if [ "$_CFG_LAB_ON" -eq 1 ] && [ "$INSTALL_DIR" = "$HOME/.claude/skills/gstack" ]; then
+          echo "Skip: refusing gbrain-refresh against default $HOME/.claude/skills/gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_CLAUDE_INSTALL_ROOT to an isolated root)." >&2
+          exit 0
+        fi
         RENDER_DIR="${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}"
         if [ ! -d "$INSTALL_DIR" ]; then
           echo "No global install at $INSTALL_DIR — nothing to render. (Dev workspaces get blocks via bin/dev-setup.)"
@@ -1609,6 +1626,23 @@ $_gstack_legacy_root"
         # Drop a brain-aware render, or re-render a pinned overlay without
         # brain blocks, so removing gbrain keeps the chosen overlay.
         INSTALL_DIR="$HOME/.claude/skills/gstack"
+        if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ -r "$(dirname "$0")/gstack-claude-root.sh" ]; then
+          . "$(dirname "$0")/gstack-claude-root.sh" 2>/dev/null && INSTALL_DIR="$(gstack_canonical_claude_root)" || true
+        fi
+        _CFG_LAB_RAW="${GSTACK_LAB_ACTIVE:-}"
+        _CFG_LAB_ON=0
+        case "$_CFG_LAB_RAW" in
+          *$'\n'*|*$'\r'*) _CFG_LAB_ON=1 ;;
+          *)
+            _CFG_LAB_TRIM="${_CFG_LAB_RAW#"${_CFG_LAB_RAW%%[![:space:]]*}"}"
+            _CFG_LAB_TRIM="${_CFG_LAB_TRIM%"${_CFG_LAB_TRIM##*[![:space:]]}"}"
+            case "$(printf '%s' "$_CFG_LAB_TRIM" | tr '[:upper:]' '[:lower:]')" in ""|0|false|off|no) ;; *) _CFG_LAB_ON=1 ;; esac
+            ;;
+        esac
+        if [ "$_CFG_LAB_ON" -eq 1 ] && [ "$INSTALL_DIR" = "$HOME/.claude/skills/gstack" ]; then
+          echo "Skip: refusing gbrain-refresh against default $HOME/.claude/skills/gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_CLAUDE_INSTALL_ROOT to an isolated root)." >&2
+          exit 0
+        fi
         RENDER_DIR="${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}"
         if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_OP_LEARN_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
           && [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
