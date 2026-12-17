@@ -4,6 +4,7 @@
  * verified independent-backstop detection, strict allowlist safety locks,
  * unit-separated lexicographic ranking, and 4-field reversal recipes.
  */
+import * as crypto from 'node:crypto';
 import { compareAscii } from '../ci-audit/sources';
 import type { ParsedWorkflow, WorkflowJob, WorkflowStep } from '../ci-audit/yaml';
 import {
@@ -50,8 +51,10 @@ const CACHE_EFFECT_CI_IDS = new Set(['CI-10', 'CI-14']);
 
 const SAFE_LINT_SETUP_ACTION_RE = /^(?:actions\/checkout|oven-sh\/setup-bun|actions\/setup-node|actions\/setup-python|actions\/cache|pnpm\/action-setup|astral-sh\/setup-uv)(?:@|$)/i;
 const TEST_JOB_RE = /\b(?:test|spec|jest|vitest|pytest|playwright|cypress|e2e|unit|shard)\b/i;
-const STANDARD_SHELL_RE = /^(?:bash|sh|pwsh|powershell|cmd)$/i;
-const SHELL_UNSAFE_RE = /(?:[;&|<>()`#\\]|\$\(|\$\{)/;
+const STANDARD_SHELL_RE = /^(?:bash|sh)$/i;
+const POSIX_RUNNER_RE = /^(?:ubuntu-|macos-|linux)/i;
+const SHELL_UNSAFE_RE = /(?:[;&|<>()`#\\^$\r]|[\x00-\x08\x0b-\x1f\x7f])/;
+const FALSY_IF_STRING_RE = /^(?:false|0|\$\{\{\s*(?:false|0)\s*\}\})$/i;
 const PURE_LINT_LINE_RE = /^(?:(?:bun|npm|pnpm|yarn|npx|uv)\s+(?:run\s+)?)?(?:eslint|biome|prettier|ruff|flake8|shellcheck|actionlint|yamllint|markdownlint|tsc\s+--noEmit|typecheck)(?:\s|$)/i;
 const EXACT_TRIGGER_EVENTS = new Set(['schedule', 'workflow_run', 'workflow_call', 'workflow_dispatch']);
 const HANDLED_TRIGGER_KEYS = new Set([
@@ -76,20 +79,25 @@ export function shellQuote(arg: string): string {
   return "'" + arg.replace(/'/g, "'\\''") + "'";
 }
 
+function safeStr(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return String(val);
+  return stableJson(val);
+}
+
 function formatPermissions(perms: unknown): string[] {
   if (perms === undefined || perms === null) return [];
   if (typeof perms === 'string') return ['permissions: ' + perms];
   if (typeof perms === 'object' && !Array.isArray(perms)) {
     return Object.entries(perms as Record<string, unknown>)
       .sort(([a], [b]) => compareAscii(a, b))
-      .map(([k, v]) => k + ': ' + String(v));
+      .map(([k, v]) => k + ': ' + safeStr(v));
   }
   return ['permissions: ' + stableJson(perms)];
 }
 
-function isAllowedShell(shell: unknown): boolean {
-  if (shell === undefined || shell === null) return true;
-  return typeof shell === 'string' && STANDARD_SHELL_RE.test(shell.trim());
+function isFalsyLiteralIf(val: unknown): boolean {
+  return val === false || val === 0 || (typeof val === 'string' && FALSY_IF_STRING_RE.test(val.trim()));
 }
 
 function extractDefaultsShell(defaults: unknown): unknown {
@@ -99,10 +107,19 @@ function extractDefaultsShell(defaults: unknown): unknown {
   return (run as Record<string, unknown>).shell;
 }
 
+function isAllowedEffectiveShell(shell: unknown, runsOn: WorkflowJob['runsOn']): boolean {
+  if (shell !== undefined && shell !== null) {
+    return typeof shell === 'string' && STANDARD_SHELL_RE.test(shell.trim());
+  }
+  return runsOn.kind === 'literal' && !runsOn.unresolved && runsOn.labels.length > 0
+    && runsOn.labels.every((l) => POSIX_RUNNER_RE.test(l.trim()));
+}
+
 function jobInspectionBlob(wf: ParsedWorkflow, job: WorkflowJob, topPerms: string[]): string {
   const parts: string[] = [wf.file, wf.name ?? '', job.id, job.name ?? '', ...topPerms];
   if (job.uses) parts.push('uses:' + job.uses);
-  if (job.environment) parts.push('environment:' + job.environment);
+  const rawEnv = job.raw?.environment ?? job.environment;
+  if (rawEnv !== undefined && rawEnv !== null) parts.push('environment:' + safeStr(rawEnv));
   parts.push(...formatPermissions(job.raw?.permissions));
   for (const step of job.steps) {
     if (step.name) parts.push(step.name);
@@ -120,26 +137,41 @@ function rawStepOf(job: WorkflowJob, index: number): Record<string, unknown> {
 
 export function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
   const jobs = Object.values(wf.jobs);
-  if (jobs.length === 0 || !isAllowedShell(extractDefaultsShell(wf.defaults))) return false;
+  if (jobs.length === 0) return false;
+  const wfShell = extractDefaultsShell(wf.defaults);
   let sawLintCmd = false;
   for (const job of jobs) {
-    if (job.uses || job.continueOnError || job.steps.length === 0) return false;
-    if (!isAllowedShell(extractDefaultsShell(job.raw?.defaults))) return false;
+    if (job.uses || job.continueOnError || job.steps.length === 0 || isFalsyLiteralIf(job.raw?.if)) return false;
+    const jobShell = extractDefaultsShell(job.raw?.defaults);
     for (const step of job.steps) {
       const rawStep = rawStepOf(job, step.index);
       if (rawStep['continue-on-error'] !== undefined && rawStep['continue-on-error'] !== false) return false;
-      if (!isAllowedShell(rawStep['shell'])) return false;
+      if (isFalsyLiteralIf(rawStep['if'])) return false;
       if (step.uses) {
         if (!SAFE_LINT_SETUP_ACTION_RE.test(step.uses.trim()) || step.run) return false;
         continue;
       }
       if (!step.run) return false;
-      const lines = step.run.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-      if (lines.length === 0) return false;
-      for (const line of lines) {
-        if (SHELL_UNSAFE_RE.test(line) || !PURE_LINT_LINE_RE.test(line)) return false;
+      const effShell = rawStep['shell'] !== undefined ? rawStep['shell'] : (jobShell !== undefined ? jobShell : wfShell);
+      if (!isAllowedEffectiveShell(effShell, job.runsOn)) return false;
+      const normalized = step.run.replace(/\r\n/g, '\n');
+      if (normalized.includes('\r')) return false;
+      let stepLintLines = 0;
+      for (const rawLine of normalized.split('\n')) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (line.startsWith('#')) continue;
+        let inSingle = false;
+        let inDouble = false;
+        for (const ch of line) {
+          if (ch === "'" && !inDouble) inSingle = !inSingle;
+          else if (ch === '"' && !inSingle) inDouble = !inDouble;
+        }
+        if (inSingle || inDouble || SHELL_UNSAFE_RE.test(line) || !PURE_LINT_LINE_RE.test(line)) return false;
+        stepLintLines++;
         sawLintCmd = true;
       }
+      if (stepLintLines === 0) return false;
     }
   }
   return sawLintCmd;
@@ -153,8 +185,9 @@ export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
   const jobList = Object.values(wf.jobs);
 
   for (const job of jobList) {
-    if (job.environment) {
-      reasons.push('job "' + job.id + '" targets deployment environment "' + job.environment + '"');
+    const rawEnv = job.raw?.environment ?? job.environment;
+    if (rawEnv !== undefined && rawEnv !== null) {
+      reasons.push('job "' + job.id + '" targets deployment environment "' + safeStr(rawEnv) + '"');
       if (firstClass === 'unproven_or_unknown') firstClass = 'prod_reliability';
     }
     const blob = jobInspectionBlob(wf, job, topPerms);
@@ -184,59 +217,71 @@ export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
 }
 
 function stableJson(val: unknown): string {
-  if (val === null || val === undefined) return '';
+  if (val === null || val === undefined) return 'null';
+  if (typeof val === 'bigint') return JSON.stringify(val.toString());
+  if (val instanceof Date) return JSON.stringify(val.toISOString());
   if (typeof val !== 'object') return JSON.stringify(val);
   if (Array.isArray(val)) return '[' + val.map(stableJson).join(',') + ']';
   const rec = val as Record<string, unknown>;
   return '{' + Object.keys(rec).sort(compareAscii).map((k) => JSON.stringify(k) + ':' + stableJson(rec[k])).join(',') + '}';
 }
 
+function normalizeRawIf(val: unknown): unknown {
+  if (val === undefined || val === null) return null;
+  return typeof val === 'string' ? val.trim() : val;
+}
+
 function extractStepSignature(job: WorkflowJob, step: WorkflowStep): string {
   const rawStep = rawStepOf(job, step.index);
   const normRun = step.run !== undefined
-    ? step.run.replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n')
+    ? step.run.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd()
     : null;
   return stableJson({
     id: step.id ?? null,
     uses: step.uses ? step.uses.trim().toLowerCase() : null,
     with: step.with ?? null,
     run: normRun,
-    if: step.if ? step.if.trim() : null,
+    if: normalizeRawIf(rawStep['if']),
     env: step.env ?? null,
+    timeoutMinutes: rawStep['timeout-minutes'] ?? null,
     continueOnError: rawStep['continue-on-error'] ?? null,
     workingDirectory: rawStep['working-directory'] ?? null,
     shell: rawStep['shell'] ?? null,
   });
 }
 
-function extractJobSignature(
+function computeJobSignature(
   wf: ParsedWorkflow,
   job: WorkflowJob,
-  visiting: Set<string> = new Set(),
-  memo: Map<string, string> = new Map(),
-): string {
+  visiting: Set<string>,
+  memo: Map<string, string>,
+): { sig: string; sawCycle: boolean } {
   const cached = memo.get(job.id);
-  if (cached !== undefined && visiting.size === 0) return cached;
+  if (cached !== undefined && !visiting.has(job.id)) return { sig: cached, sawCycle: false };
   const nextVisiting = new Set(visiting);
   nextVisiting.add(job.id);
   let sawCycle = false;
   const resolvedNeeds = [...job.needs].sort(compareAscii).map((depId) => {
-    const dep = wf.jobs[depId];
+    const dep = Object.prototype.hasOwnProperty.call(wf.jobs, depId) ? wf.jobs[depId] : undefined;
     if (!dep) return { id: depId, missing: true };
     if (nextVisiting.has(depId)) {
       sawCycle = true;
       return { id: depId, cycle: true };
     }
-    return { id: depId, sig: extractJobSignature(wf, dep, nextVisiting, memo) };
+    const child = computeJobSignature(wf, dep, nextVisiting, memo);
+    if (child.sawCycle) sawCycle = true;
+    return { id: depId, sig: child.sig };
   });
-  const sig = stableJson({
+  const payload = stableJson({
     uses: job.uses ? job.uses.trim().toLowerCase() : null,
     needs: resolvedNeeds,
     runsOn: job.runsOnRaw ?? null,
     strategy: job.strategyRaw ?? null,
-    if: job.if ? job.if.trim() : null,
+    if: normalizeRawIf(job.raw?.if),
     continueOnError: job.continueOnError ?? null,
-    environment: job.environment ?? null,
+    concurrency: job.raw?.concurrency ?? null,
+    timeoutMinutes: job.raw?.['timeout-minutes'] ?? null,
+    environment: job.raw?.environment ?? job.environment ?? null,
     env: job.env ?? null,
     defaults: job.raw?.defaults ?? null,
     container: job.raw?.container ?? null,
@@ -245,19 +290,30 @@ function extractJobSignature(
     outputs: job.raw?.outputs ?? null,
     with: job.raw?.with ?? null,
     secrets: job.raw?.secrets ?? null,
+    wfConcurrency: wf.concurrencyRaw ?? wf.concurrency ?? null,
     wfEnv: wf.env ?? null,
     wfDefaults: wf.defaults ?? null,
     wfPerms: wf.permissions ?? null,
     steps: job.steps.map((s) => extractStepSignature(job, s)),
   });
-  if (!sawCycle && visiting.size === 0) memo.set(job.id, sig);
-  return sig;
+  const sig = crypto.createHash('sha256').update(payload).digest('hex');
+  if (!sawCycle) memo.set(job.id, sig);
+  return { sig, sawCycle };
+}
+
+function extractJobSignature(
+  wf: ParsedWorkflow,
+  job: WorkflowJob,
+  visiting: Set<string> = new Set(),
+  memo: Map<string, string> = new Map(),
+): string {
+  return computeJobSignature(wf, job, visiting, memo).sig;
 }
 
 function normStringList(val: unknown): string[] | null {
   if (val === undefined || val === null) return null;
   if (Array.isArray(val)) {
-    const items = val.map(String);
+    const items = val.map(safeStr);
     return items.some((s) => s.startsWith('!')) ? items : items.sort(compareAscii);
   }
   if (typeof val === 'string') return [val];
@@ -286,6 +342,8 @@ function triggerConfigCovers(ev: string, otherRaw: unknown, targetRaw: unknown):
   }
   const o = otherIsObj ? (otherRaw as Record<string, unknown>) : {};
   const t = targetIsObj ? (targetRaw as Record<string, unknown>) : {};
+  const oTagOnly = (o.tags !== undefined || o['tags-ignore'] !== undefined) && o.branches === undefined && o['branches-ignore'] === undefined;
+  if (oTagOnly && t.branches !== undefined) return false;
   if (!listCovers(normStringList(o.paths), normStringList(t.paths))) return false;
   if (!listCovers(normStringList(o.branches), normStringList(t.branches))) return false;
   for (const key of ['paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'workflows', 'inputs', 'secrets']) {
@@ -476,16 +534,21 @@ function buildRemoteLiveOnlyCandidates(ev: CollectedEvidence, seenFiles: Set<str
   return out;
 }
 
+function selectActiveBackstopWorkflows(ev: CollectedEvidence, sortedWorkflows: ParsedWorkflow[]): ParsedWorkflow[] {
+  if (ev.liveCi.mode === 'offline') return sortedWorkflows;
+  const liveWfList = ev.liveCi.runtime?.workflows as (Array<{ path?: string; state?: string }> & { truncated?: boolean }) | undefined;
+  if (!liveWfList || ev.liveCi.truncated || ev.liveCi.runtime?.truncated || liveWfList.truncated) return [];
+  const activePaths = new Set<string>();
+  for (const rw of liveWfList) {
+    if (rw.path && rw.state === 'active') activePaths.add(rw.path.replace(/\\/g, '/').replace(/^\.\//, ''));
+  }
+  return sortedWorkflows.filter((w) => activePaths.has(w.file));
+}
+
 function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
   const out: Candidate[] = [];
   const sortedWorkflows = [...ev.worktree.workflows].sort((a, b) => compareAscii(a.file, b.file));
-  const inactivePaths = new Set<string>();
-  for (const rw of ev.liveCi.runtime?.workflows ?? []) {
-    if (rw.path && rw.state && rw.state !== 'active') {
-      inactivePaths.add(rw.path.replace(/\\/g, '/').replace(/^\.\//, ''));
-    }
-  }
-  const activeWorkflows = sortedWorkflows.filter((w) => !inactivePaths.has(w.file));
+  const activeWorkflows = selectActiveBackstopWorkflows(ev, sortedWorkflows);
   const harmByFile = new Map(sortedWorkflows.map((w) => [w.file, classifyWorkflowHarm(w)]));
   const coverMap = new Map<string, Set<string>>();
   for (const wf of sortedWorkflows) {
@@ -500,12 +563,13 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
     });
     if (!dominated) retainedActive.add(wf.file);
   }
+  const retainedWorkflows = activeWorkflows.filter((w) => retainedActive.has(w.file));
   const seenFiles = new Set<string>();
 
   for (const wf of sortedWorkflows) {
     seenFiles.add(wf.file);
     const harmCls = harmByFile.get(wf.file)!;
-    const backstops = detectWorkflowBackstops(wf, activeWorkflows);
+    const backstops = detectWorkflowBackstops(wf, retainedWorkflows);
     const backstopFiles = [...(coverMap.get(wf.file) ?? [])].sort(compareAscii);
     const live: LiveWorkflowCatchStats | undefined = ev.liveCi.workflowStats[wf.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[wf.file] ?? 0) : null;

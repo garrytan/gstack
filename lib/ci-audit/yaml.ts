@@ -63,6 +63,7 @@ export interface ParsedWorkflow {
   permissions?: unknown;
   env?: unknown;
   defaults?: unknown;
+  concurrencyRaw?: unknown;
   concurrency?: { group?: string; cancelInProgress?: boolean | string };
   jobs: Record<string, WorkflowJob>;
   lineMap: Map<string, number>;
@@ -734,6 +735,7 @@ export function parseWorkflowYaml(file: string, rawText: string): ParsedWorkflow
     permissions: doc.permissions,
     env: doc.env,
     defaults: doc.defaults,
+    concurrencyRaw: doc.concurrency,
     concurrency: parseConcurrency(doc.concurrency),
     jobs,
     lineMap,

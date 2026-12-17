@@ -1332,13 +1332,135 @@ describe('Pass 3 safety-lock, YAML-parser, shell, backstop & public-safe regress
     const rep = JSON.parse(r.out());
     expect(rep.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/lint-a.yml')).toBe(false);
 
-    // Cycle-guard smoke test (must terminate cleanly without stack overflow)
-    const cyc = parseWorkflowYaml('.github/workflows/cyc.yml', [
+    // Cycle-guard test across TWO distinct workflow files so extractJobSignature actually traverses the cycle
+    const cycYaml = [
       'name: Cycle', 'on: [pull_request]', 'jobs:',
       '  a:', '    needs: b', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
       '  b:', '    needs: a', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/',
+    ].join('\n');
+    const cyc1 = parseWorkflowYaml('.github/workflows/cyc1.yml', cycYaml);
+    const cyc2 = parseWorkflowYaml('.github/workflows/cyc2.yml', cycYaml);
+    expect(detectWorkflowBackstops(cyc1, [cyc1, cyc2]).length).toBe(1);
+  });
+
+  test('Pass 5 hardening: 12-level diamond DAG finishes fast without OOM, prototype needs/shadowed toString/valueOf do not throw, [null] != [], and indentation/concurrency/timeout/if:false/environment/windows-shell/tag-only push all fail closed', async () => {
+    // 1. 12-level diamond needs DAG finishes cleanly and quickly via SHA-256 + memo
+    const diamondLines = ['name: Diamond', 'on: [pull_request]', 'jobs:'];
+    diamondLines.push('  l0a:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .');
+    diamondLines.push('  l0b:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .');
+    for (let i = 1; i <= 12; i++) {
+      const prev = '[l' + (i - 1) + 'a, l' + (i - 1) + 'b]';
+      diamondLines.push('  l' + i + 'a:', '    needs: ' + prev, '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/');
+      diamondLines.push('  l' + i + 'b:', '    needs: ' + prev, '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint src/');
+    }
+    const d1 = parseWorkflowYaml('.github/workflows/d1.yml', diamondLines.join('\n'));
+    const d2 = parseWorkflowYaml('.github/workflows/d2.yml', diamondLines.join('\n'));
+    const t0 = Date.now();
+    expect(detectWorkflowBackstops(d1, [d1, d2]).length).toBe(1);
+    expect(Date.now() - t0).toBeLessThan(2000);
+
+    // 2. Prototype needs keys & shadowed toString/valueOf mappings never throw; [null] != []
+    const protoWf1 = parseWorkflowYaml('.github/workflows/p1.yml', 'name: P\non: [pull_request]\njobs:\n  a:\n    needs: [constructor, toString]\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n');
+    const protoWf2 = parseWorkflowYaml('.github/workflows/p2.yml', protoWf1.rawText);
+    expect(() => detectWorkflowBackstops(protoWf1, [protoWf1, protoWf2])).not.toThrow();
+
+    const shadowedPerms = parseWorkflowYaml('.github/workflows/shadow.yml', [
+      'name: Shadow', 'on:', '  pull_request:', '    paths:', '      - { toString: null, valueOf: null }',
+      'permissions:', '  contents:', '    toString: null', '    valueOf: null',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
     ].join('\n'));
-    expect(detectWorkflowBackstops(cyc, [cyc])).toEqual([]);
+    expect(() => classifyWorkflowHarm(shadowedPerms)).not.toThrow();
+
+    const matNull = parseWorkflowYaml('.github/workflows/m1.yml', 'name: M\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        target: [null]\n    steps:\n      - run: eslint .\n');
+    const matEmpty = parseWorkflowYaml('.github/workflows/m2.yml', 'name: M\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        target: []\n    steps:\n      - run: eslint .\n');
+    expect(detectWorkflowBackstops(matNull, [matNull, matEmpty])).toEqual([]);
+
+    // 3. Multiline quoted #, bare CR, pwsh/cmd, windows-latest omitted shell, and if: false stay UNKNOWN (never tier2) and never backstop active workflows
+    const mlQuoted = parseWorkflowYaml('.github/workflows/mlq.yml', 'name: MLQ\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          eslint "a\n          # " && ./gate.sh\n');
+    expect(classifyWorkflowHarm(mlQuoted).tier).toBe('unknown');
+
+    const pwshWf = parseWorkflowYaml('.github/workflows/pwsh.yml', 'name: PW\non: [pull_request]\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - run: eslint .\n');
+    expect(classifyWorkflowHarm(pwshWf).tier).toBe('unknown');
+
+    const cmdWf = parseWorkflowYaml('.github/workflows/cmd.yml', 'name: CMD\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: cmd\n        run: |\n          #gate.bat\n          eslint .\n');
+    expect(classifyWorkflowHarm(cmdWf).tier).toBe('unknown');
+
+    const bareCrWf = parseWorkflowYaml('.github/workflows/cr.yml', 'name: CR\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "eslint .\\r./gate.sh"\n');
+    expect(classifyWorkflowHarm(bareCrWf).tier).toBe('unknown');
+
+    const realLint = parseWorkflowYaml('.github/workflows/z-real.yml', 'name: Lint\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash\n        run: eslint .\n');
+    expect(classifyWorkflowHarm(realLint).tier).toBe('tier2_reversible');
+
+    const disabledJob = parseWorkflowYaml('.github/workflows/a-dis-job.yml', 'name: Lint\non: [pull_request]\njobs:\n  a:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash\n        run: eslint .\n');
+    const disabledStep = parseWorkflowYaml('.github/workflows/a-dis-step.yml', 'name: Lint\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - if: false\n        shell: bash\n        run: eslint .\n');
+    expect(classifyWorkflowHarm(disabledJob).tier).toBe('unknown');
+    expect(classifyWorkflowHarm(disabledStep).tier).toBe('unknown');
+    expect(detectWorkflowBackstops(realLint, [realLint, disabledJob, disabledStep])).toEqual([]);
+
+    // 4. Numeric environment triggers Tier-1; environment.url, concurrency, timeout-minutes, outputs, job defaults shell, and indentation preserve distinction
+    const numEnv = parseWorkflowYaml('.github/workflows/numenv.yml', 'name: NumEnv\non: [pull_request]\njobs:\n  a:\n    environment: 2026\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n');
+    expect(classifyWorkflowHarm(numEnv).tier).toBe('tier1_irreversible');
+
+    const envUrlA = parseWorkflowYaml('.github/workflows/eu-a.yml', 'name: E\non: [pull_request]\njobs:\n  a:\n    environment:\n      name: staging\n      url: https://a.example\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n');
+    const envUrlB = parseWorkflowYaml('.github/workflows/eu-b.yml', envUrlA.rawText.replace('a.example', 'b.example'));
+    expect(detectWorkflowBackstops(envUrlA, [envUrlA, envUrlB])).toEqual([]);
+
+    const noCancel = parseWorkflowYaml('.github/workflows/nc.yml', 'name: L\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: eslint .\n');
+    const cancelsFast = parseWorkflowYaml('.github/workflows/cf.yml', 'name: L\non: [pull_request]\nconcurrency:\n  group: g\n  cancel-in-progress: true\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 1\n    steps:\n      - run: eslint .\n');
+    expect(detectWorkflowBackstops(noCancel, [noCancel, cancelsFast])).toEqual([]);
+
+    const indentA = parseWorkflowYaml('.github/workflows/ia.yml', 'name: I\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: python\n        run: |\n          if True:\n            print(1)\n');
+    const indentB = parseWorkflowYaml('.github/workflows/ib.yml', 'name: I\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: python\n        run: |\n          if True:\n          print(1)\n');
+    expect(detectWorkflowBackstops(indentA, [indentA, indentB])).toEqual([]);
+
+    const jobDefShellBad = parseWorkflowYaml('.github/workflows/jds.yml', 'name: JDS\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: ./wrap.sh {0}\n    steps:\n      - run: eslint .\n');
+    expect(classifyWorkflowHarm(jobDefShellBad).tier).toBe('unknown');
+
+    const outA = parseWorkflowYaml('.github/workflows/oa.yml', 'name: O\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    outputs:\n      x: "1"\n    steps:\n      - run: eslint .\n');
+    const outB = parseWorkflowYaml('.github/workflows/ob.yml', 'name: O\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    outputs:\n      x: "2"\n    steps:\n      - run: eslint .\n');
+    expect(detectWorkflowBackstops(outA, [outA, outB])).toEqual([]);
+
+    // 5. Tag-only push ({ tags: ["v*"] }) does NOT backstop { branches: [main], tags: ["v*"] }
+    const branchAndTag = parseWorkflowYaml('.github/workflows/bt.yml', 'name: L\non:\n  push:\n    branches: [main]\n    tags: ["v*"]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n');
+    const tagOnly = parseWorkflowYaml('.github/workflows/to.yml', 'name: L\non:\n  push:\n    tags: ["v*"]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n');
+    expect(detectWorkflowBackstops(branchAndTag, [branchAndTag, tagOnly])).toEqual([]);
+
+    // 6. Live allowlist & truncation lock: deleted workflow or deadline-truncated live list NEVER unlocks REMOVE
+    const repo = makeTempDir('ck-live-allowlist-');
+    const dup = 'name: Dup\non: [pull_request]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n';
+    writeFile(repo, '.github/workflows/a-deleted.yml', dup);
+    writeFile(repo, '.github/workflows/b-active.yml', dup);
+    initGitRepo(repo, { origin: 'https://github.com/acme/del-demo.git', commitDate: '2026-12-15T00:00:00Z' });
+    const delTransport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/del-demo') return { status: 200, data: { private: false, visibility: 'public', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/del-demo/actions/workflows?')) {
+          return {
+            status: 200,
+            data: {
+              workflows: [
+                { id: 1, name: 'Deleted', path: '.github/workflows/a-deleted.yml', state: 'deleted' },
+                { id: 2, name: 'Active', path: '.github/workflows/b-active.yml', state: 'active' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/del-demo/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const rDel = makeIo(repo, { transport: delTransport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/del-demo', '--json', '--no-cache', '--today', '2026-12-16'], rDel.io)).toBe(0);
+    const delRep = JSON.parse(rDel.out());
+    expect(delRep.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/b-active.yml')).toBe(false);
+
+    // Truncated live run (--deadline-s expired) must NEVER unlock backstop REMOVE
+    let tNow = Date.parse('2026-12-16T12:00:00Z');
+    const rTrunc = makeIo(repo, { transport: delTransport, nowMs: () => { tNow += 60_000; return tNow; }, env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/del-demo', '--deadline-s', '5', '--allow-partial', '--json', '--no-cache', '--today', '2026-12-16'], rTrunc.io)).toBe(0);
+    const truncRep = JSON.parse(rTrunc.out());
+    expect(truncRep.buckets.safe_to_simplify.filter((c: any) => c.action.disposition === 'remove')).toEqual([]);
   });
 });
 
