@@ -930,21 +930,39 @@ const collectedIds = (events: LedgerEvent[]) => {
 
 export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
-type Episode = { at: number; next: number; reader: string; label: string; retryOf?: string };
+type Episode = { at: number; next: number; reader: string; label: string; validReader: boolean; retryOf?: string };
 const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const isCleanTreeOk = (v: unknown): boolean => v === undefined || v === true;
 
 function buildEpisodes(events: readonly LedgerEvent[]): Episode[] {
-  const renders = events.flatMap((e, i) => (e.event === 'rendered' && isNonEmptyStr(e.reader) ? [i] : []));
+  const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   return renders.map((at, n) => {
     const r = events[at]!;
+    const validReader = isNonEmptyStr(r.reader);
     const reader = String(r.reader);
-    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
-    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
-    const retryOf = isNonEmptyStr(r.retry_of) ? r.retry_of.trim() : undefined;
-    return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader, ...(retryOf ? { retryOf } : {}) };
+    const next = renders.slice(n + 1).find(j => String(events[j]!.reader) === reader) ?? events.length;
+    const nth = renders.slice(0, n + 1).filter(j => String(events[j]!.reader) === reader).length;
+    const retryOf = validReader && isNonEmptyStr(r.retry_of) ? r.retry_of.trim() : undefined;
+    return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader, validReader, ...(retryOf ? { retryOf } : {}) };
   });
+}
+
+function episodeSendState(events: readonly LedgerEvent[], ep: Episode, requireSent = true): { mustHaveSent: boolean; unvoidedMismatch: boolean; lastMatchIdx: number } {
+  const sha = events[ep.at]!.sha256;
+  const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > ep.at && i < ep.next && e.reader === ep.reader);
+  const sent = inside.filter(({ e }) => e.event === 'sent');
+  const mustHaveSent = requireSent || typeof sha === 'string' || sent.length > 0;
+  if (!mustHaveSent) return { mustHaveSent: false, unvoidedMismatch: false, lastMatchIdx: -1 };
+  if (typeof sha !== 'string' || !sent.length) return { mustHaveSent: true, unvoidedMismatch: true, lastMatchIdx: -1 };
+  let unvoidedMismatch = false;
+  for (const s of sent) {
+    if (s.e.sha256 === sha) continue;
+    const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && e.sha256 === sha)));
+    if (after?.e.event !== 'sent') { unvoidedMismatch = true; break; }
+  }
+  const lastMatch = [...sent].reverse().find(({ e }) => e.sha256 === sha);
+  return { mustHaveSent: true, unvoidedMismatch, lastMatchIdx: lastMatch ? lastMatch.i : -1 };
 }
 
 function episodeSendOk(events: readonly LedgerEvent[], ep: Episode, idx: number, afterIdx = ep.at, requireSent = true): boolean {
@@ -973,6 +991,14 @@ function episodeAbortedBefore(events: readonly LedgerEvent[], ep: Episode, idx: 
   return cancelIdx >= 0 && !epBefore.slice(0, cancelIdx).some(e => e.event === 'output' || e.event === 'quarantined');
 }
 
+function outputTreeMatchesRender(o: LedgerEvent, render: LedgerEvent | undefined): boolean {
+  const outSha = renderTreeSha(o);
+  if (!outSha) return false;
+  if (render?.tree === undefined) return true;
+  const renderSha = renderTreeSha(render);
+  return !!renderSha && outSha === renderSha;
+}
+
 function isLegitUnavailableOutput(reader: string, o: LedgerEvent): boolean {
   return mayBeUnavailable(reader)
     && isNonEmptyStr(o.unavailable)
@@ -981,16 +1007,27 @@ function isLegitUnavailableOutput(reader: string, o: LedgerEvent): boolean {
     && o.tree === undefined && o.reported_tree === undefined && o.tree_ok === undefined;
 }
 
-function isLegitReturnedRefusal(o: LedgerEvent): boolean {
+function isLegitReturnedRefusal(o: LedgerEvent, render?: LedgerEvent): boolean {
   if (o.blocked_kind !== 'returned_refusal') return false;
   if (typeof o.incomplete_input === 'string' || typeof o.unavailable === 'string') return false;
   if (o.tree === undefined) return o.reported_tree === undefined && o.tree_ok === undefined;
+  if (!outputTreeMatchesRender(o, render)) return false;
   if (o.reported_tree === o.tree) return isCleanTreeOk(o.tree_ok);
   return o.reported_tree === 'none' && (o.tree_ok === false || o.tree_ok === undefined);
 }
 
+function isWellFormedRefusedOutput(reader: string, o: LedgerEvent, render: LedgerEvent | undefined): boolean {
+  if (isLegitUnavailableOutput(reader, o)) return true;
+  if (isLegitReturnedRefusal(o, render)) return true;
+  if (typeof o.unavailable === 'string' || o.blocked_kind === 'returned_refusal') return false;
+  if (!outputTreeMatchesRender(o, render)) return false;
+  if (o.tree_ok === false) return typeof o.incomplete_input !== 'string' && typeof o.reported_tree === 'string' && o.reported_tree !== o.tree;
+  if (!isCleanTreeOk(o.tree_ok) || o.reported_tree !== o.tree) return false;
+  return o.incomplete_input === undefined || isNonEmptyStr(o.incomplete_input);
+}
+
 function isStrictCleanOutputEvent(o: LedgerEvent, render: LedgerEvent | undefined): boolean {
-  return (o.tree_ok === undefined || o.tree_ok === true)
+  return isCleanTreeOk(o.tree_ok)
     && (o.review === undefined || o.review === true)
     && (o.ids === undefined || Array.isArray(o.ids))
     && typeof o.incomplete_input !== 'string'
@@ -998,7 +1035,7 @@ function isStrictCleanOutputEvent(o: LedgerEvent, render: LedgerEvent | undefine
     && o.blocked_kind !== 'returned_refusal'
     && typeof o.tree === 'string'
     && o.reported_tree === o.tree
-    && compatibleTrees(render, o);
+    && outputTreeMatchesRender(o, render);
 }
 export function renderTreeSha(e: LedgerEvent | undefined): string | undefined {
   if (typeof e?.tree !== 'string') return undefined;
@@ -1047,13 +1084,17 @@ function analyzeCleanEpisodes(
   const cleanAt = new Set<number>();
   const byReader = new Map<string, Episode[]>();
   for (const q of episodes) {
+    if (!q.validReader) continue;
     const list = byReader.get(q.reader) ?? [];
     list.push(q);
     byReader.set(q.reader, list);
     const qr = events[q.at]!;
     const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > q.at && i < q.next && e.reader === q.reader);
     if (inside.some(({ e }) => e.event === 'quarantined')) continue;
+    const send = episodeSendState(events, q, opts.requireSent);
+    if (send.unvoidedMismatch || (send.mustHaveSent && send.lastMatchIdx < 0)) continue;
     const isClean = inside.some(({ e, i }) => e.event === 'output'
+      && (!send.mustHaveSent || i > send.lastMatchIdx)
       && !episodeAbortedBefore(events, q, i, opts.requireSent)
       && episodeSendOk(events, q, i, q.at, opts.requireSent)
       && (opts.checkFiles ? reviewed(e, qr) : isStrictCleanOutputEvent(e, qr)));
@@ -1075,19 +1116,23 @@ function analyzeCleanEpisodes(
   const retriedClean = new Set<number>();
   const resolvedAt = new Set<number>(cleanAt);
   for (const p of episodes) {
+    if (!p.validReader) continue;
     const role = roleOf(p.reader), suffix = sliceSuffix(p.reader);
-    const hasRetry = episodes.some(q => q.at > p.at && q.reader !== p.reader && cleanAt.has(q.at)
+    const hasRetry = episodes.some(q => q.at > p.at && q.validReader && q.reader !== p.reader && cleanAt.has(q.at)
       && compatibleTrees(events[p.at], events[q.at])
       && (chainsEpisodeTo(q, p.reader, p.at) || (role === 'outside-voice' && roleOf(q.reader) === 'outside-voice' && sliceSuffix(q.reader) === suffix)));
     if (!hasRetry) continue;
     retriedClean.add(p.at);
+    const pSend = episodeSendState(events, p, opts.requireSent);
+    if (pSend.unvoidedMismatch) continue;
     const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > p.at && i < p.next && e.reader === p.reader);
     const hasRetriableRefusal = inside.some(({ e, i }) => e.event === 'output'
       && e.review === false && Array.isArray(e.ids) && e.ids.length === 0
+      && (!pSend.mustHaveSent || i > pSend.lastMatchIdx)
       && !episodeAbortedBefore(events, p, i, opts.requireSent)
       && episodeSendOk(events, p, i, p.at, opts.requireSent)
       && !events.slice(i + 1, p.next).some(ev => ev.event === 'quarantined' && ev.reader === p.reader)
-      && (isLegitReturnedRefusal(e) || isLegitUnavailableOutput(p.reader, e)));
+      && (isLegitReturnedRefusal(e, events[p.at]) || isLegitUnavailableOutput(p.reader, e)));
     if (hasRetriableRefusal) resolvedAt.add(p.at);
   }
   return { cleanAt, retriedClean, resolvedAt };
@@ -1099,72 +1144,79 @@ export interface VerifiedLedgerOutput {
   disposition: 'accepted' | 'voided' | 'unavailable' | 'incomplete' | 'mismatch';
   omittedTreeOk: boolean;
   cleanForLaterPass: boolean;
+  resolvedTargetForLaterPass: boolean;
+  coverageTree?: unknown;
   validRefusedForLaterPass: boolean;
 }
 
 /** Single authoritative ledger-output disposition check shared with verify() for evaluateReviewRun. */
 export function verifyLedgerOutputs(events: readonly LedgerEvent[]): VerifiedLedgerOutput[] {
   const episodes = buildEpisodes(events);
-  const { retriedClean, resolvedAt } = analyzeCleanEpisodes(events, episodes, { checkFiles: false, requireSent: false });
+  const { cleanAt, retriedClean, resolvedAt } = analyzeCleanEpisodes(events, episodes, { checkFiles: false, requireSent: false });
   const out: VerifiedLedgerOutput[] = [];
   for (let i = 0; i < events.length; i++) {
     const o = events[i]!;
     if (o.event !== 'output') continue;
     const reader = isNonEmptyStr(o.reader) ? o.reader : '';
-    const p = reader ? episodes.find(q => q.reader === reader && q.at < i && i < q.next) : undefined;
+    const p = reader ? episodes.find(q => q.validReader && q.reader === reader && q.at < i && i < q.next) : undefined;
     const render = p ? events[p.at]! : undefined;
     const isRefusedShape = o.review === false && Array.isArray(o.ids) && o.ids.length === 0;
     const unavail = !!reader && isRefusedShape && isLegitUnavailableOutput(reader, o);
-    const refusal = isRefusedShape && isLegitReturnedRefusal(o);
+    const refusal = isRefusedShape && isLegitReturnedRefusal(o, render);
     const omittedTreeOk = unavail || (refusal && o.tree === undefined);
-    const hasValidTreeFields = typeof o.tree === 'string' && o.reported_tree === o.tree && isCleanTreeOk(o.tree_ok);
+    const hasValidTreeFields = typeof o.tree === 'string' && o.reported_tree === o.tree && isCleanTreeOk(o.tree_ok) && outputTreeMatchesRender(o, render);
+    const sendState = p ? episodeSendState(events, p, false) : null;
 
-    if (!reader || !p || episodeAbortedBefore(events, p, i, false) || !episodeSendOk(events, p, i, p.at, false)) {
+    if (!reader || !p || episodeAbortedBefore(events, p, i, false) || !episodeSendOk(events, p, i, p.at, false) || sendState!.unvoidedMismatch) {
       const disposition = (!hasValidTreeFields && !omittedTreeOk) || !reader ? 'mismatch' : 'incomplete';
-      out.push({ index: i, reader, disposition, omittedTreeOk: !!reader && omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: false });
+      out.push({ index: i, reader, disposition, omittedTreeOk: !!reader && omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false });
       continue;
     }
 
     const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
-    const sameReaderResolvedLater = episodes.some(q => q.at > p.at && q.reader === reader && resolvedAt.has(q.at) && compatibleTrees(render, events[q.at]));
+    const sameReaderResolvedLater = episodes.some(q => q.at > p.at && q.validReader && q.reader === reader && resolvedAt.has(q.at) && compatibleTrees(render, events[q.at]));
 
     if (isStrictCleanOutputEvent(o, render)) {
       if (quarantinedAfter) {
-        out.push({ index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk: false, cleanForLaterPass: false, validRefusedForLaterPass: true });
+        out.push({ index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: true });
+      } else if (sendState!.mustHaveSent && !cleanAt.has(p.at)) {
+        out.push({ index: i, reader, disposition: 'incomplete', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false });
       } else {
-        out.push({ index: i, reader, disposition: 'accepted', omittedTreeOk: false, cleanForLaterPass: true, validRefusedForLaterPass: false });
+        out.push({ index: i, reader, disposition: 'accepted', omittedTreeOk: false, cleanForLaterPass: true, resolvedTargetForLaterPass: false, coverageTree: o.tree, validRefusedForLaterPass: false });
       }
       continue;
     }
 
-    if (!isRefusedShape) {
-      out.push({ index: i, reader, disposition: !hasValidTreeFields ? 'mismatch' : 'incomplete', omittedTreeOk: false, cleanForLaterPass: false, validRefusedForLaterPass: false });
+    if (!isRefusedShape || !isWellFormedRefusedOutput(reader, o, render)) {
+      out.push({ index: i, reader, disposition: !hasValidTreeFields ? 'mismatch' : 'incomplete', omittedTreeOk: false, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: false });
       continue;
     }
 
     if (quarantinedAfter) {
-      out.push({ index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: true });
+      out.push({ index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: true });
       continue;
     }
 
-    const replacedInEp = events.slice(i + 1, p.next).some((e, off) => {
+    const trailingUncollected = sendState!.mustHaveSent && sendState!.lastMatchIdx > i && !cleanAt.has(p.at);
+    const replacedInEp = !trailingUncollected && events.slice(i + 1, p.next).some((e, off) => {
       const laterIdx = i + 1 + off;
       return e.event === 'output' && e.reader === reader
+        && (!sendState!.mustHaveSent || laterIdx > sendState!.lastMatchIdx)
         && !episodeAbortedBefore(events, p, laterIdx, false)
         && episodeSendOk(events, p, laterIdx, i, false)
         && isStrictCleanOutputEvent(e, render);
     });
-    const replacedByRetry = (refusal || unavail) && retriedClean.has(p.at);
-    const replacedByResume = unavail && sameReaderResolvedLater;
+    const replacedByRetry = !trailingUncollected && (refusal || unavail) && retriedClean.has(p.at);
+    const replacedByResume = !trailingUncollected && unavail && sameReaderResolvedLater;
     if (replacedInEp || replacedByRetry || replacedByResume) {
-      out.push({ index: i, reader, disposition: 'voided', omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: true });
+      out.push({ index: i, reader, disposition: 'voided', omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: replacedByRetry, ...(replacedByRetry ? { coverageTree: render?.tree } : {}), validRefusedForLaterPass: true });
       continue;
     }
-    if (unavail) {
-      out.push({ index: i, reader, disposition: 'unavailable', omittedTreeOk: true, cleanForLaterPass: false, validRefusedForLaterPass: true });
+    if (unavail && !trailingUncollected) {
+      out.push({ index: i, reader, disposition: 'unavailable', omittedTreeOk: true, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: true });
       continue;
     }
-    out.push({ index: i, reader, disposition: (omittedTreeOk || hasValidTreeFields) ? 'incomplete' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: true });
+    out.push({ index: i, reader, disposition: (omittedTreeOk || hasValidTreeFields) ? 'incomplete' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, resolvedTargetForLaterPass: false, validRefusedForLaterPass: !trailingUncollected });
   }
   return out;
 }

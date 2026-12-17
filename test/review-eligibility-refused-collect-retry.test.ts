@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { evaluateReviewRun } from '../lib/review-eligibility';
-import { appendEvent, collect } from '../lib/review-ledger';
+import { appendEvent, collect, verify, verifyLedgerOutputs } from '../lib/review-ledger';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -776,5 +776,132 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
       { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
     ]);
     expect(evaluateReviewRun(makeInput([afterBlocked], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+  });
+
+  test('verifyLedgerOutputs and verify regressions: carry render/output tree checks, corrupted refusal metadata, cross-pass retry_of, trailing sends, and malformed renders', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-p1-fixes-'));
+    tempDirs.push(runDir);
+    const fullT2 = `${T2} ${ROOT}`;
+    const fullT4 = `${T4} ${ROOT}`;
+    const fullT5 = `${T5} ${ROOT}`;
+    const SHA_1 = 'a'.repeat(64);
+    const SHA_2 = 'b'.repeat(64);
+    const SHA_BAD = 'c'.repeat(64);
+
+    // 1. Direct verifyLedgerOutputs rejects non-SHA tree and render/output tree mismatch under carry
+    const nonShaRes = verifyLedgerOutputs([
+      { event: 'rendered', reader: 'specialist-batched', tree: 'not-a-sha /repo' },
+      { event: 'output', reader: 'specialist-batched', ids: [], review: true, tree: 'not-a-sha /repo', reported_tree: 'not-a-sha /repo', tree_ok: true },
+    ]);
+    expect(nonShaRes[0]?.disposition).toBe('mismatch');
+
+    const carryRefusedMismatch = writeLedger(path.join(runDir, 'carry-ref-mismatch'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT4, reported_tree: 'none', tree_ok: false },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([carryRefusedMismatch], [makeRow(5, H5, T5)], { carriedFromTree: T4 }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    const carryCleanMismatch = writeLedger(path.join(runDir, 'carry-clean-mismatch'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT4, reported_tree: fullT4, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([carryCleanMismatch], [makeRow(5, H5, T5)], { carriedFromTree: T4 }))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 2. Corrupted review:false metadata WITH tree set fails closed both on p2 and in same-episode replacement
+    for (const [label, badEv, expected] of [
+      ['non-ov-unavail-with-tree', { event: 'output', reader: 'red-team', ids: [], review: false, unavailable: 'timeout', tree: fullT5, reported_tree: fullT5, tree_ok: true }, 'REVIEW_STAGES_INCOMPLETE'],
+      ['whitespace-unavail-with-tree', { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: '   ', tree: fullT5, reported_tree: fullT5, tree_ok: true }, 'REVIEW_STAGES_INCOMPLETE'],
+      ['refusal-plus-incomplete-with-tree', { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', incomplete_input: 'missing', tree: fullT5, reported_tree: fullT5, tree_ok: true }, 'REVIEW_STAGES_INCOMPLETE'],
+      ['refusal-plus-tree-ok-false-matching', { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: false }, 'REVIEW_TREE_MISMATCH'],
+      ['non-boolean-tree-ok-refused', { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: null }, 'REVIEW_TREE_MISMATCH'],
+    ] as const) {
+      const sameEp = writeLedger(path.join(runDir, `corrupt-same-${label}`), 'p5', [
+        { event: 'rendered', reader: badEv.reader, tree: fullT5 },
+        badEv,
+        { event: 'output', reader: badEv.reader, ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      ]);
+      expect(evaluateReviewRun(makeInput([sameEp], [makeRow(5, H5, T5)])), `same-${label}`).toEqual({ refusal: expected });
+
+      const p2BadEv = { ...badEv, tree: fullT2, reported_tree: badEv.reported_tree === fullT5 ? fullT2 : badEv.reported_tree };
+      const p2Corrupt = writeLedger(path.join(runDir, `corrupt-p2-${label}`), 'p2', [
+        { event: 'rendered', reader: badEv.reader, tree: fullT2 },
+        p2BadEv,
+      ]);
+      const p5Clean = writeLedger(path.join(runDir, `corrupt-p2-${label}`), 'p5', [
+        { event: 'rendered', reader: badEv.reader, tree: fullT5 },
+        { event: 'output', reader: badEv.reader, ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      ]);
+      expect(evaluateReviewRun(makeInput([p2Corrupt, p5Clean])), `p2-${label}`).toEqual({ refusal: expected });
+    }
+
+    // 3. Prior-pass non-outside-voice refusal covered by later-pass retry_of passes
+    const p2Spec = writeLedger(path.join(runDir, 'cross-pass-retry-of'), 'p2', [
+      { event: 'rendered', reader: 'specialist/a', tree: fullT2 },
+      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal' },
+    ]);
+    const p5SpecRetried = writeLedger(path.join(runDir, 'cross-pass-retry-of'), 'p5', [
+      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/a', ids: [], review: false, blocked_kind: 'returned_refusal' },
+      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/b', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([p2Spec, p5SpecRetried]))).toEqual({ mode: 'strict' });
+
+    // 4. Trailing uncollected resend and trailing mismatched sent invalidate clean episodes in both evaluateReviewRun and verify()
+    const trailingResend = writeLedger(path.join(runDir, 'trailing-resend'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+    ]);
+    expect(evaluateReviewRun(makeInput([trailingResend], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    const trailingMismatch = writeLedger(path.join(runDir, 'trailing-mismatch'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_1 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'sent', reader: 'outside-voice', sha256: SHA_BAD },
+    ]);
+    expect(evaluateReviewRun(makeInput([trailingMismatch], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // verify() retains active blocked record when retry episode has trailing uncollected resend
+    const vDir = path.join(runDir, 'verify-trailing');
+    fs.mkdirSync(vDir, { recursive: true });
+    const vLedger = path.join(vDir, 'review-ledger.jsonl');
+    const vMerged = path.join(vDir, 'merged.jsonl');
+    const refusalText = 'I cannot assist with this request due to cyber_policy restrictions.';
+    const cleanText = `REVIEWED_TREE: ${fullT5}\nNO FINDINGS\n`;
+    const refusalFile = path.join(vDir, 'refusal.txt');
+    const cleanFile = path.join(vDir, 'clean.txt');
+    fs.writeFileSync(refusalFile, refusalText);
+    fs.writeFileSync(cleanFile, cleanText);
+    fs.writeFileSync(vMerged, '');
+    appendEvent(vLedger, { event: 'rendered', reader: 'outside-voice', sha256: SHA_1, tree: fullT5 });
+    appendEvent(vLedger, { event: 'sent', reader: 'outside-voice', sha256: SHA_1 });
+    collect(vLedger, 'outside-voice', refusalText, vMerged, refusalFile);
+    appendEvent(vLedger, { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', sha256: SHA_2, tree: fullT5 });
+    appendEvent(vLedger, { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 });
+    collect(vLedger, 'outside-voice/opus-read-only', cleanText, vMerged, cleanFile, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(vLedger, { event: 'sent', reader: 'outside-voice/opus-read-only', sha256: SHA_2 });
+    const vRes = verify(vLedger);
+    expect(vRes.clean).toBe(false);
+    expect(vRes.blocked.length).toBe(1);
+
+    // 5. verify() fails closed on malformed empty-reader rendered event
+    const emptyDir = path.join(runDir, 'verify-empty-render');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    const emptyLedger = path.join(emptyDir, 'review-ledger.jsonl');
+    const emptyMerged = path.join(emptyDir, 'merged.jsonl');
+    const emptyOut = path.join(emptyDir, 'clean.txt');
+    fs.writeFileSync(emptyOut, cleanText);
+    fs.writeFileSync(emptyMerged, '');
+    appendEvent(emptyLedger, { event: 'rendered', reader: 'red-team', sha256: SHA_1, tree: fullT5 });
+    appendEvent(emptyLedger, { event: 'sent', reader: 'red-team', sha256: SHA_1 });
+    collect(emptyLedger, 'red-team', cleanText, emptyMerged, emptyOut, undefined, { ok: true, expected: fullT5, reported: fullT5, moved: false });
+    appendEvent(emptyLedger, { event: 'rendered', reader: '', sha256: SHA_1, tree: fullT5 });
+    const emptyVerify = verify(emptyLedger);
+    expect(emptyVerify.clean).toBe(false);
+    expect(emptyVerify.rows.some(r => r.kind === 'BRIEF' && r.reader === '' && r.status === 'NOT_SENT')).toBe(true);
   });
 });

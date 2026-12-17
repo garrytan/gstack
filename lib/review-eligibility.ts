@@ -399,7 +399,7 @@ export function evaluateReviewRun(input: RunInput) {
       };
       parsedLedgers.push({ passNum, validRowTree, events, outputs, treeMatches });
       const covered = cleanByPass.get(passNum) ?? new Set<string>();
-      for (const vo of outputs.values()) if (vo.cleanForLaterPass && treeMatches(events[vo.index]!.tree)) covered.add(vo.reader);
+      for (const vo of outputs.values()) if ((vo.cleanForLaterPass || vo.resolvedTargetForLaterPass) && treeMatches(vo.coverageTree)) covered.add(vo.reader);
       cleanByPass.set(passNum, covered);
     }
     for (const { passNum, validRowTree, events, outputs, treeMatches } of parsedLedgers) {
