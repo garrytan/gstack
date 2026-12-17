@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { evaluateReviewRun } from '../lib/review-eligibility';
+import { appendEvent, collect } from '../lib/review-ledger';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -238,5 +239,101 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     ]);
     const p5CleanD = writeLedger(path.join(runDir, 'd'), 'p5', makeCleanP5Events());
     expect(evaluateReviewRun(makeInput([p2OmittedIds, p5CleanD]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+  });
+
+  test('accepts final-pass cross-reader retry_of chains and real collect() pN-voices shapes while failing closed on mismatched slices and cycles', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-cross-'));
+    tempDirs.push(runDir);
+    const fullT5 = `${T5} ${ROOT}`;
+
+    // Real collect() --unavailable (omitted tree) in p5-voices superseded by retry_of outside-voice/opus-read-only
+    const voicesDirA = path.join(runDir, 'a', 'p5-voices');
+    fs.mkdirSync(voicesDirA, { recursive: true });
+    const ledgerA = path.join(voicesDirA, 'review-ledger.jsonl');
+    const mergedA = path.join(voicesDirA, 'merged.jsonl');
+    appendEvent(ledgerA, { event: 'rendered', reader: 'outside-voice', tree: fullT5 });
+    collect(ledgerA, 'outside-voice', 'host unavailable', mergedA, undefined, 'cyber_policy_refused');
+    appendEvent(ledgerA, { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', tree: fullT5 });
+    collect(
+      ledgerA,
+      'outside-voice/opus-read-only',
+      `REVIEWED_TREE: ${fullT5}\nRecommendation: Ship as-is because no defects remain.\nVERDICT: CLEAN\n`,
+      mergedA,
+      undefined,
+      undefined,
+      { expected: fullT5, reported: fullT5, ok: true, moved: false },
+    );
+    const p5A = writeLedger(path.join(runDir, 'a'), 'p5', makeCleanP5Events());
+    expect(evaluateReviewRun(makeInput([p5A, ledgerA], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
+
+    // 2-hop retry_of chain where initial returned_refusal carried a valid REVIEWED_TREE
+    const voicesB = writeLedger(path.join(runDir, 'b'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: false, unavailable: 'cyber_policy_refused' },
+      { event: 'rendered', reader: 'outside-voice/gemini-4-carbon', retry_of: 'outside-voice/opus-read-only', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice/gemini-4-carbon', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    const p5B = writeLedger(path.join(runDir, 'b'), 'p5', makeCleanP5Events());
+    expect(evaluateReviewRun(makeInput([p5B, voicesB], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
+
+    // Same-slice outside-voice retry passes; mismatched slice fails closed
+    const voicesSameSlice = writeLedger(path.join(runDir, 'c'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice#1/2', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice#1/2', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only#1/2', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice/opus-read-only#1/2', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([voicesSameSlice], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
+
+    const voicesBadSlice = writeLedger(path.join(runDir, 'd'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice#1/2', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice#1/2', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'outside-voice#2/2', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice#2/2', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([voicesBadSlice], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // Cyclic retry_of graph terminates cleanly and still fails closed
+    const p5Cycle = writeLedger(path.join(runDir, 'e'), 'p5', [
+      { event: 'rendered', reader: 'specialist/a', retry_of: 'specialist/b', tree: fullT5 },
+      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/target', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'output', reader: 'specialist/a', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([p5Cycle], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+  });
+
+  test('fails closed on present foreign e.tree in refused review:false output while allowing omitted tree on unavailable prior-pass attempts', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-foreign-'));
+    tempDirs.push(runDir);
+    const fullT2 = `${T2} ${ROOT}`;
+    const fullT5 = `${T5} ${ROOT}`;
+    const fullForeign = `${'9'.repeat(40)} ${ROOT}`;
+
+    // Present foreign e.tree in superseded prior pass p2 fails closed
+    const p2Foreign = writeLedger(path.join(runDir, 'a'), 'p2', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT2 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullForeign, reported_tree: 'none', tree_ok: false },
+    ]);
+    const p5A = writeLedger(path.join(runDir, 'a'), 'p5', makeCleanP5Events());
+    expect(evaluateReviewRun(makeInput([p2Foreign, p5A]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // Present foreign e.tree in final pass p5 fails closed even when followed by a clean output for the same reader
+    const p5Foreign = writeLedger(path.join(runDir, 'b'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullForeign, reported_tree: 'none', tree_ok: false },
+      ...makeCleanP5Events(),
+    ]);
+    expect(evaluateReviewRun(makeInput([p5Foreign], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // Omitted tree (--unavailable) in superseded prior pass p2 passes
+    const p2Unavailable = writeLedger(path.join(runDir, 'c'), 'p2', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT2 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: 'timeout' },
+    ]);
+    const p5C = writeLedger(path.join(runDir, 'c'), 'p5', makeCleanP5Events());
+    expect(evaluateReviewRun(makeInput([p2Unavailable, p5C]))).toEqual({ mode: 'strict' });
   });
 });

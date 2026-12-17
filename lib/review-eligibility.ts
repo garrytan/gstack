@@ -6,7 +6,7 @@ import { locate, readRecord } from './approval-record';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { rank, readLedger, verify } from './review-ledger';
+import { rank, readLedger, roleOf, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -167,6 +167,32 @@ function hasJudgedBlockers(judgedFile: string): boolean {
 }
 
 const PASS_BEARING_EVENTS = new Set(['rendered', 'fetch-sweep', 'quarantined', 'stage-resumed', 'blocked']);
+const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
+
+function buildRetryMatcher(events: readonly Row[]): (laterReader: unknown, targetReader: string) => boolean {
+  const retryOf = new Map<string, string>();
+  for (const ev of events) {
+    if (ev.event === 'rendered' && typeof ev.reader === 'string' && ev.reader.trim() && typeof ev.retry_of === 'string' && ev.retry_of.trim()) {
+      retryOf.set(ev.reader, ev.retry_of.trim());
+    }
+  }
+  const chainsTo = (candidate: string, target: string): boolean => {
+    const seen = new Set<string>();
+    for (let cur: string | undefined = candidate; cur && !seen.has(cur); cur = retryOf.get(cur)) {
+      seen.add(cur);
+      if (retryOf.get(cur) === target) return true;
+    }
+    return false;
+  };
+  return (laterReader: unknown, targetReader: string): boolean => {
+    if (typeof laterReader !== 'string' || !laterReader.trim()) return false;
+    if (laterReader === targetReader) return true;
+    if (chainsTo(laterReader, targetReader)) return true;
+    return roleOf(targetReader) === 'outside-voice'
+      && roleOf(laterReader) === 'outside-voice'
+      && sliceSuffix(laterReader) === sliceSuffix(targetReader);
+  };
+}
 
 function verifyLegacyLedger(
   ledgerPath: string,
@@ -356,6 +382,7 @@ export function evaluateReviewRun(input: RunInput) {
       if (matching.length !== 1) return { refusal: ambiguous };
       const rowTree = matching[0]!.review_binding?.start_wtree;
       const events = readLedger(file);
+      const replacesReader = buildRetryMatcher(events);
       const treeMatchesRow = (treeVal: unknown): boolean => {
         const eventTree = parseTreeSha(treeVal);
         return typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
@@ -366,10 +393,12 @@ export function evaluateReviewRun(input: RunInput) {
         const e = events[i]!;
         if (e.event !== 'rendered' && e.event !== 'output') continue;
         if (e.event === 'output' && e.review === false && Array.isArray(e.ids) && e.ids.length === 0) {
+          if (e.tree !== undefined && !treeMatchesRow(e.tree)) return { refusal: mismatch };
           if (passNum < latest) continue;
-          const replacedLater = typeof e.reader === 'string' && e.reader.trim().length > 0 && events.slice(i + 1).some(later =>
+          const targetReader = typeof e.reader === 'string' && e.reader.trim().length > 0 ? e.reader : '';
+          const replacedLater = !!targetReader && events.slice(i + 1).some(later =>
             later.event === 'output'
-            && later.reader === e.reader
+            && replacesReader(later.reader, targetReader)
             && later.review !== false
             && later.tree_ok !== false
             && typeof later.unavailable !== 'string'
