@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyRelease, openRelease, releaseNoteLines } from '../lib/release-stamp';
-import { extractChangelogEntries, foldIntoUnreleased, parseFragment, releaseNoteLead, validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
+import { extractChangelogEntries, foldIntoUnreleased, parseFragment, releaseNoteLead, stripInternalIssueCodes, validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
 import { checkBodyShape, visibleOpening } from '../lib/pr-body-shape';
 import { DEFAULT_TERMS } from '../lib/plain-title';
 import { sectionText } from '../lib/squash-message';
@@ -443,14 +443,59 @@ describe('gstack-release-stamp open', () => {
       '- Fixed race.',
       '- Preserve `*(TRACK-1111)*` and `Helper (TRACK-2222)` in code spans.',
     ]);
-    // Direct stripInternalIssueCodes boundary checks (**, ***, _, __, code spans).
-    expect(releaseNoteLead('**(TRACK-123)**')).toBe('');
-    expect(releaseNoteLead('***(TRACK-123)***')).toBe('');
-    expect(releaseNoteLead('_(TRACK-123)_')).toBe('');
-    expect(releaseNoteLead('__(TRACK-123)__')).toBe('');
   }, 15_000);
 
-  test('openRelease fails closed before pushing when a fragment yields an empty or half-formed bullet', () => {
+  test('changelog parser, stripInternalIssueCodes, and bullet validator handle edge cases deterministically', () => {
+    // Direct stripInternalIssueCodes coverage across emphasis wrappers, code spans, escapes, and large whitespace.
+    for (const [input, expected] of [
+      ['Fixed bug **(TRACK-123)**.', 'Fixed bug.'],
+      ['Fixed bug ***(TRACK-123)***.', 'Fixed bug.'],
+      ['Fixed bug ___(TRACK-123)___.', 'Fixed bug.'],
+      ['Fixed bug **_(TRACK-123)_**.', 'Fixed bug.'],
+      ['Fixed bug _**(TRACK-123)**_.', 'Fixed bug.'],
+      ['Fixed bug *__(TRACK-123)__*.', 'Fixed bug.'],
+      ['Fixed bug __*(TRACK-123)*__.', 'Fixed bug.'],
+      ['Fixed bug _(TRACK-123)_.', 'Fixed bug.'],
+      ['Fixed bug __(TRACK-123)__.', 'Fixed bug.'],
+      ['Fixed bug *(TRACK-123)*.', 'Fixed bug.'],
+      ['Fixed bug (TRACK-123).', 'Fixed bug.'],
+      ['Keep `(TRACK-123)` and `*(TRACK-456)*` in code (TRACK-789).', 'Keep `(TRACK-123)` and `*(TRACK-456)*` in code.'],
+      ['Keep (CVE-2026-1234) and (GHSA-1234).', 'Keep (CVE-2026-1234) and (GHSA-1234).'],
+      ['Unpaired ` tick before (TRACK-999).', 'Unpaired ` tick before.'],
+      ['Escaped \` tick before (TRACK-999).', 'Escaped \` tick before.'],
+    ] as const) {
+      expect(stripInternalIssueCodes(input), input).toBe(expected);
+    }
+    const t0 = Date.now();
+    expect(stripInternalIssueCodes(' '.repeat(64 * 1024) + 'ok (TRACK-1)').trim()).toBe('ok');
+    expect(Date.now() - t0).toBeLessThan(1_000);
+
+    // CommonMark empty comments (<!--> / <!--->), Windows path inside <details>, ATX heading C# preservation,
+    // 4-space indented continuations, and code-span punctuation/spacing preservation.
+    expect(extractChangelogEntries([
+      '<!-->',
+      '- After empty comment.',
+      '<!--->',
+      '- After triple-dash comment.',
+      '<details>C:\\</details>',
+      '- After Windows-path details.',
+      '### Support C#',
+      '- Build C# targets.',
+      '    # indented comment stays continuation',
+      '    > indented chevron stays continuation',
+    ])).toEqual([
+      { text: 'After empty comment.', heading: '' },
+      { text: 'After triple-dash comment.', heading: '' },
+      { text: 'After Windows-path details.', heading: '' },
+      { text: 'Build C# targets. # indented comment stays continuation > indented chevron stays continuation', heading: 'Support C#' },
+    ]);
+
+    expect(releaseNoteLead('**`wave build --prs <n>@<sha>,...`** makes wave builds atomic.')).toBe(
+      '`wave build --prs <n>@<sha>,...` makes wave builds atomic.',
+    );
+    expect(releaseNoteLead('Run `git status .` before pushing.')).toBe('Run `git status .` before pushing.');
+
+    // All malformed bullet shapes fail validateReleaseNoteBullets deterministically.
     for (const [label, body] of [
       ['empty bullet', '- \n'],
       ['colon-only stub', '- **Scoped CI path filters:**\n'],
@@ -463,19 +508,41 @@ describe('gstack-release-stamp open', () => {
       ['bare bold label with code-span asterisk', '- **Run `foo * bar`:**\n\n```sh\necho 1\n```\n'],
       ['bare bold label colon outside ** before fence', '- **Scoped CI path filters**:\n\n```sh\necho 1\n```\n'],
     ] as const) {
-      const badRepo = landed({ 'bad.md': body });
-      badRepo.git('config', 'diff.noprefix', 'true');
-      const dry = openRelease({ repoRoot: badRepo.work, base: 'main', dryRun: true, gh: () => { throw new Error('must fail before gh'); } });
-      expect(dry.ok, label + ' dryRun').toBe(false);
-      if (!dry.ok) expect(dry.code, label + ' dryRun').toBe('RELEASE_STAMP_INVALID');
-      const res = openRelease({ repoRoot: badRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
-      expect(res.ok, label).toBe(false);
-      if (!res.ok) {
-        expect(res.code, label).toBe('RELEASE_STAMP_INVALID');
-        expect(res.message, label).toContain('malformed bullet');
-      }
-      expect(badRepo.git('--git-dir', badRepo.origin, 'branch', '--list', 'release/*'), label).toBe('');
+      const bullets = extractChangelogEntries(body.split('\n')).map(e => {
+        const lead = releaseNoteLead(e.text);
+        return lead ? `- ${lead}` : '-';
+      });
+      expect(validateReleaseNoteBullets(bullets).length, label).toBeGreaterThan(0);
     }
+
+    // parseFragment rejects mid-line unclosed HTML comments and <details> while allowing code-span literals.
+    const okLiteral = parseFragment('changelog.d/ok-literal.md', '- Handle `<!--` and `<details>` safely.\n');
+    expect('body' in okLiteral).toBe(true);
+    for (const [label, text, needle] of [
+      ['mid-line unclosed comment', '- Fixed parser <!-- forgotten close\n', 'unclosed HTML comment'],
+      ['mid-line unclosed details', '- Added note <details> forgotten close\n', 'unclosed <details>'],
+    ] as const) {
+      const parsed = parseFragment('changelog.d/midline-unclosed.md', text);
+      expect('code' in parsed, label).toBe(true);
+      if ('code' in parsed) expect(parsed.message, label).toContain(needle);
+    }
+  });
+
+  test('openRelease fails closed before pushing when a fragment yields an empty or half-formed bullet', () => {
+    const badRepo = landed({
+      'bad.md': '- **Scoped CI path filters**:\n\n```sh\necho 1\n```\n',
+    });
+    badRepo.git('config', 'diff.noprefix', 'true');
+    const dry = openRelease({ repoRoot: badRepo.work, base: 'main', dryRun: true, gh: () => { throw new Error('must fail before gh'); } });
+    expect(dry.ok).toBe(false);
+    if (!dry.ok) expect(dry.code).toBe('RELEASE_STAMP_INVALID');
+    const res = openRelease({ repoRoot: badRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('RELEASE_STAMP_INVALID');
+      expect(res.message).toContain('malformed bullet');
+    }
+    expect(badRepo.git('--git-dir', badRepo.origin, 'branch', '--list', 'release/*')).toBe('');
 
     // Single heading-only zero-entry fragment fails closed with no release-note entries on dryRun and live openRelease.
     const emptyRepo = landed({ 'heading-only.md': '### Fixed\n' });

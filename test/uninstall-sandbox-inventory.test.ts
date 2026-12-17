@@ -614,11 +614,95 @@ describe.skipIf(process.platform === 'win32')(
       writeFile(path.join(installRoot, 'SKILL.md'), genSkillMd('gstack'));
       writeFile(globalPersonal, '# global vendored personal notes\n');
 
-      const rGlobal = runUninstall(['--force'], { env: { GSTACK_DIR: installRoot } });
-      expect(rGlobal.status, rGlobal.stderr).toBe(0);
+      // Run from sandboxHome (outside projRepo) where nothing else remains to remove: keeping installRoot exits 2 with zero misleading success.
+      const rGlobal = runUninstall(['--force'], { cwd: sandboxHome, env: { GSTACK_DIR: installRoot } });
+      expect(rGlobal.status, rGlobal.stderr).toBe(2);
+      expect(rGlobal.stdout).not.toContain('gstack uninstalled.');
+      expect(rGlobal.stdout).toContain('gstack install kept');
+      expect(rGlobal.stderr).toContain('was kept');
+      expect(rGlobal.stderr).toContain(installRoot);
       expect(fs.existsSync(globalPersonal)).toBe(true);
       expect(fs.readFileSync(globalPersonal, 'utf-8')).toBe('# global vendored personal notes\n');
-      expect(rGlobal.stderr).toContain(installRoot);
+    }, 30_000);
+
+    test('full non-git vendored-global archive install never reports full uninstall and exits 2 when nothing else is removed, while clean pushed git-clone removes cleanly', () => {
+      // Unpack a real non-git copy of tracked repository files (simulating tarball / git archive install without .git)
+      fs.rmSync(installRoot, { recursive: true, force: true });
+      fs.mkdirSync(installRoot, { recursive: true });
+      const archive = spawnSync('git', ['archive', 'HEAD', 'VERSION', 'setup', 'bin/gstack-relink', 'SKILL.md', 'README.md'], {
+        cwd: ROOT,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      });
+      expect(archive.status, archive.stderr?.toString('utf-8')).toBe(0);
+      const untar = spawnSync('tar', ['-xf', '-', '-C', installRoot], {
+        input: archive.stdout,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 30_000,
+      });
+      expect(untar.status, untar.stderr?.toString('utf-8')).toBe(0);
+
+      // Run 1: other gstack state/skills exist -> partial uninstall cleans them, keeps installRoot, never claims 'gstack uninstalled.'
+      const rPartial = runUninstall(['--force'], { env: { GSTACK_DIR: installRoot } });
+      expect(rPartial.status, rPartial.stderr).toBe(0);
+      expect(rPartial.stdout).not.toContain('gstack uninstalled.');
+      expect(rPartial.stdout).toContain('gstack partially uninstalled');
+      expect(rPartial.stderr).toContain('was kept');
+      expect(rPartial.stderr).toContain(installRoot);
+      expect(fs.existsSync(path.join(installRoot, 'README.md'))).toBe(true);
+
+      // Run 2 (from sandboxHome): only the non-git vendored-global install remains -> refuses with exit 2 (never 'Nothing to remove' or 'gstack uninstalled.').
+      const rOnly = runUninstall(['--force'], { cwd: sandboxHome, env: { GSTACK_DIR: installRoot } });
+      expect(rOnly.status, rOnly.stderr).toBe(2);
+      expect(rOnly.stdout).not.toContain('gstack uninstalled.');
+      expect(rOnly.stdout).not.toContain('Nothing to remove');
+      expect(rOnly.stdout).toContain('gstack install kept');
+      expect(rOnly.stderr).toContain('was kept');
+      expect(fs.existsSync(path.join(installRoot, 'README.md'))).toBe(true);
+
+      // Positive control: a clean, pushed git-clone global install removes cleanly with exit 0 and 'gstack uninstalled.'.
+      const bareRemote = path.join(outerTmp, 'gstack-origin.git');
+      fs.mkdirSync(bareRemote, { recursive: true });
+      git(['init', '-q', '--bare'], bareRemote);
+      git(['init', '-q', '-b', 'main'], installRoot);
+      git(['config', 'user.email', 'sandbox@example.com'], installRoot);
+      git(['config', 'user.name', 'Sandbox'], installRoot);
+      git(['add', '-A'], installRoot);
+      git(['commit', '-q', '-m', 'clean gstack clone'], installRoot);
+      git(['remote', 'add', 'origin', bareRemote], installRoot);
+      git(['push', '-q', '-u', 'origin', 'main'], installRoot);
+
+      const rClone = runUninstall(['--force'], { cwd: sandboxHome, env: { GSTACK_DIR: installRoot } });
+      expect(rClone.status, rClone.stderr).toBe(0);
+      expect(rClone.stdout).toContain('gstack uninstalled.');
+      expect(fs.existsSync(installRoot)).toBe(false);
+    }, 30_000);
+
+    test('concurrent writes to volatile ~/.gstack analytics or sessions during preview do not block uninstall', async () => {
+      const env = sandboxEnv();
+      const child = spawn('bash', [UNINSTALL], {
+        cwd: projRepo,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env,
+      });
+      let stdout = '';
+      let stderr = '';
+      let answered = false;
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString('utf-8');
+        if (!answered && stdout.includes('Continue? [y/N]')) {
+          answered = true;
+          writeFile(path.join(sandboxHome, '.gstack', 'analytics', 'skill-usage.jsonl'), '{"skill":"ship"}\n');
+          writeFile(path.join(sandboxHome, '.gstack', 'sessions', '99999'), '99999\n');
+          child.stdin.end('y\n');
+        }
+      });
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf-8'); });
+      const status = await new Promise<number | null>(resolve => child.on('close', resolve));
+
+      expect(status, 'stderr=' + stderr).toBe(0);
+      expect(stdout).toContain('gstack uninstalled.');
+      expect(fs.existsSync(path.join(sandboxHome, '.gstack'))).toBe(false);
     }, 30_000);
 
     test('interactive post-preview snapshot verification fails closed (exit 2) when sort or hashing fails', async () => {
@@ -680,6 +764,8 @@ describe.skipIf(process.platform === 'win32')(
         env: { PATH: findShimDir + ':' + (process.env.PATH ?? ''), GSTACK_DIR: installRoot },
       });
       expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).not.toContain('gstack uninstalled.');
+      expect(r.stderr).toContain('was kept');
       expect(fs.existsSync(globalNotes)).toBe(true);
       expect(fs.readFileSync(globalNotes, 'utf-8')).toBe('# must survive when find fails\n');
       expect(fs.existsSync(cursorPersonal)).toBe(true);

@@ -59,7 +59,10 @@ export function parseFragment(rel: string, text: string): Fragment | FragmentErr
   const heading = lines.find(l => /^##\s/.test(l) && headingVersion(l));
   if (heading) return bad(`a fragment carries no release heading (the merge step writes it), found ${JSON.stringify(heading.trim())}`);
   const block: BlockState = { fence: null, inHtmlComment: false, detailsDepth: 0 };
-  for (const line of lines) advanceBlockState(line.trimEnd(), block);
+  for (const line of lines) {
+    const trimmed = line.trimEnd();
+    if (!advanceBlockState(trimmed, block)) scanHtmlBlockLine(trimmed, block);
+  }
   if (block.fence !== null) return bad(`unclosed code fence (${block.fence}) at end of fragment`);
   if (block.inHtmlComment) return bad('unclosed HTML comment (<!--) at end of fragment');
   if (block.detailsDepth > 0) return bad('unclosed <details> block at end of fragment');
@@ -190,11 +193,15 @@ function scanHtmlBlockLine(line: string, state: BlockState): void {
       continue;
     }
     if (line.startsWith('<!--', i)) {
-      state.inHtmlComment = true;
-      i += 4;
+      const end = line.indexOf('-->', i + 2);
+      if (end === -1) {
+        state.inHtmlComment = true;
+        return;
+      }
+      i = end + 3;
       continue;
     }
-    if (line[i] === '\\' && i + 1 < line.length) {
+    if (state.detailsDepth === 0 && line[i] === '\\' && i + 1 < line.length) {
       i += 2;
       continue;
     }
@@ -335,7 +342,7 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
       }
       continue;
     }
-    const headingMatch = /^\s*(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*$/.exec(l);
+    const headingMatch = /^[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(l);
     if (headingMatch) {
       if (headingMatch[1]!.length >= 2 && headingMatch[2]?.trim()) heading = headingMatch[2].trim();
       open = null;
@@ -363,7 +370,7 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
       tokens.push(open);
       continue;
     }
-    if (/^\s*\|/.test(l) || /^\s*>/.test(l) || BLOCK_HTML_LINE.test(l)) {
+    if (/^\s*\|/.test(l) || /^[ \t]{0,3}>/.test(l) || BLOCK_HTML_LINE.test(l)) {
       open = null;
       tokens.push({ kind: 'block', heading });
       continue;
@@ -499,12 +506,17 @@ function hasUnclosedCodeSpan(text: string): boolean {
 const ISSUE_CODE_TOKEN = '(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\\d+';
 const ISSUE_CODE_GROUP = `\\(${ISSUE_CODE_TOKEN}(?:(?:,\\s*|\\s+and\\s+)${ISSUE_CODE_TOKEN})*\\)`;
 const ISSUE_CODE_PATTERNS = [
-  new RegExp(`\\s*(?<!\\*)\\*\\*\\*${ISSUE_CODE_GROUP}\\*\\*\\*(?!\\*)`, 'g'),
-  new RegExp(`\\s*(?<!\\*)\\*\\*${ISSUE_CODE_GROUP}\\*\\*(?!\\*)`, 'g'),
-  new RegExp(`\\s*(?<!\\*)\\*${ISSUE_CODE_GROUP}\\*(?!\\*)`, 'g'),
-  new RegExp(`\\s*(?<!_)__${ISSUE_CODE_GROUP}__(?!_)`, 'g'),
-  new RegExp(`\\s*(?<!_)_${ISSUE_CODE_GROUP}_(?!_)`, 'g'),
-  new RegExp(`\\s*${ISSUE_CODE_GROUP}`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!\\*)\\*\\*\\*${ISSUE_CODE_GROUP}\\*\\*\\*(?!\\*)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!_)___${ISSUE_CODE_GROUP}___(?!_)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!\\*)\\*\\*_${ISSUE_CODE_GROUP}_\\*\\*(?!\\*)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!_)_\\*\\*${ISSUE_CODE_GROUP}\\*\\*_(?!_)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!\\*)\\*__${ISSUE_CODE_GROUP}__\\*(?!\\*)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!_)__\\*${ISSUE_CODE_GROUP}\\*__(?!_)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!\\*)\\*\\*${ISSUE_CODE_GROUP}\\*\\*(?!\\*)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!\\*)\\*${ISSUE_CODE_GROUP}\\*(?!\\*)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!_)__${ISSUE_CODE_GROUP}__(?!_)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*(?<!_)_${ISSUE_CODE_GROUP}_(?!_)`, 'g'),
+  new RegExp(`(?<!\\s)\\s*${ISSUE_CODE_GROUP}`, 'g'),
 ];
 
 function stripIssueCodesFromProse(segment: string): string {
@@ -572,20 +584,73 @@ export function firstReleaseSentence(text: string): string {
   return text;
 }
 
+function endsWithProseSentencePunct(text: string): boolean {
+  let prose = '';
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      prose += text.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (text[i] === '`') {
+      const closeEnd = findCodeSpanEnd(text, i);
+      if (closeEnd !== null) {
+        prose += 'X';
+        i = closeEnd;
+        continue;
+      }
+      while (i < text.length && text[i] === '`') {
+        prose += '`';
+        i++;
+      }
+      continue;
+    }
+    prose += text[i]!;
+    i++;
+  }
+  return /[.!?]["')]*$/.test(prose.trim());
+}
+
+function normalizeProseSpacing(text: string): string {
+  let out = '';
+  let proseStart = 0;
+  const cleanProse = (s: string) => s.replace(/\s+/g, ' ').replace(/\s+([.,;:!?])/g, '$1');
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === '`') {
+      const closeEnd = findCodeSpanEnd(text, i);
+      if (closeEnd !== null) {
+        if (i > proseStart) out += cleanProse(text.slice(proseStart, i));
+        out += text.slice(i, closeEnd);
+        i = closeEnd;
+        proseStart = i;
+        continue;
+      }
+      while (i < text.length && text[i] === '`') i++;
+      continue;
+    }
+    i++;
+  }
+  if (proseStart < text.length) out += cleanProse(text.slice(proseStart));
+  return out;
+}
+
 /**
  * Extract one plain release-note lead from a changelog entry: strips any leading ordered-list
  * numeral, uses a leading bold span only when that bold span is itself a complete sentence
- * (ends in . ! or ?), otherwise takes the first sentence of the full entry so bold labels like
- * `**Title:** body.` keep their description, and strips balanced outer `**` and internal issue codes.
+ * (ends in . ! or ? outside inline code spans), otherwise takes the first sentence of the full entry
+ * so bold labels like `**Title:** body.` keep their description, and strips balanced outer `**` and
+ * internal issue codes while preserving inline code-span contents verbatim.
  */
 export function releaseNoteLead(text: string): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim().replace(/^\d+[.)]\s+/, '');
+  const collapsed = text.replace(/^\s+|\s+$/g, '').replace(/^\d+[.)]\s+/, '');
   if (!collapsed) return '';
   const bold = leadingBoldSpan(collapsed);
-  const lead = bold && /[.!?]["')`]*$/.test(bold.trim()) ? bold : firstReleaseSentence(collapsed);
-  return stripInternalIssueCodes(stripOuterBold(lead))
-    .replace(/\s+/g, ' ')
-    .replace(/\s+([.,;:!?])/g, '$1')
+  const lead = bold && endsWithProseSentencePunct(bold) ? bold : firstReleaseSentence(collapsed);
+  return normalizeProseSpacing(stripInternalIssueCodes(stripOuterBold(lead)))
     .trim()
     .replace(/[,;]+$/, '');
 }

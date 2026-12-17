@@ -37,7 +37,9 @@ function fragmentEntries(body: string): string[] {
 function fragmentNoteLines(root: string, ref: string, file: string): { ok: true; lines: string[] } | { ok: false; reason: string } {
   const shown = git(root, ['show', `${ref}:${file}`]);
   if (!shown.ok) return { ok: false, reason: `cannot read ${file} at ${ref.slice(0, 12)}: ${shown.err.split('\n')[0] || 'git show failed'}` };
-  const pr = /\(#(\d+)\)\s*$/.exec(git(root, ['log', '-1', '--diff-filter=A', '--format=%s', ref, '--', file]).out)?.[1];
+  const added = git(root, ['log', '-1', '--no-patch', '--first-parent', '--diff-merges=first-parent', '--diff-filter=A', '--format=%s', ref, '--', file]);
+  if (!added.ok) return { ok: false, reason: `cannot inspect history for ${file} at ${ref.slice(0, 12)}: ${added.err.split('\n')[0] || 'git log failed'}` };
+  const pr = /\(#(\d+)\)\s*$/.exec(added.out)?.[1];
   const lines = fragmentEntries(shown.out).map(entry => {
     const lead = releaseNoteLead(entry);
     return lead ? `- ${lead}${pr ? ` (#${pr})` : ''}` : `-${pr ? ` (#${pr})` : ''}`;

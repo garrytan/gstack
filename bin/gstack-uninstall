@@ -796,6 +796,8 @@ _PLAN_PRE_SNAP=()
 _PLAN_PRUNE_PARENTS=()
 _PLAN_SKIPPED=()
 _PLAN_SKIPPED_SEEN=()
+_GLOBAL_INSTALL_KEPT=0
+_GLOBAL_INSTALL_KEPT_PATH=""
 
 _plan_add() {
   local _kind="$1" _path="$2" _label="$3" _preview="$4" _verify="${5:-none}" _extra="${6:-}" _pid
@@ -946,6 +948,10 @@ _plan_claude_skills_dir() {
       fi
     else
       _plan_skip "$_skills_dir/gstack"
+      if [ "$_scope" = "global" ] && _claude_root_has_markers "$_skills_dir/gstack" "global"; then
+        _GLOBAL_INSTALL_KEPT=1
+        _GLOBAL_INSTALL_KEPT_PATH="$_skills_dir/gstack"
+      fi
     fi
   fi
 }
@@ -1180,19 +1186,19 @@ _hash_files_in_dir() {
   command -v find >/dev/null 2>&1 || return 1
   if command -v sha256sum >/dev/null 2>&1; then
     if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
-      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -type f -exec sha256sum -- {} + 2>/dev/null
+      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state -o -name analytics -o -name sessions \) -prune -o -type f -exec sha256sum -- {} + 2>/dev/null
     else
       find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec sha256sum -- {} + 2>/dev/null
     fi
   elif command -v shasum >/dev/null 2>&1; then
     if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
-      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
+      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state -o -name analytics -o -name sessions \) -prune -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
     else
       find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
     fi
   elif command -v cksum >/dev/null 2>&1; then
     if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
-      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -type f -exec cksum -- {} + 2>/dev/null
+      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state -o -name analytics -o -name sessions \) -prune -o -type f -exec cksum -- {} + 2>/dev/null
     else
       find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec cksum -- {} + 2>/dev/null
     fi
@@ -1204,7 +1210,7 @@ _hash_files_in_dir() {
 _stream_dir_nonfiles() {
   local _target="$1" _kind="${2:-}" _e _rel _val _rel_esc _val_esc
   if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
-    find "$_target" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o ! -type f -print0 2>/dev/null
+    find "$_target" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state -o -name analytics -o -name sessions \) -prune -o ! -type f -print0 2>/dev/null
   else
     find "$_target" -mindepth 1 \( -name .git -prune \) -o ! -type f -print0 2>/dev/null
   fi | while IFS= read -r -d '' _e; do
@@ -1242,7 +1248,7 @@ _target_fingerprint() {
     command -v find >/dev/null 2>&1 || return 1
     command -v sort >/dev/null 2>&1 || return 1
     if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
-      find "$_target" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -print >/dev/null 2>&1 || return 1
+      find "$_target" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state -o -name analytics -o -name sessions \) -prune -o -print >/dev/null 2>&1 || return 1
     else
       find "$_target" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
     fi
@@ -1552,6 +1558,7 @@ _report_left_root() {
 
 # ─── Confirmation ────────────────────────────────────────────
 if [ "$FORCE" -eq 0 ]; then
+  _capture_plan_snapshots
   echo "This will remove gstack from your system:"
   _i=0
   while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
@@ -1572,8 +1579,6 @@ if [ "$FORCE" -eq 0 ]; then
       echo "  $_D"
     done
   fi
-
-  _capture_plan_snapshots
   printf "\nContinue? [y/N] "
   read -r REPLY
   case "$REPLY" in
@@ -1862,6 +1867,18 @@ if [ ${#_PLAN_SKIPPED[@]} -gt 0 ]; then
 fi
 
 # ─── Summary ────────────────────────────────────────────────
+if [ "$_GLOBAL_INSTALL_KEPT" -eq 1 ]; then
+  echo "gstack-uninstall: your gstack install at $_GLOBAL_INSTALL_KEPT_PATH was kept because it is a non-git directory that cannot be verified free of personal files without .git metadata or an independent source checkout; inspect it and remove it by hand if it holds no personal files." >&2
+  if [ ${#_PLAN_PATH[@]} -gt 0 ]; then
+    echo "Removed: ${REMOVED[*]}"
+    echo "gstack partially uninstalled (global install kept — see stderr)."
+    exit 0
+  else
+    echo "gstack install kept (not uninstalled — see stderr)."
+    exit 2
+  fi
+fi
+
 if [ ${#REMOVED[@]} -gt 0 ]; then
   echo "Removed: ${REMOVED[*]}"
   echo "gstack uninstalled."
