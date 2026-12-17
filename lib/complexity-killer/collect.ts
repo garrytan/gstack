@@ -329,9 +329,9 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
   if (!log.ok) return empty('git_log_unavailable', true, false, auditedSha);
 
   let revertsCount = 0;
-  const churnByPath: Record<string, number> = {};
-  const recentCommitsByPath: Record<string, string[]> = {};
-  const commitSubjectsBySha: Record<string, string> = {};
+  const churnByPath: Record<string, number> = Object.create(null);
+  const recentCommitsByPath: Record<string, string[]> = Object.create(null);
+  const commitSubjectsBySha: Record<string, string> = Object.create(null);
   let currentSubject = '';
   for (const rawLine of log.stdout.split('\n')) {
     const line = rawLine.trim();
@@ -512,7 +512,7 @@ function summarizeLiveWorkflowStats(
   runtime: CollectedRepoRuntime,
   commitSubjectsBySha: Record<string, string>,
 ): Record<string, LiveWorkflowCatchStats> {
-  const byWf: Record<string, LiveWorkflowCatchStats> = {};
+  const byWf: Record<string, LiveWorkflowCatchStats> = Object.create(null);
   for (const s of runtime.workflowSummaries) {
     byWf[s.workflowPath] = {
       workflowPath: s.workflowPath, totalRuns: s.totalRuns, failedRuns: 0,
@@ -598,14 +598,21 @@ async function collectLiveCi(
     };
   }
 
-  const repoSlug = normalizedRepo ?? inferLocalGitHubOriginRepo(repoRoot);
-  if (!repoSlug) {
+  const rawRepoSlug = normalizedRepo ?? inferLocalGitHubOriginRepo(repoRoot);
+  if (!rawRepoSlug) {
     throw new ComplexityKillerError(
       'COMPLEXITY_KILLER_USAGE', 2,
       'Could not infer a GitHub owner/repo from git origin for --live.',
       undefined,
       'pass --repo owner/name with --live, or omit --live to run offline',
     );
+  }
+  let repoSlug: string;
+  try {
+    repoSlug = validateRepoSlug(rawRepoSlug);
+  } catch (err) {
+    if (err instanceof CiAuditError) throw translateCiAuditError(err);
+    throw err;
   }
 
   const nowMs = io.nowMs ?? (() => Date.now());

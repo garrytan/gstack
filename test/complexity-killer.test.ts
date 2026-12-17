@@ -742,12 +742,16 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
     const symTarget = path.join(repo, 'target.txt');
     const symOut = path.join(repo, 'out-link.txt');
     fs.writeFileSync(symTarget, 'x');
+    let symLinked = false;
     try {
       fs.symlinkSync(symTarget, symOut);
+      symLinked = true;
+    } catch { /* Windows without symlink privilege skips symlink setup safely */ }
+    if (symLinked) {
       const rSym = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
       expect(await complexityKillerMain(['--root', repo, '--offline', '--out', symOut, '--today', '2026-12-16'], rSym.io)).toBe(2);
       expect(rSym.err()).toContain('COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH');
-    } catch { /* Windows without symlink privilege skips symlink setup safely */ }
+    }
 
     const crashIo = makeIo(repo, {
       transport: { async getJson() { throw new Error('boom'); } },
@@ -1340,7 +1344,46 @@ describe('Pass 3 safety-lock, YAML-parser, shell, backstop & public-safe regress
     ].join('\n');
     const cyc1 = parseWorkflowYaml('.github/workflows/cyc1.yml', cycYaml);
     const cyc2 = parseWorkflowYaml('.github/workflows/cyc2.yml', cycYaml);
-    expect(detectWorkflowBackstops(cyc1, [cyc1, cyc2]).length).toBe(1);
+    expect(detectWorkflowBackstops(cyc1, [cyc1, cyc2])).toEqual([]);
+
+    // 25-job cyclic ladder must finish in O(V+E) without exponential CPU blowup
+    const ladderLines = ['name: Ladder', 'on: [pull_request]', 'jobs:'];
+    for (let i = 0; i < 25; i++) {
+      const next1 = 'j' + ((i + 1) % 25);
+      const next2 = 'j' + ((i + 2) % 25);
+      ladderLines.push('  j' + i + ':', '    needs: [' + next1 + ', ' + next2 + ']', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .');
+    }
+    const lad1 = parseWorkflowYaml('.github/workflows/lad1.yml', ladderLines.join('\n'));
+    const lad2 = parseWorkflowYaml('.github/workflows/lad2.yml', ladderLines.join('\n'));
+    const tLad = Date.now();
+    expect(detectWorkflowBackstops(lad1, [lad1, lad2])).toEqual([]);
+    expect(Date.now() - tLad).toBeLessThan(200);
+  });
+
+  test('Pass 7 security regressions: rejects traversal git origin on --live with 0 transport calls and handles committed file named toString', async () => {
+    const repo = makeTempDir('ck-p7-sec-');
+    writeFile(repo, '.github/workflows/lint.yml', 'name: Lint\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint .\n');
+    writeFile(repo, 'toString', 'prototype-key filename test\n');
+    initGitRepo(repo, { origin: 'git@github.com:../user', commitDate: '2026-12-15T00:00:00Z' });
+
+    // Offline audit must not crash on committed file named toString
+    const rOff = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], rOff.io)).toBe(0);
+
+    // --live without --repo must reject traversal origin BEFORE calling transport
+    let transportCalls = 0;
+    const rLive = makeIo(repo, {
+      transport: {
+        async getJson() {
+          transportCalls++;
+          return { status: 200, data: {}, headers: {} };
+        },
+      },
+      env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') },
+    });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--no-cache', '--json', '--today', '2026-12-16'], rLive.io)).toBe(2);
+    expect(transportCalls).toBe(0);
+    expect(rLive.err()).toContain('COMPLEXITY_KILLER_USAGE');
   });
 
   test('Pass 5 hardening: 12-level diamond DAG finishes fast without OOM, prototype needs/shadowed toString/valueOf do not throw, [null] != [], and indentation/concurrency/timeout/if:false/environment/windows-shell/tag-only push all fail closed', async () => {

@@ -356,8 +356,30 @@ function triggerConfigCovers(ev: string, otherRaw: unknown, targetRaw: unknown):
   return true;
 }
 
+function hasNeedsCycle(wf: ParsedWorkflow): boolean {
+  const state = new Map<string, number>();
+  const visit = (id: string): boolean => {
+    const st = state.get(id) ?? 0;
+    if (st === 1) return true;
+    if (st === 2) return false;
+    state.set(id, 1);
+    const job = Object.prototype.hasOwnProperty.call(wf.jobs, id) ? wf.jobs[id] : undefined;
+    if (job) {
+      for (const dep of job.needs) {
+        if (visit(dep)) return true;
+      }
+    }
+    state.set(id, 2);
+    return false;
+  };
+  for (const id of Object.keys(wf.jobs)) {
+    if (visit(id)) return true;
+  }
+  return false;
+}
+
 function workflowCoversTarget(other: ParsedWorkflow, target: ParsedWorkflow): boolean {
-  if (other.file === target.file || target.triggerNames.length === 0) return false;
+  if (other.file === target.file || target.triggerNames.length === 0 || hasNeedsCycle(other) || hasNeedsCycle(target)) return false;
   for (const ev of target.triggerNames) {
     if (!other.triggerNames.includes(ev) || !triggerConfigCovers(ev, other.triggers?.[ev], target.triggers?.[ev])) return false;
   }
