@@ -564,9 +564,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(hStageTrans.stops).toEqual([]);
 
     // Stage PR_ROUND_CAP carrying hydrateOrRefuse's transient hosted/persist errors at rounds>=cap also leaves active sibling subagent alive
-    for (const [msg, wantCode] of [
-      ['PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'PR_HISTORY_UNAVAILABLE'],
-      ['PR_ROUND_CAP: branch=feat rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'PR_HISTORY_PERSIST_FAILED'],
+    for (const [msg, wantStop] of [
+      ['PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'STOP: PR_ROUND_CAP: hosted PR history check failed'],
+      ['PR_ROUND_CAP: branch=feat rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'STOP: PR_ROUND_CAP: discovered PR review history could not be persisted'],
     ] as const) {
       fs.writeFileSync(
         path.join(shimDir, 'gstack-review-dispatch'),
@@ -584,7 +584,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
         planFlags: ['--gate-tagged', '0'],
       });
-      expect(resStageHist).toContain('STOP: ' + wantCode + ':');
+      expect(resStageHist).toContain(wantStop);
       expect(resStageHist).toContain('existing active subagent(s) 1 left running');
       expect(hStageTrans.stops).toEqual([]);
     }
@@ -614,11 +614,11 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const shimEnv = { ...fx.env, PATH: shimDir + path.delimiter + fx.env.PATH };
     const mfPath = path.join(out, 'pass-manifest.json');
 
-    for (const [msg, wantCode] of [
-      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'PR_HISTORY_UNAVAILABLE'],
-      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb wtree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb dirty=false (PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh api 503))', 'PR_HISTORY_UNAVAILABLE'],
-      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (convergence fail-closed: hosted PR history unavailable (gh api 503))', 'PR_HISTORY_UNAVAILABLE'],
-      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'PR_HISTORY_PERSIST_FAILED'],
+    for (const [msg, wantStop] of [
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'STOP: PR_ROUND_CAP: hosted PR history check failed'],
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb wtree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb dirty=false (PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh api 503))', 'STOP: PR_ROUND_CAP: hosted PR history check failed'],
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (convergence fail-closed: hosted PR history unavailable (gh api 503))', 'STOP: PR_ROUND_CAP: hosted PR history check failed'],
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'STOP: PR_ROUND_CAP: discovered PR review history could not be persisted'],
     ] as const) {
       fs.writeFileSync(
         path.join(shimDir, 'gstack-review-dispatch'),
@@ -647,7 +647,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
       });
       void hOutage;
-      expect(resOutage).toContain('STOP: ' + wantCode + ':');
+      expect(resOutage).toContain(wantStop);
       expect(resOutage).toContain('existing active subagent(s) 1 left running');
       expect(h.stops).toEqual([]);
       const mfMid = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
@@ -813,6 +813,132 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(res2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(res2).toContain('existing active subagent(s) 1 left running');
       expect(h.stops).toEqual([]);
+    }
+
+    // 3b. Hosted-hydrated convergence (0 local review-rounds, PR body carries 2 prior rounds, omitted --prior-rounds) fails closed with COST_SENSOR_UNAVAILABLE, dispatches 0 subagents, writes 0 stops, and recovers when thread.get returns
+    {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-hosted-conv-cost-')));
+      cleanups.push(root);
+      const repoDir = path.join(root, 'repo');
+      const stateRoot = path.join(root, 'state');
+      const homeDir = path.join(root, 'home');
+      const gitConfig = path.join(root, 'gitconfig');
+      fs.mkdirSync(repoDir, { recursive: true });
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.writeFileSync(gitConfig, '[user]\n\tname = Test\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n');
+      const baseEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: BIN + path.delimiter + (process.env.PATH ?? ''),
+        GSTACK_STATE_ROOT: stateRoot,
+        GSTACK_HOME: stateRoot,
+        GSTACK_STATE_DIR: stateRoot,
+        GSTACK_SWEEP_ROOTS: repoDir,
+        HOME: homeDir,
+        GSTACK_APPROVALS_MIRROR: '0',
+        GSTACK_CAPY: '',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: gitConfig,
+      };
+      delete baseEnv.GSTACK_OBJECTIVE_LIST_COST_USD;
+      delete baseEnv.GSTACK_OBJECTIVE_CHARGED_COST_USD;
+      delete baseEnv.GSTACK_OBJECTIVE_COST_USD;
+      delete baseEnv.GSTACK_REVIEW_CAP_MODE;
+      const git = (...args: string[]) => {
+        const r = spawnSync('git', args, { cwd: repoDir, env: baseEnv, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+        return r.stdout.trim();
+      };
+      git('init', '-b', 'main');
+      git('remote', 'add', 'origin', 'https://github.com/example/demo.git');
+      fs.writeFileSync(path.join(repoDir, 'package.json'), '{"name":"demo"}\n');
+      fs.writeFileSync(path.join(repoDir, 'src-app.ts'), 'export const v = 0;\n');
+      git('add', '.');
+      git('commit', '-m', 'init');
+      git('checkout', '-b', 'feat/hosted-hydrated-cost-outage');
+      fs.writeFileSync(path.join(repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const v' + i + ' = ' + i + ';').join('\n') + '\n');
+      git('add', '.');
+      git('commit', '-m', 'feat');
+      const prJsonPath = path.join(root, 'pr.json');
+      const prBody = '## Summary\n\nTwo prior rounds.\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: '1'.repeat(40), run: 'w2', review_loop: { passes: 2, blocking_found: 2, deferred: 0, rounds: 2 } }) + '\n```\n';
+      fs.writeFileSync(prJsonPath, JSON.stringify({ body: prBody }));
+      const stubDir = path.join(root, 'gh-stub');
+      fs.mkdirSync(stubDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(stubDir, 'gh'),
+        '#!/bin/sh\ncase "$*" in *"pr view"*) cat ' + JSON.stringify(prJsonPath) + ';; *"pr list"*) echo 777;; *) exit 1;; esac\n',
+        { mode: 0o755 },
+      );
+      const envGh = { ...baseEnv, PATH: stubDir + path.delimiter + baseEnv.PATH };
+      let failGet = true;
+      const hHosted = host(repoDir, envGh);
+      hHosted.tools.thread.get = async () => {
+        if (failGet) throw new Error('thread billing outage during hosted hydration');
+        return { cost: { tokens: 250_000, dollars: '$40.00', charged_dollars: '$1.00' } } as never;
+      };
+      // Real hosted-hydrated PR with 0 local review records already fails closed in dispatch (authoritative_round_count_mismatch, 0 subagents)
+      const outHosted1 = path.join(root, 'out-hosted-1');
+      const resHostedFail = await runPass(hHosted, {
+        base: 'main',
+        out: outHosted1,
+        pass: 'p1',
+        planFlags: ['--gate-tagged', '0'],
+      });
+      expect(resHostedFail).toContain('STOP: PR_ROUND_CAP:');
+      expect(resHostedFail).toContain('authoritative_round_count_mismatch');
+      expect(hHosted.creates).toHaveLength(0);
+
+      // Defense-in-depth post-load guard: even if dispatch emits a convergence_mode=true manifest after local plan saw rounds=0, capy-review-pass.js stops with COST_SENSOR_UNAVAILABLE, cancels rendered briefs, and dispatches 0 subagents
+      const shimDir = path.join(root, 'shim-conv-postload');
+      fs.mkdirSync(shimDir, { recursive: true });
+      const realDisp = path.join(BIN, 'gstack-review-dispatch');
+      const outHosted2 = path.join(root, 'out-hosted-2');
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then\n'
+        + '  ' + JSON.stringify(realDisp) + ' "$@"\n'
+        + '  rc=$?\n'
+        + '  if [ $rc -eq 0 ] && [ -f ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + ' ]; then\n'
+        + '    node -e "const fs=require(\'fs\');const p=process.argv[1];const m=JSON.parse(fs.readFileSync(p,\'utf8\'));m.convergence_mode=true;m.convergence_round=3;fs.writeFileSync(p,JSON.stringify(m));" ' + JSON.stringify(path.join(outHosted2, 'pass-manifest.json')) + '\n'
+        + '  fi\n'
+        + '  exit $rc\n'
+        + 'fi\n'
+        + 'exec ' + JSON.stringify(realDisp) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const freshRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-postload-guard-')));
+      cleanups.push(freshRoot);
+      const freshRepo = path.join(freshRoot, 'repo');
+      const freshState = path.join(freshRoot, 'state');
+      fs.mkdirSync(freshRepo, { recursive: true });
+      fs.mkdirSync(freshState, { recursive: true });
+      const freshEnv = { ...baseEnv, GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, PATH: shimDir + path.delimiter + baseEnv.PATH };
+      const fgit = (...args: string[]) => {
+        const r = spawnSync('git', args, { cwd: freshRepo, env: freshEnv, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      };
+      fgit('init', '-b', 'main');
+      fs.writeFileSync(path.join(freshRepo, 'package.json'), '{"name":"demo"}\n');
+      fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), 'export const v = 0;\n');
+      fgit('add', '.');
+      fgit('commit', '-m', 'init');
+      fgit('checkout', '-b', 'feat/postload-conv-guard');
+      fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const v' + i + ' = ' + i + ';').join('\n') + '\n');
+      fgit('add', '.');
+      fgit('commit', '-m', 'feat');
+      const hPost = host(freshRepo, freshEnv);
+      hPost.tools.thread.get = async () => { throw new Error('thread billing outage'); };
+      const resPost = await runPass(hPost, {
+        base: 'main',
+        out: outHosted2,
+        pass: 'p1',
+        planFlags: ['--gate-tagged', '0'],
+      });
+      expect(resPost).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPost.creates).toHaveLength(0);
+      const ledgerText = fs.readFileSync(path.join(outHosted2, 'review-ledger.jsonl'), 'utf8');
+      expect(ledgerText).toContain('cancelled');
     }
 
     // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
