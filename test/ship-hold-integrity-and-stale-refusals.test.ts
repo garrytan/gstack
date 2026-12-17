@@ -5,14 +5,22 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   abortZeroReaderReviewStart,
+  evaluateDispatchGate,
   readBranchRoundSummary,
+  recordDispatchedRound,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
+import { isSupersededCapRefusal } from '../lib/branch-review-starts';
 import {
+  activeRejectedShipHolds,
   isAttemptScopedStopReason,
   isHardPermanentStopLock,
+  isMachineLocalRefusalReason,
+  isPermanentReceiptStop,
   isPermanentStopLock,
 } from '../lib/review-stop-policy';
+import { receiptRuns } from '../lib/ship-receipt';
+import { pinAcceptance } from '../lib/ship-queue-land-direct';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -578,4 +586,205 @@ describe('protected shipping integrity checks and explicit holds remain fail-clo
       expect(plan.out, label).toMatch(/^NEXT: stop /m);
     }
   }, 60_000);
+});
+
+describe('cross-cutting stop propagation, ceiling parity, and hold verification controls', () => {
+  test('propagated external hard stop, dual cost+elapsed ceiling, and active corrupt-JSON guard classify accurately', () => {
+    // 1. gstack-ship-receipt stop preserves external_prior_hard_stop_locked with prior_r171_stop_locked
+    const f = makeFixture('feat/ext-hard-stop-propagate');
+    const t1 = '2026-12-17T10:00:00.000Z';
+    f.appendCleanReview(f.c1, 1, t1);
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    fs.writeFileSync(
+      f.ledgerPath,
+      JSON.stringify({
+        v: 1,
+        branch: f.branch,
+        slug: f.slug,
+        updated_at: t1,
+        external_prior_stop_locked: true,
+        external_prior_hard_stop_locked: true,
+        rounds: [],
+        stops: [],
+      }),
+    );
+    const bodyPath = path.join(f.root, 'pr-body.md');
+    fs.writeFileSync(bodyPath, '## Summary\n\nExternal stop propagation test.\n');
+    const stopRes = f.runBin(SHIP_RECEIPT, ['stop', '--body', bodyPath, '--run', 'prop-1', '--since', '2026-12-17T09:55:00.000Z']);
+    expect(stopRes.code, stopRes.err).toBe(0);
+    const run = receiptRuns(fs.readFileSync(bodyPath, 'utf8')).at(-1)!;
+    expect(run.reason).toContain('prior_r171_stop_locked');
+    expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: run.reason, review_loop: run.review_loop })).toBe(true);
+    // Legacy propagated PR stop marker without prior_r171_stop_locked also stays permanent
+    expect(isPermanentReceiptStop({
+      mark: 'stop',
+      reason: 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)',
+      review_loop: { passes: 1 },
+    })).toBe(true);
+
+    // 2. Dual cost + elapsed ceiling stays permanent; active-round corrupt JSON is machine-local while rollback stays permanent
+    const dualReason = 'convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached,objective_elapsed_time_ceiling_reached)';
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: dualReason, rounds: 2 })).toBe(true);
+    expect(isHardPermanentStopLock({ source: 'cap-refusal', reason: dualReason, rounds: 2 })).toBe(true);
+
+    const legacyActiveCorrupt = 'persisted convergence rollback/corrupt state (persisted_state_corrupt_json); halting active convergence round';
+    const newActiveCorrupt = 'persisted convergence corrupt state (persisted_state_corrupt_json); halting active convergence round';
+    const activeRollback = 'persisted convergence rollback/corrupt state (persisted_rollback_active); halting active convergence round';
+    expect(isMachineLocalRefusalReason(legacyActiveCorrupt)).toBe(true);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: legacyActiveCorrupt, rounds: 2 })).toBe(false);
+    expect(isMachineLocalRefusalReason(newActiveCorrupt)).toBe(true);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: newActiveCorrupt, rounds: 2 })).toBe(false);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: activeRollback, rounds: 2 })).toBe(true);
+
+    // 3. Hosted PR mark:stop for cost ceiling stays permanent across machines while same-HEAD cap-refusal with blockers is never superseded
+    const costReason = 'PR_ROUND_CAP: branch=feat/x rounds=1/2 (convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached))';
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: costReason, review_loop: { passes: 1 } })).toBe(true);
+    expect(isSupersededCapRefusal(
+      { source: 'cap-refusal', head: f.c1.head, tree: f.c1.tree, at: t1, unresolved_blockers: ['src/auth.ts:42:security'], reason: costReason },
+      { head: f.c1.head, tree: f.c1.tree },
+      { rounds: 1, cap: 2, records: [] },
+    )).toBe(false);
+    expect(isSupersededCapRefusal(
+      { source: 'cap-refusal', head: f.c1.head, tree: f.c1.tree, at: t1, unresolved_blockers: [], reason: costReason },
+      { head: f.c1.head, tree: f.c1.tree },
+      { rounds: 1, cap: 2, records: [] },
+    )).toBe(false);
+  }, 30_000);
+
+  test('non-authoritative hosted PR snapshot never downgrades fail-closed external_prior_hard_stop_locked', () => {
+    const f = makeFixture('feat/non-auth-hosted-lock');
+    const t1 = '2026-12-17T10:00:00.000Z';
+    fs.mkdirSync(path.dirname(f.ledgerPath), { recursive: true });
+    fs.writeFileSync(
+      f.ledgerPath,
+      JSON.stringify({
+        v: 1,
+        branch: f.branch,
+        slug: f.slug,
+        updated_at: t1,
+        external_prior_stop_locked: true,
+        rounds: [],
+        stops: [],
+      }),
+    );
+    const outDir = path.join(f.root, 'out-p1');
+    const rec = recordDispatchedRound(f.repo, f.env, {
+      out: outDir,
+      passId: 'p1',
+      ledger: path.join(outDir, 'review-ledger.jsonl'),
+      merged: path.join(outDir, 'merged.jsonl'),
+      base: 'main',
+      hosted: { prNumber: 77, hasStopLock: false, hasHardStopLock: false, authoritative: false, queried: true },
+    });
+    expect(rec.ok).toBe(false);
+    const led = JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8'));
+    expect(led.external_prior_stop_locked).toBe(true);
+    expect(led.external_prior_hard_stop_locked).toBeUndefined();
+  }, 30_000);
+
+  test('ship_hold timezone ordering, words_by/autoplan guards, non-poisoning branch names, and post-approval unblock', () => {
+    // Timezone offset & mixed millisecond UTC ordering
+    const tzHolds = activeRejectedShipHolds([
+      { id: 'tz-1', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', ask: 'ship?', recorded_at: '2026-12-17T12:00:00.000Z' },
+      { id: 'tz-2', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T09:00:00-08:00' },
+    ], () => true);
+    expect(tzHolds.map(h => h.id)).toEqual(['tz-2']);
+
+    const msCleared = activeRejectedShipHolds([
+      { id: 'ms-1', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
+      { id: 'ms-2', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ship it', ask: 'lift?', recorded_at: '2026-12-17T10:00:00.500Z' },
+    ], () => true);
+    expect(msCleared).toEqual([]);
+
+    // Paraphrased words_by approval cannot clear a hold, and autoplan:-sourced rows are ignored
+    const guardHolds = activeRejectedShipHolds([
+      { id: 'c1', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
+      { id: 'c2', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', words_by: 'agent', ask: 'lift?', recorded_at: '2026-12-17T10:01:00Z' },
+      { id: 'c3', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', source: 'autoplan:run-1', ask: 'lift?', recorded_at: '2026-12-17T10:02:00Z' },
+    ], () => true);
+    expect(guardHolds.map(h => h.id)).toEqual(['c1']);
+
+    // Branch name containing a permanent-stop token + live ship_hold does not persist a poisoning cap-refusal
+    const f = makeFixture('fix/anti_hindsight_lock');
+    const rej = f.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'rejected',
+      '--by', 'Owner', '--ask', 'Hold release?', '--words', 'hold until verified',
+    ]);
+    expect(rej.code, rej.err).toBe(0);
+    const outDir = path.join(f.root, 'out-hold');
+    const blocked = recordDispatchedRound(f.repo, f.env, {
+      out: outDir,
+      passId: 'p1',
+      ledger: path.join(outDir, 'review-ledger.jsonl'),
+      merged: path.join(outDir, 'merged.jsonl'),
+      base: 'main',
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.gate.liveShipHoldRefusal).toBe(true);
+    // Approving the hold immediately clears dispatch and unresolvedCapStopAt with zero leftover cap-refusal poison
+    const lift = f.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'approved',
+      '--by', 'Owner', '--ask', 'Release hold?', '--words', 'approved to ship',
+    ]);
+    expect(lift.code, lift.err).toBe(0);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' }).blocked).toBe(false);
+    const afterLift = evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main' });
+    expect(afterLift?.allowed, afterLift?.reason).toBe(true);
+  }, 30_000);
+
+  test('gstack-ship-receipt verify --pr from main and ship-queue pinAcceptance enforce rejected ship holds', () => {
+    const f = makeFixture('feat/held-pr-verify');
+    const t1 = '2026-12-17T10:00:00.000Z';
+    f.appendCleanReview(f.c1, 1, t1);
+    const receiptPath = path.join(f.root, 'pr-receipt.md');
+    const wr = f.writeCleanReceipt(f.c1, receiptPath, ['--pr', '42']);
+    expect(wr.code, wr.err).toBe(0);
+    const prBody = fs.readFileSync(receiptPath, 'utf8');
+
+    // Record rejected ship_hold AFTER receipt was already written
+    const rej = f.runBin(APPROVALS, [
+      'add', '--scope', 'merge_hold', '--outcome', 'rejected',
+      '--by', 'Owner', '--ask', 'Hold merge?', '--words', 'do not merge yet',
+    ]);
+    expect(rej.code, rej.err).toBe(0);
+
+    // 1. pinAcceptance (used by verify --pin and land --pin) refuses the held PR with QUEUE_NOT_READY
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
+    const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
+    const prevCapy = process.env.GSTACK_CAPY;
+    try {
+      process.env.GSTACK_STATE_ROOT = f.state;
+      process.env.GSTACK_APPROVALS_MIRROR = '0';
+      process.env.GSTACK_CAPY = '0';
+      // Ensure origin/main exists for bindShippedReceipt
+      f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
+      const pinRes = pinAcceptance(
+        { repoRoot: f.repo, base: 'main', remote: 'origin', gh: () => ({ ok: true, out: '', err: '' }) } as any,
+        { body: prBody, headRefName: f.branch },
+        '42',
+        f.c1.head,
+        [],
+      );
+      expect(pinRes.failure?.code).toBe('QUEUE_NOT_READY');
+      expect(pinRes.failure?.message).toContain('merge_hold');
+    } finally {
+      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
+      if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
+      if (prevCapy === undefined) delete process.env.GSTACK_CAPY; else process.env.GSTACK_CAPY = prevCapy;
+    }
+
+    // 2. gstack-ship-receipt verify --pr 42 invoked from main uses PR headRefName and refuses the held PR
+    const fakeBin = path.join(f.root, 'fake-bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const fakeGh = path.join(fakeBin, 'gh');
+    const ghPayloadFile = path.join(f.root, 'gh-pr-42.json');
+    fs.writeFileSync(ghPayloadFile, JSON.stringify({ body: prBody, headRefOid: f.c1.head, headRefName: f.branch }));
+    fs.writeFileSync(fakeGh, `#!/bin/sh\ncat '${ghPayloadFile}'\n`, { mode: 0o755 });
+    f.git(['checkout', '-q', 'main']);
+    const verRes = f.runBin(SHIP_RECEIPT, ['verify', '--pr', '42'], {
+      env: { ...f.env, PATH: `${fakeBin}:${f.env.PATH ?? process.env.PATH ?? ''}` },
+    });
+    expect(verRes.code).not.toBe(0);
+    expect(verRes.err).toContain('merge_hold');
+  }, 30_000);
 });

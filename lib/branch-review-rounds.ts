@@ -81,6 +81,7 @@ export interface HostedPrSnapshot {
   prBody?: string;
   hasStopLock: boolean;
   hasHardStopLock?: boolean;
+  authoritative?: boolean;
   hostedError?: string;
   queried: boolean;
 }
@@ -113,6 +114,7 @@ export interface DispatchGateResult {
   reversibleOptOut?: boolean;
   transientRefusal?: boolean;
   softStopOnly?: boolean;
+  liveShipHoldRefusal?: boolean;
   lines: string[];
   reason?: string;
 }
@@ -658,16 +660,27 @@ export function readActiveRejectedShipHolds(
   const slug = resolveSlug(cwd, env);
   if (!hasApprovalsSource(stateRoot, slug, effectiveBranch, env)) return [];
   const loc = locate({ cwd, branch: effectiveBranch, env });
-  if ('code' in loc) return [];
+  if ('code' in loc) {
+    return [{
+      id: loc.code,
+      scope: 'ship_hold',
+      by: 'approval-store',
+      ask: loc.message,
+      words: loc.message,
+      recorded_at: '',
+    }];
+  }
   const authRows = readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env));
   return activeRejectedShipHolds(authRows, by => !isGstackActor(by));
 }
 
 export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[], branch?: string): string {
+  const clean = (s: string) => s.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
   const detail = holds
-    .map(h => `${h.id}[scope=${h.scope}, by=${h.by || 'owner'}]`)
+    .map(h => `${clean(h.id)}[scope=${clean(h.scope)}]`)
     .join('; ');
-  return `explicit rejected shipping authorization hold active${branch ? ` on ${branch}` : ''} (${detail}; outcome=rejected; stop_retroactive_unlock_forbidden)`;
+  const safeBranch = branch ? clean(branch) : '';
+  return `explicit rejected shipping authorization hold active${safeBranch ? ` on branch=${safeBranch}` : ''} (${detail}; outcome=rejected)`;
 }
 
 function buildExactEvidence(
@@ -1402,7 +1415,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (rejectedHolds.length > 0) {
     const why = formatRejectedShipHoldsReason(rejectedHolds, summary.branch);
     const lines = formatCapEscalation(summary, why, env);
-    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, liveShipHoldRefusal: true };
   }
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
@@ -1766,7 +1779,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     if (conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed') reversibleOptOut = true;
     if (
       conv.capMode.resolved === 'invalid_fail_closed'
-      || (!conv.optedOut && (!opts.blockingOpen || isPermanentStopLock({ source: 'cap-refusal', reason: conv.reason })))
+      || (!conv.optedOut && (!opts.blockingOpen || isPermanentStopLock({ source: 'cap-refusal', reason: conv.reason }) || isMachineLocalRefusalReason(conv.reason)))
     ) {
       convReason = conv.reason;
     } else if (!conv.optedOut && opts.blockingOpen) {
@@ -2108,6 +2121,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
     prBody: found.prBody,
     hasStopLock: found.hasStopLock,
     hasHardStopLock: found.hasHardStopLock,
+    authoritative: found.authoritative,
     queried: true,
   };
   const prevExtR = ledger.external_prior_rounds ?? 0;
@@ -2205,12 +2219,13 @@ export function recordDispatchedRound(
       let extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
       if (opts.hosted?.hasStopLock === true && !ledger.external_prior_stop_locked) { ledger.external_prior_stop_locked = true; extDirty = true; }
       if (opts.hosted?.hasHardStopLock === true && ledger.external_prior_hard_stop_locked !== true) { ledger.external_prior_hard_stop_locked = true; extDirty = true; }
-      else if (opts.hosted?.hasHardStopLock === false && ledger.external_prior_hard_stop_locked === undefined) { ledger.external_prior_hard_stop_locked = false; extDirty = true; }
-      const skipPoisonOnValidHead = summary.evidence.valid
-        && summary.evidence.head === rev.head
-        && summary.evidence.tree === rev.tree
-        && summary.unresolved_blockers.length === 0
-        && !rev.dirty;
+      else if (opts.hosted?.authoritative === true && opts.hosted?.hasHardStopLock === false && ledger.external_prior_hard_stop_locked === undefined) { ledger.external_prior_hard_stop_locked = false; extDirty = true; }
+      const skipPoisonOnValidHead = gate.liveShipHoldRefusal === true
+        || (summary.evidence.valid
+          && summary.evidence.head === rev.head
+          && summary.evidence.tree === rev.tree
+          && summary.unresolved_blockers.length === 0
+          && !rev.dirty);
       const reversibleOptOut = gate.reversibleOptOut === true;
       if ((!skipPoisonOnValidHead && appendCapRefusalStop(ledger, summary, run, gate.reason, reversibleOptOut, gate.softStopOnly === true, gate.transientRefusal === true, env)) || extDirty) {
         writeBranchRoundLedger(summary.file, ledger, env);

@@ -768,13 +768,16 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       const stop: ShadowBranchStop = { at: new Date().toISOString(), head: h1, tree: t1, rounds: 2, cap: 2, reason, unresolved_blockers: [], source: "cap-refusal" };
       const ledger: ShadowBranchLedger = { branch: "feat/x", slug: "s", rounds: [], stops: [stop] };
       const prBody = mkPrStopBody({ head: h1, tree: t1, run: "t10-local", reason });
+      const hostedPermanent = !/persisted_state_corrupt_json/i.test(reason);
 
       expect(isMachineLocalRefusalReason(reason), `machineLocal(${reason})`).toBe(true);
       expect(isPermanentStopLock(stop), `policy(${reason})`).toBe(false);
       expect(isPermanentConvergenceStop(stop), `local(${reason})`).toBe(false);
-      expect(isPermanentReceiptStop({ mark: "stop", reason, review_loop: { passes: 1, blocking_found: 0 } }), `hosted(${reason})`).toBe(false);
-      expect(hasAuthoritativePriorStopLock(ledger, [stop], prBody), `bridge(${reason})`).toBe(false);
-      expect(hasPriorLockedStop(ledger, [stop], prBody), `shadow(${reason})`).toBe(false);
+      expect(hasAuthoritativePriorStopLock(ledger, [stop]), `bridge-local(${reason})`).toBe(false);
+      expect(hasPriorLockedStop(ledger, [stop]), `shadow-local(${reason})`).toBe(false);
+      expect(isPermanentReceiptStop({ mark: "stop", reason, review_loop: { passes: 1, blocking_found: 0 } }), `hosted(${reason})`).toBe(hostedPermanent);
+      expect(hasAuthoritativePriorStopLock(ledger, [stop], prBody), `bridge-hosted(${reason})`).toBe(hostedPermanent);
+      expect(hasPriorLockedStop(ledger, [stop], prBody), `shadow-hosted(${reason})`).toBe(hostedPermanent);
     }
 
     const reversibleReasons = [

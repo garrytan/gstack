@@ -39,7 +39,7 @@ import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
-import { isAttemptScopedStopReason, isMachineStopReason, isPermanentConvergenceStop, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
+import { isAttemptScopedStopReason, isMachineLocalRefusalReason, isMachineStopReason, isPermanentConvergenceStop, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
@@ -2031,7 +2031,7 @@ function cmdStop(rest: string[]): number {
   const branchPermStopReason = branchPermStop?.reason?.trim()
     || bodyPermStop?.reason?.trim()
     || (externalHardStopLocked
-      ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+      ? 'prior PR stop lock prohibits further review rounds (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)'
       : externalStopLocked
         ? 'PR_ROUND_CAP'
         : undefined);
@@ -2051,6 +2051,11 @@ function cmdStop(rest: string[]): number {
     ),
   );
   const latestIsAttemptScoped = Boolean(latestStopAtRev && isAttemptScopedStopReason(latestStopAtRev.reason));
+  const latestIsPreservedMachineLocal = Boolean(
+    latestStopAtRev
+    && isMachineLocalRefusalReason(latestStopAtRev.reason)
+    && !/persisted_state_corrupt_json|stop_retroactive_unlock_forbidden/i.test(latestStopAtRev.reason ?? ''),
+  );
   const stopCapMode = resolveReviewCapMode(process.env);
   const reversibleModeReason = !hasBranchPermStop && (!latestStopAtRev || latestIsRev)
     && stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed'
@@ -2058,8 +2063,17 @@ function cmdStop(rest: string[]): number {
     : undefined;
   const isMachineRefusalReason = isMachineStopReason(explicitStopReason);
   const explicitIsHuman = Boolean(explicitStopReason && !isMachineRefusalReason);
-  const explicitCanApply = Boolean(explicitStopReason && (explicitIsHuman || !hasBranchPermStop || isPermanentConvergenceStop({ source: 'stop', reason: explicitStopReason })));
-  const inheritedMachineReason = hasBranchPermStop ? branchPermStopReason : (latestIsRev || latestIsAttemptScoped ? latestStopAtRev!.reason : reversibleModeReason);
+  const explicitCanApply = Boolean(
+    explicitStopReason
+    && (
+      explicitIsHuman
+      || (!hasBranchPermStop && (!latestIsPreservedMachineLocal || !isTransientRefusalReason(explicitStopReason)))
+      || isPermanentConvergenceStop({ source: 'stop', reason: explicitStopReason })
+    ),
+  );
+  const inheritedMachineReason = hasBranchPermStop
+    ? branchPermStopReason
+    : (latestIsRev || latestIsAttemptScoped || latestIsPreservedMachineLocal ? latestStopAtRev!.reason : reversibleModeReason);
   const rawStopMarkerReason = explicitCanApply
     ? explicitStopReason
     : (inheritedMachineReason ? sanitizeStopReason(inheritedMachineReason) : undefined);
@@ -2266,6 +2280,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   let body: string;
   let requestedPr: number | undefined;
   let liveHead: string | undefined;
+  let liveBranch: string | undefined;
   if (bodyFile !== undefined) {
     try { body = fs.readFileSync(bodyFile, 'utf8'); } catch (e: any) {
       process.stderr.write(`gstack-ship-receipt verify: ${bodyFile} is unreadable (${e?.message?.split('\n')[0] ?? String(e)}); fix: pass a readable --body file\n`);
@@ -2274,7 +2289,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   } else if (prArg !== undefined && /^[1-9]\d*$/.test(prArg)) {
     requestedPr = Number(prArg);
     const repo = flag(rest, '--repo');
-    const r = gh(['pr', 'view', prArg, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid']);
+    const r = gh(['pr', 'view', prArg, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid,headRefName']);
     if (!r.ok) {
       process.stderr.write(`gstack-ship-receipt verify: gh pr view ${prArg} failed: ${r.err.split('\n')[0]}\n`);
       return EXIT.fail;
@@ -2287,6 +2302,9 @@ function cmdVerify(rest: string[], json: boolean): number {
         return EXIT.fail;
       }
       liveHead = parsed.headRefOid.toLowerCase();
+      if (typeof parsed.headRefName === 'string' && parsed.headRefName.trim()) {
+        liveBranch = parsed.headRefName.trim();
+      }
     } catch {
       process.stderr.write('gstack-ship-receipt verify: gh returned no JSON body\n');
       return EXIT.fail;
@@ -2352,7 +2370,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     const verifyRoot = git(['rev-parse', '--show-toplevel']);
     const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
     const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-    const capStopLegacy = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
+    const capStopLegacy = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
     if (capStopLegacy.blocked) {
       legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
     }
@@ -2369,7 +2387,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const verifyRoot = git(['rev-parse', '--show-toplevel']);
   const recHeadStr = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-  const capStopManifest = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
+  const capStopManifest = verifyRoot && recHeadStr ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined }) : { blocked: false as const };
   const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;

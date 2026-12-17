@@ -18,7 +18,7 @@ import { isOpenFinding } from './headless-artifacts';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -880,7 +880,7 @@ export function isSupersededCapRefusal(
   const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
   if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
-  if (state.rounds < state.cap) return true;
+  if (state.rounds < state.cap && !isMachineLocalRefusalReason(stop.reason)) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
@@ -977,9 +977,13 @@ export function readUnconsumedStarts(
       const parsedHead = typeof parsed.head === 'string' && SHA40_RE.test(parsed.head.trim()) ? parsed.head.trim().toLowerCase() : undefined;
       const parsedTree = typeof parsed.tree === 'string' && SHA40_RE.test(parsed.tree.trim()) ? parsed.tree.trim().toLowerCase() : undefined;
       const parsedWtree = typeof parsed.wtree === 'string' && SHA40_RE.test(parsed.wtree.trim()) ? parsed.wtree.trim().toLowerCase() : undefined;
+      const startedAt = typeof parsed.started_at === 'string' && parsed.started_at.trim() ? parsed.started_at.trim() : undefined;
+      const isSymlink = (() => { try { return fs.lstatSync(full).isSymbolicLink(); } catch { return true; } })();
       if (
         suffix === '.json'
+        && !isSymlink
         && skill === 'review'
+        && Boolean(repo) && Boolean(branch) && Boolean(startedAt)
         && parsedHead && parsedTree && parsedWtree
         && rev.head && rev.tree && rev.wtree && !rev.dirty && rev.wtree === rev.tree
         && parsedHead !== rev.head

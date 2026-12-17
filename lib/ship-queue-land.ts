@@ -26,6 +26,7 @@ import { QUEUE_DIR_REL, git, writeJsonAtomic, type QueueFailure } from '../crew/
 import { landPlan } from './plan-record';
 import { landMessage, mergeArgs, messageLines } from './squash-message';
 import { withAgentNotes } from './agent-notes';
+import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from './branch-review-rounds';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { TERMINAL_STATES, freezeLockCleared, loadReady, loadTrain, rebuildFromNotes, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
@@ -361,6 +362,14 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
   const readyNote = loadReady(keys, o.pr, pin);
   if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY receipt for #${o.pr} at the pin ${pin.slice(0, 12)}; ready checks the pregate and full_e2e evidence land merges on`, fix: `run gstack-ship-queue ready --pr ${o.pr}` }, run);
   if (!mergedResume) {
+    const shipHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName);
+    if (shipHolds.length > 0) {
+      return fail(lines, {
+        code: 'QUEUE_NOT_READY',
+        message: formatRejectedShipHoldsReason(shipHolds, info.headRefName),
+        fix: 'resolve the active owner shipping hold in gstack-approvals before merging',
+      }, run);
+    }
     const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
     if (plan.line) lines.push(plan.line);
     if (plan.failure) return fail(lines, plan.failure, run);

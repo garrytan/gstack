@@ -575,9 +575,12 @@ export function checkActiveConvergenceGuard(
 
   const persisted = isPersistedRollbackActive(env, args.summary.slug, args.summary.branch, args.nowMs);
   if (persisted.active) {
+    const why = persisted.reason ?? "persisted_rollback_active";
     return {
       allowed: false,
-      reason: `persisted convergence rollback/corrupt state (${persisted.reason ?? "persisted_rollback_active"}); halting active convergence round`,
+      reason: why === "persisted_state_corrupt_json"
+        ? "persisted convergence corrupt state (persisted_state_corrupt_json); halting active convergence round"
+        : `persisted convergence rollback/corrupt state (${why}); halting active convergence round`,
     };
   }
 

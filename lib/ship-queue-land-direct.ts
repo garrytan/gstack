@@ -36,6 +36,7 @@ import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type 
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt } from './ship-receipt-depth';
+import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from './branch-review-rounds';
 import { gateAcceptance } from './gate-dispositions';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
@@ -52,6 +53,17 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
+  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName);
+  if (shipHolds.length > 0) {
+    return {
+      lines,
+      failure: {
+        code: 'QUEUE_NOT_READY',
+        message: formatRejectedShipHoldsReason(shipHolds, info.headRefName),
+        fix: 'resolve the active owner shipping hold in gstack-approvals before merging',
+      },
+    };
+  }
   const noted = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin)?.gate_dispositions;
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
   return { lines: [...lines, ...gates.lines], ...(gates.failure ? { failure: gates.failure } : {}) };

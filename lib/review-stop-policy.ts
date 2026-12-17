@@ -22,7 +22,7 @@ export const sanitizeStopReason = (reason: string): string =>
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
 const DIRECT_PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_rollback_active|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
+  /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_rollback_active|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state(?!\s*\(\s*persisted_state_corrupt_json\s*\))|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
 
 const PERMANENT_CONVERGENCE_STOP_RE = DIRECT_PERMANENT_CONVERGENCE_STOP_RE;
 
@@ -132,8 +132,7 @@ export function isTransientOrReversibleStop(stop: {
 export function isAttemptScopedStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
-  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)
-    && (ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized));
+  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized);
 }
 
 export function isDerivedRetroactiveUnlockRefusal(reason: string | undefined): boolean {
@@ -154,8 +153,11 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
   if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
-  if (sanitized && (ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized))) return false;
+  if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;
+  if (sanitized && /persisted_state_corrupt_json/i.test(sanitized)) return false;
+  if (stop.source === "cap-refusal" && sanitized && MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) return false;
   if (stop.source === "stop" || stop.mark === "stop") {
+    if (sanitized && MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) return true;
     if (sanitized && !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized)) return true;
     const loop = stop.review_loop;
     if (loop) return (loop.passes ?? 0) >= 2 || (loop.rounds ?? 0) >= 2 || (loop.blocking_found ?? 0) > 0;
@@ -208,10 +210,18 @@ export function activeRejectedShipHolds(
   rows: readonly ApprovalHoldRowLike[],
   isHumanActor: (by: string) => boolean,
 ): RejectedShipHold[] {
-  const indexed = rows.map((row, idx) => ({ row, idx }));
-  indexed.sort((a, b) => a.row.recorded_at.localeCompare(b.row.recorded_at) || a.idx - b.idx);
+  const indexed = rows.map((row, idx) => {
+    const parsed = typeof row.recorded_at === "string" ? Date.parse(row.recorded_at) : Number.NaN;
+    const sortMs = Number.isFinite(parsed)
+      ? parsed
+      : row.outcome === "rejected"
+        ? Number.POSITIVE_INFINITY
+        : Number.NEGATIVE_INFINITY;
+    return { row, idx, parsed, sortMs };
+  });
+  indexed.sort((a, b) => (a.sortMs === b.sortMs ? a.idx - b.idx : a.sortMs - b.sortMs));
   const active = new Map<string, RejectedShipHold>();
-  for (const { row } of indexed) {
+  for (const { row, parsed } of indexed) {
     if (typeof row.source === "string" && /^autoplan:/i.test(row.source.trim())) continue;
     const scope = typeof row.scope === "string" ? row.scope.trim() : "";
     if (!isShippingHoldScope(scope)) continue;
@@ -226,6 +236,7 @@ export function activeRejectedShipHolds(
         recorded_at: row.recorded_at,
       });
     } else if (row.outcome === "approved") {
+      if (!Number.isFinite(parsed)) continue;
       const by = typeof row.by === "string" ? row.by.trim() : "";
       const words = typeof row.words === "string" ? row.words.trim() : "";
       if (by && isHumanActor(by) && words && !row.words_by) {
