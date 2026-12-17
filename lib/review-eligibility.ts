@@ -169,67 +169,90 @@ function hasJudgedBlockers(judgedFile: string): boolean {
 const PASS_BEARING_EVENTS = new Set(['rendered', 'fetch-sweep', 'quarantined', 'stage-resumed', 'blocked']);
 const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
 
-interface LedgerEpisode {
-  at: number;
-  next: number;
-  reader: string;
-  retryOf?: string;
-  quarantined: boolean;
-}
+interface LedgerEpisode { at: number; next: number; reader: string; retryOf?: string; quarantined: boolean; hasSent: boolean }
 
-function buildEpisodeMatcher(events: readonly Row[]) {
+const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const isCleanTreeOk = (v: unknown): boolean => v === undefined || v === true;
+const isAcceptedReview = (v: unknown): boolean => v === undefined || v === true;
+const isCrossRetryRefusal = (ev: Row, reader: string): boolean =>
+  (ev.blocked_kind === 'returned_refusal' && (ev.tree === undefined || ev.reported_tree === ev.tree || ev.reported_tree === 'none'))
+  || (ev.tree === undefined && ev.reported_tree === undefined && ev.tree_ok === undefined && isNonEmptyStr(ev.unavailable) && roleOf(reader) === 'outside-voice');
+const isLegitOmittedTreeRefusal = (ev: Row, reader: string): boolean =>
+  ev.tree === undefined && ev.reported_tree === undefined && ev.tree_ok === undefined && isCrossRetryRefusal(ev, reader);
+const isCleanAcceptedOutput = (ev: Row, treeMatches: (v: unknown) => boolean): boolean =>
+  ev.event === 'output' && isAcceptedReview(ev.review) && (ev.ids === undefined || Array.isArray(ev.ids))
+  && isCleanTreeOk(ev.tree_ok) && typeof ev.unavailable !== 'string' && typeof ev.incomplete_input !== 'string'
+  && ev.blocked_kind !== 'returned_refusal' && typeof ev.tree === 'string' && ev.reported_tree === ev.tree && treeMatches(ev.tree);
+
+function analyzeLedgerEpisodes(events: readonly Row[]) {
   const renders: number[] = [];
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i]!;
-    if (ev.event === 'rendered' && typeof ev.reader === 'string' && ev.reader.trim()) renders.push(i);
-  }
+  for (let i = 0; i < events.length; i++) if (events[i]!.event === 'rendered' && isNonEmptyStr(events[i]!.reader)) renders.push(i);
   const byReader = new Map<string, LedgerEpisode[]>();
   for (let n = 0; n < renders.length; n++) {
-    const at = renders[n]!;
-    const ev = events[at]!;
-    const reader = String(ev.reader);
+    const at = renders[n]!, ev = events[at]!, reader = String(ev.reader);
     const next = renders.slice(n + 1).find(j => String(events[j]!.reader) === reader) ?? events.length;
-    let quarantined = false;
+    let quarantined = false, hasSent = false;
     for (let k = at + 1; k < next; k++) {
-      if (events[k]!.event === 'quarantined' && events[k]!.reader === reader) { quarantined = true; break; }
+      if (events[k]!.reader !== reader) continue;
+      if (events[k]!.event === 'quarantined') quarantined = true;
+      if (events[k]!.event === 'sent') hasSent = true;
     }
-    const retryOf = typeof ev.retry_of === 'string' && ev.retry_of.trim() ? ev.retry_of.trim() : undefined;
+    const retryOf = isNonEmptyStr(ev.retry_of) ? ev.retry_of.trim() : undefined;
     const list = byReader.get(reader) ?? [];
-    list.push({ at, next, reader, ...(retryOf ? { retryOf } : {}), quarantined });
+    list.push({ at, next, reader, ...(retryOf ? { retryOf } : {}), quarantined, hasSent });
     byReader.set(reader, list);
   }
-  const episodeOf = (idx: number, reader: string): LedgerEpisode | undefined =>
-    (byReader.get(reader) ?? []).find(ep => ep.at < idx && idx < ep.next);
-  const latestBefore = (reader: string, beforeIdx: number): LedgerEpisode | undefined => {
+  const episodeOf = (idx: number, reader: string) => (byReader.get(reader) ?? []).find(ep => ep.at < idx && idx < ep.next);
+  const latestBefore = (reader: string, beforeIdx: number) => {
     const list = byReader.get(reader) ?? [];
-    for (let k = list.length - 1; k >= 0; k--) {
-      if (list[k]!.at < beforeIdx) return list[k];
+    for (let k = list.length - 1; k >= 0; k--) if (list[k]!.at < beforeIdx) return list[k];
+  };
+  const validSendBefore = (ep: LedgerEpisode, idx: number, afterIdx = ep.at): boolean => {
+    if (!ep.hasSent) return true;
+    const sha = events[ep.at]!.sha256;
+    if (typeof sha !== 'string') return false;
+    let lastSha: unknown, found = false;
+    for (let k = afterIdx + 1; k < idx; k++) if (events[k]!.reader === ep.reader && events[k]!.event === 'sent') { lastSha = events[k]!.sha256; found = true; }
+    return found && lastSha === sha;
+  };
+  const noAbortBefore = (ep: LedgerEpisode, idx: number): boolean => {
+    for (let k = ep.at + 1; k < idx; k++) {
+      const ev = events[k]!;
+      if (ev.reader === ep.reader && (ev.event === 'cancelled' || ev.event === 'quarantined' || (ev.event === 'blocked' && ev.kind === 'pre_dispatch_incompatible'))) return false;
     }
+    return true;
   };
   const chainsEpisodeTo = (startEp: LedgerEpisode, targetReader: string, minAt: number): boolean => {
     const seen = new Set<number>();
-    let cur: LedgerEpisode | undefined = startEp;
-    while (cur && !seen.has(cur.at) && cur.at > minAt) {
+    for (let cur: LedgerEpisode | undefined = startEp; cur && !seen.has(cur.at) && cur.at > minAt; cur = latestBefore(cur.retryOf, cur.at)) {
       seen.add(cur.at);
       if (!cur.retryOf) return false;
       if (cur.retryOf === targetReader) return true;
-      cur = latestBefore(cur.retryOf, cur.at);
     }
     return false;
   };
-  return (refusedIdx: number, targetReader: string, laterIdx: number, laterReader: unknown): boolean => {
-    if (typeof laterReader !== 'string' || !laterReader.trim()) return false;
-    const laterEp = episodeOf(laterIdx, laterReader);
-    if (laterEp?.quarantined) return false;
-    if (laterReader === targetReader) return true;
-    const refusedEp = episodeOf(refusedIdx, targetReader);
-    const minAt = refusedEp ? refusedEp.at : refusedIdx;
-    if (!laterEp || laterEp.at <= minAt) return false;
-    if (chainsEpisodeTo(laterEp, targetReader, minAt)) return true;
-    return roleOf(targetReader) === 'outside-voice'
-      && roleOf(laterReader) === 'outside-voice'
-      && sliceSuffix(laterReader) === sliceSuffix(targetReader);
+  const validRefusedEpisode = (idx: number, reader: string): boolean => {
+    const ep = episodeOf(idx, reader);
+    return !!ep && noAbortBefore(ep, idx) && validSendBefore(ep, idx);
   };
+  const isValidEpisodeOutput = (idx: number, reader: string): boolean => {
+    const ep = episodeOf(idx, reader);
+    return !!ep && !ep.quarantined && noAbortBefore(ep, idx) && validSendBefore(ep, idx);
+  };
+  const replacesRefused = (refusedIdx: number, refusedEv: Row, targetReader: string, laterIdx: number, laterReader: unknown): boolean => {
+    if (!isNonEmptyStr(laterReader)) return false;
+    const refusedEp = episodeOf(refusedIdx, targetReader), laterEp = episodeOf(laterIdx, laterReader);
+    if (!refusedEp || !laterEp || laterEp.quarantined || !noAbortBefore(refusedEp, refusedIdx) || !noAbortBefore(laterEp, laterIdx) || !validSendBefore(refusedEp, refusedIdx)) return false;
+    if (laterReader === targetReader) {
+      if (laterEp.at === refusedEp.at) return validSendBefore(refusedEp, laterIdx, refusedIdx);
+      const quarantinedAfter = events.slice(refusedIdx + 1, refusedEp.next).some(ev => ev.event === 'quarantined' && ev.reader === targetReader);
+      return quarantinedAfter && validSendBefore(laterEp, laterIdx);
+    }
+    if (laterEp.at <= refusedEp.at || !validSendBefore(laterEp, laterIdx) || !isCrossRetryRefusal(refusedEv, targetReader)) return false;
+    if (chainsEpisodeTo(laterEp, targetReader, refusedEp.at)) return true;
+    return roleOf(targetReader) === 'outside-voice' && roleOf(laterReader) === 'outside-voice' && sliceSuffix(laterReader) === sliceSuffix(targetReader);
+  };
+  return { validRefusedEpisode, isValidEpisodeOutput, replacesRefused };
 }
 
 function verifyLegacyLedger(
@@ -410,6 +433,8 @@ export function evaluateReviewRun(input: RunInput) {
     if (gap) return { refusal: gap };
     const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
     const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
+    const parsedLedgers: Array<{ passNum: number; validRowTree: boolean; events: Row[]; ep: ReturnType<typeof analyzeLedgerEpisodes>; treeMatches: (v: unknown) => boolean }> = [];
+    const cleanByPass = new Map<number, Set<string>>();
     for (const file of input.files) {
       const dirName = path.basename(path.dirname(path.resolve(file)));
       if (voidedDirs.has(dirName)) continue;
@@ -418,66 +443,58 @@ export function evaluateReviewRun(input: RunInput) {
       const passNum = Number(n);
       const matching = passes.filter(r => r.pass === passNum);
       if (matching.length !== 1) return { refusal: ambiguous };
-      const rowTree = matching[0]!.review_binding?.start_wtree;
-      const validRowTree = typeof rowTree === 'string' && TREE_SHA.test(rowTree);
+      const rowTree = typeof matching[0]!.review_binding?.start_wtree === 'string' ? matching[0]!.review_binding.start_wtree : '';
+      const validRowTree = TREE_SHA.test(rowTree);
       const events = readLedger(file);
-      const replacesRefused = buildEpisodeMatcher(events);
-      const treeMatchesRow = (treeVal: unknown): boolean => {
-        const eventTree = parseTreeSha(treeVal);
-        return validRowTree && !!eventTree && (
-          eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
-        );
+      const ep = analyzeLedgerEpisodes(events);
+      const treeMatches = (v: unknown): boolean => {
+        const t = parseTreeSha(v);
+        return validRowTree && !!t && (t === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(t)));
       };
-      const isLegitOmittedTreeRefusal = (ev: Row): boolean =>
-        ev.tree === undefined
-        && ev.reported_tree === undefined
-        && ev.tree_ok === undefined
-        && ((typeof ev.unavailable === 'string' && ev.unavailable.trim().length > 0) || ev.blocked_kind === 'returned_refusal');
+      parsedLedgers.push({ passNum, validRowTree, events, ep, treeMatches });
+      const covered = cleanByPass.get(passNum) ?? new Set<string>();
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i]!;
+        if (!isCleanAcceptedOutput(ev, treeMatches)) continue;
+        const reader = isNonEmptyStr(ev.reader) ? ev.reader : '';
+        if (!reader || !ep.isValidEpisodeOutput(i, reader)) continue;
+        covered.add(reader);
+        if (roleOf(reader) === 'outside-voice') covered.add(`outside-voice::${sliceSuffix(reader)}`);
+      }
+      cleanByPass.set(passNum, covered);
+    }
+    const coveredInLaterPass = (passNum: number, targetReader: string): boolean => {
+      const ovKey = roleOf(targetReader) === 'outside-voice' ? `outside-voice::${sliceSuffix(targetReader)}` : null;
+      for (const [laterPass, covered] of cleanByPass) {
+        if (laterPass <= passNum || laterPass > latest) continue;
+        if (covered.has(targetReader) || (ovKey && covered.has(ovKey))) return true;
+      }
+      return false;
+    };
+    for (const { passNum, validRowTree, events, ep, treeMatches } of parsedLedgers) {
       for (let i = 0; i < events.length; i++) {
         const e = events[i]!;
         if (e.event !== 'rendered' && e.event !== 'output') continue;
         if (!validRowTree) return { refusal: mismatch };
         if (e.event === 'output' && e.review === false && Array.isArray(e.ids) && e.ids.length === 0) {
-          const targetReader = typeof e.reader === 'string' && e.reader.trim().length > 0 ? e.reader : '';
+          const targetReader = isNonEmptyStr(e.reader) ? e.reader : '';
           if (!targetReader) return { refusal: mismatch };
-          const omittedTreeOk = isLegitOmittedTreeRefusal(e);
-          if (!omittedTreeOk && !treeMatchesRow(e.tree)) return { refusal: mismatch };
-          if (passNum < latest) continue;
+          const omittedTreeOk = isLegitOmittedTreeRefusal(e, targetReader);
+          if (!omittedTreeOk && !treeMatches(e.tree)) return { refusal: mismatch };
           let replacedLater = false;
           for (let j = i + 1; j < events.length; j++) {
             const later = events[j]!;
-            if (
-              later.event === 'output'
-              && replacesRefused(i, targetReader, j, later.reader)
-              && (later.review === true || later.review === undefined)
-              && (later.ids === undefined || Array.isArray(later.ids))
-              && later.tree_ok !== false
-              && typeof later.unavailable !== 'string'
-              && typeof later.incomplete_input !== 'string'
-              && later.blocked_kind !== 'returned_refusal'
-              && typeof later.tree === 'string'
-              && later.reported_tree === later.tree
-              && treeMatchesRow(later.tree)
-            ) {
+            if (isCleanAcceptedOutput(later, treeMatches) && ep.replacesRefused(i, e, targetReader, j, later.reader)) {
               replacedLater = true;
               break;
             }
           }
-          if (replacedLater) continue;
+          if (replacedLater || (passNum < latest && ep.validRefusedEpisode(i, targetReader) && coveredInLaterPass(passNum, targetReader))) continue;
           if (omittedTreeOk) return { refusal: incomplete };
-          return { refusal: (!treeMatchesRow(e.tree) || e.reported_tree !== e.tree || e.tree_ok === false) ? mismatch : incomplete };
+          return { refusal: (!treeMatches(e.tree) || e.reported_tree !== e.tree || !isCleanTreeOk(e.tree_ok)) ? mismatch : incomplete };
         }
-        const treeOk = treeMatchesRow(e.tree);
-        if (!treeOk || (e.event === 'output' && (e.reported_tree !== e.tree || e.tree_ok === false))) return { refusal: mismatch };
-        if (
-          e.event === 'output' && (
-            e.review === false
-            || typeof e.unavailable === 'string'
-            || typeof e.incomplete_input === 'string'
-            || e.blocked_kind === 'returned_refusal'
-            || (e.ids !== undefined && !Array.isArray(e.ids))
-          )
-        ) {
+        if (!treeMatches(e.tree) || (e.event === 'output' && (e.reported_tree !== e.tree || !isCleanTreeOk(e.tree_ok)))) return { refusal: mismatch };
+        if (e.event === 'output' && (!isAcceptedReview(e.review) || typeof e.unavailable === 'string' || typeof e.incomplete_input === 'string' || e.blocked_kind === 'returned_refusal' || (e.ids !== undefined && !Array.isArray(e.ids)))) {
           return { refusal: incomplete };
         }
       }
