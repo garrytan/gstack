@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { abortZeroReaderReviewStart, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { abortZeroReaderReviewStart, evaluateDispatchGate, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { canRevokeWrites } from './helpers/fs-caps';
 import { bindReview } from '../lib/review-evidence';
 import { abortReviewStart } from '../lib/ship-budget';
 import { runScriptSync } from '../lib/script-invocation';
@@ -875,7 +876,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
     }
 
     // Read-only checkpoint mirror dir: budget.json commits, mirror warns on stderr, startFile is cleanly unlinked (no split-brain)
-    if (process.platform !== 'win32') {
+    if (canRevokeWrites()) {
       const f3 = makeFixture('feat/budget-ro-ckpt', 'empty');
       const ckptRoot = path.join(f3.root, 'ckpt');
       fs.mkdirSync(ckptRoot, { recursive: true });
@@ -904,7 +905,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
     }
 
     // Read-only .review-starts dir (chmod 0o500): atomic rename claim fails BEFORE budget revert or audit row
-    if (process.platform !== 'win32') {
+    if (canRevokeWrites()) {
       const f4 = makeFixture('feat/budget-ro-starts', 'empty');
       const rec4 = path.join(f4.root, 'record4.md');
       fs.writeFileSync(rec4, '## Checks\n## Decisions\n## Reviews\n## Release\n## Documentation\n## Next steps\n');
@@ -933,6 +934,9 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       fs.renameSync(path.join(f5.startsDir, `${tok5}.json`), path.join(f5.startsDir, `${tok5}.aborting.json`));
       const summary = readBranchRoundSummary(f5.repo, f5.env);
       expect(summary?.unconsumed_starts.map(s => s.token)).toEqual([tok5]);
+      const planGate = evaluateDispatchGate(f5.repo, f5.env, { kind: 'plan', pass: 0, last: 'none' });
+      expect(planGate?.allowed).toBe(false);
+      expect(planGate?.reason).toContain('AMBIGUOUS_REVIEW_START');
       const ab5 = f5.runBin(REVIEW_LOG, ['--abort-start', tok5, '--reason', 'resume claim']);
       expect(ab5.code, ab5.err).toBe(0);
       expect(ab5.out).toContain('resumed=true');
@@ -942,7 +946,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
   }, 30_000);
 
   test('16. working-tree fingerprint fails closed on untracked file even when gstack-wtree fails, and stays symmetric on read-only .git/objects', () => {
-    if (process.platform === 'win32') return;
+    if (!canRevokeWrites()) return;
     const chmodTree = (dir: string, dirMode: number, fileMode: number) => {
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, ent.name);
