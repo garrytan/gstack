@@ -8,6 +8,7 @@ import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, roleOf, verify } from './review-ledger';
 import { parsePassDir } from './review-ledger-id';
+import { manifestPath, readManifest } from './review-pass';
 import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -338,8 +339,9 @@ export function evaluateReviewRun(input: RunInput) {
   const seenPassSlots = new Map<string, string>();
   const primaryPassesSeen = new Set<number>();
   const voicesPassesSeen = new Set<number>();
+  const voicesLedgerFiles: Array<{ canonical: string; file: string }> = [];
   const activePassLedgers: { pass: number; events: ReturnType<typeof readLedger> }[] = [];
-  const auxPassLedgers: { kind: 'targeted' | 'fix-check' | 'voices'; pass: number; events: ReturnType<typeof readLedger> }[] = [];
+  const auxPassLedgers: { kind: 'targeted' | 'fix-check' | 'voices'; pass: number; voices: boolean; events: ReturnType<typeof readLedger> }[] = [];
   for (const file of input.files) {
     const canonical = canonicalFile(file);
     const dirName = path.basename(path.dirname(path.resolve(file)));
@@ -361,15 +363,20 @@ export function evaluateReviewRun(input: RunInput) {
     const readerEvents = events.filter(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
     const fixCheckOnly = lp.fixCheck && readerEvents.length > 0 && readerEvents.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'fix-check');
     if (lp.targetedOnly || fixCheckOnly) {
-      if (parsed.voices) voicesPassesSeen.add(parsed.pass);
-      auxPassLedgers.push({ kind: lp.targetedOnly ? 'targeted' : 'fix-check', pass: parsed.pass, events });
+      if (parsed.voices) {
+        voicesPassesSeen.add(parsed.pass);
+        voicesLedgerFiles.push({ canonical, file });
+      }
+      auxPassLedgers.push({ kind: lp.targetedOnly ? 'targeted' : 'fix-check', pass: parsed.pass, voices: parsed.voices, events });
       continue;
     }
-    if (parsed.voices) voicesPassesSeen.add(parsed.pass);
-    else primaryPassesSeen.add(parsed.pass);
+    if (parsed.voices) {
+      voicesPassesSeen.add(parsed.pass);
+      voicesLedgerFiles.push({ canonical, file });
+    } else primaryPassesSeen.add(parsed.pass);
     if (!passes.length) {
       if (!parsed.voices || !input.citationVerified) return { refusal: ambiguous };
-      auxPassLedgers.push({ kind: 'voices', pass: parsed.pass, events });
+      auxPassLedgers.push({ kind: 'voices', pass: parsed.pass, voices: true, events });
       continue;
     }
     const matching = passes.filter(r => r.pass === parsed.pass);
@@ -377,9 +384,26 @@ export function evaluateReviewRun(input: RunInput) {
     activePassLedgers.push({ pass: parsed.pass, events });
   }
   const latestPass = passes.length ? Math.max(...passes.map(p => p.pass)) : -1;
-  if (!input.citationVerified) {
-    for (const vp of voicesPassesSeen) {
-      if (!passes.length || (!primaryPassesSeen.has(vp) && (vp >= latestPass || !primaryPassesSeen.has(latestPass)))) return { refusal: ambiguous };
+  const hasNonVoicePass = primaryPassesSeen.size > 0 || auxPassLedgers.some(a => !a.voices);
+  if (!input.citationVerified && voicesPassesSeen.size > 0) {
+    if (!passes.length || hasNonVoicePass) {
+      for (const vp of voicesPassesSeen) {
+        if (!passes.length || (!primaryPassesSeen.has(vp) && (vp >= latestPass || !primaryPassesSeen.has(latestPass)))) return { refusal: ambiguous };
+      }
+    } else {
+      if (!voicesPassesSeen.has(latestPass)) return { refusal: ambiguous };
+      for (const vf of voicesLedgerFiles) {
+        const mfPath = manifestPath(path.dirname(path.resolve(vf.file)));
+        if (!fs.existsSync(mfPath)) continue;
+        const mf = readManifest(mfPath);
+        if (!mf || canonicalFile(mf.ledger) !== vf.canonical) return { refusal: ambiguous };
+        const hasUnrunPrimary = mf.readers.some(r => {
+          if (r.prompt_file || r.quarantined || r.superseded_by) return false;
+          const rRole = r.role ?? roleOf(r.reader);
+          return rRole !== 'adversarial-native' && rRole !== 'outside-voice' && rRole !== 'targeted';
+        });
+        if (hasUnrunPrimary) return { refusal: ambiguous };
+      }
     }
   }
   if (summary.review_complete) {

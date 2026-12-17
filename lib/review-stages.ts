@@ -307,20 +307,22 @@ function ledgerScopeFlags(events: readonly LedgerEvent[], manifestReaders: reado
 
 function classifyLedgerForStages(file: string): ClassifiedLedger {
   const absFile = path.resolve(file);
+  const canonical = canonicalPath(absFile);
   const dirName = path.basename(path.dirname(absFile));
   const parsed = parsePassDir(dirName);
   const events = readLedger(file);
   const manifest = readSiblingManifest(file);
+  const manifestLedgerMatches = !manifest || canonicalPath(manifest.ledger) === canonical;
   const manifestReaders = (manifest?.readers ?? []).filter(r => !r.prompt_file);
   const hasRenders = events.some(e => e.event === 'rendered');
-  const hasManifestReaders = manifestReaders.length > 0;
+  const hasManifestReaders = manifestReaders.length > 0 || (manifest !== null && !manifestLedgerMatches);
   const hasActivity = hasRenders || hasManifestReaders || events.some(e => e.event === 'output' || e.event === 'sent');
-  const { fixCheck, targetedOnly } = ledgerScopeFlags(events, manifestReaders);
+  const { fixCheck, targetedOnly } = ledgerScopeFlags(events, manifestLedgerMatches ? manifestReaders : []);
   const isPrimaryPass = parsed !== null && !parsed.voices && !fixCheck && !targetedOnly;
   const isVoicesPass = parsed !== null && parsed.voices;
   return {
     file,
-    canonical: canonicalPath(absFile),
+    canonical,
     dirName,
     parsed,
     hasRenders,
@@ -332,7 +334,6 @@ function classifyLedgerForStages(file: string): ClassifiedLedger {
     isVoicesPass,
   };
 }
-
 function latestPassGroup(files: readonly string[]): { active: string[]; orphanVoices: string[] } {
   const classified = files.map(classifyLedgerForStages);
   const stageActive = classified.filter(c => c.hasRenders || c.hasManifestReaders);
@@ -386,22 +387,37 @@ function latestPassGroup(files: readonly string[]): { active: string[]; orphanVo
   return { active, orphanVoices };
 }
 
-/** Readers whose superseded_by chain resolves to an active planned reader (fail closed on dangling or cyclic links). */
-function supersededCoveredReaders(byReader: ReadonlyMap<string, PassReader>, plannedByReader: ReadonlyMap<string, PassReader>): Set<string> {
-  const covered = new Set<string>();
+/** Readers whose same-role superseded_by chain resolves to an active planned reader (fail closed on dangling, cyclic, or cross-role links). */
+function supersededCoveredReaders(byReader: ReadonlyMap<string, PassReader>, plannedByReader: ReadonlyMap<string, PassReader>): Map<string, string> {
+  const covered = new Map<string, string>();
   for (const [reader, r] of byReader) {
     if (!r.superseded_by) continue;
+    const baseRole = r.role ?? roleOf(reader);
     const seen = new Set<string>([reader]);
+    let prev = reader;
     let cur: string | undefined = r.superseded_by;
     while (cur && !seen.has(cur)) {
-      if (plannedByReader.has(cur)) { covered.add(reader); break; }
+      const curRec = byReader.get(cur);
+      if (!curRec) break;
+      const curRole = curRec.role ?? roleOf(cur);
+      const prevBase = parseRerunReader(prev)?.base ?? prev;
+      const curRerunBase = parseRerunReader(cur)?.base;
+      const validLink = curRole === baseRole && (curRec.retry_of === prev || curRerunBase === prev || curRerunBase === prevBase);
+      if (!validLink) break;
+      if (plannedByReader.has(cur)) { covered.set(reader, cur); break; }
       seen.add(cur);
-      cur = byReader.get(cur)?.superseded_by;
+      prev = cur;
+      cur = curRec.superseded_by;
     }
   }
   return covered;
 }
 
+interface ManifestEntry {
+  manifest: Manifest;
+  siblingLedger?: string;
+  manifestDir?: string;
+}
 interface ReaderLedgerSource {
   source: string;
   dirName: string;
@@ -453,7 +469,7 @@ function resolveSupersededTargetedSource(
 
 function evaluateFromSources(opts: {
   ledgers: readonly string[];
-  manifests: readonly Manifest[];
+  manifests: readonly ManifestEntry[];
   currentTree: string | null;
   workdirClean: boolean;
   carry?: StageTreeCarryContext;
@@ -519,12 +535,24 @@ function evaluateFromSources(opts: {
     return { blocked, stale };
   };
 
+  const validManifests: Array<{ manifest: Manifest; ledger: string; dir: string; pass: number | null; voices: boolean }> = [];
   const manifestReadersByLedger = new Map<string, PassReader[]>();
-  for (const m of opts.manifests) {
-    const key = canonicalPath(m.ledger);
-    const list = manifestReadersByLedger.get(key) ?? [];
+  const mismatchedManifests: Array<{ dirName: string; expected: string; actual: string }> = [];
+  for (const entry of opts.manifests) {
+    const m = entry.manifest;
+    const manifestLedger = canonicalPath(m.ledger);
+    const actualDir = entry.manifestDir ?? canonicalPath(path.dirname(path.resolve(m.ledger)));
+    const actualLedger = entry.siblingLedger ?? manifestLedger;
+    if (collidingFiles.has(actualLedger) || collidingDirs.has(actualDir) || collidingFiles.has(manifestLedger)) continue;
+    if (entry.siblingLedger && manifestLedger !== entry.siblingLedger) {
+      mismatchedManifests.push({ dirName: path.basename(actualDir), expected: entry.siblingLedger, actual: manifestLedger });
+      continue;
+    }
+    const parsedDir = parsePassDir(path.basename(actualDir));
+    validManifests.push({ manifest: m, ledger: actualLedger, dir: actualDir, pass: parsedDir?.pass ?? null, voices: Boolean(parsedDir?.voices) });
+    const list = manifestReadersByLedger.get(actualLedger) ?? [];
     list.push(...m.readers);
-    manifestReadersByLedger.set(key, list);
+    manifestReadersByLedger.set(actualLedger, list);
   }
 
   const blockedSlotKeys = new Set<string>();
@@ -549,7 +577,9 @@ function evaluateFromSources(opts: {
       continue;
     }
     const rawEvents = readLedger(lf);
-    const scopeFlags = ledgerScopeFlags(rawEvents, manifestReadersByLedger.get(canonical) ?? readSiblingManifest(lf)?.readers ?? []);
+    const siblingMf = readSiblingManifest(lf);
+    const fallbackReaders = siblingMf && canonicalPath(siblingMf.ledger) === canonical ? siblingMf.readers : [];
+    const scopeFlags = ledgerScopeFlags(rawEvents, manifestReadersByLedger.get(canonical) ?? fallbackReaders);
     const isPassDir = parsed !== null && !scopeFlags.targetedOnly && !scopeFlags.fixCheck;
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
@@ -565,44 +595,114 @@ function evaluateFromSources(opts: {
     }
   }
 
-  const supersededPriorSources = new Map<string, string>();
+  const supersededPriorSources = new Map<string, { source: string; pass: number | null; voicesDir: boolean }>();
   for (const [reader, sources] of sourcesByReader) {
     if (sources.length <= 1) continue;
     const resolved = resolveSupersededTargetedSource(reader, sources, opts.currentTree);
     if (!resolved) continue;
     sourcesByReader.set(reader, [resolved.winner]);
     episodesByReader.set(reader, resolved.winner.episodes);
-    supersededPriorSources.set(reader, resolved.superseded.source);
+    supersededPriorSources.set(reader, { source: resolved.superseded.source, pass: resolved.superseded.pass, voicesDir: resolved.superseded.voicesDir });
+  }
+
+  const voicesSupersededByPass = new Set<string>();
+  for (const vm of validManifests) {
+    if (!vm.voices || vm.pass === null) continue;
+    for (const r of vm.manifest.readers) {
+      if (r.prompt_file || (!r.quarantined && !r.superseded_by)) continue;
+      if (stageOfRole(r.role ?? roleOf(r.reader)) === 'voices') {
+        voicesSupersededByPass.add(`${vm.pass}\0${r.reader}`);
+      }
+    }
   }
 
   const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
   const plannedManifestsByReader = new Map<string, Array<{ ledger: string; pass: number | null }>>();
-  for (const m of opts.manifests) {
-    const manifestLedger = canonicalPath(m.ledger);
-    const manifestDirPath = path.dirname(path.resolve(m.ledger));
-    const manifestDir = canonicalPath(manifestDirPath);
-    if (collidingFiles.has(manifestLedger) || collidingDirs.has(manifestDir)) continue;
-    const manifestPass = parsePassDir(path.basename(manifestDirPath))?.pass ?? null;
-    for (const r of m.readers) {
+  for (const vm of validManifests) {
+    for (const r of vm.manifest.readers) {
       if (r.prompt_file) continue;
       const rerunBase = parseRerunReader(r.reader)?.base;
-      if (supersededPriorSources.get(r.reader) === manifestLedger || (rerunBase && supersededPriorSources.get(rerunBase) === manifestLedger)) continue;
+      const sup = supersededPriorSources.get(r.reader) ?? (rerunBase ? supersededPriorSources.get(rerunBase) : undefined);
+      if (sup && (sup.source === vm.ledger || (sup.voicesDir && sup.pass !== null && vm.pass === sup.pass && !vm.voices))) continue;
+      if (!vm.voices && vm.pass !== null && voicesSupersededByPass.has(`${vm.pass}\0${r.reader}`)) continue;
       byReader.set(r.reader, r);
       if (r.quarantined || r.superseded_by) continue;
       plannedByReader.set(r.reader, r);
       const pms = plannedManifestsByReader.get(r.reader) ?? [];
-      pms.push({ ledger: manifestLedger, pass: manifestPass });
+      pms.push({ ledger: vm.ledger, pass: vm.pass });
       plannedManifestsByReader.set(r.reader, pms);
     }
   }
 
   const supersededCovered = supersededCoveredReaders(byReader, plannedByReader);
-  const rerunCoveredBases = new Set<string>();
+  const rerunCoveredBases = new Map<string, string>();
   for (const pr of plannedByReader.keys()) {
     const rerun = parseRerunReader(pr);
-    if (rerun && !byReader.has(rerun.base)) rerunCoveredBases.add(rerun.base);
+    if (rerun && !byReader.has(rerun.base)) rerunCoveredBases.set(rerun.base, pr);
   }
+  const checkCoveredBaseSources = (baseReader: string, targetReader: string) => {
+    const baseSources = sourcesByReader.get(baseReader) ?? [];
+    if (!baseSources.length) return;
+    const targetLedgers = new Set<string>([
+      ...(plannedManifestsByReader.get(targetReader) ?? []).map(pm => pm.ledger),
+      ...(sourcesByReader.get(targetReader) ?? []).map(s => s.source),
+    ]);
+    const foreignSources = targetLedgers.size ? baseSources.filter(s => !targetLedgers.has(s.source)) : [];
+    const basePlan = byReader.get(baseReader);
+    if (foreignSources.length > 0) {
+      let anyBlocked = false;
+      for (const s of [...foreignSources, ...(sourcesByReader.get(targetReader) ?? [])]) {
+        const res = emitBlockedOrStale(baseReader, s.episodes, basePlan);
+        if (res.blocked) anyBlocked = true;
+      }
+      const firstEv = foreignSources[0]!.episodes.at(-1)!;
+      const role = basePlan?.role ?? (typeof firstEv.render.role === 'string' ? firstEv.render.role : roleOf(baseReader));
+      const hasTargeted = Boolean(basePlan?.classes?.length || (Array.isArray(firstEv.render.classes) && firstEv.render.classes.length));
+      const lane = laneOfReader(baseReader, role, hasTargeted);
+      const stage = basePlan?.stage ?? (typeof firstEv.render.stage === 'string' ? firstEv.render.stage : stageOfRole(role));
+      const dirs = [...new Set([...baseSources, ...(sourcesByReader.get(targetReader) ?? [])].map(s => s.dirName))].sort().join(', ');
+      stages.push({
+        reader: baseReader,
+        stage,
+        role,
+        lane,
+        mandatory: true,
+        status: 'incomplete',
+        tree: null,
+        reason: 'duplicate_reader_ledger',
+        owner: anyBlocked ? 'owner' : 'lane',
+        action: anyBlocked
+          ? `escalate to owner: superseded reader ${baseReader} appears in another ledger (${dirs}) including a blocked review (do not edit, retry, or reroute)`
+          : `remove duplicate ledger entries for ${baseReader} (${dirs}) and run a clean pass`,
+      });
+      return;
+    }
+    for (const s of baseSources) {
+      if (s.episodes.some(ep => Boolean(ep.blocked || ep.brief?.status === 'BLOCKED'))) {
+        emitBlockedOrStale(baseReader, s.episodes, basePlan);
+      }
+    }
+  };
+  for (const [baseReader, targetReader] of supersededCovered) checkCoveredBaseSources(baseReader, targetReader);
+  for (const [baseReader, targetReader] of rerunCoveredBases) {
+    if (!supersededCovered.has(baseReader)) checkCoveredBaseSources(baseReader, targetReader);
+  }
+  for (const mm of mismatchedManifests) {
+    stages.push({
+      reader: `pass-dir/${mm.dirName}`,
+      stage: 'specialists',
+      role: 'specialist-batched',
+      lane: 'functional',
+      mandatory: true,
+      status: 'incomplete',
+      tree: null,
+      reason: 'manifest_ledger_mismatch',
+      owner: 'lane',
+      action: `pass-manifest.json in ${mm.dirName} points to a different ledger (${path.basename(path.dirname(mm.actual))}); regenerate the pass manifest cleanly`,
+    });
+  }
+
   const allReaders = new Set<string>([
     ...plannedByReader.keys(),
     ...[...sourcesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
@@ -829,7 +929,7 @@ export function evaluateReviewStages(opts: {
     : undefined;
   return evaluateFromSources({
     ledgers: [opts.ledger],
-    manifests: manifest ? [manifest] : [],
+    manifests: manifest ? [{ manifest, siblingLedger: canonicalPath(opts.ledger), manifestDir: canonicalPath(path.dirname(path.resolve(opts.ledger))) }] : [],
     currentTree,
     workdirClean,
     carry,
@@ -852,12 +952,17 @@ export function evaluateRunStages(opts: {
 }): ReviewStagesReport | null {
   const { active, orphanVoices } = latestPassGroup(opts.ledgers);
   if (!active.length) return null;
-  const manifests = active.map(readSiblingManifest).filter((m): m is Manifest => m !== null);
+  const manifests: ManifestEntry[] = [];
+  for (const lf of active) {
+    const manifest = readSiblingManifest(lf);
+    if (!manifest) continue;
+    manifests.push({ manifest, siblingLedger: canonicalPath(lf), manifestDir: canonicalPath(path.dirname(path.resolve(lf))) });
+  }
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
   const carry = opts.carryCheck
-    ? { workdir, base: opts.base ?? manifests.find(m => m.base)?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
+    ? { workdir, base: opts.base ?? manifests.find(m => m.manifest.base)?.manifest.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
     : undefined;
   return evaluateFromSources({ ledgers: active, manifests, currentTree, workdirClean, carry, orphanVoices });
 }
