@@ -1595,7 +1595,8 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const unverified3Cluster: any = { cluster_id: 'cf-3', members: [nRow, oRow, s2Row], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'unverified', winner: s2Row, verified_count: 0, summary: '' };
     const ch3 = new Set(['f1', 'f2']);
     const dis3 = buildDisagreeItem({ id: 'd2', phase: 'eng', row: { native_id: 'f1', outside_id: 'f2', resolution: 'disagree', severity: { native: 'Medium', outside: 'High' } }, n: nRow, o: oRow, clusterById: new Map([['f1', unverified3Cluster], ['f2', unverified3Cluster], ['f3', unverified3Cluster]]), challenged: ch3 });
-    expect(dis3.item.options.map(x => x.key)).toEqual(['a', 'b', 'c']);
+    expect(dis3.item.options.map(x => x.key)).toEqual(['a', 'b', 'c', 'd']);
+    expect(dis3.item.options.find(x => x.key === 'd')!.changes_plan).toBe(false);
     expect(ch3.has('f3')).toBe(true);
 
     const verMedWinner: any = { ...nRow, severity: 'Medium', resolution: 'verified minor fix', evidence: { kind: 'file_line', ref: 'src/a.ts:1', verified: true } };
@@ -1898,7 +1899,8 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const disRb = buildDisagreeItem({ id: 'd14', phase: 'eng', row: { native_id: 'na2', outside_id: 'or2', resolution: 'disagree', severity: { native: 'High', outside: 'Low' } }, n: nAlarm, o: oRebut, clusterById: new Map([['na2', clRebut], ['or2', clRebut]]), challenged: new Set(['na2', 'or2']) });
     expect(disRb.item.recommended).toBe('b');
     expect(disRb.item.options.find(o => o.key === 'b')!.changes_plan).toBe(false);
-    expect(disRb.item.cost).toBe('no phase reopens');
+    expect(disRb.item.options.find(o => o.key === 'a')!.changes_plan).toBe(true);
+    expect(disRb.item.cost).toBe('a reopens eng');
 
     // 21. emitClusterChallenges & resolveChallengeEvidence: verified non-challenger defends plan (recommended:'a') over unverified challengers; disagree cluster never auto-recommends 'b'
     const { emitClusterChallenges, resolveChallengeEvidence } = await import('../lib/autoplan-gate-crossfire');
@@ -1959,5 +1961,49 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const spRel = JSON.parse(fs.readFileSync(path.join(outRel, 'spend.json'), 'utf8'));
     expect(spRel.settled.filter((s: any) => s.usd === 'unknown').length).toBe(0);
     expect(spRel.reserved.length).toBe(1); // only native remains reserved
+
+    // 24. Corroborating Critical/High non-challenger peer in resolveChallengeEvidence boosts chHits (never flips to defend) and suppresses duplicate findings
+    const chCorrA: any = { id: 'cc1', voice: 'native', severity: 'High', title: 'Drop FK', user_challenge: true, changes: 'direction', resolution: 'keep FK' };
+    const chCorrB: any = { id: 'cc2', voice: 'outside', severity: 'High', title: 'Drop FK', user_challenge: true, changes: 'direction', resolution: 'keep FK' };
+    const peerCrit: any = { id: 'cc3', voice: 'seat-2', severity: 'Critical', title: 'Drop FK breaks cascade', resolution: 'keep FK', evidence: { kind: 'file_line', ref: 'src/schema.sql:10', verified: true } };
+    const clCorr: any = { cluster_id: 'cf-corr', members: [chCorrA, chCorrB, peerCrit], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: peerCrit, verified_count: 1, summary: '' };
+    const corrRes = resolveChallengeEvidence([clCorr], [chCorrA, chCorrB], new Map([['cc1', chCorrA], ['cc2', chCorrB], ['cc3', peerCrit]]));
+    expect(corrRes.verifiedDefender).toBeUndefined();
+    expect(corrRes.verifiedChallenger?.row.id).toBe('cc3');
+    expect(corrRes.corroboratingIds).toContain('cc3');
+
+    // 25. Verified Critical native vs unverified Low dissent in buildDisagreeItem & emitClusterDisagrees keeps changes_plan:true on native (never disarms verified Critical to APPROVED: as-is)
+    const nVerCrit: any = { id: 'nvc', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Critical', title: 'SQL injection', resolution: 'parameterize query', evidence: { kind: 'file_line', ref: 'src/db.ts:14', verified: true } };
+    const oUnvLow: any = { id: 'oul', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Low', title: 'SQL injection', resolution: 'looks okay' };
+    const clNvc: any = { cluster_id: 'cf-nvc', members: [nVerCrit, oUnvLow], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: nVerCrit, verified_count: 1, summary: '' };
+    const disNvc = buildDisagreeItem({ id: 'd15', phase: 'eng', row: { native_id: 'nvc', outside_id: 'oul', resolution: 'disagree', severity: { native: 'Critical', outside: 'Low' } }, n: nVerCrit, o: oUnvLow, clusterById: new Map([['nvc', clNvc], ['oul', clNvc]]), challenged: new Set(['nvc', 'oul']) });
+    expect(disNvc.item.recommended).toBe('a');
+    expect(disNvc.item.options.find(o => o.key === 'a')!.changes_plan).toBe(true);
+    expect(disNvc.item.options.find(o => o.key === 'b')!.changes_plan).toBe(false);
+    const disClNvc: any[] = [];
+    const s2UnvLow: any = { id: 's2ul', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Low', title: 'SQL injection', resolution: 'looks okay' };
+    emitClusterDisagrees([{ cluster_id: 'cf-nvc2', members: [nVerCrit, s2UnvLow], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: nVerCrit, verified_count: 1, summary: '' }], {
+      phase: 'eng', byId: new Map([['nvc', nVerCrit], ['s2ul', s2UnvLow]]), challenged: new Set(), nextD: () => 'd16', push: (it) => disClNvc.push(it),
+    });
+    expect(disClNvc[0].recommended).toBe('a');
+    expect(disClNvc[0].options[0].changes_plan).toBe(true);
+    expect(disClNvc[0].options[1].changes_plan).toBe(false);
+
+    // 26. clusterPeersOf collects seat-2 cluster peers and skips already-challenged twins
+    const { clusterPeersOf } = await import('../lib/autoplan-gate-crossfire');
+    const peerN: any = { id: 'pn', voice: 'native', severity: 'High', title: 'Scope' };
+    const peerO: any = { id: 'po', voice: 'outside', severity: 'High', title: 'Scope' };
+    const peerS2: any = { id: 'ps2', voice: 'seat-2', severity: 'High', title: 'Scope' };
+    const cl3p: any = { cluster_id: 'cf-3p', members: [peerN, peerO, peerS2], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'multi_family_agreement', winner: peerN, verified_count: 0, summary: '' };
+    const peersFound = clusterPeersOf(peerN, new Map([['pn', peerN], ['po', peerO], ['ps2', peerS2]]), new Map([['pn', 'po']]), new Map([['pn', cl3p], ['po', cl3p], ['ps2', cl3p]]), new Set(['po']));
+    expect(peersFound.map(x => x.id)).toEqual(['ps2']);
+
+    // 27. CROSSFIRE_FLAG_INVALID emitted on stderr for invalid --crossfire / --ambition
+    const invCf = autoplan(['classify', '--plan', pFlag, '--crossfire', '99'], { env: isoEnv() });
+    expect(invCf.status).toBe(2);
+    expect(invCf.stderr).toContain('(CROSSFIRE_FLAG_INVALID)');
+    const invNext = autoplan(['next', '--out', dRel, '--crossfire', 'bogus'], { env: isoEnv() });
+    expect(invNext.status).toBe(2);
+    expect(invNext.stderr).toContain('(CROSSFIRE_FLAG_INVALID)');
   }, 30_000);
 });

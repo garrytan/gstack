@@ -270,6 +270,10 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
       state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'consent_missing' };
       state.outside_enabled = false;
       state.outside_not_run = { reason: 'consent_missing', detail: cNow.lines[0] };
+    } else if (offlineNow && (state.crossfire.planned_seats >= 2 || state.outside_enabled)) {
+      state.crossfire = { ...state.crossfire, planned_seats: 1, seats: seatsForCount(1), disabled_reason: 'offline' };
+      state.outside_enabled = false;
+      state.outside_not_run = { reason: 'offline', detail: 'GSTACK_OFFLINE=1 disables external Crossfire seats' };
     }
   }
   const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;

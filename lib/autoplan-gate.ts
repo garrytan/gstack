@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -275,7 +275,8 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         allCh.forEach(m => challenged.add(m.id));
         const chIds = allCh.map(m => m.id).join('+'), title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
         if (reran && allCh.every(m => !m.changes)) { push(agentDecision(`d${++d}`, title, phase, 'both voices recommend changing your stated direction'), chIds); continue; }
-        const { verifiedChallenger, verifiedDefender } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
+        const { verifiedChallenger, verifiedDefender, corroboratingIds } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
+        corroboratingIds.forEach(id => challenged.add(id));
         const defended = Boolean(verifiedDefender && !verifiedChallenger);
         if (defended && verifiedDefender) challenged.add(verifiedDefender.row.id);
         const def = defended
@@ -298,13 +299,12 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     }
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: rs => propose(rs as ChallengeRow[]) });
     emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
-    const twinOf = (id: string) => twins.get(id) ?? [...twins].find(([, out]) => out === id)?.[0];
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
-      const twin = twinOf(f.id) ? byId.get(twinOf(f.id)!) as ChallengeRow | undefined : undefined;
-      const narrows = narrowedQuoteOf(owner, f) ?? narrowedQuoteOf(owner, twin);
+      const peers = clusterPeersOf(f, byId, twins, clusterById, challenged);
+      const narrows = narrowedQuoteOf(owner, f) ?? peers.map(p => narrowedQuoteOf(owner, p)).find(Boolean);
       if (narrows) {
-        const rows = [f, ...(twin && !twin.settled_by && !challenged.has(twin.id) && (!twin.narrows_quote || twin.narrows_quote === narrows.n) ? [twin] : [])];
+        const rows = [f, ...peers.filter(p => !p.narrows_quote || p.narrows_quote === narrows.n)];
         rows.forEach(r => challenged.add(r.id));
         if (!(narrows.line?.kind === 'ruled_out' && owner.ruled.has(narrows.n))) { narrowed.push(...rows.map(r => ({ ...r, narrows_quote: narrows.n }))); continue; }
         const ids = rows.map(r => r.id);
@@ -314,7 +314,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         continue;
       }
       if (quoted && (f.changes || f.user_challenge) && !ownerQuoteOf(owner, f)) {
-        propose(twin && !twin.settled_by && !ownerQuoteOf(owner, twin) && !narrowedQuoteOf(owner, twin) ? [f, twin] : [f], carried.includes(f));
+        propose([f, ...peers.filter(p => !ownerQuoteOf(owner, p) && !narrowedQuoteOf(owner, p))], carried.includes(f));
         continue;
       }
       if (!f.user_challenge || !directionIsOwners(owner, [f])) continue;

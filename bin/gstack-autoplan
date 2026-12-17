@@ -321,7 +321,7 @@ function doClassify(rest: string[], json: boolean): number {
   const planFile = flag(rest, '--plan');
   if (!planFile) return usage('classify needs --plan <file>');
   const cfArgs = parseCrossfireArgs(rest);
-  if (cfArgs.error) return usage(cfArgs.error);
+  if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const abs = path.resolve(planFile);
   if (!fs.existsSync(abs)) return usage(`plan not found: ${abs}`);
   const rawText = fs.readFileSync(abs, 'utf8');
@@ -655,7 +655,10 @@ async function main(argv: string[]): Promise<number> {
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
   const badFlag = unknownFlag(cmd, rest);
-  if (badFlag) return usage(`unknown flag ${badFlag} for ${cmd}`);
+  if (badFlag) {
+    if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }
+    return usage(`unknown flag ${badFlag} for ${cmd}`);
+  }
   if (cmd === 'classify' || (cmd === 'next' && (rest.includes('--classify-only') || rest.includes('--dry-run')))) {
     try { return doClassify(rest, json); }
     catch (e: any) { if (!(e instanceof RunError)) throw e; process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n'); return e.exit; }
@@ -668,7 +671,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (cmd === 'next' || cmd === 'run') {
     const cfPre = parseCrossfireArgs(rest);
-    if (cfPre.error) return usage(cfPre.error);
+    if (cfPre.error) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', cfPre.error) + '\n'); return EXIT.usage; }
   }
   if ((cmd === 'next' || cmd === 'run') && rest.includes('--kind')) {
     const kind = flag(rest, '--kind');
