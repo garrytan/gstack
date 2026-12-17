@@ -678,7 +678,16 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
     srv = openTarget(target);
     tab = await openBrowseTab(bin, b, log);
     const T = ['--tab-id', String(tab)];
-    const js = async (expr: string, extra: string[] = []) => (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
+    // A long expression goes through `eval <file>` (same evaluation as `js`): on Windows a
+    // command line is capped at 32,767 chars, and the design-lint probe library is far
+    // longer, so inline `js` failed with ENAMETOOLONG and --render never ran there.
+    let jsFiles = 0;
+    const js = async (expr: string, extra: string[] = []) => {
+      if (expr.length <= 8_000) return (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
+      const f = path.join(work!, `expr-${jsFiles++}.js`);
+      fs.writeFileSync(f, expr);
+      try { return (await run(['eval', f, ...extra, ...T])).replace(/\n$/, ''); } finally { try { fs.unlinkSync(f); } catch {} }
+    };
     // Poll until truthy. A throw inside the page (e.g. `window.later.ok` before
     // `later` exists) is "not yet", exactly as the Aside script treats it —
     // never a render failure. `run` still throws when the daemon itself refuses.

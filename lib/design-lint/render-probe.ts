@@ -479,11 +479,16 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
   window.scrollTo(0, 0);
   const vw = innerWidth;
   const els = items.map((item) => document.querySelector(item.path) as HTMLElement | null);
+  // Save each property's inline value and priority first, so glRestore puts the page back
+  // exactly as it was (sloplint 1ac0072). Stroke width alone keeps any stroke colour intact.
+  const saved: Map<HTMLElement, { hadStyle: boolean; props: Array<[string, string, string]> }> = ((window as any).__glHideSaved ||= new Map());
   els.forEach((el, i) => {
     if (!el) return;
-    if (items[i].kind === 'text') { for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke', '0'], ['text-decoration-color', 'transparent']]) el.style.setProperty(k, v, 'important'); return; }
-    el.style.setProperty('outline-style', 'none', 'important');
-    el.style.setProperty('box-shadow', 'none', 'important');
+    const props: Array<[string, string]> = items[i].kind === 'text'
+      ? [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0'], ['text-decoration-color', 'transparent']]
+      : [['outline-style', 'none'], ['box-shadow', 'none']];
+    if (!saved.has(el)) saved.set(el, { hadStyle: el.hasAttribute('style'), props: props.map(([k]) => [k, el.style.getPropertyValue(k), el.style.getPropertyPriority(k)] as [string, string, string]) });
+    for (const [k, v] of props) el.style.setProperty(k, v, 'important');
   });
   return items.map((item, i) => {
     const el = els[i];
@@ -505,7 +510,15 @@ export function glRestore(P: Probes, items: PixelItem[]): number {
   for (const item of items) {
     const el = document.querySelector(item.path) as HTMLElement | null;
     if (!el) continue;
-    for (const k of ['color', 'text-shadow', '-webkit-text-stroke', 'text-decoration-color', 'outline-style', 'box-shadow']) el.style.removeProperty(k);
+    const saved: Map<HTMLElement, { hadStyle: boolean; props: Array<[string, string, string]> }> | undefined = (window as any).__glHideSaved;
+    const prev = saved?.get(el);
+    if (prev) {
+      for (const [k, value, priority] of prev.props) { if (value) el.style.setProperty(k, value, priority); else el.style.removeProperty(k); }
+      if (!prev.hadStyle && !el.style.length) { el.getAttribute('style'); el.removeAttribute('style'); }
+      saved!.delete(el);
+    } else {
+      for (const k of ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color', 'outline-style', 'box-shadow']) el.style.removeProperty(k);
+    }
     n++;
   }
   window.scrollTo(0, 0);

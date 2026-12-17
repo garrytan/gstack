@@ -40,7 +40,8 @@ export interface RenderResult {
   status: string;
 }
 
-const WIDTHS = [320, 375, 414, 768, 1024, 1280, 1920];
+// 1440 added to match sloplint 4328c37: the mechanical width checks run at the laptop width too.
+const WIDTHS = [320, 375, 414, 768, 1024, 1280, 1440, 1920];
 const LAPTOP = { width: 1440, height: 900 };
 /** The viewport of the contrast walk and of the pixel pass that confirms it. */
 const CONTRAST_VIEW = { width: 1280, height: 800 };
