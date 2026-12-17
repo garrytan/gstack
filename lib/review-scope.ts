@@ -17,6 +17,7 @@
 import * as path from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
+import { dedupeVerifiedCleanPassRows, isGateFinding, isReopenedFinding } from './review-exact-head-clearing';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -383,7 +384,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  */
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
-  disposed: boolean; action?: string; gate: boolean; ledgerId?: string; bareLedgerId?: string;
+  disposed: boolean; action?: string; gate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
 
@@ -547,7 +548,12 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
-export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
+export interface SummarizeReviewLoopOptions {
+  clearedPassDirs?: ReadonlySet<string>;
+  runDirReal?: string;
+}
+
+export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = [], options?: SummarizeReviewLoopOptions): ReviewLoopSummary {
   const sinceMs = Date.parse(since);
   const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
   const inRun = (r: Record<string, any>) => r && r.via === 'ship' && isAuthoritativeForChannel(r) && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
@@ -560,7 +566,15 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     if (dedupedRows.has(key)) dedupedRows.delete(key);
     dedupedRows.set(key, r);
   }
-  const loopRows = [...dedupedRows.values()];
+  const rawLoopRows = [...dedupedRows.values()];
+  const dedupedReviewRows = dedupeVerifiedCleanPassRows(rawLoopRows, { runDirReal: options?.runDirReal, keyByChannel: true });
+  const loopRows: Record<string, any>[] = [];
+  let revIdx = 0;
+  for (const r of rawLoopRows) {
+    if (r.skill !== 'review') { loopRows.push(r); continue; }
+    if (revIdx < dedupedReviewRows.length) loopRows.push(dedupedReviewRows[revIdx++]!);
+  }
+  while (revIdx < dedupedReviewRows.length) loopRows.push(dedupedReviewRows[revIdx++]!);
   const passes = loopRows.filter(r => r.skill === 'review');
   const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
   const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
@@ -613,11 +627,12 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
         classified: classified || !!prior?.classified,
-        blocks: classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f),
-        candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true,
+        blocks: (classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f)) || isReopenedFinding(f),
+        candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || isReopenedFinding(f),
         disposed: !!prior?.disposed || DISPOSITIONS.includes(f.action),
         action: typeof f.action === 'string' ? f.action : prior?.action,
-        gate: !!prior?.gate || f.gate !== undefined,
+        gate: !!prior?.gate || isGateFinding(f),
+        ...(prior?.reopened || isReopenedFinding(f) ? { reopened: true } : {}),
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),
         ...(fingerprint ? { fingerprint } : {}),
@@ -643,6 +658,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const fixCheckStarts = ledgerPasses.filter(p => p.fixCheck && Number.isFinite(p.started)).map(p => p.started);
   const rowFixChecks = loopRows.filter(r => r.skill === FIX_CHECK_SKILL).length;
   const followed = (n: number) => fixCheckStarts.length > rowFixChecks && fixCheckStarts.some(t => t > (ledgerPasses[n]?.started ?? Infinity));
+  const verifiedCleared = (n: number) => Boolean(ledgerPasses[n]?.name && options?.clearedPassDirs?.has(ledgerPasses[n]!.name!));
   for (const [n, list] of ledgers.entries()) {
     for (const b of list) {
       const by = b.id.startsWith('fix-check') ? null : raiserOf(b.id);
@@ -650,14 +666,14 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const open = ([k]: [string, SeenFinding]) => !paired.has(`${n}\0${k}`);
       const id = [...seen].find(e => open(e) && e[1].ledgerId === key)?.[0]
         ?? (b.locus ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && e[1].candidate && e[1].locus === b.locus && (!e[1].raiser || !by || e[1].raiser === by))?.[0] : undefined);
-      if (id) { paired.add(`${n}\0${id}`); pairedIds.add(id); if (!((ledgerPasses[lastPaired.get(id) ?? -1]?.started ?? -Infinity) > (ledgerPasses[n]?.started ?? -Infinity))) lastPaired.set(id, n); } else ledgerOnlyKeys.push({ key, id: b.id, fixed: followed(n) });
+      if (id) { paired.add(`${n}\0${id}`); pairedIds.add(id); if (!((ledgerPasses[lastPaired.get(id) ?? -1]?.started ?? -Infinity) > (ledgerPasses[n]?.started ?? -Infinity))) lastPaired.set(id, n); } else ledgerOnlyKeys.push({ key, id: b.id, fixed: followed(n) || verifiedCleared(n) });
     }
   }
-  for (const [id, n] of lastPaired) if (followed(n)) followedIds.add(id);
+  for (const [id, n] of lastPaired) if (followed(n) || verifiedCleared(n)) followedIds.add(id);
   for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
-  for (const [k, s] of blockers) if (!s.disposed && followedIds.has(k)) { s.disposed = true; fixed.add(k); }
+  for (const [k, s] of blockers) if (!s.disposed && followedIds.has(k) && !s.gate && !s.reopened && s.action !== 'open') { s.disposed = true; fixed.add(k); }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
   const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };
