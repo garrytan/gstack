@@ -35,6 +35,7 @@ import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
 import { parseScopeTokens } from './autoplan-scope';
 import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
 import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
+import { hasUnansweredCoverageDegradation } from './autoplan-gate-crossfire';
 import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, voiceRows, writeState, type RunState } from './autoplan-state';
 import { outsideConsent } from './outside-consent';
 
@@ -128,7 +129,7 @@ export function decisionSeverity(state: RunState, decision: string): string {
 
 /** Every accepted change is in: approve, unless a plan delta after a round cap still needs the owner (a new gate revision). */
 function approveOrRegate(state: RunState, at: string): string[] {
-  if (pendingDeltas(state).length) {
+  if (pendingDeltas(state).length || hasUnansweredCoverageDegradation(state)) {
     finishGate(state);
     const carried = carryLines(state);
     return carried;
@@ -249,11 +250,11 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
   const settled = [...settleAmendments(state, incorporates, 'incorporated', at, { old_plan_sha256: oldHash, new_plan_sha256: newHash }), ...settleAmendments(state, withdraw, 'withdrawn', at, { by: 'owner' }),
     ...settleAmendments(state, settle, 'settled', at, { plan_sha256: evidence?.plan_sha256 }).map(r => ({ ...r, changes: evidence!.changes[r.decision as string] })),
     ...(quiet ? [{ event: 'applied_without_rereview', ...(state.lean ? { lean: true } : {}), k, decisions: incorporates, severities: Object.fromEntries(severities), phases: touched, old_plan_sha256: oldHash, new_plan_sha256: newHash }] : [])];
-  const highRiskDegradedAfterEsc = Boolean(crossfireEscalated && state.crossfire?.size_risk === 'high_risk_irreversible' && escalatedClosed.length > 0 && reopen.length === 0);
-  if (amending) state.status = pendingAmendments(state).length ? 'amend_pending' : state.phase_order.some(p => !state.phases[p]?.closed_at) ? 'running' : (pendingDeltas(state).length || highRiskDegradedAfterEsc) ? 'gate_pending' : 'complete';
-  else if (highRiskDegradedAfterEsc && state.status === 'complete') state.status = 'gate_pending';
-  // A quiet revise that ends at gate_pending still has an earlier capped delta waiting: the owner gets a new gate for it.
-  const regate = (capped.length > 0 || quiet || highRiskDegradedAfterEsc) && state.status === 'gate_pending';
+  const needsCoverageGate = reopen.length === 0 && hasUnansweredCoverageDegradation(state);
+  if (amending) state.status = pendingAmendments(state).length ? 'amend_pending' : state.phase_order.some(p => !state.phases[p]?.closed_at) ? 'running' : (pendingDeltas(state).length || needsCoverageGate) ? 'gate_pending' : 'complete';
+  else if (needsCoverageGate && state.status === 'complete') state.status = 'gate_pending';
+  // A quiet revise that ends at gate_pending still has an earlier capped delta or unanswered high-risk coverage waiting: the owner gets a new gate for it.
+  const regate = (capped.length > 0 || quiet || needsCoverageGate) && state.status === 'gate_pending';
   const committed = { event: 'plan_revised', k, plan: file, old_plan_sha256: oldHash, new_plan_sha256: newHash, source_file_sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex'), reopened: reopen, added, at_gate_rev: atGate ?? null, ...(inputFrom ? { plan_input_from: inputFrom } : {}) };
   fs.writeFileSync(path.join(staging, FILES.run), JSON.stringify({ state, renames, committed, settled }, null, 2) + '\n');
   publish(state, staging, renames, committed, settled);
@@ -264,11 +265,13 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     ...(quiet ? [`APPLIED: ${incorporates.join(',')} without re-review (${state.lean ? 'lean run: one gate revision' : 'below High'}; plan +${delta.added} -${delta.removed} lines)`] : []), amendmentLine(state)];
   for (const phase of capped) lines.push(`CAPPED: ${phase} used round ${roundOf(state, phase)} of ${roundCap(state, phase)}: not reopened; ${words ? 'the owner already approved this delta (UNREVIEWED below)' : 'the gate asks the owner about the unreviewed delta'} (+${delta.added} -${delta.removed} lines)`);
   if (words) lines.push(unreviewedLine(state, k));
+  let approvedByRegate = false;
   if (regate) {
     lines.push(...approveOrRegate(state, at));
+    approvedByRegate = state.status === 'complete';
     writeState(state);
   }
-  if (state.status === 'complete') {
+  if (state.status === 'complete' && !approvedByRegate) {
     lines.push(...closeDraftDirections(state, at.slice(0, 10)), `APPROVED: gate_rev=${state.gate_rev} (every accepted change is in the plan or settled)`);
     exportRun(state);
     writeState(state);

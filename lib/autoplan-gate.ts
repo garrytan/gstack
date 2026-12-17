@@ -268,10 +268,10 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       if (o.settled_by) continue;
       const n = ((row.native_id ? byId.get(row.native_id) : undefined) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined);
       if (n?.settled_by) continue;
-      const skipQuotePeer = (r: FindingRow) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, [n ?? o])));
-      if (o.user_challenge && n?.user_challenge && !challenged.has(n.id) && !challenged.has(o.id) && row.disposition !== 'new' && row.basis !== 'file') {
+      const skipQuotePeer = (r: FindingRow, base: FindingRow[]) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, base as ChallengeRow[])));
+      if (o.user_challenge && n?.user_challenge && !challenged.has(n.id) && !challenged.has(o.id) && !narrowedQuoteOf(owner, n) && !narrowedQuoteOf(owner, o) && row.disposition !== 'new' && row.basis !== 'file') {
         const extraIds = new Set([...(clusterById.get(n.id)?.members ?? []), ...(clusterById.get(o.id)?.members ?? [])].map(m => m.id));
-        const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by && !challenged.has(m.id)));
+        const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by && !challenged.has(m.id) && !skipQuotePeer(m, [n, o])));
         const { rows: allCh, verifiedChallenger, verifiedDefender, opposingNote } = resolveChallengeCluster([clusterById.get(n.id), clusterById.get(o.id)], [n, o, ...extras], byId, challenged, skipQuotePeer);
         const defended = Boolean(verifiedDefender && !verifiedChallenger);
         if (!directionIsOwners(owner, allCh)) { propose(allCh, false, defended ? { seat: verifiedDefender!.row.voice, title: verifiedDefender!.row.title, ref: verifiedDefender!.ref } : undefined); continue; }
@@ -297,7 +297,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         push(dis.item, dis.ids);
       }
     }
-    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), skipPeer: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow))), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
+    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), skipPeer: (r, base) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, base as ChallengeRow[]))), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
     emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;

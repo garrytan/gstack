@@ -2179,5 +2179,24 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const fgTw = resolveFindingGroup([twN, twO], clTwN, [clTwN, clTwO]);
     expect(fgTw.primary.id).toBe('two');
     expect(fgTw.evBasis).toContain('src/io.ts:9');
+
+    // 45. hasUnansweredCoverageDegradation returns true for escalated high_risk_irreversible with <3 families until explicitly acknowledged ('a')
+    const { hasUnansweredCoverageDegradation } = await import('../lib/autoplan-gate-crossfire');
+    const dCovAck = mk('rt-cov-ack');
+    const stCov: any = { out: dCovAck, phase_order: ['eng'], phases: { eng: { crossfire_coverage: staleCov, closed_at: '2026-12-17T00:00:00Z', snapshot: 'abc' } }, crossfire: escPlan };
+    expect(hasUnansweredCoverageDegradation(stCov)).toBe(true);
+    const covOrig = crossfireCoverageItems(stCov, () => 'uc0')[0]!.origin;
+    fs.writeFileSync(path.join(dCovAck, 'decisions.jsonl'), JSON.stringify({ id: 'd1', origin: covOrig, status: 'approved', chosen: 'a' }) + '\n');
+    expect(hasUnansweredCoverageDegradation(stCov)).toBe(false);
+
+    // 46. resolveChallenge1Context scopes resolveChallengeEvidence and challenged.add strictly to allowedIds ([f, ...peers])
+    const c1ChB: any = { id: 'c1x', voice: 'native', severity: 'Medium', title: 'Owner dir', user_challenge: true, changes: 'direction', resolution: 'alter' };
+    const c1Already: any = { id: 'c1y', voice: 'outside', severity: 'Critical', title: 'Owner dir', resolution: 'alter', evidence: { kind: 'file_line', ref: 'src/x.ts:1', verified: true } };
+    const c1Uninspected: any = { id: 'c1z', voice: 'seat-2', severity: 'High', title: 'Other issue', resolution: 'fix' };
+    const clLeak: any = { cluster_id: 'cf-lk', members: [c1ChB, c1Already, c1Uninspected], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: c1Already, verified_count: 1, summary: '' };
+    const chLeak = new Set<string>(['c1y']);
+    const resLeak = resolveChallenge1Context(c1ChB, [], new Map([['c1x', clLeak], ['c1y', clLeak], ['c1z', clLeak]]), new Map([['c1x', c1ChB], ['c1y', c1Already], ['c1z', c1Uninspected]]), chLeak);
+    expect(resLeak.recommended).toBe('a');
+    expect(chLeak.has('c1z')).toBe(false);
   }, 30_000);
 });

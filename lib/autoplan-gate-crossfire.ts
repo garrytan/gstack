@@ -20,7 +20,7 @@ import {
 } from './autoplan-crossfire';
 import { contradictory, remedyKey } from './autoplan-reconcile';
 import { roundCap } from './autoplan-budget';
-import { journal, seatState, seatsOf, voiceRows, type RunState } from './autoplan-state';
+import { journal, readDecisions, seatState, seatsOf, voiceRows, type RunState } from './autoplan-state';
 import type { GateItem, GateOption } from './gate-list';
 import type { FindingRow } from './headless-artifacts';
 
@@ -181,7 +181,8 @@ export interface ClusterChallengeCtx {
   kept: string[];
   keptIds: string[];
   directionIsOwners: (rows: FindingRow[]) => boolean;
-  skipPeer?: (row: FindingRow) => boolean;
+  skipPeer?: (row: FindingRow, baseRows: FindingRow[]) => boolean;
+  isNarrowed?: (row: FindingRow) => boolean;
   heaviestChanges: (rows: Array<FindingRow & { changes?: string }>) => string | undefined;
   nextD: () => string;
   nextUc: () => string;
@@ -196,7 +197,7 @@ export function resolveChallengeCluster<T extends FindingRow & { user_challenge?
   baseChallengers: T[],
   byId: Map<string, FindingRow>,
   challenged: Set<string>,
-  skipPeer?: (row: FindingRow) => boolean,
+  skipPeer?: (row: FindingRow, baseRows: FindingRow[]) => boolean,
 ): { rows: T[]; verifiedChallenger?: { row: FindingRow & { user_challenge?: boolean; changes?: string }; ref: string }; verifiedDefender?: { row: FindingRow; ref: string }; opposingNote?: string } {
   const baseIds = new Set(baseChallengers.map(r => r.id));
   const allowedIds = new Set<string>(baseIds);
@@ -205,7 +206,7 @@ export function resolveChallengeCluster<T extends FindingRow & { user_challenge?
     for (const m of c.members) {
       if (baseIds.has(m.id) || challenged.has(m.id)) continue;
       const live = byId.get(m.id) as T | undefined;
-      if (!live || live.settled_by || skipPeer?.(live)) continue;
+      if (!live || live.settled_by || skipPeer?.(live, baseChallengers)) continue;
       allowedIds.add(live.id);
     }
   }
@@ -258,12 +259,13 @@ export function resolveChallenge1Context<T extends FindingRow & { user_challenge
   byId: Map<string, FindingRow>,
   challenged: Set<string>,
 ): { rows: T[]; recommended: 'a' | 'b'; whyLead: string; whyTail: string; basis?: string; acceptText: string } {
-  const ev = resolveChallengeEvidence(uniqueClusters([f, ...peers], clusterById), [f], byId);
+  const allowedIds = new Set([f.id, ...peers.map(p => p.id)]);
+  const ev = resolveChallengeEvidence(uniqueClusters([f, ...peers], clusterById), [f], byId, allowedIds);
   const corrSet = new Set(ev.corroboratingIds);
   const corrRows: T[] = [];
   const seen = new Set<string>([f.id]);
   for (const id of ev.corroboratingIds) {
-    if (seen.has(id) || challenged.has(id)) continue;
+    if (seen.has(id) || challenged.has(id) || !allowedIds.has(id)) continue;
     const row = byId.get(id) as T | undefined;
     if (row && !row.settled_by) { seen.add(id); corrRows.push(row); }
   }
@@ -277,7 +279,7 @@ export function resolveChallenge1Context<T extends FindingRow & { user_challenge
   const rows: T[] = [f, ...corrRows];
   rows.forEach(r => challenged.add(r.id));
   peers.forEach(p => challenged.add(p.id));
-  ev.clusterMemberIds.forEach(id => challenged.add(id));
+  ev.clusterMemberIds.forEach(id => { if (allowedIds.has(id)) challenged.add(id); });
   const defended = Boolean(ev.verifiedDefender && !ev.verifiedChallenger);
   const multiVerified = !defended && rows.length >= 2 && Boolean(ev.verifiedChallenger);
   const recommended: 'a' | 'b' = multiVerified ? 'b' : 'a';
@@ -413,7 +415,7 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
     const live = c.members
       .map(m => ({ row: ctx.byId.get(m.id) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined, ev: m.evidence }))
       .filter((x): x is { row: FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }; ev: typeof x.ev } => Boolean(x.row && !x.row.settled_by && !ctx.challenged.has(x.row.id)));
-    const challengers = live.filter(x => x.row.user_challenge);
+    const challengers = live.filter(x => x.row.user_challenge && !ctx.isNarrowed?.(x.row));
     if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2) continue;
     const baseRows = challengers.map(x => x.row);
     const { rows, verifiedChallenger, verifiedDefender, opposingNote } = resolveChallengeCluster([c], baseRows, ctx.byId, ctx.challenged, ctx.skipPeer);
@@ -587,6 +589,14 @@ export function crossfireCoverageItems(state: RunState, nextUc: () => string): G
     options,
     origin: ['crossfire', 'high-risk-degraded', ...sigs, optionHash(options)].join('|'),
   }];
+}
+
+/** True when any high-risk degraded Crossfire coverage approval item has not been explicitly acknowledged ('a'). */
+export function hasUnansweredCoverageDegradation(state: RunState): boolean {
+  const covItems = crossfireCoverageItems(state, () => 'uc0');
+  if (!covItems.length) return false;
+  const decisions = readDecisions(state.out);
+  return covItems.some(item => !decisions.some(d => d.origin === item.origin && d.status !== 'pending' && d.chosen === 'a'));
 }
 
 /** Strip the autoplan restore-point header and wrapper boilerplate so unchanged plans diff to +0 / -0. */
