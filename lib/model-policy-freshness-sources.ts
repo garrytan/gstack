@@ -199,7 +199,8 @@ function anthropicLifecycle(text: string): ParsedSource {
 const OPENAI_LEGACY_MODEL_COL1 = /^(?:Model (?:\/ system|family \/ snapshot|snapshot)|Deprecated model|Legacy model)$/;
 const OPENAI_MODEL_DEPRECATION_COL1 = /^(?:Model (?:\/ system|family \/ snapshot|snapshot)|Deprecated model|Legacy model|Affected model(?: or feature)?)$/;
 const OPENAI_REPLACEMENT_COL2 = /^(?:Listed replacement|Recommended replacement|Substitute model)$/;
-const OPENAI_NON_MODEL_DEPRECATION_ROW = /^(?:Videos API|Assistants API|Evals API\b|Agent Builder$|OpenAI-Beta: |New fine-tuning training on |Fine-tuning on )/;
+const OPENAI_LEADING_ANCHOR = /^(?:<a\s+id="[a-z0-9][a-z0-9._:-]*"><\/a>\s*)+/i;
+const OPENAI_NON_MODEL_DEPRECATION_ROW = /^(?:Videos API|Assistants API|Evals API\b|Agent Builder$|OpenAI-Beta: |New fine-tuning training on |Fine-tuning on |Self-serve fine-tuning API and dashboard$)/;
 const OPENAI_LIFECYCLE_STATES: Record<string, LifecycleRow['state']> = { Deprecated: 'deprecated', Shutdown: 'removed', Retired: 'removed' };
 const LIFECYCLE_STATE_RANK: Record<LifecycleRow['state'], number> = { active: 0, legacy: 1, deprecated: 2, removed: 3 };
 
@@ -283,7 +284,7 @@ function mergeLifecycleRows(rows: LifecycleRow[]): LifecycleRow[] {
 function parseOpenaiModelTable(table: string[][]): LifecycleRow[] {
   const { statusColumn } = openaiModelTableSchema(table);
   const rows = table.slice(1).flatMap(row => {
-    const cell = row[1].trim();
+    const cell = row[1].trim().replace(OPENAI_LEADING_ANCHOR, '').trim();
     if (OPENAI_NON_MODEL_DEPRECATION_ROW.test(cell) || cell.startsWith('`/')) return [];
     const state: LifecycleRow['state'] | undefined = statusColumn >= 0 ? OPENAI_LIFECYCLE_STATES[row[statusColumn]?.trim() ?? ''] : 'deprecated';
     if (!state) throw new Error('unrecognized-lifecycle-state');
