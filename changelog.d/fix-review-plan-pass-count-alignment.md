@@ -1,0 +1,1 @@
+- Aligned `gstack-review-plan` pass numbering and `PASS_COUNT` with logged `/ship` review rounds when `--pass` is omitted, and refused mismatched `gstack-review-dispatch pass --pass pN` identifiers before consuming a branch review round (#5438).

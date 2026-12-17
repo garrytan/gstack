@@ -161,17 +161,21 @@ function main(): number {
   const priorRounds = Number(flag('--prior-rounds') ?? '0');
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
+  const explicitPass = has('--pass');
+  const postReview = has('--post-review');
+  const logged = loggedPasses(root);
+  if (logged && (last === 'full' || explicitPass) && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
+  const alignedFromLog = !explicitPass && last === 'none' && !!logged && logged.passes > 0 && !postReview && !has('--citation-ledger');
+  const effectivePass = alignedFromLog ? logged.passes : pass;
   let branchSummary: ReturnType<typeof readBranchRoundSummary>;
-  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last }); } catch (e: unknown) {
+  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass: effectivePass, last }); } catch (e: unknown) {
     process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
     return EXIT.fail;
   }
-  const branchPriorRounds = branchSummary && branchSummary.rounds > 0 ? (last === 'full' ? Math.max(0, branchSummary.rounds - pass) : branchSummary.rounds) : 0;
-  const branchPriorFull = branchSummary && branchSummary.full > 0 ? (last === 'full' ? Math.max(0, branchSummary.full - pass) : branchSummary.full) : 0;
+  const branchPriorRounds = branchSummary && branchSummary.rounds > 0 ? Math.max(0, branchSummary.rounds - effectivePass) : 0;
+  const branchPriorFull = branchSummary && branchSummary.full > 0 ? Math.max(0, branchSummary.full - effectivePass) : 0;
   const effectivePriorRounds = Math.max(priorRounds, branchPriorRounds);
   const effectivePriorFull = Math.max(priorFull, branchPriorFull);
-  const logged = last === 'full' ? loggedPasses(root) : null;
-  if (logged && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
   const collected = collectLive(root, base, { deferExcludedDeletes: true });
   if (collected.errors.length) {
     for (const e of collected.errors) process.stderr.write(`gstack-review-plan: git could not list the diff (${e.input}: ${e.detail}); fix: ${e.repair}; no plan is safer than a plan for an empty diff\n`);
@@ -263,17 +267,22 @@ function main(): number {
   const patch = collected.mergeBase ? targetedPatchId(process.cwd(), collected.mergeBase) : 'none';
   const brief = targetedBriefSha();
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
-  const postReview = has('--post-review');
-  const fixedPost = !ruledAll && postReview && pass > 0;
+  const fixedPost = !ruledAll && postReview && effectivePass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
   };
-  const planHistoryInput = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
+  const planHistoryInput = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: effectivePass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
   let plan = planReview({
     ...planBaseInput,
     history: planHistoryInput,
   });
+  if (alignedFromLog && plan.next.step === 'full' && plan.next.reason.startsWith('pass 1')) {
+    plan.next = {
+      ...plan.next,
+      reason: `pass ${effectivePass + 1} reviews the whole diff (aligned with ${effectivePass} logged pass${effectivePass === 1 ? '' : 'es'} in /ship run ${logged.run})`,
+    };
+  }
   if (ruledAll) plan.next.reason = `every edit since --range-base is ruled a note (RULED_EDIT), so the range plans as no fix (docs/ship-policy.md#ruled-edits): ${plan.next.reason}`;
   if (fixedPost) plan.next.reason = `edits after the review bound (Step 16 stage 2.1) plan as a fix to a gate-class path, never a note: ${plan.next.reason}`;
   if (postReview && plan.next.step === 'stop') {
@@ -301,7 +310,7 @@ function main(): number {
     plan.dispatches.push({ role: 'targeted', name: 'targeted', effort: ROLE_EFFORT.targeted, exclude: active ? [...active.specs] : [], classes: [...targeted.classes], ...(active?.keep.length ? { keep: [...active.keep] } : {}) });
   } else if (afterLoop) plan.skipped.push(`targeted-only read (${afterLoop.reason})`);
   if (last === 'full' && (plan.next.step === 'done' || plan.next.thenDone) && fixRange && !ruledAll && fixRange.runtime_lines !== null && !ran && !(delta?.state === 'skip' && delta.carried) && !(plan.next.thenDone && delta?.state === 'dispatch') && !postReview && !['--fixed-blocking', '--fixed-below', '--blocking-open', '--touched-gate'].some(has)) {
-    process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
+    process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${effectivePass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
   let branchGate: DispatchGateResult | null = null;
@@ -309,7 +318,7 @@ function main(): number {
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass: effectivePass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
@@ -328,8 +337,8 @@ function main(): number {
         reason: `${plan.next.reason} (convergence-authorized round ${branchGate.convergenceRound}: ${branchGate.convergenceDecision?.decision ?? branchGate.mode})`,
       };
     }
-  } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
-    const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
+  } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && effectivePass >= 2) {
+    const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: effectivePass + 1, blockingOpen: has('--blocking-open') });
     if (stateless.allowed) {
       plan = planReview({
         ...planBaseInput,
@@ -347,7 +356,7 @@ function main(): number {
   let citation: CitationProof | undefined;
   if (has('--citation-ledger')) {
     try {
-      citation = citationPlan(plan, pass === 0 && last === 'full' && pass1Depth === 'light' &&
+      citation = citationPlan(plan, effectivePass === 0 && last === 'full' && pass1Depth === 'light' &&
         has('--fixed-blocking') && has('--adversarial-ran') && !!rangeBase && fixRange?.runtime_lines === 0 &&
         !fixRange.touched_gate && !ruledAll && !targeted.classes.length && !active && gateTagged === 0 &&
         !readers.forbid_paths.length && priorRounds <= 1 && priorFull <= 1 &&
@@ -385,7 +394,7 @@ function main(): number {
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass: effectivePass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -412,10 +421,10 @@ function main(): number {
   for (const x of routed?.refused ?? []) out.push(`RULED_EDIT_REFUSED: ${x}`);
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
-  out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
+  out.push(reviewPlanLine(plan, effectivePass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
   if (branchGate?.lines.length) out.push(...branchGate.lines);
   if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
-  out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
+  out.push(`PASS_COUNT: finished=${effectivePass}${another && !citation ? ` next_pass=${effectivePass + 1} (after pass ${effectivePass + 1} finishes, plan again with --pass ${effectivePass + 1} --last full)` : ''}`);
   for (const e of plan.errors) out.push(`DEPTH_ERROR: ${e.code} input=${e.input} detail=${e.detail}; fix: ${e.repair}${e.result ? ` (${e.result})` : ''}`);
   for (const d of plan.dispatches) {
     const key = d.name.split(' ')[0];

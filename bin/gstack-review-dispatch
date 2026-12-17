@@ -49,6 +49,7 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
+import { readRunRecord } from '../lib/ship-run-record';
 import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
@@ -695,7 +696,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { pass?: number; next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -741,6 +742,20 @@ function pass(): number {
     process.stdout.write(preGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
+  }
+  const numericPassMatch = !own.includes('--voices') && !own.includes('--audit-only') && (step === 'full' || step === 'scoped') && !p.citation && !outsideDocsScopeFromPlan(p)
+    ? /^p(\d+)$/.exec(id)
+    : null;
+  if (numericPassMatch && typeof p.pass === 'number' && Number.isInteger(p.pass) && p.pass >= 0) {
+    const idNum = Number(numericPassMatch[1]);
+    const expectedNext = p.pass + 1;
+    const runRec = readRunRecord(root);
+    const isOpenRun = runRec.kind === 'record' && runRec.record.state === 'open';
+    if (idNum <= p.pass || (isOpenRun && idNum !== expectedNext)) {
+      const runNote = isOpenRun ? ` in /ship run ${runRec.record.run}` : '';
+      process.stderr.write(`gstack-review-dispatch pass: --pass ${id} does not match the plan's next pass p${expectedNext} (${p.pass} full pass${p.pass === 1 ? '' : 'es'} already finished${runNote}); rerun with --pass p${expectedNext} (no review round consumed)\n`);
+      return EXIT.usage;
+    }
   }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
