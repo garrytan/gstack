@@ -1919,14 +1919,6 @@ export function recordDispatchedRound(
     }
     if (gate.mode === 'resume') return { ok: true as const, gate };
     absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last });
-    if (gate.mode === 'read-only-verify') {
-      const localRecords = summary.records.length;
-      const localFull = summary.records.filter(r => r.round_kind === 'full').length;
-      const inferredPriorRounds = Math.max(0, summary.rounds - localRecords);
-      const inferredPriorFull = Math.max(0, summary.full - localFull);
-      if (inferredPriorRounds > (ledger.external_prior_rounds ?? 0)) ledger.external_prior_rounds = inferredPriorRounds;
-      if (inferredPriorFull > (ledger.external_prior_full ?? 0)) ledger.external_prior_full = inferredPriorFull;
-    }
 
     const outCanon = canonicalPath(opts.out);
     const ledgerCanon = canonicalPath(opts.ledger);
@@ -1934,6 +1926,24 @@ export function recordDispatchedRound(
     const maxStopMs = ledger.stops.reduce((m, s) => Math.max(m, Date.parse(s.at) || 0), 0);
     const now = new Date(Math.max(Date.now(), maxStopMs + 1)).toISOString();
     const evidence = [path.join(outCanon, 'pass-manifest.json'), ledgerCanon, mergedCanon];
+    if (gate.mode === 'read-only-verify') {
+      const accounted = summary.records.length + (ledger.external_prior_rounds ?? 0);
+      const missingRunPrior = Math.max(0, summary.rounds - accounted);
+      if (missingRunPrior > 0) {
+        const candHead = git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD~1'])?.trim().toLowerCase() ?? '';
+        const priorHead = candHead && candHead !== rev.head ? candHead : '0'.repeat(40);
+        const candTree = priorHead !== '0'.repeat(40) ? (git(cwd, ['rev-parse', '--verify', '--quiet', `${priorHead}^{tree}`])?.trim().toLowerCase() ?? '') : '';
+        const priorTree = candTree && candTree !== rev.tree ? candTree : '0'.repeat(40);
+        for (let i = 1; i <= missingRunPrior; i++) {
+          ledger.rounds.push({
+            id: `prior-pass:${run ?? 'stateless'}:${rev.head.slice(0, 12)}:${i}`,
+            round_kind: 'full', source: 'receipt', ...(run ? { run } : {}),
+            head: priorHead, tree: priorTree, base: opts.base,
+            started_at: now, completed_at: now, status: 'stopped', blocking_open: [], evidence_paths: [summary.file],
+          });
+        }
+      }
+    }
 
     if (gate.mode === 'retry-incomplete' && gate.supersedes) {
       const existing = ledger.rounds.find(r => r.id === gate.supersedes);
@@ -2014,7 +2024,7 @@ export function recordBranchReceiptRounds(
       if (!summary) return { ok: false as const, error: 'unable to resolve exact branch revision' };
       const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
       const head = opts.head.toLowerCase(), tree = opts.tree.toLowerCase(), now = new Date().toISOString();
-      const already = summary.records.length + (ledger.external_prior_rounds ?? 0);
+      const already = summary.records.length;
       if (already >= opts.passes) return { ok: true as const };
       for (let i = already + 1; i <= opts.passes; i++) {
         ledger.rounds.push({ id: `receipt:${opts.run ?? 'anon'}:${head.slice(0, 12)}:${i}`, round_kind: 'full', source: 'receipt', ...(opts.run ? { run: opts.run } : {}), head, tree, base: opts.base, started_at: now, completed_at: now, status: 'clean', blocking_open: [], evidence_paths: [summary.file] });
