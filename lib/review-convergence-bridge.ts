@@ -359,7 +359,6 @@ export function evaluateLiveConvergenceGate(
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
       && decision.dedup_summary.previous_deduped_open_count === 0
       && decision.dedup_summary.deduped_open_substantive_count > 0
-      && summary.unresolved_blockers.length > 0
       && (
         summary.revision.head === derived.input.current_head_sha
         || (Boolean(derived.input.current_tree_sha) && summary.revision.tree === derived.input.current_tree_sha)

@@ -1442,10 +1442,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     .filter(r => !r.voices_only && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
     .at(-1);
   const lastCompletedIdx = lastCompletedRound ? summary.records.indexOf(lastCompletedRound) : -1;
+  const cleanTail = lastCompletedIdx >= 0 ? summary.records.slice(lastCompletedIdx) : [];
   const lastRoundClean = Boolean(
     lastCompletedRound
     && lastCompletedIdx >= 0
-    && summary.records.slice(lastCompletedIdx).every(
+    && cleanTail.every(
       r => r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
     )
     && !summary.records.some(
@@ -1453,6 +1454,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         && (r.status !== 'clean' || r.unlocated_blocking || r.blocking_open.length > 0),
     ),
   );
+  const latestCleanTail = cleanTail.at(-1) ?? lastCompletedRound;
   const postConvergenceNewHead = Boolean(
     !opts.blockingOpen
     && !summary.evidence.valid
@@ -1463,12 +1465,15 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && fixRecords.length === summary.rounds
     && lastRoundClean
     && lastCompletedRound
+    && latestCleanTail
     && summary.unresolved_blockers.length === 0
     && !hasUnlocatedAtHead
     && cleanTree
     && lastCompletedRound.head !== rev.head
     && lastCompletedRound.tree !== rev.tree
-    && isAncestor(cwd, lastCompletedRound.head, rev.head),
+    && cleanTail.every(r => r.tree !== rev.tree)
+    && isAncestor(cwd, lastCompletedRound.head, rev.head)
+    && isAncestor(cwd, latestCleanTail.head, rev.head),
   );
 
   let convReason: string | undefined;
@@ -1476,7 +1481,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (
     !opts.postReview
     && !failedSameRev
-    && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen) || (opts.kind === 'render' && postConvergenceNewHead && !opts.blockingOpen))
+    && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen))
     && !opts.voicesOnly
   ) {
     const conv = evaluateLiveConvergenceGate(cwd, env, {

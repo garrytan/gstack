@@ -206,12 +206,14 @@ function mkConvergenceInput(
 }
 
 describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-HEAD fix-pass admission", () => {
-  test("admits render, plan, pass, and CLI dispatch when prior verified pass closed clean (blocking=0) and a new commit advances HEAD", () => {
+  test("admits plan, pass, and CLI dispatch (while refusing standalone render without manifest) when prior verified pass closed clean (blocking=0) and a new commit advances HEAD", () => {
     const { tmp, repo, env, commits } = initTestRepo();
     seedVerifiedCleanR3(repo, env, commits);
 
+    const standaloneRender = evaluateDispatchGate(repo, env, { kind: "render", role: "specialist", base: "main" });
+    expect(standaloneRender?.allowed).toBe(false);
+
     for (const opts of [
-      { kind: "render" as const, role: "red-team", base: "main" },
       { kind: "plan" as const, base: "main" },
       { kind: "pass" as const, base: "main" },
     ]) {
@@ -288,12 +290,12 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
 
     // 1. Missing authoritative review log must fail closed even when rounds ledger says clean
     fs.rmSync(initSum.review_log, { force: true });
-    const missingLogGate = evaluateDispatchGate(repo, env, { kind: "render", role: "red-team", base: "main" });
+    const missingLogGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
     expect(missingLogGate?.allowed).toBe(false);
     expect(missingLogGate?.mode).toBe("blocked");
     expect(missingLogGate?.reason).toContain("review_log_missing");
 
-    // 2. prevOpen > 0 (Pass 3 did not close cleanly) must fail closed on render
+    // 2. prevOpen > 0 (Pass 3 did not close cleanly) must fail closed on pass
     fs.writeFileSync(initSum.file, JSON.stringify({
       v: 1,
       branch: "feat/post-ci-fix",
@@ -311,7 +313,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     }));
     fs.writeFileSync(initSum.review_log, openRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 
-    const gate = evaluateDispatchGate(repo, env, { kind: "render", role: "red-team", base: "main" });
+    const gate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
     expect(gate).not.toBeNull();
     expect(gate!.allowed).toBe(false);
     expect(gate!.mode).toBe("blocked");
@@ -383,17 +385,17 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     const { t0, t1, t2 } = seedVerifiedCleanR3(repo, env, commits);
 
     // 1. Explicit fixed2 opt-out must still refuse
-    const fixed2Gate = evaluateDispatchGate(repo, { ...env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, { kind: "render", role: "red-team", base: "main" });
+    const fixed2Gate = evaluateDispatchGate(repo, { ...env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, { kind: "pass", base: "main" });
     expect(fixed2Gate?.allowed).toBe(false);
     expect(fixed2Gate?.reversibleOptOut).toBe(true);
 
     // 2. --blocking-open must still refuse
-    const blockingOpenGate = evaluateDispatchGate(repo, env, { kind: "render", role: "red-team", base: "main", blockingOpen: true });
+    const blockingOpenGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main", blockingOpen: true });
     expect(blockingOpenGate?.allowed).toBe(false);
 
     // 3. Unaccounted external prior round must still refuse
     seedVerifiedCleanR3(repo, env, commits, { external_prior_rounds: 1 });
-    const extGate = evaluateDispatchGate(repo, env, { kind: "render", role: "red-team", base: "main" });
+    const extGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
     expect(extGate?.allowed).toBe(false);
 
     // 4. Permanent stop lock must still refuse
@@ -404,14 +406,14 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         unresolved_blockers: [], evidence_paths: [], source: "stop",
       }],
     });
-    const stopLockGate = evaluateDispatchGate(repo, env, { kind: "render", role: "red-team", base: "main" });
+    const stopLockGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
     expect(stopLockGate?.allowed).toBe(false);
     expect(stopLockGate?.reason).toContain("stop_retroactive_unlock_forbidden");
 
     // 5. Dirty working tree must refuse
     seedVerifiedCleanR3(repo, env, commits);
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 999;\n");
-    const dirtyGate = evaluateDispatchGate(repo, env, { kind: "render", role: "red-team", base: "main" });
+    const dirtyGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
     expect(dirtyGate?.allowed).toBe(false);
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 5;\n");
 
@@ -637,30 +639,90 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(readBranchRoundSummary(fx.repo, fx.env, { base: "main" })?.evidence.valid).toBe(true);
       const roGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
       expect(roGate?.allowed).toBe(false);
+
+      // Empty commit (identical tree) right after clean trailing read_only round must also stay refused
+      fx.git(["commit", "--allow-empty", "-m", "noop after clean read-only"]);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
     }
 
-    // 5. advisory_only_no_extra_pass positive path + persisted max_rounds/prior_r171_stop_locked refusals + non-clean voices + non-ancestor HEAD + same-HEAD
+    // 4b. action: "auto-fixed" on same reviewed HEAD (summary.unresolved_blockers empty) stays refused until fix commit
     {
       const fx = initTestRepo();
-      const [c1, c2] = fx.commits;
+      const [u1, u2] = fx.commits;
+      fx.git(["checkout", "-B", "feat/auto-fixed-same-head", u2!.head]);
+      const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/auto-fixed-same-head", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: u1!.head, tree: u1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: u2!.head, tree: u2!.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      fs.writeFileSync(sum.review_log, [
+        mkVerifiedRow({ pass: 1, head: u1!.head, tree: u1!.tree, ts: t0, status: "clean", findings: [] }),
+        mkVerifiedRow({
+          pass: 2, head: u2!.head, tree: u2!.tree, ts: t1, status: "issues_found",
+          findings: [{ root_cause_id: "rc-af", fingerprint: "app.ts:1:logic", severity: "high", blocking: true, action: "auto-fixed", path: "app.ts", line: 1, summary: "Unverified in-pass fix" }],
+        }),
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const afGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(afGate?.allowed).toBe(false);
+      expect(afGate?.reason).toContain("must be fixed in a new commit");
+    }
+
+    // 4c. Tainted R1 (clean but scope_drift_detected or risk_escalation_detected) cannot waive churn/severity checks on R2 -> R3
+    for (const flag of ["scope_drift_detected", "risk_escalation_detected"] as const) {
+      const fx = initTestRepo();
+      const [d1, d2] = fx.commits;
       const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
       fs.mkdirSync(path.dirname(sum.file), { recursive: true });
       fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
       fs.writeFileSync(sum.file, JSON.stringify({
         v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
         rounds: [
-          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
-          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: d1!.head, tree: d1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: d2!.head, tree: d2!.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["app.ts:1:logic"], evidence_paths: [] },
         ],
         stops: [],
       }, null, 2));
       fs.writeFileSync(sum.review_log, [
+        mkVerifiedRow({ pass: 1, head: d1!.head, tree: d1!.tree, ts: t0, status: "clean", findings: [], [flag]: true }),
+        mkVerifiedRow({
+          pass: 2, head: d2!.head, tree: d2!.tree, ts: t1, status: "issues_found",
+          findings: [{ root_cause_id: "rc-d2", fingerprint: "app.ts:1:logic", severity: "high", blocking: true, action: "open", path: "app.ts", line: 1, summary: "New high blocker after tainted R1" }],
+        }),
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const taintedGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(taintedGate?.allowed, flag).toBe(false);
+    }
+
+    // 5. advisory_only_no_extra_pass positive path + persisted policy refusals + non-clean Step-11 voice + trailing read_only + empty/same/non-ancestor HEAD
+    {
+      const fx = initTestRepo();
+      const [c1, c2, c3] = fx.commits;
+      const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      const cleanR1R2Ledger = {
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      };
+      const advRows = [
         mkVerifiedRow({ pass: 1, head: c1!.head, tree: c1!.tree, ts: t0, status: "clean", findings: [] }),
         mkVerifiedRow({
           pass: 2, head: c2!.head, tree: c2!.tree, ts: t1, status: "clean",
           findings: [{ root_cause_id: "rc-nit", fingerprint: "app.ts:1:style", severity: "informational", classification: "cosmetic_advisory", blocking: false, action: "open", path: "app.ts", line: 1, summary: "Naming nit" }],
         }),
-      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      ];
+      fs.writeFileSync(sum.file, JSON.stringify(cleanR1R2Ledger, null, 2));
+      fs.writeFileSync(sum.review_log, advRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
       const advGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
       expect(advGate?.allowed).toBe(true);
       expect(advGate?.convergenceDecision?.decision).toBe("advisory_only_no_extra_pass");
@@ -671,34 +733,77 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 2, pilot_enabled: true, review_cap_mode: "convergence" } }));
       expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
 
+      fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { pilot_enabled: true, review_cap_mode: "fixed2" } }));
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+
+      fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { pilot_enabled: false, review_cap_mode: "convergence" } }));
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+
       fs.writeFileSync(stateFile, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }));
       const lockedGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
       expect(lockedGate?.allowed).toBe(false);
       expect(lockedGate?.reason).toContain("stop_retroactive_unlock_forbidden");
       fs.rmSync(stateFile, { force: true });
 
-      // Non-clean voices_only record on c2 refuses
-      fs.writeFileSync(sum.file, JSON.stringify({
-        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
-        rounds: [
-          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
-          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
-          { id: "r2-v", pass_id: "p2-v", round_kind: "full", source: "dispatch", voices_only: true, head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["app.ts:1:voice"], evidence_paths: [] },
-        ],
-        stops: [],
-      }, null, 2));
-      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+      // Non-clean Step-11 adversarial-review voice row on c2:
+      // (a) when r1 and r2 both have an open Step-11 adversarial-review blocker (1 -> 1 flat matched voice), postConvergenceNewHead cannot bypass it on c3
+      fs.writeFileSync(sum.review_log, [
+        advRows[0]!,
+        {
+          ...mkVerifiedRow({
+            pass: 1, head: c1!.head, tree: c1!.tree, ts: t0, status: "issues_found",
+            findings: [{ root_cause_id: "rc-voice-r1", fingerprint: "app.ts:2:voice", severity: "high", blocking: true, action: "open", path: "app.ts", line: 2, summary: "R1 voice blocker" }],
+          }),
+          skill: "adversarial-review",
+        },
+        advRows[1]!,
+        {
+          ...mkVerifiedRow({
+            pass: 2, head: c2!.head, tree: c2!.tree, ts: t2, status: "issues_found",
+            findings: [{ root_cause_id: "rc-voice-r2", fingerprint: "app.ts:1:voice", severity: "high", blocking: true, action: "open", path: "app.ts", line: 1, summary: "R2 voice blocker" }],
+          }),
+          skill: "adversarial-review",
+        },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const voiceFlatBlocked = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(voiceFlatBlocked?.allowed).toBe(false);
+      expect(voiceFlatBlocked?.reason).not.toContain("missing_authoritative_review_log_row");
 
-      // Same-HEAD check on c2 refuses through evaluateDispatchGate
-      fs.writeFileSync(sum.file, JSON.stringify({
-        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
-        rounds: [
-          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
-          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
-        ],
-        stops: [],
-      }, null, 2));
+      // (b) when r1 was clean (0 -> 1 voice blocker on c2) and HEAD is still c2, sameUnfixedReviewedHead blocks re-dispatch
+      fs.writeFileSync(sum.review_log, [
+        ...advRows,
+        {
+          ...mkVerifiedRow({
+            pass: 2, head: c2!.head, tree: c2!.tree, ts: t2, status: "issues_found",
+            findings: [{ root_cause_id: "rc-voice", fingerprint: "app.ts:1:voice", severity: "high", blocking: true, action: "open", path: "app.ts", line: 1, summary: "Voice blocker" }],
+          }),
+          skill: "adversarial-review",
+        },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
       fx.git(["checkout", "-B", "feat/post-ci-fix", c2!.head]);
+      const voiceSameHeadBlocked = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(voiceSameHeadBlocked?.allowed).toBe(false);
+      expect(voiceSameHeadBlocked?.reason).toContain("must be fixed in a new commit");
+      fx.git(["checkout", "-B", "feat/post-ci-fix", c3!.head]);
+      fs.writeFileSync(sum.review_log, advRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+      // Trailing non-clean or in_progress read_only record on c3 refuses
+      for (const roStatus of ["in_progress", "issues_found"] as const) {
+        fs.writeFileSync(sum.file, JSON.stringify({
+          ...cleanR1R2Ledger,
+          rounds: [
+            ...cleanR1R2Ledger.rounds,
+            { id: "r3-ro", pass_id: "p3-ro", round_kind: "full", source: "dispatch", read_only: true, head: c3!.head, tree: c3!.tree, started_at: t2, status: roStatus, blocking_open: roStatus === "issues_found" ? ["app.ts:1:ro"] : [], evidence_paths: [] },
+          ],
+        }, null, 2));
+        expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed, roStatus).toBe(false);
+      }
+      fs.writeFileSync(sum.file, JSON.stringify(cleanR1R2Ledger, null, 2));
+
+      // Same-HEAD check and empty-commit unchanged-tree check after clean c2 both refuse through evaluateDispatchGate
+      fx.git(["checkout", "-B", "feat/post-ci-fix", c2!.head]);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+      fx.git(["commit", "--allow-empty", "-m", "noop empty after clean r2"]);
       expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
 
       // Non-ancestor HEAD (rewritten branch diverging from c1, not descendant of c2) refuses

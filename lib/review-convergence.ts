@@ -560,7 +560,15 @@ function evaluateRoundTwoPlus(
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
   const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
   const prevConvergedNewHead = prevOpen === 0
-    && Boolean(prevRound && nonEmpty(prevRound.evaluated_head_sha) && nonEmpty(currentRound.evaluated_head_sha) && prevRound.evaluated_head_sha !== currentRound.evaluated_head_sha && (!bothTrees || prevRound.evaluated_tree_sha !== currentRound.evaluated_tree_sha));
+    && Boolean(
+      prevRound
+      && prevRound.scope_drift_detected !== true
+      && prevRound.risk_escalation_detected !== true
+      && nonEmpty(prevRound.evaluated_head_sha)
+      && nonEmpty(currentRound.evaluated_head_sha)
+      && prevRound.evaluated_head_sha !== currentRound.evaluated_head_sha
+      && (!bothTrees || prevRound.evaluated_tree_sha !== currentRound.evaluated_tree_sha),
+    );
   const convFail: string[] = [];
   if (!prevConvergedNewHead && !gates.closures_gt_new_substantive) convFail.push("closures_not_greater_than_new");
   if (!prevConvergedNewHead && !gates.falling_severity) convFail.push("severity_not_falling");
