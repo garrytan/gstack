@@ -220,6 +220,15 @@ const GRANT_STOP_SCOPE = /^review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-
 const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-check stop=)([\w.:-]{1,120}) findings=[^\s|]+ \| (?:[^|\\]|\\.)* \|$/d;
 
 /**
+ * A relayed approval's source as the docs ask it recorded: the channel, then the relay's numeric chat
+ * and message ids (`telegram:1234567890:42`). Chat and message ids are bare digit runs, which
+ * pii.phone.e164 reads as a phone number (#5523), like the run ids of #5233/#4861/#4541. A phone
+ * finding that starts inside the id part of a source of that exact shape is skipped; the channel
+ * name, and any other value of the field, are scanned as usual.
+ */
+const RELAY_SOURCE = /^([a-z][a-z0-9._-]*):(\d{1,20}):(\d{1,20})$/;
+
+/**
  * Validate and secret-scan one row; the error names the field and rule, never the text. `runId` (import only) is a
  * minted autoplan run id and the offset where the importer placed it in each field: pii.phone.e164 and pii.cc read its
  * stamp, alone or with the thread-code digits of the directory name before it, as a phone or card number (GST-2047), so
@@ -245,7 +254,10 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     const stop = k === 'scope' ? GRANT_STOP_SCOPE.exec(v) : null;
     const stopAt = stop ? v.indexOf(' stop=') + ' stop='.length : -1;
     const inStopRun = (f: Finding) => !!stop && f.id === 'pii.phone.e164' && f.line === 1 && f.col - 1 >= stopAt && f.col - 1 < stopAt + stop[1]!.length;
-    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f));
+    const relay = k === 'source' ? RELAY_SOURCE.exec(v) : null;
+    const relayIdsAt = relay ? relay[1]!.length + 1 : -1;
+    const inRelayIds = (f: Finding) => !!relay && f.id === 'pii.phone.e164' && f.line === 1 && f.col - 1 >= relayIdsAt && f.col - 1 < v.length;
+    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f) && !inRelayIds(f));
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const id = 'a-' + createHash('sha256').update([fields.source, date, fields.ask, fields.words, fields.by].join('\u0000')).digest('hex').slice(0, 12);

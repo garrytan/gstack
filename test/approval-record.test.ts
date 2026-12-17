@@ -88,6 +88,17 @@ describe('gstack-approvals add and render', () => {
     expect(control.err).toContain('pii.phone.e164');
   });
 
+  test('a relayed source of channel:chat:message records its numeric ids, and a phone number in the field is still refused (#5523)', () => {
+    const cwd = repo(); const state = tmp('appr-state-');
+    const r = bin(['add', '--outcome', 'standing', '--by', 'owner', '--source', 'telegram:1234567890:42', '--ask', 'x', '--words', 'y', '--scope', 'z'], { cwd, env: { GSTACK_STATE_ROOT: state } });
+    expect(r.status, r.err).toBe(0);
+    const file = /^APPROVAL_RECORDED: a-[0-9a-f]{12} (.*\.jsonl)$/m.exec(r.out)![1]!;
+    expect(fs.readFileSync(file, 'utf8')).toContain('telegram:1234567890:42');
+    const control = bin(['add', '--outcome', 'standing', '--by', 'owner', '--source', 'call +14155552671 now', '--ask', 'x', '--words', 'y', '--scope', 'z'], { cwd, env: { GSTACK_STATE_ROOT: state } });
+    expect(control.status, control.err).toBe(3);
+    expect(control.err).toContain('field source: pii.phone.e164');
+  });
+
 
   test('missing fields, bad outcomes and impossible dates are usage errors', () => {
     const cwd = repo(); const state = tmp('appr-state-');
