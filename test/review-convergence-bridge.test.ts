@@ -653,9 +653,8 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(mfMid.readers.find(r => r.stage === 'specialists')!.state).toBe('created');
     }
 
-    // Outage clears: original pass resumes cleanly and finishes without recreating readers
+    // Outage clears: original pass resumes cleanly and finishes without recreating specialist reader
     shouldHang = false;
-    const createsBeforeResume = h.creates.length;
     const resResume = await runPass(h, {
       base: 'main',
       out,
@@ -664,7 +663,95 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     });
     expect(resResume).toContain('NEXT: judge');
     expect(h.stops).toEqual([]);
-    expect(h.creates.length).toBeGreaterThanOrEqual(createsBeforeResume);
+    expect(h.creates.filter(c => c.title.includes('specialist-batched')).length).toBe(1);
+  }, 180_000);
+
+  test('Pass 3+ fails closed when tools.thread.get throws or omits cost.dollars, while preserving running poll readers and caller env overrides', async () => {
+    // 1. Fresh Pass 3+ entry with throwing thread.get or missing cost.dollars dispatches zero subagents
+    for (const [label, getter] of [
+      ['throws', async () => { throw new Error('thread billing API outage'); }],
+      ['missing-dollars', async () => ({ cost: { tokens: 250_000, charged_dollars: '$3.83' } })],
+      ['unparseable-dollars', async () => ({ cost: { tokens: 250_000, dollars: 'N/A', charged_dollars: '$3.83' } })],
+    ] as const) {
+      const fx = setupConvergingBranch('feat/cost-unavailable-' + label);
+      const h = host(fx.repoDir, fx.env);
+      h.tools.thread.get = getter as never;
+      const res = await runPass(h, {
+        base: 'main',
+        out: path.join(fx.root, 'out-p3'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res, label).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(res, label).toContain('PR_ROUND_CAP:');
+      expect(h.creates, label).toHaveLength(0);
+    }
+
+    // 2. Mid-pass stage fails closed before red-team if thread.get fails after specialists settle
+    {
+      const fx = setupConvergingBranch('feat/cost-unavailable-stage');
+      const h = host(fx.repoDir, fx.env);
+      let calls = 0;
+      h.tools.thread.get = async () => {
+        calls++;
+        if (calls === 1) return { cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } } as never;
+        throw new Error('mid-pass billing API outage');
+      };
+      const res = await runPass(h, {
+        base: 'main',
+        out: path.join(fx.root, 'out-p3'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+    }
+
+    // 3. Poll-resume transient thread.get outage leaves active subagent running instead of killing it
+    {
+      const fx = setupConvergingBranch('feat/cost-unavailable-poll');
+      const h = host(fx.repoDir, fx.env, { hang: () => true });
+      let failGet = false;
+      h.tools.thread.get = async () => {
+        if (failGet) throw new Error('transient billing outage');
+        return { cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } } as never;
+      };
+      const out = path.join(fx.root, 'out-p3');
+      const res1 = await runPass(h, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        budgetMs: 1,
+        tickMs: 1,
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res1).toContain('NEXT: poll');
+      failGet = true;
+      const res2 = await runPass(h, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(res2).toContain('existing active subagent(s) 1 left running');
+      expect(h.stops).toEqual([]);
+    }
+
+    // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
+    {
+      const fx = setupConvergingBranch('feat/cost-unavailable-override');
+      const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
+      h.tools.thread.get = async () => { throw new Error('thread billing API outage'); };
+      const res = await runPass(h, {
+        base: 'main',
+        out: path.join(fx.root, 'out-p3'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res).toContain('NEXT: judge');
+      expect(res).not.toContain('STOP:');
+    }
   }, 180_000);
 
   test('Ambiguous intent titles on PR_ROUND_CAP leave unrelated subagents untouched and report unresolved intents', async () => {
@@ -712,6 +799,29 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
     expect(specAfter.state).toBe('intent');
     expect(specAfter.path).toBeUndefined();
+
+    // Intent reader whose sole title match has a path already recorded on another manifest reader also stays unresolved
+    const mfOwned = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+    const red = mfOwned.readers.find(r => r.stage === 'red-team')!;
+    const specOwned = mfOwned.readers.find(r => r.stage === 'specialists')!;
+    specOwned.state = 'collected';
+    specOwned.path = '2';
+    red.state = 'intent';
+    red.title = 'ship p3 red-team-owned-path';
+    delete red.path;
+    fs.writeFileSync(mfPath, JSON.stringify(mfOwned));
+    const hOwned = host(fx.repoDir, fx.env, { hang: () => true });
+    hOwned.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$155.00', charged_dollars: '$3.83' } }) as never;
+    hOwned.tools.subagent.list = async () => ({ tasks: [{ path: '2', title: 'ship p3 red-team-owned-path', status: 'working' }], total: 1 }) as never;
+    const resOwned = await runPass(hOwned, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(resOwned).toContain('STOP: PR_ROUND_CAP:');
+    expect(resOwned).toContain('unresolved intent reader(s) ' + String(red.reader));
+    expect(hOwned.stops).toEqual([]);
   }, 180_000);
 
   test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at $155', async () => {

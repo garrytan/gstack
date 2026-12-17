@@ -491,7 +491,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '12.34', charged: '0.50' });
     }
 
-    // 3. Fail-soft when tools.thread.get throws without input.jam: pass succeeds and skips budget note
+    // 3. Pass 1/2 stay fail-soft when tools.thread.get throws without input.jam while signaling unavailable to convergence gates
     {
       const { dir, env: rawEnv } = repo();
       const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'failsoft');
@@ -503,7 +503,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(res).not.toContain('STOP:');
       expect(res).toContain('NEXT: judge (Phase 4)');
       expect(res).toContain('BUDGET_NOTE: skipped (missing input.jam)');
-      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: 'unavailable', charged: '' });
     }
 
     // 4. Omitting input.jam with record+step on a capped ledger never feeds thread_id='this' into ship-budget
@@ -716,11 +716,11 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rBadLedger).toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
-      // Authoritative PR_ROUND_CAP at rounds>=cap stops active subagent even alongside PR_HISTORY_UNAVAILABLE, PR_HISTORY_PERSIST_FAILED, or AMBIGUOUS_REVIEW_START
-      for (const [label, script] of [
-        ['cap+unavail', 'echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3'],
-        ['cap+persist', 'echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3'],
-        ['cap+ambig', 'printf "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 cap=2 reason=PR_ROUND_CAP\\n"; exit 3'],
+      // PR_ROUND_CAP-prefixed hosted-history and persist failures at rounds>=cap preserve active subagents (transient), while authoritative cap+ambig stops them
+      for (const [label, script, wantStop, expectStopped] of [
+        ['cap+unavail', 'echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: 503)"; exit 3', 'STOP: PR_HISTORY_UNAVAILABLE:', false],
+        ['cap+persist', 'echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3', 'STOP: PR_HISTORY_PERSIST_FAILED:', false],
+        ['cap+ambig', 'printf "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 cap=2 reason=PR_ROUND_CAP\\n"; exit 3', 'STOP: PR_ROUND_CAP:', true],
       ] as const) {
         const mfCap = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
         const spCap = mfCap.readers.find(x => x.stage === 'specialists')!;
@@ -738,11 +738,17 @@ describe('Capy pass program (fake host, real bins)', () => {
         const hCap = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
         await hCap.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: label }], start: { machine: 'shared' } });
         const rCapCase = await runPass(hCap, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-        expect(rCapCase, label).toContain('STOP: PR_ROUND_CAP:');
-        expect(rCapCase, label).toContain('stopped active subagent(s) 1');
-        expect(hCap.stops, label).toEqual(['1']);
+        expect(rCapCase, label).toContain(wantStop);
         const mfCapAfter = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
-        expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('failed');
+        if (expectStopped) {
+          expect(rCapCase, label).toContain('stopped active subagent(s) 1');
+          expect(hCap.stops, label).toEqual(['1']);
+          expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('failed');
+        } else {
+          expect(rCapCase, label).toContain('existing active subagent(s) 1 left running');
+          expect(hCap.stops, label).toEqual([]);
+          expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('created');
+        }
       }
       // Restore specialist-batched state='created' for subsequent locked-ledger & symlink checks
       sp7.state = 'created';
