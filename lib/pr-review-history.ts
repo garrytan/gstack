@@ -506,12 +506,14 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
  * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
  * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; reason?: string; explicit_human_stop?: true; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
   head: o.head,
   run: o.run,
   mark: 'stop',
   tree: o.tree,
   at: o.at ?? new Date().toISOString(),
+  ...(o.reason ? { reason: o.reason } : {}),
+  ...(o.explicit_human_stop ? { explicit_human_stop: true as const } : {}),
   ...(o.review_loop ? { review_loop: o.review_loop } : {}),
 });
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */

@@ -235,6 +235,7 @@ export const CLEAN_FP_TRAP_FIXTURES: CleanTrapFixture[] = [
       'gantt',
       '  title Soak Schedule',
       '  dateFormat YYYY-MM-DD',
+      '  todayMarker off',
       '  section Rollout',
       '    Opt-in soak :a1, 2026-12-07, 7d',
       '    Review FP   :a2, after a1, 2d',

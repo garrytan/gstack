@@ -13,10 +13,11 @@ need a team, service, or ship policy file.
 
 ```text
 /merge-queue
-/merge-queue --repo example/app --base main --handoff label:finished
+/merge-queue --repo example/app --base main --handoff notes
+/merge-queue --first-party --author octocat
 /merge-queue drain --dry-run
 /merge-queue drain --dry-run --depth-two
-/merge-queue retro --since 2026-05-01 --until 2026-06-01 --handoff label:finished
+/merge-queue retro --since 2026-05-01 --until 2026-06-01 --handoff notes
 ```
 
 For example, seven clean changes can still mean **Land now: 0**. Six are
@@ -26,7 +27,12 @@ reviewer to check the new revision.
 ## Reading the result
 
 The default is `origin` and its default branch. The report includes the actor,
-destination, base commit, time, and coverage. `--json` returns schema version 1.
+permission authority (`verified`, `insufficient`, or `unknown`; unknown never
+grants eligibility), destination, base commit, time, separate inventory
+completeness (`coverage`) and recommendation confidence (`confidence`),
+elapsed time, and GitHub API call metrics. Optional `--first-party` and
+`--author <login>` narrow inventory views while preserving the full target
+denominator in `coverage.targetTotal`. `--json` returns schema version 1.
 The CLI lists every target PR once, plus same-repository stack children as
 context only. It orders actionable roots by descendants unblocked, then oldest
 known handoff, then PR number. The first assignee is the contact, then a supplied
@@ -61,10 +67,19 @@ serial landing plan with each eligible PR's pinned head and named landing route:
    from the base policy: direct uses
    `gstack-ship-queue land --pr N --pin HEAD`, a remote-verified train slot uses
    `gstack-ship-queue train land --train NONCE --pr N`, and a single stamp uses
-   `gstack-ship-queue land --pr N`. Requires a local checkout whose
-   `origin/<base>` and fetched `refs/notes/gstack-trains` match `origin`, a
-   pushed READY note matching the head (and base pin for stamp routes), and
-   remote-verified train records. Never falls back when the route is blocked.
+   `gstack-ship-queue land --pr N`. Verifies pushed `refs/notes/gstack-trains`
+   READY notes (from synced local notes or directly over GitHub GraphQL) against
+   the exact repository, base, and PR head without requiring local READY files
+   or locally fetched PR head commits, while still checking active queue freezes
+   across all repository key forms, validating receipt owner exceptions, rejecting
+   stale, mismatched, or missing notes, and checking the newest run per check name
+   and workflow/provider alongside batched `Commit.checkSuites` (blocking 0-job
+   failed workflow runs and failing closed to full head CI checks on truncated,
+   rerun, or anomalous suites, while isolating unreadable head commits as
+   `unknown` / `head_commit_missing`). If the destination branch moves mid-scan,
+   eligible rows are downgraded to `unknown` (`base_changed`) instead of returning
+   stale commands.
+   Never falls back when the route is blocked.
 2. **GitHub merge queue.** When the target branch enforces a GitHub merge queue
    with verifiable required checks and no configured lander overrides it, the
    named route is `gh pr merge N --repo owner/name --match-head-commit HEAD`.
@@ -82,8 +97,13 @@ explicit approval through its named landing route.
 ## Where finished work waited
 
 `retro` prints UTC bounds for a half-open window. A date alone means UTC
-midnight. The first designated label addition or supplied handoff starts the
-clock, even on a draft. Without `--handoff`, starts are unknown. A verified
+midnight. The first designated label addition, pushed `refs/notes/gstack-trains` READY
+note (`--handoff notes`), or supplied handoff starts the clock, even on a draft.
+Without `--handoff`, starts stay `unknown` (`0/M` measured). `retro`
+always reports explicit start-time coverage (`N/M`), usable timing coverage
+percentage, and `handoffExtraction` provenance (separating genuinely
+unavailable historical starts from extraction scope), and never invents wait
+times from PR creation time when starts are missing. A verified
 landing needs the merge commit in the target's history. A deployment or queue
 entry isn't a landing. Review opening backlog, arrivals, reopens, verified
 landings, withdrawals, and survivors together. Median averages the middle pair;

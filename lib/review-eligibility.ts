@@ -3,12 +3,14 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
+import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
-import { fingerprintAliases, ruledNotes } from './ruled-notes';
+import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
+import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
 
@@ -419,29 +421,130 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
   }
 }
 
-function unruledOpenCount(root: string, openList: unknown[]): number {
-  const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ names: [o] }]
+const TARGETED_DESC = '(?:[a-z0-9_-]+(?:,[a-z0-9_-]+)*|docs-claim\\([a-z0-9_-]+(?:,[a-z0-9_-]+)*\\))';
+const TARGETED_ONLY_CAP_HINT = new RegExp(`^branch \\S+ (?:ruled edits since [0-9a-f]+ touch targeted class\\(es\\) \\(${TARGETED_DESC}\\), requiring a passing non-round targeted review|carries targeted class\\(es\\) \\(${TARGETED_DESC}\\) requiring a passing review_targeted record) on [0-9a-f]+ before shipping$`);
+
+function readReviewRows(root: string, base?: string): Row[] {
+  const read = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-read'), base ? ['--base', base] : [], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (read.status !== 0) return [];
+  return (read.stdout ?? '').split(/\r?\n---CONFIG---/)[0]!.split('\n').flatMap(line => {
+    if (!line.trim() || line === 'NO_REVIEWS') return [];
+    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' ? [parsed as Row] : []; } catch { return []; }
+  });
+}
+
+function normalizeBaseName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-') || /[\s\x00-\x1f\x7f~^:?*\[\\]/.test(trimmed)) return undefined;
+  const stripped = trimmed.startsWith('origin/') ? trimmed.slice('origin/'.length) : trimmed;
+  if (!stripped || stripped === 'HEAD' || stripped.startsWith('-') || stripped.startsWith('/') || stripped.endsWith('/') ||
+      stripped.startsWith('refs/') || stripped.includes('..') || stripped.includes('//') ||
+      stripped.includes('@{') || stripped.endsWith('.') || stripped.endsWith('.lock') ||
+      stripped.split('/').some(seg => !seg || seg.startsWith('.') || seg.endsWith('.lock'))) {
+    return undefined;
+  }
+  return stripped;
+}
+
+function isValidBaseName(root: string, name: string): boolean {
+  return spawnSync('git', ['check-ref-format', `refs/heads/${name}`], { cwd: root, timeout: 10_000 }).status === 0;
+}
+
+function resolveValidatedBase(root: string | undefined, raw: unknown): string | undefined {
+  const name = normalizeBaseName(raw);
+  if (!name) return undefined;
+  return root && !isValidBaseName(root, name) ? undefined : name;
+}
+
+function resolveDefaultBase(root: string): string {
+  const raw = defaultBaseBranch(root).branch;
+  return resolveValidatedBase(root, raw) ?? 'main';
+}
+
+function parseBaseArgs(args: readonly string[], root?: string): { base?: string; invalid?: string; rest: string[] } {
+  const rest: string[] = [];
+  let base: string | undefined;
+  let invalid: string | undefined;
+  let hardInvalid: string | undefined;
+  const recordBase = (raw: string) => {
+    const v = resolveValidatedBase(root, raw);
+    if (v) {
+      base = v;
+      invalid = undefined;
+    } else {
+      base = undefined;
+      invalid = raw;
+      if (raw.trim().length > 0) hardInvalid = raw;
+    }
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--base') {
+      if (i + 1 >= args.length) {
+        base = undefined;
+        invalid = '';
+      } else {
+        recordBase(args[++i]!);
+      }
+    } else if (a.startsWith('--base=')) {
+      recordBase(a.slice('--base='.length));
+    } else {
+      rest.push(a);
+    }
+  }
+  return { base: hardInvalid !== undefined ? undefined : base, invalid: hardInvalid ?? invalid, rest };
+}
+
+function unruledOpenCount(root: string, openList: unknown[], base = 'main'): number {
+  const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ raw: o as OpenBlocker, id: o, names: [o] }]
     : o && typeof o === 'object' && typeof (o as any).id === 'string'
-      ? [{ names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
+      ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
   if (!open.length) return 0;
   let ruled: ReturnType<typeof ruledNotes> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
     if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows);
   } catch { /* fail closed: treat rulings as empty */ }
-  const live = ruled.filter(n => n.head && spawnSync('git', ['merge-base', '--is-ancestor', n.head, 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0);
-  return open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias)))).length;
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
+  const baseName = resolveValidatedBase(root, base);
+  const rows = baseName ? readReviewRows(root, baseName) : [];
+  const shifted = rows.length && ruled.length ? shiftedRulings(root, openList, rows, ruled, onHead) : [];
+  const live = [...ruled, ...shifted].filter(n => onHead(n.head));
+  const remaining = open.filter(o => !live.some(n => fingerprintAliases(n.finding).some(alias => o.names.includes(alias))));
+  if (!remaining.length || !rows.length || !baseName || !/^[0-9a-f]{40}$/i.test(head)) return remaining.length;
+  const baseRef = git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${baseName}^{commit}`]) ? `origin/${baseName}` : baseName;
+  const blockers = remaining.map(o => o.raw).filter((b): b is OpenBlocker => typeof b === 'string' || (typeof b.id === 'string' && typeof b.fingerprint === 'string'));
+  const byTrailer = clearByTrailer(root, { head, baseRef, rows, open: blockers });
+  const trailerIds = new Set(byTrailer.map(t => t.id));
+  const byReview = clearByReview(root, { head, baseRef, rows, open: blockers.filter(b => !trailerIds.has(typeof b === 'string' ? b : b.id)) });
+  const clearedIds = new Set([...trailerIds, ...byReview.map(t => t.id)]);
+  return remaining.filter(o => !clearedIds.has(o.id)).length;
 }
 
 export function checkReviewSummary(root: string, args: string[], expected?: Row): string | undefined {
-  const result = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-scope'), ['summary', '--json', ...args], {
+  const parsed = parseBaseArgs(args, root);
+  if (parsed.invalid !== undefined) return `${ambiguous}: invalid --base ${JSON.stringify(parsed.invalid)}`;
+  const scopeArgs = parsed.base ? [...parsed.rest, '--base', parsed.base] : [...parsed.rest];
+  const result = runScriptSync(path.join(import.meta.dir, '../bin/gstack-review-scope'), ['summary', '--json', ...scopeArgs], {
     cwd: root, encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024,
   });
   if (result.status !== 0) return result.stderr?.trim() || missing;
   const actual = JSON.parse(result.stdout);
   if (expected && JSON.stringify(actual) !== JSON.stringify(expected)) return `${ambiguous}: summary does not match the original run`;
+  if (!expected) {
+    const capStopLine = (result.stderr ?? '').split('\n').find(l => l.startsWith('REVIEW_CAP_STOP:'));
+    const capStopReason = capStopLine ? capStopLine.slice('REVIEW_CAP_STOP:'.length).trim() : '';
+    if (capStopLine !== undefined && !TARGETED_ONLY_CAP_HINT.test(capStopReason)) {
+      return `${omitted}: ${capStopReason || 'unresolved cap stop'}`;
+    }
+  }
   if (!expected && actual.open?.length) {
-    const open = unruledOpenCount(root, actual.open);
+    const resolvedBase = parsed.base ?? resolveDefaultBase(root);
+    const open = unruledOpenCount(root, actual.open, resolvedBase);
     if (open) return `${omitted}: ${open} open blockers`;
   }
 }
@@ -486,6 +589,7 @@ function hasShipRowsSince(root: string, since: string): boolean {
 interface FinishReviewContext {
   run?: string;
   since: string;
+  base?: string;
   reviewed_tree?: string;
   head: string;
   head_tree: string;
@@ -518,10 +622,13 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
   if (!file || !since || !head || !headTree) return;
+  const parsedBase = parseBaseArgs(argv, root);
+  const baseArg = parsedBase.invalid === undefined ? parsedBase.base : undefined;
   const reviewedTree = flag('--reviewed-tree');
   const ctx: FinishReviewContext = {
     ...(run ? { run: path.basename(path.resolve(run)) } : active ? { run: active.run } : {}),
     since,
+    ...(baseArg ? { base: baseArg } : {}),
     ...(reviewedTree && /^[0-9a-f]{40,64}$/.test(reviewedTree) ? { reviewed_tree: reviewedTree } : {}),
     head,
     head_tree: headTree,
@@ -535,6 +642,8 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
 export function releaseReviewProblem(root: string, argv: readonly string[], allowReviewedTree = false): string | undefined {
   const flag = (key: string) => argv.includes(key) ? argv[argv.lastIndexOf(key) + 1] : undefined;
   if (!allowReviewedTree && argv.includes('--reviewed-tree')) return `${ambiguous}: --reviewed-tree is only valid on finish`;
+  const parsedBase = parseBaseArgs(argv, root);
+  if (parsedBase.invalid !== undefined) return `${ambiguous}: invalid --base ${JSON.stringify(parsedBase.invalid)}`;
   const explicit = argv.includes('--review-run') || argv.includes('--review-since') || argv.includes('--legacy-unique-proof');
   const record = readRunRecord(root);
   const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
@@ -549,7 +658,6 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
   const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
   const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);
-  const base = flag('--base') ?? 'main';
   const opts = [
     ...(argv.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : []),
     ...(reviewedTree ? ['--reviewed-tree', reviewedTree] : []),
@@ -558,5 +666,7 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
     if (!active || !hasShipRowsSince(root, active.started_at)) return;
   }
   if (!since || (active && runName && runName !== active.run)) return ambiguous;
+  const savedBase = savedMatchesHead ? resolveValidatedBase(root, saved?.base) : undefined;
+  const base = parsedBase.base ?? savedBase ?? resolveDefaultBase(root);
   return checkReviewSummary(root, ['--base', base, '--since', since, ...(run ? ['--run', run] : ['--no-ledger']), ...opts]);
 }

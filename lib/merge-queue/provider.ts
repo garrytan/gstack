@@ -2,27 +2,34 @@ import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { BIN_DIR, runScriptSync } from '../script-invocation';
 import { spawnSync } from '../spawn-sync';
-import { MIN_GH_VERSION, runCiGate, type GhRunner } from '../ci-gate';
+import { MIN_GH_VERSION, type GhRunner } from '../ci-gate';
 import { finish, isUnavailable, SHIP_POLICY_PATH } from '../ship-policy';
 import { loadPolicyAt } from '../ship-policy-at';
+import { CHECK_SUITES_SELECTION, type CheckSuitesConnection } from './check-suites';
+import {
+  classifyCollaboratorPermission, classifyRestPermissions, Failure, graphArgs,
+  isAllFalseRestPermissions, isAuthFailure, isQueryComplexityFailure, isRateLimitedBody, isRateLimitFailure,
+  mapConcurrent, requireData, runConcurrentPair, runGateWithAudit, type AuditedGateResult, type Authority,
+} from './provider-helpers';
+export type { AuditedGateResult };
+export { Failure, graphArgs, isAuthFailure, isRateLimitedBody, isRateLimitFailure, mapConcurrent, requireData, runConcurrentPair, type Authority };
 
 export const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 export const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-export class Failure extends Error {
-  constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
-    super(message);
-  }
-}
-export function requireData(test: unknown, message = 'Incomplete provider response; refresh the inventory.'): asserts test {
-  if (!test) throw new Failure('MQ_INCOMPLETE', message);
+const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' });
+export function gitRaw(...args: string[]) {
+  const r = spawnSync('git', args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error?.message };
 }
 export function git(...args: string[]) {
-  const r = spawnSync('git', args, {
-    encoding: 'utf8',
-    timeout: 30_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
-  });
+  const r = gitRaw(...args);
   return r.status === 0 ? r.stdout.trim() : null;
+}
+export function gitInputBytes(args: string[], input: string) {
+  const r = spawnSync('git', args, { input, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+  const stdout = Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout ?? '');
+  const stderr = Buffer.isBuffer(r.stderr) ? r.stderr.toString('utf8') : String(r.stderr ?? '');
+  return { status: r.status, stdout, stderr, error: r.error?.message };
 }
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com', 'ssh.github.com', 'git.capy.ai']);
 export function slug(remote: string | null) {
@@ -31,11 +38,31 @@ export function slug(remote: string | null) {
     throw new Failure('MQ_HOST_UNSUPPORTED', 'GitHub.com only. Use provider rules and local evidence to plan by hand; no writes.');
   return match[2].toLowerCase();
 }
+const ghEnv = () => ({ ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' });
 export const runGh: GhRunner = args => {
-  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } });
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024, env: ghEnv() });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error?.message };
 };
+async function runGhAsync(args: string[], signal?: AbortSignal) {
+  if (signal?.aborted) return { status: null, stdout: '', stderr: '', error: 'aborted' };
+  let proc: ReturnType<typeof Bun.spawn> | undefined;
+  const onAbort = () => { try { proc?.kill(); } catch {} };
+  try {
+    proc = Bun.spawn(['gh', ...args], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000, env: ghEnv() });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const [stdout, stderr, status] = await Promise.all([
+      proc.stdout && typeof proc.stdout !== 'number' ? new Response(proc.stdout).text() : Promise.resolve(''),
+      proc.stderr && typeof proc.stderr !== 'number' ? new Response(proc.stderr).text() : Promise.resolve(''),
+      proc.exited,
+    ]);
+    return { status, stdout, stderr, error: signal?.aborted ? 'aborted' : undefined as string | undefined };
+  } catch (err) {
+    return { status: null, stdout: '', stderr: '', error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 
 type Page<T> = { totalCount: number; nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null }; stop?: boolean };
 export function pages<T>(read: (after: string | null) => Page<T>, output: T[] = [], remaining = false) {
@@ -99,6 +126,26 @@ export interface Pull {
 export interface Check {
   id: string; name: string; isRequired: boolean; status?: string; conclusion?: string; state?: string; link: string;
   startedAt?: string; completedAt?: string;
+  databaseId?: number | null;
+  createdAt?: string; updatedAt?: string;
+  provider?: string;
+  checkSuite?: {
+    id?: string | null;
+    app?: { slug?: string | null; id?: string | null } | null;
+    workflowRun?: { workflow?: { id?: string | null; name?: string | null } | null } | null;
+  } | null;
+  creator?: { login?: string | null } | null;
+}
+const CHECK_CONTEXT_NODES = `... on CheckRun { id databaseId name status conclusion startedAt completedAt link:detailsUrl isRequired(pullRequestNumber:$pr) checkSuite { id app { slug id } workflowRun { workflow { id name } } } }
+          ... on StatusContext { id name:context state createdAt updatedAt link:targetUrl isRequired(pullRequestNumber:$pr) creator { login } }`;
+
+export interface Identity {
+  actor: string;
+  permission: string | null;
+  authority: Authority;
+  authoritySource: string;
+  authenticatedUser?: string;
+  defaultBase: string;
 }
 interface Rule {
   type: string; parameters?: { required_approving_review_count?: number; dismiss_stale_reviews_on_push?: boolean;
@@ -106,8 +153,24 @@ interface Rule {
 }
 export type Target = ReturnType<GitHub['target']>;
 
+export interface ApiCallStats { total: number; graphql: number; rest: number; cli: number }
+
 export class GitHub {
-  constructor(readonly repo: string, private gh: GhRunner = runGh) {}
+  private calls: ApiCallStats = { total: 0, graphql: 0, rest: 0, cli: 0 };
+  private fanoutCache = new Map<string, number[]>();
+  private treeCache = new Map<string, Map<string, string> | null>();
+  constructor(
+    readonly repo: string,
+    private gh: GhRunner = runGh,
+    private ghAsync?: (args: string[], signal?: AbortSignal) => Promise<ReturnType<GhRunner>>,
+  ) {}
+  private hasAsyncRunner() { return Boolean(this.ghAsync || this.gh === runGh); }
+  apiStats(): ApiCallStats { return { ...this.calls }; }
+  private callGh(args: string[], kind: 'graphql' | 'rest' | 'cli') {
+    this.calls.total++;
+    this.calls[kind]++;
+    return this.gh(args);
+  }
   preflight() {
     const v = this.gh(['--version']);
     if (v.error || v.status !== 0) throw new Failure('MQ_GH_MISSING', 'Install GitHub CLI (gh).');
@@ -129,11 +192,12 @@ export class GitHub {
     }
   }
   private request(args: string[], optional = false) {
-    const r = this.gh(['api', ...args]);
+    const r = this.callGh(['api', ...args], args[0] === 'graphql' ? 'graphql' : 'rest');
     this.checkFailure(r, args[0] === 'graphql' ? 'graphql' : 'core');
     if (r.status !== 0 || r.error) {
       if (optional && /\bHTTP (?:403|404)\b/.test(r.stderr)) return undefined;
-      throw new Failure('MQ_INCOMPLETE', `Cannot read ${args[0].split('?')[0]}; check access and refresh.`);
+      const splittable = args[0] === 'graphql' && isQueryComplexityFailure(r.stderr, r.stdout);
+      throw new Failure('MQ_INCOMPLETE', `Cannot read ${args[0].split('?')[0]}; check access and refresh.`, splittable ? { splittable: true } : {});
     }
     try { return JSON.parse(r.stdout); } catch { throw new Failure('MQ_INCOMPLETE', 'Invalid provider JSON; refresh.'); }
   }
@@ -144,8 +208,47 @@ export class GitHub {
       e?.type === 'RATE_LIMITED' || /\brate limit\b/i.test(String(e?.message ?? '')))) {
       this.throwRateLimit('graphql');
     }
+    if (Array.isArray(result?.errors) && result.errors.some((e: { type?: string; message?: string }) =>
+      e?.type === 'RESOURCE_LIMITS_EXCEEDED' || /resource limits for this query exceeded/i.test(String(e?.message ?? '')))) {
+      throw new Failure('MQ_INCOMPLETE', 'Cannot read graphql; check access and refresh.', { splittable: true });
+    }
     requireData(result?.data && !result.errors?.length);
     return result.data;
+  }
+  private async requestAsync(args: string[], optional = false, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Failure('MQ_INCOMPLETE', 'Aborted concurrent provider request.');
+    if (!this.hasAsyncRunner()) return this.request(args, optional);
+    this.calls.total++;
+    this.calls[args[0] === 'graphql' ? 'graphql' : 'rest']++;
+    const r = await (this.ghAsync ?? runGhAsync)(['api', ...args], signal);
+    if (signal?.aborted) throw new Failure('MQ_INCOMPLETE', 'Aborted concurrent provider request.');
+    this.checkFailure(r, args[0] === 'graphql' ? 'graphql' : 'core');
+    if (r.status !== 0 || r.error) {
+      if (optional && /\bHTTP (?:403|404)\b/.test(r.stderr)) return undefined;
+      const splittable = args[0] === 'graphql' && isQueryComplexityFailure(r.stderr, r.stdout);
+      throw new Failure('MQ_INCOMPLETE', `Cannot read ${args[0].split('?')[0]}; check access and refresh.`, splittable ? { splittable: true } : {});
+    }
+    try { return JSON.parse(r.stdout); } catch { throw new Failure('MQ_INCOMPLETE', 'Invalid provider JSON; refresh.'); }
+  }
+  private async queryAsync(operation: string, variables: Record<string, unknown> = {}, signal?: AbortSignal) {
+    const result = await this.requestAsync(graphArgs(operation, variables), false, signal);
+    if (Array.isArray(result?.errors) && result.errors.some((e: { type?: string; message?: string }) =>
+      e?.type === 'RATE_LIMITED' || /\brate limit\b/i.test(String(e?.message ?? '')))) {
+      this.throwRateLimit('graphql');
+    }
+    if (Array.isArray(result?.errors) && result.errors.some((e: { type?: string; message?: string }) =>
+      e?.type === 'RESOURCE_LIMITS_EXCEEDED' || /resource limits for this query exceeded/i.test(String(e?.message ?? '')))) {
+      throw new Failure('MQ_INCOMPLETE', 'Cannot read graphql; check access and refresh.', { splittable: true });
+    }
+    requireData(result?.data && !result.errors?.length);
+    return result.data;
+  }
+  private async repositoryAsync(selection: string, vars: Record<string, unknown> = {}, types = '', signal?: AbortSignal) {
+    const [owner, name] = this.repo.split('/');
+    const data = await this.queryAsync(`query($owner:String!,$name:String!${types}) {
+      repository(owner:$owner,name:$name) { ${selection} } }`, { owner, name, ...vars }, signal);
+    requireData(data.repository);
+    return data.repository;
   }
   private repository(selection: string, vars: Record<string, unknown> = {}, types = '') {
     const [owner, name] = this.repo.split('/');
@@ -154,13 +257,39 @@ export class GitHub {
     requireData(data.repository);
     return data.repository;
   }
-  identity() {
+  identity(): Identity {
     const data = this.query(`query($owner:String!,$name:String!) { viewer { login }
       repository(owner:$owner,name:$name) { nameWithOwner viewerPermission defaultBranchRef { name } } }`,
     { owner: this.repo.split('/')[0], name: this.repo.split('/')[1] });
     requireData(data.repository?.nameWithOwner?.toLowerCase() === this.repo && data.viewer?.login);
-    return { actor: String(data.viewer.login), permission: String(data.repository.viewerPermission),
-      defaultBase: data.repository.defaultBranchRef?.name as string };
+    const actor = String(data.viewer.login);
+    const defaultBase = data.repository.defaultBranchRef?.name as string;
+    const raw = typeof data.repository.viewerPermission === 'string' ? data.repository.viewerPermission.toUpperCase() : null;
+    if (raw === 'ADMIN' || raw === 'MAINTAIN' || raw === 'WRITE') {
+      return { actor, permission: raw, authority: 'verified', authoritySource: 'graphql.viewerPermission', defaultBase };
+    }
+    if (raw === 'TRIAGE' || raw === 'READ' || raw === 'NONE') {
+      return { actor, permission: raw, authority: 'insufficient', authoritySource: 'graphql.viewerPermission', defaultBase };
+    }
+    const isBot = actor.endsWith('[bot]');
+    const repoRest = this.request([`repos/${this.repo}`], true);
+    const validRepo = repoRest?.full_name?.toLowerCase() === this.repo;
+    const perms = validRepo ? repoRest.permissions : null;
+    const restPerm = classifyRestPermissions(perms, isBot);
+    if (restPerm) return { actor, ...restPerm, authoritySource: 'rest.repository.permissions', defaultBase };
+    if (isBot && validRepo && isAllFalseRestPermissions(perms)) {
+      const user = this.request(['user'], true);
+      const login = user?.type === 'User' && typeof user.login === 'string' &&
+        /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(user.login) ? user.login : null;
+      if (login) {
+        const collab = this.request([`repos/${this.repo}/collaborators/${encodeURIComponent(login)}/permission`], true);
+        const collabPerm = classifyCollaboratorPermission(collab, login);
+        if (collabPerm) {
+          return { actor, ...collabPerm, authoritySource: 'rest.collaborator.permission', authenticatedUser: login, defaultBase };
+        }
+      }
+    }
+    return { actor, permission: null, authority: 'unknown', authoritySource: 'none', defaultBase };
   }
   target(base: string) {
     requireData(base && !/[\s:?*\\[\x00-\x1f]/.test(base) && !base.includes('..'));
@@ -203,9 +332,12 @@ export class GitHub {
     }
     return { repo: this.repo, base, pin, access, policy, present: load.present, policyDigest: digest([access, load.present, policy]) };
   }
-  list(base: string, history: boolean, output: Pull[], verify = false, since?: number) {
-    const names = (Object.keys(nested) as (keyof typeof nested)[]).filter(n => !history || n === 'timelineItems');
-    const more = verify ? '' : `url createdAt author { login } ${history ? '' : `${current} body`} ${names.map(n => fields(n)).join(' ')}`;
+  list(base: string, history: boolean, output: Pull[], verify = false, since?: number, needTimeline = true, includeBody = !history) {
+    const names = (Object.keys(nested) as (keyof typeof nested)[]).filter(n =>
+      history ? n === 'timelineItems' : (needTimeline || n !== 'timelineItems'));
+    const bodyField = includeBody ? ' body' : '';
+    const more = verify ? '' : `url createdAt author { login } ${history ? '' : current}${bodyField} ${names.map(n => fields(n)).join(' ')}`;
+    const pageSize = verify ? 100 : 50;
     const seen = new Set<number>();
     const batches = history && since !== undefined ? [
       { states: 'states:[OPEN],', order: 'field:CREATED_AT,direction:ASC', cutoff: false, allow: ['OPEN'] },
@@ -214,7 +346,7 @@ export class GitHub {
     for (const batch of batches) {
       pages<Pull>(cursor => {
         const result = this.repository(`pullRequests(baseRefName:$base,${batch.states}
-          orderBy:{${batch.order}},first:50,after:$cursor) { ${pageFields} nodes { ${pins} ${more} } }`,
+          orderBy:{${batch.order}},first:${pageSize},after:$cursor) { ${pageFields} nodes { ${pins} ${more} } }`,
         { base: base || null, cursor }, ',$base:String,$cursor:String').pullRequests;
         const kept: Pull[] = [];
         let stop = false;
@@ -228,6 +360,7 @@ export class GitHub {
           seen.add(p.number);
           kept.push(p);
           if (verify) continue;
+          if (!history && !needTimeline && !Array.isArray(p.timelineItems)) p.timelineItems = [];
           for (const n of names) {
             if (!p[n]) { if (history) requireData(false); continue; }
             const values = pages<any>(after => after === null ? p[n] :
@@ -244,27 +377,382 @@ export class GitHub {
   }
   gate(p: Pull) {
     const guarded: GhRunner = args => {
-      const r = this.gh(args);
+      const kind = args[0] === 'api' ? (args[1] === 'graphql' ? 'graphql' : 'rest') : 'cli';
+      const r = this.callGh(args, kind);
       const bucket = args[0] === 'pr' || (args[0] === 'api' && args[1] === 'graphql') ? 'graphql' : 'core';
       this.checkFailure(r, bucket);
       return r;
     };
-    return runCiGate({ repo: this.repo, pr: String(p.number), expectHead: p.headRefOid, excludes: [],
-      waitSeconds: 0, intervalSeconds: 0, registrationWaitSeconds: 0 }, guarded);
+    return runGateWithAudit(this.repo, String(p.number), p.headRefOid, guarded);
   }
-  checks(p: Pull, oid = p.headRefOid) {
+  private buildChecksChunk(chunk: readonly Pull[], includeSuites: boolean) {
+    const vars: Record<string, unknown> = {}, types: string[] = [], sels: string[] = [];
+    const suitesSel = includeSuites ? ` ${CHECK_SUITES_SELECTION}` : '';
+    chunk.forEach((p, idx) => {
+      const oidVar = `oid${idx}`, prVar = `pr${idx}`;
+      vars[oidVar] = p.headRefOid; vars[prVar] = p.number;
+      types.push(`,$${oidVar}:String!,$${prVar}:Int!`);
+      sels.push(`c${idx}: object(expression:$${oidVar}) { ... on Commit { oid statusCheckRollup { contexts(first:100) { ${pageFields} nodes { ${CHECK_CONTEXT_NODES.replaceAll('$pr', `$${prVar}`)} } } }${suitesSel} } }`);
+    });
+    return { selection: sels.join(' '), vars, types: types.join('') };
+  }
+  private parseBatchCommit(
+    commit: any,
+    p: Pull,
+    opts: { allowMissing?: boolean; suitesOut?: Map<number, CheckSuitesConnection | null>; missingOut?: Set<number> },
+    result: Map<number, Check[]>,
+  ): 'done' | 'overflow' {
+    if (commit === null && opts.allowMissing) {
+      opts.missingOut?.add(p.number);
+      result.set(p.number, []);
+      if (opts.suitesOut) opts.suitesOut.set(p.number, null);
+      return 'done';
+    }
+    requireData(commit?.oid === p.headRefOid);
+    if (opts.suitesOut && Object.prototype.hasOwnProperty.call(commit, 'checkSuites')) {
+      opts.suitesOut.set(p.number, (commit.checkSuites ?? null) as CheckSuitesConnection | null);
+    }
+    if (commit.statusCheckRollup === null) { result.set(p.number, []); return 'done'; }
+    const ctx = commit.statusCheckRollup?.contexts;
+    requireData(ctx && Number.isSafeInteger(ctx.totalCount) && Array.isArray(ctx.nodes) && typeof ctx.pageInfo?.hasNextPage === 'boolean');
+    if (ctx.pageInfo.hasNextPage) return 'overflow';
+    const rows = ctx.nodes as Check[];
+    requireData(rows.length === ctx.totalCount && rows.every(c => c?.id && c.name && typeof c.isRequired === 'boolean') &&
+      new Set(rows.map(c => c.id)).size === rows.length);
+    result.set(p.number, rows);
+    return 'done';
+  }
+  async checksBatchAsync(
+    pulls: readonly Pull[],
+    opts: { allowMissing?: boolean; includeSuites?: boolean; suitesOut?: Map<number, CheckSuitesConnection | null>; missingOut?: Set<number>; signal?: AbortSignal } = {},
+  ): Promise<Map<number, Check[]> | null> {
+    if (!this.hasAsyncRunner()) return this.checksBatch(pulls, opts);
+    const result = new Map<number, Check[]>();
+    const overflow: Pull[] = [];
+    const chunks: Pull[][] = [];
+    for (let i = 0; i < pulls.length; i += 20) chunks.push(pulls.slice(i, i + 20));
+    const localAbort = new AbortController();
+    const onOuter = () => localAbort.abort();
+    if (opts.signal?.aborted) localAbort.abort();
+    else opts.signal?.addEventListener('abort', onOuter, { once: true });
+    let unsupported = false;
+    let adaptiveMax = 20;
+    const includeSuites = opts.includeSuites !== false;
+    const runChunkAsync = async (chunk: readonly Pull[], signal: AbortSignal): Promise<void> => {
+      if (unsupported || signal.aborted || !chunk.length) return;
+      if (chunk.length > adaptiveMax) {
+        const mid = Math.ceil(chunk.length / 2);
+        await runChunkAsync(chunk.slice(0, mid), signal);
+        await runChunkAsync(chunk.slice(mid), signal);
+        return;
+      }
+      const { selection, vars, types } = this.buildChecksChunk(chunk, includeSuites);
+      let repo: any;
+      try {
+        repo = await this.repositoryAsync(selection, vars, types, signal);
+      } catch (err) {
+        if (chunk.length > 1 && !signal.aborted && err instanceof Failure && err.code === 'MQ_INCOMPLETE' && err.details.splittable === true) {
+          const mid = Math.ceil(chunk.length / 2);
+          adaptiveMax = Math.min(adaptiveMax, mid);
+          await runChunkAsync(chunk.slice(0, mid), signal);
+          await runChunkAsync(chunk.slice(mid), signal);
+          return;
+        }
+        throw err;
+      }
+      if (chunk.length > 0 && !Object.prototype.hasOwnProperty.call(repo, 'c0')) { if (!signal.aborted) { unsupported = true; localAbort.abort(); } return; }
+      chunk.forEach((p, idx) => {
+        const alias = `c${idx}`;
+        requireData(Object.prototype.hasOwnProperty.call(repo, alias));
+        if (this.parseBatchCommit(repo[alias], p, opts, result) === 'overflow') overflow.push(p);
+      });
+    };
+    try {
+      await mapConcurrent(chunks, 6, runChunkAsync, localAbort.signal);
+    } catch (err) {
+      if (err instanceof Failure && (err.code === 'MQ_RATE_LIMIT' || err.code === 'MQ_GH_AUTH')) throw err;
+      if (unsupported && !opts.signal?.aborted) return null;
+      throw err;
+    } finally {
+      opts.signal?.removeEventListener('abort', onOuter);
+    }
+    if (unsupported) return null;
+    if (overflow.length) {
+      await mapConcurrent(overflow, 6, async (p, signal) => {
+        opts.suitesOut?.set(p.number, null);
+        const rows: Check[] = [];
+        let cursor: string | null = null, expected: number | undefined;
+        const seen = new Set<string>();
+        do {
+          const commit: any = (await this.repositoryAsync(`object(expression:$oid) { ... on Commit { oid statusCheckRollup {
+            contexts(first:100,after:$cursor) { ${pageFields} nodes { ${CHECK_CONTEXT_NODES} } } } } }`,
+          { oid: p.headRefOid, pr: p.number, cursor }, ',$oid:String!,$pr:Int!,$cursor:String', signal)).object;
+          if (commit === null && opts.allowMissing) { opts.missingOut?.add(p.number); result.set(p.number, []); return; }
+          requireData(commit?.oid === p.headRefOid);
+          const page: any = commit.statusCheckRollup === null ? { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } : commit.statusCheckRollup?.contexts;
+          requireData(page && Number.isSafeInteger(page.totalCount) && page.totalCount >= 0 && Array.isArray(page.nodes) && typeof page.pageInfo?.hasNextPage === 'boolean');
+          expected ??= page.totalCount;
+          requireData(typeof expected === 'number' && page.totalCount === expected && rows.length + page.nodes.length <= expected);
+          rows.push(...page.nodes);
+          if (!page.pageInfo.hasNextPage) break;
+          cursor = page.pageInfo.endCursor;
+          requireData(cursor && !seen.has(cursor) && page.nodes.length > 0);
+          seen.add(cursor);
+        } while (cursor);
+        requireData(rows.length === expected && rows.every(c => c?.id && c.name && typeof c.isRequired === 'boolean') &&
+          new Set(rows.map(c => c.id)).size === rows.length);
+        result.set(p.number, rows);
+      }, opts.signal);
+    }
+    return result;
+  }
+  checksBatch(
+    pulls: readonly Pull[],
+    opts: { allowMissing?: boolean; includeSuites?: boolean; suitesOut?: Map<number, CheckSuitesConnection | null>; missingOut?: Set<number> } = {},
+  ): Map<number, Check[]> | null {
+    const result = new Map<number, Check[]>();
+    const includeSuites = opts.includeSuites !== false;
+    let adaptiveMax = 20;
+    const runChunkSync = (chunk: readonly Pull[]): boolean => {
+      if (!chunk.length) return true;
+      if (chunk.length > adaptiveMax) {
+        const mid = Math.ceil(chunk.length / 2);
+        return runChunkSync(chunk.slice(0, mid)) && runChunkSync(chunk.slice(mid));
+      }
+      const { selection, vars, types } = this.buildChecksChunk(chunk, includeSuites);
+      let repo: any;
+      try {
+        repo = this.repository(selection, vars, types);
+      } catch (err) {
+        if (chunk.length > 1 && err instanceof Failure && err.code === 'MQ_INCOMPLETE' && err.details.splittable === true) {
+          const mid = Math.ceil(chunk.length / 2);
+          adaptiveMax = Math.min(adaptiveMax, mid);
+          return runChunkSync(chunk.slice(0, mid)) && runChunkSync(chunk.slice(mid));
+        }
+        throw err;
+      }
+      if (chunk.length > 0 && !Object.prototype.hasOwnProperty.call(repo, 'c0')) return false;
+      chunk.forEach((p, idx) => {
+        const alias = `c${idx}`;
+        requireData(Object.prototype.hasOwnProperty.call(repo, alias));
+        if (this.parseBatchCommit(repo[alias], p, opts, result) === 'overflow') {
+          opts.suitesOut?.set(p.number, null);
+          result.set(p.number, this.checks(p, p.headRefOid, opts.allowMissing, () => opts.missingOut?.add(p.number)));
+        }
+      });
+      return true;
+    };
+    for (let i = 0; i < pulls.length; i += 20) {
+      if (!runChunkSync(pulls.slice(i, i + 20))) return null;
+    }
+    return result;
+  }
+  checks(p: Pull, oid = p.headRefOid, allowMissing = false, onMissing?: () => void) {
+    let missing = false;
     const rows = pages<Check>(cursor => {
       const commit = this.repository(`object(expression:$oid) { ... on Commit { oid statusCheckRollup {
-        contexts(first:100,after:$cursor) { ${pageFields} nodes {
-          ... on CheckRun { id name status conclusion startedAt completedAt link:detailsUrl isRequired(pullRequestNumber:$pr) }
-          ... on StatusContext { id name:context state link:targetUrl isRequired(pullRequestNumber:$pr) }
-        } } } } }`, { oid, pr: p.number, cursor }, ',$oid:String!,$pr:Int!,$cursor:String').object;
+        contexts(first:100,after:$cursor) { ${pageFields} nodes { ${CHECK_CONTEXT_NODES} } } } } }`,
+      { oid, pr: p.number, cursor }, ',$oid:String!,$pr:Int!,$cursor:String').object;
+      if (commit === null && allowMissing) {
+        missing = true;
+        onMissing?.();
+        return { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false, endCursor: null }, stop: true };
+      }
       requireData(commit?.oid === oid);
       return commit.statusCheckRollup === null ? { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } } :
         commit.statusCheckRollup?.contexts;
     });
+    if (missing) return [];
     requireData(rows.every(c => c.id && c.name && typeof c.isRequired === 'boolean') && new Set(rows.map(c => c.id)).size === rows.length);
     return rows;
+  }
+  notesRef(qualifiedRef: string): { exists: boolean; oid: string | null } | null {
+    try {
+      const repo = this.repository('ref(qualifiedName:$ref) { name target { oid } }', { ref: qualifiedRef }, ',$ref:String!');
+      if (repo.ref === null) return { exists: false, oid: null };
+      if (typeof repo.ref?.name !== 'string') return null;
+      const expectedShort = qualifiedRef.replace(/^refs\/notes\//, '');
+      if (repo.ref.name !== qualifiedRef && repo.ref.name !== expectedShort) return null;
+      const oid = repo.ref.target?.oid;
+      return sha(oid) ? { exists: true, oid } : null;
+    } catch (err) {
+      if (err instanceof Failure && ['MQ_RATE_LIMIT', 'MQ_GH_AUTH'].includes(err.code)) throw err;
+      return null;
+    }
+  }
+  notesTree(notesOid: string): Map<string, string> | null {
+    if (this.treeCache.has(notesOid)) return this.treeCache.get(notesOid) ?? null;
+    try {
+      const res = this.request([`repos/${this.repo}/git/trees/${notesOid}?recursive=1`], true);
+      if (!res || res.truncated === true || !Array.isArray(res.tree)) {
+        this.treeCache.set(notesOid, null);
+        return null;
+      }
+      const map = new Map<string, string>();
+      for (const e of res.tree as { path?: string; sha?: string; type?: string }[]) {
+        if (e?.type !== 'blob' || typeof e.path !== 'string' || !sha(e.sha)) continue;
+        const flat = e.path.replaceAll('/', '');
+        if (sha(flat)) map.set(flat, e.sha);
+      }
+      this.treeCache.set(notesOid, map);
+      return map;
+    } catch (err) {
+      if (err instanceof Failure && ['MQ_RATE_LIMIT', 'MQ_GH_AUTH'].includes(err.code)) throw err;
+      this.treeCache.set(notesOid, null);
+      return null;
+    }
+  }
+  private noteFanout(notesOid: string): number[] {
+    const cached = this.fanoutCache.get(notesOid);
+    if (cached) return cached;
+    try {
+      const tree = this.repository('object(expression:$expr) { ... on Tree { entries { name type } } }',
+        { expr: `${notesOid}:` }, ',$expr:String!').object;
+      const entries: { name?: string; type?: string }[] = Array.isArray(tree?.entries) ? tree.entries : [];
+      if (!entries.length) { this.fanoutCache.set(notesOid, [1, 0, 2]); return [1, 0, 2]; }
+      const hasBlob40 = entries.some(e => e.type === 'blob' && e.name?.length === 40);
+      const subs = entries.filter(e => e.type === 'tree' && e.name?.length === 2);
+      if (!subs.length) { const f = hasBlob40 ? [0] : [1, 0, 2]; this.fanoutCache.set(notesOid, f); return f; }
+      if (subs.length > 20) { const f = hasBlob40 ? [1, 2, 0] : [1, 2]; this.fanoutCache.set(notesOid, f); return f; }
+      const vars: Record<string, unknown> = {}, types: string[] = [], sels: string[] = [];
+      subs.forEach((s, i) => {
+        vars[`s${i}`] = `${notesOid}:${s.name}`;
+        types.push(`,$s${i}:String!`);
+        sels.push(`t${i}: object(expression:$s${i}) { ... on Tree { entries { name type } } }`);
+      });
+      const subRes = this.repository(sels.join(' '), vars, types.join(''));
+      let hasLevel1 = false, hasLevel2 = false;
+      subs.forEach((_, i) => {
+        const subEntries: { name?: string; type?: string }[] = Array.isArray(subRes[`t${i}`]?.entries) ? subRes[`t${i}`].entries : [];
+        if (subEntries.some(e => e.type === 'blob' && e.name?.length === 38)) hasLevel1 = true;
+        if (subEntries.some(e => e.type === 'tree' && e.name?.length === 2)) hasLevel2 = true;
+      });
+      const found = [...(hasLevel1 ? [1] : []), ...(hasLevel2 ? [2] : []), ...(hasBlob40 ? [0] : [])];
+      const out = found.length ? found : [1, 0, 2];
+      this.fanoutCache.set(notesOid, out);
+      return out;
+    } catch (err) {
+      if (err instanceof Failure && ['MQ_RATE_LIMIT', 'MQ_GH_AUTH'].includes(err.code)) throw err;
+      return [1, 0, 2];
+    }
+  }
+  private readNoteBlobText(obj: any, required = false): string | null {
+    if (obj === null || obj === undefined) {
+      if (required) requireData(false, 'Missing notes blob proven in refs/notes/gstack-trains tree; refresh.');
+      return null;
+    }
+    requireData(obj.isTruncated === false && typeof obj.text === 'string', 'Truncated or unreadable notes blob; sync refs/notes/gstack-trains.');
+    return obj.text;
+  }
+  private buildOidQuery(chunk: readonly { targetOid: string; blobSha: string }[]) {
+    const vars: Record<string, unknown> = {}, types: string[] = [], sels: string[] = [];
+    chunk.forEach((e, idx) => {
+      vars[`o${idx}`] = e.blobSha;
+      types.push(`,$o${idx}:GitObjectID!`);
+      sels.push(`b${idx}: object(oid:$o${idx}) { ... on Blob { text isTruncated } }`);
+    });
+    return { selection: sels.join(' '), vars, types: types.join('') };
+  }
+  private readOidChunk(chunk: readonly { targetOid: string; blobSha: string }[], repo: any, result: Map<string, string | null>) {
+    chunk.forEach((e, idx) => {
+      const alias = `b${idx}`;
+      requireData(Object.prototype.hasOwnProperty.call(repo, alias), 'Incomplete GraphQL response reading refs/notes/gstack-trains.');
+      result.set(e.targetOid, this.readNoteBlobText(repo[alias], true));
+    });
+  }
+  private buildFanoutQuery(notesOid: string, chunk: readonly string[], fanouts: readonly number[]) {
+    const vars: Record<string, unknown> = {}, types: string[] = [], sels: string[] = [];
+    chunk.forEach((b, idx) => {
+      fanouts.forEach((d, k) => {
+        const p = d === 0 ? b : d === 1 ? `${b.slice(0, 2)}/${b.slice(2)}` : `${b.slice(0, 2)}/${b.slice(2, 4)}/${b.slice(4)}`;
+        const v = `p${idx}_${k}`;
+        vars[v] = `${notesOid}:${p}`;
+        types.push(`,$${v}:String!`);
+        sels.push(`${v}: object(expression:$${v}) { ... on Blob { text isTruncated } }`);
+      });
+    });
+    return { selection: sels.join(' '), vars, types: types.join('') };
+  }
+  private readFanoutChunk(chunk: readonly string[], fanouts: readonly number[], repo: any, result: Map<string, string | null>) {
+    chunk.forEach((b, idx) => {
+      let text: string | null = null;
+      for (let k = 0; k < fanouts.length; k++) {
+        const alias = `p${idx}_${k}`;
+        requireData(Object.prototype.hasOwnProperty.call(repo, alias), 'Incomplete GraphQL response reading refs/notes/gstack-trains.');
+        const read = this.readNoteBlobText(repo[alias], false);
+        if (read !== null) { text = read; break; }
+      }
+      result.set(b, text);
+    });
+  }
+  async noteBlobsByOidAsync(entries: readonly { targetOid: string; blobSha: string }[], signal?: AbortSignal): Promise<Map<string, string | null>> {
+    if (!this.hasAsyncRunner()) return this.noteBlobsByOid(entries);
+    const result = new Map<string, string | null>();
+    const chunks: { targetOid: string; blobSha: string }[][] = [];
+    for (let i = 0; i < entries.length; i += 40) chunks.push(entries.slice(i, i + 40));
+    await mapConcurrent(chunks, 6, async (chunk, sig) => {
+      const q = this.buildOidQuery(chunk);
+      this.readOidChunk(chunk, await this.repositoryAsync(q.selection, q.vars, q.types, sig), result);
+    }, signal);
+    return result;
+  }
+  noteBlobsByOid(entries: readonly { targetOid: string; blobSha: string }[]): Map<string, string | null> {
+    const result = new Map<string, string | null>();
+    for (let i = 0; i < entries.length; i += 40) {
+      const chunk = entries.slice(i, i + 40);
+      const q = this.buildOidQuery(chunk);
+      this.readOidChunk(chunk, this.repository(q.selection, q.vars, q.types), result);
+    }
+    return result;
+  }
+  private splitTreeBlobs(tree: Map<string, string>, unique: readonly string[], result: Map<string, string | null>) {
+    const present: { targetOid: string; blobSha: string }[] = [];
+    for (const b of unique) {
+      const oid = tree.get(b);
+      if (oid) present.push({ targetOid: b, blobSha: oid });
+      else result.set(b, null);
+    }
+    return present;
+  }
+  async noteBlobsAsync(notesOid: string, blobShas: readonly string[], signal?: AbortSignal): Promise<Map<string, string | null>> {
+    if (!this.hasAsyncRunner()) return this.noteBlobs(notesOid, blobShas);
+    const result = new Map<string, string | null>();
+    const unique = [...new Set(blobShas.filter(sha))];
+    if (!unique.length) return result;
+    const tree = this.notesTree(notesOid);
+    if (tree) {
+      const present = this.splitTreeBlobs(tree, unique, result);
+      if (present.length) for (const [k, v] of await this.noteBlobsByOidAsync(present, signal)) result.set(k, v);
+      return result;
+    }
+    const fanouts = this.noteFanout(notesOid);
+    const chunkSize = Math.max(10, Math.floor(60 / Math.max(1, fanouts.length)));
+    const chunks: string[][] = [];
+    for (let i = 0; i < unique.length; i += chunkSize) chunks.push(unique.slice(i, i + chunkSize));
+    await mapConcurrent(chunks, 6, async (chunk, sig) => {
+      const q = this.buildFanoutQuery(notesOid, chunk, fanouts);
+      this.readFanoutChunk(chunk, fanouts, await this.repositoryAsync(q.selection, q.vars, q.types, sig), result);
+    }, signal);
+    return result;
+  }
+  noteBlobs(notesOid: string, blobShas: readonly string[]): Map<string, string | null> {
+    const result = new Map<string, string | null>();
+    const unique = [...new Set(blobShas.filter(sha))];
+    if (!unique.length) return result;
+    const tree = this.notesTree(notesOid);
+    if (tree) {
+      const present = this.splitTreeBlobs(tree, unique, result);
+      if (present.length) for (const [k, v] of this.noteBlobsByOid(present)) result.set(k, v);
+      return result;
+    }
+    const fanouts = this.noteFanout(notesOid);
+    const chunkSize = Math.max(10, Math.floor(60 / Math.max(1, fanouts.length)));
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const chunk = unique.slice(i, i + chunkSize);
+      const q = this.buildFanoutQuery(notesOid, chunk, fanouts);
+      this.readFanoutChunk(chunk, fanouts, this.repository(q.selection, q.vars, q.types), result);
+    }
+    return result;
   }
   lookup(pr: number): Pull {
     const p = this.repository(`pullRequest(number:$pr) { ${pins} }`, { pr }, ',$pr:Int!').pullRequest;
@@ -276,6 +764,15 @@ export class GitHub {
     const cmp = this.request([`repos/${this.repo}/compare/${p.mergeCommit.oid}...${target.pin}?per_page=1`], true);
     return Boolean(cmp?.merge_base_commit?.sha === p.mergeCommit.oid && ['ahead', 'identical'].includes(cmp.status));
   }
+  async landedBatchAsync(pulls: readonly Pull[], target: Target, signal?: AbortSignal): Promise<Map<number, boolean>> {
+    const out = new Map<number, boolean>();
+    const eligible = pulls.filter(p => p.state === 'MERGED' && p.baseRefName === target.base && p.mergedAt && sha(p.mergeCommit?.oid));
+    await mapConcurrent(eligible, 6, async (p, sig) => {
+      const cmp = await this.requestAsync([`repos/${this.repo}/compare/${p.mergeCommit!.oid}...${target.pin}?per_page=1`], true, sig);
+      out.set(p.number, Boolean(cmp?.merge_base_commit?.sha === p.mergeCommit!.oid && ['ahead', 'identical'].includes(cmp.status)));
+    }, signal);
+    return out;
+  }
   queue(base: string) {
     return this.repository(`mergeQueue(branch:$base) { id configuration { maximumEntriesToBuild mergingStrategy }
       entries(first:2) { totalCount nodes { id position state pullRequest { number } } } }`,
@@ -283,20 +780,4 @@ export class GitHub {
   }
 }
 
-export function isRateLimitedBody(stdout: string): boolean {
-  let parsed: { data?: unknown; errors?: { type?: string; message?: string }[]; message?: string } | null = null;
-  try { parsed = JSON.parse(stdout); } catch { return false; }
-  if (Array.isArray(parsed?.errors)) {
-    return parsed.errors.some(e => e?.type === 'RATE_LIMITED' || /\brate limit\b/i.test(String(e?.message ?? '')));
-  }
-  return !parsed?.data && typeof parsed?.message === 'string' && /\brate limit\b/i.test(parsed.message);
-}
-export const isRateLimitFailure = (stderr: string, stdout: string) =>
-  /\b(?:HTTP 429|RATE_LIMITED|rate limit)\b/i.test(stderr) || isRateLimitedBody(stdout);
-export const isAuthFailure = (stderr: string) =>
-  /\bHTTP 401\b|\b(?:gh auth login|not logged into|bad credentials|requires authentication)\b/i.test(stderr);
 
-export function graphArgs(query: string, variables: Record<string, unknown>) {
-  return ['graphql', '-f', `query=${query}`, ...Object.entries(variables).flatMap(([k, v]) =>
-    [typeof v === 'string' ? '-f' : '-F', `${k}=${v}`])];
-}

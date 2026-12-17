@@ -1,0 +1,1 @@
+- Tighten `capy/skill/gstack/factory.md` from 8,017 B to 6,038 B (-24.7%, ~494 fewer estimated tokens per Capy session with zero extra reads) while keeping all 22 rules and core data-loss, privacy, security, review, spend-ceiling, visual-gate, and human-stop protections inline.

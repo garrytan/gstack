@@ -1,0 +1,1 @@
+Add pure speculative merge-planner primitive modules reusing shared remote-URL normalization and merge-commit pathspec validation, with exact Git wildmatch parity, fail-closed train safety latches, unpooled compute attribution, and live-shadow receipt validation.
