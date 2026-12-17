@@ -597,11 +597,13 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
               timeout: 15_000,
             })
           : (() => {
-              const relBackslash = path.relative(decoyDir, shimPath).replaceAll('/', '\\');
+              const realDecoy = fs.realpathSync(decoyDir);
+              const realShim = fs.realpathSync(shimPath);
+              const relBackslash = path.relative(realDecoy, realShim).replaceAll('/', '\\');
               expect(relBackslash).toContain('\\');
               expect(relBackslash).not.toContain('/');
-              return spawnSync(bashBin, ['-c', 'OSTYPE=msys; . "$1"', relBackslash, shimPath], {
-                cwd: decoyDir,
+              return spawnSync(bashBin, ['-c', 'OSTYPE=msys; . "$1"', relBackslash, realShim], {
+                cwd: realDecoy,
                 input: catastrophic,
                 env,
                 encoding: 'utf8',
