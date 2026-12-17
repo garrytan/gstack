@@ -225,12 +225,14 @@ function collectLedgerEvidence(ledgerFile: string, inPassDir: boolean): Map<stri
   return byReader;
 }
 
+const PASS_DIR_RE = /^(?:pass-)?p(\d+)(?:-voices)?$/;
+
 function latestPassGroup(files: readonly string[]): string[] {
   const withRenders = files.filter(f => readLedger(f).some(e => e.event === 'rendered'));
   if (!withRenders.length) return [];
   const passNum = (f: string): number | null => {
     const dir = path.basename(path.dirname(path.resolve(f)));
-    const m = /^p(\d+)(?:-voices)?$/.exec(dir);
+    const m = PASS_DIR_RE.exec(dir);
     return m ? Number(m[1]) : null;
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
@@ -277,7 +279,7 @@ function evaluateFromSources(opts: {
   let anyJudgeMissing = false;
   let anyOutput = false;
   for (const lf of opts.ledgers) {
-    const isPassDir = /^p\d+(?:-voices)?$/.test(path.basename(path.dirname(path.resolve(lf))));
+    const isPassDir = PASS_DIR_RE.test(path.basename(path.dirname(path.resolve(lf))));
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
     for (const [reader, episodes] of map) {
