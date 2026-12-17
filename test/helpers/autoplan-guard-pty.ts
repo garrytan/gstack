@@ -250,6 +250,12 @@ export function awaitingPhase1Publish(request: any): boolean {
  * normalize only a step-6 message that already calls `true autoplan-published ceo`: keep thinking blocks verbatim,
  * insert visible `**Phase 1 complete.**` when missing, and defer any batched `Read design-phase.md` so step 7 runs in
  * the next message after Claude Code journals step 6. Messages without `true autoplan-published ceo` pass untouched.
+ *
+ * Scope note: because `test/skill-e2e-autoplan-guard-pty.test.ts` asserts zero denials and this relay repairs Step 6
+ * before Claude Code sees the response, that live PTY test exercises the compliant allow/journal-flush path only—it
+ * masks Haiku 5.5's Step 6 noncompliance (tracked via `publishTextAdded`/`publishReadDeferred` logs) and does not
+ * exercise live `publication_not_visible`/`publication_unflushed` denial-and-recovery (unit coverage for those
+ * denials lives in `test/autoplan-guard-pty-fixture.test.ts` and `test/autoplan-phase-publication.test.ts`).
  */
 export function normalizePublishMessage(message: { content?: any[] }, designSection?: string): { message: { content?: any[] }; textAdded: number; readDeferred: number } {
   const content = Array.isArray(message?.content) ? message.content : [];
