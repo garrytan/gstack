@@ -1,0 +1,2 @@
+### Fixed
+- **Review finding classification parsing:** Bind `Classification: FIXABLE` / `INVESTIGATE` attribute lines (bulleted, reordered, or blank-line separated) to their owning finding in `lib/review-ledger.ts` without splitting off a standalone `CRITICAL` row or promoting Medium/Low findings to phantom `CRITICAL`, while keeping real `CRITICAL`, `Blocks: yes`, unrated `Classification: FIXABLE`, lead `FIXABLE:`, and `High` blockers intact.
