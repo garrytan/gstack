@@ -23,7 +23,7 @@ import { outsideVoiceProblem } from './outside-voice-record';
 import { receiptReviewProblem } from './review-eligibility';
 import { productPatchAgainstBase, productRules } from './ship-receipt-patch';
 import { validateRunManifest, verifyReceiptManifestBinding, type RunManifest } from './run-manifest';
-import { isAuthoritativeForChannel } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 
 export const RECEIPT_FENCE = 'gstack-ship-receipt';
 
@@ -128,14 +128,14 @@ function priorRunValidationErrors(source: string, parsed: unknown, receiptErrors
   const unrecErrors: ValidationError[] = [], badErrors: ValidationError[] = [];
   const bad = (msg: string) => badErrors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.runs', message: `RECEIPT_RUNS_MALFORMED: ${msg}` });
   const pushUnrec = (u: unknown) => unrecErrors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: `REVIEW_UNRECORDED_BLOCKERS: earlier run has unrecorded=${u}` });
-  const p = isObj(parsed) ? parsed : undefined, parsedHead = typeof p?.head === 'string' ? p.head.trim() : '';
+  const p = isObj(parsed) ? parsed : undefined, parsedHead = typeof p?.head === 'string' ? p.head.trim() : '', parsedLab = isLabOriginatedRecord(p);
   const carryFrom = isObj(p?.carry) && typeof p.carry.from === 'string' ? p.carry.from.trim() : '';
   const curLoop = isObj(p?.review_loop) ? p.review_loop : undefined;
   const hasCleanReview = receiptErrors.length === 0 && Boolean(parsedHead && curLoop)
     && (curLoop!.unrecorded === undefined || curLoop!.unrecorded === 0) && curLoop!.review_complete !== false
     && (posInt(curLoop!.passes) || posInt(curLoop!.fix_checks) || (Array.isArray(p?.cleared_by_trailer) && p.cleared_by_trailer.length > 0));
   const runsRe = new RegExp(RUNS_RE.source, 'g');
-  const entries: Array<{ head: string; run: string | null; status?: string; mark?: string; unrecorded?: unknown; malformed: boolean }> = [];
+  const entries: Array<{ head: string; run: string | null; status?: string; mark?: string; unrecorded?: unknown; malformed: boolean; lab: boolean }> = [];
   for (const match of source.matchAll(runsRe)) {
     for (const line of match[1]!.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
       let obj: unknown;
@@ -153,14 +153,16 @@ function priorRunValidationErrors(source: string, parsed: unknown, receiptErrors
         unrecorded !== undefined && !posInt(unrecorded) && 'entry has invalid review_loop.unrecorded',
       ].filter((m): m is string => Boolean(m));
       for (const m of problems) bad(m);
-      entries.push({ head, run: nonEmptyRunId(obj.run), status: typeof obj.status === 'string' ? obj.status : undefined, mark: typeof obj.mark === 'string' ? obj.mark : undefined, unrecorded, malformed: problems.length > 0 });
+      entries.push({ head, run: nonEmptyRunId(obj.run), status: typeof obj.status === 'string' ? obj.status : undefined, mark: typeof obj.mark === 'string' ? obj.mark : undefined, unrecorded, malformed: problems.length > 0, lab: isLabOriginatedRecord(obj) });
     }
   }
   if (RUNS_OPEN_RE.test(source.replace(runsRe, '\n'))) bad('unclosed gstack-receipt-runs block');
   const grouped = new Map<string, typeof entries>();
   for (const e of entries) {
+    if (!parsedLab && e.lab) continue;
     if (!e.run) { if (e.unrecorded !== undefined) pushUnrec(e.unrecorded); continue; }
-    (grouped.get(e.run) ?? (grouped.set(e.run, []), grouped.get(e.run)!)).push(e);
+    const k = `${e.lab ? 'lab' : 'stable'}:${e.run}`;
+    (grouped.get(k) ?? (grouped.set(k, []), grouped.get(k)!)).push(e);
   }
   const superseded = (h: string) => Boolean(h && parsedHead) && !sameHead(h, parsedHead) && (!carryFrom || !sameHead(h, carryFrom));
   for (const group of grouped.values()) {
@@ -281,9 +283,9 @@ const STRIP_RE = /```gstack-(?:ship-receipt|receipt-runs)[ \t]*\r?\n[\s\S]*?\r?\
 
 /** Whether a replacement receipt retries the same run at the same head (in-place update, not a new run). */
 function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
+  if (isLabOriginatedRecord(prior) !== isLabOriginatedRecord(receipt)) return false;
   if (JSON.stringify(orderReceipt(prior)) === JSON.stringify(orderReceipt(receipt))) return true;
-  if (prior.head !== receipt.head) return false;
-  if (prior.head_tree && receipt.head_tree && prior.head_tree !== receipt.head_tree) return false;
+  if (prior.head !== receipt.head || (prior.head_tree && receipt.head_tree && prior.head_tree !== receipt.head_tree)) return false;
   return !prior.carry && !receipt.carry && prior.run !== undefined && receipt.run !== undefined && sameRun(prior.run, receipt.run);
 }
 
@@ -297,12 +299,11 @@ function sameRunRetry(prior: ShipReceipt, receipt: ShipReceipt): boolean {
  * only the receipt would hide them from the readers that prefer the section (a carry on an open PR, GST-1825).
  */
 export function placeReceipt(body: string, receipt: ShipReceipt): string {
-  const ex = extractReceipt(body);
-  const prior = ex.receipt;
+  const ex = extractReceipt(body), prior = ex.receipt, receiptLab = isLabOriginatedRecord(receipt);
   const runs = receiptRuns(body).filter(r => {
+    if (isLabOriginatedRecord(r) !== receiptLab) return true;
     if (r.status && !receipt.carry && receipt.run !== undefined && sameRun(r.run, receipt.run)) return false;
-    if (!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run)) return false;
-    return true;
+    return !(!r.mark && !r.status && !r.carry_kind && !r.carried_from && !receipt.carry && receipt.run !== undefined && r.head === receipt.head && sameRun(r.run, receipt.run));
   });
   if (prior && typeof prior.head === 'string' && !sameRunRetry(prior, receipt)) runs.push(receiptRun(prior));
   const kept = keptRuns(runs);

@@ -274,7 +274,10 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
       };
       const passPaths = new Set<string>();
       const passNorm = new Set<string>();
-      for (const rel of [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL]) {
+      const passRels = isLabSession(ctx.env)
+        ? [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL, PREGATE_LAB_OUT_REL, PREGATE_LAB_GUARDS_OUT_REL]
+        : [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL];
+      for (const rel of passRels) {
         const rawPath = path.join(root, rel);
         const kind = lstatKind(rawPath);
         if (kind === 'error') { blocked = true; continue; }
