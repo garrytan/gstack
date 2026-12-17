@@ -1850,5 +1850,17 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(autoplan(['classify', '--plan', pFlag, '--full'], { env: isoEnv() }).status).toBe(0);
     expect(autoplan(['classify', '--plan', pFlag, '--kind', 'feature'], { env: isoEnv() }).status).toBe(0);
     expect(autoplan(['classify', '--plan', pFlag, '--ceo-only'], { env: isoEnv() }).status).toBe(0);
+
+    // 16. Compatible non-identical Critical remedies stay non-disagree (finding item with changes_plan=true), and --ceo-only --docs-only keeps 1 seat with docs_only
+    const clCompat = reconcileCrossfire([
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'f1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Critical', title: 'Missing retry backoff guard', file: 'src/retry.ts', line: 10, resolution: 'add retry backoff', disposition: 'open' },
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'f2', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Missing retry backoff guard', file: 'src/retry.ts', line: 10, resolution: 'use exponential backoff on retry', disposition: 'open' },
+    ], { canConfirm: true });
+    expect(clCompat[0]!.disposition).not.toBe('disagree');
+    const clsDocsCeo = autoplan(['classify', '--plan', pFlag, '--ceo-only', '--docs-only', '--json'], { env: isoEnv() });
+    expect(clsDocsCeo.status, clsDocsCeo.stderr).toBe(0);
+    const docsCeoJson = JSON.parse(clsDocsCeo.stdout);
+    expect(docsCeoJson.crossfire.planned_seats).toBe(1);
+    expect(docsCeoJson.crossfire.disabled_reason).toBe('docs_only');
   }, 30_000);
 });

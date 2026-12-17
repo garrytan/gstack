@@ -53,7 +53,7 @@ import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
-import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
+import { FILES, RunError, currentPhase, defaultSessionKind, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { createRunner, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
@@ -351,7 +351,7 @@ function doClassify(rest: string[], json: boolean): number {
   const ceoOnly = rest.includes('--ceo-only');
   const kind = flag(rest, '--kind') as AutoplanKind | undefined;
   const full = rest.includes('--full');
-  const leanClassify = Boolean(leanMode({ kind, full, ceoOnly, base: flag(rest, '--base'), env: process.env }));
+  const leanClassify = Boolean(leanMode({ kind, full, ceoOnly, base: flag(rest, '--base'), sessionKind: defaultSessionKind(), env: process.env }));
   const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
   let plan = planCrossfire({
     planText, goalText: extractOriginalGoal(planText), diffText, changedFiles,
@@ -363,7 +363,7 @@ function doClassify(rest: string[], json: boolean): number {
     consentDeniedReason,
     docsOnly: (rest.includes('--docs-only') || Boolean(marker?.docsOnly)) && ceoOnly,
   });
-  if (!leanClassify && !cfExplicit && plan.mode === 'auto' && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
+  if (!leanClassify && !cfExplicit && plan.mode === 'auto' && !plan.disabled_reason && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
     plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
     delete plan.disabled_reason;
   }

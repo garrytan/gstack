@@ -89,6 +89,8 @@ export interface InitOptions { plan: string; out: string; cwd: string; scope?: S
   ambition?: AmbitionLevel; crossfire?: CrossfireMode; crossfireExplicit?: boolean }
 
 /** `lines` receives what init itself reports (SCAFFOLDED:). A plan with one section heading missing refuses, or with `scaffold` is reviewed from a scaffolded copy. */
+export const defaultSessionKind = (): string => process.env.GSTACK_SESSION_KIND ?? 'unattended';
+
 export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const out = path.resolve(o.out);
   const input = path.resolve(o.plan);
@@ -117,7 +119,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   const restore = path.join(out, FILES.restore);
   const init = snapshotTool(['init', source, active, restore], o.cwd);
   const scope = detectScope(active, o.cwd, o.scope ?? {}, path.resolve(o.plan));
-  const sessionKind = o.sessionKind ?? process.env.GSTACK_SESSION_KIND ?? 'unattended';
+  const sessionKind = o.sessionKind ?? defaultSessionKind();
   const lean = leanMode({ kind: o.kind, full: o.full, ceoOnly: o.ceoOnly, base: o.base, sessionKind, env: process.env });
   const order: Phase[] = o.ceoOnly ? ['ceo'] : lean ? ['eng'] : phaseOrder(scope);
   const run = o.runId ?? `${path.basename(out)}-${Array.from(crypto.randomBytes(6), b => String.fromCharCode(97 + b % 26)).join('')}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`;
@@ -154,7 +156,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   });
   // Full non-lean runs without an explicit --crossfire flag keep a minimum of 2 seats when outside is permitted
   // (preserving --full two-voice coverage), while high_risk_irreversible always upgrades to 3 seats upfront.
-  if (!lean && !cfExplicit && crossfire.mode === 'auto' && crossfire.planned_seats < 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing) {
+  if (!lean && !cfExplicit && crossfire.mode === 'auto' && !crossfire.disabled_reason && crossfire.planned_seats < 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing) {
     crossfire = { ...crossfire, planned_seats: 2, seats: seatsForCount(2) };
     delete crossfire.disabled_reason;
   }

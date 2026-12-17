@@ -22,6 +22,7 @@ import * as path from 'node:path';
 import { diffStat, lineDiff } from './autoplan-confirm';
 import { isOfflineEnv } from './default-base';
 import type { FindingRow, Severity } from './headless-artifacts';
+import { contradictory, remedyKey } from './autoplan-reconcile';
 import { modelFamily, type ModelFamily } from './outside-voice-runner';
 
 export const SIZE_RISK_CLASSES = ['small_reversible', 'standard', 'large_narrow', 'high_risk_irreversible'] as const;
@@ -695,9 +696,11 @@ function buildCluster(idx: number, members: Array<FindingRow & { evidence?: Find
   });
   const winner = sorted[0]!;
   const sevSpread = Math.max(...members.map(m => SEVERITY_RANK[m.severity])) - Math.min(...members.map(m => SEVERITY_RANK[m.severity]));
-  const remedies = new Set(members.map(m => (m.resolution ?? '').trim().toLowerCase()).filter(Boolean));
-  const hasDisagree = members.length >= 2 && (sevSpread >= 2 || remedies.size >= 2);
-  const disposition: CrossfireCluster['disposition'] = members.length === 1 ? 'single_seat' : hasDisagree ? 'disagree' : canConfirm && families.length >= 2 ? 'confirmed' : 'unverified';
+  const remedies = new Set(members.map(m => remedyKey(m.resolution)).filter(Boolean));
+  const hasContradictory = members.some((a, i) => members.slice(i + 1).some(b => Boolean(a.resolution && b.resolution && contradictory(a.resolution, b.resolution))));
+  const hasDisagree = members.length >= 2 && (sevSpread >= 2 || hasContradictory);
+  const sameRemedy = remedies.size <= 1;
+  const disposition: CrossfireCluster['disposition'] = members.length === 1 ? 'single_seat' : hasDisagree ? 'disagree' : canConfirm && families.length >= 2 && sameRemedy ? 'confirmed' : 'unverified';
   const resolutionBasis: CrossfireCluster['resolution_basis'] = verifiedMembers.length > 0 ? 'verified_evidence' : disposition === 'confirmed' ? 'multi_family_agreement' : members.length > 1 ? 'strongest_severity' : 'single_seat';
   const other = members.length >= 2 ? sorted.find(m => m.id !== winner.id && (Math.abs(SEVERITY_RANK[m.severity] - SEVERITY_RANK[winner.severity]) >= 1 || (m.resolution && winner.resolution && m.resolution.trim().toLowerCase() !== winner.resolution.trim().toLowerCase()))) : undefined;
   const dissent: DissentSummary | undefined = other ? { seat: (normalizeSeatId(other.voice) ?? 'outside') as SeatId, model: other.model, family: modelFamily(other.model), severity: other.severity, title: other.title, position: other.resolution || other.title, evidence_verified: Boolean(other.evidence?.verified) } : undefined;

@@ -248,7 +248,7 @@ const level = (s: Severity) => SEVERITIES.indexOf(s);
 export const remedyKey = (text: string | undefined) => (text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const NEGATING = /\b(keep|leave|retain|not|no|never|without|avoid|remove|drop|revert|skip)\b|n't\b/;
 /** Opposite remedies: they name the same thing and exactly one of them keeps, drops or negates it. */
-function contradictory(a: string, b: string): boolean {
+export function contradictory(a: string, b: string): boolean {
   const ka = remedyKey(a), kb = remedyKey(b);
   if (NEGATING.test(ka) === NEGATING.test(kb)) return false;
   const words = (k: string) => new Set(k.split(' ').filter(t => t.length > 3 && !NEGATING.test(t)));
