@@ -49,8 +49,8 @@ import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from 
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
-import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, readExactRevision, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
-import { withReviewStartsLock } from '../lib/review-evidence';
+import { activeRunId, branchRoundsPath, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, readExactRevision, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
+import { isAbortStartAuditRow, withReviewStartsLock } from '../lib/review-evidence';
 import { resolveStateRoot } from '../lib/state-root';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
@@ -772,9 +772,15 @@ function pass(): number {
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
+    const activeReaders = m.readers.filter(x => !x.quarantined);
+    const docsPrimary = !own.includes('--voices')
+      && planLines.some(l => /^REVIEW_CLASS:\s*docs\b/.test(l))
+      && activeReaders.some(x => x.stage === 'voices')
+      && !activeReaders.some(x => x.stage === 'specialists');
+    const allVoices = !own.includes('--voices') && activeReaders.length > 0 && activeReaders.every(x => x.stage === 'voices');
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), docsPrimary, allVoices, citation: Boolean(p.citation), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
     });
     if (!admitted.ok) {
@@ -853,8 +859,16 @@ function passStep(cmd: string): number {
     for (const r of pending) {
       if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
     }
-    const done = renderStage(m, stage, sectionTextsAll(ROOT), branchDiff);
-    writeManifest(file, m);
+    const done = withFileLock(file, () => {
+      const latest = readManifest(file);
+      for (const lr of latest.readers.filter(r => r.stage === stage && r.state === 'planned')) {
+        if (lr.docs_only && !outsideDocsScopeAt(stageWorkdir, lr.diff_base ?? latest.diff_base)) delete lr.docs_only;
+      }
+      const rendered = renderStage(latest, stage, sectionTextsAll(ROOT), branchDiff);
+      writeManifest(file, latest);
+      Object.assign(m, latest);
+      return rendered;
+    });
     process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
   }
@@ -874,8 +888,13 @@ function passStep(cmd: string): number {
         .map(([k, v]) => [k, v!.model_id!]),
     );
     const refusedModelId = r.model?.model_id ?? readerModels[r.reader];
-    const next = planCyberRetry(m, r, taken, refusedModelId, readerModels);
-    writeManifest(file, m);
+    const next = withFileLock(file, () => {
+      const latest = readManifest(file);
+      const lr = latest.readers.find(x => x.reader === r.reader) ?? r;
+      const planned = planCyberRetry(latest, lr, taken, refusedModelId, readerModels);
+      writeManifest(file, latest);
+      return planned;
+    });
     process.stdout.write(`${gateOutcomeLine(`Outside voice ${r.reader}`, 'cyber_policy_refused', checked.detail)}\n${next
       ? `RETRY: reader=${next.reader} model=${next.model!.model_id} brief=${next.read_only ? 'read-only' : 'original'} (bounded cyber_policy retry: one attempt, never silently falling back to GPT Astra)`
       : `RETRY: exhausted reader=${r.reader} (bounded cyber_policy retry attempts are spent: the second-family read is missing)`}\n`);
@@ -897,25 +916,46 @@ function passStep(cmd: string): number {
       if (!token) { process.stderr.write('gstack-review-dispatch mark: --log-start <key> --token <t>\n'); return EXIT.usage; }
       const markRoot = checkoutRoot();
       const rev = readExactRevision(markRoot, process.env);
-      const reviewDir = rev ? path.join(resolveStateRoot(process.env), 'projects', rev.slug) : null;
-      const applyLogStart = (): { ok: true; bound: string } | { ok: false; error: string } => {
+      if (!rev) {
+        process.stderr.write('gstack-review-dispatch mark: unable to resolve git checkout revision for --log-start (fail closed)\n');
+        return EXIT.fail;
+      }
+      const reviewDir = path.join(resolveStateRoot(process.env), 'projects', rev.slug);
+      const reviewLogPath = branchRoundsPath(markRoot, process.env, rev.branch).reviewLog;
+      const applyLogStart = (): { ok: true; bound: string } | { ok: false; error: string } => withFileLock(file, () => {
         const normTok = token.trim().toLowerCase();
-        if (reviewDir) {
-          const startsDir = path.join(reviewDir, '.review-starts');
-          const abortPrefix = `${normTok}.json.aborting.`;
-          let aborting = false;
-          try { aborting = fs.readdirSync(startsDir).some(name => name.toLowerCase().startsWith(abortPrefix)); } catch { /* ignore */ }
-          if (aborting) return { ok: false, error: `gstack-review-dispatch mark: start token ${token} is being aborted via --abort-start` };
+        const startsDir = path.join(reviewDir, '.review-starts');
+        const abortPrefix = `${normTok}.json.aborting.`;
+        let aborting = false;
+        try { aborting = fs.readdirSync(startsDir).some(name => name.toLowerCase().startsWith(abortPrefix)); } catch { /* startsDir may not exist */ }
+        if (aborting) return { ok: false, error: `gstack-review-dispatch mark: start token ${token} is being aborted via --abort-start` };
+        if (fs.existsSync(reviewLogPath)) {
+          let logText = '';
+          try { logText = fs.readFileSync(reviewLogPath, 'utf8'); } catch {
+            return { ok: false, error: `gstack-review-dispatch mark: review log ${reviewLogPath} is unreadable (fail closed)` };
+          }
+          for (const line of logText.split('\n')) {
+            if (!line.toLowerCase().includes(normTok)) continue;
+            try {
+              const row = JSON.parse(line);
+              if (isAbortStartAuditRow(row) && typeof row.aborted_token === 'string' && row.aborted_token.trim().toLowerCase() === normTok) {
+                return { ok: false, error: `gstack-review-dispatch mark: start token ${token} was already aborted via --abort-start` };
+              }
+            } catch { /* skip malformed line */ }
+          }
         }
         const latest = readManifest(file);
+        if ((latest as { retired_zero_readers?: unknown }).retired_zero_readers === true) {
+          return { ok: false, error: `gstack-review-dispatch mark: pass manifest ${file} was already retired as 0-reader cancelled` };
+        }
         latest.log_starts ??= {};
         latest.log_starts[logStart] ??= token;
         writeManifest(file, latest);
         return { ok: true, bound: latest.log_starts[logStart]! };
-      };
+      });
       let held: { ok: true; bound: string } | { ok: false; error: string };
       try {
-        held = reviewDir ? withReviewStartsLock(reviewDir, applyLogStart) : applyLogStart();
+        held = withReviewStartsLock(reviewDir, applyLogStart);
       } catch (e: unknown) {
         process.stderr.write(`gstack-review-dispatch mark: ${(e as Error)?.message ?? String(e)}\n`);
         return EXIT.fail;
@@ -929,9 +969,13 @@ function passStep(cmd: string): number {
       const [tokens, credits] = before.split(',').map(Number);
       if (!Number.isFinite(tokens) || !Number.isFinite(credits)) { process.stderr.write('gstack-review-dispatch mark: --before <tokens>,<credits> [--voices]\n'); return EXIT.usage; }
       const key = own.includes('--voices') ? 'before_voices' : 'before';
-      m[key] ??= { tokens: tokens!, credits: credits! };
-      writeManifest(file, m);
-      process.stdout.write(`BEFORE: ${key === 'before_voices' ? 'stage=voices ' : ''}tokens=${m[key]!.tokens} credits=${m[key]!.credits}\n`);
+      const saved = withFileLock(file, () => {
+        const latest = readManifest(file);
+        latest[key] ??= { tokens: tokens!, credits: credits! };
+        writeManifest(file, latest);
+        return latest[key]!;
+      });
+      process.stdout.write(`BEFORE: ${key === 'before_voices' ? 'stage=voices ' : ''}tokens=${saved.tokens} credits=${saved.credits}\n`);
       return EXIT.ok;
     }
     const audit = m.readers.find(x => x.reader === flag('--reader'));
@@ -939,15 +983,22 @@ function passStep(cmd: string): number {
       if (!flag('--output')) { process.stderr.write(`gstack-review-dispatch mark: ${audit.reader} is collected with --output <its reply>, which must prove the checkout it reviewed\n`); return EXIT.usage; }
       const tree = checkReviewedTree(readFile(flag('--output'), 'reader output')!, audit.tree);
       if (!tree.ok) {
-        markReader(m, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
-        writeManifest(file, m);
+        withFileLock(file, () => {
+          const latest = readManifest(file);
+          markReader(latest, audit.reader, 'failed', { output: flag('--output'), error: `reviewed another tree: ${tree.reported}` });
+          writeManifest(file, latest);
+        });
         process.stdout.write(wrongTree(audit.reader, tree));
         return EXIT.fail;
       }
     }
-    const r = markReader(m, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
-    writeManifest(file, m);
-    process.stdout.write(readerLine(m, r) + '\n');
+    const { latest, r } = withFileLock(file, () => {
+      const latest = readManifest(file);
+      const r = markReader(latest, flag('--reader') ?? '', flag('--state') as ReaderState, { path: flag('--path'), output: flag('--output'), error: flag('--error') });
+      writeManifest(file, latest);
+      return { latest, r };
+    });
+    process.stdout.write(readerLine(latest, r) + '\n');
     return EXIT.ok;
   }
   return EXIT.usage;
@@ -1047,8 +1098,18 @@ function resumeStage(): number {
   r.state = 'planned';
   r.resume_attempts = check.attempt;
   appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
-  renderReader(m, r, sectionTextsAll(ROOT), branchDiff);
-  writeManifest(file, m);
+  withFileLock(file, () => {
+    const latest = readManifest(file);
+    const lr = latest.readers.find(x => x.reader === r.reader) ?? r;
+    delete lr.file; delete lr.sha256; delete lr.bytes; delete lr.chunks; delete lr.findings_sha256; delete lr.tree; delete lr.path; delete lr.output; delete lr.error; delete lr.state_at;
+    if (lr.docs_only && !outsideDocsScopeAt(checkoutRoot(), lr.diff_base ?? latest.diff_base)) delete lr.docs_only;
+    lr.state = 'planned';
+    lr.resume_attempts = check.attempt;
+    renderReader(latest, lr, sectionTextsAll(ROOT), branchDiff);
+    writeManifest(file, latest);
+    Object.assign(r, lr);
+    Object.assign(m, latest);
+  });
   process.stdout.write([
     `STAGE_RESUME: reader=${r.reader} stage=${r.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
     readerLine(m, r),

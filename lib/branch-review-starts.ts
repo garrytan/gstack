@@ -582,7 +582,7 @@ export interface ManifestStartMeta {
   round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean; retired_zero_readers?: boolean;
   convergence_mode?: boolean; convergence_round?: number; convergence_r4_approval?: string;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
-  voices_only?: boolean; log_starts?: Record<string, unknown>;
+  voices_only?: boolean; citation?: unknown; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
   readers?: ManifestReaderMeta[];
   sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
@@ -9,6 +9,7 @@ import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { thisRunOwner } from './ship-run-record';
+import { withFileLock } from './spend-ledger';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
@@ -18,17 +19,7 @@ export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
  */
 export function withReviewStartsLock<T>(reviewDir: string, fn: () => T, waitMs = 15_000): T {
   mkdirSync(reviewDir, { recursive: true, mode: 0o700 });
-  const lock = join(reviewDir, '.review-starts.lock');
-  const until = Date.now() + waitMs;
-  for (;;) {
-    try { mkdirSync(lock); break; } catch (e: any) {
-      if (e.code !== 'EEXIST') throw new Error(`review-starts lock failed (${lock}): ${e.code ?? e.message}`);
-      try { if (Date.now() - statSync(lock).mtimeMs > 60_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch { continue; }
-      if (Date.now() > until) throw new Error(`review-starts lock ${lock} is held by another review-log operation (rerun in a moment)`);
-      Bun.sleepSync(50);
-    }
-  }
-  try { return fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
+  return withFileLock(join(reviewDir, '.review-starts'), fn, { timeoutMs: waitMs, staleMs: 60_000 });
 }
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);

@@ -315,8 +315,9 @@ export GSTACK_STAMP_COMMIT_FULL="$COMMIT_FULL" GSTACK_STAMP_COMMIT_SHORT="$COMMI
 if [ "$MODE" = start ]; then
   if [ ! -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
     GSTACK_REVIEW_SKILL="$START_SKILL" GSTACK_REVIEW_FIX_RANGE="$START_FIX" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-      const { captureReviewStart } = await import(process.env.GSTACK_REVIEW_LIB);
-      try { console.log(captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env, process.env.GSTACK_REVIEW_FIX_RANGE === "--fix-range")); }
+      const { captureReviewStart, withReviewStartsLock } = await import(process.env.GSTACK_REVIEW_LIB);
+      const capture = () => captureReviewStart(process.env.GSTACK_REVIEW_SKILL, process.env, process.env.GSTACK_REVIEW_FIX_RANGE === "--fix-range");
+      try { console.log(process.env.GSTACK_REVIEW_DIR ? withReviewStartsLock(process.env.GSTACK_REVIEW_DIR, capture) : capture()); }
       catch (e) { console.error(e.message); process.exit(1); }
       try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "ship-run-record.ts"))).beatFromReview(process.cwd()); } catch {}
     '
