@@ -23,14 +23,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import {
-  PROSE_PII_ALLOW_IDS,
   formatApprovalCard,
   scanCardSecrets,
+  validateSafeWriteDir,
   validateWireCard,
+  writeOverflowFile,
   type ApprovalCardOutput,
   type ApprovalCardSurface,
 } from '../lib/approval-card';
-import { captainChoiceSpec, projectCaptainBriefCard, renderCaptainBrief } from '../lib/captain-brief';
+import { captainChoiceSpec, projectCaptainBriefCard, renderCaptainBrief, reviewedPlan } from '../lib/captain-brief';
 import { renderChoicePage } from '../lib/choice-page';
 import { BRIEF_FILE, closeDraftDirectionsFile, loadBriefInputs, renderBrief } from '../lib/owner-brief';
 import { bindChoiceId } from '../lib/owner-brief-choice';
@@ -130,8 +131,8 @@ function readCardInput(inPath: string): { ok: true; raw: unknown } | { ok: false
   }
   try {
     return { ok: true, raw: JSON.parse(text) };
-  } catch (e: any) {
-    return { ok: false, message: `invalid JSON input: ${e?.message ?? 'parse error'}` };
+  } catch {
+    return { ok: false, message: 'invalid JSON input' };
   }
 }
 
@@ -171,15 +172,25 @@ function runCard(rest: string[]): number {
   const loaded = readCardInput(inArg);
   if (!loaded.ok) { process.stderr.write(`gstack-owner-brief card: ${loaded.message}\n`); return EXIT.usage; }
 
+  const checkSurfaceMatch = (rawSurface: unknown, modeLabel: 'wire' | 'input'): number | null => {
+    if (rawSurface === undefined || rawSurface === surface) return null;
+    const sec = scanCardSecrets([['surface', rawSurface]]);
+    if (!sec.ok) {
+      if (json) process.stdout.write(JSON.stringify({ ok: false, ...(modeLabel === 'wire' ? { mode: 'wire', warnings: [] } : {}), code: sec.code, message: sec.message, issues: sec.issues }) + '\n');
+      process.stderr.write(resultLine('gstack-owner-brief card', sec.code, sec.message) + '\n');
+      return EXIT.fail;
+    }
+    const safeVal = rawSurface === 'captain' || rawSurface === 'crew' ? rawSurface : '<invalid>';
+    const msg = `${modeLabel === 'wire' ? 'wire payload' : 'input'} surface "${safeVal}" does not match --surface "${surface}"`;
+    if (json) process.stdout.write(JSON.stringify({ ok: false, ...(modeLabel === 'wire' ? { mode: 'wire', warnings: [] } : {}), code: 'APPROVAL_CARD_INVALID', message: msg, issues: [msg] }) + '\n');
+    process.stderr.write(resultLine('gstack-owner-brief card', 'APPROVAL_CARD_INVALID', msg) + '\n');
+    return EXIT.fail;
+  };
+
   if (wireMode) {
     if (loaded.raw && typeof loaded.raw === 'object' && !Array.isArray(loaded.raw)) {
-      const wireSurface = (loaded.raw as Record<string, unknown>).surface;
-      if (wireSurface !== undefined && wireSurface !== surface) {
-        const msg = `wire payload surface "${String(wireSurface)}" does not match --surface "${surface}"`;
-        if (json) process.stdout.write(JSON.stringify({ ok: false, mode: 'wire', code: 'APPROVAL_CARD_INVALID', message: msg, issues: [msg], warnings: [] }) + '\n');
-        process.stderr.write(resultLine('gstack-owner-brief card', 'APPROVAL_CARD_INVALID', msg) + '\n');
-        return EXIT.fail;
-      }
+      const surfErr = checkSurfaceMatch((loaded.raw as Record<string, unknown>).surface, 'wire');
+      if (surfErr !== null) return surfErr;
     }
     const res = validateWireCard(loaded.raw, { surface });
     if (!res.ok) {
@@ -198,12 +209,8 @@ function runCard(rest: string[]): number {
   let input: unknown = loaded.raw;
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     const obj = input as Record<string, unknown>;
-    if (obj.surface !== undefined && obj.surface !== surface) {
-      const msg = `input surface "${String(obj.surface)}" does not match --surface "${surface}"`;
-      if (json) process.stdout.write(JSON.stringify({ ok: false, code: 'APPROVAL_CARD_INVALID', message: msg, issues: [msg] }) + '\n');
-      process.stderr.write(resultLine('gstack-owner-brief card', 'APPROVAL_CARD_INVALID', msg) + '\n');
-      return EXIT.fail;
-    }
+    const surfErr = checkSurfaceMatch(obj.surface, 'input');
+    if (surfErr !== null) return surfErr;
     input = { ...obj, surface };
   }
 
@@ -285,8 +292,25 @@ function main(argv: string[]): number {
     let overflowFiles: string[] = [];
     let cardRefused: string | undefined;
 
+    const absOut = path.resolve(out);
     if (!held) {
-      const briefSec = scanCardSecrets([['brief', brief.text]], process.env, { allowIds: PROSE_PII_ALLOW_IDS });
+      const planFile = reviewedPlan(absOut, loaded.inputs.run).file;
+      let proseText = brief.text
+        .replaceAll(`--out ${absOut}`, '--out <outDir>')
+        .replaceAll(`--autoplan ${absOut}`, '--autoplan <outDir>')
+        .replaceAll(`run ${loaded.inputs.gate.run}, gate_rev=`, 'run <run>, gate_rev=');
+      if (planFile) {
+        proseText = proseText
+          .replaceAll(`plan ${planFile} (sha256 `, 'plan <planFile> (sha256 ')
+          .replaceAll(`full section in ${planFile}`, 'full section in <planFile>');
+      }
+      const briefFields: Array<[string, unknown]> = [
+        ['brief', proseText],
+        ['brief.outDir', absOut],
+        ...(planFile ? [['brief.planFile', planFile] as [string, unknown]] : []),
+        ['brief.run', loaded.inputs.gate.run],
+      ];
+      const briefSec = scanCardSecrets(briefFields, process.env, { pathFields: new Set(['brief.outDir', 'brief.planFile', 'brief.run']) });
       if (!briefSec.ok) {
         cardRefused = briefSec.code;
         process.stderr.write(resultLine('gstack-owner-brief render --captain', briefSec.code, briefSec.message) + '\n');
@@ -294,9 +318,18 @@ function main(argv: string[]): number {
       }
     }
 
+    if (hasWrite && !held && !cardRefused) {
+      const safeTarget = validateSafeWriteDir(absOut, 'captain-brief.md');
+      if (!safeTarget.ok) {
+        cardRefused = 'APPROVAL_CARD_INVALID';
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', 'APPROVAL_CARD_INVALID', safeTarget.message) + '\n');
+        code = EXIT.fail;
+      }
+    }
+
     if (json && !cardRefused && brief.pending && brief.missing.length === 0 && !held) {
       const cardRes = projectCaptainBriefCard(loaded.inputs, brief, {
-        outDir: path.resolve(out),
+        outDir: absOut,
         surface: (surfaceArg as ApprovalCardSurface | undefined) ?? 'captain',
         write: hasWrite,
       });
@@ -310,20 +343,18 @@ function main(argv: string[]): number {
       }
     }
 
-    const secretBlocked = cardRefused === 'APPROVAL_CARD_SECRET';
     if (hasWrite && !held && !cardRefused) {
-      const absOut = path.resolve(out);
-      const briefDest = path.join(absOut, 'captain-brief.md');
-      let sym = false;
-      try { if (fs.lstatSync(absOut).isSymbolicLink()) sym = true; } catch { /* ignore */ }
-      try { if (fs.lstatSync(briefDest).isSymbolicLink()) sym = true; } catch { /* ENOENT ok */ }
-      if (sym) {
+      const wroteBrief = writeOverflowFile(absOut, 'captain-brief.md', brief.text);
+      if (!wroteBrief.ok) {
         cardRefused = 'APPROVAL_CARD_INVALID';
-        process.stderr.write(resultLine('gstack-owner-brief render --captain', 'APPROVAL_CARD_INVALID', 'refusing to write captain-brief.md through a symlink') + '\n');
+        cards = [];
+        overflowFiles = [];
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', 'APPROVAL_CARD_INVALID', wroteBrief.message) + '\n');
         code = EXIT.fail;
-      } else fs.writeFileSync(briefDest, brief.text);
+      }
     }
 
+    const secretBlocked = cardRefused === 'APPROVAL_CARD_SECRET';
     if (json) {
       process.stdout.write(JSON.stringify({
         run: loaded.inputs.gate.run,
@@ -334,11 +365,11 @@ function main(argv: string[]): number {
         missing: secretBlocked ? [] : brief.missing,
         will_reopen: brief.willReopen,
         ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : cardRefused ? { refused: cardRefused } : {}),
-        brief: held || secretBlocked ? null : brief.text,
-        cards,
-        overflow_files: overflowFiles,
+        brief: held || cardRefused ? null : brief.text,
+        cards: held || cardRefused ? [] : cards,
+        overflow_files: held || cardRefused ? [] : overflowFiles,
       }) + '\n');
-    } else if (!held && !secretBlocked) process.stdout.write(brief.text);
+    } else if (!held && !cardRefused) process.stdout.write(brief.text);
 
     if (reopens) {
       process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');

@@ -605,12 +605,20 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     expect(afterRecRows.find((r: any) => r.label === 'D1')?.chosen).toBe('a');
     expect(afterRecRows.find((r: any) => r.label === 'P1')?.chosen).toBe('b');
 
-    // Plain & --json render --captain succeed on plans mentioning an email address and timestamped --out directories (no false PII refusal)
-    const sampleSlug = ['run', '6959', '20261216', '143022'].join('-');
+    // Plain & --json render --captain succeed on Luhn-valid timestamped --out directories AND plans mentioning localhost, staging hostnames, legal terms, email, and public IPs
+    const luhnSlug = ['run', '6959', '20261216', '143000'].join('-');
     const sampleEmail = ['ops', 'acme-widgets.io'].join('@');
     const sampleIp = ['1', '1', '1', '1'].join('.');
-    const piiDir = makeAutoplanGateDir(path.join(base, sampleSlug, 'autoplan'), {
-      planText: FULL_PLAN.replace('Every large account export currently fails and forces manual CSV pulls.', `Customer report from ${sampleEmail} shows large account exports fail at ${sampleIp}.`),
+    const localUrl = ['http://local', 'host:3000/exports/large'].join('');
+    const stageHost = ['api', 'staging'].join('.');
+    const ndaWord = ['CONFID', 'ENTIAL'].join('');
+    const termWord = ['termin', 'ated'].join('');
+    const firedWord = ['fir', 'ed'].join('');
+    const piiDir = makeAutoplanGateDir(path.join(base, luhnSlug, 'autoplan'), {
+      planText: FULL_PLAN.replace(
+        'Every large account export currently fails and forces manual CSV pulls.',
+        `Customer report from ${sampleEmail} shows exports fail at ${sampleIp} and ${localUrl} on ${stageHost} when Worker Pool ${termWord} and Webhook Event ${firedWord} for Acme Corp (${ndaWord} test note).`,
+      ),
     });
     const piiPlain = runBun(OWNER_BRIEF, ['render', '--captain', '--out', piiDir], { env });
     expect(piiPlain.status, piiPlain.stderr).toBe(0);
@@ -620,6 +628,88 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     const piiCards = JSON.parse(piiJson.stdout).cards;
     expect(piiCards).toHaveLength(1);
     expect(validateWireCard(piiCards[0], { surface: 'captain', processEnv: {} }).ok).toBe(true);
+
+    // Choice-id letter replies B4 (Rerun) and B5 (Reject) match bare p1d/p1e with zero GATE_OWNER_REPLY_MISMATCH or amend_pending
+    const cidGateDir = makeAutoplanGateDir(path.join(base, 'cid-p1e'), { extraApprovals: 1 });
+    const cidRender = JSON.parse(runBun(OWNER_BRIEF, ['render', '--captain', '--out', cidGateDir, '--json'], { env }).stdout);
+    expect(cidRender.brief).toContain('B5=p1e');
+    const cidReject = runBun(AUTOPLAN, [
+      'answer', '--out', cidGateDir, '--gate-rev', '1', '--reply', 'p1e',
+      '--by', 'agent:fixture', '--owner-reply', `${cidRender.choice_id}: B5`,
+    ], { env });
+    expect(cidReject.status, cidReject.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(cidGateDir, 'run.json'), 'utf8')).status).toBe('incomplete');
+
+    const cidRerunDir = makeAutoplanGateDir(path.join(base, 'cid-p1d'), { extraApprovals: 1 });
+    const cidRerunRender = JSON.parse(runBun(OWNER_BRIEF, ['render', '--captain', '--out', cidRerunDir, '--json'], { env }).stdout);
+    expect(cidRerunRender.brief).toContain('B4=p1d');
+    const cidRerun = runBun(AUTOPLAN, [
+      'answer', '--out', cidRerunDir, '--gate-rev', '1', '--reply', `${cidRerunRender.choice_id}: B4`,
+      '--by', 'human',
+    ], { env });
+    expect(cidRerun.status, cidRerun.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(cidRerunDir, 'run.json'), 'utf8')).status).toBe('running');
+
+    // After p1c: closeDraftDirections leaves draft-direction line unresolved, and follow-up rec refreshes P1 chosen_text
+    const p1cCloseDir = makeAutoplanGateDir(path.join(base, 'p1c-close'), {
+      extraApprovals: 1,
+      planText: `${FULL_PLAN}\n- Export format: draft direction stands until the owner decides.\n`,
+    });
+    expect(runBun(AUTOPLAN, ['answer', '--out', p1cCloseDir, '--gate-rev', '1', '--reply', 'p1c', '--by', 'human'], { env }).status).toBe(0);
+    const closeWhileP1c = runBun(OWNER_BRIEF, ['close', '--out', p1cCloseDir, '--plan', path.join(p1cCloseDir, 'plan-active.md')], { env });
+    expect(closeWhileP1c.status).not.toBe(0);
+    expect(closeWhileP1c.stderr).toContain('DRAFT_DIRECTION_UNRESOLVED');
+    expect(fs.readFileSync(path.join(p1cCloseDir, 'plan-active.md'), 'utf8')).toContain('draft direction stands until the owner decides');
+    const renderWhileP1c = runBun(OWNER_BRIEF, ['render', '--out', p1cCloseDir], { env });
+    expect(renderWhileP1c.stdout).toContain('2 still pending');
+    const p1cCapRender = JSON.parse(runBun(OWNER_BRIEF, ['render', '--captain', '--out', p1cCloseDir, '--json'], { env }).stdout);
+    const p1cRecAns = runBun(AUTOPLAN, ['answer', '--out', p1cCloseDir, '--gate-rev', '1', '--reply', 'rec', '--rec-hash', p1cCapRender.rec_hash, '--by', 'human'], { env });
+    expect(p1cRecAns.status, p1cRecAns.stderr).toBe(0);
+    const p1FinalRow = fs.readFileSync(path.join(p1cCloseDir, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).find((r: any) => r.label === 'P1');
+    expect(p1FinalRow.chosen).toBe('b');
+    expect(p1FinalRow.chosen_text).not.toContain('interrogate');
+
+    // Pre-write symlink/non-regular target checks run BEFORE overflow writes, leaving zero orphan files and clean JSON
+    const longPlan = `${FULL_PLAN}\n${'Detail paragraph for overflow testing. '.repeat(140)}\n`;
+    const symBriefDir = makeAutoplanGateDir(path.join(base, 'sym-brief-overflow'), { planText: longPlan });
+    const decoyTarget = path.join(base, 'decoy.md');
+    fs.writeFileSync(decoyTarget, 'untouched');
+    fs.symlinkSync(decoyTarget, path.join(symBriefDir, 'captain-brief.md'));
+    const symBriefRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', symBriefDir, '--json', '--write'], { env });
+    expect(symBriefRes.status).toBe(1);
+    const symBriefJson = JSON.parse(symBriefRes.stdout);
+    expect(symBriefJson.refused).toBe('APPROVAL_CARD_INVALID');
+    expect(symBriefJson.brief).toBeNull();
+    expect(symBriefJson.cards).toEqual([]);
+    expect(symBriefJson.overflow_files).toEqual([]);
+    expect(fs.readdirSync(symBriefDir).filter(f => f.endsWith('-details.md'))).toEqual([]);
+    expect(fs.readFileSync(decoyTarget, 'utf8')).toBe('untouched');
+
+    const dirBriefDir = makeAutoplanGateDir(path.join(base, 'dir-brief-target'));
+    fs.mkdirSync(path.join(dirBriefDir, 'captain-brief.md'));
+    const dirBriefRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', dirBriefDir, '--json', '--write'], { env });
+    expect(dirBriefRes.status).toBe(1);
+    expect(JSON.parse(dirBriefRes.stdout).refused).toBe('APPROVAL_CARD_INVALID');
+
+    const realParent = path.join(base, 'real-anc');
+    fs.mkdirSync(realParent, { recursive: true });
+    const ancGate = makeAutoplanGateDir(realParent);
+    const symParent = path.join(base, 'sym-anc');
+    fs.symlinkSync(realParent, symParent);
+    const ancRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', path.join(symParent, 'run'), '--json', '--write'], { env });
+    expect(ancRes.status).toBe(1);
+    expect(JSON.parse(ancRes.stdout).refused).toBe('APPROVAL_CARD_INVALID');
+    expect(fs.existsSync(path.join(ancGate, 'captain-brief.md'))).toBe(false);
+
+    // Malformed JSON and secret-in-surface never echo secrets in card CLI output
+    const leakTok = ['sk', 'live', '88ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJjIiHh'].join('_');
+    const badJsonRes = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain'], { env, input: `{"title": ${leakTok}}` });
+    expect(badJsonRes.status).toBe(2);
+    expect(badJsonRes.stdout + badJsonRes.stderr).not.toContain(leakTok);
+    const badSurfRes = runBun(OWNER_BRIEF, ['card', '--in', '-', '--surface', 'captain', '--json'], { env, input: JSON.stringify({ surface: leakTok }) });
+    expect(badSurfRes.status).toBe(1);
+    expect(badSurfRes.stdout + badSurfRes.stderr).not.toContain(leakTok);
+    expect(JSON.parse(badSurfRes.stdout).code).toBe('APPROVAL_CARD_SECRET');
 
     // MEDIUM credentials (auth.bearer) and sensitive PII (pii.cc) are still blocked on plain render, --json --write, and card --wire
     const bearerTok = ['Bearer', ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'].join('.')].join(' ');

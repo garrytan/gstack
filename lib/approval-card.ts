@@ -56,11 +56,9 @@ export interface ApprovalCardOutput {
   warnings: string[]; overflowed: boolean; overflow_content?: string; needs_write?: boolean;
 }
 export interface RunShorthandScope { runId?: string; choiceId?: string; findingIds?: string[]; itemTokens?: string[]; shas?: string[] }
-/** Benign prose/path MEDIUM pattern IDs allowed in Captain briefs/cards; credentials, pii.cc, pii.ssn, and all HIGH rules still block. */
-export const PROSE_PII_ALLOW_IDS: ReadonlySet<string> = new Set(['pii.email', 'pii.ip_public', 'pii.phone.e164']);
-export interface ScanSecretOptions { allowIds?: ReadonlySet<string>; pathFields?: ReadonlySet<string> }
-export interface FormatCardOptions { write?: boolean; overflowDir?: string; materializeHint?: string; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined>; secretAllowIds?: ReadonlySet<string> }
-export interface ValidateWireOptions { surface?: ApprovalCardSurface; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined>; secretAllowIds?: ReadonlySet<string> }
+export interface ScanSecretOptions { pathFields?: ReadonlySet<string> }
+export interface FormatCardOptions { write?: boolean; overflowDir?: string; materializeHint?: string; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined> }
+export interface ValidateWireOptions { surface?: ApprovalCardSurface; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined> }
 export type CardResult = { ok: true; card: ApprovalCardOutput } | { ok: false; code: CardErrorCode; message: string; issues: string[] };
 export type WireValidationResult = { ok: true; warnings: string[] } | { ok: false; code: 'APPROVAL_CARD_INVALID' | 'APPROVAL_CARD_SECRET'; message: string; issues: string[]; warnings: string[] };
 export interface ProjectGateCardOptions {
@@ -143,22 +141,23 @@ export function detectInternalShorthand(text: string, scope?: RunShorthandScope)
 
   const hardHits = scrubbed.match(FORBIDDEN_INTERNAL_RE);
   if (hardHits) errors.push(`owner-facing text leaks internal gate token: ${[...new Set(hardHits)].join(', ')}`);
+  const urlStripped = text.replace(/https?:\/\/\S+/gi, ' ');
   if (scope?.runId && looksLikeInternalRunId(scope.runId)) {
     const withoutChoice = scope.choiceId
-      ? text.replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(scope.choiceId)}(?![A-Za-z0-9_-])`, 'g'), ' ')
-      : text;
+      ? urlStripped.replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(scope.choiceId)}(?![A-Za-z0-9_-])`, 'g'), ' ')
+      : urlStripped;
     if (new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(scope.runId)}(?:-[A-Za-z0-9_-]+)?(?![A-Za-z0-9_-])`).test(withoutChoice)) {
       errors.push(`owner-facing text leaks run id: ${scope.runId}`);
     }
   }
   for (const id of scope?.findingIds ?? []) {
-    if (id && new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(id)}(?![A-Za-z0-9_-])`).test(text)) errors.push(`owner-facing text leaks run finding id: ${id}`);
+    if (id && new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(id)}(?![A-Za-z0-9_-])`).test(urlStripped)) errors.push(`owner-facing text leaks run finding id: ${id}`);
   }
   for (const tok of scope?.itemTokens ?? []) {
-    if (tok && new RegExp(`\\b${escapeRe(tok)}\\b`, 'i').test(text)) errors.push(`owner-facing text leaks gate token: ${tok}`);
+    if (tok && new RegExp(`\\b${escapeRe(tok)}\\b`, 'i').test(urlStripped)) errors.push(`owner-facing text leaks gate token: ${tok}`);
   }
   for (const sha of scope?.shas ?? []) {
-    if (sha && sha.length >= 7 && text.toLowerCase().includes(sha.toLowerCase())) errors.push(`owner-facing text leaks run commit SHA: ${sha.slice(0, 10)}`);
+    if (sha && sha.length >= 7 && urlStripped.toLowerCase().includes(sha.toLowerCase())) errors.push(`owner-facing text leaks run commit SHA: ${sha.slice(0, 10)}`);
   }
 
   const shas = scrubbed.match(MIXED_HEX_SHA_RE);
@@ -170,7 +169,12 @@ export function detectInternalShorthand(text: string, scope?: RunShorthandScope)
   return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] };
 }
 
-/** Scan named card fields via lib/redact-engine.ts (HIGH/MEDIUM + oversize), hoisting processEnv once. */
+const isBlockingSecretFinding = (f: Finding, isPath: boolean): boolean => f.severity === 'HIGH'
+  || (f.severity === 'MEDIUM' && (f.category === 'secret' || f.id === 'pii.ssn' || f.id === 'pii.wallet' || (f.id === 'pii.cc' && !isPath)));
+
+const stripMarkdownForSecretScan = (input: string): string => stripMarkdownPlain(input).replace(/[*\x60~]+|__/g, '');
+
+/** Scan named card fields via lib/redact-engine.ts (HIGH + MEDIUM secrets/sensitive PII, raw + Markdown-stripped). */
 export function scanCardSecrets(
   fields: Array<[string, unknown]>,
   processEnv: Record<string, string | undefined> = process.env,
@@ -179,12 +183,21 @@ export function scanCardSecrets(
   const issues: string[] = [];
   for (const [name, value] of fields) {
     if (typeof value !== 'string' || !value) continue;
-    const res = scan(value, { processEnv });
     const isPath = opts.pathFields?.has(name) === true;
-    const hits = res.findings.filter((f: Finding) => f.severity === 'HIGH'
-      || (f.severity === 'MEDIUM' && !opts.allowIds?.has(f.id) && !(isPath && (f.id === 'pii.phone.e164' || f.id === 'pii.cc'))));
-    if (res.oversize) issues.push(`field ${name}: oversize input`);
-    else if (hits.length) issues.push(`field ${name}: ${[...new Set(hits.map(f => f.id))].join(', ')}`);
+    const variants = [value];
+    if (!isPath) {
+      const stripped = stripMarkdownForSecretScan(value);
+      if (stripped && stripped !== value) variants.push(stripped);
+    }
+    let oversize = false;
+    const ids = new Set<string>();
+    for (const v of variants) {
+      const res = scan(v, { processEnv });
+      if (res.oversize) { oversize = true; break; }
+      for (const f of res.findings) if (isBlockingSecretFinding(f, isPath)) ids.add(f.id);
+    }
+    if (oversize) issues.push(`field ${name}: oversize input`);
+    else if (ids.size) issues.push(`field ${name}: ${[...ids].join(', ')}`);
   }
   return issues.length ? { ok: false, code: 'APPROVAL_CARD_SECRET', message: issues.join('; '), issues } : { ok: true };
 }
@@ -221,33 +234,50 @@ function resolvedTarget(p: string): string {
   }
 }
 
-/** Write immutable content-addressed overflow detail file safely inside overflowDir (0o700 dir, 0o600 file, atomic wx+rename). */
-export function writeOverflowFile(overflowDir: string, filename: string, content: string): { ok: true; file: string } | { ok: false; message: string } {
-  if (!overflowDir || !overflowDir.trim()) return { ok: false, message: 'overflow requires explicit --overflow-dir' };
-  if (path.basename(filename) !== filename || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+/** Pre-validate a write directory (and optional leaf filename) against untrusted symlinks and non-regular targets. */
+export function validateSafeWriteDir(targetDir: string, filename?: string): { ok: true; realDir: string } | { ok: false; message: string } {
+  if (!targetDir || !targetDir.trim()) return { ok: false, message: 'overflow requires explicit --overflow-dir' };
+  if (filename !== undefined && (path.basename(filename) !== filename || filename.includes('..') || filename.includes('/') || filename.includes('\\'))) {
     return { ok: false, message: `invalid overflow filename: ${filename}` };
   }
-  const OS_SYMLINK_ALIASES = new Set(['/var', '/tmp', '/etc']);
-  const absDir = path.resolve(overflowDir);
+  const OS_SYMLINK_ALIASES = process.platform === 'darwin'
+    ? new Set(['/var', '/tmp', '/etc'])
+    : process.platform === 'linux'
+      ? new Set(['/home', '/tmp', '/var/run', '/var/lock'])
+      : new Set<string>();
+  const absDir = path.resolve(targetDir);
   for (let cur = absDir; ; cur = path.dirname(cur)) {
     try {
       const st = fs.lstatSync(cur);
       if (st.isSymbolicLink()) {
-        if (!(process.platform === 'darwin' && OS_SYMLINK_ALIASES.has(cur))) {
-          return { ok: false, message: `overflow directory must not traverse a symlink: ${cur}` };
-        }
+        if (!OS_SYMLINK_ALIASES.has(cur)) return { ok: false, message: `write directory must not traverse a symlink: ${cur}` };
       } else if (!st.isDirectory()) {
-        return { ok: false, message: `overflow path parent is not a directory: ${cur}` };
+        return { ok: false, message: `write path parent is not a directory: ${cur}` };
       }
     } catch (e: any) {
-      if (e?.code !== 'ENOENT') return { ok: false, message: `cannot inspect overflow directory: ${e?.code ?? e?.message}` };
+      if (e?.code !== 'ENOENT') return { ok: false, message: `cannot inspect write directory: ${e?.code ?? e?.message}` };
     }
     if (path.dirname(cur) === cur) break;
   }
   const realDir = resolvedTarget(absDir);
-  if (!containedPath(realDir, resolvedTarget(path.join(realDir, filename)))) {
-    return { ok: false, message: `overflow target escapes directory: ${filename}` };
+  if (filename !== undefined) {
+    const dest = path.join(realDir, filename);
+    if (!containedPath(realDir, resolvedTarget(dest))) return { ok: false, message: `write target escapes directory: ${filename}` };
+    try {
+      const st = fs.lstatSync(dest);
+      if (st.isSymbolicLink() || !st.isFile()) return { ok: false, message: `refusing to overwrite non-regular target: ${dest}` };
+    } catch (e: any) {
+      if (e?.code !== 'ENOENT') return { ok: false, message: `cannot inspect write target: ${e?.code ?? e?.message}` };
+    }
   }
+  return { ok: true, realDir };
+}
+
+/** Write file safely inside targetDir (0o700 dir, 0o600 file, atomic wx+rename, symlink-safe). */
+export function writeOverflowFile(overflowDir: string, filename: string, content: string): { ok: true; file: string } | { ok: false; message: string } {
+  const safe = validateSafeWriteDir(overflowDir, filename);
+  if (!safe.ok) return safe;
+  const realDir = safe.realDir;
   try {
     fs.mkdirSync(realDir, { recursive: true, mode: 0o700 });
     const confirmedDir = fs.realpathSync(realDir);
@@ -413,8 +443,7 @@ function applyOverflow(input: ApprovalCardInput, inlineFloor: string, opts: Form
 
 /** Validate, secret-scan (pre- and post-transform), format, and apply >4,000-char overflow offloading. */
 export function formatApprovalCard(raw: unknown, opts: FormatCardOptions = {}): CardResult {
-  const secOpts: ScanSecretOptions = { allowIds: opts.secretAllowIds };
-  const preSec = scanCardSecrets(collectRawInputSecretFields(raw), opts.processEnv, secOpts);
+  const preSec = scanCardSecrets(collectRawInputSecretFields(raw), opts.processEnv);
   if (!preSec.ok) return preSec;
 
   const checked = validateCardInput(raw);
@@ -427,12 +456,14 @@ export function formatApprovalCard(raw: unknown, opts: FormatCardOptions = {}): 
   const wireOptions: ApprovalCardWireOption[] = input.options.map(opt => ({
     label: stripMarkdownPlain(opt.label), does: buildOptionDoes(opt), ...(opt.token ? { token: opt.token } : {}),
   }));
+  const detail = input.supporting_detail?.trim() ?? '';
+  const combinedContext = detail ? `${inlineFloor}\n\n**Supporting detail:**\n${detail}` : inlineFloor;
   const postFields: Array<[string, unknown]> = [
-    ['title', cleanTitle], ['context', inlineFloor],
-    ...(input.supporting_detail?.trim() ? [['supporting_detail', `# ${cleanTitle} — Supporting detail\n\n${input.supporting_detail.trim()}\n`] as [string, unknown]] : []),
+    ['title', cleanTitle], ['context', combinedContext],
+    ...(detail ? [['supporting_detail', `# ${cleanTitle} — Supporting detail\n\n${detail}\n`] as [string, unknown]] : []),
     ...wireOptions.flatMap((o, i): Array<[string, unknown]> => [[`options[${i}].label`, o.label], [`options[${i}].does`, o.does]]),
   ];
-  const postSec = scanCardSecrets(postFields, opts.processEnv, secOpts);
+  const postSec = scanCardSecrets(postFields, opts.processEnv);
   if (!postSec.ok) return postSec;
 
   const shorthand = detectInternalShorthand(
@@ -494,7 +525,7 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
   if (Array.isArray(p.options)) p.options.forEach((opt, i) => {
     if (opt && typeof opt === 'object' && !Array.isArray(opt)) secretFields.push([`options[${i}].label`, opt.label], [`options[${i}].does`, opt.does], [`options[${i}].token`, opt.token]);
   });
-  const secretRes = scanCardSecrets(secretFields, opts.processEnv, { pathFields, allowIds: opts.secretAllowIds ?? PROSE_PII_ALLOW_IDS });
+  const secretRes = scanCardSecrets(secretFields, opts.processEnv, { pathFields });
   if (!secretRes.ok) return { ...secretRes, warnings };
 
   const surface = opts.surface ?? p.surface;
@@ -554,9 +585,9 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
     const hasMarkers = ctx.includes(PRO_MARKER) && (ctx.includes(CON_MARKER) || ctx.includes(HARD_STOP_ESCAPE));
     if (!hasMarkers && !(/\bpros?\b/i.test(ctx) && /\bcons?\b/i.test(ctx))) issues.push('context missing structured pros and cons (✅/❌)');
     if (!/\b(?:10|[1-9])\/10\b/.test(ctx) && !/\bN\/A\b|options differ in kind/i.test(ctx)) issues.push('context missing X/10 completeness score or N/A kind note');
-    if (!/\b(?:cost|effort|time|free|budget|token|min|hour|day)\b|\$\d/i.test(ctx)) issues.push('context missing effort/cost');
-    if (!/\b(?:risk|reversib|irreversib|rollback|one-way|undo|safe)\b/i.test(ctx)) issues.push('context missing risk/reversibility');
-    if (!/\b(?:wait|skip|delay|undone|consequence|blocked|stays?\s+paused)\b/i.test(ctx)) issues.push('context missing wait impact or consequences');
+    if (!/\b(?:costs?|effort|time|free|budgets?|tokens?|mins?|minutes?|hours?|days?|weeks?)\b|\$\d/i.test(ctx)) issues.push('context missing effort/cost');
+    if (!/\b(?:risks?|risky|reversib\w*|irreversib\w*|rollback|roll\s+back|revert\w*|one-way|two-way|undo|safe(?:ly|ty)?)\b/i.test(ctx)) issues.push('context missing risk/reversibility');
+    if (!/\b(?:waits?|waiting|skips?|skipping|delays?|delayed|delaying|undone|consequences?|blocks?|blocked|blocking|stays?\s+paused|pause[ds]?)\b/i.test(ctx)) issues.push('context missing wait impact or consequences');
     if (ctx.length > CAPY_CARD_ADAPTER.softContextChars) warnings.push(`context is ${ctx.length} chars (soft target ${CAPY_CARD_ADAPTER.softContextChars})`);
   }
   return issues.length ? { ok: false, code: 'APPROVAL_CARD_INVALID', message: issues.join('; '), issues, warnings } : { ok: true, warnings };
@@ -587,7 +618,8 @@ function summarizePlain(text: string | undefined, maxChars: number, fallback: st
 }
 
 function buildGateCardOptions(
-  p1: GateItem, p1RecKey: string, planChangesCount: number, capGrantCount: number, recCostText: string, asIsCostText: string, runId?: string,
+  p1: GateItem, p1RecKey: string, planChangesCount: number, capGrantCount: number,
+  canSkipViaAsIs: boolean, unsettledSkipCount: number, recCostText: string, asIsCostText: string, runId?: string,
 ): ApprovalCardOptionInput[] {
   const hasKey = (k: string) => p1.options.some(o => o.key === k);
   const options: ApprovalCardOptionInput[] = [];
@@ -599,25 +631,30 @@ function buildGateCardOptions(
       con: 'Spends another review round and delays build.', effort: 'One tap; reopens review before build',
       cost: recCostText, risk: 'Low — keeps blockers from shipping', reversible: 'Yes — reversible before merge',
     });
-    if (hasKey('a')) options.push({
+    if (hasKey('a') && canSkipViaAsIs) options.push({
       label: 'Approve as-is', completeness: 'N/A', scope_tag: 'direct', token: 'as-is',
       accomplishes: 'Approve written plan and carry the open blocker into build as accepted risk.',
-      leaves_undone: `Skips reopening ${capGrantCount} capped blocker${capGrantCount === 1 ? '' : 's'}.`, pro: 'Starts building now without an extra review round.',
+      leaves_undone: `Skips reopening ${unsettledSkipCount} capped blocker${unsettledSkipCount === 1 ? '' : 's'}.`, pro: 'Starts building now without an extra review round.',
       con: 'Carries unresolved blockers into build.', effort: 'One tap; immediate build',
       cost: asIsCostText, risk: 'High — accepts unresolved review blocker', reversible: 'Yes — reversible before merge',
     });
-  } else if (p1RecKey === 'b' && hasKey('b')) {
+  } else if (planChangesCount > 0 || (p1RecKey === 'b' && hasKey('b'))) {
     options.push({
       label: 'Approve + fixes', completeness: 'N/A', scope_tag: 'balanced', token: 'rec',
-      accomplishes: `Approve plan, apply all ${planChangesCount || 1} recommended fixes, and build.`,
+      accomplishes: planChangesCount > 0
+        ? `Approve plan, apply all ${planChangesCount} recommended fix${planChangesCount === 1 ? '' : 'es'}, and build.`
+        : 'Approve plan with recommended adjustments and build.',
       leaves_undone: 'Deferred follow-ups stay out of this PR.', pro: 'Applies every reviewer fix and starts building in one tap.',
       con: 'Adopts every recommended change unless overridden.', effort: 'One tap; folds fixes then builds',
       cost: recCostText, risk: 'Low — branch-local, reviewed before merge', reversible: 'Yes — reversible before merge or by revert',
     });
-    if (hasKey('a')) options.push({
+    if (hasKey('a') && canSkipViaAsIs) options.push({
       label: 'Approve as-is', completeness: 'N/A', scope_tag: 'direct', token: 'as-is',
       accomplishes: 'Approve the written plan without recommended review fixes.',
-      leaves_undone: `Skips ${planChangesCount || 1} recommended review fix${planChangesCount === 1 ? '' : 'es'}.`, pro: 'Builds immediately without waiting for revisions.',
+      leaves_undone: unsettledSkipCount > 0
+        ? `Skips ${unsettledSkipCount} recommended review fix${unsettledSkipCount === 1 ? '' : 'es'}.`
+        : 'Skips optional recommended adjustments.',
+      pro: 'Builds immediately without waiting for revisions.',
       con: 'Leaves reviewer suggestions unaddressed now.', effort: 'One tap; immediate build',
       cost: asIsCostText, risk: 'Medium — skips reviewer suggestions', reversible: 'Yes — follow up in a later PR',
     });
@@ -663,12 +700,26 @@ export function projectGateToSingleCard(opts: ProjectGateCardOptions): CardResul
   if (!p1) return { ok: false, code: 'APPROVAL_CARD_INVALID', message: 'gate has no p1 plan approval item', issues: ['gate has no p1 plan approval item'] };
   const prior = opts.prior ?? {};
   const recParsed = parseReply('rec', gate, undefined, prior);
+  const asIsParsed = parseReply('as-is', gate, undefined, prior);
   const recById = new Map(recParsed.choices.map(c => [c.id, c]));
+  const asIsById = new Map(asIsParsed.choices.map(c => [c.id, c]));
   const p1RecKey = recById.get('p1')?.chosen ?? p1.recommended;
   const lettered = letteredItems(gate, prior);
   const nonP1Lettered = lettered.filter(l => l.item.id !== 'p1');
-  const planChanges = nonP1Lettered.filter(l => l.item.options.find(o => o.key === (recById.get(l.item.id)?.chosen ?? l.item.recommended))?.changes_plan === true);
-  const capGrants = nonP1Lettered.filter(l => l.item.cap && (recById.get(l.item.id)?.chosen ?? l.item.recommended) === 'b');
+  const isCarried = (item: GateItem, k: string | undefined) => k !== undefined && item.carried?.chosen === k;
+  const isEffectiveCap = (item: GateItem, k: string | undefined) => Boolean(item.cap && k === 'b' && !isCarried(item, k));
+  const isEffectiveChange = (item: GateItem, k: string | undefined) => Boolean(
+    k !== undefined && !isCarried(item, k) && item.reopens !== false && item.options.find(o => o.key === k)?.changes_plan === true,
+  );
+  const planChanges = nonP1Lettered.filter(l => isEffectiveChange(l.item, recById.get(l.item.id)?.chosen ?? l.item.recommended));
+  const capGrants = nonP1Lettered.filter(l => isEffectiveCap(l.item, recById.get(l.item.id)?.chosen ?? l.item.recommended));
+  const asIsCapGrants = nonP1Lettered.filter(l => isEffectiveCap(l.item, asIsById.get(l.item.id)?.chosen));
+  const asIsPlanChanges = nonP1Lettered.filter(l => isEffectiveChange(l.item, asIsById.get(l.item.id)?.chosen));
+  const asIsDiffers = asIsParsed.choices.some(c => recById.get(c.id)?.chosen !== c.chosen);
+  const canSkipViaAsIs = asIsDiffers && (capGrants.length > 0 ? asIsCapGrants.length === 0 : asIsPlanChanges.length === 0);
+  const unsettledSkipCount = capGrants.length > 0
+    ? capGrants.filter(l => asIsById.get(l.item.id)?.chosen !== 'b').length
+    : planChanges.filter(l => asIsById.get(l.item.id)?.chosen !== (recById.get(l.item.id)?.chosen ?? l.item.recommended)).length;
 
   const cleanPlanTitle = scrubGateText(opts.title, gate.run) || 'this plan';
   const { clipped: cardTitle, wasClipped } = clipWordBoundary(`Approve plan: ${cleanPlanTitle}`, CAPY_CARD_ADAPTER.maxTitleChars);
@@ -680,10 +731,10 @@ export function projectGateToSingleCard(opts: ProjectGateCardOptions): CardResul
     ? `Reopens ${capGrants.length} capped review blocker${capGrants.length === 1 ? '' : 's'} before build.`
     : planChanges.length ? `Includes ${planChanges.length} recommended review fix${planChanges.length === 1 ? '' : 'es'} before build.`
     : 'Plan is already clean with no extra review changes needed.';
-  const options = buildGateCardOptions(p1, p1RecKey, planChanges.length, capGrants.length, recCostText, asIsCostText, gate.run);
+  const options = buildGateCardOptions(p1, p1RecKey, planChanges.length, capGrants.length, canSkipViaAsIs, unsettledSkipCount, recCostText, asIsCostText, gate.run);
   const surface: ApprovalCardSurface = opts.surface ?? 'captain';
   const urgentRaw = opts.urgent?.trim() ? opts.urgent.replace(/^#+\s*URGENT[^\n]*\n*/i, '') : '';
-  const example = nonP1Lettered.find(l => l.options.length > 1) ?? lettered.find(l => l.options.length > 1);
+  const example = nonP1Lettered.find(l => l.options.length > 1);
 
   const gateItemLines = nonP1Lettered.map(l => {
     const ch = recById.get(l.item.id);
@@ -732,6 +783,6 @@ export function projectGateToSingleCard(opts: ProjectGateCardOptions): CardResul
   }
   return formatApprovalCard(input, {
     write: opts.write, overflowDir: opts.overflowDir, materializeHint: opts.materializeHint,
-    processEnv: opts.processEnv, runScope: { runId: gate.run, choiceId }, secretAllowIds: PROSE_PII_ALLOW_IDS,
+    processEnv: opts.processEnv, runScope: { runId: gate.run, choiceId },
   });
 }

@@ -486,7 +486,7 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
         id: `uc${i + 1}`,
         title: `Approval item ${i + 1} with finding tag [c${i + 1}]`,
         kind: 'approval' as const,
-        recommended: 'b',
+        recommended: p1Rec === 'a' ? 'a' : 'b',
         options: [
           { key: 'a', text: 'keep your direction', changes_plan: false },
           { key: 'b', text: 'accept the change', changes_plan: true },
@@ -916,7 +916,114 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
     if (minRes.ok) {
       expect(minRes.card.options[1]!.token).toBe('p1c');
       expect(minRes.card.options[1]!.label).toBe('Ask questions');
+      // p1-only clean gate never cites an undefined A2 option
+      expect(minRes.card.context).not.toContain(': A2');
     }
+
+    // 8. Markdown-split credentials (bold/italic/code/env) and cross-section proximity HIGH secrets are blocked
+    const splitAws = ['**AK', 'IA**', '2A3B4C5D6E7F8G9H'].join('');
+    const intrawordAws = ['*AK', 'IA*', '2A3B4C5D6E7F8G9H'].join('');
+    const codeStripe = ['`sk_', 'live_`', '51AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('');
+    const envSecretVal = ['live', 'token', 'secret', '991122'].join('_');
+    const splitEnv = ['**live_token**', '_secret_991122'].join('');
+    for (const [label, inp] of [
+      ['eli10 bold AWS', sampleInput({ eli10: `Rotate ${splitAws} right now.` })],
+      ['title italic AWS', sampleInput({ title: `Rotate ${intrawordAws}` })],
+      ['detail code Stripe', sampleInput({ supporting_detail: `Drop ${codeStripe} from logs.` })],
+      ['eli10 bold env', sampleInput({ eli10: `Use ${splitEnv} in worker.` })],
+    ] as const) {
+      const r = formatApprovalCard(inp, { processEnv: { APP_SECRET: envSecretVal } });
+      expect(r.ok, label).toBe(false);
+      if (!r.ok) expect(r.code, label).toBe('APPROVAL_CARD_SECRET');
+    }
+    const wireSplit = validateWireCard({
+      title: 'Rotate key', key: 'k-md-split',
+      context: `Recommendation: Option 1 (8/10). ✅ Fast. ❌ Risky. Effort: 1 hour, costs $0. Reversible via revert. Delaying leaves ${splitAws} exposed.`,
+      options: [{ label: 'Rotate now', does: 'Rotates credential.' }, { label: 'Hold now', does: 'Keeps current credential.' }],
+      recommended: 0,
+    }, { surface: 'captain', processEnv: {} });
+    expect(wireSplit.ok).toBe(false);
+    if (!wireSplit.ok) expect(wireSplit.code).toBe('APPROVAL_CARD_SECRET');
+
+    // Cross-section proximity HIGH secret (aws_secret_access_key in net + 40-char value in non-overflowing supporting_detail)
+    const proxSecret = ['qZ7mK9pL', '2vR4xN8b', 'T1wY6cF3', 'hJ5dS0gQ', '8uV2nM4k'].join('');
+    const proxRes = formatApprovalCard(sampleInput({
+      net: 'Rotate aws_secret_access_key before deploy.',
+      supporting_detail: `Value: ${proxSecret}`,
+    }), { processEnv: {} });
+    expect(proxRes.ok).toBe(false);
+    if (!proxRes.ok) expect(proxRes.code).toBe('APPROVAL_CARD_SECRET');
+
+    // 9. Hand-authored wire cards using Reversible/Irreversible, hours/costs, and Delaying/consequences pass validateWireCard
+    const handWire1 = validateWireCard({
+      title: 'Enable streaming', key: 'k-hand-1',
+      context: 'Recommendation: Option 1 (8/10). ✅ Fast exports. ❌ Extra RAM. Effort: 2 hours, costs $20. Reversible via flag. Delaying leaves exports broken.',
+      options: [{ label: 'Enable now', does: 'Turns on streaming.' }, { label: 'Hold now', does: 'Keeps current path.' }],
+      recommended: 0,
+    }, { surface: 'captain', processEnv: {} });
+    expect(handWire1.ok, handWire1.ok ? '' : handWire1.message).toBe(true);
+    const handWire2 = validateWireCard({
+      title: 'Drop legacy column', key: 'k-hand-2',
+      context: 'Recommendation: Option 1 (9/10). ✅ Cleaner schema. ❌ Irreversible migration. Effort: 30 minutes, 0 tokens. Zero consequences if skipped today.',
+      options: [{ label: 'Drop column', does: 'Runs migration.' }, { label: 'Hold off', does: 'Keeps column.' }],
+      recommended: 0,
+    }, { surface: 'captain', processEnv: {} });
+    expect(handWire2.ok, handWire2.ok ? '' : handWire2.message).toBe(true);
+
+    // 10. parseReply rec except p1c/p1d/p1e matches bare p1c/p1d/p1e identically
+    for (const k of ['c', 'd', 'e'] as const) {
+      const bare = parseReply(`p1${k}`, p1cGate, 1, {});
+      const viaRec = parseReply(`rec except p1${k}`, p1cGate, 1, {});
+      expect(viaRec.valid).toBe(true);
+      expect(viaRec.choices).toEqual(bare.choices);
+      expect(viaRec.mode).toBe('tokens');
+    }
+
+    // 11. Carried/prior single-tap buttons accurately reflect parseReply('rec') vs parseReply('as-is')
+    const carriedCapGate: GateList = {
+      schema_version: 1, run: 'carried-cap-abcdef-20261217010000', gate_rev: 2,
+      items: [
+        { id: 'c1', title: 'Carried round cap', kind: 'approval', cap: { kind: 'blocker', phase: 'eng' }, recommended: 'b', carried: { chosen: 'b', from: 'prior-run', gate_rev: 1 }, options: [{ key: 'a', text: 'Accept risk', changes_plan: false }, { key: 'b', text: 'Reopen review', changes_plan: true }] },
+        { id: 'p1', title: 'Approve plan', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'Approve as-is', changes_plan: false }, { key: 'c', text: 'Ask' }, { key: 'd', text: 'Rerun' }, { key: 'e', text: 'Reject' }] },
+      ],
+    };
+    const carriedCapCard = projectGateToSingleCard({ gate: carriedCapGate, title: 'Carried cap plan', choiceId: 'carried-cap-a1b2', processEnv: {} });
+    expect(carriedCapCard.ok, carriedCapCard.ok ? '' : carriedCapCard.message).toBe(true);
+    if (carriedCapCard.ok) {
+      expect(carriedCapCard.card.options[0]!.label).toBe('Approve plan');
+      expect(carriedCapCard.card.options.some(o => o.token === 'as-is')).toBe(false);
+    }
+
+    const priorChangeGate: GateList = {
+      schema_version: 1, run: 'prior-chg-abcdef-20261217010000', gate_rev: 1,
+      items: [
+        { id: 'uc1', title: 'User change', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'Keep', changes_plan: false }, { key: 'b', text: 'Change plan', changes_plan: true }] },
+        { id: 'p1', title: 'Approve plan', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'Approve', changes_plan: false }, { key: 'd', text: 'Rerun' }, { key: 'e', text: 'Reject' }] },
+      ],
+    };
+    const priorChgCard = projectGateToSingleCard({ gate: priorChangeGate, title: 'Prior fix plan', choiceId: 'prior-chg-a1b2', prior: { uc1: 'b' }, processEnv: {} });
+    expect(priorChgCard.ok, priorChgCard.ok ? '' : priorChgCard.message).toBe(true);
+    if (priorChgCard.ok) {
+      expect(priorChgCard.card.options[0]!.label).toBe('Approve + fixes');
+      expect(priorChgCard.card.options.some(o => o.token === 'as-is')).toBe(false);
+    }
+
+    const priorKeepCard = projectGateToSingleCard({ gate: p1cGate, title: 'Prior keep plan', choiceId: 'prior-keep-a1b2', prior: { uc1: 'a', d1: 'b' }, processEnv: {} });
+    expect(priorKeepCard.ok, priorKeepCard.ok ? '' : priorKeepCard.message).toBe(true);
+    if (priorKeepCard.ok) {
+      expect(priorKeepCard.card.options[0]!.does).not.toContain('apply all 1 recommended');
+    }
+
+    // 12. Plan URLs containing gate.run do not self-refuse in detectInternalShorthand
+    const urlRunGate: GateList = {
+      schema_version: 1, run: 'fix-auth-abcdef-20261217010000', gate_rev: 1,
+      items: [{ id: 'p1', title: 'Approve', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'Approve', changes_plan: false }, { key: 'e', text: 'Reject' }] }],
+    };
+    const urlRunCard = projectGateToSingleCard({
+      gate: urlRunGate, title: 'Fix auth', choiceId: 'fix-auth-a1b2', processEnv: {},
+      eli5: { summary: 'See https://github.com/org/repo/tree/fix-auth-abcdef-20261217010000 for branch context.', before_after: '', why: '', cause: '', decisions: '', plan_file_sha256: 'a'.repeat(64) },
+    });
+    expect(urlRunCard.ok, urlRunCard.ok ? '' : urlRunCard.message).toBe(true);
   });
 });
 }
