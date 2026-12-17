@@ -30,8 +30,11 @@
  * completes, at least 60 s apart (lib/gh-poll.ts), bounded by a timeout, and
  * returns green, red with the failing jobs, still running, or none.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { PregateCheck, PregateFile } from './headless-artifacts';
+import { spawnSync } from './spawn-sync';
 import { pollDelayMs } from './gh-poll';
 import { explicitPath } from './test-paths';
 import { normalPath, runChanged, runInventory, runReceiptFields, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
@@ -298,4 +301,137 @@ export function shipLanesErrors(raw: unknown, profileNames: readonly string[]): 
     } else if (!oneLine(o.inventory)) errors.push({ path: `${at}.inventory`, message: 'must be one command line under 512 characters that prints the lane\'s test files, one per line' });
   }
   return errors;
+}
+
+export interface GuardReuseTarget {
+  tree: string;
+  head: string;
+  base: string;
+  policy: string;
+  policyDigest?: string;
+  policyUserPath?: string;
+  guardsHash: string;
+  touchedHash: string;
+  runtime: string;
+  runtimeIdentity: string;
+  checkout: string;
+}
+
+export interface GuardReuseHit {
+  check: PregateCheck;
+  key: string;
+  recordedAt: string;
+}
+
+export const DEFAULT_GUARD_REUSE_MAX_AGE_MS = 24 * 3600_000;
+
+function realpathSafe(p: string): string {
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
+function runtimeVersions(env: NodeJS.ProcessEnv): { bun: string | null; node: string | null; os: string; arch: string; image: string | null } {
+  const pathEnv = env.PATH ?? env.Path ?? '';
+  const resolveBin = (bin: string): string | null => (typeof Bun !== 'undefined' && typeof Bun.which === 'function' ? Bun.which(bin, { PATH: pathEnv }) : bin);
+  const version = (bin: string): string | null => {
+    const resolved = resolveBin(bin);
+    if (!resolved) return null;
+    if (bin === 'bun' && typeof Bun !== 'undefined' && typeof Bun.version === 'string' && realpathSafe(resolved) === realpathSafe(process.execPath)) {
+      return Bun.version;
+    }
+    const r = spawnSync(resolved, ['--version'], { env, encoding: 'utf8', timeout: 15_000 });
+    return r.status === 0 ? (r.stdout || '').trim().replace(/^v/, '') || null : null;
+  };
+  return {
+    bun: version('bun'),
+    node: version('node'),
+    os: process.platform,
+    arch: process.arch,
+    image: env.GSTACK_RUNNER_IMAGE || null,
+  };
+}
+
+/** SHA-256 execution identity under `env` matching bin/gstack-evidence's identityDigest (Bun, Node, OS, arch, runner image). */
+export function evidenceRuntimeIdentity(env: NodeJS.ProcessEnv): string {
+  return createHash('sha256').update(JSON.stringify(runtimeVersions(env))).digest('hex');
+}
+
+/** SHA-256 execution identity under `env` matching gstack-evidence's identityDigest plus the launch runtime label. */
+export function guardRuntimeIdentity(env: NodeJS.ProcessEnv, runtimeLabel: string): string {
+  return createHash('sha256').update(JSON.stringify({ label: runtimeLabel, ...runtimeVersions(env) })).digest('hex');
+}
+
+/** Deterministic input-hash key over every input a local pregate guard depends on; any 1-byte tree, head, base, policy, selection, or runtime change produces a different key. */
+export function guardReuseKey(target: GuardReuseTarget): string {
+  const payload = [
+    target.tree,
+    target.head,
+    target.base,
+    target.policy,
+    target.policyDigest ?? '',
+    target.policyUserPath ?? '',
+    target.guardsHash,
+    target.touchedHash,
+    target.runtime,
+    target.runtimeIdentity,
+    target.checkout,
+  ].join('\0');
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Find the newest verified locally-executed passing `guards` check from prior pregate records at the exact same
+ * checkout, working tree, head, base, policy, touched-file digest, selected guard commands, and execution runtime identity.
+ * Excludes CI-derived or evidence-reused passes (`source !== 'local'`), enforces a non-future 24h max-age window,
+ * lets any newer or un-timestamped non-pass record at the same working tree or external veto callback reject
+ * older passes, and re-verifies the live working-tree fingerprint.
+ */
+export function findReusableGuardCheck(
+  candidates: readonly (PregateFile | null | undefined)[],
+  target: GuardReuseTarget,
+  liveTree?: () => string | null,
+  vetoAfterTs?: (passTs: number) => boolean,
+  vetoCandidates: readonly (PregateFile | null | undefined)[] = [],
+  opts?: { nowMs?: number; maxAgeMs?: number },
+): GuardReuseHit | null {
+  if (!target.tree || !target.head || !target.base || !target.policy || !target.guardsHash || !target.touchedHash || !target.runtime || !target.runtimeIdentity || !target.checkout) return null;
+  const nowMs = opts?.nowMs ?? Date.now();
+  const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_GUARD_REUSE_MAX_AGE_MS;
+  const samePassScope = (cand: PregateFile, guard: PregateCheck): boolean => Boolean(
+    cand.tree === target.tree && cand.head === target.head && cand.base === target.base &&
+    cand.policy === target.policy && cand.policy_digest === target.policyDigest && cand.policy_user_path === target.policyUserPath &&
+    guard.inputs && guard.inputs.tree === target.tree && guard.inputs.head === target.head && guard.inputs.base === target.base &&
+    guard.inputs.touched === target.touchedHash && guard.inputs.guards === target.guardsHash && guard.inputs.policy === target.policyDigest &&
+    guard.inputs.source === 'local' && guard.inputs.runtime === target.runtime && guard.inputs.runtime_identity === target.runtimeIdentity &&
+    guard.inputs.checkout === target.checkout,
+  );
+  const sameVetoScope = (cand: PregateFile): boolean => Boolean(
+    cand.tree === target.tree,
+  );
+  let newestPass: { check: PregateCheck; ts: number; recordedAt: string } | null = null;
+  for (const cand of candidates) {
+    if (!cand) continue;
+    for (const guard of cand.checks) {
+      if (guard.id !== 'guards' || guard.status !== 'pass' || !samePassScope(cand, guard)) continue;
+      const executedAt = guard.inputs?.executed_at;
+      if (typeof executedAt !== 'string' || !executedAt) continue;
+      const ts = Date.parse(executedAt);
+      const age = nowMs - ts;
+      if (Number.isFinite(ts) && age >= 0 && age <= maxAgeMs && (!newestPass || ts > newestPass.ts)) {
+        newestPass = { check: guard, ts, recordedAt: executedAt };
+      }
+    }
+  }
+  if (!newestPass) return null;
+  for (const cand of [...candidates, ...vetoCandidates]) {
+    if (!cand) continue;
+    for (const guard of cand.checks) {
+      if (guard.id !== 'guards' || guard.status === 'pass' || !sameVetoScope(cand)) continue;
+      const rawTs = guard.inputs?.executed_at ?? cand.generated_at;
+      const ts = rawTs ? Date.parse(rawTs) : NaN;
+      if (!Number.isFinite(ts) || ts >= newestPass.ts) return null;
+    }
+  }
+  if (vetoAfterTs && vetoAfterTs(newestPass.ts)) return null;
+  if (liveTree && liveTree() !== target.tree) return null;
+  return { check: newestPass.check, key: guardReuseKey(target), recordedAt: newestPass.recordedAt };
 }

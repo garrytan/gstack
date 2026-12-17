@@ -1040,8 +1040,9 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('commit', '-qm', 'h7: ruled auth edit');
     const h7 = f.head();
     const tree7 = f.git('rev-parse', 'HEAD^{tree}');
-    // Cap refusal at H7
-    expect(runBin(f, 'gstack-review-dispatch', [
+    // Cap refusal at H7 (under explicit fixed2 cap)
+    const fFixed2 = { ...f, env: { ...f.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' } };
+    expect(runBin(fFixed2, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-cap'), '--pass', 'p3', '--', '--gate-tagged', '0',
     ]).status).toBe(EXIT.refused);
     ruleFinding(f, 'edit:src/auth.ts', h7, 'approved strict auth flag');
