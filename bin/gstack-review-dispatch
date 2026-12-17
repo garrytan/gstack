@@ -273,7 +273,7 @@ function render(): number {
   const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
   const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(renderBaseFlag ? { base: getResolvedBase() } : resolvedBaseCache ? { base: resolvedBaseCache } : {}), ...renderPrior });
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(renderBaseFlag ? { base: renderBaseFlag } : resolvedBaseCache ? { base: resolvedBaseCache } : {}), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     if (!shouldSkipCapRefusalRecord(renderGate)) {
       recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });

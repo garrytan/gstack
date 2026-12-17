@@ -6251,10 +6251,10 @@ _skill_hook_gate() {
   for ((i = 0; i < ${#regs[@]}; i += 3)); do
     event="${regs[i]}"; cmd="${regs[i+1]}"; matcher="${regs[i+2]}"
     [ -n "$cmd" ] || continue
-    if [ "$key" = "destructive_guard" ]; then
-      cmd="env -u BASH_ENV bash $cmd"
-    elif [ "$IS_WINDOWS" -eq 1 ]; then
+    if [ "$IS_WINDOWS" -eq 1 ]; then
       cmd="bash $cmd"
+    elif [ "$key" = "destructive_guard" ]; then
+      cmd="env -u BASH_ENV bash $cmd"
     fi
     if out=$("$SETTINGS_HOOK" ensure-event --event "$event" --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} 2>&1); then
       case "$out" in
@@ -6500,6 +6500,8 @@ if [ "$CODEX_HOOKS_READY" -eq 1 ] && [ -f "$CODEX_HOOKS_FILE" ]; then
     else
       log "gstack's $_CODEX_UNTRUSTED Codex hook(s) are not trusted yet; trust them at Codex's startup prompt or in /hooks (Codex skips them until you do)."
     fi
+  elif [ "$_CODEX_HOOKS_CHANGED" -eq 1 ]; then
+    log "gstack updated Codex hook(s) in $CODEX_HOOKS_FILE; re-trust them at Codex's startup prompt or in /hooks (Codex skips updated hooks until you do)."
   fi
 fi
 # One notice, the first time a default turns these hooks on (an install that

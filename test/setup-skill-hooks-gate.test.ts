@@ -197,6 +197,29 @@ describe('setup: skill hook gates', () => {
     });
     expect(notesRes.status, notesRes.stderr).toBe(0);
     expect(notesRes.stderr).not.toContain('CHILD_SOURCED_BASH_ENV');
+
+    // On native Windows (IS_WINDOWS=1), Claude Code hooks must keep 'bash <path>' (no env.exe on cmd/PowerShell PATH).
+    const winSettings = path.join(home, 'win-settings.json');
+    const winScript = [
+      'set -e',
+      'log() { printf "%s\n" "$*"; }',
+      'IS_WINDOWS=1; NO_TEAM_MODE=0; _HOOKS_ON_BY_DEFAULT=""; _HOOKS_DEFAULT_OFF_REMOVED=""',
+      'GSTACK_CONFIG="' + ROOT + '/bin/gstack-config"',
+      'SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"',
+      'SKILL_ROUTE_BIN="' + ROOT + '/bin/gstack-skill-route"',
+      'CODEX_HOOKS_FILE=""; CODEX_HOOKS_READY=0',
+      gateFn,
+      '_skill_hook_gate destructive_guard on GSTACK_DESTRUCTIVE_GUARD PreToolUse "' + ROOT + '/hosts/claude/hooks/destructive-guard-hook" gstack-destructive-guard 10 "destructive check" "Bash|PowerShell"',
+    ].join('\n');
+    const winRes = spawnSync('bash', ['-c', winScript], {
+      env: { ...baseEnv, GSTACK_SETTINGS_FILE: winSettings, BASH_ENV: '' },
+      encoding: 'utf8', timeout: 30_000,
+    });
+    expect(winRes.status, winRes.stderr).toBe(0);
+    const winCmd: string = JSON.parse(fs.readFileSync(winSettings, 'utf8')).hooks.PreToolUse[0].hooks[0].command;
+    expect(winCmd).toStartWith('bash ');
+    expect(winCmd).not.toStartWith('env ');
+    expect(winCmd).toEndWith('hosts/claude/hooks/destructive-guard-hook');
   });
 
   test('the on-by-default notice prints once, names every switch it turned on and how to turn each off', () => {

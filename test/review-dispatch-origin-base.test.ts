@@ -89,24 +89,31 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
     expect(fixCheck.status, fixCheck.stdout + fixCheck.stderr).toBe(0);
-    expect(fixCheck.stderr).not.toContain('origin/HEAD points to main');
+    expect(fixCheck.stderr).not.toContain('origin/HEAD names the checked-out branch');
     expect(fs.existsSync(ghLog)).toBe(false);
 
     const nonCommit = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', '0000000000000000000000000000000000000000', '--out', path.join(root, 'out-spec')], {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
     expect(nonCommit.status, nonCommit.stdout + nonCommit.stderr).toBe(0);
-    expect(nonCommit.stderr).not.toContain('origin/HEAD points to main');
+    expect(nonCommit.stderr).not.toContain('origin/HEAD names the checked-out branch');
     expect(fs.existsSync(ghLog)).toBe(false);
   });
 
-  test('makeLazyOutsideDiff resolves non-main default branch lazily when base is omitted', () => {
+  test('makeLazyOutsideDiff resolves non-main default branch offline and preserves origin/ fail-closed guard', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rd-lazy-outside-')));
     dirs.push(root);
     const work = path.join(root, 'work');
+    const localOnly = path.join(root, 'local-only');
+    const fakeBin = path.join(root, 'fake-bin');
+    const ghLog = path.join(root, 'gh-calls.log');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, 'gh'), `#!/bin/sh\necho "$*" >> "${ghLog}"\nexit 1\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(root, 'gitconfig'), '[commit]\n\tgpgsign = false\n');
     const env = {
       ...process.env,
+      PATH: fakeBin + path.delimiter + process.env.PATH,
+      GSTACK_OFFLINE: '',
       GIT_AUTHOR_NAME: 't',
       GIT_AUTHOR_EMAIL: 't@t',
       GIT_COMMITTER_NAME: 't',
@@ -122,9 +129,19 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     sh(work, "mkdir src && echo 'export const a = 1;' > src/untouched.ts && git add -A && git commit -qm base && git push -q origin master && git remote set-head origin master");
     sh(work, "git checkout -qb feat origin/master && echo 'export const b = 2;' > src/in-diff.ts && git add -A && git commit -qm feat");
 
-    const checker = makeLazyOutsideDiff(work, undefined);
+    const checker = makeLazyOutsideDiff(work, undefined, env);
     expect(checker).toBeDefined();
     expect(checker!('src/in-diff.ts')).toBe(false);
     expect(checker!('src/untouched.ts')).toBe(true);
+    expect(fs.existsSync(ghLog)).toBe(false);
+
+    // Explicit origin/main must fail closed when refs/remotes/origin/main is absent even if local refs/heads/main exists.
+    fs.mkdirSync(localOnly, { recursive: true });
+    sh(localOnly, "git init -q -b main && mkdir src && echo 'export const a = 1;' > src/untouched.ts && git add -A && git commit -qm base");
+    sh(localOnly, "git checkout -qb feat && echo 'export const b = 2;' > src/in-diff.ts && git add -A && git commit -qm feat");
+    const originOnly = makeLazyOutsideDiff(localOnly, 'origin/main', env);
+    expect(originOnly).toBeDefined();
+    expect(originOnly!('src/untouched.ts')).toBe(false);
+    expect(fs.existsSync(ghLog)).toBe(false);
   });
 });

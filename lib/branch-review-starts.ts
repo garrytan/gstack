@@ -57,15 +57,21 @@ export function findingBlocks(f: Record<string, any>): boolean {
   return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
-export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) => boolean) | undefined {
+export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p: string) => boolean) | undefined {
   if (!cwd) return undefined;
   let loaded = false;
   let fn: ((p: string) => boolean) | undefined;
   return (p: string) => {
     if (!loaded) {
       loaded = true;
-      const resolved = base?.trim() ? base.trim().replace(/^origin\//, '') : (defaultBaseBranch(cwd).branch ?? 'main');
-      fn = prOutsideDiffChecker(cwd, resolved);
+      const explicit = base?.trim();
+      if (explicit) {
+        fn = prOutsideDiffChecker(cwd, explicit);
+      } else {
+        const found = defaultBaseBranch(cwd, ['origin'], { ...(env ?? process.env), GSTACK_OFFLINE: '1' });
+        if (found.branch) fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`);
+        else if (!found.skipped) fn = prOutsideDiffChecker(cwd, 'main');
+      }
     }
     return fn ? fn(p) : false;
   };
@@ -313,10 +319,10 @@ function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean
 
 export function readShipReviewRows(
   reviewLogPath: string,
-  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string } = {},
+  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env } = {},
 ): Record<string, any>[] {
   const findingsCtx = opts.stateRoot && opts.cwd ? { stateRoot: opts.stateRoot, cwd: opts.cwd } : undefined;
-  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base);
+  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base, opts.env);
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
@@ -540,7 +546,7 @@ export function readVoiceOpenBlockersAt(
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base);
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
   const out = new Set<string>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -568,7 +574,7 @@ export function hasUnlocatedVoiceBlockerAt(
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base);
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;

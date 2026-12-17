@@ -130,18 +130,20 @@ describe('gstack-slug --get', () => {
       const env = { ...process.env, HOME: home, USERPROFILE: home, GSTACK_HOME: state, GSTACK_STATE_ROOT: state };
       expect(slugFromEnvironment(state, repoA, { scope: 'repository', env })).toBe('acme-repo-one');
 
-      // Leave the base bucket empty and unowned while repoA's v3 cache entry stays live.
+      // Leave the base bucket empty/unowned and drop v3 cache so inspectCompetingCacheEntries
+      // must re-read repoA's [include] ~/extra.gitconfig using the caller's custom env.HOME.
       const idFile = path.join(state, 'projects', 'acme-repo-one', '.repo-identity');
       expect(fs.existsSync(idFile)).toBe(true);
       fs.rmSync(idFile);
+      fs.rmSync(path.join(state, 'slug-cache', 'v3'), { recursive: true, force: true });
 
       expect(git(repoB, 'init', '-q', '-b', 'main').status).toBe(0);
       expect(git(repoB, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init').status).toBe(0);
-      expect(git(repoB, 'remote', 'add', 'origin', 'https://gitlab.com/acme/repo-one.git').status).toBe(0);
+      expect(git(repoB, 'remote', 'add', 'origin', 'https://github.com/acme/repo-one.git').status).toBe(0);
 
+      // Same remote identity as repoA -> must recognize repoA as same-identity and keep base slug 'acme-repo-one'.
       const slugB = slugFromEnvironment(state, repoB, { scope: 'repository', env });
-      expect(slugB).not.toBe('acme-repo-one');
-      expect(slugB.startsWith('acme-repo-one-')).toBe(true);
+      expect(slugB).toBe('acme-repo-one');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }

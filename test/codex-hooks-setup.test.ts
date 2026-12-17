@@ -364,6 +364,24 @@ describe('setup: Codex hook registration', () => {
     expect(bashDeny.status, bashDeny.stderr).toBe(0);
     expect(bashDeny.stdout).not.toContain('LEAKED_SHIM_BASH_ENV');
     expect(JSON.parse(bashDeny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+
+    // When setup updates an already-trusted Codex hook in place (_CODEX_HOOKS_CHANGED=1, _CODEX_UNTRUSTED=0),
+    // it must print a re-trust notice so codex exec does not silently skip the modified hook.
+    const cfg = path.join(path.dirname(hooksFile()), 'config.toml');
+    fs.writeFileSync(cfg, '[hooks.state."' + fs.realpathSync(hooksFile()) + ':pre_tool_use:0:0"]\ntrusted_hash = "sha256:old-hash"\n');
+    const noticeStart = setupSrc.indexOf('if [ "$CODEX_HOOKS_READY" -eq 1 ] && [ -f "$CODEX_HOOKS_FILE" ]; then');
+    const noticeBlock = setupSrc.slice(noticeStart, setupSrc.indexOf('\n# One notice', noticeStart));
+    const noticeScript = [
+      'set -euo pipefail',
+      'log() { printf "%s\n" "$*"; }',
+      'CODEX_HOOKS_READY=1; _CODEX_HOOKS_CHANGED=1',
+      'CODEX_HOOKS_FILE="' + hooksFile() + '"',
+      'CODEX_SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"',
+      noticeBlock,
+    ].join('\n');
+    const noticeRes = run(noticeScript, { CODEX_HOME: path.dirname(hooksFile()) });
+    expect(noticeRes.code, noticeRes.out).toBe(0);
+    expect(noticeRes.out).toContain('re-trust them at Codex');
   });
 });
 
