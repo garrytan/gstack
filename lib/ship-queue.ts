@@ -210,7 +210,13 @@ export function joblessRuns(latestSuites: Set<string>, judged: Array<Record<stri
   const order = (w: Record<string, unknown>) => [Date.parse(String(w.created_at ?? '')) || 0, Number(w.id) || 0] as const;
   const newer = (a: Record<string, unknown>, b: Record<string, unknown>) => order(a)[0] > order(b)[0] || (order(a)[0] === order(b)[0] && order(a)[1] > order(b)[1]);
   const started = (w: Record<string, unknown>) => latestSuites.has(String(w.check_suite_id ?? ''));
-  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !(String(w.event ?? '') === 'workflow_dispatch' && String(o.event ?? '') === 'pull_request') && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
+  const ev = (w: Record<string, unknown>) => String(w.event ?? '').trim().toLowerCase();
+  const crossEventBlocked = (o: Record<string, unknown>, w: Record<string, unknown>) => {
+    const oEv = ev(o);
+    const wEv = ev(w);
+    return (oEv === 'pull_request' && (wEv === 'workflow_dispatch' || !wEv)) || (wEv === 'workflow_dispatch' && (!oEv || oEv === 'pull_request'));
+  };
+  const replaces = (o: Record<string, unknown>, w: Record<string, unknown>) => o !== w && workflow(o) === workflow(w) && !crossEventBlocked(o, w) && newer(o, w) && (started(o) || (o.status === 'completed' && o.conclusion !== 'cancelled'));
   return workflowRuns
     .filter(w => w.status === 'completed' && !['success', 'skipped', 'neutral', 'cancelled'].includes(String(w.conclusion)) && !started(w) && !failedSuites.has(String(w.check_suite_id ?? '')))
     .filter(w => !workflow(w) || !workflowRuns.some(o => replaces(o, w)))
@@ -244,10 +250,23 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   const gating = latestRunPerName(gatingCandidates);
   const latestAdvisoryRuns = new Set(latestRunPerName(advisoryEntries.map(e => e.run)));
   const advisory = advisoryEntries.filter(e => latestAdvisoryRuns.has(e.run)).map(e => e.check);
-  const joblessSuites = new Set([...latestSuites].filter(s => !unexplainedFailedEvalSuites.has(s)));
+  const gatingActiveSuites = new Set(gating.filter(r => r.status !== 'completed' || !PASSING.includes(String(r.conclusion))).map(suiteOf).filter(Boolean));
+  const inFlightQuietSuites = new Set(workflowRuns.items.filter(w => w.status !== 'completed' && !gatingActiveSuites.has(String(w.check_suite_id ?? ''))).map(w => String(w.check_suite_id ?? '')).filter(Boolean));
+  const joblessSuites = new Set([...latestSuites].filter(s => !unexplainedFailedEvalSuites.has(s) && !inFlightQuietSuites.has(s)));
+  const inProgressAdvisoryChecks = workflowRuns.items
+    .filter(w => {
+      const s = String(w.check_suite_id ?? '');
+      return w.status !== 'completed' && !!s && latestRawSuites.has(s) && !latestSuites.has(s);
+    })
+    .map(w => ({
+      name: `${String(w.name ?? w.path ?? 'workflow')} (run ${String(w.id ?? '?')}, in progress)`,
+      status: String(w.status ?? 'in_progress'),
+      conclusion: null as string | null,
+    }));
   const checks = [
     ...gating.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
     ...joblessRuns(joblessSuites, gating, workflowRuns.items),
+    ...inProgressAdvisoryChecks,
   ];
   const verdicts = [
     ...checks.map(c => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed'),

@@ -958,7 +958,132 @@ describe('ci-advisory classification', () => {
     );
     expect(csSameEventOk).toEqual({ kind: 'ok' });
   });
+  // Value: protects=in-progress workflows with only stripped observer/wrapper runs, unfinished ordinary-PR evals reruns attempting to clear prior failed workflows or routes, stale/null conclusions, cancelled workflows with build-image, and case/missing event normalization in joblessRuns; fails_when=an in-progress workflow returns green prematurely or supersedes a prior failure before completing; why_new=CUT-B2 Step 11 adversarial-native and targeted gate findings; seam=ciAtHead -> partitionAdvisoryChecks -> joblessRuns.
+  test('in-progress observer-only workflows stay pending, unfinished evals reruns cannot clear prior failures, and joblessRuns normalizes event case and missing events', () => {
+    const observerOnlyInFlight = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'Plain title', 'completed', 'success', 101),
+          mkRun(2, 'Trunk Dynamic CI (learning only)', 'in_progress', null, 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(400, '.github/workflows/free-tests.yml', 'pull_request', 100, 'in_progress', null, { workflowId: 40 }),
+          mkWorkflowRun(401, '.github/workflows/evals.yml', 'pull_request', 200, 'in_progress', null, { workflowId: 99 }),
+        ],
+      }),
+      SHA,
+    );
+    expect(observerOnlyInFlight.green).toBe(false);
+    expect(observerOnlyInFlight.line).toContain('pending=2');
+
+    const rerunAttempt2ObserverOnly = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'Plain title', 'completed', 'success', 101),
+          mkRun(20, 'Trunk Dynamic CI (learning only)', 'in_progress', null, 100),
+        ],
+        allCheckRuns: [
+          mkRun(1, 'Plain title', 'completed', 'success', 101),
+          mkRun(10, 'free-tests', 'completed', 'success', 100),
+          mkRun(20, 'Trunk Dynamic CI (learning only)', 'in_progress', null, 100),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(402, '.github/workflows/free-tests.yml', 'pull_request', 100, 'in_progress', null, { workflowId: 40 }),
+        ],
+      }),
+      SHA,
+    );
+    expect(rerunAttempt2ObserverOnly.green).toBe(false);
+    expect(rerunAttempt2ObserverOnly.line).toContain('pending=1');
+
+    const inProgressRerunCannotClearStartupFailure = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(20, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'build-image', 'completed', 'success', 201, '2026-12-16T10:05:10Z'),
+          mkRun(22, 'screen-summary', 'in_progress', null, 201),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'startup_failure', { workflowId: 99, createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 201, 'in_progress', null, { workflowId: 99, createdAt: '2026-12-16T10:05:00Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(inProgressRerunCannotClearStartupFailure.green).toBe(false);
+
+    const inProgressRerunCannotClearFailedRoute = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'failure', 200, '2026-12-16T10:00:30Z'),
+          mkRun(11, 'screen-summary', 'completed', 'skipped', 200, '2026-12-16T10:00:31Z'),
+          mkRun(20, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+          mkRun(21, 'build-image', 'completed', 'success', 201, '2026-12-16T10:05:10Z'),
+          mkRun(22, 'screen-summary', 'in_progress', null, 201),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure', { workflowId: 99, createdAt: '2026-12-16T10:00:00Z' }),
+          mkWorkflowRun(501, '.github/workflows/evals.yml', 'pull_request', 201, 'in_progress', null, { workflowId: 99, createdAt: '2026-12-16T10:05:00Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(inProgressRerunCannotClearFailedRoute.green).toBe(false);
+
+    for (const staleOrNull of ['stale', null] as const) {
+      const ci = ciAtHead(
+        mockCtx({
+          checkRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100),
+            mkRun(11, 'build-image', 'completed', 'success', 200),
+            mkRun(12, 'screen-summary', 'completed', staleOrNull, 200),
+          ],
+          workflowRuns: [mkWorkflowRun(507, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'failure')],
+        }),
+        SHA,
+      );
+      expect(ci.green).toBe(false);
+    }
+
+    for (const conc of ['cancelled', 'failure'] as const) {
+      const ci = ciAtHead(
+        mockCtx({
+          checkRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100),
+            mkRun(11, 'build-image', 'completed', 'success', 200),
+            mkRun(12, 'screen-summary', 'completed', conc, 200),
+          ],
+          workflowRuns: [mkWorkflowRun(508, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'cancelled')],
+        }),
+        SHA,
+      );
+      expect(ci.green).toBe(false);
+    }
+
+    for (const badOldEvent of ['WORKFLOW_DISPATCH', '']) {
+      const ci = ciAtHead(
+        mockCtx({
+          checkRuns: [
+            mkRun(1, 'free-tests', 'completed', 'success', 100),
+            mkRun(10, 'route', 'completed', 'success', 201, '2026-12-16T10:05:00Z'),
+            mkRun(11, 'build-image', 'completed', 'success', 201, '2026-12-16T10:05:10Z'),
+            mkRun(12, 'screen-summary', 'completed', 'success', 201, '2026-12-16T10:05:20Z'),
+          ],
+          workflowRuns: [
+            mkWorkflowRun(600, '.github/workflows/evals.yml', badOldEvent, 300, 'completed', 'startup_failure', { workflowId: 99, createdAt: '2026-12-16T10:00:00Z' }),
+            mkWorkflowRun(601, '.github/workflows/evals.yml', 'pull_request', 201, 'completed', 'success', { workflowId: 99, createdAt: '2026-12-16T10:05:00Z' }),
+          ],
+        }),
+        SHA,
+      );
+      expect(ci.green).toBe(false);
+    }
+  });
 });
+
 
 
 
