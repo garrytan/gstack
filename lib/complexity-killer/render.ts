@@ -13,7 +13,7 @@ import {
   writeReportOutput,
 } from '../ci-audit/report';
 import { CiAuditError } from '../ci-audit/types';
-import { redactFindingSpans } from '../redact-engine';
+import { redactFindingSpans, redactJsonFindingSpans } from '../redact-engine';
 import { resultLineWithDocs } from '../result-codes';
 import { analyzeEvidence } from './analyze';
 import {
@@ -227,8 +227,8 @@ function sanitizeCandidateForPublic(c: Candidate, repoRoot: string): Candidate {
   };
 }
 
-export function sanitizeReportForPublic(report: ComplexityKillerReport): ComplexityKillerReport {
-  const r = report.repo_root;
+export function sanitizeReportForPublic(report: ComplexityKillerReport, rawRepoRoot = report.repo_root): ComplexityKillerReport {
+  const r = rawRepoRoot && !rawRepoRoot.startsWith('[REDACTED-') ? rawRepoRoot : '';
   const mapList = (xs: Candidate[]) => xs.map((c) => sanitizeCandidateForPublic(c, r));
   return {
     ...report,
@@ -325,7 +325,8 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   return lines.join('\n') + '\n';
 }
 
-const HOME_ROOT_PREFIX_RE = /^(\/(?:Users|home)\/[a-z][a-z0-9_-]+\/)(.*)$/;
+const HOME_ROOT_PREFIX_RE = /^(\/(?:Users|home)\/)([a-z][a-z0-9_-]+\/.*)$/;
+const LOCAL_ROOT_PLACEHOLDER = '__CK_LOCAL_REPO_ROOT__';
 
 function redactLeafFailClosed(val: string, repoVisibility: 'public' | 'private', allowLocalHomePrefix: boolean): string {
   if (allowLocalHomePrefix) {
@@ -353,22 +354,60 @@ function redactLeafFailClosed(val: string, repoVisibility: 'public' | 'private',
   return redacted.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
 }
 
-function redactValueLeavesFailClosed<T>(value: T, publicSafe: boolean, keyName?: string): T {
+function redactValueLeavesFailClosed<T>(value: T, publicSafe: boolean, depth = 0, keyName?: string): T {
   const repoVisibility: 'public' | 'private' = publicSafe ? 'public' : 'private';
   if (typeof value === 'string') {
-    return redactLeafFailClosed(value, repoVisibility, !publicSafe && keyName === 'repo_root') as T;
+    return redactLeafFailClosed(value, repoVisibility, !publicSafe && depth === 1 && keyName === 'repo_root') as T;
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactValueLeavesFailClosed(item, publicSafe)) as T;
+    return value.map((item) => redactValueLeavesFailClosed(item, publicSafe, depth + 1)) as T;
   }
   if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactValueLeavesFailClosed(v, publicSafe, k);
+      const safeKey = redactLeafFailClosed(k, repoVisibility, false);
+      const safeVal = redactValueLeavesFailClosed(v, publicSafe, depth + 1, k);
+      Object.defineProperty(out, safeKey, { value: safeVal, enumerable: true, writable: true, configurable: true });
     }
     return out as T;
   }
   return value;
+}
+
+function redactSerializedJsonFailClosed(redactedObj: unknown, publicSafe: boolean, trailingNewline: boolean): string {
+  const repoVisibility: 'public' | 'private' = publicSafe ? 'public' : 'private';
+  let savedRoot: string | null = null;
+  let scanTarget = redactedObj;
+  if (
+    !publicSafe
+    && redactedObj
+    && typeof redactedObj === 'object'
+    && !Array.isArray(redactedObj)
+    && typeof (redactedObj as Record<string, unknown>).repo_root === 'string'
+  ) {
+    const rec = redactedObj as Record<string, unknown>;
+    savedRoot = rec.repo_root as string;
+    const copy = Object.create(null) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(rec)) {
+      Object.defineProperty(copy, k, {
+        value: k === 'repo_root' ? LOCAL_ROOT_PLACEHOLDER : v,
+        enumerable: true, writable: true, configurable: true,
+      });
+    }
+    scanTarget = copy;
+  }
+  const res = redactJsonFindingSpans(JSON.stringify(scanTarget, null, 2), { repoVisibility });
+  if (res === null) {
+    throw new ComplexityKillerError(
+      'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
+      'JSON report matched an unredactable secret pattern; payload withheld fail-closed.',
+    );
+  }
+  let body = res.body.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
+  if (savedRoot !== null) {
+    body = body.replace(JSON.stringify(LOCAL_ROOT_PLACEHOLDER), () => JSON.stringify(savedRoot));
+  }
+  return body + (trailingNewline ? '\n' : '');
 }
 
 /** Always-on fail-closed secret redaction across text, markdown, and json payloads. */
@@ -386,7 +425,7 @@ export function applyFailClosedRedaction(
       return redactLeafFailClosed(payload, repoVisibility, false);
     }
     const redacted = redactValueLeavesFailClosed(parsed, publicSafe);
-    return JSON.stringify(redacted, null, 2) + (payload.endsWith('\n') ? '\n' : '');
+    return redactSerializedJsonFailClosed(redacted, publicSafe, payload.endsWith('\n'));
   }
   return redactLeafFailClosed(payload, repoVisibility, false);
 }
@@ -476,9 +515,9 @@ export async function complexityKillerMain(
     repoRoot = evidence.repoRoot;
     const rawReport = analyzeEvidence(evidence, opts);
     const redactedReport = redactValueLeavesFailClosed(rawReport, opts.publicSafe);
-    const report = opts.publicSafe ? sanitizeReportForPublic(redactedReport) : redactedReport;
+    const report = opts.publicSafe ? sanitizeReportForPublic(redactedReport, rawReport.repo_root) : redactedReport;
     const safePayload = opts.format === 'json'
-      ? JSON.stringify(report, null, 2) + '\n'
+      ? redactSerializedJsonFailClosed(report, opts.publicSafe, true)
       : applyFailClosedRedaction(renderFormattedReport(report, opts.format === 'markdown'), opts.format, opts.publicSafe);
 
     if (opts.out) {

@@ -1519,6 +1519,18 @@ describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM 
     expect(parsed.repo_root).toBe('/Users/alice/src/gstack');
     expect(parsed.home_linux).toContain('[REDACTED-internal.user_path]');
     expect(parsed.summary).toContain('[REDACTED-internal.url_private]');
+
+    // Object keys, PEM keys, key-value/proximity secrets, numeric PII, repo_root username tokens & nested repo_root
+    const gh = 'ghp_' + 'a1b2c3d4e5f6'.repeat(3);
+    const pem = ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' ');
+    const aws = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYz9K2mP7qR4';
+    expect(applyFailClosedRedaction(JSON.stringify({ [gh]: 'ok' }), 'json', false)).not.toContain(gh);
+    expect(() => applyFailClosedRedaction(JSON.stringify({ [pem]: 'body' }), 'json', true)).toThrow(ComplexityKillerError);
+    expect(applyFailClosedRedaction(JSON.stringify({ aws_secret_access_key: aws }), 'json', false)).not.toContain(aws);
+    expect(applyFailClosedRedaction(JSON.stringify({ card: 4532015112830366 }), 'json', false)).not.toContain('4532015112830366');
+    expect(applyFailClosedRedaction(JSON.stringify({ repo_root: '/home/' + gh + '/repo' }), 'json', false)).not.toContain(gh);
+    const nested = JSON.parse(applyFailClosedRedaction(JSON.stringify({ nested: { repo_root: '/home/alice/repo' } }), 'json', false));
+    expect(nested.nested.repo_root).toContain('[REDACTED-internal.user_path]');
   });
 
   test('--public-safe withholds report fail-closed (exit 2) when raw report contains PEM marker + adjacent base64 key body', async () => {
@@ -1584,7 +1596,7 @@ describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM 
             headers: {},
           };
         }
-        if (apiPath.startsWith('repos/acme/cost-demo/actions/runs/901/jobs')) {
+        if (apiPath.startsWith('repos/acme/cost-demo/actions/runs/901/attempts/1/jobs')) {
           return {
             status: 200,
             data: {
@@ -1608,10 +1620,12 @@ describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM 
     expect(ci10).toBeDefined();
     expect(ci10.cost.estimated_usd).toBeNull();
     expect(ci10.cost.provenance).toBe('structural_zero_harm');
-    expect(ci10.cost.summary).toContain('workflow context:');
-    // Full duplicate REMOVE (with measured workflow USD) MUST outrank static CI-10 in headline!
+    expect(ci10.cost.summary).toContain('$0.44 paid_runner, 20.0 total min');
+    // Full duplicate REMOVE (with measured positive paid USD) MUST outrank static CI-10 in headline!
     expect(rep.headline?.id).toBe('workflow:.github/workflows/lint-b.yml');
     expect(rep.headline?.action.disposition).toBe('remove');
+    expect(rep.headline?.cost.estimated_usd).toBeGreaterThan(0);
+    expect(rep.headline?.cost.billing_basis).toBe('paid_runner');
   });
 });
 

@@ -496,7 +496,8 @@ function buildStaticCiCandidates(ev: CollectedEvidence): Candidate[] {
     const live = ev.liveCi.workflowStats[f.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[f.file] ?? 0) : null;
     const estUsd = f.estimated_delta_usd ?? f.savings_usd ?? null;
-    const estMin = f.estimated_delta_runner_min ?? f.savings_minutes ?? (f.id === 'CI-06' && live && live.avoidableWasteMinutes > 0 ? Math.round(live.avoidableWasteMinutes * 10) / 10 : null);
+    const roundedWaste = live ? Math.round(live.avoidableWasteMinutes * 10) / 10 : 0;
+    const estMin = f.estimated_delta_runner_min ?? f.savings_minutes ?? (f.id === 'CI-06' && roundedWaste > 0 ? roundedWaste : null);
     const billing = live ? (live.isPaidOnRepo ? 'paid_runner' : live.isStandardFreeOnPublic ? 'public_free' : 'unknown') : 'unknown (run --live for runner billing)';
     const disp: Disposition = f.id === 'CI-04' ? 'move_off_critical_path' : 'narrow';
     const savingsKind: SavingsKind = !isProvenTier2 ? 'none' : CACHE_EFFECT_CI_IDS.has(f.id) ? 'cache_effect' : 'mixed';
