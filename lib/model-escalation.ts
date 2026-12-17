@@ -540,6 +540,9 @@ export function classifyEscalation(
   input: EscalationInput,
   opts: { env?: StateRootEnv; platform?: NodeJS.Platform; config?: ModelPolicyConfig } = {},
 ): EscalationDecision {
+  if (input.capUsd !== undefined && (!Number.isFinite(input.capUsd) || input.capUsd < 0)) {
+    throw new RangeError('cap_usd must be a non-negative finite number');
+  }
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const hops = Math.max(0, Math.floor(input.hops ?? 0));
@@ -595,11 +598,8 @@ export function classifyEscalation(
 
   const primary = matches.find(m => m.tier === tier) ?? matches[0];
   const triggers = matches.map(m => m.name);
-  if (input.capUsd !== undefined && (!Number.isFinite(input.capUsd) || input.capUsd < 0)) {
-    throw new RangeError('cap_usd must be a non-negative finite number');
-  }
   const capUsd = input.capUsd !== undefined
-    ? Math.floor(input.capUsd * 100) / 100
+    ? (Number.isFinite(input.capUsd * 100) ? Math.floor(input.capUsd * 100) / 100 : input.capUsd)
     : null;
 
   return {

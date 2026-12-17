@@ -528,7 +528,11 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
     expect(cliNull.out).toMatchObject({ escalate: true, cap_usd: null });
     for (const bad of [-5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       expect(() => classifyEscalation({ tags: ['hard'], capUsd: bad }, { env })).toThrow(RangeError);
+      expect(() => classifyEscalation({ tags: ['hard'], capUsd: bad }, { env: fixture().env })).toThrow(RangeError);
     }
+    const huge = classifyEscalation({ tags: ['hard'], capUsd: 1e307, providers: ['anthropic', 'openai', 'google'] }, { env });
+    expect(Number.isFinite(huge.cap_usd)).toBe(true);
+    expect(JSON.parse(JSON.stringify(huge)).cap_usd).toBe(1e307);
   });
 
   test.skipIf(process.platform === 'win32')('gstack-config auto_escalate and Google agent_model families round-trip and reject invalid writes', () => {
