@@ -17,9 +17,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { evaluateDispatchGate, readBranchRoundSummary } from "../lib/branch-review-rounds";
 import { buildPilotPolicyConfig, evaluateConvergence, type DecisionPointInput } from "../lib/review-convergence";
+import { convergenceStatePath } from "../lib/review-convergence-approvals";
+import { isAttemptScopedStopReason, isPermanentStopLock } from "../lib/review-convergence-types";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DISPATCH_BIN = path.join(ROOT, "bin", "gstack-review-dispatch");
+const PLAN_BIN = path.join(ROOT, "bin", "gstack-review-plan");
 
 const tmps: string[] = [];
 
@@ -83,6 +86,8 @@ function mkVerifiedRow(opts: {
   ts: string;
   status: "clean" | "issues_found";
   findings: Array<Record<string, unknown>>;
+  scope_drift_detected?: boolean;
+  risk_escalation_detected?: boolean;
 }): Record<string, unknown> {
   return {
     skill: "review",
@@ -96,8 +101,10 @@ function mkVerifiedRow(opts: {
     status: opts.status,
     completed: true,
     converged: opts.status === "clean",
+    ...(opts.scope_drift_detected ? { scope_drift_detected: true } : {}),
+    ...(opts.risk_escalation_detected ? { risk_escalation_detected: true } : {}),
     issues_found: opts.findings.length,
-    blocking_count: opts.findings.filter((f) => f.action !== "closed" && f.status !== "verified_closed").length,
+    blocking_count: opts.findings.filter((f) => f.blocking !== false && f.action !== "closed" && f.status !== "verified_closed").length,
     review_binding: {
       state: "verified",
       start_head: opts.head,
@@ -507,5 +514,199 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     const unfixedGate = evaluateDispatchGate(unfixed.repo, unfixed.env, { kind: "pass", base: "main" });
     expect(unfixedGate?.allowed).toBe(false);
     expect(unfixedGate?.reason).toContain("must be fixed in a new commit");
-  }, 15_000);
+
+    // 8a. On the same reviewed HEAD after prevOpen===0 -> 1, gstack-review-plan --blocking-open MUST authorize fix+continue (NEXT: full)
+    const planOpen = evaluateDispatchGate(unfixed.repo, unfixed.env, { kind: "plan", base: "main", blockingOpen: true });
+    expect(planOpen?.allowed).toBe(true);
+    expect(planOpen?.mode).toBe("convergence-continue");
+    const planCli = spawnSync(
+      PLAN_BIN,
+      ["--base", "main", "--pass", "2", "--last", "full", "--blocking-open", "--gate-tagged", "0"],
+      { cwd: unfixed.repo, env: unfixed.env, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(planCli.status, planCli.stderr).toBe(0);
+    expect(planCli.stdout).toMatch(/^NEXT: full /m);
+
+    // 8b. Empty commit (new HEAD SHA, identical HEAD^{tree}) MUST NOT bypass sameUnfixedReviewedHead
+    unfixed.git(["commit", "--allow-empty", "-m", "noop empty commit"]);
+    const emptyCommitGate = evaluateDispatchGate(unfixed.repo, unfixed.env, { kind: "pass", base: "main" });
+    expect(emptyCommitGate?.allowed).toBe(false);
+    expect(emptyCommitGate?.reason).toContain("must be fixed in a new commit");
+
+    // 8c. A real fix commit modifying the tree recovers and admits the fix pass
+    fs.writeFileSync(path.join(unfixed.repo, "app.ts"), "export const v = 999;\n");
+    unfixed.git(["add", "."]);
+    unfixed.git(["commit", "-m", "fix: resolve u2 blocker"]);
+    const recoveredGate = evaluateDispatchGate(unfixed.repo, unfixed.env, { kind: "pass", base: "main" });
+    expect(recoveredGate?.allowed).toBe(true);
+    expect(recoveredGate?.mode).toBe("convergence-continue");
+  }, 30_000);
+
+  test("guard parity & edge controls: zero-blocker scope drift/risk escalation, permanent ceiling stops, read_only current-HEAD evidence, advisory_only, persisted policy, non-clean voices, and non-ancestor HEAD", () => {
+    const t0 = new Date(Date.now() - 90_000).toISOString();
+    const t1 = new Date(Date.now() - 60_000).toISOString();
+    const t2 = new Date(Date.now() - 30_000).toISOString();
+
+    // 1. Zero-blocker clean pass marked with scope_drift_detected=true refuses with permanent stop_scope_drift
+    {
+      const fx = initTestRepo();
+      const [c1, c2] = fx.commits;
+      const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      fs.writeFileSync(sum.review_log, [
+        mkVerifiedRow({ pass: 1, head: c1!.head, tree: c1!.tree, ts: t0, status: "clean", findings: [] }),
+        mkVerifiedRow({ pass: 2, head: c2!.head, tree: c2!.tree, ts: t1, status: "clean", findings: [], scope_drift_detected: true }),
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const gate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(gate?.allowed).toBe(false);
+      expect(gate?.reason).toContain("stop_scope_drift");
+      expect(isPermanentStopLock({ source: "cap-refusal", reason: gate?.reason, rounds: 2 })).toBe(true);
+    }
+
+    // 2. Zero-blocker clean pass marked with risk_escalation_detected=true refuses with attempt-scoped stop_risk_escalation
+    {
+      const fx = initTestRepo();
+      const [c1, c2] = fx.commits;
+      const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      fs.writeFileSync(sum.review_log, [
+        mkVerifiedRow({ pass: 1, head: c1!.head, tree: c1!.tree, ts: t0, status: "clean", findings: [] }),
+        mkVerifiedRow({ pass: 2, head: c2!.head, tree: c2!.tree, ts: t1, status: "clean", findings: [], risk_escalation_detected: true }),
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const gate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(gate?.allowed).toBe(false);
+      expect(gate?.reason).toContain("stop_risk_escalation");
+      expect(isAttemptScopedStopReason(gate?.reason)).toBe(true);
+    }
+
+    // 3. Cost and elapsed ceiling breaches on post-convergence new-HEAD return permanent ceiling stop locks (not converged_zero_blockers)
+    {
+      const fx = initTestRepo();
+      seedVerifiedCleanR3(fx.repo, fx.env, fx.commits);
+      const costGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, { kind: "pass", base: "main" });
+      expect(costGate?.allowed).toBe(false);
+      expect(costGate?.reason).not.toContain("converged_zero_blockers");
+      expect(isPermanentStopLock({ source: "cap-refusal", reason: costGate?.reason, rounds: 3 })).toBe(true);
+
+      const elapsedGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "0.001" }, { kind: "pass", base: "main" });
+      expect(elapsedGate?.allowed).toBe(false);
+      expect(elapsedGate?.reason).not.toContain("converged_zero_blockers");
+      expect(isPermanentStopLock({ source: "cap-refusal", reason: elapsedGate?.reason, rounds: 3 })).toBe(true);
+    }
+
+    // 4. Completed clean read_only round on current HEAD (C4/T4) keeps evidence.valid=true and refuses redundant pass
+    {
+      const fx = initTestRepo();
+      const [c1, c2, c3, c4] = fx.commits;
+      const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r3-ro", pass_id: "p3-ro", round_kind: "full", source: "dispatch", read_only: true, head: c4!.head, tree: c4!.tree, started_at: t2, completed_at: t2, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      fs.writeFileSync(sum.review_log, [
+        mkVerifiedRow({ pass: 1, head: c1!.head, tree: c1!.tree, ts: t0, status: "clean", findings: [] }),
+        mkVerifiedRow({ pass: 2, head: c2!.head, tree: c2!.tree, ts: t1, status: "clean", findings: [] }),
+        { ...mkVerifiedRow({ pass: 3, head: c4!.head, tree: c4!.tree, ts: t2, status: "clean", findings: [] }), read_only: true },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      expect(c3).toBeDefined();
+      expect(readBranchRoundSummary(fx.repo, fx.env, { base: "main" })?.evidence.valid).toBe(true);
+      const roGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(roGate?.allowed).toBe(false);
+    }
+
+    // 5. advisory_only_no_extra_pass positive path + persisted max_rounds/prior_r171_stop_locked refusals + non-clean voices + non-ancestor HEAD + same-HEAD
+    {
+      const fx = initTestRepo();
+      const [c1, c2] = fx.commits;
+      const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      fs.writeFileSync(sum.review_log, [
+        mkVerifiedRow({ pass: 1, head: c1!.head, tree: c1!.tree, ts: t0, status: "clean", findings: [] }),
+        mkVerifiedRow({
+          pass: 2, head: c2!.head, tree: c2!.tree, ts: t1, status: "clean",
+          findings: [{ root_cause_id: "rc-nit", fingerprint: "app.ts:1:style", severity: "informational", classification: "cosmetic_advisory", blocking: false, action: "open", path: "app.ts", line: 1, summary: "Naming nit" }],
+        }),
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const advGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(advGate?.allowed).toBe(true);
+      expect(advGate?.convergenceDecision?.decision).toBe("advisory_only_no_extra_pass");
+      expect(advGate?.lines.join("\n")).toContain("decision=post_convergence_new_head");
+
+      const stateFile = convergenceStatePath(fx.env, sum.slug, "feat/post-ci-fix");
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 2, pilot_enabled: true, review_cap_mode: "convergence" } }));
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }));
+      const lockedGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(lockedGate?.allowed).toBe(false);
+      expect(lockedGate?.reason).toContain("stop_retroactive_unlock_forbidden");
+      fs.rmSync(stateFile, { force: true });
+
+      // Non-clean voices_only record on c2 refuses
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2-v", pass_id: "p2-v", round_kind: "full", source: "dispatch", voices_only: true, head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["app.ts:1:voice"], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+
+      // Same-HEAD check on c2 refuses through evaluateDispatchGate
+      fs.writeFileSync(sum.file, JSON.stringify({
+        v: 1, branch: "feat/post-ci-fix", slug: sum.slug,
+        rounds: [
+          { id: "r1", pass_id: "p1", round_kind: "full", source: "dispatch", head: c1!.head, tree: c1!.tree, started_at: t0, completed_at: t0, status: "clean", blocking_open: [], evidence_paths: [] },
+          { id: "r2", pass_id: "p2", round_kind: "full", source: "dispatch", head: c2!.head, tree: c2!.tree, started_at: t1, completed_at: t1, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2));
+      fx.git(["checkout", "-B", "feat/post-ci-fix", c2!.head]);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+
+      // Non-ancestor HEAD (rewritten branch diverging from c1, not descendant of c2) refuses
+      fx.git(["checkout", "-B", "feat/post-ci-fix", c1!.head]);
+      fs.writeFileSync(path.join(fx.repo, "app.ts"), "export const diverged = true;\n");
+      fx.git(["add", "."]);
+      fx.git(["commit", "-m", "diverged from c1"]);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+    }
+  }, 30_000);
 });

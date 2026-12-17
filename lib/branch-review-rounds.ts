@@ -1455,6 +1455,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   );
   const postConvergenceNewHead = Boolean(
     !opts.blockingOpen
+    && !summary.evidence.valid
+    && !summary.records.some(
+      r => r.head === rev.head && r.tree === rev.tree
+        && r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
+    )
     && fixRecords.length === summary.rounds
     && lastRoundClean
     && lastCompletedRound
@@ -1482,6 +1487,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       prNumber: opts.hosted?.prNumber,
       hostedError: opts.hosted?.hostedError,
       postConvergenceNewHead,
+      requireNewCommitForOpenBlockers: opts.kind !== 'plan',
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary),
     });
     if (conv.allowed && conv.convergenceRound) {
