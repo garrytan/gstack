@@ -250,6 +250,15 @@ const GRANT_STOP_SCOPE = /^review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-
 const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-check stop=)([\w.:-]{1,120}) findings=[^\s|]+ \| (?:[^|\\]|\\.)* \|$/d;
 
 /**
+ * A relayed approval's channel provenance token in `--source` (`<channel>:<chat id>:<message id>`, e.g.
+ * `telegram:1234567890:42` or a negative Telegram supergroup id `telegram:-1001234567890:42`). Bare 10+ digit
+ * chat or message ids read as E.164 phone numbers (and 13+ digit `-100...` supergroup ids can pass Luhn for
+ * pii.cc), so only those findings starting inside the numeric id segments of a non-phone channel `source` are skipped (#5523).
+ */
+const RELAYED_CHANNEL_SOURCE = /^([a-z][a-z0-9_-]{0,31}):(-?\d{1,20}):(\d{1,20})$/;
+const PHONE_SOURCE_CHANNEL = /(?:^|[_-])(?:phone|tel|telephone|mobile|cell|fax|sms|mms|whatsapp|call|dial|msisdn)(?:$|[_-])/;
+
+/**
  * Validate and secret-scan one row; the error names the field and rule, never the text. `runId` (import only) is a
  * minted autoplan run id and the offset where the importer placed it in each field: pii.phone.e164 and pii.cc read its
  * stamp, alone or with the thread-code digits of the directory name before it, as a phone or card number (GST-2047), so
@@ -275,7 +284,13 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     const stop = k === 'scope' ? GRANT_STOP_SCOPE.exec(v) : null;
     const stopAt = stop ? v.indexOf(' stop=') + ' stop='.length : -1;
     const inStopRun = (f: Finding) => !!stop && f.id === 'pii.phone.e164' && f.line === 1 && f.col - 1 >= stopAt && f.col - 1 < stopAt + stop[1]!.length;
-    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f));
+    const relayed = k === 'source' ? RELAYED_CHANNEL_SOURCE.exec(v) : null;
+    const relayedIdsAt = relayed && !PHONE_SOURCE_CHANNEL.test(relayed[1]!) ? relayed[1]!.length + 1 : -1;
+    const inRelayedSource = (f: Finding) => relayedIdsAt >= 0 && f.line === 1 && (
+      (f.id === 'pii.phone.e164' && f.col - 1 >= relayedIdsAt) ||
+      (f.id === 'pii.cc' && relayed![2]!.startsWith('-100') && f.col - 1 === relayedIdsAt + 1)
+    );
+    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f) && !inRelayedSource(f));
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const prov = stampToolProvenance(env);
