@@ -57,14 +57,14 @@ import {
 } from '../lib/branch-review-rounds';
 import { clearByTrailer } from '../lib/review-trailer-clearing';
 import { summarizeReviewLoop } from '../lib/review-scope';
-import { evaluateReviewRun } from '../lib/review-eligibility';
+import { evaluateReviewRun, saveFinishReviewContext } from '../lib/review-eligibility';
 import { ledgerWords } from '../lib/autoplan-gate-items';
 import { hasAuthoritativePriorStopLock } from '../lib/review-convergence-bridge';
 import { readRuledNotes, ruledNoteRow, shiftedRulings } from '../lib/ruled-notes';
 import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGateDispositions, recordGateDisposition } from '../lib/gate-dispositions';
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
-import { readStore } from '../lib/plan-record';
+import { finishPlanLine, readStore, recordFinishPlan } from '../lib/plan-record';
 import {
   cleanupFixtures,
   cleanupSeed,
@@ -1853,10 +1853,11 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     //    must never mutate $HOME/.claude/settings.json.
     const isoClaudeCfg = path.join(f.dir, 'lab-claude');
     fs.mkdirSync(isoClaudeCfg, { recursive: true });
-    runSetup(['--lab-mode', '--host', 'claude', '--claude-install-root', labSkills, '--no-browser', '--quiet'], {
+    const sfBypassRes = runSetup(['--lab-mode', '--host', 'claude', '--claude-install-root', labSkills, '--no-browser', '--quiet'], {
       CLAUDE_CONFIG_DIR: isoClaudeCfg,
       GSTACK_SETTINGS_FILE: homeSettings,
     });
+    expect(sfBypassRes.status, sfBypassRes.stderr).toBe(0);
     expect(fs.readFileSync(homeSettings, 'utf8')).toBe(beforeSettings);
 
     // 4. bin/gstack-memorable refuses to modify $HOME/.claude/settings.json when GSTACK_CLAUDE_INSTALL_ROOT is set.
@@ -1876,5 +1877,223 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(memRes.status).toBe(1);
     expect(memRes.stderr).toContain('GSTACK_CLAUDE_INSTALL_ROOT');
     expect(fs.readFileSync(homeSettings, 'utf8')).toBe(beforeSettings);
+
+    // 5. Sibling Claude profile ($HOME/.claude-work) must NOT be mutated when --claude-install-root is $HOME/lab-claude
+    //    (broad-dir parent $HOME must never match sibling profiles), and gstack-memorable must also refuse it + nonexistent $HOME/.claude.
+    const workProfile = path.join(home, '.claude-work');
+    const workSettings = path.join(workProfile, 'settings.json');
+    fs.mkdirSync(workProfile, { recursive: true });
+    const workBefore = JSON.stringify({ hooks: { SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: '/stable/hook' }] }] } }, null, 2) + '\n';
+    fs.writeFileSync(workSettings, workBefore, 'utf8');
+    const homeChildRoot = path.join(home, 'lab-claude');
+    const sibRes = runSetup(['--lab-mode', '--host', 'claude', '--claude-install-root', homeChildRoot, '--no-browser', '--quiet'], {
+      CLAUDE_CONFIG_DIR: workProfile,
+    });
+    expect(sibRes.status, sibRes.stderr).toBe(0);
+    expect(fs.readFileSync(workSettings, 'utf8')).toBe(workBefore);
+
+    const memWorkRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-memorable'), 'enable'], {
+      cwd: src,
+      env: {
+        ...process.env,
+        HOME: home,
+        GSTACK_STATE_ROOT: labSr,
+        GSTACK_CLAUDE_INSTALL_ROOT: homeChildRoot,
+        CLAUDE_CONFIG_DIR: workProfile,
+        GSTACK_SETTINGS_FILE: '',
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(memWorkRes.status).toBe(1);
+    expect(fs.readFileSync(workSettings, 'utf8')).toBe(workBefore);
+
+    const freshHome = makeTmp('gstack-no-claude-dir-');
+    const memMissingDirRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-memorable'), 'enable'], {
+      cwd: src,
+      env: {
+        ...process.env,
+        HOME: freshHome,
+        GSTACK_STATE_ROOT: labSr,
+        GSTACK_CLAUDE_INSTALL_ROOT: labSkills,
+        CLAUDE_CONFIG_DIR: `${freshHome}/./.claude`,
+        GSTACK_SETTINGS_FILE: '',
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(memMissingDirRes.status).toBe(1);
+    expect(fs.existsSync(path.join(freshHome, '.claude', 'settings.json'))).toBe(false);
   }, 90_000);
+
+  test('Pass 5 regressions: channel-scoped dispatched sets, historical lab provenance preservation, unconsumed starts & finish handoffs, corrupt start cleanup', () => {
+    const repo = makeTmp('gstack-p5-repo-');
+    const sr = makeTmp('gstack-p5-sr-');
+    const branch = 'feat/p5-reg';
+    git(repo, ['init', '-b', branch]);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p5reg.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'c1']);
+    const h1 = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const t1 = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'c2']);
+    const h2 = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const t2 = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+
+    const stableEnv = { GSTACK_STATE_ROOT: sr, HOME: sr };
+    const labEnv1 = { GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-1', GSTACK_LAB_HEAD: STABLE_SHA };
+    const labEnv2 = { GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-2', GSTACK_LAB_HEAD: LAB_SHA };
+    const loc = branchRoundsPath(repo, stableEnv, branch);
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    fs.mkdirSync(path.dirname(loc.reviewLog), { recursive: true });
+
+    // 1. A lab dispatch on h2 must NOT suppress a legacy stable review row (via: undefined, findings: 2) on h1.
+    const labOut = path.join(sr, 'lab-out-p1');
+    fs.mkdirSync(labOut, { recursive: true });
+    const stableStartUuid = '11111111-2222-4333-8444-555555555555';
+    fs.writeFileSync(
+      path.join(labOut, 'pass-manifest.json'),
+      JSON.stringify({ pass: 'p1', head: h2, tree: t2, log_starts: { review: stableStartUuid }, readers: [] }),
+      'utf8',
+    );
+    writeLedgerFileJson(
+      loc.file,
+      {
+        v: 1,
+        branch,
+        slug: loc.slug,
+        updated_at: '2026-12-17T02:00:00Z',
+        rounds: [
+          {
+            id: 'lab:dispatch:h2:1',
+            round_kind: 'full',
+            source: 'dispatch',
+            pass_id: 'p1',
+            out: labOut,
+            ledger: path.join(labOut, 'review-ledger.jsonl'),
+            head: h2,
+            tree: t2,
+            started_at: '2026-12-17T02:00:00Z',
+            status: 'in_progress',
+            blocking_open: [],
+            evidence_paths: [path.join(labOut, 'pass-manifest.json')],
+            tool_channel: 'lab',
+            lab_name: 'exp-1',
+            tool_sha: STABLE_SHA,
+          },
+        ],
+        stops: [],
+      },
+      stableEnv,
+    );
+    fs.writeFileSync(
+      loc.reviewLog,
+      JSON.stringify({ skill: 'review', commit: h1.slice(0, 7), commit_full: h1, tree: t1, status: 'issues_found', findings: 2, timestamp: '2026-12-17T01:00:00Z' }) + '\n',
+      'utf8',
+    );
+    // Also place an unconsumed stable .review-starts token whose UUID was copied into the lab manifest above.
+    const startsDir = path.join(sr, 'projects', loc.slug, '.review-starts');
+    fs.mkdirSync(startsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(startsDir, `${stableStartUuid}.json`),
+      JSON.stringify({ skill: 'review', repo, branch, wtree: t2, started_at: '2026-12-17T01:50:00Z' }),
+      'utf8',
+    );
+    const stableSum = readBranchRoundSummary(repo, stableEnv, { branch })!;
+    expect(stableSum.rounds).toBe(1);
+    expect(stableSum.unconsumed_starts.some(s => s.token === stableStartUuid)).toBe(true);
+    expect(stableSum.preserved_evidence.some(p => p.includes('lab-out-p1'))).toBe(false);
+
+    // 2. guardBranchLedgerWrite preserves historical lab_name/tool_sha on unchanged prior lab rounds
+    //    when a second lab session (exp-2) appends a new lab round.
+    const guarded = guardBranchLedgerWrite(
+      loc.file,
+      {
+        v: 1,
+        rounds: [
+          {
+            id: 'lab:dispatch:h2:1',
+            round_kind: 'full',
+            source: 'dispatch',
+            pass_id: 'p1',
+            out: labOut,
+            ledger: path.join(labOut, 'review-ledger.jsonl'),
+            head: h2,
+            tree: t2,
+            started_at: '2026-12-17T02:00:00Z',
+            status: 'in_progress',
+            blocking_open: [],
+            evidence_paths: [path.join(labOut, 'pass-manifest.json')],
+            tool_channel: 'lab',
+            lab_name: 'exp-1',
+            tool_sha: STABLE_SHA,
+          },
+          {
+            id: 'lab:dispatch:h2:2',
+            round_kind: 'full',
+            source: 'dispatch',
+            pass_id: 'p2',
+            head: h2,
+            tree: t2,
+            started_at: '2026-12-17T02:05:00Z',
+            status: 'in_progress',
+            blocking_open: [],
+            evidence_paths: [],
+          },
+        ],
+        stops: [],
+      },
+      labEnv2,
+    );
+    const rList = guarded.rounds as Array<Record<string, unknown>>;
+    expect(rList[0]!.lab_name).toBe('exp-1');
+    expect(rList[0]!.tool_sha).toBe(STABLE_SHA);
+    expect(rList[1]!.lab_name).toBe('exp-2');
+    expect(rList[1]!.tool_sha).toBe(LAB_SHA);
+
+    // 3. Lab finish plan (recordFinishPlan / finishPlanLine) never overwrites or deletes stable's .git/gstack-finish-plan.json.
+    recordFinishPlan(repo, { line: 'Plan: approved (record r-111111111111)' } as any, stableEnv);
+    expect(finishPlanLine(repo, branch, h2, stableEnv)).toBe('Plan: approved (record r-111111111111)');
+    // Lab clears its own finish plan (undefined) -> must NOT delete stable's finish plan.
+    recordFinishPlan(repo, undefined, labEnv1);
+    expect(finishPlanLine(repo, branch, h2, stableEnv)).toBe('Plan: approved (record r-111111111111)');
+    // Lab writes a lab plan -> stable still sees its own stable plan.
+    recordFinishPlan(repo, { line: 'Plan: exempt: lab-test' } as any, labEnv1);
+    expect(finishPlanLine(repo, branch, h2, stableEnv)).toBe('Plan: approved (record r-111111111111)');
+    expect(finishPlanLine(repo, branch, h2, labEnv1)).toBe('Plan: exempt: lab-test');
+
+    // 4. Corrupt .review-starts token is left untouched by lab bindReview, and unlinked cleanly by stable bindReview.
+    const corruptUuid = '22222222-3333-4444-8555-666666666666';
+    const corruptPath = path.join(startsDir, `${corruptUuid}.json`);
+    fs.writeFileSync(corruptPath, '{truncated json', 'utf8');
+    bindReview(
+      { skill: 'review', status: 'clean', completed: true, converged: true },
+      corruptUuid,
+      {
+        ...labEnv1,
+        GSTACK_REVIEW_DIR: path.join(sr, 'projects', loc.slug),
+        GSTACK_REVIEW_REPO: repo,
+        GSTACK_REVIEW_BRANCH: branch,
+        GSTACK_STAMP_WTREE: t2,
+      },
+    );
+    expect(fs.existsSync(corruptPath)).toBe(true);
+    bindReview(
+      { skill: 'review', status: 'clean', completed: true, converged: true },
+      corruptUuid,
+      {
+        ...stableEnv,
+        GSTACK_REVIEW_DIR: path.join(sr, 'projects', loc.slug),
+        GSTACK_REVIEW_REPO: repo,
+        GSTACK_REVIEW_BRANCH: branch,
+        GSTACK_STAMP_WTREE: t2,
+      },
+    );
+    expect(fs.existsSync(corruptPath)).toBe(false);
+  });
 });

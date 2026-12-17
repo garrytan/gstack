@@ -1495,10 +1495,13 @@ claude	"*) ;;
     done
     _rf_args=(--host "$_rf_host")
     if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ]; then _rf_args+=(--global); fi
+    _rf_claude_cfg=""
     if [ "$_rf_host" = claude ] && [ "$_rf_scope" = global ] && [ -n "$_rf_dest" ] && [ "$_rf_dest" != "-" ] \
-      && ! _gstack_same_path "$_rf_dest" "$HOME/.claude/skills" \
-      && ! _gstack_same_path "$_rf_dest" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"; then
+      && ! _gstack_same_path "$_rf_dest" "$HOME/.claude/skills"; then
       _rf_args+=(--claude-install-root "$_rf_dest")
+      if [ "$(basename -- "$_rf_dest")" = "skills" ]; then
+        _rf_claude_cfg="$(dirname -- "$_rf_dest")"
+      fi
     fi
     if [ "$PACK_SET" -eq 1 ]; then _rf_args+=(--pack "$PACK_ARG"); fi
     if [ "$INCLUDE_SET" -eq 1 ]; then _rf_args+=(--include "$INCLUDE_ARG"); fi
@@ -1519,8 +1522,11 @@ claude	"*) ;;
     fi
     _rf_before="$(wc -l < "$_RF_SUMMARY" | tr -d ' ')"
     if ! (
-      unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES GSTACK_SETUP_CODEX_SKILLS
+      unset GSTACK_SKILL_PACKS GSTACK_SKILL_INCLUDES GSTACK_SETUP_CODEX_SKILLS GSTACK_CLAUDE_INSTALL_ROOT
       export GSTACK_SETUP_CALLER_CODEX_HOME="${CODEX_HOME:-}"
+      if [ -n "$_rf_claude_cfg" ]; then
+        export CLAUDE_CONFIG_DIR="$_rf_claude_cfg"
+      fi
       if [ -n "$_rf_codex_dest" ]; then
         if [ -n "$_rf_codex_home" ]; then
           export CODEX_HOME="$_rf_codex_home"
@@ -4853,7 +4859,7 @@ link_gemini_skill_dirs() {
 # _claude_scope SKILLS_DIR — "global" for the user's Claude skills dir, else
 # "project <root>".
 _claude_scope() {
-  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ "${1%/}" = "${GSTACK_CLAUDE_INSTALL_ROOT%/}" ]; then
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && _gstack_same_path "$1" "$GSTACK_CLAUDE_INSTALL_ROOT"; then
     echo "global -"
     return 0
   fi
@@ -5444,14 +5450,27 @@ if [ "$LAB_MODE" -eq 0 ] && [ ! -f "$HOME/.gstack/.welcome-seen" ]; then
   fi
   touch "$HOME/.gstack/.welcome-seen"
 fi
-rm -f /tmp/gstack-latest-version
+[ "$LAB_MODE" -eq 0 ] && rm -f /tmp/gstack-latest-version || true
+
+_gstack_is_broad_dir() {
+  local c
+  c="$(_gstack_canon_path "$1")"
+  [ "$c" = "/" ] && return 0
+  [ "$c" = "$(_gstack_canon_path "$HOME")" ] && return 0
+  [ "$c" = "$(_gstack_canon_path "$HOME/.claude")" ] && return 0
+  [ "$c" = "$(_gstack_canon_path "/tmp")" ] && return 0
+  [ "$c" = "$(_gstack_canon_path "/var/tmp")" ] && return 0
+  if [ -n "${TMPDIR:-}" ] && [ "$c" = "$(_gstack_canon_path "$TMPDIR")" ]; then return 0; fi
+  return 1
+}
 
 # 10. Team mode: register/unregister SessionStart hook
 SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 # Claude Code hooks belong to the Claude install. A setup that did not select
 # Claude (--host codex, kiro, …) never heals, registers or removes them (#2347).
-# In --lab-mode, never touch the default $HOME/.claude/settings.json (unless an
-# explicitly isolated CLAUDE_CONFIG_DIR is in effect).
+# In --lab-mode, never touch the default $HOME/.claude/settings.json or sibling
+# profiles unless an explicitly isolated settings path matches the install root's
+# own config dir or an isolated lab state root.
 if [ "$INSTALL_CLAUDE" -ne 1 ]; then
   SETTINGS_HOOK=""
 elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
@@ -5469,13 +5488,16 @@ elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
      && ! _gstack_same_path "$(dirname "$_lab_eff_settings")" "$HOME/.claude"; then
     _lab_eff_canon="$(_gstack_canon_path "$_lab_eff_settings")"
     _lab_sr_canon="$(_gstack_canon_path "$GSTACK_STATE_ROOT")"
-    if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
-      _lab_root_parent_canon="$(_gstack_canon_path "$(dirname "$GSTACK_CLAUDE_INSTALL_ROOT")")"
-      case "$_lab_eff_canon" in
-        "$_lab_root_parent_canon"/*) _lab_cfg_isolated=1 ;;
-      esac
+    if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ "$(basename -- "$GSTACK_CLAUDE_INSTALL_ROOT")" = "skills" ]; then
+      _lab_root_parent_canon="$(_gstack_canon_path "$(dirname -- "$GSTACK_CLAUDE_INSTALL_ROOT")")"
+      if ! _gstack_is_broad_dir "$_lab_root_parent_canon" \
+         && [ "$_lab_eff_canon" = "$_lab_root_parent_canon/settings.json" ]; then
+        _lab_cfg_isolated=1
+      fi
     fi
-    if [ "$_lab_cfg_isolated" -eq 0 ] && ! _gstack_same_path "$GSTACK_STATE_ROOT" "$HOME/.gstack"; then
+    if [ "$_lab_cfg_isolated" -eq 0 ] \
+       && ! _gstack_same_path "$GSTACK_STATE_ROOT" "$HOME/.gstack" \
+       && ! _gstack_is_broad_dir "$_lab_sr_canon"; then
       case "$_lab_eff_canon" in
         "$_lab_sr_canon"/*) _lab_cfg_isolated=1 ;;
       esac

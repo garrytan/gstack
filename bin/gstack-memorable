@@ -90,23 +90,88 @@ USAGE
 
 _err() { printf 'gstack-memorable: %s\n' "$*" >&2; }
 
-_mem_canon_file() {
-  local f="$1" dir base hops=0 link
-  while [ -L "$f" ] && [ "$hops" -lt 40 ]; do
-    link="$(readlink "$f" 2>/dev/null || true)"
-    [ -n "$link" ] || break
-    case "$link" in
-      /*) f="$link" ;;
-      *)  f="$(dirname "$f")/$link" ;;
+_mem_canon_path() {
+  local p="$1" tail="" base cur parent full seg _hops=0 _link=""
+  case "$p" in
+    /*) ;;
+    "") p="$PWD" ;;
+    *) p="$PWD/$p" ;;
+  esac
+  while :; do
+    case "$p" in
+      *//*) p="${p//\/\//\/}" ;;
+      *) break ;;
     esac
-    hops=$((hops + 1))
   done
-  dir="$(dirname "$f")"
-  base="$(basename "$f")"
-  if [ -d "$dir" ]; then
-    dir="$(cd "$dir" 2>/dev/null && pwd -P || printf '%s' "$dir")"
+  while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p="${p%/}"; done
+  while :; do
+    case "$p" in
+      */.) p="${p%/.}"; [ -n "$p" ] || p="/" ;;
+      *) break ;;
+    esac
+  done
+  cur="$p"
+  while :; do
+    while [ -n "$cur" ] && [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+      base="${cur##*/}"
+      parent="${cur%/*}"
+      [ "$parent" = "$cur" ] && break
+      [ -n "$parent" ] || parent="/"
+      if [ "$base" != "." ] && [ -n "$base" ]; then
+        tail="/$base$tail"
+      fi
+      cur="$parent"
+    done
+    if [ -L "$cur" ] && [ "$_hops" -lt 40 ]; then
+      _link="$(readlink "$cur" 2>/dev/null || true)"
+      [ -n "$_link" ] || break
+      case "$_link" in
+        /*) cur="$_link" ;;
+        *)  cur="$(dirname "$cur")/$_link" ;;
+      esac
+      _hops=$((_hops + 1))
+      continue
+    fi
+    break
+  done
+  if [ -d "$cur" ]; then
+    cur="$(cd "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  elif [ -e "$cur" ] || [ -L "$cur" ]; then
+    parent="$(cd "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    cur="${parent%/}/${cur##*/}"
   fi
-  printf '%s/%s\n' "${dir%/}" "$base"
+  cur="${cur%/}"
+  full="${cur}${tail}"
+  [ -n "$full" ] || full="/"
+  case "/$full/" in
+    */../*|*/./*|*//*)
+      local _norm="" _rest="${full#/}"
+      while [ -n "$_rest" ]; do
+        case "$_rest" in
+          */*) seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+          *)   seg="$_rest"; _rest="" ;;
+        esac
+        case "$seg" in
+          ''|'.') continue ;;
+          '..') _norm="${_norm%/*}" ;;
+          *) _norm="${_norm}/${seg}" ;;
+        esac
+      done
+      full="${_norm:-/}" ;;
+  esac
+  printf '%s\n' "$full"
+}
+
+_mem_is_broad_dir() {
+  local c
+  c="$(_mem_canon_path "$1")"
+  [ "$c" = "/" ] && return 0
+  [ "$c" = "$(_mem_canon_path "$HOME")" ] && return 0
+  [ "$c" = "$(_mem_canon_path "$HOME/.claude")" ] && return 0
+  [ "$c" = "$(_mem_canon_path "/tmp")" ] && return 0
+  [ "$c" = "$(_mem_canon_path "/var/tmp")" ] && return 0
+  if [ -n "${TMPDIR:-}" ] && [ "$c" = "$(_mem_canon_path "$TMPDIR")" ]; then return 0; fi
+  return 1
 }
 
 _guard_isolated_install_settings() {
@@ -116,11 +181,37 @@ _guard_isolated_install_settings() {
       _err "refusing to modify settings file containing '..' segments while GSTACK_CLAUDE_INSTALL_ROOT is set: $SETTINGS_FILE"
       return 1 ;;
   esac
-  local eff_canon home_canon
-  eff_canon="$(_mem_canon_file "$SETTINGS_FILE")"
-  home_canon="$(_mem_canon_file "$HOME/.claude/settings.json")"
-  if [ "$eff_canon" = "$home_canon" ]; then
-    _err "refusing to modify default $HOME/.claude/settings.json while GSTACK_CLAUDE_INSTALL_ROOT is set ($GSTACK_CLAUDE_INSTALL_ROOT). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE to an isolated settings file."
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    case "/$CLAUDE_CONFIG_DIR/" in
+      */../*)
+        _err "refusing to modify settings under CLAUDE_CONFIG_DIR containing '..' segments while GSTACK_CLAUDE_INSTALL_ROOT is set: $CLAUDE_CONFIG_DIR"
+        return 1 ;;
+    esac
+  fi
+  local eff_canon home_settings home_claude sr_canon root_parent isolated=0
+  eff_canon="$(_mem_canon_path "$SETTINGS_FILE")"
+  home_settings="$(_mem_canon_path "$HOME/.claude/settings.json")"
+  home_claude="$(_mem_canon_path "$HOME/.claude")"
+  if [ "$eff_canon" = "$home_settings" ] || [ "$(dirname -- "$eff_canon")" = "$home_claude" ]; then
+    _err "refusing to modify default $HOME/.claude/settings.json while GSTACK_CLAUDE_INSTALL_ROOT is set ($GSTACK_CLAUDE_INSTALL_ROOT). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install or state root."
+    return 1
+  fi
+  if [ "$(basename -- "$GSTACK_CLAUDE_INSTALL_ROOT")" = "skills" ]; then
+    root_parent="$(_mem_canon_path "$(dirname -- "$GSTACK_CLAUDE_INSTALL_ROOT")")"
+    if ! _mem_is_broad_dir "$root_parent" && [ "$eff_canon" = "$root_parent/settings.json" ]; then
+      isolated=1
+    fi
+  fi
+  if [ "$isolated" -eq 0 ]; then
+    sr_canon="$(_mem_canon_path "$STATE_DIR")"
+    if [ "$sr_canon" != "$(_mem_canon_path "$HOME/.gstack")" ] && ! _mem_is_broad_dir "$sr_canon"; then
+      case "$eff_canon" in
+        "$sr_canon"/*) isolated=1 ;;
+      esac
+    fi
+  fi
+  if [ "$isolated" -ne 1 ]; then
+    _err "refusing to modify non-isolated settings file $SETTINGS_FILE while GSTACK_CLAUDE_INSTALL_ROOT is set ($GSTACK_CLAUDE_INSTALL_ROOT). Point CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install config dir or isolated GSTACK_STATE_ROOT."
     return 1
   fi
 }

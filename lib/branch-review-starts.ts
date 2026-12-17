@@ -319,7 +319,26 @@ export function readShipReviewRows(
   const coveringReviews = new Map<string, CoveringReviewEntry>();
   const shipReviewCommits = new Set<string>();
   const shipReviewTrees = new Set<string>();
-  const hasDispatched = Boolean((opts.dispatchedCommits && opts.dispatchedCommits.size > 0) || (opts.dispatchedTrees && opts.dispatchedTrees.size > 0));
+  const hasDispatchedFor = (chanPrefix: string): boolean => {
+    const sets = [opts.dispatchedCommits, opts.dispatchedTrees];
+    for (const s of sets) {
+      if (!s || s.size === 0) continue;
+      for (const entry of s) {
+        if (entry.startsWith('lab:') || entry.startsWith('stable:')) {
+          if (entry.startsWith(chanPrefix)) return true;
+        } else {
+          // Direct unit-test callers may pass unprefixed hashes (stable channel default).
+          if (chanPrefix === 'stable:') return true;
+        }
+      }
+    }
+    return false;
+  };
+  const matchesDispatchedSet = (chanPrefix: string, commit: string, tree: string, startWtree: string): boolean => {
+    const hasC = (v: string) => Boolean(opts.dispatchedCommits?.has(chanPrefix + v) || (chanPrefix === 'stable:' && opts.dispatchedCommits?.has(v)));
+    const hasT = (v: string) => Boolean(v && (opts.dispatchedTrees?.has(chanPrefix + v) || (chanPrefix === 'stable:' && opts.dispatchedTrees?.has(v))));
+    return hasC(commit) || hasC(commit.slice(0, 7)) || hasT(tree) || hasT(startWtree);
+  };
   const legacyReviewCandidates: Array<{ idx: number; row: Record<string, any>; key: string; commit: string; commitTree: string; tree: string; startWtree: string; endWtree: string; rowPass?: number; incompleteOrStopped: boolean; movedCommit: boolean }> = [];
   const voiceRows: ParsedVoiceRow[] = [];
   const rawLines = text.split('\n');
@@ -350,9 +369,10 @@ export function readShipReviewRows(
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
       const incompleteOrStopped = rawStatus0 === 'stopped' || r.completed === false;
       const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, isLabOriginatedRecord(r), typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      const rowChanPrefix = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
       if (!isShipVia) {
-        const matchesDispatched = Boolean(opts.dispatchedCommits?.has(commit) || opts.dispatchedCommits?.has(commit.slice(0, 7)) || (!!tree && opts.dispatchedTrees?.has(tree)) || (!!startWtree && opts.dispatchedTrees?.has(startWtree)));
-        if (matchesDispatched || r.via === null || (!hasDispatched && typeof r.findings === 'number' && r.findings > 0)) {
+        const matchesDispatched = matchesDispatchedSet(rowChanPrefix, commit, tree, startWtree);
+        if (matchesDispatched || r.via === null || (!hasDispatchedFor(rowChanPrefix) && typeof r.findings === 'number' && r.findings > 0)) {
           legacyReviewCandidates.push({ idx: lineIdx, row: r, key, commit, commitTree, tree, startWtree, endWtree, rowPass, incompleteOrStopped, movedCommit });
         }
         continue;
@@ -373,12 +393,8 @@ export function readShipReviewRows(
     } else if (r.skill === 'codex-review') {
       voiceRows.push({ row: r, commit, tree, startWtree, endWtree, pass: rowPass, standaloneEligible: true });
     } else if (r.skill === 'adversarial-review' || r.skill === 'edge-case-audit') {
-      const dispatched = Boolean(
-        opts.dispatchedCommits?.has(commit)
-        || opts.dispatchedCommits?.has(commit.slice(0, 7))
-        || (!!tree && opts.dispatchedTrees?.has(tree))
-        || (!!startWtree && opts.dispatchedTrees?.has(startWtree)),
-      );
+      const voiceChanPrefix = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
+      const dispatched = matchesDispatchedSet(voiceChanPrefix, commit, tree, startWtree);
       voiceRows.push({
         row: r, commit, tree, startWtree, endWtree, pass: rowPass,
         standaloneEligible: dispatched || hasExecutedShipVoiceProvenance(r),

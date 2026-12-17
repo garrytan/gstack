@@ -246,30 +246,38 @@ if [ "$MODE" = skip-record ]; then
     v="${v%"${v##*[![:space:]]}"}"
     printf '%s' "$v"
   }
+  _skip_valid_sha() {
+    local cand
+    for cand in "$@"; do
+      cand="$(_skip_trim "$cand" || true)"
+      if [ -n "$cand" ] && [ "${#cand}" -eq 40 ] && printf '%s\n' "$cand" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        printf '%s' "$cand" | tr '[:upper:]' '[:lower:]'
+        return 0
+      fi
+    done
+    return 1
+  }
   SKIP_PROV=""
   _SKIP_LAB_HAS_NL=0
   case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _SKIP_LAB_HAS_NL=1 ;; esac
   if [ "$_SKIP_LAB_HAS_NL" -eq 1 ]; then
     SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"invalid\""
-    _SKIP_SHA="$(_skip_trim "${GSTACK_LAB_HEAD:-${GSTACK_TOOL_SHA:-}}" || true)"
-    case "$_SKIP_SHA" in [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
-      SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$(printf '%s' "$_SKIP_SHA" | tr '[:upper:]' '[:lower:]')\"" ;; esac
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_LAB_HEAD:-}" "${GSTACK_TOOL_SHA:-}" || true)"
+    [ -n "$_SKIP_SHA" ] && SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$_SKIP_SHA\""
   else
     _SKIP_LAB_TRIM="$(_skip_trim "${GSTACK_LAB_ACTIVE:-}")"
     case "$(printf '%s' "$_SKIP_LAB_TRIM" | tr '[:upper:]' '[:lower:]')" in
       ""|0|false|off|no)
-        _SKIP_SHA="$(_skip_trim "${GSTACK_TOOL_SHA:-}" || true)"
-        if [ -n "$_SKIP_SHA" ] && [ "${#_SKIP_SHA}" -eq 40 ] && printf '%s\n' "$_SKIP_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
-          SKIP_PROV=",\"tool_channel\":\"stable\",\"tool_sha\":\"$(printf '%s' "$_SKIP_SHA" | tr '[:upper:]' '[:lower:]')\""
+        _SKIP_SHA="$(_skip_valid_sha "${GSTACK_TOOL_SHA:-}" || true)"
+        if [ -n "$_SKIP_SHA" ]; then
+          SKIP_PROV=",\"tool_channel\":\"stable\",\"tool_sha\":\"$_SKIP_SHA\""
         fi ;;
       *)
         _SKIP_LAB_NAME="invalid"
         if [ -n "$_SKIP_LAB_TRIM" ] && printf '%s\n' "$_SKIP_LAB_TRIM" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$'; then _SKIP_LAB_NAME="$_SKIP_LAB_TRIM"; fi
         SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"$_SKIP_LAB_NAME\""
-        _SKIP_SHA="$(_skip_trim "${GSTACK_LAB_HEAD:-${GSTACK_TOOL_SHA:-}}" || true)"
-        if [ -n "$_SKIP_SHA" ] && [ "${#_SKIP_SHA}" -eq 40 ] && printf '%s\n' "$_SKIP_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
-          SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$(printf '%s' "$_SKIP_SHA" | tr '[:upper:]' '[:lower:]')\""
-        fi ;;
+        _SKIP_SHA="$(_skip_valid_sha "${GSTACK_LAB_HEAD:-}" "${GSTACK_TOOL_SHA:-}" || true)"
+        [ -n "$_SKIP_SHA" ] && SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$_SKIP_SHA\"" ;;
     esac
   fi
   SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"$SKIP_PROV}"

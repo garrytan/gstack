@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
-import { isAuthoritativeForChannel } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
@@ -597,17 +597,17 @@ interface FinishReviewContext {
   head_tree: string;
 }
 
-function finishContextFile(root: string): string | null {
-  const rel = git(root, ['rev-parse', '--git-path', 'gstack/review-finish.json']);
+function finishContextFile(root: string, env = process.env): string | null {
+  const rel = git(root, ['rev-parse', '--git-path', isLabSession(env) ? 'gstack/review-finish.lab.json' : 'gstack/review-finish.json']);
   return rel ? path.resolve(root, rel) : null;
 }
 
-function readFinishReviewContext(root: string): FinishReviewContext | undefined {
-  const file = finishContextFile(root);
+function readFinishReviewContext(root: string, env = process.env): FinishReviewContext | undefined {
+  const file = finishContextFile(root, env);
   if (!file || !fs.existsSync(file)) return;
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
+    if (isAuthoritativeForChannel(raw, env) && typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
   } catch { /* ignore unreadable context */ }
 }
 
@@ -637,7 +637,7 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(ctx) + '\n', { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify({ ...ctx, ...stampToolProvenance(process.env) }) + '\n', { mode: 0o600 });
   } catch { /* non-fatal if git dir is read-only */ }
 }
 

@@ -25,7 +25,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { agentNotesOrBody } from './agent-notes';
 import { locate, type ApprovalRow, type Env } from './approval-record';
-import { isAuthoritativeForChannel } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import type { ResultCodeName } from './result-codes';
 import { isUnavailable, loadPolicyFromBase, type ShipPolicy } from './ship-policy';
 import { readConfigKeyWithRoot, resolveStateRoot } from './state-root';
@@ -393,23 +393,32 @@ export function finishPlan(cwd: string, base: string, line: string | undefined, 
 }
 
 /** After finish's stages pass: the Plan line finish resolved, bound to the branch and the head finish left (its release commit included). */
-export function recordFinishPlan(cwd: string, record: PlanRecord | undefined): void {
+export function recordFinishPlan(cwd: string, record: PlanRecord | undefined, env = process.env): void {
   const run = (args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
-  const file = run(['rev-parse', '--git-path', FINISH_PLAN_FILE]);
+  const file = run(['rev-parse', '--git-path', isLabSession(env) ? FINISH_PLAN_LAB_FILE : FINISH_PLAN_FILE]);
   const branch = run(['branch', '--show-current']);
   const head = run(['rev-parse', '--verify', '-q', 'HEAD']);
   if (!file) return;
   try {
-    if (record && branch && head) fs.writeFileSync(path.resolve(cwd, file), JSON.stringify({ schema_version: 2, branch, head, line: record.line }) + '\n');
+    if (record && branch && head) fs.writeFileSync(path.resolve(cwd, file), JSON.stringify({ schema_version: 2, branch, head, line: record.line, ...stampToolProvenance(env) }) + '\n');
     else fs.rmSync(path.resolve(cwd, file), { force: true });
   } catch { /* ready then reads the body only */ }
 }
 
 const FINISH_PLAN_FILE = 'gstack-finish-plan.json';
+const FINISH_PLAN_LAB_FILE = 'gstack-finish-plan.lab.json';
 
 /** The Plan line /ship finish resolved for `branch` at `head` on this checkout, which ready uses when the PR body has none. */
-export function finishPlanLine(cwd: string, branch: string | undefined, head: string): string | undefined {
+export function finishPlanLine(cwd: string, branch: string | undefined, head: string, env = process.env): string | undefined {
   if (!branch) return undefined;
-  const file = spawnSync('git', ['rev-parse', '--git-path', FINISH_PLAN_FILE], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
-  try { const r = JSON.parse(fs.readFileSync(path.resolve(cwd, file!), 'utf8')); return r?.schema_version === 2 && r.branch === branch && r.head === head && typeof r.line === 'string' ? r.line : undefined; } catch { return undefined; }
+  const candidates = isLabSession(env) ? [FINISH_PLAN_LAB_FILE, FINISH_PLAN_FILE] : [FINISH_PLAN_FILE];
+  for (const name of candidates) {
+    const file = spawnSync('git', ['rev-parse', '--git-path', name], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
+    if (!file) continue;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.resolve(cwd, file), 'utf8'));
+      if (isAuthoritativeForChannel(r, env) && r?.schema_version === 2 && r.branch === branch && r.head === head && typeof r.line === 'string') return r.line;
+    } catch { /* try next candidate */ }
+  }
+  return undefined;
 }

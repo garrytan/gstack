@@ -207,11 +207,24 @@ function stripAndStamp(target: Record<string, unknown>, prov: StampedProvenanceF
   Object.assign(target, prov);
 }
 
+function canonicalPayloadWithoutProvenance(rec: Record<string, unknown>): string {
+  const clone: Record<string, unknown> = {};
+  for (const k of Object.keys(rec).sort()) {
+    if ((PROVENANCE_SPOOF_KEYS as readonly string[]).includes(k)) continue;
+    clone[k] = rec[k];
+  }
+  return JSON.stringify(clone);
+}
+
 /**
  * Reconcile one ledger array (stops, rounds, or voice_slots) under a lab write:
  *  - Every existing stable entry is queued per key (preserving duplicate keys).
- *  - Incoming entries already marked lab NEVER consume a stable entry and are
- *    unconditionally re-stamped with the active lab provenance.
+ *  - Every existing lab entry is also queued per key so unchanged prior lab
+ *    records keep their historical lab_name and tool_sha when a later lab
+ *    session appends to the shared ledger.
+ *  - Incoming entries already marked lab NEVER consume a stable entry; if they
+ *    match an unchanged existing lab entry, its normalized historical lab
+ *    provenance is preserved, otherwise active lab provenance is stamped.
  *  - Incoming non-lab entries consume AT MOST ONE matching queued stable entry
  *    (restoring it verbatim); any surplus or unknown entry is stamped lab so a
  *    single stable entry can never be cloned or forged across multiple slots.
@@ -226,14 +239,21 @@ function guardLedgerCollection(
   sortField?: 'at' | 'started_at',
 ): unknown[] | undefined {
   const stableQueues = new Map<string, Array<Record<string, unknown>>>();
+  const labQueues = new Map<string, Array<{ payload: string; prov: StampedProvenanceFields }>>();
   let preservedCount = 0;
   if (Array.isArray(existingList)) {
     for (const item of existingList) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const rec = item as Record<string, unknown>;
-      if (isLabOriginatedRecord(rec)) continue;
       const key = keyOf(rec);
       if (key === null) continue;
+      if (isLabOriginatedRecord(rec)) {
+        const entry = { payload: canonicalPayloadWithoutProvenance(rec), prov: extractRoundProvenance(rec) };
+        const q = labQueues.get(key);
+        if (q) q.push(entry);
+        else labQueues.set(key, [entry]);
+        continue;
+      }
       const queue = stableQueues.get(key);
       if (queue) queue.push(structuredClone(rec));
       else stableQueues.set(key, [structuredClone(rec)]);
@@ -249,12 +269,23 @@ function guardLedgerCollection(
     const item = out[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
+    const key = keyOf(rec);
     if (!isLabOriginatedRecord(rec)) {
-      const key = keyOf(rec);
       const queue = key !== null ? stableQueues.get(key) : undefined;
       if (queue && queue.length > 0) {
         out[i] = structuredClone(queue.shift()!);
         continue;
+      }
+    } else if (key !== null) {
+      const lq = labQueues.get(key);
+      if (lq && lq.length > 0) {
+        const payload = canonicalPayloadWithoutProvenance(rec);
+        const matchIdx = lq.findIndex(e => e.payload === payload);
+        if (matchIdx >= 0) {
+          const matched = lq.splice(matchIdx, 1)[0]!;
+          stripAndStamp(rec, matched.prov);
+          continue;
+        }
       }
     }
     stripAndStamp(rec, prov);

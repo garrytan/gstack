@@ -363,7 +363,15 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
     try {
       const saved = readFileSync(file, 'utf8');
-      const parsed = JSON.parse(saved);
+      let parsed: any;
+      try {
+        parsed = JSON.parse(saved);
+      } catch (parseErr: any) {
+        if (!isLabSession(env)) {
+          try { unlinkSync(file); } catch { /* ignore */ }
+        }
+        throw parseErr;
+      }
       if (isLabOriginatedRecord(parsed) !== isLabSession(env)) {
         // Cross-channel start token: never bind a lab start into stable or unlink a stable start during lab.
         console.error(`gstack-review-log: refusing cross-channel review start token ${token}`);
