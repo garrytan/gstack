@@ -69,7 +69,7 @@ import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from 
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
 import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
-import { appendEmergencyAudit, formatEmergencyShipLine, receiptHasEmergencyShip, resolveHostedRepo, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from '../lib/emergency-ship';
+import { appendEmergencyAudit, formatEmergencyShipLine, receiptHasEmergencyShip, receiptReviewDigest, resolveHostedRepo, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from '../lib/emergency-ship';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -473,15 +473,24 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const emergencyApprovalId = emergencyFlags[0];
   const RUNS_FENCE_STRIP_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?```[ \t]*(?:\r?\n|$)/g;
+  const RECEIPT_BLOCK_END_RE = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/;
   const mergeRunsInBody = (src: string, extraRuns: readonly ReceiptRun[]): string => {
     if (!extraRuns.length) return src;
     const existing = receiptRuns(src);
     const seen = new Set(existing.map(r => JSON.stringify(r)));
     const combined = [...existing, ...extraRuns.filter(r => !seen.has(JSON.stringify(r)))];
+    const fence = '```' + RUNS_FENCE + '\n' + combined.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
     const parts = splitAgentNotes(src);
+    if (parts.notes === null && extractReceipt(src).found) {
+      const noRuns = src.replace(RUNS_FENCE_STRIP_RE, '');
+      const recMatch = RECEIPT_BLOCK_END_RE.exec(noRuns);
+      if (recMatch) {
+        const end = recMatch.index + recMatch[0].length;
+        return noRuns.slice(0, end) + fence + noRuns.slice(end);
+      }
+    }
     const strippedNotes = (parts.notes ?? '').replace(RUNS_FENCE_STRIP_RE, '').trim();
     const cleanedBase = parts.notes === null ? src.replace(RUNS_FENCE_STRIP_RE, '').trimEnd() : src;
-    const fence = '```' + RUNS_FENCE + '\n' + combined.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
     return withAgentNotes(cleanedBase, [strippedNotes, fence].filter(Boolean).join('\n\n'));
   };
   let emergencyBodyForCheck = bodyText;
@@ -865,9 +874,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       if (!live.ok) process.stderr.write(`RECEIPT_RUNS: PR #${pr}'s earlier runs were not read (${live.why}), so ${body} keeps only this run; fix: ${live.fix}\n`);
       else if (prior || runs.length) text = withAgentNotes(text, [(splitAgentNotes(text).notes ?? '').trim(), prior ? renderReceiptBlock(prior) : '', runs.length ? '```' + RUNS_FENCE + '\n' + runs.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : ''].filter(Boolean).join('\n\n'));
     }
-    if (emergencyApprovalId !== undefined && emergencyLiveRuns.length) {
-      text = mergeRunsInBody(text, emergencyLiveRuns);
-    }
     const preWriteBranchForBody = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
     const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - preWriteBranchForBody.records.length) : 0;
     const bodyExtF = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.full - preWriteBranchForBody.records.filter(r => r.round_kind === 'full').length) : 0;
@@ -898,7 +904,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const notes = splitAgentNotes(text).notes ?? '';
     const lines = closed.filter(l => !notes.includes(l));
-    const next = placeReceipt(lines.length ? withAgentNotes(text, [notes.trim(), ...lines].filter(Boolean).join('\n\n')) : text, receipt);
+    let next = placeReceipt(lines.length ? withAgentNotes(text, [notes.trim(), ...lines].filter(Boolean).join('\n\n')) : text, receipt);
+    if (emergencyApprovalId !== undefined && emergencyLiveRuns.length) {
+      next = mergeRunsInBody(next, emergencyLiveRuns);
+    }
     const runLeaks = runsBlockLeaks(next);
     const runVisibility = runLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
     if (renderMode(runVisibility, false) !== 'full') {
@@ -931,7 +940,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
   }
   if (emergencyVerified) {
-    const audited = appendEmergencyAudit(repoRoot, process.env, 'receipt_written', emergencyVerified.receiptBlock);
+    const audited = appendEmergencyAudit(repoRoot, process.env, 'receipt_written', emergencyVerified.receiptBlock, {
+      receipt_review_sha256: receiptReviewDigest(receipt.review_depth, receipt.review_targeted),
+    });
     if (!audited.ok) {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_AUTH_INVALID: ${audited.error}; nothing written`) + '\n');
       return EXIT.fail;

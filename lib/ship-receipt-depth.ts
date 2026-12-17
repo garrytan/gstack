@@ -45,7 +45,7 @@ import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } 
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
 import { readRuledNotes, ruledEdits, type RuledNote } from './ruled-notes';
-import { formatEmergencyShipLine, receiptHasEmergencyShip, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from './emergency-ship';
+import { formatEmergencyShipLine, hasVerifiedLocalReceiptReview, receiptHasEmergencyShip, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from './emergency-ship';
 export type ReceiptDepth = NonNullable<ShipReceipt['review_depth']>;
 const RANK: Record<Depth | 'platform', number> = { platform: -1, light: 0, standard: 1, full: 2 };
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(v);
@@ -566,7 +566,7 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   if (hasEmergency && !acceptId) {
     return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_AUTH_INVALID: receipt carries an opt-in emergency_ship block, which is default-OFF and requires explicit --accept-emergency-approval <id>', line: b.line };
   }
-  const emergencyScan = acceptId && !merged && boundScan(b.receipt, b.head) === null
+  const emergencyScan = acceptId && !merged
     ? gateTaggedAtHead(root, baseRef, b.head, opts?.env)
     : undefined;
   const at = headInputs(root, baseRef, b.head, b.receipt, merged, opts?.env, emergencyScan !== undefined ? (emergencyScan?.paths ?? null) : undefined);
@@ -574,7 +574,9 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const mismatch = merged ? null : excludeMismatch(at.x, b.receipt, b.head, baseRef);
   if (mismatch) return { ok: false, code: 'RECEIPT_INVALID', message: mismatch, line: b.line };
   const d = receiptDepthVerdict(root, baseRef, b.receipt, b.head, at);
-  const gateTagged = boundScan(b.receipt, b.head) ?? (emergencyScan ? emergencyScan.count : (gateScanNeeded(at.c.paths, at.c.root) ? null : 0));
+  const gateTagged = acceptId && !merged
+    ? (emergencyScan ? emergencyScan.count : (gateScanNeeded(at.c.paths, at.c.root) ? null : 0))
+    : (boundScan(b.receipt, b.head) ?? (gateScanNeeded(at.c.paths, at.c.root) ? null : 0));
   const emergencyTargeted = acceptId && gateTagged === null
     ? targetedClassesAtHead(root, baseRef, b.head, at.x.state === 'active' ? at.x.excluded : undefined, opts?.env)
     : null;
@@ -585,11 +587,12 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const t = receiptTargetedVerdict(reqTargeted, b.receipt);
   if (acceptId) {
     const rt = b.receipt.review_targeted;
-    const strictHasValidTargeted = reqTargeted.length === 0 || Boolean(rt?.status === 'done' && reqTargeted.every(c => rt.classes.includes(c)));
+    const localReviewVerified = hasVerifiedLocalReceiptReview(root, opts?.env ?? process.env, acceptId, b.head, b.receipt.review_depth, b.receipt.review_targeted, opts?.branch);
+    const strictHasValidTargeted = reqTargeted.length === 0 || (localReviewVerified && Boolean(rt?.status === 'done' && reqTargeted.every(c => rt.classes.includes(c))));
     const ev = verifyEmergencyApproval({ cwd: root, approvalId: acceptId, pr: pr ?? b.receipt.pr ?? 0, head: b.head, baseRef, branch: opts?.branch, repo: opts?.repo, receipt: b.receipt, body, requiredTargeted: reqTargeted, hasValidTargeted: strictHasValidTargeted, env: opts?.env, now: opts?.now, resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
     if (!ev.ok) return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: ev.message, line: b.line, depthLine: d.line, targetedLine: t.line };
-    if ((!d.ok || !b.receipt.review_depth) && !ev.value.pin.skipped_gates.includes('review_depth')) {
-      return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message ?? 'emergency approval does not skip review_depth; a non-legacy review_depth record is required', line: b.line, depthLine: d.line, targetedLine: t.line };
+    if ((!d.ok || !b.receipt.review_depth || !localReviewVerified) && !ev.value.pin.skipped_gates.includes('review_depth')) {
+      return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: !localReviewVerified ? 'emergency approval does not skip review_depth and PR-body review_depth is not bound to a local gstack-ship-receipt write audit record' : (d.message ?? 'emergency approval does not skip review_depth; a non-legacy review_depth record is required'), line: b.line, depthLine: d.line, targetedLine: t.line };
     }
     const depthLine = d.ok ? d.line : `${d.line} [emergency-ship: ${acceptId}]`;
     const targetedLine = t.ok ? t.line : `${t.line} [emergency-ship: ${acceptId}, post_merge_audit_sla_min=${ev.value.pin.post_merge_audit_sla_min}]`;

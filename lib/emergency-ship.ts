@@ -8,9 +8,10 @@ import * as path from 'node:path';
 import { appendRows, buildRow, locate, readRecord, type ApprovalRow, type Env, type RecordError, type StoreLocation } from './approval-record';
 import { branchRoundsPath } from './branch-review-rounds';
 import { ONE_LINE, openShipRunsOn } from './gate-dispositions';
-import { deriveReviewStatus, isOpenFinding, type ShipReceipt } from './headless-artifacts';
+import type { ShipReceipt } from './headless-artifacts';
 import { scan } from './redact-engine';
 import type { ResultCodeName } from './result-codes';
+import { classifyFindingOpenState, isValidSkippedVoiceRow, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity } from './review-convergence-approvals';
 import { isHardPermanentStopLock, isPermanentConvergenceStop } from './review-convergence-types';
 import { isGatePath } from './review-depth';
 import type { TargetedClass } from './review-targeted';
@@ -448,10 +449,45 @@ export function isEmergencyAuditRecorded(cwd: string, env: Env, event: 'approved
   return [primary, ...(mirror ? [mirror] : [])].every(f => fileHasAudit(f, event, approvalId, mergeSha, requireVerifyOk));
 }
 
-export function appendEmergencyAudit(cwd: string, env: Env, event: 'approved' | 'receipt_written' | 'landed', block: ReceiptEmergencyShip, extra: { branch?: string; merge_sha?: string; verify_ok?: boolean; now?: Date; idempotent?: boolean } = {}): { ok: true } | { ok: false; error: string } {
+const canonicalStableValue = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(canonicalStableValue);
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+      const val = (v as Record<string, unknown>)[k];
+      if (val !== undefined) out[k] = canonicalStableValue(val);
+    }
+    return out;
+  }
+  return v;
+};
+
+export const receiptReviewDigest = (reviewDepth: unknown, reviewTargeted: unknown): string =>
+  'sha256:' + createHash('sha256').update(JSON.stringify(canonicalStableValue({ review_depth: reviewDepth ?? null, review_targeted: reviewTargeted ?? null }))).digest('hex');
+
+/** Verify against the lander's local-only primary emergency-ship audit log that review_depth and review_targeted were locally written and bound by gstack-ship-receipt write (never trusting unsigned PR-body edits or shared mirrors). */
+export function hasVerifiedLocalReceiptReview(cwd: string, env: Env, approvalId: string, headSha: string, reviewDepth: unknown, reviewTargeted: unknown, branch?: string): boolean {
+  const { primary } = auditFiles(cwd, env, branch);
+  const expected = receiptReviewDigest(reviewDepth, reviewTargeted);
+  let raw: string;
+  try {
+    const st = fs.lstatSync(primary);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    raw = fs.readFileSync(primary, 'utf8');
+  } catch { return false; }
+  for (const l of raw.split('\n').filter(Boolean)) {
+    try {
+      const e = JSON.parse(l) as Record<string, unknown>;
+      if (e.event === 'receipt_written' && e.approval_id === approvalId && e.head_sha === headSha && e.receipt_review_sha256 === expected) return true;
+    } catch {}
+  }
+  return false;
+}
+
+export function appendEmergencyAudit(cwd: string, env: Env, event: 'approved' | 'receipt_written' | 'landed', block: ReceiptEmergencyShip, extra: { branch?: string; merge_sha?: string; verify_ok?: boolean; receipt_review_sha256?: string; now?: Date; idempotent?: boolean } = {}): { ok: true } | { ok: false; error: string } {
   const { primary, primaryRoot, mirror, mirrorRoot, locError } = auditFiles(cwd, env, extra.branch);
   if (locError) return { ok: false, error: `cannot resolve audit mirror location: ${locError}` };
-  const entry = { approval_id: block.approval_id, repo: block.repo, pr: block.pr, head_sha: block.head_sha, tree_sha: block.tree_sha, base_sha: block.base_sha, expires_at: block.expires_at, skipped_gates: [...block.skipped_gates], allow_skip_targeted_risk: block.allow_skip_targeted_risk, revert_owner: block.revert_owner, revert_sla_min: block.revert_sla_min, post_merge_audit_required: block.post_merge_audit_required, post_merge_audit_sla_min: block.post_merge_audit_sla_min, sha256_digest: block.sha256_digest, schema_version: 1, event, at: (extra.now ?? new Date()).toISOString(), ...(extra.merge_sha ? { merge_sha: extra.merge_sha } : {}), ...(extra.verify_ok !== undefined ? { verify_ok: extra.verify_ok } : {}) };
+  const entry = { approval_id: block.approval_id, repo: block.repo, pr: block.pr, head_sha: block.head_sha, tree_sha: block.tree_sha, base_sha: block.base_sha, expires_at: block.expires_at, skipped_gates: [...block.skipped_gates], allow_skip_targeted_risk: block.allow_skip_targeted_risk, revert_owner: block.revert_owner, revert_sla_min: block.revert_sla_min, post_merge_audit_required: block.post_merge_audit_required, post_merge_audit_sla_min: block.post_merge_audit_sla_min, sha256_digest: block.sha256_digest, schema_version: 1, event, at: (extra.now ?? new Date()).toISOString(), ...(extra.merge_sha ? { merge_sha: extra.merge_sha } : {}), ...(extra.verify_ok !== undefined ? { verify_ok: extra.verify_ok } : {}), ...(extra.receipt_review_sha256 ? { receipt_review_sha256: extra.receipt_review_sha256 } : {}) };
   const line = JSON.stringify(entry) + '\n';
   const targets: Array<[string, string]> = [[primaryRoot, primary], ...(mirror && mirrorRoot ? [[mirrorRoot, mirror] as [string, string]] : [])];
   for (const [rootDir, target] of targets) {
@@ -464,28 +500,18 @@ export function appendEmergencyAudit(cwd: string, env: Env, event: 'approved' | 
 
 const isCommitAncestor = (cwd: string, ancestor: string, descendant: string) => gitExec(cwd, ['merge-base', '--is-ancestor', ancestor, descendant]).ok;
 
-function readDerivedFindingsFile(filePath: string, commit: string, row: Record<string, any>): string[] | null {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (!st.isFile() || st.isSymbolicLink()) return null;
-    const raw = fs.readFileSync(filePath, 'utf8').trim();
-    if (!raw) return null;
-    const items: Record<string, any>[] = raw.startsWith('[') ? JSON.parse(raw) : raw.split('\n').filter(Boolean).map(l => JSON.parse(l));
-    if (!Array.isArray(items) || items.some(x => !x || typeof x !== 'object' || Array.isArray(x))) return null;
-    const derived = deriveReviewStatus(items);
-    if ((typeof row.findings_total === 'number' && derived.findings_total !== row.findings_total)
-      || (typeof row.findings_open === 'number' && derived.findings_open !== row.findings_open)
-      || (typeof row.critical_gaps === 'number' && derived.critical_gaps !== row.critical_gaps)) return null;
-    return items.filter(f => isOpenFinding(f) && (CRITICAL_SEV_RE.test(String(f.severity ?? '').trim()) || f.blocking === true))
-      .map(f => `${String(f.fingerprint ?? f.id ?? 'finding')}@${commit.slice(0, 12)} (${String(f.severity ?? 'blocking').trim()})`);
-  } catch { return null; }
-}
-
 const cleanBlockerList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.trim() !== '?::') : [];
 
 function collectRoundsBlockers(roundsFile: string, headSha: string, headTree: string, baseSet: Set<string>, resolveCommit: (raw: string) => string, clearedByClean: (h: string) => boolean, open: Map<string, string>): void {
-  if (!fs.existsSync(roundsFile)) return;
+  try {
+    const st = fs.lstatSync(roundsFile);
+    if (st.isSymbolicLink() || !st.isFile()) { open.set('rounds:unsafe', 'review-rounds ledger is a symlink or non-regular file'); return; }
+  } catch (e: any) {
+    if (e?.code === 'ENOENT') return;
+    open.set('rounds:unreadable', 'review-rounds ledger cannot be inspected');
+    return;
+  }
   let ledger: Record<string, any>;
   try { ledger = JSON.parse(fs.readFileSync(roundsFile, 'utf8')); } catch { open.set('rounds:corrupt', 'review-rounds ledger is corrupt or unreadable'); return; }
   if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) { open.set('rounds:invalid', 'review-rounds ledger is malformed'); return; }
@@ -548,63 +574,84 @@ export function findOpenCriticalFindings(cwd: string, headSha: string, baseSha: 
     for (const c of verifiedCleanCommits) if (c !== h && isAnc(h, c)) return true;
     return false;
   };
-  if (fs.existsSync(reviewLog)) {
+  const stateRoot = resolveStateRoot(env);
+  let reviewLogText: string | null = null;
+  try {
+    const st = fs.lstatSync(reviewLog);
+    if (st.isSymbolicLink() || !st.isFile()) open.set('review-log:unsafe', 'review log is a symlink or non-regular file');
+    else reviewLogText = fs.readFileSync(reviewLog, 'utf8');
+  } catch (e: any) {
+    if (e?.code !== 'ENOENT') open.set('review-log:unreadable', `review log unreadable: ${e?.message ?? String(e)}`);
+  }
+  if (reviewLogText !== null) {
     const openByCommit = new Map<string, { commit: string; label: string }>();
-    for (const line of fs.readFileSync(reviewLog, 'utf8').split('\n').filter(Boolean)) {
-      let row: Record<string, any>;
-      try { row = JSON.parse(line); } catch { continue; }
-      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
-      const rawCommit = typeof row.commit_full === 'string' ? row.commit_full : typeof row.commit === 'string' ? row.commit : '';
+    const logLines = reviewLogText.split('\n');
+    for (let idx = 0; idx < logLines.length; idx++) {
+      const line = logLines[idx]!.trim();
+      if (!line) continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { open.set(`review-log:corrupt:${idx + 1}`, `corrupt JSONL line ${idx + 1} in review log`); continue; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { open.set(`review-log:malformed:${idx + 1}`, `non-object JSONL line ${idx + 1} in review log`); continue; }
+      const row = parsed as Record<string, any>;
+      const rawCommit = typeof row.commit_full === 'string' && row.commit_full.trim() ? row.commit_full.trim() : typeof row.commit === 'string' ? row.commit.trim() : '';
       const commit = resolveCommit(rawCommit);
-      if (!SHA40_RE.test(commit)) continue;
       const rowTree = typeof row.tree === 'string' ? row.tree.toLowerCase() : '';
-      if (commit !== headSha && rowTree !== headTree && baseCommits.has(commit)) continue;
-      const findings = Array.isArray(row.findings) ? row.findings : [];
-      const rowCrit = typeof row.critical === 'number' ? row.critical : 0;
+      if (SHA40_RE.test(commit) && commit !== headSha && rowTree !== headTree && baseCommits.has(commit)) continue;
+      const commitKey = SHA40_RE.test(commit) ? commit : (rawCommit.toLowerCase() || `line-${idx + 1}`);
+      if (row.blocking_found !== undefined && (typeof row.blocking_found !== 'number' || !Number.isFinite(row.blocking_found) || row.blocking_found < 0)) {
+        openByCommit.set(`invalid-blocking-found:${commitKey}:${idx + 1}`, { commit: commitKey, label: `invalid blocking_found count on review log line ${idx + 1}` });
+        if (SHA40_RE.test(commit)) verifiedCleanCommits.delete(commit);
+        continue;
+      }
+      if (row.findings_file !== undefined && row.findings_file !== null && (typeof row.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.findings_sha256.trim()))) {
+        openByCommit.set(`missing-findings-sha:${commitKey}:${idx + 1}`, { commit: commitKey, label: `derived findings_file on review log line ${idx + 1} lacks valid findings_sha256` });
+        if (SHA40_RE.test(commit)) verifiedCleanCommits.delete(commit);
+        continue;
+      }
+      if (typeof row.status === 'string' && row.status.trim().toLowerCase() === 'skipped' && isValidSkippedVoiceRow(row)) continue;
+      const resolved = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
+      if (!resolved.ok) {
+        openByCommit.set(`unverified-row:${commitKey}:${idx + 1}`, { commit: commitKey, label: `review log line ${idx + 1} at ${commitKey.slice(0, 12)} failed authoritative verification (${resolved.reason})` });
+        if (SHA40_RE.test(commit)) verifiedCleanCommits.delete(commit);
+        continue;
+      }
       const rowBlock = typeof row.blocking_found === 'number' ? row.blocking_found : 0;
-      const critGaps = typeof row.critical_gaps === 'number' ? row.critical_gaps : 0;
-      const openDerived = Math.max(typeof row.findings_open === 'number' ? row.findings_open : 0, typeof row.unresolved === 'number' ? row.unresolved : 0);
-      const commitTree = treeOf(commit);
+      const commitTree = SHA40_RE.test(commit) ? treeOf(commit) : '';
       const binding = row.review_binding;
       const cleanTree = Boolean(commitTree) && row.dirty !== true && row.scope !== 'scoped' && row.scope !== 'fix-range'
         && (!row.tree || String(row.tree).toLowerCase() === commitTree) && (!row.wtree || String(row.wtree).toLowerCase() === commitTree)
         && binding?.state === 'verified' && String(binding.start_wtree ?? '').toLowerCase() === commitTree && String(binding.end_wtree ?? '').toLowerCase() === commitTree;
-      const isVerifiedCleanFull = branchCommits.has(commit) && row.skill === 'review' && !row.range_base && cleanTree
-        && row.status === 'clean' && rowCrit === 0 && rowBlock === 0 && critGaps === 0 && openDerived === 0
-        && Number(row.issues_found ?? 0) === 0 && findings.length === 0 && row.completed === true && row.converged === true;
+      const isVerifiedCleanFull = SHA40_RE.test(commit) && branchCommits.has(commit) && row.skill === 'review' && !row.range_base && cleanTree
+        && row.status === 'clean' && rowBlock === 0 && Number(row.critical ?? 0) === 0 && Number(row.critical_gaps ?? 0) === 0
+        && Number(row.findings_open ?? 0) === 0 && Number(row.unresolved ?? 0) === 0 && Number(row.issues_found ?? 0) === 0
+        && resolved.findings.length === 0 && row.completed === true && row.converged === true;
       if (isVerifiedCleanFull) {
         verifiedCleanCommits.add(commit);
-        for (const [k, v] of [...openByCommit.entries()]) if (v.commit !== commit && isAnc(v.commit, commit)) openByCommit.delete(k);
+        for (const [k, v] of [...openByCommit.entries()]) if (SHA40_RE.test(v.commit) && v.commit !== commit && isAnc(v.commit, commit)) openByCommit.delete(k);
         continue;
       }
       let addedOpen = false;
-      let listedCrit = 0;
-      for (const f of findings) {
-        if (!f || typeof f !== 'object') continue;
-        const sev = String(f.severity ?? '').trim();
-        if (!CRITICAL_SEV_RE.test(sev) && f.blocking !== true) continue;
-        listedCrit++;
-        const key = String(f.fingerprint ?? f.id ?? `${f.file ?? 'unknown'}:${f.line ?? 0}:${f.title ?? 'critical'}`);
-        if (f.action === 'fixed' || f.action === 'auto-fixed' || !isOpenFinding(f)) openByCommit.delete(key);
-        else { openByCommit.set(key, { commit, label: `${key} (${sev || 'blocking'}, action=${String(f.action ?? 'open')})` }); addedOpen = true; }
+      let listedOpenBlocking = 0;
+      for (const f of resolved.findings) {
+        const { isBlocking, severity } = resolveFindingBlockingAndSeverity(f);
+        const rawSev = typeof f.severity === 'string' ? f.severity.trim() : '';
+        if (!isBlocking && severity !== 'critical' && !CRITICAL_SEV_RE.test(rawSev) && f.blocking !== true) continue;
+        const state = classifyFindingOpenState(f);
+        const key = String(f.fingerprint ?? f.finding_id ?? f.id ?? `${f.path ?? f.file ?? 'unknown'}:${f.line ?? 0}:${f.title ?? 'critical'}`);
+        if (state.isClosed) {
+          const prev = openByCommit.get(key);
+          if (!prev || (SHA40_RE.test(prev.commit) && SHA40_RE.test(commit) && isAnc(prev.commit, commit))) openByCommit.delete(key);
+        } else {
+          listedOpenBlocking++;
+          openByCommit.set(key, { commit: commitKey, label: `${key} (${rawSev || severity || 'blocking'}, status=${String(f.status ?? f.action ?? 'open')})` });
+          addedOpen = true;
+        }
       }
-      const needCrit = Math.max(rowCrit, rowBlock);
-      if (needCrit > listedCrit) { openByCommit.set(`unlisted-critical@${commit}`, { commit, label: `${needCrit - listedCrit} unlisted CRITICAL/blocking finding(s) at ${commit.slice(0, 12)}` }); addedOpen = true; }
-      if (row.status === 'issues_found' && findings.length === 0 && Number(row.issues_found ?? 0) > 0) {
-        openByCommit.set(`issues-found@${commit}`, { commit, label: `${Number(row.issues_found)} unlisted issues_found at ${commit.slice(0, 12)}` });
+      if (rowBlock > listedOpenBlocking) {
+        openByCommit.set(`unlisted-blocking:${commitKey}:${idx + 1}`, { commit: commitKey, label: `${rowBlock - listedOpenBlocking} unlisted blocking_found at ${commitKey.slice(0, 12)}` });
         addedOpen = true;
       }
-      if (critGaps > 0) { openByCommit.set(`derived-gaps@${commit}`, { commit, label: `${critGaps} derived critical_gaps at ${commit.slice(0, 12)}` }); addedOpen = true; }
-      if (row.status === 'issues_open' || openDerived > 0) {
-        const fromFile = typeof row.findings_file === 'string' ? readDerivedFindingsFile(row.findings_file, commit, row) : null;
-        if (fromFile === null) { openByCommit.set(`derived-open@${commit}`, { commit, label: `${openDerived || 1} unresolved derived finding(s) at ${commit.slice(0, 12)}` }); addedOpen = true; }
-        else for (const lbl of fromFile) { openByCommit.set(`derived:${lbl}`, { commit, label: lbl }); addedOpen = true; }
-      }
-      if (typeof row.findings === 'number' && row.findings > Number(row.findings_fixed ?? 0)) {
-        openByCommit.set(`numeric-findings@${commit}`, { commit, label: `${row.findings - Number(row.findings_fixed ?? 0)} open ${String(row.skill ?? 'review')} finding(s) at ${commit.slice(0, 12)}` });
-        addedOpen = true;
-      }
-      if (addedOpen) verifiedCleanCommits.delete(commit);
+      if (addedOpen && SHA40_RE.test(commit)) verifiedCleanCommits.delete(commit);
     }
     for (const [k, v] of openByCommit) open.set(k, v.label);
   }

@@ -66,33 +66,21 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
 export function verifyPin(ctx: QueueContext, o: { pr: string; pin: string; acceptGateDispositions: readonly string[]; acceptEmergencyApproval?: string }): StepOutput {
   const root = ctx.repoRoot, run = 'none';
   const fail = (lines: string[], failure: QueueFailure): StepOutput => ({ ok: false, lines, failure, run });
+  if (o.acceptEmergencyApproval) {
+    return fail([], { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_SCOPE_FORBIDDEN: read-only verify --pin cannot consume single-use nonces or record landed audit; emergency-ship lands exclusively via gstack-ship-queue land --pr <n> --pin <sha> --accept-emergency-approval <id>' });
+  }
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail([], { code: 'QUEUE_NOT_READY', message: `cannot fetch origin/${ctx.base}`, fix: 'fix the fetch, then rerun verify' });
   const info = view(ctx, o.pr);
   if ('code' in info) return fail([], info);
   const lines = [`VERIFY_PIN: #${o.pr} pin=${o.pin} (read-only; merges nothing)`];
   if (info.isCrossRepository) return fail(lines, { code: 'QUEUE_TRAIN_UNTRUSTED', message: `#${o.pr} is a fork head` });
   if (info.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${info.state}` });
-  if (o.acceptEmergencyApproval) {
-    if (info.baseRefName !== ctx.base) return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${info.baseRefName}, not ${ctx.base}` });
-    if (RELEASE_BRANCH.test(info.headRefName)) return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_SCOPE_FORBIDDEN: release branches never use emergency-ship' });
-  }
   if (info.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head is ${info.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
   if (!havePin(root, o.pr, o.pin, info.headRefName)) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch the pin ${o.pin.slice(0, 12)} from ${info.headRefName} or refs/pull/${o.pr}/head`, fix: 'fix the fetch, then rerun verify' });
   rebuildFromNotes(root, ctx.remote ?? 'origin');
-  const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions, o.acceptEmergencyApproval);
+  const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions);
   lines.push(...accepted.lines);
   if (accepted.failure) return fail(lines, accepted.failure);
-  if (o.acceptEmergencyApproval) {
-    const basePolicy = loadBasePolicy(ctx);
-    if ('message' in basePolicy) return fail(lines, basePolicy);
-    const ci = ciAtHead(ctx, o.pin);
-    lines.push(`CI: ${ci.line}`, ...ci.superseded);
-    if (!ci.green) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `checks are ${ci.line}` });
-    const passed = new Set([...ci.checks.filter(c => c.conclusion === 'success').map(c => c.name), ...ci.contexts.filter(c => c.state === 'success').map(c => c.name)]);
-    const missing = (basePolicy.policy.changelog_fragments?.required_checks ?? []).filter(n => !passed.has(n));
-    if (missing.length) return fail(lines, { code: 'QUEUE_LAND_CHECKS', message: `required check(s) ${missing.join(', ')} did not pass at the pin ${o.pin.slice(0, 12)}` });
-    if (info.mergeable !== 'MERGEABLE' || info.mergeStateStatus !== 'CLEAN') return fail(lines, { code: 'QUEUE_LAND_NOT_CLEAN', message: `GitHub reports #${o.pr} mergeable=${info.mergeable ?? 'unknown'} mergeStateStatus=${info.mergeStateStatus ?? 'unknown'}` });
-  }
   return { ok: true, run, lines: [...lines, `VERIFY_PIN: ok #${o.pr} at ${o.pin.slice(0, 12)}: the receipt is bound to the pin and every gate disposition the store applies there is accepted`] };
 }
 
