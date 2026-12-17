@@ -1,0 +1,344 @@
+/**
+ * End-to-end and unit regressions for wiring live objective USD spend from
+ * lib/capy-review-pass.js into gstack-review-dispatch / review-convergence-bridge.
+ *
+ * Value: protects=Pass 3+ convergence halts at $150.00 list USD with stop_objective_cost_ceiling
+ *   and continues at $149.99 (negative control) even when input.record/input.jam are omitted,
+ *   stage dispatch halts if spend crosses $150 mid-pass, and ReviewLogError raises
+ *   REVIEW_FINISH_TOKEN_MISSING for tokenless completed /ship review rows;
+ *   fails_when=cumulative_cost_usd stays $0.00 in production because capy-review-pass.js never
+ *   forwards thread.get cost.dollars into gstack-review-dispatch, $149.99 falsely stops, or
+ *   tokenless via:ship review rows silently write uncaptured bindings;
+ *   seam=lib/capy-review-pass.js -> bin/gstack-review-dispatch -> bin/gstack-review-plan ->
+ *   lib/review-convergence-bridge.ts -> lib/review-convergence.ts, and lib/review-evidence.ts;
+ *   no_claim=live Capy billing backend or live LLM providers.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { slugFromEnvironment } from '../lib/bin-context';
+import * as branchRounds from '../lib/branch-review-rounds';
+import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
+import { convergenceShadowPath, type ShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
+import { bindReview, ReviewLogError } from '../lib/review-evidence';
+import { BIN, host, runPass } from './helpers/review-pass-harness';
+
+const cleanups: string[] = [];
+afterEach(() => {
+  while (cleanups.length > 0) {
+    fs.rmSync(cleanups.pop()!, { recursive: true, force: true });
+  }
+});
+
+function setupConvergingBranch(branch: string) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-conv-cost-')));
+  cleanups.push(root);
+  const repoDir = path.join(root, 'repo');
+  const stateRoot = path.join(root, 'state');
+  const homeDir = path.join(root, 'home');
+  const gitConfig = path.join(root, 'gitconfig');
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(stateRoot, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.writeFileSync(
+    gitConfig,
+    '[user]\n\tname = Test Author\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n',
+  );
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: BIN + path.delimiter + (process.env.PATH ?? ''),
+    GSTACK_STATE_ROOT: stateRoot,
+    GSTACK_HOME: stateRoot,
+    GSTACK_STATE_DIR: stateRoot,
+    GSTACK_SWEEP_ROOTS: repoDir,
+    HOME: homeDir,
+    GSTACK_APPROVALS_MIRROR: '0',
+    GSTACK_CAPY: '',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: gitConfig,
+  };
+  delete env.GSTACK_CONVERGENCE_DISABLED;
+  delete env.GSTACK_REVIEW_CAP_MODE;
+  delete env.GSTACK_CONVERGENCE_ROLLBACK;
+  delete env.GSTACK_OBJECTIVE_COST_USD;
+  delete env.GSTACK_OBJECTIVE_LIST_COST_USD;
+  delete env.GSTACK_OBJECTIVE_CHARGED_COST_USD;
+  delete env.GSTACK_SKIP_SHADOW_TELEMETRY;
+
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8', timeout: 30_000 });
+    if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+    return (r.stdout ?? '').trim();
+  };
+
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }) + '\n');
+  fs.writeFileSync(path.join(repoDir, 'src-app.ts'), 'export const v = 0;\n');
+  git('add', '.');
+  git('commit', '-m', 'init main');
+  git('checkout', '-b', branch);
+
+  const lines = Array.from({ length: 80 }, (_, i) => 'export const r1_' + i + ' = ' + i + ';').join('\n') + '\n';
+  fs.writeFileSync(path.join(repoDir, 'src-app.ts'), lines);
+  git('add', '.');
+  git('commit', '-m', 'round 1 impl');
+  const h1 = git('rev-parse', 'HEAD');
+  const t1 = git('rev-parse', 'HEAD^{tree}');
+
+  fs.appendFileSync(path.join(repoDir, 'src-app.ts'), 'export const r2_fix = true;\n');
+  git('add', '.');
+  git('commit', '-m', 'round 2 fixes');
+  const h2 = git('rev-parse', 'HEAD');
+  const t2 = git('rev-parse', 'HEAD^{tree}');
+
+  fs.appendFileSync(path.join(repoDir, 'src-app.ts'), 'export const r3_fix = true;\n');
+  git('add', '.');
+  git('commit', '-m', 'round 3 fixes');
+  const h3 = git('rev-parse', 'HEAD');
+
+  slugFromEnvironment(stateRoot, repoDir, { scope: 'repository' });
+  const summary = branchRounds.readBranchRoundSummary(repoDir, env, { base: 'main' })!;
+  const branchId = createHash('sha256').update(branch).digest('hex');
+  const now = Date.now();
+  const ts1Start = new Date(now - 360_000).toISOString();
+  const ts1End = new Date(now - 300_000).toISOString();
+  const ts2Start = new Date(now - 240_000).toISOString();
+  const ts2End = new Date(now - 180_000).toISOString();
+
+  const makeFinding = (idx: number, severity: 'high' | 'medium', rev: string, closed: boolean) => ({
+    finding_id: 'f-' + idx,
+    root_cause_id: 'rc-' + idx,
+    fingerprint: 'src-app.ts:' + idx + ':defect',
+    path: 'src-app.ts',
+    line: idx,
+    severity,
+    blocking: true,
+    action: closed ? 'closed' : 'open',
+    ...(closed ? { status: 'verified_closed' } : {}),
+    ledger_id: 'p1/specialist-batched#' + idx,
+    summary: 'defect ' + idx,
+    evidence: { reproducer_type: 'test_case', reference: 'test/f' + idx + '.test.ts', revision_sha: rev },
+  });
+
+  const r1Findings = [
+    makeFinding(1, 'high', h1, false),
+    makeFinding(2, 'high', h1, false),
+    makeFinding(3, 'high', h1, false),
+    makeFinding(4, 'medium', h1, false),
+    makeFinding(5, 'medium', h1, false),
+    makeFinding(6, 'medium', h1, false),
+  ];
+  const r2Findings = [
+    makeFinding(1, 'high', h2, true),
+    makeFinding(2, 'high', h2, true),
+    makeFinding(3, 'high', h2, true),
+    makeFinding(4, 'medium', h2, true),
+    makeFinding(5, 'medium', h2, false),
+    makeFinding(6, 'medium', h2, false),
+  ];
+
+  fs.mkdirSync(path.dirname(summary.review_log), { recursive: true });
+  const rows = [
+    {
+      skill: 'review',
+      via: 'ship',
+      pass: 1,
+      review_scope: 'frozen',
+      status: 'issues_found',
+      completed: true,
+      converged: false,
+      commit_full: h1,
+      tree: t1,
+      wtree: t1,
+      timestamp: ts1End,
+      review_binding: { state: 'incomplete', start_wtree: t1, end_wtree: t1, started_at: ts1Start, branch_id: branchId },
+      findings: r1Findings,
+    },
+    {
+      skill: 'review',
+      via: 'ship',
+      pass: 2,
+      review_scope: 'frozen',
+      status: 'issues_found',
+      completed: true,
+      converged: false,
+      commit_full: h2,
+      tree: t2,
+      wtree: t2,
+      timestamp: ts2End,
+      review_binding: { state: 'incomplete', start_wtree: t2, end_wtree: t2, started_at: ts2Start, branch_id: branchId },
+      findings: r2Findings,
+    },
+  ];
+  fs.writeFileSync(summary.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+
+  const ledger: branchRounds.BranchRoundLedger = {
+    v: 1,
+    branch,
+    slug: summary.slug,
+    updated_at: ts2End,
+    rounds: [
+      {
+        id: 'r1',
+        round_kind: 'full',
+        source: 'dispatch',
+        head: h1,
+        tree: t1,
+        started_at: ts1Start,
+        completed_at: ts1End,
+        status: 'issues_found',
+        blocking_open: r1Findings.map(f => f.root_cause_id),
+        evidence_paths: [],
+      },
+      {
+        id: 'r2',
+        round_kind: 'full',
+        source: 'dispatch',
+        head: h2,
+        tree: t2,
+        started_at: ts2Start,
+        completed_at: ts2End,
+        status: 'issues_found',
+        blocking_open: ['rc-5', 'rc-6'],
+        evidence_paths: [],
+      },
+    ],
+    stops: [],
+  };
+  fs.mkdirSync(path.dirname(summary.file), { recursive: true });
+  fs.writeFileSync(summary.file, JSON.stringify(ledger, null, 2) + '\n');
+
+  const readShadow = (): ShadowConvergenceTelemetry[] => {
+    const p = convergenceShadowPath(env, summary.slug, branch);
+    if (!fs.existsSync(p)) return [];
+    return fs.readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as ShadowConvergenceTelemetry);
+  };
+
+  return { root, repoDir, stateRoot, env, slug: summary.slug, h1, h2, h3, readShadow };
+}
+
+describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError', () => {
+  test('evaluateStatelessContinuationPolicy stops at $150.00 list USD and continues at $149.99', () => {
+    const baseEnv: NodeJS.ProcessEnv = { GSTACK_REVIEW_CAP_MODE: 'convergence' };
+    const atCeiling = evaluateStatelessContinuationPolicy(
+      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '150', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' },
+      { nextPass: 3 },
+    );
+    expect(atCeiling.allowed).toBe(false);
+    expect(atCeiling.step).toBe('stop');
+    expect(atCeiling.reason).toContain('$150.00');
+
+    const belowCeiling = evaluateStatelessContinuationPolicy(
+      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '149.99', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' },
+      { nextPass: 3 },
+    );
+    expect(belowCeiling.allowed).toBe(true);
+    expect(belowCeiling.step).toBe('full');
+  });
+
+  test('bindReview throws typed ReviewLogError(REVIEW_FINISH_TOKEN_MISSING) for tokenless completed via:ship review rows', () => {
+    let thrown: unknown;
+    try {
+      bindReview(
+        {
+          skill: 'review',
+          via: 'ship',
+          pass: 1,
+          review_scope: 'frozen',
+          completed: true,
+          converged: true,
+          status: 'clean',
+          findings: [],
+        },
+        '',
+      );
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(ReviewLogError);
+    expect((thrown as ReviewLogError).code).toBe('REVIEW_FINISH_TOKEN_MISSING');
+    expect((thrown as ReviewLogError).message).toContain('REVIEW_FINISH_TOKEN_MISSING');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js -> gstack-review-dispatch $150 objective cost ceiling', () => {
+  test('Pass 3 stops at $150.00 list USD with stop_objective_cost_ceiling and zero subagents dispatched (even without input.record/input.jam)', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-stop-150');
+    const h = host(fx.repoDir, fx.env);
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$150.00', charged_dollars: '$3.83' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+
+    expect(res).toContain('STOP:');
+    expect(res).toContain('PR_ROUND_CAP:');
+    expect(res).toContain('stop_objective_cost_ceiling');
+    expect(res).toContain('objective_cost_ceiling_reached');
+    expect(h.creates).toHaveLength(0);
+
+    const shadow = fx.readShadow();
+    expect(shadow.length).toBeGreaterThanOrEqual(1);
+    const last = shadow.at(-1)!;
+    expect(last.cost.observed).toBe(true);
+    expect(last.cost.decision_point_cumulative_list_usd).toBe(150);
+    expect(last.cost.decision_point_cumulative_charged_usd).toBe(3.83);
+  }, 180_000);
+
+  test('Negative control: Pass 3 continues at $149.99 list USD without input.record/input.jam and emits BUDGET_NOTE skipped', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-continue-149');
+    const h = host(fx.repoDir, fx.env);
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$149.99', charged_dollars: '$3.83' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+
+    expect(res).not.toContain('STOP:');
+    expect(res).toContain('CONVERGENCE_CONTINUE:');
+    expect(res).toContain('BUDGET_NOTE: skipped (missing input.record/input.step)');
+    expect(res).toContain('NEXT: judge (Phase 4)');
+    expect(h.creates.length).toBeGreaterThan(0);
+
+    const shadow = fx.readShadow();
+    expect(shadow.length).toBeGreaterThanOrEqual(1);
+    expect(shadow.at(-1)!.cost.observed).toBe(true);
+    expect(shadow.at(-1)!.cost.decision_point_cumulative_list_usd).toBe(149.99);
+    expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBe(3.83);
+  }, 180_000);
+
+  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses $150.00', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-midpass-stage');
+    const h = host(fx.repoDir, fx.env);
+    let call = 0;
+    h.tools.thread.get = async () => {
+      call++;
+      return { cost: { tokens: 200_000 + call * 10_000, dollars: call === 1 ? '$145.00' : '$152.50', charged_dollars: '$4.10' } } as never;
+    };
+
+    const out = path.join(fx.root, 'out-p3');
+    const res = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
+    });
+
+    expect(res).toContain('STOP:');
+    expect(res).toContain('PR_ROUND_CAP:');
+    expect(res).toContain('$152.50');
+    expect(h.creates.some(c => c.title.includes('specialist-batched'))).toBe(true);
+    expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+  }, 180_000);
+});

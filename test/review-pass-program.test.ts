@@ -424,4 +424,86 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(badMf.log_starts?.['pass:' + logEntry], label).toBeUndefined();
     }
   }, 240_000);
+
+  // Value: protects=lib/capy-review-pass.js observes live USD cost via tools.thread.get('this') even when input.record/input.jam are omitted, injects GSTACK_OBJECTIVE_LIST_COST_USD and GSTACK_OBJECTIVE_CHARGED_COST_USD before pass and stage while preserving caller env overrides and fail-soft harness behavior, and emits an explicit BUDGET_NOTE: skipped line when input.record/input.step are missing;
+  //   fails_when=cost env vars remain unset when input.record is omitted, caller env overrides are clobbered, a throwing thread.get breaks the pass, or budget note skips silently;
+  //   seam=lib/capy-review-pass.js reading(), costEnv(), passCmd, stage, budget note; no_claim=live Capy billing backend
+  test('injects live USD cost env vars before pass/stage without input.record, respects explicit env overrides, fails soft on thread.get errors, and emits BUDGET_NOTE skipped', async () => {
+    const makeDispatchSpy = (dir: string, baseEnv: NodeJS.ProcessEnv, label: string) => {
+      const spyDir = path.join(dir, '.state/spy-' + label);
+      const logFile = path.join(spyDir, 'env.jsonl');
+      fs.mkdirSync(spyDir, { recursive: true });
+      const shimPath = path.join(spyDir, 'gstack-review-dispatch');
+      const realBin = path.join(BIN, 'gstack-review-dispatch');
+      fs.writeFileSync(
+        shimPath,
+        [
+          '#!/bin/sh',
+          'printf \'{"sub":"%s","list":"%s","charged":"%s"}\\n\' "$1" "${GSTACK_OBJECTIVE_LIST_COST_USD-}" "${GSTACK_OBJECTIVE_CHARGED_COST_USD-}" >> ' + JSON.stringify(logFile),
+          'exec ' + JSON.stringify(realBin) + ' "$@"',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      const cleanEnv: NodeJS.ProcessEnv = { ...baseEnv, PATH: spyDir + path.delimiter + baseEnv.PATH };
+      delete cleanEnv.GSTACK_OBJECTIVE_LIST_COST_USD;
+      delete cleanEnv.GSTACK_OBJECTIVE_CHARGED_COST_USD;
+      delete cleanEnv.GSTACK_OBJECTIVE_COST_USD;
+      const readSpy = () =>
+        fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { sub: string; list: string; charged: string });
+      return { env: cleanEnv, readSpy };
+    };
+
+    // 1. Omitted input.record and input.jam: queries thread_id='this', injects list/charged USD before pass & stage, emits explicit BUDGET_NOTE skipped
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'default');
+      const h = host(dir, env);
+      const seenIds: string[] = [];
+      let call = 0;
+      (h.tools.thread as { get: (a: { thread_id: string }) => Promise<unknown> }).get = async ({ thread_id }) => {
+        seenIds.push(thread_id);
+        call++;
+        return { cost: { tokens: 1000 * call, dollars: call === 1 ? '$42.50' : '$48.75', charged_dollars: '$1.25' } };
+      };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost1', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing input.record/input.step)');
+      expect(seenIds.length).toBeGreaterThanOrEqual(2);
+      expect(seenIds.every(id => id === 'this')).toBe(true);
+      const calls = readSpy();
+      expect(calls.find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '42.5', charged: '1.25' });
+      expect(calls.find(c => c.sub === 'stage')).toEqual({ sub: 'stage', list: '48.75', charged: '1.25' });
+    }
+
+    // 2. Explicit caller env override wins over tools.thread.get reading
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'override');
+      const overriddenEnv: NodeJS.ProcessEnv = {
+        ...env,
+        GSTACK_OBJECTIVE_LIST_COST_USD: '12.34',
+        GSTACK_OBJECTIVE_CHARGED_COST_USD: '0.50',
+      };
+      const h = host(dir, overriddenEnv);
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$99.00', charged_dollars: '$7.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost2', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '12.34', charged: '0.50' });
+    }
+
+    // 3. Fail-soft when tools.thread.get throws (non-Capy harness): pass still succeeds without crashing
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'failsoft');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const h = host(dir, env);
+      h.tools.thread.get = async () => { throw new Error('thread API unavailable'); };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost3', planFlags: ['--depth-floor', 'full'], record: rec, step: '9' });
+      expect(res).not.toContain('STOP:');
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing thread reading)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
+    }
+  }, 240_000);
 });
