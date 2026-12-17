@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { abortZeroReaderReviewStart, readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { bindReview } from '../lib/review-evidence';
+import { abortReviewStart } from '../lib/ship-budget';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -590,6 +591,8 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       { name: 'whitespace ledger', content: '   \n  ' },
       { name: 'non-array voice_slots', content: JSON.stringify({ v: 1, branch: 'feat/x', slug: 's', updated_at: '', rounds: [], stops: [], voice_slots: 'bad' }) },
       { name: 'non-hex round head', content: JSON.stringify({ v: 1, branch: 'feat/x', slug: 's', updated_at: '', rounds: [{ id: 'r1', head: 'not-a-hex-sha', tree: 'a'.repeat(40), source: 'dispatch', status: 'in_progress' }], stops: [] }) },
+      { name: 'missing both head and tree', content: JSON.stringify({ v: 1, branch: 'feat/x', slug: 's', updated_at: '', rounds: [{ id: 'r1', source: 'dispatch', status: 'in_progress' }], stops: [] }) },
+      { name: 'non-matching head with malformed tree', content: JSON.stringify({ v: 1, branch: 'feat/x', slug: 's', updated_at: '', rounds: [{ id: 'r1', head: 'b'.repeat(40), tree: 'not-a-sha', source: 'dispatch', status: 'clean' }], stops: [] }) },
     ];
     for (const tc of ledgerCases) {
       const f = makeFixture(`feat/ledger-${tc.name.replace(/[^a-z0-9]/gi, '-')}`, 'empty');
@@ -745,6 +748,19 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       expect(res.code).toBe(1);
       expect(res.err).toContain('corrupt review log');
       expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+
+      // Unpinned blocking row without commit or tree refuses fail-closed
+      fs.writeFileSync(f.reviewLog, JSON.stringify({ skill: 'review', via: 'ship', status: 'clean' }) + '\n');
+      const unpinned = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(unpinned.code).toBe(1);
+      expect(unpinned.err).toContain('unpinned');
+
+      // Malformed commit metadata refuses fail-closed
+      fs.writeFileSync(f.reviewLog, JSON.stringify({ skill: 'review', via: 'ship', status: 'clean', commit: 'not-hex' }) + '\n');
+      const badMeta = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(badMeta.code).toBe(1);
+      expect(badMeta.err).toContain('malformed commit or tree');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
     }
 
     expect(() => bindReview({ skill: 'review-start-abort', status: 'aborted' }, '')).toThrow(/abort-start/);
@@ -801,6 +817,39 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
     const rel = f.runBin(SHIP_BUDGET, ['release', '--run', runId, '--reservation', reservationId]);
     expect(rel.code, rel.err).toBe(0);
     expect(JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).reservations.find((r: any) => r.id === reservationId).state).toBe('released');
+
+    // Multi-role reservation keeps state='consumed' and promotes sibling start; failure in beforeUnlink preserves startFile for idempotent retry; settled is no-op
+    const chk2 = f.runBin(SHIP_BUDGET, ['check', '--run', runId, '--step', '9', '--next', 'dispatch:specialist,red-team', '--reading', '100000']);
+    expect(chk2.code, chk2.err).toBe(0);
+    const res2Id = /RESERVATION_ID: (\S+)/.exec(chk2.out)![1]!;
+    const m1 = f.runBin(REVIEW_LOG, ['--start', 'review', '--reservation', res2Id]);
+    const m2 = f.runBin(REVIEW_LOG, ['--start', 'review', '--reservation', res2Id]);
+    expect(m1.code).toBe(0);
+    expect(m2.code).toBe(0);
+    const tA = m1.out.trim().split('\n')[0]!;
+    const tB = m2.out.trim().split('\n')[0]!;
+
+    // Failure in beforeUnlink leaves startFile intact so retrying succeeds cleanly
+    const failedHook = abortZeroReaderReviewStart(f.repo, f.env, { token: tA, beforeUnlink: () => { throw new Error('simulated budget lock failure'); } });
+    expect(failedHook.ok).toBe(false);
+    expect(failedHook.error).toContain('simulated budget lock failure');
+    expect(fs.existsSync(path.join(f.startsDir, `${tA}.json`))).toBe(true);
+
+    // Retry via CLI completes idempotently (resumed=true) and promotes sibling token tB
+    const retryAb = f.runBin(REVIEW_LOG, ['--abort-start', tA, '--reason', 'retry after hook failure']);
+    expect(retryAb.code, retryAb.err).toBe(0);
+    expect(retryAb.out).toContain('resumed=true');
+    const multiAfter = JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).reservations.find((r: any) => r.id === res2Id);
+    expect(multiAfter.state).toBe('consumed');
+    expect(multiAfter.token).toBe(tB);
+    expect(multiAfter.starts).toHaveLength(1);
+
+    // Settled reservation is untouched by abortReviewStart
+    const markerPath = path.join(f.projDir, `${f.branch.replace(/[^a-zA-Z0-9._-]/g, '-')}-ship-budget.json`);
+    const settled = f.runBin(SHIP_BUDGET, ['settle', '--run', runId, '--reservation', res2Id, '--reading', '100000']);
+    expect(settled.code, settled.err).toBe(0);
+    expect(abortReviewStart(markerPath, tB, f.env)).toBeUndefined();
+    expect(JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).reservations.find((r: any) => r.id === res2Id).state).toBe('settled');
   }, 30_000);
 
   test('16. working-tree fingerprint fails closed on untracked file even when gstack-wtree fails, and stays symmetric on read-only .git/objects', () => {

@@ -180,19 +180,32 @@ function reviewWtree(cwd: string, env: Env, headTree: string): string {
   const clean = spawnSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd, encoding: 'utf8', timeout: 10_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   if (clean.status === 0 && !(clean.stdout ?? '').trim()) return headTree;
   let tmpObjDir: string;
+  const primaryTmp = env.TMPDIR || os.tmpdir();
   try {
-    tmpObjDir = fs.mkdtempSync(path.join(env.TMPDIR || os.tmpdir(), 'gstack-wtree-objects-'));
-    fs.chmodSync(tmpObjDir, 0o700);
+    tmpObjDir = fs.mkdtempSync(path.join(primaryTmp, 'gstack-wtree-objects-'));
   } catch {
-    return 'dirty';
+    if (process.platform !== 'win32' || primaryTmp === os.tmpdir()) return 'dirty';
+    try { tmpObjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-wtree-objects-')); }
+    catch { return 'dirty'; }
   }
   try {
+    if (process.platform !== 'win32') fs.chmodSync(tmpObjDir, 0o700);
     const wtreeEnv: Env = { ...env, GIT_OPTIONAL_LOCKS: '0', GSTACK_WTREE_OBJECT_DIR: tmpObjDir };
     const r = runScriptSync(path.join(BIN_DIR, 'gstack-wtree'), ['--review'], { cwd, encoding: 'utf8', timeout: 30_000, env: wtreeEnv });
     const out = (r.stdout ?? '').trim().toLowerCase();
     return r.status === 0 && SHA40.test(out) ? out : 'dirty';
   } finally {
-    fs.rmSync(tmpObjDir, { recursive: true, force: true });
+    if (process.platform === 'win32') {
+      const unlock = (dir: string): void => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) unlock(full);
+          else fs.chmodSync(full, 0o666);
+        }
+      };
+      unlock(tmpObjDir);
+    }
+    fs.rmSync(tmpObjDir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -2156,7 +2169,9 @@ function classifyRecordHeadMatch(h: unknown, t: unknown, rev: ExactRevision): 'm
   const hs = typeof h === 'string' ? h.trim().toLowerCase() : '';
   const ts = typeof t === 'string' ? t.trim().toLowerCase() : '';
   if (h !== undefined && h !== null && (!hs || !HEX_COMMIT.test(hs))) return 'corrupt';
-  if (!hs) return ts === rev.tree ? 'match' : (ts && !SHA40.test(ts) ? 'corrupt' : 'other');
+  if (t !== undefined && t !== null && (!ts || !SHA40.test(ts))) return 'corrupt';
+  if (!hs && !ts) return 'corrupt';
+  if (!hs) return ts === rev.tree ? 'match' : 'other';
   if (hs === rev.head || (hs.length < rev.head.length && rev.head.startsWith(hs))) return 'match';
   return 'other';
 }
@@ -2274,12 +2289,29 @@ function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: E
     const skill = typeof row.skill === 'string' ? row.skill.trim() : '';
     const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
     if (row.via !== 'ship' && !(REVIEW_LOG_BLOCK_SKILLS.has(skill) && status !== 'skipped' && status !== 'aborted')) continue;
-    const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full.toLowerCase() : (typeof row.commit === 'string' && HEX_COMMIT.test(row.commit) ? row.commit.toLowerCase() : '');
-    const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
-    const endWtree = isPlainRecord(row.review_binding) && typeof row.review_binding.end_wtree === 'string' && SHA40.test(row.review_binding.end_wtree) ? row.review_binding.end_wtree.toLowerCase() : '';
+    const rawCommitFull = typeof row.commit_full === 'string' ? row.commit_full.trim().toLowerCase() : '';
+    const rawCommitShort = typeof row.commit === 'string' ? row.commit.trim().toLowerCase() : '';
+    const rawTree = typeof row.tree === 'string' ? row.tree.trim().toLowerCase() : '';
+    const rawEndWtree = isPlainRecord(row.review_binding) && typeof row.review_binding.end_wtree === 'string'
+      ? row.review_binding.end_wtree.trim().toLowerCase() : '';
+    if ((row.commit_full !== undefined && row.commit_full !== null && (typeof row.commit_full !== 'string' || (rawCommitFull && !SHA40.test(rawCommitFull))))
+      || (row.commit !== undefined && row.commit !== null && (typeof row.commit !== 'string' || (rawCommitShort && !HEX_COMMIT.test(rawCommitShort))))
+      || (row.tree !== undefined && row.tree !== null && (typeof row.tree !== 'string' || (rawTree && !SHA40.test(rawTree))))
+      || (isPlainRecord(row.review_binding) && row.review_binding.end_wtree !== undefined && row.review_binding.end_wtree !== null && (typeof row.review_binding.end_wtree !== 'string' || (rawEndWtree && !SHA40.test(rawEndWtree))))) {
+      return { ok: false, reason: `review log ${reviewLogPath} contains malformed commit or tree metadata on ${skill || 'review'} row` };
+    }
+    const rawCommit = rawCommitFull || rawCommitShort;
+    if (!rawCommit && !rawTree && !rawEndWtree) {
+      return { ok: false, reason: `review log ${reviewLogPath} contains unpinned ${skill || 'review'} row without commit or tree` };
+    }
     if (rawCommit) {
-      if (resolveCommit(cwd, rawCommit, rowTree || endWtree).head === rev.head) return { ok: false, reason: `review log already records a ${skill || 'review'} row on HEAD ${rev.head.slice(0, 12)}` };
-    } else if ((rowTree && rowTree === rev.tree) || (endWtree && endWtree === rev.tree)) {
+      const resolvedHead = resolveCommit(cwd, rawCommit, rawTree || rawEndWtree).head.toLowerCase();
+      if (resolvedHead === rev.head
+        || (resolvedHead.length < rev.head.length && rev.head.startsWith(resolvedHead))
+        || (!SHA40.test(resolvedHead) && (rawTree === rev.tree || rawEndWtree === rev.tree))) {
+        return { ok: false, reason: `review log already records a ${skill || 'review'} row on HEAD ${rev.head.slice(0, 12)}` };
+      }
+    } else if (rawTree === rev.tree || rawEndWtree === rev.tree) {
       return { ok: false, reason: `review log already records an unpinned ${skill || 'review'} row on tree ${rev.tree.slice(0, 12)}` };
     }
   }
@@ -2332,7 +2364,7 @@ function verifyLedgerZeroReadersForAbort(
 
 /** Fail-closed recovery for a strictly zero-reader dangling review start token on exact (head, tree). */
 export function abortZeroReaderReviewStart(
-  cwd: string, env: Env = process.env, opts: { token: string; reason?: string; branch?: string },
+  cwd: string, env: Env = process.env, opts: { token: string; reason?: string; branch?: string; beforeUnlink?: (token: string) => void },
 ): AbortZeroReaderStartResult {
   const fail = (msg: string): AbortZeroReaderStartResult => ({ ok: false, error: `ABORT_START_REFUSED: ${msg}` });
   const token = (opts.token ?? '').trim();
@@ -2417,6 +2449,7 @@ export function abortZeroReaderReviewStart(
         fs.mkdirSync(path.dirname(auditReviewLog), { recursive: true, mode: 0o700 });
         fs.appendFileSync(auditReviewLog, (auditNeedsLeadingNewline ? '\n' : '') + JSON.stringify(auditRow) + '\n', { mode: 0o600 });
       }
+      if (opts.beforeUnlink) opts.beforeUnlink(token);
       try { fs.unlinkSync(startFile); } catch (e: unknown) {
         if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return fail(`start token ${token} was already consumed concurrently`);
         throw e;

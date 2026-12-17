@@ -295,20 +295,21 @@ if [ "$MODE" = abort-start ]; then
   GSTACK_ABORT_TOKEN="$ABORT_TOKEN" GSTACK_ABORT_REASON="$ABORT_REASON" GSTACK_ABORT_HAS_REASON="$ABORT_HAS_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const fs = await import("node:fs");
     const { abortZeroReaderReviewStart } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "branch-review-rounds.ts"));
+    const marker = process.env.GSTACK_SHIP_BUDGET_MARKER || "";
+    let beforeUnlink;
+    if (marker && fs.existsSync(marker)) {
+      const { abortReviewStart } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
+      beforeUnlink = (tok) => {
+        const id = abortReviewStart(marker, tok);
+        if (id) console.error("review-log: reverted budget reservation " + id);
+      };
+    }
     const res = abortZeroReaderReviewStart(process.cwd(), process.env, {
       token: process.env.GSTACK_ABORT_TOKEN || "",
       ...(process.env.GSTACK_ABORT_HAS_REASON === "1" ? { reason: process.env.GSTACK_ABORT_REASON || "" } : {}),
+      ...(beforeUnlink ? { beforeUnlink } : {}),
     });
     if (!res.ok) { console.error(res.error); process.exit(1); }
-    if (process.env.GSTACK_SHIP_BUDGET_MARKER && fs.existsSync(process.env.GSTACK_SHIP_BUDGET_MARKER)) {
-      const { abortReviewStart } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
-      try {
-        const id = abortReviewStart(process.env.GSTACK_SHIP_BUDGET_MARKER, res.token);
-        if (id) console.error("review-log: reverted budget reservation " + id);
-      } catch (e) {
-        console.error("review-log: budget reservation not reverted: " + (e?.message || String(e)));
-      }
-    }
     console.log(res.line);
   '
   exit $?
