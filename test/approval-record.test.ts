@@ -787,6 +787,79 @@ describe('rule accepts GitHub comment references without relaxing phone detectio
   });
 });
 
+// Value: protects=gstack-approvals add accepts relayed channel provenance tokens (<channel>:<chat_id>:<msg_id>)
+//   in --source including positive and negative Telegram supergroup IDs without relaxing phone or card detection (#5523);
+//   fails_when=pii.phone.e164 or pii.cc refuses a valid relayed --source token, or lets a phone number or credit card slip past;
+//   seam=lib/approval-record.ts buildRow and bin/gstack-approvals add
+describe('relayed channel provenance tokens in --source (#5523)', () => {
+  test('accepts positive and negative numeric chat IDs in --source and refuses phone numbers, cards, and non-source fields', () => {
+    const cwd = repo();
+    const state = tmp('appr-state-');
+
+    const accepted = [
+      'telegram:1234567890:42',
+      'telegram:-1234567890:42',
+      'telegram:-1001234567890:42',
+      'telegram:-1001234567896:42', // 13-digit supergroup ID whose digits pass Luhn
+      'telegram:-1001234567890:9876543210',
+      'slack:1234567890:42',
+    ];
+    for (const [i, source] of accepted.entries()) {
+      const r = bin([
+        'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
+        '--ask', `Approve relayed ${i}`, '--words', 'do it', '--scope', 'one merge',
+      ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+      expect([source, r.status, r.err]).toEqual([source, 0, '']);
+      const file = /^APPROVAL_RECORDED: a-[0-9a-f]{12} (.*\.jsonl)$/m.exec(r.out)![1]!;
+      expect(fs.readFileSync(file, 'utf8')).toContain(`"source":"${source}"`);
+    }
+
+    const refusedPhones = [
+      'call +14155552671 now',
+      'telegram:+14155552671:42',
+      'telegram:415-555-2671:42',
+      'telegram:1234567890:42 +14155552671',
+      'phone:14155552671:42',
+      'sms:14155552671:42',
+      'whatsapp:14155552671:42',
+      'imessage:14155552671:42',
+      'signal:14155552671:42',
+      'cellphone:14155552671:42',
+      'phone2:14155552671:42',
+      'whatsapp1:14155552671:42',
+      'contact:14155552671:42',
+      'a-14155552671:1:2',
+    ];
+    for (const source of refusedPhones) {
+      const r = bin([
+        'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
+        '--ask', 'Approve', '--words', 'do it', '--scope', 'one merge',
+      ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+      expect([source, r.status, r.err]).toEqual([source, 3, expect.stringContaining('field source: pii.phone.e164')]);
+    }
+
+    for (const source of [
+      'card:4111111111111111:123',
+      'card:-4111111111111111:123',
+      'card:-1001234567896:123',
+      'card:-100123456789014:123',
+      'telegram:-1001234567890:4111111111111111',
+    ]) {
+      const refusedCard = bin([
+        'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
+        '--ask', 'Approve', '--words', 'do it', '--scope', 'one merge',
+      ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+      expect([source, refusedCard.status, refusedCard.err]).toEqual([source, 3, expect.stringContaining('field source: pii.cc')]);
+    }
+
+    const refusedInWords = bin([
+      'add', '--outcome', 'standing', '--by', 'owner', '--source', 'manual',
+      '--ask', 'Approve', '--words', 'telegram:1234567890:42', '--scope', 'one merge',
+    ], { cwd, env: { GSTACK_STATE_ROOT: state } });
+    expect([refusedInWords.status, refusedInWords.err]).toEqual([3, expect.stringContaining('field words: pii.phone.e164')]);
+  });
+});
+
 // Value: protects=GST-3562 part 4 removed the round-grant and fix-check clearing modules with every caller; fails_when=either
 //   comes back as a second path that grants rounds or clears fix-checks; seam=the repository tree
 describe('the grant and fix-check modules stay removed (GST-3562 part 4)', () => {
