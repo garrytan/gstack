@@ -74,10 +74,11 @@ export function buildDisagreeItem(args: {
   }
   const reopenList = options.filter(opt => opt.changes_plan).map(opt => opt.key);
   const costText = reopenList.length ? `${reopenList.join('/')} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
-  const recRow = recOpt === 'c' ? (seat2 && byId?.get(seat2.id) || seat2) : recOpt === 'b' ? o : n;
-  const ownerApproval = Boolean(options.find(opt => opt.key === recOpt)?.changes_plan && recRow && args.needsOwnerApproval?.(recRow));
+  const optRows: Array<[string, FindingRow | undefined]> = [['a', n], ['b', o], ['c', seat2 && (byId?.get(seat2.id) ?? seat2)]];
+  const ownerChRows = optRows.filter(([k, r]) => Boolean(r && options.find(opt => opt.key === k)?.changes_plan && args.needsOwnerApproval?.(r))).map(([, r]) => r!);
+  const ownerApproval = ownerChRows.length > 0;
   const itemId = ownerApproval && args.nextUc ? args.nextUc() : args.nextD ? args.nextD() : (id ?? 'd0');
-  const chg = ownerApproval && recRow ? args.heaviestChanges?.([recRow]) : undefined;
+  const chg = ownerApproval ? args.heaviestChanges?.(ownerChRows) : undefined;
   return {
     ids,
     item: {
@@ -169,9 +170,10 @@ export function emitClusterDisagrees(
     const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
     const costText = reopenList.length ? `${reopenList.join('/')} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
     const recKey = optLetters[recIdx]!;
-    const recRow = ctx.byId.get(ordered[recIdx]!.id) ?? ordered[recIdx]!;
-    const ownerApproval = Boolean(options.find(o => o.key === recKey)?.changes_plan && ctx.needsOwnerApproval?.(recRow));
-    const chg = ownerApproval ? ctx.heaviestChanges?.([recRow]) : undefined;
+    const ownerChRows = ordered.map((m, i) => [optLetters[i]!, ctx.byId.get(m.id) ?? m] as const)
+      .filter(([k, r]) => Boolean(options.find(o => o.key === k)?.changes_plan && ctx.needsOwnerApproval?.(r))).map(([, r]) => r);
+    const ownerApproval = ownerChRows.length > 0;
+    const chg = ownerApproval ? ctx.heaviestChanges?.(ownerChRows) : undefined;
     ctx.push({
       id: ownerApproval && ctx.nextUc ? ctx.nextUc() : ctx.nextD(),
       title: `${ordered[0]!.title} [${ordered.map(m => m.id).join(' vs ')}]`,

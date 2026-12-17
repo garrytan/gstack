@@ -2368,12 +2368,12 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(rSingle.status, rSingle.stderr).toBe(0);
     expect(JSON.parse(rSingle.stdout).crossfire.size_risk).toBe('small_reversible');
     const dCleanGit = mk('s3-clean-base');
-    spawnSync('git', ['init', '-b', 'main'], { cwd: dCleanGit });
-    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dCleanGit });
-    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: dCleanGit });
+    spawnSync('git', ['init', '-b', 'main'], { cwd: dCleanGit, timeout: 10_000 });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dCleanGit, timeout: 10_000 });
+    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: dCleanGit, timeout: 10_000 });
     fs.writeFileSync(path.join(dCleanGit, 'README.md'), '# Clean repo\n');
-    spawnSync('git', ['add', '.'], { cwd: dCleanGit });
-    spawnSync('git', ['commit', '-m', 'init'], { cwd: dCleanGit });
+    spawnSync('git', ['add', '.'], { cwd: dCleanGit, timeout: 10_000 });
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: dCleanGit, timeout: 10_000 });
     const rCleanBase = autoplan(['classify', '--plan', path.join(dCleanGit, 'README.md'), '--base', 'HEAD', '--json'], { cwd: dCleanGit, env: isoEnv() });
     expect(rCleanBase.status, rCleanBase.stderr).toBe(0);
     expect(JSON.parse(rCleanBase.stdout).crossfire.size_risk).toBe('small_reversible');
@@ -2501,5 +2501,19 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(refDU.status).toBe(3);
     expect(refDU.stderr).toContain('OWNER_REPLY_REQUIRED');
     expect(readRun(oDisUc).status).toBe('gate_pending');
+    // Unverified disagree (recommended 'a' keep) with owner-direction challenge on option 'b' still promotes to approval uc*
+    const oDisUnv = path.join(dDisUc, 'run-unv');
+    expect(autoplan(['next', '--out', oDisUnv, '--plan', pDisUc, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    const pnU = path.join(oDisUnv, 'eng-native-prompt.md'), poU = path.join(oDisUnv, 'eng-outside-prompt.md');
+    const rnU = resultOf(oDisUnv, 'eng', 'native'), roU = resultOf(oDisUnv, 'eng', 'outside');
+    fs.writeFileSync(rnU, makeReviewMd(promptInputSha(pnU), [{ id: 'N1', severity: 'Low', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'keep current auth flow' }], promptDraftSha(pnU)));
+    fs.writeFileSync(roU, makeReviewMd(promptInputSha(poU), [{ id: 'O1', severity: 'High', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'replace auth flow with signed token check', user_challenge: true, changes: 'direction' }], promptDraftSha(poU)));
+    expect(autoplan(['submit', '--out', oDisUnv, '--phase', 'eng', '--seat', 'native', '--result', rnU, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oDisUnv).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oDisUnv, '--phase', 'eng', '--seat', 'outside', '--result', roU, '--model', 'openai/gpt-5.4', '--attempt', readRun(oDisUnv).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    const disUnv = JSON.parse(fs.readFileSync(path.join(oDisUnv, 'gate.json'), 'utf8')).items.find((i: any) => i.item_class === 'disagree');
+    expect(disUnv.recommended).toBe('a');
+    expect(disUnv.id).toMatch(/^uc/);
+    expect(disUnv.kind).toBe('approval');
+    expect(disUnv.changes).toBe('direction');
   }, 30_000);
 });
