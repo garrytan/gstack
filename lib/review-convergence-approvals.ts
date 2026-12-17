@@ -8,6 +8,7 @@ import { findingId } from "./branch-review-starts";
 import { deriveReviewStatus } from "./headless-artifacts";
 import { stampGateFindings } from "./review-evidence";
 import { isVerifiedOutsideDeferred } from "./review-outside-defer";
+import { isAuthoritativeForChannel, isLabOriginatedRecord, validateApprovalSchemaVersion } from "./lab-provenance";
 import { isGstackActor } from "./ruled-notes";
 import { promoteCorroboratedStep9VoiceFindings, voiceClassFromLogRow } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
@@ -32,7 +33,7 @@ export interface ValidatedApprovalRow {
   recorded_at_ms: number;
   within_existing_authority: boolean;
   words_by?: string;
-  branch?: string;
+  branch?: string; tool_channel?: "stable" | "lab";
   source: string;
 }
 
@@ -162,18 +163,11 @@ function parseApprovalRow(obj: Record<string, unknown>, filePath: string): Valid
   const branch = typeof obj.branch === "string" && obj.branch.trim() ? obj.branch.trim() : undefined;
   const within = obj.within_existing_authority === false ? false : true;
   return {
-    id,
-    scope,
-    decision: rawDecision as ValidatedApprovalRow["decision"],
-    actor: rawActor,
-    actor_id: actorId,
-    rationale,
-    recorded_at: recordedAt,
-    recorded_at_ms: recordedAtMs,
-    within_existing_authority: within,
-    words_by: wordsBy,
-    branch,
-    source: filePath,
+    id, scope, decision: rawDecision as ValidatedApprovalRow["decision"],
+    actor: rawActor, actor_id: actorId, rationale,
+    recorded_at: recordedAt, recorded_at_ms: recordedAtMs,
+    within_existing_authority: within, words_by: wordsBy,
+    branch, tool_channel: isLabOriginatedRecord(obj) ? "lab" : undefined, source: filePath,
   };
 }
 
@@ -229,10 +223,10 @@ function parseApprovalLedgerFile(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, error: `non-object row in approval ledger: ${filePath}` };
     }
+    const sv = validateApprovalSchemaVersion(parsed as Record<string, unknown>, filePath);
+    if (!sv.ok) return { ok: false, error: sv.error };
     const row = parseApprovalRow(parsed as Record<string, unknown>, filePath);
-    if (!row) {
-      return { ok: false, error: `invalid or torn approval row in ${filePath}` };
-    }
+    if (!row) return { ok: false, error: `invalid or torn approval row in ${filePath}` };
     rows.push(row);
   }
   return { ok: true, rows, existed: true };
@@ -392,6 +386,7 @@ export function verifyR4ApprovalMirror(
     }
     if (parsed.existed) sourcesChecked += 1;
     for (const row of parsed.rows) {
+      if (!isAuthoritativeForChannel(row, env)) continue;
       if (row.branch && row.branch !== branch) continue;
       if (!matchesR4Scope(row.scope, branch, targetHeadSha)) continue;
       if (row.recorded_at_ms > nowMs + FUTURE_CLOCK_SKEW_MS) continue;

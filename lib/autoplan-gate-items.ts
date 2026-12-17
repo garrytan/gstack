@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { branchKey, captainApprovalsDir } from './approval-record';
+import { isAuthoritativeForChannel, validateApprovalSchemaVersion } from './lab-provenance';
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
 import { cutDrops, cutQuote, droppedAsk, isFirstVersion, parseCuts, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen, wordKey, type CheckedQuote, type DayOneTable, type DroppedAsk, type OwnerQuote, type OwnerWordsSection } from './autoplan-owner-text';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
@@ -64,7 +65,7 @@ export function ledgerWords(cwd: string, env: NodeJS.ProcessEnv = process.env): 
     let text: string;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
-      try { const row = JSON.parse(line); if (typeof row?.words === 'string' && !row.words_by) words.push({ text: row.words, at: row.recorded_at, id: row.id }); } catch { /* a torn line */ }
+      try { const row = JSON.parse(line); if (row && typeof row === 'object' && !Array.isArray(row) && validateApprovalSchemaVersion(row).ok && isAuthoritativeForChannel(row, env) && typeof row.words === 'string' && !row.words_by) words.push({ text: row.words, at: row.recorded_at, id: row.id }); } catch { /* a torn line */ }
     }
   }
   return words;

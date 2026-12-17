@@ -18,11 +18,104 @@ GSTACK_CONFIG="${SCRIPT_DIR}/gstack-config"
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
 . "$SCRIPT_DIR/gstack-skill-name.sh" 2>/dev/null || { echo "$0: $SCRIPT_DIR/gstack-skill-name.sh is missing. fix: reinstall with ./setup" >&2; exit 1; }
 
-# Install root: an explicit override, else the install this script belongs to
-# (it sits in a skills directory), else the Claude installs the registry
-# recorded for this checkout. Never the global install first: relink from a
-# vendored copy touches only that copy (docs/ADDING_A_HOST.md, ownership rules).
+_RELINK_LAB_ACTIVE=0
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh"
+  gstack_lab_active && _RELINK_LAB_ACTIVE=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _RELINK_LAB_ACTIVE=1 ;; esac
+  if [ "$_RELINK_LAB_ACTIVE" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then _RELINK_LAB_ACTIVE=1
+  else
+    _rl_t="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_rl_t# }" != "$_rl_t" ]; do _rl_t="${_rl_t# }"; done
+    while [ "${_rl_t% }" != "$_rl_t" ]; do _rl_t="${_rl_t% }"; done
+    case "$(printf '%s' "$_rl_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _RELINK_LAB_ACTIVE=1 ;; esac
+  fi
+fi
+
+_relink_canon_path() {
+  local p="${1:-}" cur="" tail="" _hops=0 _link="" parent="" _base=""
+  [ -n "$p" ] || { printf '%s\n' ""; return 0; }
+  cur="$p"
+  while [ "$cur" != "/" ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+  while [ "$_hops" -lt 16 ]; do
+    while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+      while [ "$cur" != "/" ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+      parent="$(dirname "$cur")"
+      [ "$parent" = "$cur" ] && break
+      _base="${cur##*/}"
+      if [ -n "$_base" ] && [ "$_base" != "." ]; then tail="/${_base}${tail}"; fi
+      cur="$parent"
+    done
+    if [ -L "$cur" ]; then
+      _link="$(readlink "$cur" 2>/dev/null || true)"
+      [ -n "$_link" ] || break
+      case "$_link" in
+        /*) cur="$_link" ;;
+        *)  parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"; cur="${parent%/}/$_link" ;;
+      esac
+      while [ "$cur" != "/" ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+      _hops=$((_hops + 1))
+      continue
+    fi
+    break
+  done
+  if [ -d "$cur" ]; then
+    cur="$(cd -P "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  elif [ -e "$cur" ] || [ -L "$cur" ]; then
+    parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    cur="${parent%/}/${cur##*/}"
+  fi
+  cur="${cur%/}"
+  local full="${cur}${tail}"
+  [ -n "$full" ] || full="/"
+  case "$full" in
+    /*)
+      local _norm="" _rest="${full#/}" _seg
+      while [ -n "$_rest" ]; do
+        case "$_rest" in
+          */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+          *)   _seg="$_rest"; _rest="" ;;
+        esac
+        case "$_seg" in
+          ''|'.') continue ;;
+          '..') _norm="${_norm%/*}" ;;
+          *) _norm="${_norm}/${_seg}" ;;
+        esac
+      done
+      full="${_norm:-/}" ;;
+  esac
+  printf '%s\n' "$full"
+}
+
+_relink_paths_overlap() {
+  local a b
+  a="$(_relink_canon_path "$1")"
+  b="$(_relink_canon_path "$2")"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
+  case "$a" in "$b"/*) return 0 ;; esac
+  case "$b" in "$a"/*) return 0 ;; esac
+  return 1
+}
+
+# Install root: an explicit override, else GSTACK_CLAUDE_INSTALL_ROOT, else the
+# install this script belongs to (it sits in a skills directory), else the Claude
+# installs the registry recorded for this checkout. Never the global install first:
+# relink from a vendored copy touches only that copy (docs/ADDING_A_HOST.md, ownership rules).
 INSTALL_DIR="${GSTACK_INSTALL_DIR:-}"
+if [ -z "$INSTALL_DIR" ] && [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+  if [ ! -r "$SCRIPT_DIR/gstack-claude-root.sh" ]; then
+    echo "gstack-relink: cannot validate GSTACK_CLAUDE_INSTALL_ROOT (gstack-claude-root.sh missing)." >&2
+    exit 1
+  fi
+  . "$SCRIPT_DIR/gstack-claude-root.sh"
+  INSTALL_DIR="$(gstack_canonical_claude_root)" || exit 1
+  GSTACK_SKILLS_DIR="${GSTACK_SKILLS_DIR:-$(dirname "$INSTALL_DIR")}"
+  if ! _relink_paths_overlap "$INSTALL_DIR" "$HOME/.claude/skills/gstack"; then
+    GSTACK_USER_RENDER_PER_INSTALL=1
+  fi
+fi
 if [ -z "$INSTALL_DIR" ]; then
   _SELF_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
   _SELF_REAL="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -37,19 +130,28 @@ if [ -z "$INSTALL_DIR" ]; then
     _REG_COUNT="$(printf '%s' "$_REG_TARGETS" | grep -c . || true)"
     if [ "$_REG_COUNT" -gt 1 ]; then
       _RELINK_FAILED=0
+      _RELINK_RAN=0
       while IFS='	' read -r _reg_root _reg_dest; do
+        if [ "$_RELINK_LAB_ACTIVE" -eq 1 ] && { _relink_paths_overlap "$_reg_root" "$HOME/.claude/skills" || _relink_paths_overlap "$_reg_dest" "$HOME/.claude/skills"; }; then
+          continue
+        fi
+        _RELINK_RAN=1
         echo "Relinking $_reg_dest (install root $_reg_root):"
         GSTACK_INSTALL_DIR="$_reg_root" GSTACK_SKILLS_DIR="$_reg_dest" "$0" "$@" || { echo "  relink failed for $_reg_dest" >&2; _RELINK_FAILED=1; }
       done <<EOF
 $_REG_TARGETS
 EOF
+      if [ "$_RELINK_LAB_ACTIVE" -eq 1 ] && [ "$_RELINK_RAN" -eq 0 ]; then
+        echo "gstack-relink: refusing to relink global $HOME/.claude/skills while GSTACK_LAB_ACTIVE is set (set GSTACK_CLAUDE_INSTALL_ROOT to an isolated directory)." >&2
+        exit 1
+      fi
       exit "$_RELINK_FAILED"
     elif [ "$_REG_COUNT" -eq 1 ]; then
       IFS='	' read -r INSTALL_DIR _reg_dest <<EOF
 $_REG_TARGETS
 EOF
       GSTACK_SKILLS_DIR="${GSTACK_SKILLS_DIR:-$_reg_dest}"
-    elif [ "$(cd "$HOME/.claude/skills/gstack" 2>/dev/null && pwd -P)" = "$_SELF_REAL" ]; then
+    elif [ "$_RELINK_LAB_ACTIVE" -eq 0 ] && [ "$(cd "$HOME/.claude/skills/gstack" 2>/dev/null && pwd -P)" = "$_SELF_REAL" ]; then
       INSTALL_DIR="$HOME/.claude/skills/gstack"
     fi
   fi
@@ -63,6 +165,12 @@ fi
 
 # Detect target skills dir
 SKILLS_DIR="${GSTACK_SKILLS_DIR:-$(dirname "$INSTALL_DIR")}"
+if [ "$_RELINK_LAB_ACTIVE" -eq 1 ]; then
+  if _relink_paths_overlap "$INSTALL_DIR" "$HOME/.claude/skills" || _relink_paths_overlap "$SKILLS_DIR" "$HOME/.claude/skills"; then
+    echo "gstack-relink: refusing to relink global $HOME/.claude/skills while GSTACK_LAB_ACTIVE is set (set GSTACK_CLAUDE_INSTALL_ROOT to an isolated directory)." >&2
+    exit 1
+  fi
+fi
 [ -d "$SKILLS_DIR" ] || mkdir -p "$SKILLS_DIR"
 
 # Read prefix setting
@@ -108,7 +216,25 @@ if [ -z "$RENDER_DIR" ] && command -v gstack_install_render_for >/dev/null 2>&1;
   RENDER_DIR="$(gstack_install_render_for claude "$SKILLS_DIR")"
   [ -z "$RENDER_DIR" ] || GSTACK_USER_RENDER_PER_INSTALL=1
 fi
+if [ -z "$RENDER_DIR" ] && [ "${GSTACK_USER_RENDER_PER_INSTALL:-0}" = "1" ] && command -v gstack_install_render_dir >/dev/null 2>&1; then
+  RENDER_DIR="$(GSTACK_STATE_ROOT="$GSTACK_STATE_ROOT" gstack_install_render_dir claude "$INSTALL_DIR")"
+fi
 RENDER_DIR="${RENDER_DIR:-$GSTACK_STATE_ROOT/render/claude}"
+if [ "$_RELINK_LAB_ACTIVE" -eq 1 ]; then
+  case "/$GSTACK_STATE_ROOT/" in
+    */../*)
+      echo "gstack-relink: refusing GSTACK_STATE_ROOT containing '..' while GSTACK_LAB_ACTIVE is set: $GSTACK_STATE_ROOT" >&2
+      exit 1 ;;
+  esac
+  if _relink_paths_overlap "$GSTACK_STATE_ROOT" "$HOME/.gstack"; then
+    echo "gstack-relink: refusing GSTACK_STATE_ROOT overlapping shared $HOME/.gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_STATE_ROOT to an isolated directory)." >&2
+    exit 1
+  fi
+  if _relink_paths_overlap "$RENDER_DIR" "$HOME/.gstack"; then
+    echo "gstack-relink: refusing render dir inside shared $HOME/.gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_STATE_ROOT to an isolated directory)." >&2
+    exit 1
+  fi
+fi
 
 # ─── Ownership gate ───────────────────────────────────────────────────────────
 # relink runs on every ./setup and used to `rm -rf` any same-name entry with a
@@ -409,8 +535,12 @@ _serve_rendered_assets() {
 
 _link_root_skill_alias() {
   local target="$SKILLS_DIR/_gstack-command"
+  local root_src="$INSTALL_DIR/SKILL.md"
+  if [ "${GSTACK_USER_RENDER_PER_INSTALL:-0}" = "1" ] && [ -n "${RENDER_DIR:-}" ] && [ -f "$RENDER_DIR/SKILL.md" ]; then
+    root_src="$RENDER_DIR/SKILL.md"
+  fi
 
-  [ -f "$INSTALL_DIR/SKILL.md" ] || return 0
+  [ -f "$root_src" ] || return 0
   # Same ownership gate as every other entry (#2119): a user's own
   # `_gstack-command` skill is reported and left alone, never overwritten.
   if { [ -e "$target" ] || [ -L "$target" ]; } && ! _entry_is_ours "$target" ""; then
@@ -427,7 +557,7 @@ _link_root_skill_alias() {
   # a fresh copy — remove any prior symlink first so the redirect can never
   # write through it into the generated source.
   rm -f "$target/SKILL.md"
-  sed "1,/^---\$/ s/^name:[[:space:]].*/name: _gstack-command/" "$INSTALL_DIR/SKILL.md" > "$target/SKILL.md"
+  sed "1,/^---\$/ s/^name:[[:space:]].*/name: _gstack-command/" "$root_src" > "$target/SKILL.md"
   # The rewritten copy is a real file on every platform: the marker, not the
   # banner, is what proves it ours on the next run — written only for a
   # directory we created (or already marked), never one we merely wrote into.
@@ -564,19 +694,37 @@ done
 # plan_mode_preamble=off (#3168) renders it without the plan-mode preamble the
 # same way, and turning it back on restores the committed bytes.
 _ROUTER="$INSTALL_DIR/SKILL.md"
+_ROUTER_IS_RENDER=0
+_ROUTER_INSTALL_ROOT_ARG=""
+if [ "${GSTACK_USER_RENDER_PER_INSTALL:-0}" = "1" ] || [ "$_RELINK_LAB_ACTIVE" -eq 1 ]; then
+  if [ -d "$RENDER_DIR" ] && [ -f "$RENDER_DIR/SKILL.md" ]; then
+    _ROUTER="$RENDER_DIR/SKILL.md"
+    _ROUTER_IS_RENDER=1
+    if printf '%s' "$INSTALL_DIR" | grep -Eq '^/[A-Za-z0-9_.@+/-]*$'; then
+      _ROUTER_INSTALL_ROOT_ARG="$INSTALL_DIR"
+    elif [ -L "$RENDER_DIR.root" ]; then
+      _ROUTER_INSTALL_ROOT_ARG="$RENDER_DIR.root"
+    fi
+  else
+    _ROUTER=""
+  fi
+fi
 _GEN_SRC="$(cd "$SCRIPT_DIR/.." && pwd)"
 _PLAN_MODE_ARG=""
 [ "$("$GSTACK_CONFIG" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
 _OP_LEARN_ARG=""
 [ "$("$GSTACK_CONFIG" get operational_learnings 2>/dev/null || true)" != off ] || _OP_LEARN_ARG="--operational-learnings=off"
-if { [ "$DISABLED" != " " ] || grep -q '^Disabled on this install' "$_ROUTER" 2>/dev/null \
+if [ -n "$_ROUTER" ] && { [ "$DISABLED" != " " ] || grep -q '^Disabled on this install' "$_ROUTER" 2>/dev/null \
     || [ -n "$_PLAN_MODE_ARG" ] \
     || { grep -q 'PLAN MODE EXCEPTION' "$_ROUTER" 2>/dev/null && ! grep -q '^## Plan Mode Safe Operations' "$_ROUTER" 2>/dev/null; }; } \
   && grep -q '<!-- AUTO-GENERATED from' "$_ROUTER" 2>/dev/null && [ -f "$_GEN_SRC/scripts/gen-skill-docs.ts" ]; then
   _ROUTER_TMP="$(mktemp -d "${TMPDIR:-/tmp}/gstack-router.XXXXXX")" || _ROUTER_TMP=""
   _DISABLED_CSV="$(printf '%s' "$DISABLED" | xargs | tr ' ' ',')"
+  _ROUTER_LINK_ARGS=()
+  [ "$_ROUTER_IS_RENDER" -eq 1 ] && _ROUTER_LINK_ARGS+=(--link-root "$RENDER_DIR")
+  [ -n "$_ROUTER_INSTALL_ROOT_ARG" ] && _ROUTER_LINK_ARGS+=(--install-root "$_ROUTER_INSTALL_ROOT_ARG")
   if [ -n "$_ROUTER_TMP" ] && command -v bun >/dev/null 2>&1 \
-    && (cd "$_GEN_SRC" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_ROUTER_TMP" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1) \
+    && (cd "$_GEN_SRC" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/gen-skill-docs.ts --host claude --out-dir "$_ROUTER_TMP" ${_ROUTER_LINK_ARGS[@]+"${_ROUTER_LINK_ARGS[@]}"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1) \
     && [ -s "$_ROUTER_TMP/SKILL.md" ] && cp "$_ROUTER_TMP/SKILL.md" "$_ROUTER.tmp.$$" && mv "$_ROUTER.tmp.$$" "$_ROUTER"; then
     _link_root_skill_alias
     [ -n "$_DISABLED_CSV" ] && echo "Router: disabled skills left out of $_ROUTER"
@@ -586,8 +734,10 @@ if { [ "$DISABLED" != " " ] || grep -q '^Disabled on this install' "$_ROUTER" 2>
   fi
   [ -z "$_ROUTER_TMP" ] || rm -rf "$_ROUTER_TMP"
 fi
-
-"$INSTALL_DIR/bin/gstack-patch-names" "$INSTALL_DIR" "$PREFIX"
+# Per-install renders (--claude-install-root) and lab sessions keep tracked checkout files clean for --ff-only reloads.
+if [ "${GSTACK_USER_RENDER_PER_INSTALL:-0}" != "1" ] && [ "$_RELINK_LAB_ACTIVE" -eq 0 ]; then
+  "$INSTALL_DIR/bin/gstack-patch-names" "$INSTALL_DIR" "$PREFIX"
+fi
 [ -d "$RENDER_DIR" ] && "$INSTALL_DIR/bin/gstack-patch-names" "$RENDER_DIR" "$PREFIX"
 
 if [ "$PREFIX" = "true" ]; then

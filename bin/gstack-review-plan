@@ -23,6 +23,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { baseContainsHead } from '../lib/default-base';
+import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLine } from '../lib/result-codes';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
@@ -130,7 +131,7 @@ function loggedPasses(root: string): { passes: number; run: string } | null {
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
   let text = '';
   try { text = fs.readFileSync(reviewPaths(root, process.env).reviewLog, 'utf8'); } catch (e: any) { if (e?.code !== 'ENOENT') return null; }
-  const rows = text.split('\n').flatMap(line => { try { return [JSON.parse(line) as Record<string, any>]; } catch { return []; } });
+  const rows = text.split('\n').flatMap(line => { try { const r = JSON.parse(line) as Record<string, any>; return isAuthoritativeForChannel(r, process.env) ? [r] : []; } catch { return []; } });
   return { passes: summarizeReviewLoop(rows, read.record.started_at).passes, run: read.record.run };
 }
 
@@ -318,7 +319,7 @@ function main(): number {
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
   if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {

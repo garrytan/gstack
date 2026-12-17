@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
@@ -306,7 +307,8 @@ function dedupePassRows(rows: Row[]): Row[] {
 }
 
 export function evaluateReviewRun(input: RunInput) {
-  const { summary, rows } = input;
+  const { summary } = input;
+  const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const passes = dedupePassRows(rows);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
@@ -431,7 +433,7 @@ function readReviewRows(root: string, base?: string): Row[] {
   if (read.status !== 0) return [];
   return (read.stdout ?? '').split(/\r?\n---CONFIG---/)[0]!.split('\n').flatMap(line => {
     if (!line.trim() || line === 'NO_REVIEWS') return [];
-    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' ? [parsed as Row] : []; } catch { return []; }
+    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' && isAuthoritativeForChannel(parsed, process.env) ? [parsed as Row] : []; } catch { return []; }
   });
 }
 
@@ -506,7 +508,7 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
   let ruled: ReturnType<typeof ruledNotes> = [];
   try {
     const loc = locate({ cwd: root, env: process.env });
-    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows);
+    if ('file' in loc) ruled = ruledNotes(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)));
   } catch { /* fail closed: treat rulings as empty */ }
   const head = git(root, ['rev-parse', 'HEAD']);
   const onHead = (ruledHead: string) => !!ruledHead && spawnSync('git', ['merge-base', '--is-ancestor', ruledHead, head || 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0;
@@ -580,7 +582,7 @@ function hasShipRowsSince(root: string, since: string): boolean {
     if (!line.trim() || line === 'NO_REVIEWS') continue;
     try {
       const r = JSON.parse(line);
-      if (r?.via === 'ship' && rowTime(r) >= sinceMs) return true;
+      if (r?.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) >= sinceMs) return true;
     } catch { /* ignore malformed row */ }
   }
   return false;
@@ -595,18 +597,26 @@ interface FinishReviewContext {
   head_tree: string;
 }
 
-function finishContextFile(root: string): string | null {
-  const rel = git(root, ['rev-parse', '--git-path', 'gstack/review-finish.json']);
+function finishContextFile(root: string, env = process.env): string | null {
+  const rel = git(root, ['rev-parse', '--git-path', isLabSession(env) ? 'gstack/review-finish.lab.json' : 'gstack/review-finish.json']);
   return rel ? path.resolve(root, rel) : null;
 }
 
-function readFinishReviewContext(root: string): FinishReviewContext | undefined {
-  const file = finishContextFile(root);
-  if (!file || !fs.existsSync(file)) return;
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
-  } catch { /* ignore unreadable context */ }
+function readFinishReviewContext(root: string, env = process.env, head?: string, headTree?: string): FinishReviewContext | undefined {
+  const names = isLabSession(env) ? ['gstack/review-finish.lab.json', 'gstack/review-finish.json'] : ['gstack/review-finish.json'];
+  let fallback: FinishReviewContext | undefined;
+  for (const name of names) {
+    const rel = git(root, ['rev-parse', '--git-path', name]);
+    const file = rel ? path.resolve(root, rel) : null;
+    if (!file || !fs.existsSync(file)) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!isAuthoritativeForChannel(raw, env) || typeof raw?.since !== 'string' || typeof raw?.head !== 'string' || typeof raw?.head_tree !== 'string') continue;
+      if (head && headTree && raw.head === head && raw.head_tree === headTree) return raw;
+      fallback ??= raw;
+    } catch { /* ignore unreadable context */ }
+  }
+  return fallback;
 }
 
 export function saveFinishReviewContext(root: string, argv: readonly string[]): void {
@@ -635,7 +645,7 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(ctx) + '\n', { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify({ ...ctx, ...stampToolProvenance(process.env) }) + '\n', { mode: 0o600 });
   } catch { /* non-fatal if git dir is read-only */ }
 }
 
@@ -650,11 +660,11 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
   const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
-  const saved = readFinishReviewContext(root);
-  const runName = run ? path.basename(path.resolve(run)) : undefined;
-  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
+  const saved = readFinishReviewContext(root, process.env, head, headTree);
+  const runName = run ? path.basename(path.resolve(run)) : undefined;
+  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
   const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
   const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);

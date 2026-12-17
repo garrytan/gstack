@@ -57,9 +57,10 @@ describe('setup: canonical-only hook paths', () => {
       fs.writeFileSync(path.join(bin, 'gstack-session-update'), '#!/bin/sh\n', { mode: 0o755 });
     }
 
-    function resolve(home: string, configDir?: string): string {
+    function resolve(home: string, configDir?: string, installRoot?: string): string {
       const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home };
       if (configDir !== undefined) env.CLAUDE_CONFIG_DIR = configDir;
+      if (installRoot !== undefined) env.GSTACK_CLAUDE_INSTALL_ROOT = installRoot;
       const r = spawnSync('bash', ['-c', 'set -u; . "$1" && gstack_canonical_claude_root', '_', ROOT_HELPER.replace(/\\/g, '/')],
         { env, encoding: 'utf-8', timeout: 10_000 });
       expect(r.status).toBe(0);
@@ -107,6 +108,14 @@ describe('setup: canonical-only hook paths', () => {
       });
     });
 
+    test('a config dir with a partial gstack dir (missing executable gstack-session-update) falls back to the $HOME install', () => {
+      withHome((home) => {
+        const partial = path.join(home, 'partial-config');
+        fs.mkdirSync(path.join(partial, 'skills', 'gstack'), { recursive: true });
+        expect(resolve(home, partial)).toBe(path.join(home, '.claude', 'skills', 'gstack'));
+      });
+    });
+
     test('with no $HOME install the config-dir spelling stands, even when it is empty', () => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-canon-'));
       try {
@@ -116,6 +125,16 @@ describe('setup: canonical-only hook paths', () => {
       } finally {
         fs.rmSync(home, { recursive: true, force: true });
       }
+    });
+
+    test('opt-in GSTACK_CLAUDE_INSTALL_ROOT overrides the canonical Claude install root without altering default behavior', () => {
+      withHome((home) => {
+        const labSkills = path.join(home, 'labs', 'exp-1', 'claude-skills');
+        expect(resolve(home, undefined, labSkills)).toBe(path.join(labSkills, 'gstack'));
+        expect(resolve(home, undefined, labSkills + '/')).toBe(path.join(labSkills, 'gstack'));
+        // Unset keeps the #3180 $HOME default intact.
+        expect(resolve(home)).toBe(path.join(home, '.claude', 'skills', 'gstack'));
+      });
     });
   });
 

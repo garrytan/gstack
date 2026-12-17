@@ -37,6 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isMachineStopReason, isPermanentConvergenceStop, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -56,7 +57,8 @@ import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
 import { runScriptSync } from '../lib/script-invocation';
-import { mirrorGap, mirrorPregateFile, parsePregateJson, PREGATE_OUT_REL, pregateMirrorPath, readPregateFile, verifyPregate } from '../lib/pregate/index';
+import { mirrorGap, mirrorPregateFile, parsePregateJson, PREGATE_OUT_REL, pregateMirrorPath, readPregateFile, verifyPregate, writePregateFile } from '../lib/pregate/index';
+const PREGATE_LAB_OUT_REL = '.gstack/tmp/pregate.lab.json';
 import { exceptionConsumerProblem } from '../lib/pregate/flaky-exception';
 import { installedGstackVersion, isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch, stampFilesInTree, validatePolicy, type ShipPolicy } from '../lib/ship-policy';
 import { approvalForReceipt } from '../lib/approval-citations';
@@ -541,11 +543,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     let reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-    const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteBranch.records.length) : 0;
-    const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteBranch.records.filter(r => r.round_kind === 'full').length) : 0;
+    const preWriteAuthRecords = preWriteBranch ? preWriteBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+    const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteAuthRecords.filter(r => !r.read_only).length) : 0;
+    const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
     if (reviewLoop && preWriteBranch) {
       const existingRawBody = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '';
-      const runVoices = countRunLocalVoicesForWrite(preWriteBranch.records, {
+      const runVoices = countRunLocalVoicesForWrite(preWriteAuthRecords, {
         run: flag(rest, '--run'), head: headSha ?? head, tree: product.head_tree,
         extR: preWriteExtR, otherPriors: otherPrPriorRounds(existingRawBody, flag(rest, '--run')),
       });
@@ -721,6 +724,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: voice,
       ...(runManifest ? { run_manifest: runManifest } : {}),
+      ...stampToolProvenance(process.env),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -766,8 +770,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       else if (prior || runs.length) text = withAgentNotes(text, [(splitAgentNotes(text).notes ?? '').trim(), prior ? renderReceiptBlock(prior) : '', runs.length ? '```' + RUNS_FENCE + '\n' + runs.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : ''].filter(Boolean).join('\n\n'));
     }
     const preWriteBranchForBody = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-    const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - preWriteBranchForBody.records.length) : 0;
-    const bodyExtF = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.full - preWriteBranchForBody.records.filter(r => r.round_kind === 'full').length) : 0;
+    const bodyAuthRecords = preWriteBranchForBody ? preWriteBranchForBody.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+    const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - bodyAuthRecords.filter(r => !r.read_only).length) : 0;
+    const bodyExtF = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.full - bodyAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
     const bodyCliPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
     const bodyCliPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
     const thisReceiptRounds = receipt.review_loop
@@ -779,7 +784,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const otherPriorsForWrite = otherPrPriorRounds(text, receipt.run);
     const priorLocalForWrite = preWriteBranchForBody
-      ? priorLocalRecordsForWrite(preWriteBranchForBody.records, { run: receipt.run, thisReceiptRounds })
+      ? priorLocalRecordsForWrite(bodyAuthRecords, { run: receipt.run, thisReceiptRounds })
       : [];
     const priorNeed = resolvePriorMarkNeeds({
       run: receipt.run, extR: bodyExtR, extF: bodyExtF, cliPriorR: bodyCliPriorR, cliPriorF: bodyCliPriorF,
@@ -838,7 +843,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
 /** The branch's review-log rows as gstack-review-read prints them, or null when it fails. */
 function reviewRows(repoRoot: string, base?: string): Record<string, any>[] | null {
   const log = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), base ? ['--base', base] : [], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  return log.status !== 0 ? null : (log.stdout ?? '').split('\n---CONFIG---')[0]!.split('\n').flatMap(l => { try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
+  return log.status !== 0 ? null : (log.stdout ?? '').split('\n---CONFIG---')[0]!.split('\n').flatMap(l => { try { const v = JSON.parse(l); return v && typeof v === 'object' && isAuthoritativeForChannel(v, process.env) ? [v] : []; } catch { return []; } });
 }
 
 function cmdRead(rest: string[], json: boolean): number {
@@ -1166,6 +1171,7 @@ function writeRunRecord(a: { receipt: ShipReceipt; head: string; pr: string | un
     schema_version: 1, skill: 'ship', status, head: a.head, pr: a.receipt.pr ?? (a.pr ? Number(a.pr) : null), base: a.receipt.base, version: a.receipt.version ?? null,
     queue_mode: a.receipt.queue_mode ?? null, session_kind: a.receipt.session_kind ?? process.env.GSTACK_SESSION_KIND ?? null,
     receipt: receiptPath, receipt_source: a.source, branch: a.repoRoot ? git(['rev-parse', '--abbrev-ref', 'HEAD'], a.repoRoot) ?? null : null, created_at: new Date().toISOString(),
+    ...stampToolProvenance(process.env),
     ...(a.extra ?? {}),
   };
   try { fs.writeFileSync(path.join(dir, 'ship-run.json'), JSON.stringify(run, null, 2) + '\n'); } catch (e) { return a.incomplete(`cannot write ${path.join(dir, 'ship-run.json')}: ${e instanceof Error ? e.message : String(e)}`); }
@@ -1217,6 +1223,10 @@ function cmdCarry(rest: string[], json: boolean): number {
   const pr = flag(rest, '--pr');
   if (pr !== undefined && !/^[1-9]\d*$/.test(pr)) { process.stderr.write(`gstack-ship-receipt carry: --pr must be a PR number, got ${JSON.stringify(pr.slice(0, 40))}\n`); return EXIT.usage; }
   if ((pr === undefined) === (bodyFile === undefined)) { process.stderr.write(`gstack-ship-receipt carry: pass --pr <n> or --body <file>, not both\n${HELP}\n`); return EXIT.usage; }
+  if (!bodyFile && !rest.includes('--dry-run') && isLabSession(process.env)) {
+    process.stderr.write('gstack-ship-receipt carry: LAB_PR_MUTATION_REFUSED: refusing to mutate a shared GitHub PR body from an experimental lab session; use --body <file> or --dry-run locally, or roll back to stable gstack before publishing\n');
+    return EXIT.refused;
+  }
   const repoRoot = git(['rev-parse', '--show-toplevel']);
   if (!repoRoot) { process.stderr.write('gstack-ship-receipt carry: run it inside the git checkout whose head carries the receipt\n'); return EXIT.usage; }
   if (rest.includes('--recheck')) { process.stderr.write('gstack-ship-receipt carry: --recheck is gone: a scoped re-check is advice only and never carries a receipt (GST-2673); run /gstack-ship on HEAD for the merge head\'s full review (docs/review-policy.md#rounds-per-pull-request)\n'); return EXIT.refused; }
@@ -1254,6 +1264,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!ex.found) return refused('QUEUE_RECEIPT_MISSING', `${source} carries no ship receipt; run /gstack-ship`);
   if (!ex.receipt || ex.errors.length) return refused('QUEUE_RECEIPT_MISSING', `${source}'s ship receipt is invalid (${ex.errors[0]?.message ?? 'invalid'}); run /gstack-ship`);
   const receipt = ex.receipt;
+  if (!isAuthoritativeForChannel(receipt, process.env)) return refused('RECEIPT_CARRY_REFUSED', 'the receipt was written by an experimental lab session and cannot be carried into stable publishing; run /gstack-ship on stable');
   if (pr !== undefined && receipt.pr !== undefined && String(receipt.pr) !== pr) return refused('RECEIPT_CARRY_REFUSED', `the receipt names pr=${receipt.pr}, not this PR`);
   if (receipt.base_red) return refused('QUEUE_RECEIPT_CONDITIONAL', 'the receipt is paused on a red base, so there is nothing passing to carry; /gstack-ship --resume <record> re-runs Step 5 and writes a full receipt');
   const from = receipt.head.toLowerCase();
@@ -1504,7 +1515,9 @@ function cmdCarry(rest: string[], json: boolean): number {
   // A receipt that records a version names HEAD's, read as write reads it: a restamp after a base merge moves it (GST-1030).
   // A head with no version source keeps the recorded one (write --version named it).
   const version = receipt.version === undefined ? undefined : (receiptVersion(repoRoot, head, base) ?? receipt.version);
-  const rebound = { ...receipt, ...(typeof receipt.run === 'string' ? { run: runId(receipt.run) } : {}), ...(version !== undefined ? { version } : {}), ...(retarget ? { base: base.replace(/^origin\//, '') } : {}), ...(pregateField ?? {}), ...depthField };
+  const cleanReceipt: Record<string, unknown> = { ...receipt };
+  for (const k of PROVENANCE_SPOOF_KEYS) delete cleanReceipt[k];
+  const rebound = { ...(cleanReceipt as ShipReceipt), ...(typeof receipt.run === 'string' ? { run: runId(receipt.run) } : {}), ...(version !== undefined ? { version } : {}), ...(retarget ? { base: base.replace(/^origin\//, '') } : {}), ...(pregateField ?? {}), ...depthField, ...stampToolProvenance(process.env) };
   const carried = carryReceipt(rebound, head, plan.carry, { tree: headTree, fromTree, productPatchId: headPatch });
   const errors = validateReceipt(carried);
   if (errors.length) return refused('RECEIPT_CARRY_REFUSED', `the carried receipt does not validate: ${errors[0]!.message} at ${errors[0]!.path}`);
@@ -1672,23 +1685,25 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
   if (local !== head) return { ok: false, message: `--allow-repo-commands runs gstack-pregate on this checkout's tree, but the checkout is at ${local?.slice(0, 12) ?? 'no commit'}, not the carried head ${head.slice(0, 12)}; check out ${head.slice(0, 12)} and run gstack-pregate run --allow-repo-commands there` };
   const baseBranch = base.replace(/^origin\//, '');
   const headTree = git(['rev-parse', `${head}^{tree}`], repoRoot)?.trim();
-  const defaultOut = path.join(repoRoot, PREGATE_OUT_REL);
-  const mirrorOut = headTree ? pregateMirrorPath(headTree) : undefined;
+  const labSession = isLabSession(process.env);
+  const defaultRel = labSession ? PREGATE_LAB_OUT_REL : PREGATE_OUT_REL;
+  const defaultOut = path.join(repoRoot, defaultRel);
+  const mirrorOut = !labSession && headTree ? pregateMirrorPath(headTree) : undefined;
   const tmpBase = path.join(repoRoot, '.gstack/tmp');
-  let useMirror = true;
+  let useMirror = !labSession;
   let staleLocalBytes: Buffer | null = null;
   let fallbackReplaceBytes: Buffer | null = null;
   if (fs.existsSync(defaultOut)) {
     let rawLocal: Buffer | null = null;
     try { rawLocal = fs.readFileSync(defaultOut); } catch { rawLocal = null; }
     const parsedLocal = rawLocal ? parsePregateJson(rawLocal.toString('utf8'), defaultOut) : null;
-    if (parsedLocal?.file) {
+    if (parsedLocal?.file && isAuthoritativeForChannel(parsedLocal.file, process.env)) {
       const existing = pregateFieldFromRecord(repoRoot, parsedLocal.file, head, baseBranch);
       if (existing.ok && (!headTree || parsedLocal.file.tree === headTree)) {
         return { ok: true, field: existing.field, file: defaultOut };
       }
       const isLocalFailure = !existing.ok && existing.errors.some(e => MIRROR_SHADOW_CODES.has(e.code));
-      useMirror = !isLocalFailure;
+      useMirror = !labSession && !isLocalFailure;
       if (isLocalFailure && headTree && parsedLocal.file.tree === headTree) {
         staleLocalBytes = rawLocal;
         fallbackReplaceBytes = rawLocal;
@@ -1701,7 +1716,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     let rawMirror: Buffer | null = null;
     try { rawMirror = fs.readFileSync(mirrorOut); } catch { rawMirror = null; }
     const parsedMirror = rawMirror ? parsePregateJson(rawMirror.toString('utf8'), mirrorOut) : null;
-    if (parsedMirror?.file && (!headTree || parsedMirror.file.tree === headTree) && !mirrorGap(parsedMirror.file, baseBranch)) {
+    if (parsedMirror?.file && isAuthoritativeForChannel(parsedMirror.file, process.env) && (!headTree || parsedMirror.file.tree === headTree) && !mirrorGap(parsedMirror.file, baseBranch)) {
       const existing = pregateFieldFromRecord(repoRoot, parsedMirror.file, head, baseBranch);
       if (existing.ok) {
         fs.mkdirSync(tmpBase, { recursive: true });
@@ -1723,7 +1738,8 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     let rawCand: Buffer;
     try { rawCand = fs.readFileSync(candidate); } catch { continue; }
     const prev = parsePregateJson(rawCand.toString('utf8'), candidate).file;
-    if (!prev || !headTree || prev.tree !== headTree) continue;
+    if (!prev || !headTree || prev.tree !== headTree || !isAuthoritativeForChannel(prev, process.env)) continue;
+    if (labSession && !isLabOriginatedRecord(prev)) continue;
     if (candidate === mirrorOut && mirrorGap(prev, baseBranch)) continue;
     const clears = (prev.requires_remote ?? []).filter(r => !!r.receipt).length;
     if (clears > seedClears) { seedClears = clears; seedBytes = rawCand; }
@@ -1764,18 +1780,18 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     return { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim() };
   }
   let mirrorPublished = false;
-  if (headTree && !mirrorGap(parsedOut.file, baseBranch)) {
+  if (!labSession && headTree && !mirrorGap(parsedOut.file, baseBranch)) {
     let mirrorAlreadyGreen = false;
     if (mirrorOut && fs.existsSync(mirrorOut)) {
       try {
         const parsedExisting = parsePregateJson(fs.readFileSync(mirrorOut, 'utf8'), mirrorOut).file;
-        mirrorAlreadyGreen = !!(parsedExisting && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch).ok);
+        mirrorAlreadyGreen = !!(parsedExisting && isAuthoritativeForChannel(parsedExisting, process.env) && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch).ok);
       } catch { mirrorAlreadyGreen = false; }
     }
     mirrorPublished = mirrorAlreadyGreen || mirrorPregateFile(headTree, outRaw);
   }
   if (mirrorPublished) {
-    if (staleLocalBytes !== null && fs.existsSync(defaultOut)) {
+    if (!labSession && staleLocalBytes !== null && fs.existsSync(defaultOut)) {
       try {
         if (fs.readFileSync(defaultOut).equals(staleLocalBytes)) {
           fs.rmSync(defaultOut, { force: true });
@@ -1787,16 +1803,13 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     try {
       const canWriteLocal = !fs.existsSync(defaultOut) || (fallbackReplaceBytes !== null && fs.readFileSync(defaultOut).equals(fallbackReplaceBytes));
       if (canWriteLocal) {
-        fs.mkdirSync(path.dirname(defaultOut), { recursive: true });
-        const tmpLocal = `${defaultOut}.${process.pid}.tmp`;
-        fs.writeFileSync(tmpLocal, outRaw);
-        fs.renameSync(tmpLocal, defaultOut);
+        writePregateFile(repoRoot, defaultOut, parsedOut.file, { mirror: false });
         persistedLocally = true;
       }
     } catch { persistedLocally = false; }
     if (!persistedLocally) {
       fs.rmSync(cleanupDir, { recursive: true, force: true });
-      return { ok: false, message: `gstack-pregate passed at HEAD ${head.slice(0, 12)}, but neither the shared mirror nor ${PREGATE_OUT_REL} could be updated durably; run gstack-pregate run --allow-repo-commands directly and pass --pregate <pregate.json>` };
+      return { ok: false, message: `gstack-pregate passed at HEAD ${head.slice(0, 12)}, but neither the shared mirror nor ${defaultRel} could be updated durably; run gstack-pregate run --allow-repo-commands directly and pass --pregate <pregate.json>` };
     }
   }
   return { ok: true, field: read.field, file: out, cleanupDir };
@@ -1827,6 +1840,9 @@ function resolveRestPatchTarget(repo: string | undefined, prUrl?: string): { api
 function postBody(rest: string[], pr: string | undefined, body: string, opts: { stderrHandoff?: boolean; prUrl?: string } = {}): string | null {
   const bodyFile = flag(rest, '--body');
   if (bodyFile) { fs.writeFileSync(bodyFile, body); return null; }
+  if (isLabSession(process.env)) {
+    return 'LAB_PR_MUTATION_REFUSED: refusing to mutate a shared GitHub PR body from an experimental lab session; use --body <file> locally or roll back to stable gstack before publishing';
+  }
   const repo = flag(rest, '--repo');
   if (hostPublishes()) {
     const target = repo ?? (process.env.GH_REPO?.trim() || undefined);
@@ -1869,7 +1885,7 @@ function cmdHistory(rest: string[], json: boolean): number {
   const rawH = prReviewHistory(read.body);
   const prOnly = rest.includes('--pr-only');
   const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
-  const fixRecords = branchSummary ? branchSummary.records.filter(r => !r.read_only) : [];
+  const fixRecords = branchSummary ? branchSummary.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, process.env)) : [];
   const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: fixRecords, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
   const selfHealed = Boolean(prExt?.selfStubDeducted && fixRecords.length < (branchSummary?.cap ?? 2));
   const effBranchRounds = branchSummary ? (selfHealed ? fixRecords.length + (prExt?.unmatchedRounds ?? 0) : branchSummary.rounds) : 0;
@@ -1941,7 +1957,9 @@ function cmdStop(rest: string[]): number {
   if (!rows) { process.stderr.write('gstack-ship-receipt stop: gstack-review-read failed; nothing recorded\n'); return EXIT.fail; }
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
   const preStopBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-  const stopUpperMs = preStopBranch ? stopRunUpperBoundMs(preStopBranch.records, { run, since }) : null;
+  const preStopAuthRecords = preStopBranch ? preStopBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+  const preStopAuthStops = preStopBranch ? preStopBranch.stops.filter(s => isAuthoritativeForChannel(s, process.env)) : [];
+  const stopUpperMs = preStopBranch ? stopRunUpperBoundMs(preStopAuthRecords, { run, since }) : null;
   const stopRows = stopUpperMs === null
     ? rows
     : rows.filter(r => {
@@ -1957,12 +1975,12 @@ function cmdStop(rest: string[]): number {
     return EXIT.usage;
   }
   const rawStopLoop = stopReviewLoop(stopRows, since);
-  const stopExtR = preStopBranch ? Math.max(0, preStopBranch.rounds - preStopBranch.records.length) : 0;
-  const stopExtF = preStopBranch ? Math.max(0, preStopBranch.full - preStopBranch.records.filter(r => r.round_kind === 'full').length) : 0;
+  const stopExtR = preStopBranch ? Math.max(0, preStopBranch.rounds - preStopAuthRecords.filter(r => !r.read_only).length) : 0;
+  const stopExtF = preStopBranch ? Math.max(0, preStopBranch.full - preStopAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
   let nextStopBody = read?.ok ? read.body : '';
   const initialStopPriors = otherPrPriorRounds(nextStopBody, run);
   const initialStopPart = preStopBranch
-    ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: initialStopPriors })
+    ? partitionBranchRecordsForStop(preStopAuthRecords, { run, since, extR: stopExtR, otherPriors: initialStopPriors })
     : { runLocal: [], priorLocal: [] };
   const rawStopBase = Math.max(rawStopLoop.passes, Math.max(0, (rawStopLoop.rounds ?? 0) - (rawStopLoop.fix_checks ?? 0)));
   const runLocalStopRounds = Math.max(rawStopBase, initialStopPart.runLocal.length);
@@ -1972,7 +1990,7 @@ function cmdStop(rest: string[]): number {
   }
   const stopOtherPriors = otherPrPriorRounds(nextStopBody, run);
   const stopPart = preStopBranch
-    ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: stopOtherPriors })
+    ? partitionBranchRecordsForStop(preStopAuthRecords, { run, since, extR: stopExtR, otherPriors: stopOtherPriors })
     : { runLocal: [], priorLocal: [] };
   const loop = parseReviewLoop(runLocalStopRounds > rawStopBase ? { ...rawStopLoop, rounds: runLocalStopRounds + (rawStopLoop.fix_checks ?? 0) } : rawStopLoop);
   const stopPriorNeed = resolvePriorMarkNeeds({
@@ -1999,8 +2017,8 @@ function cmdStop(rest: string[]): number {
     }
     explicitStopReason = trimmedVal;
   }
-  const branchPermStop = preStopBranch?.stops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
-  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
+  const branchPermStop = preStopAuthStops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopAuthStops, preStopAuthRecords));
+  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isAuthoritativeForChannel(r, process.env) && isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined, preStopBranch ? preStopAuthRecords : undefined)) : undefined;
   const externalStopLocked = Boolean(preStopBranch?.external_prior_stop_locked);
   const externalHardStopLocked = externalStopLocked && preStopBranch?.external_prior_hard_stop_locked !== false;
   const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop || externalStopLocked);
@@ -2014,7 +2032,7 @@ function cmdStop(rest: string[]): number {
         : undefined);
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
-  const latestStopAtRev = preStopBranch?.stops.filter(s =>
+  const latestStopAtRev = preStopAuthStops.filter(s =>
     (s.head === found.head && s.tree === found.tree) || (Boolean(curHead && curTree) && s.head === curHead && s.tree === curTree),
   ).at(-1);
   const latestIsRev = Boolean(
@@ -2284,6 +2302,9 @@ function cmdVerify(rest: string[], json: boolean): number {
     return EXIT.fail;
   }
   const receiptObj = ex.receipt as unknown as Record<string, unknown>;
+  if (!isAuthoritativeForChannel(receiptObj, process.env) && !ex.errors.some(e => e.path === 'ship-receipt.tool_channel')) {
+    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.tool_channel', message: 'receipt was written by an experimental lab session and is not authoritative in stable mode' });
+  }
   const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
   if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });

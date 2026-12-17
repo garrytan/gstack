@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeLazyOutsideDiff } from "./branch-review-starts";
+import { isAuthoritativeForChannel } from "./lab-provenance";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
@@ -252,7 +253,7 @@ export function scanAuthoritativeReviewLog(
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "review_log_malformed_json", rounds: [], earliestTsMs }; }
     if (!isPlainObj(parsed)) return { ok: false, reason: "review_log_row_not_object", rounds: [], earliestTsMs };
-    if (parsed.event === "start") continue;
+    if (parsed.event === "start" || !isAuthoritativeForChannel(parsed, opts?.env)) continue;
     const skill = typeof parsed.skill === "string" ? parsed.skill.trim() : "";
     const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
     const isShipVia = parsed.via === "ship";
@@ -548,7 +549,7 @@ function mergeMonotonicLineage(
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
   const elapsedPolicy = resolveElapsedCapPolicy(env, pData?.maxHours ?? null);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
-  const activeRoundsSec = computeActiveReviewSeconds(summary.records, nowMs);
+  const activeRoundsSec = computeActiveReviewSeconds(summary.records.filter((r) => isAuthoritativeForChannel(r, env)), nowMs);
   const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
   const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;
@@ -729,15 +730,14 @@ export function deriveAuthoritativeConvergenceInput(
   const rev = summary.revision;
   if (rev.dirty || rev.wtree !== rev.tree) return { ok: false, reason: "working_tree_dirty" };
   if (summary.unconsumed_starts.length > 0) return { ok: false, reason: "unconsumed_review_starts" };
-
-  const fixRecords = summary.records.filter((r) => !r.read_only);
+  const fixRecords = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
   if (fixRecords.length !== summary.rounds || fixRecords.length < 2) return { ok: false, reason: "authoritative_round_count_mismatch" };
   const stateRoot = resolveStateRoot(env);
   const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
   const readOnlyKeys = new Set<string>();
   const roWindowByKey = new Map<string, { startMs: number; completedMs?: number }>();
   for (const r of summary.records) {
-    if (!r.read_only) continue;
+    if (!r.read_only || !isAuthoritativeForChannel(r, env)) continue;
     const k = `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`;
     readOnlyKeys.add(k);
     const sMs = Date.parse(r.started_at), cMs = r.completed_at ? Date.parse(r.completed_at) : NaN;
@@ -754,14 +754,11 @@ export function deriveAuthoritativeConvergenceInput(
     const legacyOk = i < fixRecords.length - 1 && scan.rounds.some((sr) => sr.legacyPreUpgrade === true && sr.completed && sr.head === r.head.toLowerCase() && sr.tree === r.tree.toLowerCase());
     if (!legacyOk) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
   }
-
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
-
   const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber);
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
-
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   const pCfg = persistedCheck ? persistedCheck.data : null;

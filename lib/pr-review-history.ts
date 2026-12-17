@@ -11,6 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
   /** /ship runs that reviewed (stubs and carries excluded). */
@@ -50,13 +51,13 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
 };
 
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
-function entries(body: string): ReceiptRun[] {
+function entries(body: string, env: NodeJS.ProcessEnv = process.env): ReceiptRun[] {
   const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])];
+  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
 }
 
-function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
-  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e) || isPriorWithLoop(e));
+function reviewedEntries(body: string, env: NodeJS.ProcessEnv = process.env): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
+  const all = entries(body, env).filter(e => !e.mark || isStopWithLoop(e) || isPriorWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
   const activeStub = new Map<string, string>();
   let rechecks = 0;
@@ -72,7 +73,8 @@ function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<strin
     if (e.carry_kind === 'recheck') { rechecks++; return; }
     if (e.carry_kind || e.carried_from) return;
     if (isPriorWithLoop(e)) {
-      const key = `prior:${rid ?? PRIOR_HISTORY_RUN}`;
+      const chan = isLabOriginatedRecord(e) ? 'lab' : 'stable';
+      const key = `prior:${chan}:${rid ?? PRIOR_HISTORY_RUN}`;
       const existing = reviewed.get(key);
       if (!existing || supersedesLoop(e.review_loop, existing.review_loop)) reviewed.set(key, e);
       return;
@@ -178,10 +180,10 @@ function retirePriorAgainst(
   return { rounds, full, coveredRuns: remainingRuns, retired: retiredR };
 }
 
-export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTotals {
+export function otherPrPriorRounds(body: string, excludeRun?: string, env: NodeJS.ProcessEnv = process.env): PrPriorTotals {
   const out: PrPriorTotals = { rounds: 0, full: 0, byHead: new Map(), presentRuns: new Set(), priorMarkRounds: 0, priorMarkFull: 0, priorMarkCoveredRuns: [] };
   if (!body) return out;
-  const { reviewed } = reviewedEntries(body);
+  const { reviewed } = reviewedEntries(body, env);
   const nonPriors: ReceiptRun[] = [];
   const priors: ReceiptRun[] = [];
   for (const e of reviewed.values()) {
@@ -212,7 +214,7 @@ export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTo
   return out;
 }
 
-export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string; coveredRuns?: readonly string[] }): ReceiptRun => {
+export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string; coveredRuns?: readonly string[]; env?: NodeJS.ProcessEnv }): ReceiptRun => {
   const rounds = Math.max(0, Math.floor(o.rounds));
   const full = Math.min(rounds, Math.max(0, Math.floor(o.full ?? rounds)));
   const scoped = Math.max(0, rounds - full);
@@ -223,13 +225,15 @@ export const priorMarker = (o: { head: string; rounds: number; full?: number; ru
     mark: 'prior',
     review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds, ...(scoped ? { scoped } : {}) },
     ...(coveredRuns.length ? { covered_runs: coveredRuns } : {}),
+    ...stampToolProvenance(o.env ?? process.env),
   };
 };
 
-export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN): string {
+export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN, env: NodeJS.ProcessEnv = process.env): string {
   if (!RUNS_RE.test(body)) return body;
   const existing = receiptRuns(body);
-  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run)));
+  const callerLab = isLabSession(env);
+  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run) && isLabOriginatedRecord(r) === callerLab));
   if (runs.length === existing.length) return body;
   if (!runs.length) return body.replace(RUNS_RE, '');
   const kept = keptRuns(runs);
@@ -240,11 +244,13 @@ export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN):
 export function retirePriorMarkInBody(
   body: string,
   landing: { run?: string; head: string; rounds: number; full?: number },
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
   if (!body || landing.rounds <= 0) return body;
-  const prior = receiptRuns(body).find(r => isPriorWithLoop(r));
+  const callerLab = isLabSession(env);
+  const prior = receiptRuns(body).find(r => isPriorWithLoop(r) && isLabOriginatedRecord(r) === callerLab);
   if (!prior) return body;
-  const { reviewed } = reviewedEntries(body);
+  const { reviewed } = reviewedEntries(body, env);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e) && !(landing.run && sameRun(e.run, landing.run)));
   const full = Math.min(landing.rounds, Math.max(0, landing.full ?? landing.rounds));
   const scoped = Math.max(0, landing.rounds - full);
@@ -255,7 +261,7 @@ export function retirePriorMarkInBody(
   };
   const eff = retirePriorAgainst(prior, [...nonPriors, synthetic]);
   if (eff.retired === 0) return body;
-  if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN);
+  if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN, env);
   const nextCoveredRuns = landing.run ? eff.coveredRuns.filter(c => !sameRun(c, landing.run)) : eff.coveredRuns;
   return placeRunEntry(body, priorMarker({
     head: prior.head,
@@ -263,6 +269,7 @@ export function retirePriorMarkInBody(
     rounds: eff.rounds,
     full: eff.full,
     coveredRuns: nextCoveredRuns,
+    env,
   }));
 }
 
@@ -274,8 +281,8 @@ export function retirePriorMarkInBody(
  * (run, head), so an existing receipt never erases a newer stub at a different head and a run id
  * reused at a different head never hides earlier rounds.
  */
-export function prReviewHistory(body: string): PrReviewHistory {
-  const { all, reviewed, rechecks } = reviewedEntries(body);
+export function prReviewHistory(body: string, env: NodeJS.ProcessEnv = process.env): PrReviewHistory {
+  const { all, reviewed, rechecks } = reviewedEntries(body, env);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
   const activeAll = all.filter(e => !(isPriorWithLoop(e) && retirePriorAgainst(e, nonPriors).rounds <= 0));
   const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(activeAll.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
@@ -311,14 +318,16 @@ export function prExternalPriorRounds(
     passedInRun?: number;
     localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
     isAncestor?: (ancestor: string, descendant: string) => boolean;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; selfStubDeducted?: boolean } {
-  const raw = prReviewHistory(body);
+  const env = opts.env ?? process.env;
+  const raw = prReviewHistory(body, env);
   if (raw.rounds <= 0 && raw.full <= 0) {
     return { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0 };
   }
   const passedInRun = Number.isFinite(opts.passedInRun) ? Math.max(0, Math.floor(opts.passedInRun!)) : 0;
-  const { reviewed } = reviewedEntries(body);
+  const { reviewed } = reviewedEntries(body, env);
   const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
   const localRecords = opts.localRecords ?? [];
   const pool = localRecords.map(rec => ({
@@ -346,7 +355,7 @@ export function prExternalPriorRounds(
     : null;
   const soleStubHead = typeof soleStartedStub?.head === 'string' ? soleStartedStub.head.toLowerCase() : '';
   const soleStubAbandoned = soleStartedStub
-    ? receiptRuns(body).some(r => r.mark === 'abandoned' && sameRun(r.run, soleStartedStub.run))
+    ? receiptRuns(body).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'abandoned' && sameRun(r.run, soleStartedStub.run))
     : false;
   const isSoleSelfStubMatch = Boolean(
     soleStartedStub
@@ -478,9 +487,10 @@ export function prExternalPriorRounds(
  * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
+  const entryLab = isLabOriginatedRecord(entry);
   const runs = receiptRuns(body).filter(r =>
-    !(entry.status && r.status && sameRun(r.run, entry.run))
-    && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN))
+    !(entry.status && r.status && sameRun(r.run, entry.run) && isLabOriginatedRecord(r) === entryLab)
+    && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN) && isLabOriginatedRecord(r) === entryLab)
   );
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
@@ -497,8 +507,8 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
 }
 
 /** A started (or voided) stub for a /ship run that has not written its receipt yet. */
-export const runStub = (o: { head: string; run: string; status: 'started' | 'voided'; loop: NonNullable<ShipReceipt['review_loop']> }): ReceiptRun =>
-  ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop });
+export const runStub = (o: { head: string; run: string; status: 'started' | 'voided'; loop: NonNullable<ShipReceipt['review_loop']>; env?: NodeJS.ProcessEnv }): ReceiptRun =>
+  ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop, ...stampToolProvenance(o.env ?? process.env) });
 
 /**
  * A stop record: the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
@@ -506,7 +516,7 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
  * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
  * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; reason?: string; explicit_human_stop?: true; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; reason?: string; explicit_human_stop?: true; review_loop?: ShipReceipt['review_loop']; env?: NodeJS.ProcessEnv }): ReceiptRun => ({
   head: o.head,
   run: o.run,
   mark: 'stop',
@@ -515,9 +525,10 @@ export const stopMarker = (o: { head: string; tree: string; run: string; at?: st
   ...(o.reason ? { reason: o.reason } : {}),
   ...(o.explicit_human_stop ? { explicit_human_stop: true as const } : {}),
   ...(o.review_loop ? { review_loop: o.review_loop } : {}),
+  ...stampToolProvenance(o.env ?? process.env),
 });
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
-export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
+export const abandonMarker = (o: { head: string; run: string; by: string; reason: string; env?: NodeJS.ProcessEnv }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason, ...stampToolProvenance(o.env ?? process.env) });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */
 export const receiptedRun = (body: string, run: string) => entries(body).filter(e => sameRun(e.run, run) && !e.mark && !e.status).at(-1);
 
@@ -562,7 +573,8 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
     && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs);
   const deduped = new Map<string, Record<string, any>>();
   for (const [i, r] of rows.filter(inRun).entries()) {
-    const key = r.commit_full || r.commit ? stopRowKey(r) : `#${i}`;
+    const chan = isLabOriginatedRecord(r) ? 'lab' : 'stable';
+    const key = r.commit_full || r.commit ? `${chan}:${stopRowKey(r)}` : `#${i}`;
     if (deduped.has(key)) deduped.delete(key);
     deduped.set(key, r);
   }

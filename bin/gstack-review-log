@@ -285,7 +285,28 @@ case "${OSTYPE:-$(uname -s)}" in
     ;;
 esac
 export GSTACK_REVIEW_LOG="$GSTACK_REVIEW_DIR/$BRANCH-reviews.jsonl"
-export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh"
+fi
+_BUDGET_LAB=0
+if command -v gstack_lab_active >/dev/null 2>&1; then
+  gstack_lab_active && _BUDGET_LAB=1 || _BUDGET_LAB=0
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _BUDGET_LAB=1 ;; esac
+  if [ "$_BUDGET_LAB" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    _BUDGET_LAB=1
+  else
+    _b_trim="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_b_trim# }" != "$_b_trim" ]; do _b_trim="${_b_trim# }"; done
+    while [ "${_b_trim% }" != "$_b_trim" ]; do _b_trim="${_b_trim% }"; done
+    case "$(printf '%s' "$_b_trim" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) _BUDGET_LAB=0 ;; *) _BUDGET_LAB=1 ;; esac
+  fi
+fi
+if [ "$_BUDGET_LAB" -eq 1 ]; then
+  export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.lab.json"
+else
+  export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+fi
 
 # Fast skip-record path (bypass gstack-wtree temp-index fingerprinting so
 # time-budgeted exits append an honest incomplete receipt in <20ms).
@@ -293,7 +314,42 @@ if [ "$MODE" = skip-record ]; then
   SKIP_COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "")
   SKIP_COMMIT_FULL=$(git rev-parse HEAD 2>/dev/null || echo "")
   SKIP_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"}"
+  # Trim leading/trailing whitespace and reject any CR/LF before matching so multi-line
+  # env vars can never bypass validation or inject extra JSONL lines, matching lib/lab-provenance.ts.
+  _skip_trim() {
+    local v="$1"
+    case "$v" in *$'\n'*|*$'\r'*) return 1 ;; esac
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s' "$v"
+  }
+  _skip_valid_sha() {
+    local cand
+    for cand in "$@"; do
+      cand="$(_skip_trim "$cand" || true)"
+      if [ -n "$cand" ] && [ "${#cand}" -eq 40 ] && printf '%s\n' "$cand" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        printf '%s' "$cand" | tr '[:upper:]' '[:lower:]'
+        return 0
+      fi
+    done
+    return 1
+  }
+  SKIP_PROV=""
+  if [ "$_BUDGET_LAB" -eq 1 ]; then
+    _SKIP_LAB_NAME="invalid"
+    if command -v gstack_lab_name >/dev/null 2>&1; then
+      _SKIP_LAB_NAME="$(gstack_lab_name)"
+    fi
+    SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"$_SKIP_LAB_NAME\""
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_LAB_HEAD:-}" "${GSTACK_TOOL_SHA:-}" || true)"
+    [ -n "$_SKIP_SHA" ] && SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$_SKIP_SHA\""
+  else
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_TOOL_SHA:-}" || true)"
+    if [ -n "$_SKIP_SHA" ]; then
+      SKIP_PROV=",\"tool_channel\":\"stable\",\"tool_sha\":\"$_SKIP_SHA\""
+    fi
+  fi
+  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"$SKIP_PROV}"
   if ! printf '%s\n' "$SKIP_ROW" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"; then
     echo "gstack-review-log: failed to append skip record to $GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" >&2
     exit 1
@@ -394,14 +450,17 @@ fi
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
 STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-const { bindReview } = await import(process.env.GSTACK_REVIEW_LIB);
+const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
+let bound;
 try {
-  console.log(JSON.stringify(bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined)));
+  bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);
+  console.log(JSON.stringify(bound));
 } catch (e) { console.error(e.message); process.exit(1); }
-if (process.env.GSTACK_REVIEW_TOKEN) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd()); } catch {}
+const crossChan = isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env);
+if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd(), process.env); } catch {}
 ") || exit 1
 
 echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
@@ -409,8 +468,11 @@ echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
 # A finished pass settles the budget reservation its start consumed (its
 # completion receipt) and every other dispatch reservation started in the same
 # step; stdout stays unchanged and a failure never undoes the row.
+# Never settle when a cross-channel token was refused (still intact on disk for the opposite channel).
 if [ -n "$TOKEN" ] && [ -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
   GSTACK_REVIEW_TOKEN="$TOKEN" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
+    if (isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env)) process.exit(0);
     const { settleReviewFinish } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
     try { const id = settleReviewFinish(process.env.GSTACK_SHIP_BUDGET_MARKER, process.env.GSTACK_REVIEW_TOKEN); if (id) console.error("review-log: settled budget reservations " + id); }
     catch (e) { console.error("review-log: budget reservation not settled: " + e.message); }
@@ -418,8 +480,10 @@ if [ -n "$TOKEN" ] && [ -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
 fi
 
 # gbrain-sync: enqueue for cross-machine sync (no-op if sync is off). Plan B1:
-# an unattended session never enqueues, whatever the inherited sync mode.
-if [ "$("$SCRIPT_DIR/gstack-session-kind" 2>/dev/null || echo interactive)" = "unattended" ]; then
+# an unattended or lab session never enqueues, whatever the inherited sync mode.
+if [ "$_BUDGET_LAB" -eq 1 ]; then
+  :
+elif [ "$("$SCRIPT_DIR/gstack-session-kind" 2>/dev/null || echo interactive)" = "unattended" ]; then
   echo "review-log: sync skipped (unattended session)" >&2
 else
   "$SCRIPT_DIR/gstack-brain-enqueue" "projects/$SLUG/$BRANCH-reviews.jsonl" 2>/dev/null &
