@@ -1,0 +1,1 @@
+- Retried review attempts that were previously refused with no recorded findings no longer cause `/gstack-ship` to reject a clean final review pass with `REVIEW_TREE_MISMATCH`, while unreplaced refusals, accepted tree mismatches, and malformed records still fail closed.

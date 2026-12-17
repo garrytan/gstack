@@ -351,16 +351,39 @@ export function evaluateReviewRun(input: RunInput) {
       if (voidedDirs.has(dirName)) continue;
       const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
       if (!n) continue;
-      const matching = passes.filter(r => r.pass === Number(n));
+      const passNum = Number(n);
+      const matching = passes.filter(r => r.pass === passNum);
       if (matching.length !== 1) return { refusal: ambiguous };
       const rowTree = matching[0]!.review_binding?.start_wtree;
-      for (const e of readLedger(file)) {
-        if (e.event !== 'rendered' && e.event !== 'output') continue;
-        const eventTree = parseTreeSha(e.tree);
-        const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
+      const events = readLedger(file);
+      const treeMatchesRow = (treeVal: unknown): boolean => {
+        const eventTree = parseTreeSha(treeVal);
+        return typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
           eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
         );
-        if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
+      };
+      for (let i = 0; i < events.length; i++) {
+        const e = events[i]!;
+        if (e.event !== 'rendered' && e.event !== 'output') continue;
+        if (e.event === 'output' && e.review === false && Array.isArray(e.ids) && e.ids.length === 0) {
+          if (passNum < latest) continue;
+          const replacedLater = typeof e.reader === 'string' && e.reader.trim().length > 0 && events.slice(i + 1).some(later =>
+            later.event === 'output'
+            && later.reader === e.reader
+            && later.review !== false
+            && later.tree_ok !== false
+            && typeof later.unavailable !== 'string'
+            && typeof later.incomplete_input !== 'string'
+            && later.blocked_kind !== 'returned_refusal'
+            && typeof later.tree === 'string'
+            && later.reported_tree === later.tree
+            && treeMatchesRow(later.tree)
+          );
+          if (replacedLater) continue;
+          return { refusal: (!treeMatchesRow(e.tree) || e.reported_tree !== e.tree || e.tree_ok === false) ? mismatch : incomplete };
+        }
+        const treeOk = treeMatchesRow(e.tree);
+        if (!treeOk || (e.event === 'output' && (e.reported_tree !== e.tree || e.tree_ok === false))) return { refusal: mismatch };
       }
     }
   }
