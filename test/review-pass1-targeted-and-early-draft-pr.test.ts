@@ -309,8 +309,8 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
     expect(replay.justification).toMatch(/no-loss|re-score/);
   }, 180_000);
 
-  // Value: protects=ship/sections/review-army.md, adversarial.md, handoff.md, and docs/review-policy.md align on Pass-1/pass targeted dispatch, --targeted-ran forwarding, and Pass-1-only targeted.json cleanup so Pass 2 skips never clobber Pass 1's record; fails_when=Pass 2 entry deletes .gstack/tmp/targeted.json or prose diverges from lib/review-pass.ts; seam=ship/sections/{review-army,adversarial,handoff}.md + docs/review-policy.md
-  test.skipIf(!POSIX)('ship sections and review-policy align on specialists-stage targeted ordering and preserve targeted.json on Pass 2', () => {
+  // Value: protects=ship/sections/review-army.md, adversarial.md, handoff.md, and docs/review-policy.md key .gstack/tmp/targeted.json retention strictly on SKIP: targeted (never on unexported PASS shell vars), retain a runnable Step 9 targeted command, and separate NEXT: targeted (pass without --voices) from NEXT: voices (pass --voices); fails_when=stale targeted.json survives TARGETED: classes=none, PASS shell vars reappear, or NEXT: targeted is routed through pass --voices; seam=ship/sections/{review-army,adversarial,handoff}.md + docs/review-policy.md
+  test.skipIf(!POSIX)('ship sections and review-policy align on plan-keyed targeted.json cleanup and separate NEXT: targeted from pass --voices', () => {
     const reviewArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
     const reviewArmyFlat = reviewArmy.replace(/\s+/g, ' ');
     const adversarial = fs.readFileSync(path.join(ROOT, 'ship/sections/adversarial.md'), 'utf8').replace(/\s+/g, ' ');
@@ -318,26 +318,64 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
     const reviewPolicy = fs.readFileSync(path.join(ROOT, 'docs/review-policy.md'), 'utf8').replace(/\s+/g, ' ');
 
     expect(reviewArmyFlat).toContain('DISPATCH: targeted');
+    expect(reviewArmyFlat).toContain('gstack-review-dispatch pass --base <base> --out <dir> --pass <id>');
+    expect(reviewArmyFlat).toContain('render --role targeted --classes <TARGETED classes>');
     expect(reviewArmyFlat).toContain('verify --targeted-out .gstack/tmp/targeted.json');
     expect(reviewArmyFlat).toContain('--targeted-ran <targeted_patch_id>');
-    expect(adversarial).toContain("`specialists` stage");
-    expect(adversarial).toContain('`NEXT: targeted` or `NEXT: voices`');
+    expect(reviewArmyFlat).toContain('SKIP: targeted (already read this product patch)');
+    expect(reviewArmyFlat).toContain('TARGETED: classes=none');
+    expect(reviewArmyFlat).not.toContain('PASS:-1');
+
+    expect(adversarial).toContain('`specialists` stage');
+    expect(adversarial).toContain('`gstack-review-dispatch pass` without `--voices`');
+    expect(adversarial).toContain('pass --voices');
     expect(adversarial).toContain('verify --targeted-out .gstack/tmp/targeted.json');
     expect(handoff).toContain('Pass 1 or Step 11 saved `.gstack/tmp/targeted.json`');
-    expect(reviewPolicy).toContain("`specialists` stage");
+    expect(reviewPolicy).toContain('`specialists` stage');
 
-    // Execute the exact Step 9 entry snippet in a temp git repo: PASS=1 clears stale targeted.json, PASS=2 preserves it.
+    // Step 9 entry snippet unconditionally removes stale .gstack/tmp/targeted.json (no PASS shell var dependency).
     const entryCmd = /Every entry also runs\n`([^`]+)`/.exec(reviewArmy)?.[1];
     expect(entryCmd).toBeTruthy();
-    expect(entryCmd).toContain('[ "${PASS:-1}" -eq 1 ] && rm .gstack/tmp/targeted.json 2>/dev/null || true');
+    expect(entryCmd).toContain('rm .gstack/tmp/targeted.json 2>/dev/null || true');
+    expect(entryCmd).not.toContain('PASS');
     const { dir, env } = repo();
     cleanups.push(dir);
     const tFile = path.join(dir, '.gstack/tmp/targeted.json');
     fs.mkdirSync(path.dirname(tFile), { recursive: true });
     fs.writeFileSync(tFile, '{"status":"done"}\n');
-    sh(dir, { ...env, PASS: '2' }, entryCmd!);
-    expect(fs.existsSync(tFile)).toBe(true);
-    sh(dir, { ...env, PASS: '1' }, entryCmd!);
+    sh(dir, env, entryCmd!);
     expect(fs.existsSync(tFile)).toBe(false);
   });
+
+  // Value: protects=bin/gstack-review-dispatch pass refuses --voices when the plan returns NEXT: targeted so an un-runnable { next: 'targeted', voices_only: true } manifest is never written (which fails isGenuineTargetedManifest at round cap and leaks adversarial-review start tokens); fails_when=pass --voices accepts NEXT: targeted and writes pass-manifest.json; seam=bin/gstack-review-dispatch pass
+  test.skipIf(!POSIX)('gstack-review-dispatch pass refuses --voices on NEXT: targeted and writes no manifest', () => {
+    const { dir, env } = repo();
+    cleanups.push(dir);
+    sh(dir, env, "printf 'export const spendCapUsd = 100;\n' > src/billing.ts && git add -A && git commit -qm money");
+    const h1 = sh(dir, env, 'git rev-parse HEAD').trim();
+    const plan1 = spawnSync(path.join(BIN, 'gstack-review-plan'), ['--base', 'main', '--gate-tagged', '0', '--json'], { cwd: dir, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(plan1.status, plan1.stderr).toBe(0);
+    const ran = JSON.parse(plan1.stdout).targeted.targeted_patch_id as string;
+    sh(dir, env, "mkdir -p changelog.d && echo '- Each PR eval run now costs about $4.20.' > changelog.d/cost.md && git add -A && git commit -qm claim");
+    const outRefused = path.join(dir, '.state/run/targ-voices-refused');
+    const refused = bin(dir, env, [
+      'pass', '--base', 'main', '--out', outRefused, '--pass', 'p2-tv', '--voices',
+      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h1, '--targeted-ran', ran,
+    ]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain('NEXT: targeted cannot run with --voices');
+    expect(fs.existsSync(path.join(outRefused, 'pass-manifest.json'))).toBe(false);
+
+    // Without --voices, the same NEXT: targeted plan builds a valid non-voices_only targeted manifest in stage: 'voices'.
+    const outOk = path.join(dir, '.state/run/targ-ok');
+    const ok = bin(dir, env, [
+      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t',
+      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--range-base', h1, '--targeted-ran', ran,
+    ]);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    const mf = JSON.parse(fs.readFileSync(path.join(outOk, 'pass-manifest.json'), 'utf8')) as Manifest;
+    expect(mf.next).toBe('targeted');
+    expect(Boolean(mf.voices_only)).toBe(false);
+    expect(mf.readers.map(r => [r.role, r.stage])).toEqual([['targeted', 'voices']]);
+  }, 120_000);
 });

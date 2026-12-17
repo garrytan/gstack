@@ -1,4 +1,4 @@
 {
-  "bytes": 816,
-  "why": "Promote targeted security reader into Pass 1 specialists stage, forward Step 9.4 --targeted-ran, and preserve .gstack/tmp/targeted.json across Pass 2 skips"
+  "bytes": 1534,
+  "why": "Promote targeted security reader into Pass 1 specialists stage, forward Step 9.4 --targeted-ran, separate NEXT: targeted from pass --voices, and key .gstack/tmp/targeted.json retention on plan output"
 }
