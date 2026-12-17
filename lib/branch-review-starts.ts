@@ -16,7 +16,8 @@ import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isPermanentConvergenceStop, isPermanentReceiptStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -130,7 +131,7 @@ export function withPriorPlanArgs(planArgs: readonly string[], priorRounds: numb
   return out;
 }
 
-export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true }>(
+export function readLedgerFileJson<T extends { v: 1; branch: string; slug: string; updated_at: string; rounds: unknown[]; stops: unknown[]; voice_slots?: unknown[]; external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean }>(
   file: string,
   branch: string,
   slug: string,
@@ -154,6 +155,7 @@ export function readLedgerFileJson<T extends { v: 1; branch: string; slug: strin
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
     ...(typeof parsed.external_prior_full === 'number' && parsed.external_prior_full > 0 ? { external_prior_full: parsed.external_prior_full } : {}),
     ...(parsed.external_prior_stop_locked === true ? { external_prior_stop_locked: true } : {}),
+    ...(typeof parsed.external_prior_hard_stop_locked === 'boolean' ? { external_prior_hard_stop_locked: parsed.external_prior_hard_stop_locked } : {}),
   } as unknown as T;
 }
 
@@ -201,7 +203,8 @@ function resolveRowFindingsIfDerived(
 ): { row: Record<string, any>; failed: boolean } {
   const needs = row.status_source === 'derived'
     || (row.findings_file !== undefined && row.findings_file !== null)
-    || (row.findings_sha256 !== undefined && row.findings_sha256 !== null);
+    || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)
+    || typeof row.findings === 'number';
   if (!needs || !findingsCtx) return { row, failed: false };
   const res = resolveAuthoritativeRowFindings(row, findingsCtx.stateRoot, findingsCtx.cwd);
   if (!res.ok) return { row, failed: true };
@@ -304,14 +307,27 @@ export function readShipReviewRows(
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
-  const deduped = new Map<string, Record<string, any>>();
+  const deduped = new Map<string, { idx: number; row: Record<string, any> }>();
   const coveringReviews = new Map<string, CoveringReviewEntry>();
+  const shipReviewCommits = new Set<string>();
+  const shipReviewTrees = new Set<string>();
+  const hasDispatched = Boolean((opts.dispatchedCommits && opts.dispatchedCommits.size > 0) || (opts.dispatchedTrees && opts.dispatchedTrees.size > 0));
+  const legacyReviewCandidates: Array<{ idx: number; row: Record<string, any>; key: string; commit: string; commitTree: string; tree: string; startWtree: string; endWtree: string; rowPass?: number; incompleteOrStopped: boolean; movedCommit: boolean }> = [];
   const voiceRows: ParsedVoiceRow[] = [];
-  for (const line of text.split('\n')) {
+  const rawLines = text.split('\n');
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    const line = rawLines[lineIdx]!;
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship') continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.event === 'start') continue;
+    const isShipVia = r.via === 'ship';
+    const rawStatus0 = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
+    const hasBindingObj = Boolean(r.review_binding && typeof r.review_binding === 'object' && !Array.isArray(r.review_binding));
+    const isLegacyNullVia = !isShipVia && r.skill === 'review' && r.completed !== false
+      && (r.via === null || (r.via === undefined && (!hasBindingObj || typeof r.findings === 'number')))
+      && (r.completed === true || (typeof r.findings === 'number' && Number.isInteger(r.findings) && r.findings >= 0) || ['clean', 'passed', 'issues_found'].includes(rawStatus0));
+    if (!isShipVia && !isLegacyNullVia) continue;
     const commit = rowCommitKey(r);
     if (!commit) continue;
     const commitTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : '';
@@ -324,14 +340,24 @@ export function readShipReviewRows(
     if (r.skill === 'review') {
       const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
-      const rawStatus = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
-      const incompleteOrStopped = rawStatus === 'stopped' || r.completed === false;
-      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus, (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      const incompleteOrStopped = rawStatus0 === 'stopped' || r.completed === false;
+      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      if (!isShipVia) {
+        const matchesDispatched = Boolean(opts.dispatchedCommits?.has(commit) || opts.dispatchedCommits?.has(commit.slice(0, 7)) || (!!tree && opts.dispatchedTrees?.has(tree)) || (!!startWtree && opts.dispatchedTrees?.has(startWtree)));
+        if (matchesDispatched || r.via === null || (!hasDispatched && typeof r.findings === 'number' && r.findings > 0)) {
+          legacyReviewCandidates.push({ idx: lineIdx, row: r, key, commit, commitTree, tree, startWtree, endWtree, rowPass, incompleteOrStopped, movedCommit });
+        }
+        continue;
+      }
+      shipReviewCommits.add(commit);
+      shipReviewCommits.add(commit.slice(0, 7));
+      if (commitTree || tree) shipReviewTrees.add(commitTree || tree);
+      if (startWtree) shipReviewTrees.add(startWtree);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);
       }
-      deduped.set(key, r);
+      deduped.set(key, { idx: lineIdx, row: r });
       if (!incompleteOrStopped && !movedCommit) {
         coveringReviews.set(key, { key, commit, commitShort: commit.slice(0, 7), tree: commitTree || tree, startWtree, endWtree, pass: rowPass, movedCommit });
       }
@@ -350,6 +376,14 @@ export function readShipReviewRows(
       });
     }
   }
+  for (const cand of legacyReviewCandidates) {
+    if (shipReviewCommits.has(cand.commit) || shipReviewCommits.has(cand.commit.slice(0, 7)) || (cand.tree && shipReviewTrees.has(cand.tree)) || (cand.startWtree && shipReviewTrees.has(cand.startWtree))) continue;
+    if (deduped.has(cand.key)) { deduped.delete(cand.key); coveringReviews.delete(cand.key); }
+    deduped.set(cand.key, { idx: cand.idx, row: cand.row });
+    if (!cand.incompleteOrStopped && !cand.movedCommit) {
+      coveringReviews.set(cand.key, { key: cand.key, commit: cand.commit, commitShort: cand.commit.slice(0, 7), tree: cand.commitTree || cand.tree, startWtree: cand.startWtree, endWtree: cand.endWtree, pass: cand.rowPass, movedCommit: cand.movedCommit });
+    }
+  }
   // Sibling Step 11 voice rows on a commit/tree/pass already covered by skill=review merge their real open blockers
   // into that round instead of adding a synthetic second round; standalone executed Step 11 rounds count once per commit/tree.
   const coveringList = [...coveringReviews.values()];
@@ -362,7 +396,7 @@ export function readShipReviewRows(
       : undefined)
       ?? coveringList.findLast(c => reviewCoversVoice(c, v));
     if (cov) {
-      const rawCov = deduped.get(cov.key);
+      const rawCov = deduped.get(cov.key)?.row;
       const covEff = rawCov ? resolveRowFindingsIfDerived(rawCov, findingsCtx).row : undefined;
       const closedInReview = new Set<string>();
       for (const f of Array.isArray(covEff?.findings) ? covEff.findings : []) {
@@ -395,7 +429,7 @@ export function readShipReviewRows(
     voiceGroups.set(gKey, list);
   }
   const out: Record<string, any>[] = [];
-  for (const [key, revRow] of deduped.entries()) {
+  for (const [key, { row: revRow }] of [...deduped.entries()].sort((a, b) => a[1].idx - b[1].idx)) {
     const extra = mergedVoiceBlockers.get(key);
     const hasAnon = mergedVoiceAnonBlocking.has(key);
     out.push(extra?.size || hasAnon
@@ -641,8 +675,8 @@ export function isSupersededCapRefusal(
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
   if (isPermanentConvergenceStop(stop)) return false;
-  const isReversible = isTransientOrReversibleStop(stop);
-  if (!isReversible && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
+  const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
+  if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
   if (state.rounds < state.cap) return true;
   const stopMs = Date.parse(stop.at);
@@ -650,7 +684,7 @@ export function isSupersededCapRefusal(
   return state.records.some(r => {
     if (r.source !== 'dispatch' || r.voices_only) return false;
     if (r.head !== rev.head || r.tree !== rev.tree) return false;
-    const mustBeCompleted = Boolean(r.read_only) || isReversible;
+    const mustBeCompleted = Boolean(r.read_only) || isReversibleOrAttempt;
     if (mustBeCompleted && (!r.completed_at || (r.status !== 'clean' && r.status !== 'issues_found'))) return false;
     const startMs = Date.parse(mustBeCompleted ? (r.completed_at ?? r.started_at) : r.started_at);
     return Number.isFinite(startMs) && startMs > stopMs;
@@ -780,10 +814,10 @@ export function matchesOriginalInterruptedManifest(
   rounds: number,
   cap: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
-  opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean } = {},
+  opts: { admittedVoiceOut?: string; convergenceAllowed?: boolean; admittedInProgress?: boolean } = {},
 ): boolean {
   const admittedVoice = Boolean(meta.voices_only && opts.admittedVoiceOut && meta.out && matchesAdmittedOut(meta.out, opts.admittedVoiceOut));
-  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && (admittedVoice ? rounds > cap : rounds >= cap))) return false;
+  if (unconsumedStarts.length === 0 || (!opts.convergenceAllowed && ((admittedVoice || opts.admittedInProgress) ? rounds > cap : rounds >= cap))) return false;
   if (!meta.out || canonicalPath(meta.out) !== canonicalPath(path.dirname(manifestPath))) return false;
   if (!meta.diff_base) return false;
   const commitOk = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${meta.diff_base}^{commit}`], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
@@ -949,6 +983,7 @@ export interface DiscoveredHostedPrHistory {
   prNumber: number | null;
   prBody?: string;
   hasStopLock: boolean;
+  hasHardStopLock?: boolean;
   hostedError?: string;
 }
 
@@ -959,7 +994,8 @@ export function discoverOpenPrHistory(
   opts: {
     activeRun?: string;
     passedInRun?: number;
-    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+    localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped' }[];
+    localStops?: readonly LocalStopMatchLike[];
   } = {},
 ): DiscoveredHostedPrHistory | null {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
@@ -1064,7 +1100,8 @@ export function discoverOpenPrHistory(
   }
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody);
-  const hasStopLock = runs.some(isPermanentReceiptStop);
+  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
+  const hasHardStopLock = runs.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   const isAnc = (a: string, d: string): boolean => {
     const al = a.toLowerCase(), dl = d.toLowerCase();
     if (al === dl) return true;
@@ -1083,6 +1120,7 @@ export function discoverOpenPrHistory(
     prNumber: primaryPrNum,
     prBody: combinedBody || undefined,
     hasStopLock,
+    hasHardStopLock,
   };
 }
 
