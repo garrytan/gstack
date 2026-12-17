@@ -3574,11 +3574,18 @@ EOF`);
     expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 4, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
 
     fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, elapsed_wall_seconds: 3600, review_cost_usd: 5 }] } }));
+    const predWallState = JSON.parse(fs.readFileSync(statePath, "utf8"));
     const derWall = deriveAuthoritativeConvergenceInput(fxP.fx.repoDir, fxP.fx.env, {
-      summary: sumP, ledger: ledP, persistedState: JSON.parse(fs.readFileSync(statePath, "utf8")), priorStopLocked: false, nowMs: nowMs + 7200_000,
+      summary: sumP, ledger: ledP, persistedState: predWallState, priorStopLocked: false, nowMs: nowMs + 7200_000,
     });
     expect(derWall.ok).toBe(true);
-    expect(derWall.input!.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(7100);
+    expect(derWall.input!.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(100);
+    expect(derWall.input!.lineage.current_pr_elapsed_wall_seconds).toBeLessThan(600);
+    const derWallStrict = deriveAuthoritativeConvergenceInput(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_ENFORCE_WALL_CLOCK: "1" }, {
+      summary: sumP, ledger: ledP, persistedState: predWallState, priorStopLocked: false, nowMs: nowMs + 7200_000,
+    });
+    expect(derWallStrict.ok).toBe(true);
+    expect(derWallStrict.input!.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(7100);
     fs.rmSync(statePath, { force: true });
 
     const revStop = {
