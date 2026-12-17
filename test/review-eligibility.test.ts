@@ -86,7 +86,7 @@ function dispatch(f: Fixture, blockers = 0) {
     cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', ...(voices ? ['--voices'] : []),
       '--', ...(voices ? ['--pass', '1', '--last', 'full'] : []), '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
     if (voices) cli('stage', '--manifest', manifest, '--stage', 'voices');
-    for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice', 'targeted'] : ['specialist-batched', 'red-team']).entries()) {
+    for (const [i, role] of (voices ? ['adversarial-native', 'outside-voice', 'targeted'] : ['specialist-batched', 'targeted', 'red-team']).entries()) {
       if (role === 'red-team') cli('stage', '--manifest', manifest, '--stage', role);
       const reader = json(manifest).readers.find((r: any) => r.role === role);
       const mark = (state: string, ...a: string[]) => cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', state, ...a);

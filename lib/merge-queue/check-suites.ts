@@ -1,7 +1,8 @@
+import { EVALS_WORKFLOW_PATH_RE } from '../ci-advisory';
 import type { Check } from './provider';
 
 export const CHECK_SUITES_SELECTION =
-  'checkSuites(first: 50) { totalCount pageInfo { hasNextPage endCursor } nodes { id status conclusion createdAt app { slug } workflowRun { databaseId url runNumber runAttempt createdAt file { path } workflow { id name } } checkRuns(first: 1) { totalCount } } }';
+  'checkSuites(first: 50) { totalCount pageInfo { hasNextPage endCursor } nodes { id status conclusion createdAt app { slug } workflowRun { databaseId url runNumber runAttempt event createdAt file { path } workflow { id name } } checkRuns(first: 1) { totalCount } } }';
 
 export interface CheckSuiteNode {
   id: string;
@@ -14,6 +15,7 @@ export interface CheckSuiteNode {
     url?: string | null;
     runNumber?: number | null;
     runAttempt?: number | null;
+    event?: string | null;
     createdAt?: string | null;
     file?: { path?: string | null } | null;
     workflow?: { id?: string | null; name?: string | null } | null;
@@ -126,7 +128,11 @@ export function evaluateCheckSuites(
   // Direct O(1) detection of unreplaced 0-job failed workflow runs (GST-2252 ciAtHead joblessRuns parity)
   const wfSuites = nodes.filter(s => s.workflowRun && typeof s.workflowRun === 'object');
   const started = (s: CheckSuiteNode) => (s.checkRuns?.totalCount ?? 0) > 0;
-  const replaces = (o: CheckSuiteNode, w: CheckSuiteNode) =>
+  const normEvent = (s: CheckSuiteNode) =>
+    typeof s.workflowRun?.event === 'string' && s.workflowRun.event.trim()
+      ? s.workflowRun.event.trim().toLowerCase()
+      : null;
+  const candidateReplaces = (o: CheckSuiteNode, w: CheckSuiteNode) =>
     o !== w &&
     workflowKey(o) !== '' &&
     workflowKey(o) === workflowKey(w) &&
@@ -137,7 +143,19 @@ export function evaluateCheckSuites(
     const status = s.status.toUpperCase();
     const conclusion = typeof s.conclusion === 'string' ? s.conclusion.toUpperCase() : null;
     if (status !== 'COMPLETED' || (conclusion !== null && PASS_OR_CANCEL.has(conclusion)) || started(s)) continue;
-    if (workflowKey(s) && wfSuites.some(o => replaces(o, s))) continue;
+    if (workflowKey(s)) {
+      const candidates = wfSuites.filter(o => candidateReplaces(o, s));
+      if (candidates.length > 0) {
+        const wEv = normEvent(s);
+        if (candidates.some(o => {
+          const oEv = normEvent(o);
+          return wEv !== null && oEv !== null && !(wEv === 'workflow_dispatch' && oEv === 'pull_request');
+        })) continue;
+        if (candidates.some(o => wEv === null || normEvent(o) === null)) {
+          return { kind: 'fallback', reason: 'jobless_failed_suite_event_unknown' };
+        }
+      }
+    }
     const label = s.workflowRun?.workflow?.name || s.workflowRun?.file?.path || 'workflow';
     const runId = s.workflowRun?.databaseId ?? s.workflowRun?.runNumber ?? '?';
     return { kind: 'failed', name: `${label} (run ${runId}, no jobs)`, link: s.workflowRun?.url || undefined };
@@ -187,8 +205,15 @@ export function evaluateCheckSuites(
       }
       continue;
     }
-    if (conclusion === 'CANCELLED' && runCount > 0 && !suiteHasCancelled) {
-      return { kind: 'fallback', reason: 'cancelled_suite_unseen_in_rollup' };
+    if (conclusion === 'CANCELLED' && runCount > 0) {
+      if (!suiteHasCancelled) return { kind: 'fallback', reason: 'cancelled_suite_unseen_in_rollup' };
+      if (hasWorkflowRun) {
+        const wfPath = s.workflowRun?.file?.path ?? '';
+        const wfEv = normEvent(s);
+        if (!wfPath || wfEv === null || (EVALS_WORKFLOW_PATH_RE.test(wfPath) && wfEv === 'workflow_dispatch')) {
+          return { kind: 'fallback', reason: 'cancelled_evals_dispatch_needs_gate' };
+        }
+      }
     }
     if (!PASS_ONLY.has(conclusion) && conclusion !== 'CANCELLED') {
       return { kind: 'fallback', reason: 'check_suite_unknown_conclusion' };
@@ -206,8 +231,14 @@ const parseCheckTime = (s?: string | null) => (typeof s === 'string' && s ? Date
 function checkProvider(c: Check): string {
   if (typeof c.provider === 'string' && c.provider) return c.provider;
   if (c.state) return c.creator?.login ?? '';
-  const wf = c.checkSuite?.workflowRun?.workflow;
-  if (wf?.id || wf?.name) return `wf:${wf.id ?? wf.name}`;
+  const wfRun = c.checkSuite?.workflowRun;
+  const wf = wfRun?.workflow;
+  if (wf?.id || wf?.name) {
+    const isEvalsDispatch =
+      EVALS_WORKFLOW_PATH_RE.test(wfRun?.file?.path ?? '') &&
+      String(wfRun?.event ?? '').trim().toLowerCase() === 'workflow_dispatch';
+    return `wf:${isEvalsDispatch ? 'evals-dispatch:' : ''}${wf.id ?? wf.name}`;
+  }
   return c.checkSuite?.app?.id ?? c.checkSuite?.app?.slug ?? '';
 }
 type CheckStamp = { pending: boolean; time: number; secondary: number; dbId: number };

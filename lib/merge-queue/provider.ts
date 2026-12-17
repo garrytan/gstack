@@ -132,11 +132,11 @@ export interface Check {
   checkSuite?: {
     id?: string | null;
     app?: { slug?: string | null; id?: string | null } | null;
-    workflowRun?: { workflow?: { id?: string | null; name?: string | null } | null } | null;
+    workflowRun?: { event?: string | null; file?: { path?: string | null } | null; workflow?: { id?: string | null; name?: string | null } | null } | null;
   } | null;
   creator?: { login?: string | null } | null;
 }
-const CHECK_CONTEXT_NODES = `... on CheckRun { id databaseId name status conclusion startedAt completedAt link:detailsUrl isRequired(pullRequestNumber:$pr) checkSuite { id app { slug id } workflowRun { workflow { id name } } } }
+const CHECK_CONTEXT_NODES = `... on CheckRun { id databaseId name status conclusion startedAt completedAt link:detailsUrl isRequired(pullRequestNumber:$pr) checkSuite { id app { slug id } workflowRun { event file { path } workflow { id name } } } }
           ... on StatusContext { id name:context state createdAt updatedAt link:targetUrl isRequired(pullRequestNumber:$pr) creator { login } }`;
 
 export interface Identity {

@@ -378,6 +378,48 @@ dropping real requirements, skipping tests, or shipping stubs.
 
 ---
 
+## 11. Move Fast Where You Can Recover
+
+Before speeding up or slowing down, ask one question: **Can you undo the harm
+to the user, not just revert the code?**
+
+Reverting a commit rolls back code; it does not automatically undo what happened
+to users while that code ran. Treat those two questions separately.
+
+**Move faster when recovery is real.** For bounded, detectable, genuinely
+reversible behavior bugs — a layout glitch, a wrong sort order, a mislabeled
+status, an internal helper tweak behind a clean rollback — ship faster when the
+time saved warrants it. Spot the break quickly, fix it cleanly, and keep moving
+instead of wrapping a five-minute repair in hours of speculative ceremony.
+
+**Prevent irreversible harm before shipping.** Catastrophic data loss, privacy
+exposure, and security harm have no undo button. A fast patch cannot unpublish
+a leaked document, recall an external email or message, un-expose a secret, or
+recover erased history and dropped user data. Put the careful verification
+upfront where user harm cannot be undone.
+
+**Unknown reversibility is not evidence.** Unproven is not reversible. If you
+have not checked whether a migration rolls back cleanly, whether backups
+restore overwritten state, or whether side effects leave the system, you do not
+have a reversible change. Treat unknown reversibility as risky until recovery
+is verified — never as permission to rush.
+
+**Explain consequences in plain English, and keep controls intact.** On every
+decision card or risk tradeoff, say plainly what breaks, who is affected,
+whether user harm can be undone, and what stays lost even after a revert — no
+internal jargon or acronyms. This principle guides judgment at existing
+decision points; it adds no new gate and never waives or skips human decisions
+(Principle 3) or required tests, checks, and reviews (Principle 4).
+
+**Anti-patterns:**
+- Treating "we can revert the PR" as "the user harm is reversible." (A fast patch cannot unpublish a document or recover erased history.)
+- Calling a change reversible without verifying rollback, backups, or external side effects. (Unknown reversibility is not evidence.)
+- Spending hours of speculative ceremony on a bounded, detectable, genuinely reversible behavior bug.
+- Skipping required tests, security checks, or human approvals in the name of speed.
+- Hiding user-facing consequences behind internal jargon or acronyms on a decision card instead of plain English.
+
+---
+
 ## How They Work Together
 
 Boil the Ocean says: **cover the whole requirement with the least code.**
@@ -389,8 +431,9 @@ Make Operations Idempotent says: **design for the run that happens twice.**
 Explain the Number says: **a result you cannot explain is not yet a result.**
 Earn Its Place says: **every part shows it helps, or has a dated plan to.**
 Clear Thinking, Fewer Moving Parts says: **write the thesis plainly first, subtract before adding, and choose the simplest mechanism that covers the requirement.**
+Move Fast Where You Can Recover says: **ship faster on bounded, detectable, reversible changes; prevent irreversible user harm before shipping, and never treat unknown reversibility as reversible.**
 
-Together: search first, then build the complete version of the right thing.
+Together: search first, then build the complete version of the right thing — moving fast where user recovery is real, and verifying upfront where harm cannot be undone.
 The worst outcome is building a complete version of something that already
 exists as a one-liner. The best outcome is building a complete version of
 something nobody has thought of yet — because you searched, understood the

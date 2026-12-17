@@ -1,0 +1,1 @@
+- Document all two-round review cap restoration switches and precedence in `docs/review-policy.md` with regression tests verifying `fix_round=0/2`.
