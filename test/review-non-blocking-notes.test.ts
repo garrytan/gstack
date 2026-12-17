@@ -524,6 +524,21 @@ describe('unified allowlist finding-state and severity classification', () => {
     };
     expect(ruledOn(fx.repo, reopenedRuledRow, [rulingNote])).toEqual([]);
 
+    // 4b. Interactively closed gate + owner-ruled sibling clears CURRENT while contradictory/unattended gates stay UNVERIFIED
+    const mkClaimedStoppedWithGate = (gateFinding: Record<string, unknown>) => ({
+      skill: 'review', via: 'ship', completed: true, converged: false, status: 'issues_found',
+      issues_found: 2, critical: 0, wtree: w, commit_full: head,
+      review_binding: { state: 'incomplete', start_wtree: w, end_wtree: w },
+      findings: [
+        gateFinding,
+        { fingerprint: 'src/app.ts:1:p1', severity: 'high', action: 'open' },
+      ],
+    });
+    expect(reviewFreshness(mkClaimedStoppedWithGate({ fingerprint: 'src/app.ts:2:g', gate: 'RH-1', gate_id: 'G-1', actor: 'interactive', action: 'restored' }), w, ruledP1)?.status).toBe('CURRENT');
+    expect(reviewFreshness(mkClaimedStoppedWithGate({ fingerprint: 'src/app.ts:2:g', gate: 'RH-1', gate_id: 'G-1', actor: 'interactive', action: 'kept', blocking: false }), w, ruledP1)?.status).toBe('CURRENT');
+    expect(reviewFreshness(mkClaimedStoppedWithGate({ fingerprint: 'src/app.ts:2:g', gate: 'RH-1', gate_id: 'G-1', actor: 'interactive', action: 'restored', disposition: 'pending' }), w, ruledP1)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(mkClaimedStoppedWithGate({ fingerprint: 'src/app.ts:2:g', gate: 'RH-1', gate_id: 'G-1', actor: 'unattended', action: 'kept' }), w, ruledP1)?.status).toBe('UNVERIFIED');
+
     // 5. Interactive stampGateFindings forces open on gate:true, blank gate, gate_id-only; validateShipRow honors severity_tier:critical
     const interactiveGates = [
       { fingerprint: 'src/app.ts:1:gt', gate: true, action: 'kept', reason: 'r' },

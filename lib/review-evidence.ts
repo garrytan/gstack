@@ -11,6 +11,7 @@ import {
   isDiffFindingUnresolved,
   isFindingGateDispositionable,
   isFindingRulableByOwner,
+  isInteractiveClosedGate,
   isSafeNonBlockingNote,
   sanitizeFindingDispositionForRead,
 } from './finding-state';
@@ -431,7 +432,8 @@ export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
  */
 export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   !record(f) || (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
-    (unresolvedFinding(f, hasEmptyPrDiff) || !hasValidBlockingFlag(f) || ((f.blocking === true || hasGateField(f)) && !isCleanlyFixedFinding(f))));
+    (unresolvedFinding(f, hasEmptyPrDiff) || !hasValidBlockingFlag(f)
+      || ((f.blocking === true || hasGateField(f)) && !isCleanlyFixedFinding(f) && !isInteractiveClosedGate(f, 'kept_or_restored'))));
 
 /**
  * The row (claimed, or derived with its file's findings shown) with each finding the owner ruled a disclosed note
