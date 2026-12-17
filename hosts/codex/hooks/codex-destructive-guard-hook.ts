@@ -73,9 +73,9 @@ async function main(): Promise<void> {
   const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
   process.env.GSTACK_HOOK_HOST = 'codex';
   if (isDestructiveGuardOff()) return;
+  process.stdin.on('error', () => {});
   const stdin = await readBoundedStdin(MAX_STDIN_BYTES, stdinReadBudgetMs(deadlineMs));
   if (!stdin.ok) {
-    process.stdin.on('error', () => {});
     await emitCodexFailToAsk(stdin.reason, deadlineMs);
     return;
   }

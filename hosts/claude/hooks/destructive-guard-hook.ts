@@ -274,8 +274,8 @@ export function readBoundedStdin(
   }
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
+    const deadline = Date.now() + waitMs;
     let total = 0;
-    let exceeded = false;
     let settled = false;
     const finish = (result: BoundedStdinResult) => {
       if (settled) return;
@@ -289,14 +289,19 @@ export function readBoundedStdin(
       resolve(result);
     };
     const onData = (chunk: Buffer | Uint8Array | string) => {
-      if (settled || exceeded) return;
+      if (settled) return;
+      if (Date.now() >= deadline) {
+        chunks.length = 0;
+        finish({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
+        return;
+      }
       if (typeof chunk === 'string') {
         const byteLen = Buffer.byteLength(chunk, 'utf8');
         if (byteLen === 0) return;
         total += byteLen;
         if (total > limit) {
-          exceeded = true;
           chunks.length = 0;
+          finish({ ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` });
           return;
         }
         chunks.push(Buffer.from(chunk, 'utf8'));
@@ -306,18 +311,14 @@ export function readBoundedStdin(
       if (len === 0) return;
       total += len;
       if (total > limit) {
-        exceeded = true;
         chunks.length = 0;
+        finish({ ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` });
         return;
       }
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     };
     const onEnd = () => {
       if (settled) return;
-      if (exceeded) {
-        finish({ ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` });
-        return;
-      }
       finish({ ok: true, bytes: Buffer.concat(chunks) });
     };
     const onClose = () => {
@@ -326,33 +327,22 @@ export function readBoundedStdin(
         onEnd();
         return;
       }
-      finish(
-        exceeded
-          ? { ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` }
-          : { ok: false, code: 'error', reason: 'could not read hook input' },
-      );
+      finish({ ok: false, code: 'error', reason: 'could not read hook input' });
     };
     const onError = () => {
       if (settled) return;
-      finish(
-        exceeded
-          ? { ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` }
-          : { ok: false, code: 'error', reason: 'could not read hook input' },
-      );
+      finish({ ok: false, code: 'error', reason: 'could not read hook input' });
     };
     const timer = setTimeout(() => {
-      finish(
-        exceeded
-          ? { ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` }
-          : { ok: false, code: 'timeout', reason: 'timed out reading hook input' },
-      );
+      chunks.length = 0;
+      finish({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
     }, waitMs);
     try {
       stream.on('error', onError);
       stream.on('end', onEnd);
       stream.on('close', onClose);
       stream.on('data', onData);
-      readable.resume?.();
+      if (!settled) readable.resume?.();
     } catch {
       finish({ ok: false, code: 'error', reason: 'could not read hook input' });
     }
@@ -378,9 +368,9 @@ async function emitFailToAsk(detail: string, deadlineMs: number): Promise<void> 
 async function main(): Promise<void> {
   const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
   if (isDestructiveGuardOff()) return;
+  process.stdin.on('error', () => {});
   const stdin = await readBoundedStdin(MAX_STDIN_BYTES, stdinReadBudgetMs(deadlineMs));
   if (!stdin.ok) {
-    process.stdin.on('error', () => {});
     await emitFailToAsk(stdin.reason, deadlineMs);
     return;
   }

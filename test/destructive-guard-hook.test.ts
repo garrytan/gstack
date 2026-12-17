@@ -8,7 +8,8 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
 import { SWITCH_DEFAULT } from '../lib/skill-route';
 import {
   ASK_NOTE,
@@ -659,15 +660,13 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
   });
 
   test('readBoundedStdin handles normal EOF, split UTF-8, size cap, timeout, errors, and premature close', async () => {
-    // 1. Multi-chunk EOF including split multi-byte UTF-8, Uint8Array subarray, and string chunk.
+    // 1. Multi-chunk Buffer EOF including split multi-byte UTF-8.
     const normal = new PassThrough();
     const normalPromise = readBoundedStdin(64, 500, normal);
     const euro = Buffer.from('€', 'utf8'); // [0xe2, 0x82, 0xac]
-    const sub = new Uint8Array([99, 65, 66, 99]).subarray(1, 3); // "AB"
     normal.write(euro.subarray(0, 1));
     normal.write(euro.subarray(1));
-    normal.write(sub);
-    normal.end('!');
+    normal.end(Buffer.from('AB!'));
     const normalRes = await normalPromise;
     expect(normalRes.ok).toBe(true);
     if (normalRes.ok) expect(normalRes.bytes.toString('utf8')).toBe('€AB!');
@@ -675,6 +674,29 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     expect(normal.listenerCount('end')).toBe(0);
     expect(normal.listenerCount('close')).toBe(0);
     expect(normal.listenerCount('error')).toBe(0);
+
+    // 1b. UTF-8 string chunks (setEncoding) count UTF-8 bytes, not UTF-16 code units.
+    const strOk = new PassThrough();
+    strOk.setEncoding('utf8');
+    const strOkPromise = readBoundedStdin(4, 500, strOk);
+    strOk.end('€!'); // 3 + 1 = 4 bytes
+    const strOkRes = await strOkPromise;
+    expect(strOkRes.ok).toBe(true);
+    if (strOkRes.ok) expect(strOkRes.bytes.toString('utf8')).toBe('€!');
+
+    const strOver = new PassThrough();
+    strOver.setEncoding('utf8');
+    const strOverPromise = readBoundedStdin(4, 500, strOver);
+    strOver.end('€€'); // length 2, but 6 UTF-8 bytes > 4
+    expect(await strOverPromise).toEqual({ ok: false, code: 'oversize', reason: 'hook input exceeded 4 bytes' });
+
+    // 1c. Raw non-Buffer Uint8Array subarray via objectMode stream.
+    const objStream = new PassThrough({ objectMode: true });
+    const objPromise = readBoundedStdin(16, 500, objStream);
+    objStream.end(new Uint8Array([99, 65, 66, 99]).subarray(1, 3));
+    const objRes = await objPromise;
+    expect(objRes.ok).toBe(true);
+    if (objRes.ok) expect(objRes.bytes.toString('utf8')).toBe('AB');
 
     // 2. Exact cap boundary passes; cap + 1 fails with oversize on EOF and on open stream.
     const exact = new PassThrough();
@@ -737,6 +759,73 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       code: 'error',
       reason: 'could not read hook input',
     });
+
+    const preErrored = new PassThrough();
+    preErrored.on('error', () => {});
+    preErrored.destroy(new Error('pre-existing'));
+    expect(await readBoundedStdin(64, 500, preErrored)).toEqual({
+      ok: false,
+      code: 'error',
+      reason: 'could not read hook input',
+    });
+
+    // 5b. Continuous synchronous Readable settles immediately on oversize and checks deadline before limit.
+    let overReads = 0;
+    const flood = new Readable({
+      read() {
+        overReads++;
+        if (overReads > 20) { this.push(null); return; }
+        this.push(Buffer.alloc(65536, 0x78));
+      },
+    });
+    try {
+      expect(await readBoundedStdin(1024, 200, flood)).toEqual({
+        ok: false,
+        code: 'oversize',
+        reason: 'hook input exceeded 1024 bytes',
+      });
+      expect(overReads).toBeLessThanOrEqual(3);
+      expect(flood.listenerCount('data')).toBe(0);
+    } finally {
+      flood.destroy();
+    }
+
+    let trickleReads = 0;
+    const trickle = new Readable({
+      read() {
+        trickleReads++;
+        if (trickleReads > 2_000_000) { this.push(null); return; }
+        this.push(Buffer.from('a'));
+      },
+    });
+    try {
+      const trickleRes = await readBoundedStdin(100_000_000, 40, trickle);
+      expect(trickleRes).toEqual({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
+      expect(trickle.listenerCount('data')).toBe(0);
+    } finally {
+      trickle.destroy();
+    }
+
+    // 5c. Synchronously settling inside stream.on('data') must not call resume() after pause().
+    let paused = false;
+    let resumedAfterSettle = false;
+    const syncEmitter = Object.assign(new EventEmitter(), {
+      pause() { paused = true; return this; },
+      resume() { if (paused) resumedAfterSettle = true; return this; },
+    });
+    const origOn = syncEmitter.on.bind(syncEmitter);
+    syncEmitter.on = (event: string | symbol, fn: (...args: unknown[]) => void) => {
+      origOn(event, fn);
+      if (event === 'data') syncEmitter.emit('data', Buffer.from('12345'));
+      return syncEmitter;
+    };
+    expect(await readBoundedStdin(4, 200, syncEmitter as unknown as NodeJS.ReadableStream)).toEqual({
+      ok: false,
+      code: 'oversize',
+      reason: 'hook input exceeded 4 bytes',
+    });
+    expect(paused).toBe(true);
+    expect(resumedAfterSettle).toBe(false);
 
     // 6. Deadline budget helper clamps to STDIN_TIMEOUT_MS and leaves post-stdin reserve.
     expect(stdinReadBudgetMs(10_000, 800)).toBe(STDIN_TIMEOUT_MS);
@@ -917,5 +1006,23 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
     expect(run(SHIM, oversized, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
     expect(run(CODEX_SHIM, oversized, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+
+    // Continuous device input (/dev/zero) settles immediately on oversize without starving timers.
+    if (process.platform !== 'win32' && fs.existsSync('/dev/zero')) {
+      for (const [shimPath, wantDecision] of [[SHIM, 'ask'], [CODEX_SHIM, 'deny']] as const) {
+        const t0 = performance.now();
+        const r = spawnSync('bash', ['-c', 'bash "$1" </dev/zero', '_', shimPath], {
+          env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+          encoding: 'utf8',
+          timeout: 5_000,
+        });
+        expect(r.error).toBeUndefined();
+        expect(r.status).toBe(0);
+        // gstack-timing-ok: continuous /dev/zero stream must settle promptly instead of starving setTimeout
+        expect(performance.now() - t0).toBeLessThan(3_000);
+        expect(decision((r.stdout ?? '').trim()).permissionDecision).toBe(wantDecision);
+        expect(decision((r.stdout ?? '').trim()).permissionDecisionReason).toContain(expected);
+      }
+    }
   });
 });
