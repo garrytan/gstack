@@ -617,14 +617,14 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rWrong).toContain('STOP:');
       expect(h.stops).toEqual([]);
 
-      // Transient PR_HISTORY_UNAVAILABLE (rounds < cap) on pass must not stop p1's running subagent
+      // Transient multi-line PR_HISTORY_UNAVAILABLE (rounds < cap) on pass must not stop p1's running subagent
       const shimDir = path.join(dir, '.state/shim-transient');
       fs.mkdirSync(shimDir, { recursive: true });
       const shimPath = path.join(shimDir, 'gstack-review-dispatch');
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then printf "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (hosted PR history check failed: gh auth login\\nAlternatively set GH_TOKEN)\\n"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
@@ -674,20 +674,20 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rUnres).toContain('unresolved intent reader(s) specialist-batched');
       expect(rUnres).not.toContain('zero prompts or subagents dispatched');
 
-      // Standalone PR_HISTORY_UNAVAILABLE (rounds < cap) preserves subagents without claiming zero dispatched
+      // Standalone AMBIGUOUS_REVIEW_START (rounds < cap, no PR_ROUND_CAP) preserves active subagents
       sp7.state = 'created';
       sp7.path = '1';
       fs.writeFileSync(mfPath7, JSON.stringify(mf7));
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (hosted check failed)"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then echo "AMBIGUOUS_REVIEW_START: unconsumed start on branch"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
-      const rStandalone = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rStandalone).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
-      expect(rStandalone).toContain('existing active subagent(s) 1 left running');
+      const rAmbig = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rAmbig).toContain('STOP: AMBIGUOUS_REVIEW_START:');
+      expect(rAmbig).toContain('existing active subagent(s) 1 left running');
       expect(hShim.stops).toEqual([]);
 
       // Informational REVIEW_EVIDENCE on non-cap error (e.g. REVIEW_DIFF_TOO_LARGE) preserves real stderr, never AMBIGUOUS_REVIEW_START
@@ -716,18 +716,38 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rBadLedger).toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
-      // Multi-line PR_HISTORY_UNAVAILABLE (rounds < cap) leaves active subagents running
-      fs.writeFileSync(
-        shimPath,
-        '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then printf "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (hosted PR history check failed: gh auth login\\nAlternatively set GH_TOKEN)\\n"; exit 3; fi\n'
-        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
-        { mode: 0o755 },
-      );
-      const rMultiLine = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rMultiLine).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
-      expect(rMultiLine).toContain('existing active subagent(s) 1 left running');
-      expect(hShim.stops).toEqual([]);
+      // Authoritative PR_ROUND_CAP at rounds>=cap stops active subagent even alongside PR_HISTORY_UNAVAILABLE, PR_HISTORY_PERSIST_FAILED, or AMBIGUOUS_REVIEW_START
+      for (const [label, script] of [
+        ['cap+unavail', 'echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3'],
+        ['cap+persist', 'echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3'],
+        ['cap+ambig', 'printf "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 cap=2 reason=PR_ROUND_CAP\\n"; exit 3'],
+      ] as const) {
+        const mfCap = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+        const spCap = mfCap.readers.find(x => x.stage === 'specialists')!;
+        spCap.state = 'created';
+        spCap.path = '1';
+        delete spCap.error;
+        fs.writeFileSync(mfPath7, JSON.stringify(mfCap));
+        fs.writeFileSync(
+          shimPath,
+          '#!/usr/bin/env bash\n'
+          + 'if [ "$1" = "pass" ]; then ' + script + '; fi\n'
+          + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+          { mode: 0o755 },
+        );
+        const hCap = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
+        await hCap.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: label }], start: { machine: 'shared' } });
+        const rCapCase = await runPass(hCap, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+        expect(rCapCase, label).toContain('STOP: PR_ROUND_CAP:');
+        expect(rCapCase, label).toContain('stopped active subagent(s) 1');
+        expect(hCap.stops, label).toEqual(['1']);
+        const mfCapAfter = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
+        expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('failed');
+      }
+      // Restore specialist-batched state='created' for subsequent locked-ledger & symlink checks
+      sp7.state = 'created';
+      sp7.path = '1';
+      fs.writeFileSync(mfPath7, JSON.stringify(mf7));
 
       // Unreadable ledger directory makes canonPath exit 1 (null) and fail closed in manifestOwned
       fs.writeFileSync(

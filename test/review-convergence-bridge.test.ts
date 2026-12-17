@@ -562,6 +562,27 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(resTrans).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
     expect(resTrans).toContain('existing active subagent(s) 1 left running');
     expect(hStageTrans.stops).toEqual([]);
+
+    // Authoritative stage PR_ROUND_CAP with hosted-unavailable reason still stops active sibling subagent
+    fs.writeFileSync(
+      path.join(shimDir, 'gstack-review-dispatch'),
+      '#!/usr/bin/env bash\n'
+      + 'if [ "$1" = "stage" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
+      + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+      { mode: 0o755 },
+    );
+    const resStageCapUnavail = await runPass(hStageTrans, {
+      base: 'main',
+      out,
+      pass: 'p1',
+      stage: 'voices',
+      laneModel: 'google/gemini-4-neon',
+      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      planFlags: ['--gate-tagged', '0'],
+    });
+    expect(resStageCapUnavail).toContain('STOP: PR_ROUND_CAP: stage voices');
+    expect(resStageCapUnavail).toContain('stopped active subagent(s) 1');
+    expect(hStageTrans.stops).toEqual(['1']);
   }, 180_000);
 
   test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at $155', async () => {
