@@ -1,17 +1,21 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 
 type Row = Record<string, any>;
 
 const TREE_SHA = /^[0-9a-f]{40,64}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
 const RANGE_BASE_SHA = /^[0-9a-f]{7,64}$/i;
 const MAX_EMPTY_FINDINGS_BYTES = 1_048_576;
 const REVIEW_SCOPE_POLICIES = new Set(['frozen', 'diff-plus-blocking', 'all']);
-export const CLOSED_DERIVED_DISPOSITIONS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
+const CLOSED_DERIVED_DISPOSITIONS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 const NON_BLOCKING_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
 const ZERO_COUNTERS = [
   'issues_found',
   'critical',
+  'findings_total',
   'findings_open',
   'findings_resolved',
   'unresolved',
@@ -34,7 +38,9 @@ function isCleanClosureFinding(f: unknown): boolean {
   if (item.reopened === true || item.is_regression === true) return false;
   if (item.blocking !== undefined && item.blocking !== null && typeof item.blocking !== 'boolean') return false;
   for (const k of ['action', 'status', 'disposition'] as const) {
-    if (item[k] !== undefined && item[k] !== null && typeof item[k] !== 'string') return false;
+    if (item[k] !== undefined && item[k] !== null && (typeof item[k] !== 'string' || item[k].trim().length === 0)) {
+      return false;
+    }
   }
   const act = typeof item.action === 'string' ? item.action : '';
   const fst = typeof item.status === 'string' ? item.status : '';
@@ -50,25 +56,93 @@ function isCleanClosureFinding(f: unknown): boolean {
   return !act && item.blocking !== true && !isCriticalSeverity(item.severity);
 }
 
+function isContainedPath(base: string, target: string): boolean {
+  const rel = path.relative(base, target);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function verifyNoSymlinkSegments(filePath: string): fs.Stats | null {
+  if (!path.isAbsolute(filePath) || path.resolve(filePath) !== filePath) return null;
+  let leafStat: fs.Stats;
+  try {
+    leafStat = fs.lstatSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!leafStat.isFile() || leafStat.isSymbolicLink() || leafStat.size > MAX_EMPTY_FINDINGS_BYTES) return null;
+
+  const rawRoots = [os.tmpdir(), os.homedir(), process.cwd()];
+  const expandedRoots: string[] = [];
+  for (const r of rawRoots) {
+    expandedRoots.push(path.resolve(r));
+    try { expandedRoots.push(fs.realpathSync(r)); } catch { /* ignore */ }
+  }
+  const knownRoots = [...new Set(expandedRoots)]
+    .filter(r => isContainedPath(r, filePath))
+    .sort((a, b) => b.length - a.length);
+  const anchor = knownRoots[0];
+  const walkRoot = anchor ?? path.parse(filePath).root;
+  const rel = path.relative(walkRoot, filePath);
+  const parts = rel.split(path.sep).filter(Boolean);
+  let cur = walkRoot;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const realFile = fs.realpathSync(filePath);
+    if (anchor) {
+      const realAnchor = fs.realpathSync(anchor);
+      if (path.relative(realAnchor, realFile) !== path.relative(anchor, filePath)) return null;
+    } else if (realFile !== filePath) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return leafStat;
+}
+
+function readBoundedFd(fd: number, maxBytes: number): Buffer | null {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const scratch = Buffer.allocUnsafe(Math.min(4096, maxBytes + 1));
+  while (true) {
+    const n = fs.readSync(fd, scratch, 0, scratch.length, null);
+    if (n <= 0) break;
+    total += n;
+    if (total > maxBytes) return null;
+    chunks.push(Buffer.from(scratch.subarray(0, n)));
+  }
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+}
+
 function verifyEmptyDerivedFindingsFile(r: Row): boolean {
   if (r.status_source !== 'derived') return false;
-  if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return false;
+  if (typeof r.findings_file !== 'string' || !r.findings_file.trim() || r.findings_file !== r.findings_file.trim()) return false;
+  if (typeof r.findings_sha256 !== 'string' || !SHA256_HEX.test(r.findings_sha256)) return false;
+  if (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.length !== 0)) return false;
+  const leafStat = verifyNoSymlinkSegments(r.findings_file);
+  if (!leafStat) return false;
   let fd: number | undefined;
   try {
-    const flags = fs.constants.O_RDONLY | (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+    const flags =
+      fs.constants.O_RDONLY |
+      (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0) |
+      (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
     fd = fs.openSync(r.findings_file, flags);
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > MAX_EMPTY_FINDINGS_BYTES) return false;
-    const buf = fs.readFileSync(fd);
-    if (buf.length > MAX_EMPTY_FINDINGS_BYTES) return false;
-    if (r.findings_sha256 !== undefined && r.findings_sha256 !== null) {
-      if (typeof r.findings_sha256 !== 'string') return false;
-      const actual = createHash('sha256').update(buf).digest('hex');
-      if (actual !== r.findings_sha256) return false;
-    }
+    if (st.dev !== leafStat.dev || st.ino !== leafStat.ino) return false;
+    const buf = readBoundedFd(fd, MAX_EMPTY_FINDINGS_BYTES);
+    if (!buf) return false;
+    const actual = createHash('sha256').update(buf).digest('hex');
+    if (actual !== r.findings_sha256.toLowerCase()) return false;
     if (buf.toString('utf8').trim().length !== 0) return false;
-    if (r.findings_total !== undefined && r.findings_total !== null && r.findings_total !== 0) return false;
-    if (Array.isArray(r.findings) && r.findings.length !== 0) return false;
     return true;
   } catch {
     return false;
@@ -113,15 +187,24 @@ export function exactRowDedupeKey(
   r: Row,
   findingId: (f: Row) => string,
   includeStart = false,
-  includeAction = false,
 ): string {
+  const strictAction =
+    includeStart ||
+    r.status !== undefined ||
+    r.tree !== undefined ||
+    r.wtree !== undefined ||
+    r.review_binding?.state !== undefined ||
+    r.review_freshness !== undefined;
   const findings = Array.isArray(r.findings)
     ? r.findings.map((f: unknown) => {
         if (!f || typeof f !== 'object' || Array.isArray(f)) return JSON.stringify(['non-object', f ?? null]);
         const item = f as Row;
+        const actionKey = strictAction
+          ? (item.action ?? null)
+          : (item.action === 'open' || item.action === 'fixed' ? 'open|fixed' : (item.action ?? null));
         return JSON.stringify([
           findingId(item),
-          includeAction ? (item.action ?? null) : null,
+          actionKey,
           item.status ?? null,
           item.disposition ?? null,
           item.severity ?? null,
@@ -160,7 +243,6 @@ export function exactRowDedupeKey(
     r.status_source ?? null,
     r.findings_file ?? null,
     r.findings_sha256 ?? null,
-    r.findings_total ?? null,
     r.findings_unread ?? null,
     ...ZERO_COUNTERS.map(k => r[k] ?? null),
     findings,
@@ -175,12 +257,13 @@ function normalizedMetadataKey(r: Row): string | null {
   const rawBranchId = r.review_binding?.branch_id;
   if (rawBranchId !== undefined && rawBranchId !== null && typeof rawBranchId !== 'string') return null;
   const branchId = rawBranchId ?? null;
+  const freshness = r.review_freshness?.status ?? null;
   let rangeBase: string | null = null;
   if (r.range_base !== undefined && r.range_base !== null) {
     if (typeof r.range_base !== 'string' || !RANGE_BASE_SHA.test(r.range_base.trim())) return null;
     rangeBase = r.range_base.trim().toLowerCase();
   }
-  return JSON.stringify([r.review_scope, scope, readOnly, via, branchId, rangeBase]);
+  return JSON.stringify([r.review_scope, scope, readOnly, via, branchId, freshness, rangeBase]);
 }
 
 export function collapseVerifiedCleanPassRows<T extends Row>(rows: readonly T[]): T[] {

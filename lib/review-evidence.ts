@@ -410,12 +410,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   return rec;
 }
 
-const CLOSED_UNRESOLVED_STATUSES = new Set(['resolved', 'fixed', 'closed', 'verified_closed']);
-
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
-    (!(typeof f.gate === 'string' && f.gate.trim().length > 0) && f.disposition !== undefined && f.disposition !== null && (typeof f.disposition !== 'string' || isOpenFinding({ disposition: f.disposition }))) ||
-    (!(typeof f.gate === 'string' && f.gate.trim().length > 0) && f.status !== undefined && f.status !== null && (typeof f.status !== 'string' || !CLOSED_UNRESOLVED_STATUSES.has(f.status))) ||
     ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
     (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);

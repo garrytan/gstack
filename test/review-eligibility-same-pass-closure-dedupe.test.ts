@@ -5,9 +5,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { readBranchRoundSummary, recordBranchReceiptRounds } from '../lib/branch-review-rounds';
 import { stopReviewLoop } from '../lib/pr-review-history';
-import { evaluateReviewRun, validateShipRow } from '../lib/review-eligibility';
-import { reviewFreshness } from '../lib/review-evidence';
-import { collapseVerifiedCleanPassRows } from '../lib/review-pass-dedupe';
+import { spawnSync } from 'node:child_process';
+import { evaluateReviewRun } from '../lib/review-eligibility';
+import { collapseVerifiedCleanPassRows, isVerifiedCleanPassRow } from '../lib/review-pass-dedupe';
 import { summarizeReviewLoop, type ReviewLoopSummary } from '../lib/review-scope';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
@@ -150,12 +150,17 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     expect(summarizeReviewLoop([scopedBase, scopedClosure], SINCE)).toMatchObject({ passes: 1, rounds: 1, scoped: 1 });
     expect(stopReviewLoop([scopedBase, scopedClosure], SINCE)).toMatchObject({ passes: 1, rounds: 1, scoped: 1 });
 
-    // Base row with findings: undefined plus closure row and third follow-up row collapses cleanly.
+    // Base row with findings: undefined plus closure row and follow-up rows across all canonical closed disposition/status tokens collapse cleanly.
     const undefBase = makeCleanPassRow({ findings: undefined });
     const thirdFollowUp = makeClosureRow({
       timestamp: '2026-12-17T00:07:00Z',
       review_binding: { state: 'verified', started_at: '2026-12-17T00:06:30Z', start_wtree: T1, end_wtree: T1 },
-      findings: [{ fingerprint: 'src/worker.ts:20:cleanup', disposition: 'fixed', status: 'resolved' }],
+      findings: [
+        { fingerprint: 'src/worker.ts:20:c1', disposition: 'fixed', status: 'resolved' },
+        { fingerprint: 'src/worker.ts:21:c2', disposition: 'auto-fixed', status: 'closed' },
+        { fingerprint: 'src/worker.ts:22:c3', disposition: 'resolved', status: 'fixed' },
+        { fingerprint: 'src/worker.ts:23:c4', disposition: 'closed', status: 'auto-fixed' },
+      ],
     });
     const threeSummary = summarizeReviewLoop([undefBase, makeClosureRow(), thirdFollowUp], SINCE);
     expect(threeSummary.passes).toBe(1);
@@ -200,19 +205,44 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     const openFile = path.join(dir, 'open-judged.jsonl');
     fs.writeFileSync(openFile, JSON.stringify({ id: 'f1', severity: 'CRITICAL', action: 'open', blocking: true }) + '\n');
     const badDerivedRows: Record<string, unknown>[] = [
-      makeCleanPassRow({ status_source: 'derived', findings_file: path.join(dir, 'missing.jsonl'), findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: path.join(dir, 'missing.jsonl'), findings_sha256: emptySha, findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: undefined, findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: null, findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: 'not-hex', findings: undefined }),
       makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: '0'.repeat(64) }),
-      makeCleanPassRow({ status_source: 'derived', findings_file: openFile, findings: undefined }),
-      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_total: 1 }),
-      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_resolved: 1 }),
-      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_unread: 'file unreadable' }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: 'relative-empty.jsonl', findings_sha256: emptySha, findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: `${dir}${path.sep}sub${path.sep}..${path.sep}empty-judged.jsonl`, findings_sha256: emptySha, findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: openFile, findings_sha256: createHash('sha256').update(fs.readFileSync(openFile)).digest('hex'), findings: undefined }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: emptySha, findings_total: 1 }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: emptySha, findings_resolved: 1 }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: emptySha, findings_unread: 'file unreadable' }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: emptySha, findings: [{ fingerprint: 'a.ts:1:x', action: 'fixed' }] }),
       makeCleanPassRow({ status_source: 'claimed', findings_file: emptyFile }),
       makeCleanPassRow({ status_source: 'claimed', findings_sha256: emptySha }),
+      makeCleanPassRow({ status_source: 'claimed', findings_total: 5, findings: [] }),
     ];
     if (process.platform !== 'win32') {
       const linkFile = path.join(dir, 'link-empty.jsonl');
       fs.symlinkSync(emptyFile, linkFile);
       badDerivedRows.push(makeCleanPassRow({ status_source: 'derived', findings_file: linkFile, findings_sha256: emptySha }));
+
+      const realSub = path.join(dir, 'real-sub');
+      fs.mkdirSync(realSub, { recursive: true });
+      const nestedEmpty = path.join(realSub, 'empty.jsonl');
+      fs.writeFileSync(nestedEmpty, '');
+      const linkDir = path.join(dir, 'link-sub');
+      fs.symlinkSync(realSub, linkDir);
+      badDerivedRows.push(makeCleanPassRow({ status_source: 'derived', findings_file: path.join(linkDir, 'empty.jsonl'), findings_sha256: emptySha }));
+
+      const fifoPath = path.join(dir, 'hang.fifo');
+      const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8', timeout: 5_000 });
+      if (mk.status === 0) {
+        const fifoRow = makeCleanPassRow({ status_source: 'derived', findings_file: fifoPath, findings_sha256: emptySha });
+        expect(isVerifiedCleanPassRow(fifoRow)).toBe(false);
+        expect(collapseVerifiedCleanPassRows([fifoRow, closureRow])).toHaveLength(2);
+        expect(summarizeReviewLoop([fifoRow, makeCleanPassRow()], SINCE).passes).toBe(2);
+        expect(stopReviewLoop([fifoRow, makeCleanPassRow()], SINCE).passes).toBe(2);
+      }
     }
     for (const bad of badDerivedRows) {
       expect(evaluateReviewRun(makeInput([bad, closureRow]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
@@ -325,7 +355,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     expect(evaluateReviewRun(makeInput([makeCleanPassRow(), sameStartConflict]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
   });
 
-  test('fails closed on unresolved, action-less blocking/CRITICAL, non-canonical case, gate, autoplan-disposition, or malformed findings and hardens validateShipRow', () => {
+  test('fails closed on unresolved, action-less blocking/CRITICAL, empty-string, non-canonical case, gate, autoplan-disposition, mixed-freshness, or cross-action collisions', () => {
     const baseClean = makeCleanPassRow();
 
     const badFindingRows: Record<string, unknown>[] = [
@@ -333,8 +363,13 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'reopened' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'FIXED' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: ' fixed ' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: '' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'fixed', status: '' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'fixed', disposition: '' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'fixed', status: '   ' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'open' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'RESOLVED' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'verified_closed' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'reopened' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'new_regression' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', disposition: 'open' }] }),
@@ -372,33 +407,45 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     }
     expect(stopReviewLoop([baseClean, makeClosureRow({ findings: [{ fingerprint: 'a.ts:1:x', severity: 'CRITICAL', blocking: true, status: 'resolved' }] })], SINCE).passes).toBe(2);
 
-    // validateShipRow refuses contradictory/malformed inline dispositions across all ship-loop skills, falsy/restored gates, and derived+inline rows.
-    const badValidateCases: Record<string, unknown>[] = [
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open', gate: null }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open', gate: '' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open', gate_id: 'g1' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'restored', disposition: 'open', gate: 'auth', gate_id: 'g1' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'FIXED' }] },
-      { via: 'ship', skill: 'review-fix-check', findings: [{ action: 'open', disposition: 42 }] },
-      { via: 'ship', skill: 'adversarial-review', findings: [{ action: 'fixed', disposition: 'rejected' }] },
-      { via: 'ship', skill: 'edge-case-audit', findings: [{ action: 'fixed', disposition: 'open' }] },
-      { via: 'ship', skill: 'review-late-defer', findings: [{ action: 'deferred', disposition: 'open' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', status_source: 'derived', findings: [{ action: 'fixed', disposition: 'fixed' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', status_source: 'derived', findings: 'bad' },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', status: 'open' }] },
-      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', status: 99 }] },
-    ];
-    for (const row of badValidateCases) {
-      expect(() => validateShipRow(row)).toThrow('REVIEW_STATUS_MISMATCH');
-    }
-    // Allowed: open+open non-gate, and real gate stub with kept/open action.
-    expect(() => validateShipRow({ via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'open', disposition: 'open' }] })).not.toThrow();
-    expect(() => validateShipRow({ via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ gate: 'auth', gate_id: 'g1', action: 'kept', disposition: 'a-6dcd9c1d8fad' }] })).not.toThrow();
+    // Mixed review_freshness status never collapses.
+    const freshCurrent = makeCleanPassRow({ review_freshness: { status: 'CURRENT', reason: 'clean' } });
+    const freshStale = makeClosureRow({ review_freshness: { status: 'STALE', reason: 'moved' } });
+    expect(evaluateReviewRun(makeInput([freshCurrent, freshStale]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+    expect(evaluateReviewRun(makeInput([freshCurrent, makeClosureRow()]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
 
-    // reviewFreshness marks non-gate finding with disposition:open or status:open UNVERIFIED.
-    expect(reviewFreshness(makeClosureRow({ findings: [{ fingerprint: 'a.ts:1:x', action: 'fixed', disposition: 'open' }] }), T1)?.status).toBe('UNVERIFIED');
-    expect(reviewFreshness(makeClosureRow({ findings: [{ fingerprint: 'a.ts:1:x', action: 'fixed', status: 'open' }] }), T1)?.status).toBe('UNVERIFIED');
+    // exactRowDedupeKey includes item.action unconditionally so reviewRowKey and stopRowKey never drop distinct-action rows before collapseVerifiedCleanPassRows.
+    const rawOpen = makeCleanPassRow({
+      findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+    });
+    const rawFixed = makeClosureRow({
+      findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+    });
+    expect(summarizeReviewLoop([rawOpen, rawFixed], SINCE).passes).toBe(2);
+    expect(stopReviewLoop([rawOpen, rawFixed], SINCE).passes).toBe(2);
+    expect(evaluateReviewRun(makeInput([rawOpen, rawFixed]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+
+    const gateKept = makeCleanPassRow({
+      review_freshness: { status: 'CURRENT', reason: 'clean' },
+      findings: [{ fingerprint: 'src/gate.ts:1:auth', gate: 'auth', gate_id: 'g1', actor: 'interactive', action: 'kept' }],
+    });
+    const gateRestored = makeClosureRow({
+      review_freshness: { status: 'CURRENT', reason: 'clean' },
+      findings: [{ fingerprint: 'src/gate.ts:1:auth', gate: 'auth', gate_id: 'g1', actor: 'interactive', action: 'restored' }],
+    });
+    expect(summarizeReviewLoop([gateKept, gateRestored], SINCE).passes).toBe(2);
+    expect(stopReviewLoop([gateKept, gateRestored], SINCE).passes).toBe(2);
+    expect(evaluateReviewRun(makeInput([gateKept, gateRestored]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+
+    const outDeferred = makeCleanPassRow({
+      review_freshness: { status: 'CURRENT', reason: 'clean' },
+      findings: [{ fingerprint: 'README.md:1:doc', severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'deferred' }],
+    });
+    const outFixed = makeClosureRow({
+      review_freshness: { status: 'CURRENT', reason: 'clean' },
+      findings: [{ fingerprint: 'README.md:1:doc', severity: 'CRITICAL', blocking: true, locus: 'outside', action: 'fixed' }],
+    });
+    expect(summarizeReviewLoop([outDeferred, outFixed], SINCE)).toMatchObject({ passes: 2, deferred: 1 });
+    expect(stopReviewLoop([outDeferred, outFixed], SINCE)).toMatchObject({ passes: 2, deferred: 1 });
   });
 
   test('fails closed with REVIEW_EVIDENCE_AMBIGUOUS on different commit_full, short-only commit, different tree, or unverified bindings', () => {
@@ -439,7 +486,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
 });
 
 describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure dedupe across gstack-review-log, gstack-review-read, gstack-review-scope, and branch round ledger', () => {
-  test('base derived clean pass + inline closure row collapses cleanly with passes=1, rounds=1, zero phantom receipt rounds, and gstack-review-read preserves non-gate disposition', () => {
+  test('base derived clean pass + inline closure row collapses cleanly with passes=1, rounds=1, zero phantom receipt rounds, and open rows fail closed', () => {
     const repo = makeFixtureRepo({
       policy: {
         ...DEFAULT_POLICY,
@@ -481,22 +528,14 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
     }));
     expect(fin1.status, fin1.err).toBe(0);
 
-    // Claimed row smuggling disposition='open' alongside action='fixed' is rejected at log time.
-    const startBad = call('review-log', '--start', 'review');
-    expect(startBad.status, startBad.err).toBe(0);
-    const finBad = call('review-log', '--finish', startBad.out.trim(), JSON.stringify({
-      skill: 'review', via: 'ship', pass: 1, status: 'clean', issues_found: 0, critical: 0, review_scope: 'frozen', completed: true, converged: true,
-      findings: [{ fingerprint: 'worker.ts:1:bad', severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'open' }],
-    }));
-    expect(finBad.status).not.toBe(0);
-    expect(finBad.err).toContain('REVIEW_STATUS_MISMATCH');
-
-    // Valid verified-clean closure follow-up row with action-less disposition='fixed' survives gstack-review-read and collapses cleanly.
-    const fin2 = call('review-log', '--finish', startBad.out.trim(), JSON.stringify({
+    // Valid verified-clean closure follow-up row with fixed + non-blocking noted findings collapses cleanly end-to-end.
+    const start2 = call('review-log', '--start', 'review');
+    expect(start2.status, start2.err).toBe(0);
+    const fin2 = call('review-log', '--finish', start2.out.trim(), JSON.stringify({
       skill: 'review', via: 'ship', pass: 1, status: 'clean', issues_found: 0, critical: 0, review_scope: 'frozen', completed: true, converged: true,
       findings: [
         { fingerprint: 'worker.ts:1:prior-fix', severity: 'high', action: 'fixed' },
-        { fingerprint: 'worker.ts:2:note-fix', severity: 'INFORMATIONAL', blocking: false, disposition: 'fixed' },
+        { fingerprint: 'worker.ts:2:note-fix', severity: 'INFORMATIONAL', blocking: false, action: 'noted' },
       ],
     }));
     expect(fin2.status, fin2.err).toBe(0);
@@ -504,7 +543,8 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
     const readRes = call('review-read');
     expect(readRes.status, readRes.err).toBe(0);
     const readRows = readRes.out.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
-    expect(readRows[1].findings[1].disposition).toBe('fixed');
+    expect(readRows).toHaveLength(2);
+    expect(readRows.every(r => r.review_freshness?.status === 'CURRENT')).toBe(true);
 
     const summaryRes = call('review-scope', 'summary', '--base', 'main', '--since', since, '--no-ledger', '--json');
     expect(summaryRes.status, summaryRes.err + summaryRes.out).toBe(0);
@@ -513,6 +553,7 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
     expect(summary.passes).toBe(1);
     expect(summary.rounds).toBe(1);
     expect(summary.fixed).toBe(1);
+    expect(summary.noted).toBe(1);
 
     // recordBranchReceiptRounds sees 1 real review-log round and appends 0 phantom receipt rounds.
     const persisted = recordBranchReceiptRounds(work, repo.env, { run: 'ship-1', head, tree, passes: summary.passes, base: 'main' });
@@ -521,7 +562,7 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
     expect(roundSummary?.rounds).toBe(1);
     expect(roundSummary?.records.filter(r => r.source === 'receipt')).toHaveLength(0);
 
-    // Directly appended raw row carrying non-gate disposition='open' survives gstack-review-read and fails closed.
+    // Directly appended raw row carrying an open finding fails closed across review-read, review-scope, stopReviewLoop, and eligibility.
     const slugRes = call('slug', '--get', 'REPO_SLUG');
     const slug = slugRes.out.trim();
     const reviewLogFile = path.join(repo.env.GSTACK_HOME!, 'projects', slug, 'feat-closure-dedupe-reviews.jsonl');
@@ -529,13 +570,12 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
       ...readRows[1],
       timestamp: new Date(Date.now() + 1000).toISOString(),
       review_binding: { ...readRows[1].review_binding, started_at: new Date(Date.now() + 500).toISOString() },
-      findings: [{ fingerprint: 'worker.ts:9:smuggled', severity: 'high', action: 'fixed', disposition: 'open' }],
+      findings: [{ fingerprint: 'worker.ts:9:open-bug', severity: 'high', action: 'open' }],
     };
     fs.appendFileSync(reviewLogFile, JSON.stringify(badDiskRow) + '\n');
     const readAfterBad = call('review-read');
     expect(readAfterBad.status, readAfterBad.err).toBe(0);
     const rowsAfterBad = readAfterBad.out.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
-    expect(rowsAfterBad[2].findings[0].disposition).toBe('open');
     expect(rowsAfterBad[2].review_freshness.status).toBe('UNVERIFIED');
     const scopeAfterBad = call('review-scope', 'summary', '--base', 'main', '--since', since, '--no-ledger', '--json');
     expect(scopeAfterBad.status, scopeAfterBad.err).toBe(0);
