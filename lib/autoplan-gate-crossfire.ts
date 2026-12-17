@@ -169,7 +169,8 @@ export function emitClusterDisagrees(
     const optLetters = ['a', 'b', 'c', 'd'] as const;
     const evWinner = (c.resolution_basis === 'verified_evidence' && ordered.some(m => m.id === c.winner.id) ? c.winner : undefined)
       ?? ordered.filter(m => m.evidence?.verified).sort((a, b) => (CH_RANK[a.severity] ?? 9) - (CH_RANK[b.severity] ?? 9))[0];
-    const recIdx = evWinner ? Math.max(0, ordered.findIndex(m => m.id === evWinner.id)) : 0;
+    const topSevIdx = ordered.reduce((best, m, i) => ((CH_RANK[m.severity] ?? 9) < (CH_RANK[ordered[best]!.severity] ?? 9) ? i : best), 0);
+    const recIdx = evWinner ? Math.max(0, ordered.findIndex(m => m.id === evWinner.id)) : topSevIdx;
     const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
     const dissentNote = c.strongest_dissent ? `; strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : '';
     const options: GateOption[] = ordered.map((m, i) => {
@@ -185,10 +186,10 @@ export function emitClusterDisagrees(
     }
     const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
     const costText = reopenList.length ? `${reopenList.join('/')} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
-    const keepChoice = options.find(o => o.changes_plan === false);
-    const recKey = evWinner ? optLetters[recIdx]! : (options[0]?.changes_plan && keepChoice ? keepChoice.key : optLetters[recIdx]!);
     const ownerChRows = ordered.map(m => ctx.byId.get(m.id) ?? m).filter(r => Boolean(ctx.needsOwnerApproval?.(r)));
     const ownerApproval = ownerChRows.length > 0;
+    const keepChoice = options.find(o => o.changes_plan === false);
+    const recKey = evWinner ? optLetters[recIdx]! : (ownerApproval && options[recIdx]?.changes_plan && keepChoice ? keepChoice.key : optLetters[recIdx]!);
     const chg = ownerApproval ? ctx.heaviestChanges?.(ownerChRows) : undefined;
     ctx.push({
       id: ownerApproval && ctx.nextUc ? ctx.nextUc() : ctx.nextD(),
@@ -259,7 +260,7 @@ export function resolveChallengeCluster<T extends FindingRow & { user_challenge?
 }
 
 const CH_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
-const DEFENSE_TEXT = /\b(?:keep|retain|leave|already|existing|sufficient|unnecessary|no\s+change|as[- ]is|meets\s+|not\s+needed|no\s+need|don'?t|do\s+not|avoid|skip)\b/i;
+const DEFENSE_TEXT = /\b(?:no\s+change|as[- ]is|not\s+needed|no\s+need|unnecessary|false\s+positive|already\s+(?:exists?|handled|covered|enforced|implemented|in\s+place|mitigated|validated|protected|meets?)|(?:keep|retain|leave)\s+(?:as[- ]is|(?:the\s+)?(?:current|existing|plan|behavior|default))|(?:is|are|already)\s+sufficient|meets\s+(?:requirements|spec|target|throughput))\b/i;
 
 function sameRemedy(a?: string, b?: string): boolean {
   const ka = remedyKey(a), kb = remedyKey(b);

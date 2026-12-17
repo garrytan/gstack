@@ -3036,5 +3036,50 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       expect(rRetry.stderr).toContain('SPEND_CAP_EXCEEDED');
       expect(googleHits).toBe(0);
     } finally { srvCap.stop(true); }
+
+    // 9. Narrowed DEFENSE_TEXT never drops corroborated High/Critical findings or inverts challenges on ordinary fix words (existing/avoid/skip/don't/do not/sufficient)
+    const { isOpposingMember } = await import('../lib/autoplan-gate-crossfire');
+    const ordinaryFixes = [
+      'Avoid partial writes by retrying on error',
+      'Guard existing billing webhook with HMAC verification',
+      'Do not allow unsigned payloads on billing webhook',
+      'Skip unverified webhook calls',
+      'Ensure sufficient signature validation',
+      'Update existing retry loop with max 3 attempts',
+    ];
+    for (const fixText of ordinaryFixes) {
+      const mFix: any = { ...s2Med, id: 'sm-ord', resolution: fixText };
+      const clOrd: any = { cluster_id: 'cf-ord', members: [mFix, nHi], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'unverified', resolution_basis: 'verified_evidence', winner: mFix, verified_count: 1, summary: '' };
+      expect(resolveFindingGroup([nHi, mFix], clOrd, [clOrd]).severity).toBe('High');
+    }
+    expect(isOpposingMember({ ...corrLow, resolution: 'Delete existing unused webhook endpoint' }, [chM1, chM2])).toBe(false);
+    expect(isOpposingMember({ ...corrLow, resolution: 'Migrate existing sync queue to avoid blocking' }, [chM1])).toBe(false);
+    expect(isOpposingMember({ ...corrLow, resolution: 'constant TTL already meets throughput target' }, [chM1])).toBe(true);
+    expect(isOpposingMember({ ...corrLow, resolution: 'no change needed; guard already exists' }, [chM1])).toBe(true);
+
+    // 10. emitClusterDisagrees recommends highest-severity seat on non-owner-approval Critical/High disagreements (never unverified Informational or synthetic keep-plan)
+    const { emitClusterDisagrees } = await import('../lib/autoplan-gate-crossfire');
+    const cNat: any = { id: 'cn1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Critical', title: 'SQL injection', resolution: 'Parameterize SQL query' };
+    const cOut: any = { id: 'co1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'SQL injection', resolution: 'Parameterize SQL query' };
+    const cInfo: any = { id: 'ci1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Informational', title: 'SQL injection', resolution: 'Keep existing query string' };
+    const clCritInfo: any = { cluster_id: 'cf-ci', members: [cNat, cOut, cInfo], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: cNat, verified_count: 0, summary: '' };
+    const disCritInfo: any[] = [];
+    emitClusterDisagrees([clCritInfo], {
+      phase: 'eng', byId: new Map([['cn1', cNat], ['co1', cOut], ['ci1', cInfo]]), challenged: new Set(), nextD: () => 'd80', push: (it) => disCritInfo.push(it),
+    });
+    expect(disCritInfo.length).toBe(1);
+    expect(disCritInfo[0].recommended).toBe('a');
+    expect(disCritInfo[0].options.find((o: any) => o.key === 'a')!.changes_plan).toBe(true);
+    // Conflicting High vs Critical non-challenge remedies without verified evidence recommend Critical (b), not synthetic keep-plan (c)
+    const cHighN: any = { id: 'chn1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'Lock race', resolution: 'Add row lock' };
+    const cCritO: any = { id: 'cco1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Lock race', resolution: 'Do not add row lock; use serializable tx' };
+    const clConflict: any = { cluster_id: 'cf-hc', members: [cHighN, cCritO], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: cCritO, verified_count: 0, summary: '' };
+    const disConflict: any[] = [];
+    emitClusterDisagrees([clConflict], {
+      phase: 'eng', byId: new Map([['chn1', cHighN], ['cco1', cCritO]]), challenged: new Set(), nextD: () => 'd81', push: (it) => disConflict.push(it),
+    });
+    expect(disConflict.length).toBe(1);
+    expect(disConflict[0].recommended).toBe('b');
+    expect(disConflict[0].options.find((o: any) => o.key === 'b')!.changes_plan).toBe(true);
   }, 30_000);
 });
