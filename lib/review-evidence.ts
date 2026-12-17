@@ -216,8 +216,12 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   const dir = join(env.GSTACK_REVIEW_DIR!, '.review-starts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const token = crypto.randomUUID();
+  const rawHead = typeof env.GSTACK_STAMP_COMMIT_FULL === 'string' ? env.GSTACK_STAMP_COMMIT_FULL.trim().toLowerCase() : '';
+  const rawTree = typeof env.GSTACK_STAMP_TREE === 'string' ? env.GSTACK_STAMP_TREE.trim().toLowerCase() : '';
   writeFileSync(join(dir, `${token}.json`), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
+    ...(HASH.test(rawHead) ? { head: rawHead } : {}),
+    ...(HASH.test(rawTree) ? { tree: rawTree } : {}),
     wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
   }), { mode: 0o600, flag: 'wx' });
@@ -315,6 +319,9 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
+  if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
+    throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
+  }
   for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
     throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');

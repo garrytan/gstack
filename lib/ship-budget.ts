@@ -653,6 +653,47 @@ export function settleReviewFinish(marker: string, token: string, env: NodeJS.Pr
   });
 }
 
+/**
+ * gstack-review-log --abort-start TOKEN: revert a zero-reader aborted start on
+ * an active capped run so the reservation slot can be reused or released without
+ * double-charging reserved tokens.
+ */
+export function abortReviewStart(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const active = activeLedger(marker);
+  const norm = token.trim().toLowerCase();
+  if (!active || !norm) return undefined;
+  const hasToken = (r: Reservation) =>
+    r.state === 'consumed'
+    && ((r.token?.trim().toLowerCase() === norm) || Boolean(r.starts?.some(s => s.token.trim().toLowerCase() === norm)));
+  if (!active.reservations.some(hasToken)) return undefined;
+  return withFileLock(active.file, () => {
+    const l = readLedger(active.file);
+    const r = l.reservations.find(hasToken);
+    if (!r) return undefined;
+    const starts = (r.starts ?? (r.token ? [{ token: r.token, at: r.started_at ?? '' }] : []))
+      .filter(s => s.token.trim().toLowerCase() !== norm);
+    if (starts.length === 0) {
+      r.state = 'open';
+      delete r.starts;
+      delete r.token;
+      delete r.started_at;
+    } else {
+      const { token: next, at } = starts[0]!;
+      r.starts = starts;
+      r.token = next;
+      r.started_at = at;
+    }
+    writePrivate(l.file, JSON.stringify(l, null, 2) + '\n');
+    if (l.record && !l.superseded_by) {
+      try { writeRecordBlock(l.record, l); }
+      catch (e: unknown) { console.error(`ship-budget: record update warning after abort revert: ${(e as Error)?.message ?? String(e)}`); }
+    }
+    try { mirrorRun(l, env); }
+    catch (e: unknown) { console.error(`ship-budget: checkpoint mirror warning after abort revert: ${(e as Error)?.message ?? String(e)}`); }
+    return r.id;
+  });
+}
+
 /** Every review-log start a reservation of this run or of a handoff child below it admitted. */
 function treeStarts(l: Ledger, seen = new Set<string>()): Array<{ token: string; at: string }> {
   if (seen.has(l.file)) return [];

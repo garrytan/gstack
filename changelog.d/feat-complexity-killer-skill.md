@@ -1,0 +1,1 @@
+- Add standalone optional `/complexity-killer` skill (`ops` pack) and read-only `bin/gstack-complexity-killer` CLI composing existing CI, prose-bill, and review-friction analyzers with code-enforced allowlist safety locks and four-part simplification output.

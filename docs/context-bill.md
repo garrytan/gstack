@@ -13,12 +13,12 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **Core (`core`)** | 10 | 8.6 KB (~2,207 tok) | 89.3 KB (~21,899 tok) | ~2,739 tok | ~2,760 tok (`/office-hours`) | 1.2 MB (~317,617 tok) | ~95,436 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 56 | 26.5 KB (~6,795 tok) | 1.1 MB (~285,065 tok) | ~4,267 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~451,005 tok) | ~30,542 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 66 | 35.1 KB (~9,002 tok) | 1.2 MB (~306,964 tok) | ~3,397 tok | ~18,988 tok (`/design-review`) | 2.9 MB (~768,622 tok) | ~95,436 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,902 tok) | 1.1 MB (~286,675 tok) | ~4,111 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~452,615 tok) | ~30,542 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 67 | 35.5 KB (~9,109 tok) | 1.2 MB (~308,574 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 3.0 MB (~770,232 tok) | ~95,436 tok (`/gstack-ship` (`ship`)) |
 
-Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 55 opt-in skills omitted), cutting passive session-start frontmatter by ~6,721 tok (75%) vs all 66 shipped top-level skills (pack membership alone: 10 core vs 66 total is ~6,795 tok, 75%).
+Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 56 opt-in skills omitted), cutting passive session-start frontmatter by ~6,828 tok (75%) vs all 67 shipped top-level skills (pack membership alone: 10 core vs 67 total is ~6,902 tok, 76%).
 
-Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 15.7 KB (~3,813 tok) body (tracked separately from the 66 top-level skills).
+Root router `SKILL.md` (`/gstack`, installed as `_gstack-command`): 409 B (~103 tok) passive, 15.9 KB (~3,857 tok) body (tracked separately from the 67 top-level skills).
 
 ## Top 10 heaviest invoked bodies
 
@@ -118,6 +118,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/learn` | opt-in | 393 B (~98 tok) | 7.0 KB (~1,718 tok); +1.4 KB preamble | 17.8 KB (~4,575 tok); +1 section | ~17,180 tok | ~42,950 tok | pending counted run |
 | `/write-skill` | opt-in | 487 B (~122 tok) | 6.9 KB (~1,701 tok); +1.4 KB preamble | 10.1 KB (~2,496 tok); +1 ref | ~17,010 tok | ~42,525 tok | pending counted run |
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,638 tok); +1.4 KB preamble | 6.6 KB (~1,638 tok) | ~16,380 tok | ~40,950 tok | pending counted run |
+| `/complexity-killer` | opt-in | 425 B (~107 tok) | 6.6 KB (~1,610 tok) | 6.6 KB (~1,610 tok) | ~16,100 tok | ~40,250 tok | pending counted run |
 | `/merge-queue` | opt-in | 237 B (~59 tok) | 5.8 KB (~1,433 tok); +1.4 KB preamble | 5.8 KB (~1,433 tok) | ~14,330 tok | ~35,825 tok | pending counted run |
 | `/careful` | core | 781 B (~196 tok) | 5.1 KB (~1,244 tok) | 5.1 KB (~1,244 tok) | ~12,440 tok | ~31,100 tok | pending counted run |
 | `/context-save` | opt-in | 327 B (~82 tok) | 4.9 KB (~1,196 tok) | 4.9 KB (~1,196 tok) | ~11,960 tok | ~29,900 tok | pending counted run |
