@@ -362,16 +362,32 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowAt = typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString();
     const rowAtMs = Date.parse(rowAt);
+    const rowStartMs = typeof row.review_binding?.started_at === 'string' ? Date.parse(row.review_binding.started_at) : NaN;
+    const effectiveRowMs = Number.isFinite(rowStartMs) && Number.isFinite(rowAtMs)
+      ? Math.max(rowAtMs, rowStartMs)
+      : (Number.isFinite(rowStartMs) ? rowStartMs : rowAtMs);
     const rowPass = typeof row.pass === 'number' && Number.isInteger(row.pass) && row.pass > 0 ? row.pass : undefined;
     const passTag = rowPass !== undefined ? `p${rowPass}` : undefined;
+    const isLegacyRow = row.via !== 'ship';
+    const isAfterDispatchStart = (r: BranchReviewRound) => {
+      const rStartMs = Date.parse(r.started_at);
+      return !Number.isFinite(effectiveRowMs) || !Number.isFinite(rStartMs) || effectiveRowMs >= rStartMs - 5_000;
+    };
+    const hasEarlierDispatchForRow = (r: BranchReviewRound) => {
+      const rStartMs = Date.parse(r.started_at);
+      if (!Number.isFinite(rStartMs) || !Number.isFinite(effectiveRowMs)) return false;
+      return baseRecords.some(o => {
+        if (o === r || o.source !== 'dispatch' || o.head !== r.head || o.tree !== r.tree) return false;
+        if (inspectDispatchRound(o).state === 'cancelled_zero_readers') return false;
+        const oStartMs = Date.parse(o.started_at);
+        return Number.isFinite(oStartMs) && oStartMs < rStartMs && oStartMs <= effectiveRowMs + 5_000;
+      });
+    };
     const eligibleAny = (r: BranchReviewRound, idx: number) => {
       if (matchedIdx.has(idx)) return false;
       const st = inspectDispatchRound(r).state;
       if (st === 'incomplete_retryable' || st === 'cancelled_zero_readers') return false;
-      if (r.status === 'in_progress' && !r.completed_at) {
-        const rStartMs = Date.parse(r.started_at);
-        if (Number.isFinite(rowAtMs) && Number.isFinite(rStartMs) && rowAtMs < rStartMs - 5_000) return false;
-      }
+      if (isLegacyRow && r.status === 'in_progress' && !r.completed_at && !isAfterDispatchStart(r)) return false;
       return true;
     };
     const eligible = (r: BranchReviewRound, idx: number) =>
@@ -382,13 +398,15 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       match = baseRecords.findIndex((r, idx) =>
         eligible(r, idx) && r.head === commitFull && r.tree === tree
         && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
-        && passIdMatchesRowPass(r.pass_id, rowPass, extPrior),
+        && passIdMatchesRowPass(r.pass_id, rowPass, extPrior)
+        && !(r.source === 'dispatch' && r.status === 'in_progress' && !r.completed_at && !isAfterDispatchStart(r) && hasEarlierDispatchForRow(r)),
       );
       if (match < 0) {
         match = baseRecords.findLastIndex((r, idx) =>
           eligible(r, idx) && r.source === 'dispatch' && r.status === 'in_progress'
           && r.head === commitFull && r.tree === tree
-          && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
+          && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
+          && isAfterDispatchStart(r),
         );
       }
       if (match < 0) {
@@ -398,7 +416,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         if (!hasExactHeadDispatch) {
           match = baseRecords.findLastIndex((r, idx) =>
             eligible(r, idx) && r.source === 'dispatch' && r.status === 'in_progress' && r.tree === tree
-            && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
+            && (!startWtree || startWtree === r.tree || startWtree === r.wtree)
+            && isAfterDispatchStart(r),
           );
         }
       }
@@ -407,8 +426,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         if (!eligible(r, idx) || r.source !== 'dispatch') return false;
         if (r.tree !== startWtree && r.wtree !== startWtree) return false;
         if (!passIdMatchesRowPass(r.pass_id, rowPass, extPrior)) return false;
-        const rStartMs = Date.parse(r.started_at);
-        return !Number.isFinite(rowAtMs) || !Number.isFinite(rStartMs) || rowAtMs >= rStartMs - 5_000;
+        return isAfterDispatchStart(r);
       };
       match = baseRecords.findIndex((r, idx) => fitsStart(r, idx) && isAncestor(cwd, r.head, commitFull));
       if (match < 0) match = baseRecords.findIndex((r, idx) => fitsStart(r, idx));
@@ -452,10 +470,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
             if (r.source === 'dispatch') {
               const st = inspectDispatchRound(r).state;
               if (st === 'incomplete_retryable' || st === 'cancelled_zero_readers') return false;
-              if (r.status === 'in_progress' && !r.completed_at) {
-                const rStartMs = Date.parse(r.started_at);
-                if (Number.isFinite(rowAtMs) && Number.isFinite(rStartMs) && rowAtMs < rStartMs - 5_000) return false;
-              }
+              if (r.status === 'in_progress' && !r.completed_at && !isAfterDispatchStart(r)) return false;
             }
             return true;
           })
