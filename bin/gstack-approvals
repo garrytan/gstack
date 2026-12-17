@@ -33,6 +33,7 @@ import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { GATE_DISPOSITION_SCOPE, GATE_SOURCE, gateDispositionRow, gateDispositions, gateDispositionText, ONE_LINE, recordGateDisposition, validGateId } from '../lib/gate-dispositions';
+import { activeEmergencyApprovals, EMERGENCY_SHIP_SCOPE, EMERGENCY_SHIP_SOURCE, emergencyStoreLocation, formatEmergencyShipLine, loadOwnerAllowlist, recordEmergencyApproval, toReceiptEmergencyShip } from '../lib/emergency-ship';
 
 const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gstack/captain.md)
 
@@ -64,6 +65,12 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           finish prints it, and the receipt, PR body and READY carry it; refused while any worktree holds an open /ship run on
           the branch; the lander accepts each one with gstack-ship-queue land|verify --accept-gate-disposition <id>
   dispositions                    the "Gate disposition: …" lines the Pre-Landing Review and the PR body carry
+  emergency-ship --repo <owner/repo> --pr <n> --head <sha> --tree <sha> --base <sha> --paths <p1,p2> --max-lines <n>
+          --skip-gate <g1,g2> --revert-owner <who> --revert-sla-min <1..30> --owner-user-id <id>
+          --auth-channel capy_native_approval --native-approval-key <key> --reason <why> --words <exact words> --by <who>
+          [--ttl-min <1..30> | --expires-at <iso>] [--nonce <hex>] [--allow-skip-targeted-risk] [--post-merge-audit-sla-min <1..60>]
+          opt-in, default-OFF single-use native owner emergency-ship approval pinned to exact repo/PR/head/tree/base
+  emergency-ships                 verified active emergency-ship approvals recorded on this branch
   lane-exception --head <the pushed head the owner granted at> --files <the uncovered inventory files, comma-separated>
           --reason <why, one line> --words <the owner's exact words> --by <who granted>
           the owner's grant that a CI-carried lane counts although exactly those files are in no run's tree.json
@@ -90,7 +97,7 @@ Example:
 
 ${exitTableHelp()}`;
 
-const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref']);
+const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--repo', '--tree', '--base', '--paths', '--path-allowlist', '--max-lines', '--skip-gate', '--skipped-gates', '--revert-owner', '--revert-sla-min', '--post-merge-audit-sla-min', '--ttl-min', '--expires-at', '--nonce', '--owner-user-id', '--auth-channel', '--native-approval-key']);
 
 function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; error?: string } {
   const flags: Record<string, string> = {};
@@ -101,7 +108,7 @@ function parse(args: string[]): { flags: Record<string, string>; bools: Set<stri
       const v = args[i + 1];
       if (v === undefined) return { flags, bools, error: `${a} needs a value` };
       flags[a] = v; i++;
-    } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security') bools.add(a);
+    } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security' || a === '--allow-skip-targeted-risk') bools.add(a);
     else return { flags, bools, error: `unknown argument ${a}` };
   }
   return { flags, bools };
@@ -149,6 +156,38 @@ function importStack(cmd: string, flags: Record<string, string>, json: boolean):
 
 const planText = (line: string) => (/^\s*Plan:/i.test(line) ? line.trim().replace(/^plan:/i, 'Plan:') : `Plan: ${line.trim()}`);
 
+function handleEmergencyShipCmd(loc: StoreLocation, flags: Record<string, string>, bools: Set<string>, recorded: (w: StoreLocation) => string): number {
+  const intFlag = (name: string, fallback?: number): number | undefined => {
+    const raw = flags[name];
+    if (raw === undefined) return fallback;
+    return /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  };
+  const pr = intFlag('--pr'), maxLines = intFlag('--max-lines'), revertSla = intFlag('--revert-sla-min');
+  const auditSla = intFlag('--post-merge-audit-sla-min'), ttlMin = intFlag('--ttl-min');
+  const pathsRaw = flags['--paths'] ?? flags['--path-allowlist'] ?? '';
+  const gatesRaw = flags['--skip-gate'] ?? flags['--skipped-gates'] ?? '';
+  const res = recordEmergencyApproval(process.cwd(), loc, {
+    repo: flags['--repo'] ?? '', pr: pr ?? NaN, head_sha: flags['--head'] ?? '', tree_sha: flags['--tree'],
+    base_sha: flags['--base'] ?? '', path_allowlist: pathsRaw.split(',').map(s => s.trim()).filter(Boolean),
+    max_lines: maxLines ?? NaN, skipped_gates: gatesRaw.split(',').map(s => s.trim()).filter(Boolean),
+    allow_skip_targeted_risk: bools.has('--allow-skip-targeted-risk'), revert_owner: flags['--revert-owner'] ?? '',
+    revert_sla_min: revertSla ?? NaN, post_merge_audit_sla_min: auditSla, ttl_min: ttlMin, expires_at: flags['--expires-at'],
+    nonce: flags['--nonce'], owner_user_id: flags['--owner-user-id'] ?? '', auth_channel: flags['--auth-channel'] ?? '',
+    native_approval_key: flags['--native-approval-key'] ?? '', reason: flags['--reason'] ?? '',
+    words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'],
+  }, { env: process.env });
+  if (!res.ok) return fail('emergency-ship', { code: res.resultCode, message: res.message });
+  const block = toReceiptEmergencyShip(res.value.row);
+  const emLoc = emergencyStoreLocation(loc);
+  if (bools.has('--json')) {
+    process.stdout.write(JSON.stringify({ added: [res.value.row.id], skipped: res.value.skipped, approval_id: res.value.row.id, emergency_ship: block, file: res.value.file, mirror: emLoc.mirror ?? null }) + '\n');
+  } else {
+    process.stdout.write(`APPROVAL_RECORDED: ${res.value.row.id}${res.value.skipped ? ' (already present)' : ''} ${recorded(emLoc)}\n`);
+    process.stdout.write(formatEmergencyShipLine(block, 'recorded') + '\n');
+  }
+  return res.value.mirrorError ? fail('emergency-ship', res.value.mirrorError) : EXIT.ok;
+}
+
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
@@ -167,6 +206,7 @@ function main(argv: string[]): number {
   const json = bools.has('--json');
   const recorded = (where: StoreLocation) => `${where.file}${where.mirror ? ` mirror=${where.mirror}` : ''}`;
 
+  if (cmd === 'emergency-ship') return handleEmergencyShipCmd(loc, flags, bools, recorded);
   if (cmd === 'add' || cmd === 'import' || cmd === 'rule' || cmd === 'lane-exception' || cmd === 'gate') {
     let rows;
     if (cmd === 'lane-exception') {
@@ -220,6 +260,7 @@ function main(argv: string[]): number {
     } else if (cmd === 'add') {
       if (RULED_NOTE_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a ruled_note scope is recorded with gstack-approvals rule' });
       if (GATE_DISPOSITION_SCOPE.test(flags['--scope'] ?? '') || (flags['--source'] ?? '').trim() === GATE_SOURCE) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a gate_disposition scope is recorded with gstack-approvals gate' });
+      if (EMERGENCY_SHIP_SCOPE.test(flags['--scope'] ?? '') || (flags['--source'] ?? '').trim() === EMERGENCY_SHIP_SOURCE) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'EMERGENCY_AUTH_INVALID: an emergency_ship approval is recorded exclusively with gstack-approvals emergency-ship' });
       if (TEST_LANE_EXCEPTION_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a test_lane_exception scope is recorded with gstack-approvals lane-exception' });
       if (/\breview_(round|loop)_grant\b/.test(`${flags['--ask'] ?? ''} ${flags['--scope'] ?? ''}`) || flags['--owner-ref'] !== undefined) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'fix-check and round grants were removed (GST-3562 part 4), so add records no review_loop_grant or review_round_grant row and takes no --owner-ref; a PR at a convergence or fixed2 cap stop goes to the lane\'s Captain, who ships it with notes (gstack-approvals rule) or parks it' });
       const built = buildRow({ ask: flags['--ask'] ?? '', words: flags['--words'] ?? '', by: flags['--by'] ?? '', scope: flags['--scope'] ?? '', pending: flags['--pending'], outcome: flags['--outcome'], date: flags['--date'], source: flags['--source'] }, loc.branch);
@@ -278,6 +319,11 @@ function main(argv: string[]): number {
   if (cmd === 'dispositions') {
     const ds = gateDispositions(readRecord(loc).rows, loc.branch);
     process.stdout.write(ds.length ? ds.map(d => `Gate disposition: ${gateDispositionText(d)}\n`).join('') : 'GATE_DISPOSITIONS: none\n');
+    return EXIT.ok;
+  }
+  if (cmd === 'emergency-ships') {
+    const rows = activeEmergencyApprovals(process.cwd(), process.env, loc, loadOwnerAllowlist(process.env));
+    process.stdout.write(rows.length ? rows.map(r => `${formatEmergencyShipLine(toReceiptEmergencyShip(r), 'active')}\n`).join('') : 'EMERGENCY_SHIPS: none\n');
     return EXIT.ok;
   }
   if (cmd === 'sync') {

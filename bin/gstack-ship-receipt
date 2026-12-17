@@ -63,12 +63,13 @@ import { approvalForReceipt } from '../lib/approval-citations';
 import {
   CARRY_NAMED_PATHS,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
-  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
+  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr, type ReceiptRun,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { appendEmergencyAudit, formatEmergencyShipLine, receiptHasEmergencyShip, receiptReviewDigest, resolveHostedRepo, verifyEmergencyApproval, type EmergencyShipPin, type EmergencyShipRow, type ReceiptEmergencyShip } from '../lib/emergency-ship';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -156,6 +157,7 @@ write flags: --pr --head --base --version --gated-tree --predecessor --gate <jso
   carries a receipt: PREGATE_STALE / PREGATE_LANE_FAILED / PREGATE_INCOMPLETE / PREGATE_REMOTE_UNCLEARED) --issues <json|@file>
   (C6: gstack-issue-links --out/--json; with --body, refused with ISSUE_LINKS_MISSING unless the body carries every Fixes/Refs/Flake/Related line)
   --approval <"Approved by <owner> <YYYY-MM-DD> via <ref> [for <class>@<digest12>]"> (repeatable; the --body file's lines count too)
+  --emergency-approval <a-12hex> (opt-in default-OFF native owner emergency-ship approval from gstack-approvals emergency-ship; pinned to exact repo/PR/head/tree/base, never carried)
   --review-loop <json|@file> ({passes, blocking_found, deferred[, noted, fixed, scope]}: gstack-review-scope summary --out)
   --legacy-unique-proof with --ledger and --run: recheck an explicitly verified legacy summary on its original run
   --docs <json|@file> ({status: updated|current|blocked, scope[, exception: {accepted_by, date, via, reason}]}: Step 14.5's outcome;
@@ -451,7 +453,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   const declared = (flag(rest, '--declare-risk') ?? '').split(',').map(s => s.trim()).filter(Boolean);
   if (rest.includes('--declare-risk') && (!declared.length || declared.some(c => !(RISK_CLASSES as readonly string[]).includes(c)))) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--declare-risk ${flag(rest, '--declare-risk') ?? ''}: each class is one of ${RISK_CLASSES.join(', ')}; nothing written`) + '\n'); return EXIT.fail; }
   const review = receiptReviewAtHead(repoRoot, base, path.dirname(Bun.fileURLToPath(import.meta.url)), headSha ?? head, declared as RiskClass[]);
-  let reviewDepth = review.depth;
+  let reviewDepth: typeof review.depth | undefined = review.depth;
   const platformId = flag(rest, '--platform-review');
   if (platformId !== undefined) {
     const p = platformReceiptDepth(repoRoot, base, reviewDepth, headSha ?? head, platformId, flag(rest, '--pr'));
@@ -459,9 +461,74 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     reviewDepth = p.depth;
   }
   if (review.exclude.state === 'refused') { for (const l of review.exclude.lines) process.stderr.write(`${l}; nothing written\n`); return EXIT.refused; }
+  const missingEmergency = findMissingFlagOperands(rest, ['--emergency-approval']);
+  if (missingEmergency.length > 0) {
+    process.stderr.write('gstack-ship-receipt write: --emergency-approval requires a value; nothing written\n');
+    return EXIT.usage;
+  }
+  const emergencyFlags = flags(rest, '--emergency-approval');
+  if (emergencyFlags.length > 1) {
+    process.stderr.write('gstack-ship-receipt write: --emergency-approval may be passed at most once; nothing written\n');
+    return EXIT.usage;
+  }
+  const emergencyApprovalId = emergencyFlags[0];
+  const RUNS_FENCE_STRIP_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?```[ \t]*(?:\r?\n|$)/g;
+  const RECEIPT_BLOCK_END_RE = /```gstack-ship-receipt[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*(?:\r?\n|$)/;
+  const mergeRunsInBody = (src: string, extraRuns: readonly ReceiptRun[]): string => {
+    if (!extraRuns.length) return src;
+    const existing = receiptRuns(src);
+    const seen = new Set(existing.map(r => JSON.stringify(r)));
+    const combined = [...existing, ...extraRuns.filter(r => !seen.has(JSON.stringify(r)))];
+    const fence = '```' + RUNS_FENCE + '\n' + combined.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+    const parts = splitAgentNotes(src);
+    if (parts.notes === null && extractReceipt(src).found) {
+      const noRuns = src.replace(RUNS_FENCE_STRIP_RE, '');
+      const recMatch = RECEIPT_BLOCK_END_RE.exec(noRuns);
+      if (recMatch) {
+        const end = recMatch.index + recMatch[0].length;
+        return noRuns.slice(0, end) + fence + noRuns.slice(end);
+      }
+    }
+    const strippedNotes = (parts.notes ?? '').replace(RUNS_FENCE_STRIP_RE, '').trim();
+    const cleanedBase = parts.notes === null ? src.replace(RUNS_FENCE_STRIP_RE, '').trimEnd() : src;
+    return withAgentNotes(cleanedBase, [strippedNotes, fence].filter(Boolean).join('\n\n'));
+  };
+  let emergencyBodyForCheck = bodyText;
+  let emergencyLiveRuns: ReceiptRun[] = [];
+  let earlyEmergencySkipsDepth = false;
+  if (emergencyApprovalId !== undefined) {
+    const earlyPr = flag(rest, '--pr');
+    const earlyPrNum = earlyPr !== undefined ? Number(earlyPr) : undefined;
+    if (typeof earlyPrNum !== 'number' || !Number.isInteger(earlyPrNum) || earlyPrNum < 1) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_HEAD_MISMATCH: --emergency-approval requires integer --pr <number>; nothing written') + '\n');
+      return EXIT.refused;
+    }
+    const livePr = readBody(['--pr', String(earlyPrNum), ...(flag(rest, '--repo') ? ['--repo', flag(rest, '--repo')!] : [])]);
+    if (!livePr.ok) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_OPEN_CRITICAL: cannot fetch live PR #${earlyPrNum} body to check unresolved stop markers (${livePr.why}); nothing written`) + '\n');
+      return EXIT.refused;
+    }
+    emergencyLiveRuns = receiptRuns(livePr.body);
+    if (emergencyLiveRuns.length) {
+      emergencyBodyForCheck = mergeRunsInBody(bodyText, emergencyLiveRuns);
+    }
+    if (flag(rest, '--review-exclude') === undefined) {
+      const earlyEv = verifyEmergencyApproval({
+        cwd: repoRoot, approvalId: emergencyApprovalId, pr: earlyPrNum, head: headSha ?? head,
+        baseRef: `origin/${base.replace(/^origin\//, '')}`, repo: flag(rest, '--repo') ?? resolveHostedRepo(repoRoot, gh),
+        body: emergencyBodyForCheck, env: process.env, resultCode: 'RECEIPT_INVALID',
+      });
+      if (!earlyEv.ok) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', earlyEv.resultCode, `${earlyEv.message}; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+      earlyEmergencySkipsDepth = earlyEv.value.pin.skipped_gates.includes('review_depth');
+    }
+  }
   const excludeNow = review.exclude.state === 'active' ? review.exclude.record : null;
-  const excludeGiven = flag(rest, '--review-exclude') ?? 'none';
-  const excludeBound = writeExcludeBinds(repoRoot, base, headSha ?? head, review, flag(rest, '--review-exclude'), flag(rest, '--docs-post'), flag(rest, '--docs-pre'), flag(rest, '--docs-audit-read'));
+  const excludeFlagVal = flag(rest, '--review-exclude') ?? (earlyEmergencySkipsDepth ? excludeNow?.digest : undefined);
+  const excludeGiven = excludeFlagVal ?? 'none';
+  const excludeBound = writeExcludeBinds(repoRoot, base, headSha ?? head, review, excludeFlagVal, flag(rest, '--docs-post'), flag(rest, '--docs-pre'), flag(rest, '--docs-audit-read'));
   if (!excludeBound.ok && excludeBound.packet) {
     const at = headSha ?? head;
     const where = gitPath(repoRoot, `gstack/docs-audit-read-${at.slice(0, 12)}.md`), packet = where.ok ? where.path : 'under the git directory';
@@ -519,7 +586,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.fail;
   }
   if (approval.kind === 'ok' && approval.note) process.stderr.write(approval.note + '\n');
-  let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
+  let emergencyVerified: { row: EmergencyShipRow; pin: EmergencyShipPin; receiptBlock: ReceiptEmergencyShip } | undefined;
+  let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest; emergency_ship?: ReceiptEmergencyShip };
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
@@ -579,7 +647,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const capStop = unresolvedCapStopAt(repoRoot, process.env, {
       head: at,
       tree: product.head_tree,
-      body: bodyText,
+      body: emergencyBodyForCheck,
       base,
       reviewTargeted: targeted?.ok ? targeted.targeted : undefined,
       targetedReadHead: rawTargetedHead,
@@ -610,6 +678,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${(parsedStages.tree ?? '').slice(0, 12)} current_tree=${(headTree ?? '').slice(0, 12)} mode=${check.carried.mode}\n`);
       }
     }
+    let evaluatedStagesBound = 0;
     if (reviewLedgerArg !== undefined || reviewManifestArg !== undefined) {
       const [{ manifestPath, readManifest }, { readLedger }, { evaluateReviewStages }] = await Promise.all([
         import('../lib/review-pass'),
@@ -633,6 +702,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', check.code, `${check.message}; nothing written`) + '\n');
         return EXIT.refused;
       }
+      evaluatedStagesBound = evaluated.bound.length;
       if (evaluated.carried) {
         process.stderr.write(`STAGE_TREE_CARRIED: recorded_tree=${evaluated.carried.from_tree.slice(0, 12)} current_tree=${(headTree ?? '').slice(0, 12)} mode=${evaluated.carried.mode}\n`);
       }
@@ -677,6 +747,43 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const prRaw = flag(rest, '--pr');
     const prVal = prRaw !== undefined ? Number(prRaw) : undefined;
+    if (emergencyApprovalId !== undefined) {
+      if (typeof prVal !== 'number' || !Number.isInteger(prVal) || prVal < 1) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_HEAD_MISMATCH: --emergency-approval requires integer --pr <number>; nothing written') + '\n');
+        return EXIT.refused;
+      }
+      const reqTargeted = targetedClassesAtHead(repoRoot, baseRef, at, review.exclude.state === 'active' ? review.exclude.excluded : undefined);
+      if (reqTargeted === null) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', 'EMERGENCY_TARGETED_REQUIRED: cannot determine required targeted review classes at HEAD; nothing written') + '\n');
+        return EXIT.refused;
+      }
+      const hasValidTargeted = Boolean(targeted?.ok && targeted.targeted.status === 'done' && reqTargeted.every(c => targeted!.targeted.classes.includes(c)));
+      const ev = verifyEmergencyApproval({
+        cwd: repoRoot, approvalId: emergencyApprovalId, pr: prVal, head: at, baseRef,
+        repo: flag(rest, '--repo') ?? resolveHostedRepo(repoRoot, gh),
+        body: emergencyBodyForCheck, reviewLoopRaw: loopRaw, requiredTargeted: reqTargeted, hasValidTargeted,
+        env: process.env, resultCode: 'RECEIPT_INVALID',
+      });
+      if (!ev.ok) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', ev.resultCode, `${ev.message}; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+      let ledgerBoundOutputs = 0;
+      if (ledgerArg && fs.existsSync(ledgerArg)) {
+        const { readLedger } = await import('../lib/review-ledger');
+        const treePrefix = (headTreeSha ?? '').toLowerCase();
+        ledgerBoundOutputs = readLedger(ledgerArg).filter(e => e.event === 'output' && e.tree_ok !== false && typeof e.tree === 'string' && (!treePrefix || e.tree.toLowerCase().startsWith(treePrefix))).length;
+      }
+      const hasNonZeroPasses = Boolean(reviewLoop && (reviewLoop.passes > 0 || (reviewLoop.fix_checks ?? 0) > 0));
+      const hasOnDiskEvidence = evaluatedStagesBound > 0 || ledgerBoundOutputs > 0;
+      const hasVerifiedReviewEvidence = hasNonZeroPasses && hasOnDiskEvidence;
+      if (!ev.value.pin.skipped_gates.includes('review_depth') && !hasVerifiedReviewEvidence) {
+        process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_SCOPE_FORBIDDEN: emergency approval ${emergencyApprovalId} does not skip review_depth; pass verified on-disk review evidence (--review-loop with passes>0 and --ledger/--review-ledger/--review-manifest) or mint an approval skipping review_depth; nothing written`) + '\n');
+        return EXIT.refused;
+      }
+      emergencyVerified = ev.value;
+      if (!hasVerifiedReviewEvidence) reviewDepth = undefined;
+    }
     const spendRaw = flag(rest, '--spend-usd');
     const spendVal = spendRaw !== undefined ? (Number.isFinite(Number(spendRaw)) ? Number(spendRaw) : spendRaw) : undefined;
     const missingManifestOperands = findMissingFlagOperands(rest, [
@@ -721,6 +828,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: voice,
       ...(runManifest ? { run_manifest: runManifest } : {}),
+      ...(emergencyVerified ? { emergency_ship: emergencyVerified.receiptBlock } : {}),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -739,7 +847,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   }
   const targetedVerdict = receiptTargetedAtHead(repoRoot, `origin/${base.replace(/^origin\//, '')}`, receipt, receipt.head);
   if (targetedVerdict.line.includes('(unchecked: ')) process.stderr.write(targetedVerdict.line + '\n');
-  if (!targetedVerdict.ok) {
+  const allowSkipTargeted = Boolean(emergencyVerified?.pin.allow_skip_targeted_risk && emergencyVerified.pin.skipped_gates.includes('targeted'));
+  if (!targetedVerdict.ok && !allowSkipTargeted) {
     process.stderr.write(`${targetedVerdict.line}\n${resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${targetedVerdict.message}; run the targeted reader on HEAD and pass its record (--review-targeted @<gstack-review-dispatch verify --targeted-out file>); nothing written`)}\n`);
     return EXIT.fail;
   }
@@ -795,7 +904,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const notes = splitAgentNotes(text).notes ?? '';
     const lines = closed.filter(l => !notes.includes(l));
-    const next = placeReceipt(lines.length ? withAgentNotes(text, [notes.trim(), ...lines].filter(Boolean).join('\n\n')) : text, receipt);
+    let next = placeReceipt(lines.length ? withAgentNotes(text, [notes.trim(), ...lines].filter(Boolean).join('\n\n')) : text, receipt);
+    if (emergencyApprovalId !== undefined && emergencyLiveRuns.length) {
+      next = mergeRunsInBody(next, emergencyLiveRuns);
+    }
     const runLeaks = runsBlockLeaks(next);
     const runVisibility = runLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
     if (renderMode(runVisibility, false) !== 'full') {
@@ -827,9 +939,21 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
   }
+  if (emergencyVerified) {
+    const audited = appendEmergencyAudit(repoRoot, process.env, 'receipt_written', emergencyVerified.receiptBlock, {
+      receipt_review_sha256: receiptReviewDigest(receipt.review_depth, receipt.review_targeted),
+    });
+    if (!audited.ok) {
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_AUTH_INVALID: ${audited.error}; nothing written`) + '\n');
+      return EXIT.fail;
+    }
+  }
   if (body && pendingBodyWrite !== null) fs.writeFileSync(body, pendingBodyWrite);
   const out = flag(rest, '--out');
   if (out && (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== block)) fs.writeFileSync(out, block);
+  if (emergencyVerified) {
+    process.stderr.write(formatEmergencyShipLine(emergencyVerified.receiptBlock, 'receipt') + '\n');
+  }
   process.stderr.write(receiptSummaryLine(receipt) + '\n');
   process.stdout.write(json ? JSON.stringify(receipt) + '\n' : block);
   return EXIT.ok;
@@ -1256,6 +1380,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   const receipt = ex.receipt;
   if (pr !== undefined && receipt.pr !== undefined && String(receipt.pr) !== pr) return refused('RECEIPT_CARRY_REFUSED', `the receipt names pr=${receipt.pr}, not this PR`);
   if (receipt.base_red) return refused('QUEUE_RECEIPT_CONDITIONAL', 'the receipt is paused on a red base, so there is nothing passing to carry; /gstack-ship --resume <record> re-runs Step 5 and writes a full receipt');
+  if (receiptHasEmergencyShip(receipt)) return refused('RECEIPT_CARRY_REFUSED', 'EMERGENCY_HEAD_MISMATCH: emergency-ship receipts are pinned to an exact head_sha, tree_sha, and base_sha and cannot be carried across commits or base merges; run /gstack-ship or mint a new owner emergency-ship approval at the new head');
   const from = receipt.head.toLowerCase();
   if (!/^[0-9a-f]{40,64}$/.test(from)) return refused('RECEIPT_CARRY_REFUSED', `the receipt's head ${receipt.head.slice(0, 12)} is not a full commit id`);
   if (recheckCarried(receipt)) return refused('RECEIPT_CARRY_REFUSED', `the receipt reached ${from.slice(0, 12)} through a scoped re-check (carry: ${receipt.carry!.reason.slice(0, 160)}), which is advice only (GST-2673), so the product code it covered never got a full review; the receipt is unchanged: run /gstack-ship on ${head.slice(0, 12)} for the merge head's full review (docs/review-policy.md#rounds-per-pull-request)`);
