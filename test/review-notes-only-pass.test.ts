@@ -64,16 +64,17 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       ['noted with no blocking field', pass([note(1, 'noted'), note(2, 'noted', { blocking: undefined })])],
     ];
     for (const [name, row] of cases) {
+      const args = name === 'incomplete' ? [row] : [row, '--finish', run(['--start', 'review']).out.trim()];
       if (name === 'counts beyond the findings' || name === 'no action') {
-        const r = run([row]);
+        const r = run(args);
         expect(r.code).toBe(1);
         expect(r.err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
         continue;
       }
-      expect(run([row]).code).toBe(0);
+      expect(run(args).code).toBe(0);
       expect([name, lastRow().status]).toEqual([name, 'issues_found']);
     }
-  });
+  }, 30_000);
 
   // Value: protects=a claimed clean row cannot carry a gate finding the unattended logger stamped open past Step 11.5;
   //   catches=a reader that trusts the claimed status and counts over the stamped finding (red-team#2, pass 1).

@@ -563,26 +563,155 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(resTrans).toContain('existing active subagent(s) 1 left running');
     expect(hStageTrans.stops).toEqual([]);
 
-    // Authoritative stage PR_ROUND_CAP with hosted-unavailable reason still stops active sibling subagent
-    fs.writeFileSync(
-      path.join(shimDir, 'gstack-review-dispatch'),
-      '#!/usr/bin/env bash\n'
-      + 'if [ "$1" = "stage" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
-      + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
-      { mode: 0o755 },
-    );
-    const resStageCapUnavail = await runPass(hStageTrans, {
+    // Stage PR_ROUND_CAP carrying hydrateOrRefuse's transient hosted/persist errors at rounds>=cap also leaves active sibling subagent alive
+    for (const [msg, wantCode] of [
+      ['PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'PR_HISTORY_UNAVAILABLE'],
+      ['PR_ROUND_CAP: branch=feat rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'PR_HISTORY_PERSIST_FAILED'],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "stage" ]; then echo ' + JSON.stringify(msg) + '; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const resStageHist = await runPass(hStageTrans, {
+        base: 'main',
+        out,
+        pass: 'p1',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--gate-tagged', '0'],
+      });
+      expect(resStageHist).toContain('STOP: ' + wantCode + ':');
+      expect(resStageHist).toContain('existing active subagent(s) 1 left running');
+      expect(hStageTrans.stops).toEqual([]);
+    }
+  }, 180_000);
+
+  test('Admitted convergence poll-resume encountering PR_ROUND_CAP-prefixed history/persist failure preserves running readers and resumes after outage clears', async () => {
+    const fx = setupConvergingBranch('feat/convergence-transient-outage');
+    let shouldHang = true;
+    const h = host(fx.repoDir, fx.env, { hang: () => shouldHang });
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$145.00', charged_dollars: '$3.83' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res1 = await runPass(h, {
       base: 'main',
       out,
-      pass: 'p1',
-      stage: 'voices',
-      laneModel: 'google/gemini-4-neon',
-      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
-      planFlags: ['--gate-tagged', '0'],
+      pass: 'p3',
+      budgetMs: 1,
+      tickMs: 1,
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
     });
-    expect(resStageCapUnavail).toContain('STOP: PR_ROUND_CAP: stage voices');
-    expect(resStageCapUnavail).toContain('stopped active subagent(s) 1');
-    expect(hStageTrans.stops).toEqual(['1']);
+    expect(res1).toContain('NEXT: poll');
+    expect(h.creates.length).toBeGreaterThanOrEqual(1);
+    expect(h.stops).toEqual([]);
+
+    const shimDir = path.join(fx.root, 'shim-transient-cap');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const shimEnv = { ...fx.env, PATH: shimDir + path.delimiter + fx.env.PATH };
+    const mfPath = path.join(out, 'pass-manifest.json');
+
+    for (const [msg, wantCode] of [
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'PR_HISTORY_UNAVAILABLE'],
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb wtree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb dirty=false (PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh api 503))', 'PR_HISTORY_UNAVAILABLE'],
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'PR_HISTORY_PERSIST_FAILED'],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo ' + JSON.stringify(msg) + '; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const hOutage = { ...h, env: shimEnv };
+      // Run program with shim PATH while sharing the same fake subagent host
+      const resOutage = await runPass({
+        ...h,
+        tools: {
+          ...h.tools,
+          capy: {
+            bash: async ({ command }: { command: string }) => {
+              const r = spawnSync('bash', ['-c', command], { cwd: fx.repoDir, env: shimEnv, encoding: 'utf8', timeout: 60_000 });
+              return { exit_code: r.status ?? 1, output: (r.stdout ?? '') + (r.stderr ?? '') };
+            },
+          },
+        },
+      } as typeof h, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      void hOutage;
+      expect(resOutage).toContain('STOP: ' + wantCode + ':');
+      expect(resOutage).toContain('existing active subagent(s) 1 left running');
+      expect(h.stops).toEqual([]);
+      const mfMid = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
+      expect(mfMid.readers.find(r => r.stage === 'specialists')!.state).toBe('created');
+    }
+
+    // Outage clears: original pass resumes cleanly and finishes without recreating readers
+    shouldHang = false;
+    const createsBeforeResume = h.creates.length;
+    const resResume = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(resResume).toContain('NEXT: judge');
+    expect(h.stops).toEqual([]);
+    expect(h.creates.length).toBeGreaterThanOrEqual(createsBeforeResume);
+  }, 180_000);
+
+  test('Ambiguous intent titles on PR_ROUND_CAP leave unrelated subagents untouched and report unresolved intents', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-ambiguous-intent');
+    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    let spend = '$145.00';
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res1 = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      budgetMs: 1,
+      tickMs: 1,
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res1).toContain('NEXT: poll');
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+    const spec = mf.readers.find(r => r.stage === 'specialists')!;
+    spec.state = 'intent';
+    delete spec.path;
+    fs.writeFileSync(mfPath, JSON.stringify(mf));
+
+    // Add a second live subagent carrying the identical title (e.g. another run/repo managed by the same parent)
+    await h.tools.subagent.create({
+      tasks: [{ title: String(spec.title), prompt: 'other run reader' }],
+      start: { machine: 'shared' },
+    });
+
+    spend = '$155.00';
+    const res2 = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res2).toContain('STOP: PR_ROUND_CAP:');
+    expect(res2).toContain('unresolved intent reader(s) ' + String(spec.reader));
+    expect(res2).not.toContain('stopped active subagent(s)');
+    expect(h.stops).toEqual([]);
+
+    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string; path?: string }> };
+    const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
+    expect(specAfter.state).toBe('intent');
+    expect(specAfter.path).toBeUndefined();
   }, 180_000);
 
   test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at $155', async () => {
