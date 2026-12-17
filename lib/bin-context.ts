@@ -516,11 +516,11 @@ function formatV3Entry(slug: string, id: string, cfg = "", legacy = "", rem = ""
  * A complex ancestor that wraps a different inner repository returns an empty
  * fp (never warm-cached): its digest cannot see the inner repository's origin change.
  */
-function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; url: string; complex: boolean; fp: string } {
+function fastOutermostOrigin(cwd: string, markerRoot: string, env: NodeJS.ProcessEnv = process.env): { root: string; url: string; complex: boolean; fp: string } {
   if (markerRoot) {
     const common = existsSync(join(markerRoot, ".git")) ? gitCommonDir(markerRoot) : "";
     if (!common) return { root: "", url: "", complex: false, fp: "none" };
-    const res = readGitConfigOrigin(common);
+    const res = readGitConfigOrigin(common, env);
     if (res.status === "complex") return { root: markerRoot, url: "", complex: true, fp: res.fp };
     return res.status === "ok"
       ? { root: markerRoot, url: res.url, complex: false, fp: res.fp }
@@ -536,7 +536,7 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
     if (existsSync(join(dir, ".git"))) {
       const common = gitCommonDir(dir);
       if (common) {
-        const res = readGitConfigOrigin(common);
+        const res = readGitConfigOrigin(common, env);
         if (res.status === "complex") {
           root = dir;
           url = "";
@@ -558,8 +558,8 @@ function fastOutermostOrigin(cwd: string, markerRoot: string): { root: string; u
   return { root, url, complex, fp };
 }
 
-function effectiveOriginConfigFp(cwd: string, markerRoot: string): string {
-  return fastOutermostOrigin(cwd, markerRoot).fp;
+function effectiveOriginConfigFp(cwd: string, markerRoot: string, env: NodeJS.ProcessEnv = process.env): string {
+  return fastOutermostOrigin(cwd, markerRoot, env).fp;
 }
 
 /**
@@ -567,12 +567,12 @@ function effectiveOriginConfigFp(cwd: string, markerRoot: string): string {
  * Supports both simple origin-URL hashes and deterministic `c<15hex>` digests for
  * `[include]` / `config.worktree` repositories so sparse/included checkouts still hit warm.
  */
-function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: string): boolean {
+function v3ConfigAgreesWithCheckout(v3: ParsedV3Entry, cwd: string, markerRoot: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (v3.id.startsWith("git:") || v3.id.startsWith("dir:")) {
     const anchor = markerRoot || outermostProjectRoot(cwd) || cwd;
     if (localIdentityFor(anchor).localId !== v3.id) return false;
   }
-  const fo = fastOutermostOrigin(cwd, markerRoot);
+  const fo = fastOutermostOrigin(cwd, markerRoot, env);
   if (v3.cfg) return fo.fp !== "" && fo.fp === v3.cfg;
   if (fo.complex) return false;
   if (v3.id.startsWith("remote:")) {
@@ -720,6 +720,7 @@ function livePathDiffersFromOwn(
   ownCfgFp: string,
   allowGitSpawn: boolean,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   let st;
   try {
@@ -744,7 +745,7 @@ function livePathDiffersFromOwn(
     : `dir:${normalizeIdentityPath(safeRealpath(anchor))}`;
   if (identityMatches(liveLocalId, primaryId, localId, prevDirId)) return false;
 
-  const fo = fastOutermostOrigin(probeDir, "");
+  const fo = fastOutermostOrigin(probeDir, "", env);
   if (!fo.complex && fo.url) {
     const cand = remoteSlug(fo.url);
     if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
@@ -753,7 +754,7 @@ function livePathDiffersFromOwn(
     }
   }
   if (allowGitSpawn && (fo.complex || fo.url || anchorCommon)) {
-    const remote = outermostRemoteRepo(probeDir);
+    const remote = outermostRemoteRepo(probeDir, env);
     if (remote.url) {
       const cand = remoteSlug(remote.url);
       if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) {
@@ -775,6 +776,7 @@ function inspectCompetingCacheEntries(
   ownCfgFp = "",
   allowGitSpawn = true,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): { competing: boolean; sameIdentityLiveV2: boolean } {
   let sameIdentityLiveV2 = false;
   const cacheDir = join(stateRoot, "slug-cache");
@@ -830,7 +832,7 @@ function inspectCompetingCacheEntries(
         const livePaths = resolveLivePathsForV2Key(name);
         if (livePaths.length === 0) continue; // stale entry from removed worktree/clone
         for (const lp of livePaths) {
-          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn, prevDirId)) {
+          if (livePathDiffersFromOwn(lp, primaryId, localId, ownCfgFp, allowGitSpawn, prevDirId, env)) {
             return { competing: true, sameIdentityLiveV2: false };
           }
         }
@@ -855,8 +857,9 @@ function hasCompetingCacheEntry(
   ownCfgFp = "",
   allowGitSpawn = true,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return inspectCompetingCacheEntries(stateRoot, candidate, primaryId, localId, ownV2, markerRoot, ownCfgFp, allowGitSpawn, prevDirId).competing;
+  return inspectCompetingCacheEntries(stateRoot, candidate, primaryId, localId, ownV2, markerRoot, ownCfgFp, allowGitSpawn, prevDirId, env).competing;
 }
 
 function inspectLegacyCheckpoints(
@@ -1021,6 +1024,7 @@ function claimOrDisambiguateBucket(
   ownCfgFp = "",
   allowLocalFallback = true,
   prevDirId = "",
+  env: NodeJS.ProcessEnv = process.env,
 ): { slug: string; claimedId: string; readonly: boolean; contestedLegacy: string; adoptableLegacy: string; seededAdoptLegacy: string } {
   const effLocal = allowLocalFallback ? localId : "";
   const effPrev = allowLocalFallback ? prevDirId : "";
@@ -1094,7 +1098,7 @@ function claimOrDisambiguateBucket(
     }
     // Non-empty legacy bucket without .repo-identity: claim ONLY with independent ownership evidence.
     const cp = inspectLegacyCheckpoints(bucket, canonRemote, ownRoots);
-    const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId);
+    const cacheInfo = inspectCompetingCacheEntries(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId, env);
     if (cacheInfo.competing) return { status: "ambiguous", adoptable: false, seededAdopt: false };
     if (cp.foreign > 0) {
       const seededAdopt = isBase && seededFromV2;
@@ -1275,7 +1279,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string, env: NodeJS.Pr
     v3 &&
     readRepoIdentity(stateRoot, v3.slug) === v3.id &&
     v2AgreesWithV3(stateRoot, v2File, v3) &&
-    v3ConfigAgreesWithCheckout(v3, cwd, root)
+    v3ConfigAgreesWithCheckout(v3, cwd, root, env)
   ) {
     return v3.slug;
   }
@@ -1290,7 +1294,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string, env: NodeJS.Pr
   }
   const primaryId = derivedRemote ? remoteIdentity(url, root) || localId : localId;
   const canonRemote = derivedRemote ? canonicalRemote(url).canonical : "";
-  const cfgFp = effectiveOriginConfigFp(cwd, root);
+  const cfgFp = effectiveOriginConfigFp(cwd, root, env);
 
   const v3Replaced = Boolean(
     v3 &&
@@ -1328,6 +1332,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string, env: NodeJS.Pr
     cfgFp,
     !v3Replaced,
     prevDirId,
+    env,
   );
   const prevOwner = v3 ? (v3Replaced ? v3.id : v3.prev) : "";
   const adoptLegacy = claim.seededAdoptLegacy || (v3 && !v3Replaced ? v3.adopt : "");
@@ -1359,8 +1364,9 @@ function markerSlug(stateRoot: string, cwd: string, root: string, env: NodeJS.Pr
  * timeline stop hook, autoplan gate ledger) rely on gstack-slug having written
  * the cache. Scope "repository" skips the project marker's entry.
  */
-export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { scope?: "memory" | "repository" } = {}): string | undefined {
-  const marker = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
+export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { scope?: "memory" | "repository"; env?: NodeJS.ProcessEnv } = {}): string | undefined {
+  const env = opts.env ?? process.env;
+  const marker = opts.scope === "repository" ? "" : projectMarkerRoot(cwd, env);
   const pairs = marker ? [{ v3: markerCacheV3File(stateRoot, marker), v2: markerCacheFile(stateRoot, marker) }] : slugCachePairs(stateRoot, cwd);
 
   // 1. Prefer v3 cache when present, matching .repo-identity, consistent with v2, and matching checkout config.
@@ -1373,7 +1379,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
         owner &&
         owner === parsed.id &&
         v2AgreesWithV3(stateRoot, v3Pair.v2, parsed) &&
-        v3ConfigAgreesWithCheckout(parsed, cwd, marker)
+        v3ConfigAgreesWithCheckout(parsed, cwd, marker, env)
       ) {
         return parsed.slug;
       }
@@ -1397,7 +1403,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
 
   const projectRoot = marker || outermostProjectRoot(cwd);
   const { localId, prevDirId, anchorCommon, mainRoot } = localIdentityFor(projectRoot || cwd);
-  const fastOrigin = fastOutermostOrigin(cwd, marker);
+  const fastOrigin = fastOutermostOrigin(cwd, marker, env);
   if (fastOrigin.complex) return undefined;
   const fastCfgFp = fastOrigin.url ? createHash("sha256").update(fastOrigin.url).digest("hex").slice(0, 16) : "none";
   const fastRemoteCand = fastOrigin.url ? remoteSlug(fastOrigin.url) : "";
@@ -1410,7 +1416,7 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
   }
   const common = anchorCommon || gitCommonDir(cwd);
   const ownV2 = collectOwnV2Keys(cwd, common, projectRoot, mainRoot);
-  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false, prevDirId)) {
+  if (hasCompetingCacheEntry(stateRoot, slug, fastPrimaryId, localId, ownV2, marker, fastCfgFp, false, prevDirId, env)) {
     return undefined;
   }
   const fastCanonRemote = fastRemoteValid ? canonicalRemote(fastOrigin.url).canonical : "";
@@ -1484,9 +1490,9 @@ export function slugFromEnvironment(
     !isBugShape(v3Parsed.slug) &&
     readRepoIdentity(home, v3Parsed.slug) === v3Parsed.id &&
     v2AgreesWithV3(home, v3Hit.v2, v3Parsed) &&
-    v3ConfigAgreesWithCheckout(v3Parsed, cwd, "")
+    v3ConfigAgreesWithCheckout(v3Parsed, cwd, "", env)
   ) {
-    const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "");
+    const cfgFp = v3Parsed.cfg || effectiveOriginConfigFp(cwd, "", env);
     const v3Body = formatV3Entry(v3Parsed.slug, v3Parsed.id, cfgFp, v3Parsed.legacy, v3Parsed.rem, v3Parsed.prev, v3Parsed.adopt);
     for (const target of writeV3Targets) writeCacheEntry(target, v3Body);
     for (const target of writeV2Targets) {
@@ -1513,7 +1519,7 @@ export function slugFromEnvironment(
   const physRemoteRoot = remoteRoot ? safeRealpath(remoteRoot) : "";
   const primaryId = validRemote ? remoteIdentity(remoteUrl, physRemoteRoot) || localId : localId;
   const canonRemote = validRemote ? canonicalRemote(remoteUrl).canonical : "";
-  const cfgFp = effectiveOriginConfigFp(cwd, "");
+  const cfgFp = effectiveOriginConfigFp(cwd, "", env);
   const v3Replaced = Boolean(
     v3Parsed &&
       (((v3Parsed.id.startsWith("remote:") || v3Parsed.id.startsWith("git:")) && !identityMatches(v3Parsed.id, primaryId, localId, prevDirId)) ||
@@ -1588,6 +1594,7 @@ export function slugFromEnvironment(
     cfgFp,
     !v3Replaced,
     prevDirId,
+    env,
   );
 
   // A checkout whose remote changed files under a new bucket (it may be another

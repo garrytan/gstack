@@ -939,18 +939,24 @@ _should_upgrade_identity() { # $1 allow_local, $2 current_owner -> 0 if should u
 
 _SLUG_TMP_SEQ=0
 _slug_write_temp_into() { # $1 dir, $2 prefix, $3 content -> sets _swt_out; zero-fork noclobber, mktemp fallback
-  local dir="$1" prefix="$2" content="$3" cand="" _nc=0
+  local dir="$1" prefix="$2" content="$3" cand="" _nc=0 _old_umask="" _existed=0
   _swt_out=""
   _SLUG_TMP_SEQ=$((_SLUG_TMP_SEQ + 1))
   cand="$dir/.${prefix}.$$.${_SLUG_TMP_SEQ}"
+  [[ -e "$cand" || -L "$cand" ]] && _existed=1
+  _old_umask=$(umask)
+  umask 077
   [[ -o noclobber ]] && _nc=1
   set -C
   if { printf '%s' "$content" > "$cand"; } 2>/dev/null; then
     [[ $_nc -eq 0 ]] && set +C
+    umask "$_old_umask"
     _swt_out="$cand"
     return 0
   fi
   [[ $_nc -eq 0 ]] && set +C
+  umask "$_old_umask"
+  [[ $_existed -eq 0 ]] && rm -f "$cand" 2>/dev/null || true
   cand=$(mktemp "$dir/.${prefix}.XXXXXX" 2>/dev/null) || return 1
   if ! printf '%s' "$content" > "$cand" 2>/dev/null; then
     rm -f "$cand" 2>/dev/null || true

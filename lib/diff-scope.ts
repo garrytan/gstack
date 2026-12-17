@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { baseContainsHead, defaultBaseBranch, noDefaultBaseLine } from './default-base';
+import { resultLine } from './result-codes';
 import { spawnSync } from './spawn-sync';
 import {
   TEMPLATE_TAG_ERE,
@@ -287,11 +288,12 @@ function byteChunks(paths: readonly string[]): string[][] {
   return chunks;
 }
 
-function runGit(root: string, args: readonly string[]): string {
+function runGit(root: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
   const r = spawnSync('git', ['-c', 'core.quotePath=false', '--literal-pathspecs', '-C', root, ...args], {
     encoding: 'utf8',
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: GIT_MAX_BUFFER,
+    env,
   });
   return r.status === 0 ? (r.stdout ?? '') : '';
 }
@@ -305,22 +307,28 @@ function diffHasMarkup(diffText: string): boolean {
   return false;
 }
 
-export function detectTemplateFrontend(root: string, baseSha: string, headRef: string | undefined, candidates: readonly string[]): boolean {
+export function detectTemplateFrontend(
+  root: string,
+  baseSha: string,
+  headRef: string | undefined,
+  candidates: readonly string[],
+  env?: NodeJS.ProcessEnv,
+): boolean {
   if (!candidates.length || !baseSha) return false;
-  const mb = runGit(root, ['merge-base', baseSha, headRef || 'HEAD']).trim() || baseSha;
+  const mb = runGit(root, ['merge-base', baseSha, headRef || 'HEAD'], env).trim() || baseSha;
   const tplFiles = new Set<string>();
   const headPrefix = headRef ? `${headRef}:` : '';
   const mbPrefix = `${mb}:`;
 
   for (const chunk of byteChunks(candidates)) {
     const headHits = headRef
-      ? runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, headRef, '--', ...chunk])
-      : runGit(root, ['grep', '-l', '-z', '-E', '--untracked', '-e', TEMPLATE_TAG_ERE, '--', ...chunk]);
+      ? runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, headRef, '--', ...chunk], env)
+      : runGit(root, ['grep', '-l', '-z', '-E', '--untracked', '-e', TEMPLATE_TAG_ERE, '--', ...chunk], env);
     for (const raw of headHits.split('\0')) {
       if (!raw) continue;
       tplFiles.add(headPrefix && raw.startsWith(headPrefix) ? raw.slice(headPrefix.length) : raw);
     }
-    const baseHits = runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, mb, '--', ...chunk]);
+    const baseHits = runGit(root, ['grep', '-l', '-z', '-E', '-e', TEMPLATE_TAG_ERE, mb, '--', ...chunk], env);
     for (const raw of baseHits.split('\0')) {
       if (!raw) continue;
       tplFiles.add(raw.startsWith(mbPrefix) ? raw.slice(mbPrefix.length) : raw);
@@ -331,23 +339,23 @@ export function detectTemplateFrontend(root: string, baseSha: string, headRef: s
   const files = [...tplFiles];
   const range = headRef ? `${baseSha}...${headRef}` : mb;
   for (const chunk of byteChunks(files)) {
-    if (!headRef && runGit(root, ['ls-files', '--others', '--exclude-standard', '--', ...chunk]).trim()) return true;
-    const d = runGit(root, ['diff', '-U0', range, '--', ...chunk]);
+    if (!headRef && runGit(root, ['ls-files', '--others', '--exclude-standard', '--', ...chunk], env).trim()) return true;
+    const d = runGit(root, ['diff', '-U0', range, '--', ...chunk], env);
     if (diffHasMarkup(d)) return true;
   }
 
   for (const f of files) {
-    const oldSrc = runGit(root, ['show', `${mb}:${f}`]);
+    const oldSrc = runGit(root, ['show', `${mb}:${f}`], env);
     const oldLines = templateTaggedLines(oldSrc);
     let newSrc = '';
     if (headRef) {
-      newSrc = runGit(root, ['show', `${headRef}:${f}`]);
+      newSrc = runGit(root, ['show', `${headRef}:${f}`], env);
     } else {
       try { newSrc = fs.readFileSync(path.join(root, f), 'utf8'); } catch { newSrc = ''; }
     }
     const newLines = templateTaggedLines(newSrc);
     if (!oldLines.size && !newLines.size) continue;
-    const fd = runGit(root, ['diff', '-U0', range, '--', f]);
+    const fd = runGit(root, ['diff', '-U0', range, '--', f], env);
     if (diffTouchesTaggedLines(fd, oldLines, newLines)) return true;
   }
   return false;
@@ -469,7 +477,7 @@ export function runDiffScope(
 
   if (!base) return emptyFlagsOutput('no_base', noDefault);
 
-  const isBranchName = (ref: string) => !NOT_BRANCH_RE.test(ref);
+  const isBranchName = (ref: string) => !/^refs\/|[~^]|@\{|(?:^|_)HEAD$|^[0-9a-f]{7,64}$/.test(ref);
   const resolveBase = (ref: string, head: string): string => {
     if (!isBranchName(ref)) return commit(ref);
     const directRemote = commit(`refs/remotes/${ref}`);
@@ -494,7 +502,7 @@ export function runDiffScope(
 
   if (!mergedHead && gitOut(cwd, ['merge-base', '--is-ancestor', headRef || 'HEAD', baseSha], env).ok) {
     const why = baseContainsHead(cwd, base, headRef || 'HEAD', env);
-    if (why) return emptyFlagsOutput('base_contains_head', `${why} (BASE_CONTAINS_HEAD)`);
+    if (why) return emptyFlagsOutput('base_contains_head', resultLine('gstack-diff-scope', 'BASE_CONTAINS_HEAD', why));
   }
 
   if (headRef || hasHeadFlag) {
@@ -537,9 +545,12 @@ export function runDiffScope(
     feedNul(committed.buf);
     const worktree = gitBuf(cwd, ['diff', '--no-renames', '-z', 'HEAD', '--name-only'], env, 60_000, pathMaxBuf);
     if (!worktree.ok) {
-      return emptyFlagsOutput('diff_failed', `git diff HEAD --name-only failed (${worktree.error ?? 'unknown error'})`);
+      if (worktree.enobufs || Boolean(commit('HEAD'))) {
+        return emptyFlagsOutput('diff_failed', `git diff HEAD --name-only failed (${worktree.error ?? 'unknown error'})`);
+      }
+    } else {
+      feedNul(worktree.buf);
     }
-    feedNul(worktree.buf);
     const untracked = gitBuf(cwd, ['ls-files', '-z', '--others', '--exclude-standard'], env, 60_000, pathMaxBuf);
     if (!untracked.ok) {
       return emptyFlagsOutput('diff_failed', `git ls-files failed (${untracked.error ?? 'unknown error'})`);
@@ -550,7 +561,7 @@ export function runDiffScope(
   const res = acc.finish();
   if (!res.flags.frontend && res.templateCandidates.length > 0 && baseSha) {
     const root = gitOut(cwd, ['rev-parse', '--show-toplevel'], env).stdout.trim() || cwd;
-    if (detectTemplateFrontend(root, baseSha, headRef || undefined, res.templateCandidates)) {
+    if (detectTemplateFrontend(root, baseSha, headRef || undefined, res.templateCandidates, env)) {
       res.flags.frontend = true;
     }
   }

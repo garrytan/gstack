@@ -9,6 +9,7 @@ export interface GitBatchObject {
 
 /** Read multiple git objects in one `git cat-file --batch` invocation; returns null on invocation/framing error. */
 export function gitCatFileBatch(repoRoot: string, specs: string[]): GitBatchObject[] | null {
+  if (specs.some(s => /[\r\n\0]/.test(s))) return null;
   const r = spawnSync('git', ['cat-file', '--batch'], {
     cwd: repoRoot,
     input: specs.join('\n') + '\n',
@@ -47,8 +48,9 @@ export function readRefVersionObjects(
   fallback: (args: string[]) => { ok: boolean; out: string },
 ): { treeOid: string; pinOut: string; versionShow: (rel: string) => { ok: boolean; out: string } } {
   const batch = gitCatFileBatch(repoRoot, [`${ref}^{tree}`, `${ref}:.gstack/version-path`, `${ref}:VERSION`]);
-  const treeOid = batch ? (batch[0]?.ok && batch[0].type === 'tree' && batch[0].oid ? batch[0].oid : '') : fallback(['rev-parse', '--verify', '--quiet', `${ref}^{tree}`]).out;
-  const pinOut = batch ? (batch[1]?.ok && batch[1].type === 'blob' ? (batch[1].content ?? '') : '') : (treeOid ? fallback(['show', `${treeOid}:.gstack/version-path`]).out : '');
+  const fbOut = (args: string[]) => { const r = fallback(args); return r.ok ? r.out : ''; };
+  const treeOid = batch ? (batch[0]?.ok && batch[0].type === 'tree' && batch[0].oid ? batch[0].oid : '') : fbOut(['rev-parse', '--verify', '--quiet', `${ref}^{tree}`]);
+  const pinOut = batch ? (batch[1]?.ok && batch[1].type === 'blob' ? (batch[1].content ?? '') : '') : (treeOid ? fbOut(['show', `${treeOid}:.gstack/version-path`]) : '');
   return {
     treeOid,
     pinOut,

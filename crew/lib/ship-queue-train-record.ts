@@ -324,19 +324,27 @@ export function noteName(r: AnyRecord): string {
 const NOTES_IDENTITY = { GIT_AUTHOR_NAME: 'gstack-ship-queue', GIT_AUTHOR_EMAIL: 'ship-queue@gstack.local', GIT_COMMITTER_NAME: 'gstack-ship-queue', GIT_COMMITTER_EMAIL: 'ship-queue@gstack.local' };
 const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
-function isPartialRemote(repoRoot: string, remote: string): boolean {
+export function isPartialRemote(repoRoot: string, remote: string): boolean {
   const escaped = remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const cfg = git(repoRoot, ['config', '--get-regexp', `^remote\\.${escaped}\\.(partialclonefilter|promisor)$`]);
+  const cfg = git(repoRoot, ['config', '--get-regexp', '-z', `^remote\\.${escaped}\\.(partialclonefilter|promisor)$`]);
   if (!cfg.ok || !cfg.out) return false;
-  for (const line of cfg.out.split('\n')) {
-    const sp = line.indexOf(' ');
-    if (sp < 0) continue;
-    const key = line.slice(0, sp).toLowerCase();
-    const val = line.slice(sp + 1).trim();
-    if (key.endsWith('.partialclonefilter') && val) return true;
-    if (key.endsWith('.promisor') && /^(?:true|yes|on|1)$/i.test(val)) return true;
+  let lastFilter = '';
+  let lastPromisor: string | undefined;
+  for (const rec of cfg.out.split('\0')) {
+    if (!rec) continue;
+    const nl = rec.indexOf('\n');
+    const key = (nl < 0 ? rec : rec.slice(0, nl)).toLowerCase();
+    const hasVal = nl >= 0;
+    const val = hasVal ? rec.slice(nl + 1).trim() : '';
+    if (key.endsWith('.partialclonefilter')) lastFilter = val;
+    else if (key.endsWith('.promisor')) lastPromisor = hasVal ? val : 'true';
   }
-  return false;
+  if (lastFilter) return true;
+  if (lastPromisor === undefined) return false;
+  if (/^(?:true|yes|on)$/i.test(lastPromisor)) return true;
+  if (/^(?:false|no|off|)$/i.test(lastPromisor)) return false;
+  const num = Number(lastPromisor);
+  return Number.isFinite(num) && num !== 0;
 }
 const partialFetchArgs = (repoRoot: string, remote: string): string[] => (isPartialRemote(repoRoot, remote) ? ['--no-filter'] : []);
 

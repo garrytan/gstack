@@ -999,7 +999,6 @@ export function discoverOpenPrHistory(
     localStops?: readonly LocalStopMatchLike[];
   } = {},
 ): DiscoveredHostedPrHistory | null {
-  if (isOfflineEnv(env)) return null;
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();
@@ -1008,6 +1007,12 @@ export function discoverOpenPrHistory(
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
+  if (isOfflineEnv(env)) {
+    return {
+      priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
+      prNumber: null, hasStopLock: false, hostedError: 'GSTACK_OFFLINE is set',
+    };
+  }
 
   const pr = ghSpawnSync(
     ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body,isCrossRepository'],
