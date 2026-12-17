@@ -913,5 +913,55 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     expect(rcGate?.skipCapRefusalRecord).toBeUndefined();
     expect(rcGate?.reason).toContain('reached ceiling');
     expect(rcGate?.reason).not.toContain('--blocking-open');
-  }, 90_000);
+
+    // 9. Dirty working tree + --blocking-open at rounds>=cap does NOT pollute ledger.stops (neither deadlocking Step-11 voices after tree cleanup nor downgrading gstack-ship-receipt stop)
+    const dtFx = makeConvergingTwoBlockerFixture('feat/bo-dirty-tree-clean', { gateFile: true });
+    const dtTs0 = new Date(Date.now() - 60_000).toISOString();
+    const { head1: dtH1, head2: dtH2 } = seedTwoRoundPartialFix(dtFx);
+    const dtT1 = dtFx.git('rev-parse', `${dtH1}^{tree}`);
+    const dtT2 = dtFx.tree();
+    const dtSum = readBranchRoundSummary(dtFx.repo, dtFx.env, { base: 'main' })!;
+    const dtLed = readBranchRoundLedger(dtSum.file, dtSum.branch, dtSum.slug);
+    dtLed.rounds.push(
+      { id: 'r1-dt', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: dtH1, tree: dtT1, wtree: dtT1, started_at: new Date(Date.now() - 25_000).toISOString(), completed_at: new Date(Date.now() - 19_000).toISOString(), status: 'issues_found', blocking_open: ['src/calc.ts:3:overflow-risk', 'src/format.ts:2:nan-format'], evidence_paths: [] },
+      { id: 'r2-dt', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: dtH2, tree: dtT2, wtree: dtT2, started_at: new Date(Date.now() - 12_000).toISOString(), completed_at: new Date(Date.now() - 9_000).toISOString(), status: 'issues_found', blocking_open: ['src/format.ts:2:nan-format'], evidence_paths: [] },
+    );
+    fs.mkdirSync(path.dirname(dtSum.file), { recursive: true });
+    fs.writeFileSync(dtSum.file, JSON.stringify(dtLed, null, 2) + '\n');
+    const origFmt = fs.readFileSync(path.join(dtFx.repo, 'src', 'format.ts'), 'utf8');
+    fs.writeFileSync(path.join(dtFx.repo, 'src', 'format.ts'), origFmt + '// dirty edit\n');
+    expect(dtFx.dispatch(['pass', '--base', 'main', '--out', path.join(dtFx.dir, 'out-dt-bo'), '--pass', 'p3-dt', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0']).status).toBe(3);
+    expect(readBranchRoundLedger(dtSum.file, dtSum.branch, dtSum.slug).stops).toEqual([]);
+    fs.writeFileSync(path.join(dtFx.repo, 'src', 'format.ts'), origFmt);
+    expect(dtFx.dispatch(['pass', '--voices', '--base', 'main', '--out', path.join(dtFx.dir, 'out-dt-voices'), '--pass', 'p2-v', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0']).status).toBe(0);
+    const dtBody = path.join(dtFx.dir, 'dt-body.md');
+    fs.writeFileSync(dtBody, '## Summary\n\nExplicit stop after dirty blocking-open.\n');
+    expect(run('bun', [...bunIsolationArgs(), RECEIPT_BIN, 'stop', '--body', dtBody, '--run', 'run-dt-stop', '--since', dtTs0], dtFx.repo, dtFx.env).status).toBe(0);
+    const dtStop = readBranchRoundLedger(dtSum.file, dtSum.branch, dtSum.slug).stops.at(-1)!;
+    expect(dtStop.transient_refusal).toBeUndefined();
+    expect(dtStop.reversible_opt_out).toBeUndefined();
+    fs.writeFileSync(path.join(dtFx.repo, 'src', 'format.ts'), 'export function fmt(v: number): string { if (!Number.isFinite(v)) throw new RangeError("bad"); return v.toFixed(2); }\n');
+    dtFx.git('add', 'src/format.ts');
+    dtFx.git('commit', '-m', 'fix: attempt unlock after explicit stop');
+    const dtAfterStop = evaluateDispatchGate(dtFx.repo, dtFx.env, { kind: 'pass', nextStep: 'full', pass: 2, last: 'full', blockingOpen: false, base: 'main', prBody: fs.readFileSync(dtBody, 'utf8') });
+    expect(dtAfterStop?.allowed).toBe(false);
+    expect(dtAfterStop?.reason).toContain('stop_retroactive_unlock_forbidden');
+
+    // 10. Incomplete convergence round (retryIsConv) + fixed2 + --blocking-open does NOT leak reversible_opt_out into ledger.stops or weaken subsequent gstack-ship-receipt stop
+    const rfTs0 = new Date(Date.now() - 60_000).toISOString();
+    expect(rcFx.dispatch(
+      ['pass', '--base', 'main', '--out', path.join(rcFx.dir, 'out-rf-bo'), '--pass', 'p3-rf', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0'],
+      { GSTACK_REVIEW_CAP_MODE: 'fixed2' },
+    ).status).toBe(3);
+    expect(readBranchRoundLedger(rcSum.file, rcSum.branch, rcSum.slug).stops).toEqual([]);
+    const rfBody = path.join(rcFx.dir, 'rf-body.md');
+    fs.writeFileSync(rfBody, '## Summary\n\nExplicit stop after retryIsConv fixed2 blocking-open.\n');
+    expect(run('bun', [...bunIsolationArgs(), RECEIPT_BIN, 'stop', '--body', rfBody, '--run', 'run-rf-stop', '--since', rfTs0], rcFx.repo, rcFx.env).status).toBe(0);
+    const rfStop = readBranchRoundLedger(rcSum.file, rcSum.branch, rcSum.slug).stops.at(-1)!;
+    expect(rfStop.reversible_opt_out).toBeUndefined();
+    expect(rfStop.transient_refusal).toBeUndefined();
+    const rfAfterStop = evaluateDispatchGate(rcFx.repo, rcFx.env, { kind: 'pass', nextStep: 'full', pass: 2, last: 'full', blockingOpen: false, base: 'main', prBody: fs.readFileSync(rfBody, 'utf8') });
+    expect(rfAfterStop?.allowed).toBe(false);
+    expect(rfAfterStop?.reason).toContain('stop_retroactive_unlock_forbidden');
+  }, 120_000);
 });

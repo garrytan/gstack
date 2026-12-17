@@ -352,7 +352,7 @@ function main(): number {
       plan.next = { step: 'stop', reason: stateless.reason };
       plan.dispatches = [];
     }
-  } else if (has('--blocking-open') && plan.next.step !== 'stop') {
+  } else if (has('--blocking-open') && !postReview) {
     const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: true });
     plan.next = { step: 'stop', reason: stateless.reason };
     plan.dispatches = [];

@@ -1323,7 +1323,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     if (summary.rounds < summary.cap && isInFlightPass1Start(summary.records.filter(r => isAuthoritativeForChannel(r, env)).length, summary.stops.filter(s => isAuthoritativeForChannel(s, env)).length, summary.unconsumed_starts, rev.wtree, opts)) {
       if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.blockingOpen) {
         const lines = formatCapEscalation(summary, '--blocking-open: fix open blockers before dispatching another pass', env);
-        return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, skipCapRefusalRecord: true };
+        return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, transientRefusal: true, skipCapRefusalRecord: true };
       }
       const s = summary.unconsumed_starts[0]!;
       return {
@@ -1659,16 +1659,12 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       };
     }
     if (opts.blockingOpen) {
-      const onlyUnfixedHead = conv.stopReasons.length === 1 && conv.stopReasons[0] === 'unfixed_blockers_on_reviewed_head';
-      if (conv.allowed || onlyUnfixedHead || (conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed')) {
-        convReason = '--blocking-open: fix open blockers before dispatching another pass';
-        transientRefusal = true;
-        skipCapRefusalRecord = true;
-      } else if (conv.capMode.resolved === 'invalid_fail_closed' || isPermanentStopLock({ source: 'cap-refusal', reason: conv.reason })) {
+      if (conv.capMode.resolved === 'invalid_fail_closed' || isPermanentStopLock({ source: 'cap-refusal', reason: conv.reason })) {
         convReason = conv.reason;
       } else {
         convReason = '--blocking-open: fix open blockers before dispatching another pass';
         transientRefusal = true;
+        skipCapRefusalRecord = true;
       }
     } else {
       if (conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed') reversibleOptOut = true;
@@ -1686,13 +1682,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         effectiveRound, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
         extraRecords,
       });
-      if (!guard.allowed) {
+      if (!guard.allowed && (isPermanentStopLock({ source: 'cap-refusal', reason: guard.reason }) || /invalid_fail_closed/i.test(guard.reason ?? ''))) {
         convReason = guard.reason;
-        if (isExplicitReversibleOptOut(env, guard.reason)) reversibleOptOut = true;
       }
     }
     if (!convReason) {
       convReason = '--blocking-open: fix open blockers before dispatching another pass';
+      transientRefusal = true;
       skipCapRefusalRecord = true;
     }
   } else if (opts.postReview) {
