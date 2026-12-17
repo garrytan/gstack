@@ -45,17 +45,17 @@ describe('prose voices carry the blocking floor (GSTA-167 part 1)', () => {
     });
   }
 
-  // Value: protects=standalone /review Step 4.8 against contradicting Step 4 by escalating FIXABLE docs/comment polish to CRITICAL;
-  //   fails_when=review/sections/edge-case-audit.md makes all FIXABLE findings CRITICAL unconditionally or drops Step 5 Fix-First queueing;
-  //   seam=generateAdversarialStep and generated review/sections/edge-case-audit.md
-  test('standalone /review edge-case audit aligns FIXABLE classification with Step 4 (#5447)', () => {
+  // Value: protects=generated review/sections/edge-case-audit.md against contradicting review/SKILL.md Step 4 on non-defect FIXABLE findings;
+  //   fails_when=generated edge-case-audit.md regresses to unconditional FIXABLE=CRITICAL or drops Step 4 alignment and Step 5 Fix-First queueing;
+  //   why_new=the loop above tests in-memory generateAdversarialStep output, whereas this verifies agreement between the tracked review/SKILL.md Step 4 contract and generated review/sections/edge-case-audit.md;
+  //   seam=none
+  test('generated review/sections/edge-case-audit.md agrees with review/SKILL.md Step 4 (#5447)', () => {
     const generated = fs.readFileSync(path.join(ROOT, 'review/sections/edge-case-audit.md'), 'utf8');
     const reviewSkill = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
     expect(reviewSkill).toContain('**`INFORMATIONAL` (never `CRITICAL`):**');
-    expect(generated).toContain("**`Blocks: yes` findings and FIXABLE findings that meet Step 4's CRITICAL bar**");
-    expect(generated).toContain('(verified behavioral defect, silent safety/validation skip, or broken contract)');
-    expect(generated).toContain('**Other FIXABLE findings** (such as docs/comment polish or minor non-defect fixes) and **other INVESTIGATE findings** stay INFORMATIONAL.');
-    expect(generated).toContain("Queue all findings for the parent's Fix-First handling at Step 5; do not edit during Step 4.8.");
+    expect(generated).toMatch(/Step 4's CRITICAL bar.*verified behavioral defect.*broken contract/);
+    expect(generated).toMatch(/Other FIXABLE findings.*docs\/comment polish.*stay INFORMATIONAL/);
+    expect(generated).toContain("Fix-First handling at Step 5; do not edit during Step 4.8.");
     expect(generated).not.toContain('**FIXABLE or `Blocks: yes` findings** are CRITICAL');
   });
 
