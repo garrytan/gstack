@@ -581,6 +581,7 @@ function cleanReviewOf(
     const openCount = r.findings_open !== undefined && r.findings_open !== null
       ? r.findings_open
       : (allRecordedMinorNotes ? 0 : r.issues_found);
+    if (isPlainRecord(r.review_freshness) && r.review_freshness.status === 'UNVERIFIED') return false;
     if (!CLEAN_STATUS.has(st) || !isZeroCount(openCount) || !isZeroCount(r.critical) || !isZeroCount(r.findings_open) || !isZeroCount(r.unresolved) || !isZeroCount(r.critical_gaps)) return false;
     if (r.converged !== true || r.review_binding?.state !== 'verified' || !inRange(r.range_base)) return false;
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;

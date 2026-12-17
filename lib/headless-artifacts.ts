@@ -615,20 +615,33 @@ export interface DerivedReviewStatus {
   status: 'clean' | 'issues_open'; unresolved: number; issues_found: number; critical_gaps: number;
   findings_total: number; findings_open: number; findings_resolved: number;
 }
+const hasGateField = (row: Record<string, unknown>): boolean =>
+  (row.gate !== undefined && row.gate !== null && row.gate !== '' && row.gate !== false) ||
+  (row.gate_id !== undefined && row.gate_id !== null && row.gate_id !== '' && row.gate_id !== false);
+const isCriticalToken = (v: unknown): boolean => {
+  if (typeof v !== 'string') return false;
+  const s = v.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return s === 'critical' || s === 'p0';
+};
 export function isOpenFinding(row: Record<string, unknown>): boolean {
   if (row.action === 'open') return true;
+  if (hasGateField(row) && (typeof row.gate !== 'string' || row.gate.trim().length === 0)) return true;
   if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
+  if (row.disposition !== undefined && row.disposition !== null) return true;
   if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
+  if (row.status !== undefined && row.status !== null) return true;
   return isOpenByAction(row);
 }
 /** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
 export function isOpenByAction(row: Record<string, unknown>): boolean {
+  if (hasGateField(row)) return true;
+  if (row.blocking !== undefined && row.blocking !== null && typeof row.blocking !== 'boolean') return true;
   if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
   if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
   return true;
 }
 export function isCriticalFinding(row: Record<string, unknown>): boolean {
-  return typeof row.severity === 'string' && row.severity.toLowerCase() === 'critical';
+  return isCriticalToken(row.severity) || isCriticalToken(row.severity_tier);
 }
 /** `clean` only when no finding is open; counts are over the whole file. */
 export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedReviewStatus {

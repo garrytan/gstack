@@ -4,10 +4,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readBranchRoundLedger, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { ruledOn } from '../lib/gate-dispositions';
 import { classifyFindingOpenState, mapSeverity, resolveFindingBlockingAndSeverity } from '../lib/review-convergence-approvals';
-import { deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
+import { deriveAuthoritativeConvergenceInput, resolveAuthoritativeRowFindings } from '../lib/review-convergence-log';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
-import { bindReview, captureReviewStart, reviewFreshness, rulingGap, unresolvedFinding } from '../lib/review-evidence';
+import { bindReview, captureReviewStart, deriveFromFindings, holdsOpen, reviewFreshness, rulingGap, unresolvedFinding } from '../lib/review-evidence';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -280,6 +281,35 @@ describe('non-blocking minor/low/advisory review note classification', () => {
     expect(shadow?.findings.unknown_severity).toBe(0);
     expect(shadow?.findings.cosmetic_only_findings).toBeGreaterThanOrEqual(3);
 
+    // Shadow telemetry respects severity_tier and blocking on minor/non_blocking findings
+    const promotedShadowRow = {
+      ...round2CleanWithNotes,
+      status: 'issues_found',
+      issues_found: 3,
+      converged: false,
+      review_binding: { state: 'incomplete', start_wtree: t2, end_wtree: t2 },
+      findings: [
+        { fingerprint: 'src/app.ts:1:st-crit', severity: 'minor', severity_tier: 'critical', action: 'open' },
+        { fingerprint: 'src/app.ts:1:blk-true', severity: 'minor', blocking: true, action: 'open' },
+        { fingerprint: 'src/app.ts:1:st-crit-noted', severity: 'minor', severity_tier: 'critical', blocking: false, action: 'noted' },
+      ],
+    };
+    fs.writeFileSync(summary.review_log, JSON.stringify(round1Row) + '\n' + JSON.stringify(promotedShadowRow) + '\n');
+    const promotedSummary = readBranchRoundSummary(fx.repo, fx.env, { base: 'main', pass: 2, last: 'full' })!;
+    const promotedShadow = recordShadowConvergenceTelemetry(fx.repo, fx.env, {
+      summary: promotedSummary,
+      ledger: readBranchRoundLedger(promotedSummary.file, promotedSummary.revision.branch, promotedSummary.revision.slug),
+      eventKind: 'pass',
+      nextStep: 'done',
+      standingAllowed: true,
+      standingMode: 'non-round',
+      allowCreateProjectDir: true,
+      nowMs: Date.parse('2026-12-16T20:06:00Z'),
+    });
+    expect(promotedShadow?.findings.open_critical).toBe(2);
+    expect(promotedShadow?.findings.open_medium).toBe(1);
+    expect(promotedShadow?.findings.cosmetic_only_findings).toBe(0);
+
     // Negative control: unknown severity without blocking:false still fails closed with unknown_blocking_severity
     const round2UnknownSev = {
       ...round2CleanWithNotes,
@@ -394,15 +424,37 @@ describe('non-blocking minor/low/advisory review note classification', () => {
         issues_found: 1,
         findings: [{ fingerprint: 'src/app.ts:1:crit-tier', severity: 'minor', severity_tier: 'critical', action: 'noted' }],
       };
-      fs.writeFileSync(cliLogPath, [bound, dispOpenRow, critTierRow].map(r => JSON.stringify(r)).join('\n') + '\n');
+      const dispDeferredRow = {
+        ...bound,
+        issues_found: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:disp-def', severity: 'minor', action: 'noted', disposition: 'deferred' }],
+      };
+      const dispMalformedRow = {
+        ...bound,
+        issues_found: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:disp-num', severity: 'minor', action: 'noted', disposition: 123 }],
+      };
+      const gateKeptOpenDispRow = {
+        ...bound,
+        issues_found: 0,
+        findings: [{ fingerprint: 'src/app.ts:1:gate-disp', severity: 'CRITICAL', gate: 'RH1', actor: 'interactive', action: 'kept', disposition: 'open' }],
+      };
+      fs.writeFileSync(
+        cliLogPath,
+        [bound, dispOpenRow, critTierRow, dispDeferredRow, dispMalformedRow, gateKeptOpenDispRow].map(r => JSON.stringify(r)).join('\n') + '\n',
+      );
       const readCli = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 });
       expect(readCli.status, readCli.stderr).toBe(0);
       const cliRows = readCli.stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
-      expect(cliRows).toHaveLength(3);
+      expect(cliRows).toHaveLength(6);
       expect(cliRows[0].review_freshness?.status).toBe('CURRENT');
       expect(cliRows[1].review_freshness?.status).toBe('UNVERIFIED');
-      expect(cliRows[1].findings[0].disposition).toBeUndefined();
+      expect(cliRows[1].findings[0].disposition).toBe('open');
       expect(cliRows[2].review_freshness?.status).toBe('UNVERIFIED');
+      expect(cliRows[3].review_freshness?.status).toBe('UNVERIFIED');
+      expect(cliRows[4].review_freshness?.status).toBe('UNVERIFIED');
+      expect(cliRows[5].review_freshness?.status).toBe('UNVERIFIED');
+      expect(cliRows[5].findings[0].disposition).toBeUndefined();
     }
 
     // Derived row with ruled P1 + unruled minor note clears via withoutRuledNotes and omits minor note from rulingGap
@@ -466,14 +518,66 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       expect(reviewFreshness(row, w)?.status, label).toBe('UNVERIFIED');
     }
 
+    // Pass 2 & Auto-Review hardening: non_blocking/skipped/gate_id/gate:true, malformed tokens, outside-deferred with open status/disposition, ruledOn gate_id
     expect(unresolvedFinding({ severity: 'low', action: 'NOTED', blocking: true })).toBe(true);
+    expect(unresolvedFinding({ severity: 'low', action: 'non_blocking', blocking: true })).toBe(true);
+    expect(unresolvedFinding({ severity: 'low', action: 'non-blocking', gate: 'RH1' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'low', action: 'skipped', blocking: true })).toBe(true);
+    expect(unresolvedFinding({ severity: 'CRITICAL', gate_id: 'G-1', action: 'kept' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'CRITICAL', gate: true, action: 'skipped' })).toBe(true);
     expect(unresolvedFinding({ severity: 'low', action: 'noted', blocking: 'true' })).toBe(true);
     expect(unresolvedFinding({ severity: '[CRITICAL]', action: 'noted' })).toBe(true);
     expect(unresolvedFinding({ severity: 'p0', action: 'noted' })).toBe(true);
     expect(unresolvedFinding({ severity: 'minor', severity_tier: 'critical', action: 'noted' })).toBe(true);
     expect(unresolvedFinding({ severity: 'low', action: 'noted', status: 'open' })).toBe(true);
     expect(unresolvedFinding({ severity: 'low', action: 'noted', disposition: 'open' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'high', action: '' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'high', action: 123 })).toBe(true);
+    expect(unresolvedFinding({ severity: 'minor', action: 'noted', disposition: 123 })).toBe(true);
+    expect(unresolvedFinding({ severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/a.ts', status: 'open' }, () => true)).toBe(true);
+    expect(unresolvedFinding({ severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/a.ts', disposition: 'open' }, () => true)).toBe(true);
+    expect(unresolvedFinding({ severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/a.ts', gate: 0 }, () => true)).toBe(true);
+    expect(holdsOpen({ severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/a.ts', disposition: 'open' }, () => true)).toBe(true);
     expect(unresolvedFinding({ severity: 'low', action: 'noted', blocking: false })).toBe(false);
+    expect(reviewFreshness(mkRow({ issues_found: 0, findings: [{ fingerprint: 'src/a.ts:1:nb-b', severity: 'low', action: 'non_blocking', blocking: true }] }), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(mkRow({ issues_found: 0, findings: [{ fingerprint: 'src/a.ts:1:gid-k', severity: 'CRITICAL', gate_id: 'G-1', action: 'kept' }] }), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(mkRow({ issues_found: 0, findings: [{ fingerprint: 'src/a.ts:1:g0-r', severity: 'CRITICAL', gate_id: 'G-1', action: 'open' }] }), w, new Set(['src/a.ts:1:g0-r']), new Set())?.status).toBe('UNVERIFIED');
+    expect(ruledOn(fx.repo, { commit_full: fx.head(), findings: [{ fingerprint: 'src/a.ts:1:gid', gate_id: 'G-1', action: 'open' }] }, [{ finding: 'src/a.ts:1:gid', head: fx.head(), by: 'owner', reason: 'r', at: '2026-12-16T00:00:00Z', approval: 'app-1' }])).toEqual([]);
+
+    // deriveFromFindings + bindReview auto-clean fail closed on severity_tier:critical, p0, gate:true, gate_id
+    const badFindingsPath = path.join(fx.root, 'bad-derived.jsonl');
+    for (const [label, item] of [
+      ['minor+severity_tier:critical', { fingerprint: 'src/a.ts:1:t', severity: 'minor', severity_tier: 'critical', action: 'noted', blocking: false }],
+      ['p0 noted', { fingerprint: 'src/a.ts:1:p0', severity: 'p0', action: 'noted', blocking: false }],
+      ['CRITICAL gate_id fixed', { fingerprint: 'src/a.ts:1:gid', severity: 'CRITICAL', gate_id: 'G-1', action: 'fixed' }],
+      ['minor gate:true noted', { fingerprint: 'src/a.ts:1:gt', severity: 'minor', gate: true, action: 'noted', blocking: false }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      fs.writeFileSync(badFindingsPath, JSON.stringify(item) + '\n');
+      const derivedRec = deriveFromFindings({ skill: 'review', via: 'ship', completed: true, converged: true }, badFindingsPath, 'unattended');
+      expect(derivedRec.status, label).toBe('issues_open');
+      expect(derivedRec.findings_open, label).toBe(1);
+    }
+    const autoCleanToken = captureReviewStart('review', bindEnv);
+    const notPromoted = bindReview(
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen',
+        status: 'issues_found', issues_found: 1, critical: 0, completed: true, converged: false,
+        findings: [{ fingerprint: 'src/app.ts:1:open-disp', severity: 'minor', action: 'noted', blocking: false, disposition: 'open' }],
+      },
+      autoCleanToken,
+      bindEnv,
+    );
+    expect(notPromoted.status).toBe('issues_found');
+
+    // approvals & shadow parity checks
+    expect(resolveFindingBlockingAndSeverity({ severity: 'minor', severity_tier: 123 })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ severity: 'minor', severity_tier: '' })).toEqual({ isBlocking: true, severity: null });
+    expect(classifyFindingOpenState({ severity: 'CRITICAL', gate: 'RH1', actor: 'interactive', action: 'restored', disposition: 123 }).isOpen).toBe(true);
+    expect(resolveAuthoritativeRowFindings(
+      { status: 'clean', status_source: 'derived', findings_open: 0, issues_found: 1, findings_total: 1, findings: [{ fingerprint: 'src/a.ts:1:g', severity: 'minor', gate: true, action: 'resolved' }] },
+      fx.stateRoot,
+      fx.repo,
+    ).ok).toBe(false);
   }, 30_000);
 
   test('clearByReview and clearByTrailer allow clean review and sibling rows carrying safe minor/low/non_blocking notes', () => {
@@ -507,10 +611,36 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       ['medium finding on clean pass 2', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:m', severity: 'medium', action: 'noted' }] }],
       ['CRITICAL with blocking:false', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:c', severity: 'CRITICAL', blocking: false, action: 'noted' }] }],
       ['low with status:open', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:so', severity: 'low', action: 'noted', status: 'open' }] }],
+      ['minor with non-canonical action:non_blocking', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:nc', severity: 'minor', action: 'non_blocking' }] }],
+      ['minor with status:advisory only (no action)', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:so2', severity: 'minor', status: 'advisory' }] }],
+      ['blocking:false with severity_tier:critical', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:btc', severity: 'minor', severity_tier: 'critical', blocking: false, action: 'noted' }] }],
+      ['blocking:false with non-string severity_tier', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:bt123', severity: 'minor', severity_tier: 123, blocking: false, action: 'noted' }] }],
+      ['pass 2 stamped UNVERIFIED', { ...pass2WithMinorNotes, review_freshness: { status: 'UNVERIFIED', reason: 'test' } }],
     ];
     for (const [label, badPass2] of blockedPass2Cases) {
       expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: [raisedRow, badPass2], open }), 'review ' + label).toEqual([]);
       expect(clearByTrailer(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: [raisedRow, badPass2], open }), 'trailer ' + label).toEqual([]);
+    }
+
+    // End-to-end bin/gstack-review-read stdout piped into clearByReview / clearByTrailer cannot erase disposition:'open'
+    if (process.platform !== 'win32') {
+      const slugBin = path.join(ROOT, 'bin', 'gstack-slug');
+      const repoSlug = spawnSync('bash', [slugBin, '--get', 'REPO_SLUG'], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const safeBranch = spawnSync('bash', [slugBin, '--get', 'BRANCH'], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const cliLogPath = path.join(fx.stateRoot, 'projects', repoSlug, `${safeBranch}-reviews.jsonl`);
+      fs.mkdirSync(path.dirname(cliLogPath), { recursive: true });
+      const badDispPass2 = {
+        ...pass2WithMinorNotes,
+        issues_found: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:disp-open', severity: 'minor', action: 'noted', disposition: 'open' }],
+      };
+      fs.writeFileSync(cliLogPath, [raisedRow, badDispPass2].map(r => JSON.stringify(r)).join('\n') + '\n');
+      const readCli = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(readCli.status, readCli.stderr).toBe(0);
+      const pipedRows = readCli.stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(pipedRows[1].review_freshness?.status).toBe('UNVERIFIED');
+      expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedRows, open })).toEqual([]);
+      expect(clearByTrailer(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedRows, open })).toEqual([]);
     }
   }, 30_000);
 
@@ -524,6 +654,10 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       ['sibling minor gate', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:g', severity: 'minor', gate: 'RH1', action: 'noted' }] }],
       ['sibling high status:advisory', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:h', severity: 'high', action: 'noted', status: 'advisory' }] }],
       ['sibling undisposed low blocking:false', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:u', severity: 'low', blocking: false }] }],
+      ['sibling action:non_blocking', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:nc', severity: 'minor', action: 'non_blocking' }] }],
+      ['sibling status:advisory only (no action)', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:so2', severity: 'minor', status: 'advisory' }] }],
+      ['sibling blocking:false severity_tier:critical', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:btc', severity: 'minor', severity_tier: 'critical', blocking: false, action: 'noted' }] }],
+      ['sibling blocking:false severity_tier:123', { ...siblingMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:bt123', severity: 'minor', severity_tier: 123, blocking: false, action: 'noted' }] }],
     ];
     for (const [label, badSibling] of blockedSiblingCases) {
       expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: [raisedRow, pass2WithMinorNotes, badSibling], open }), 'review ' + label).toEqual([]);

@@ -54,9 +54,16 @@ function findingOutsidePaths(f: Record<string, any>): string[] | null {
  * every path referenced by the finding (path, cause.path, and fingerprint path) must be a valid
  * placed path that has an empty PR diff against the base. Fails closed whenever no diff verifier is supplied.
  */
+const hasOutsideGateTag = (f: Record<string, any>): boolean =>
+  (f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false) ||
+  (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false);
+const isAllowedOutsideState = (v: unknown): boolean =>
+  v === undefined || v === null || (typeof v === 'string' && v.trim().toLowerCase() === 'deferred');
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
   if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
+  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || hasOutsideGateTag(f)) return false;
+  if (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean') return false;
+  if (!isAllowedOutsideState(f.disposition) || !isAllowedOutsideState(f.status)) return false;
   const paths = findingOutsidePaths(f);
   return paths !== null && paths.every(p => hasEmptyPrDiff(p));
 }

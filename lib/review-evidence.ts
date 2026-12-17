@@ -238,9 +238,10 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
   if (!Array.isArray(findings)) return;
   const actor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
   for (const finding of findings) {
-    if (!record(finding) || typeof finding.gate !== 'string' || finding.gate.length === 0) continue;
+    if (!record(finding) || !hasGateTag(finding)) continue;
     finding.actor = actor;
-    if (actor !== 'interactive' || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
+    const validGateString = typeof finding.gate === 'string' && finding.gate.trim().length > 0;
+    if (!validGateString || actor !== 'interactive' || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
     if (finding.action === 'open') delete finding.reason;
   }
 }
@@ -345,8 +346,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
   if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
       Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
-      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
+      rec.findings.filter(f => record(f) && isCriticalOrTier(f)).length >= Number(rec.critical ?? 0) &&
+      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
   if (!DIFF_REVIEWS.has(rec.skill)) {
@@ -439,15 +440,21 @@ const parseOptionalNoteToken = (v: unknown): string | null => {
 };
 
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
-  if (!record(f) || isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
+  if (!record(f)) return false;
   const act = parseOptionalNoteToken(f.action);
   const disp = parseOptionalNoteToken(f.disposition);
   const st = parseOptionalNoteToken(f.status);
+  if (act === null || disp === null || st === null) return true;
   if (act === 'open' || disp === 'open' || st === 'open') return true;
+  if (isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
   const crit = isCriticalOrTier(f);
   const gated = hasGateTag(f);
   const blocks = isBlockingFlag(f);
-  if ((act === 'deferred' || act === 'noted') && (blocks || crit || gated)) return true;
+  const interactiveClosedGate =
+    typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (act === 'kept' || act === 'restored');
+  if (gated && !interactiveClosedGate) return true;
+  if (act === 'fixed' || act === 'auto-fixed') return false;
+  if ((blocks || crit) && !interactiveClosedGate) return true;
   if (!gated && crit && isOpenByAction(f)) return true;
   return false;
 };
@@ -457,8 +464,9 @@ export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
  * unless the reader recorded it fixed or auto-fixed, or it is a diff-verified outside deferred finding.
  */
 export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  !record(f) || (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
-    (unresolvedFinding(f, hasEmptyPrDiff) || (f.blocking === true && f.action !== 'fixed' && f.action !== 'auto-fixed')));
+  !record(f) || unresolvedFinding(f, hasEmptyPrDiff) ||
+  (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && isBlockingFlag(f) &&
+    parseOptionalNoteToken(f.action) !== 'fixed' && parseOptionalNoteToken(f.action) !== 'auto-fixed');
 
 /**
  * The row (claimed, or derived with its file's findings shown) with each finding the owner ruled a disclosed note
@@ -468,7 +476,10 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
-  (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+  (hasGateTag(f)
+    ? typeof f.gate === 'string' && f.gate.trim().length > 0 && typeof f.gate_id === 'string' && f.gate_id.trim().length > 0 &&
+      (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`)
+    : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
 const isNonBlockingInformationalNote = (f: Record<string, any>): boolean => {
   if (typeof f.severity !== 'string') return false;
@@ -584,7 +595,7 @@ export function rulingGap(
   const isRuled = isRuledBy(ruled, gated);
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
-    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
+    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${hasGateTag(f) ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
   return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
 }

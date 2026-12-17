@@ -549,11 +549,10 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
 }
 
 export function classifyFindingOpenState(item: Record<string, unknown>, outsideDiff?: (p: string) => boolean): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {
-  const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
-  const st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
-  const disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
-  const isReopened = item.reopened === true || st === "reopened" || act === "reopened";
-  const isReg = item.is_regression === true || st === "new_regression";
+  const bad = (v: unknown) => v !== undefined && v !== null && (typeof v !== "string" || !v.trim());
+  const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "", st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "", disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
+  const isReopened = item.reopened === true || st === "reopened" || act === "reopened", isReg = item.is_regression === true || st === "new_regression";
+  if (bad(item.action) || bad(item.status) || bad(item.disposition)) return { isOpen: true, isClosed: false, isReopened, isReg };
   const explicitOpen = st === "open" || act === "open" || disp === "open";
   const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
   const hasGate = hasGateField(item);
@@ -699,7 +698,8 @@ export function resolveAuthoritativeRowFindings(
 }
 
 export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
-  if (typeof tierOverride === "string" && tierOverride.trim()) {
+  if (tierOverride !== undefined && tierOverride !== null) {
+    if (typeof tierOverride !== "string" || !tierOverride.trim()) return null;
     const t = tierOverride.trim().replace(/^\[|\]$/g, "").toLowerCase();
     if (t === "critical" || t === "p0") return "critical";
     if (t === "high" || t === "p1") return "high";
