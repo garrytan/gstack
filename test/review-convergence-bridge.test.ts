@@ -544,7 +544,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     fs.writeFileSync(
       path.join(shimDir, 'gstack-review-dispatch'),
       '#!/usr/bin/env bash\n'
-      + 'if [ "$1" = "stage" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
+      + 'if [ "$1" = "stage" ]; then echo "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
       + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
       { mode: 0o755 },
     );

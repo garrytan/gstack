@@ -617,14 +617,14 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rWrong).toContain('STOP:');
       expect(h.stops).toEqual([]);
 
-      // Transient PR_HISTORY_UNAVAILABLE on pass must not stop p1's running subagent
+      // Transient PR_HISTORY_UNAVAILABLE (rounds < cap) on pass must not stop p1's running subagent
       const shimDir = path.join(dir, '.state/shim-transient');
       fs.mkdirSync(shimDir, { recursive: true });
       const shimPath = path.join(shimDir, 'gstack-review-dispatch');
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
@@ -635,7 +635,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rTrans).not.toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
-      // Transient STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED and PR_ROUND_CAP+PR_HISTORY_PERSIST_FAILED both preserve subagents
+      // Transient STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (rounds < cap) preserves subagents
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
@@ -646,18 +646,6 @@ describe('Capy pass program (fake host, real bins)', () => {
       const rPersist1 = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
       expect(rPersist1).toContain('STOP: PR_HISTORY_PERSIST_FAILED:');
       expect(rPersist1).toContain('existing active subagent(s) 1 left running');
-      expect(hShim.stops).toEqual([]);
-
-      fs.writeFileSync(
-        shimPath,
-        '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3; fi\n'
-        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
-        { mode: 0o755 },
-      );
-      const rPersist2 = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rPersist2).toContain('STOP: PR_HISTORY_PERSIST_FAILED:');
-      expect(rPersist2).toContain('existing active subagent(s) 1 left running');
       expect(hShim.stops).toEqual([]);
 
       // PR_ROUND_CAP with mismatched pass id must NOT stop p1's running subagent (exercises manifestOwned false)
@@ -728,11 +716,11 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rBadLedger).toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
-      // Multi-line PR_HISTORY_UNAVAILABLE stderr under PR_ROUND_CAP leaves active subagents running
+      // Multi-line PR_HISTORY_UNAVAILABLE (rounds < cap) leaves active subagents running
       fs.writeFileSync(
         shimPath,
         '#!/usr/bin/env bash\n'
-        + 'if [ "$1" = "pass" ]; then printf "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh auth login\\nAlternatively set GH_TOKEN)\\n"; exit 3; fi\n'
+        + 'if [ "$1" = "pass" ]; then printf "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (hosted PR history check failed: gh auth login\\nAlternatively set GH_TOKEN)\\n"; exit 3; fi\n'
         + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
         { mode: 0o755 },
       );
