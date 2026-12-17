@@ -5155,6 +5155,7 @@ if [ "$INSTALL_COPILOT" -eq 1 ]; then
     _setup_arm_begin copilot global "$COPILOT_SKILLS"
     mkdir -p "$COPILOT_SKILLS"
     _ensure_host_render copilot .copilot
+    [ -d "$SOURCE_GSTACK_DIR/.copilot/skills" ] && "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR/.copilot/skills" 1
     _activate_runtime_root create_copilot_runtime_root "$SOURCE_GSTACK_DIR" "$COPILOT_GSTACK"
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.copilot/skills" "$COPILOT_SKILLS"
     link_copilot_skill_dirs "$SOURCE_GSTACK_DIR" "$COPILOT_SKILLS"
