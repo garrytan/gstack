@@ -127,16 +127,33 @@ function trimBlank(lines: string[], start: boolean): string[] {
   return out;
 }
 
+/** CommonMark opening code fence marker (backtick fences forbid backticks in the info string). */
+export function matchFenceOpen(line: string): string | null {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return null;
+  const marker = m[1]!;
+  if (marker[0] === '`' && m[2]!.includes('`')) return null;
+  return marker;
+}
+
+/** True when line closes an open CommonMark code fence of matching char and length >= opening length. */
+export function isFenceClose(line: string, openFence: string): boolean {
+  const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+  return !!close && close[0] === openFence[0] && close.length >= openFence.length;
+}
+
 /** A fragment body cut at its `### ` subsection headings, never inside a fenced block: each part's heading ('' before the first) and its lines as written. */
 function subsections(lines: readonly string[]): Array<{ name: string; run: string[] }> {
   const parts: Array<{ name: string; run: string[] }> = [{ name: '', run: [] }];
   let fence: string | null = null;
   for (const line of lines) {
-    const open = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-    if (fence === null && open) fence = open;
-    else if (fence !== null && close && close[0] === fence[0] && close.length >= fence.length) fence = null;
-    else if (fence === null && /^###\s+\S/.test(line)) { parts.push({ name: line.trim(), run: [] }); continue; }
+    if (fence === null) {
+      const open = matchFenceOpen(line);
+      if (open) { fence = open; parts[parts.length - 1]!.run.push(line); continue; }
+      if (/^###\s+\S/.test(line)) { parts.push({ name: line.trim(), run: [] }); continue; }
+    } else if (isFenceClose(line, fence)) {
+      fence = null;
+    }
     parts[parts.length - 1]!.run.push(line);
   }
   return parts;
@@ -177,4 +194,232 @@ export function foldIntoUnreleased(text: string, fragments: readonly Fragment[])
   const head = lines.slice(0, at);
   while (head.length && !head[head.length - 1]!.trim()) head.pop();
   return [...head, ...(head.length ? [''] : []), '## [Unreleased]', '', ...section, '', ...lines.slice(at)].join('\n');
+}
+
+export interface MalformedBullet { bullet: string; reason: string }
+export interface ChangelogChangeEntry { text: string; heading: string }
+
+/**
+ * Shared parser for changelog sections and fragment bodies: handles CommonMark code fences,
+ * ATX headings (#..######), thematic breaks (---/___/***), tables/HTML/blockquotes, unordered
+ * (-/*) and ordered (1./10)) list items, and drops colon-ended intro paragraphs that immediately
+ * precede a list item or non-prose block under the same heading.
+ */
+export function extractChangelogEntries(lines: readonly string[]): ChangelogChangeEntry[] {
+  type Token =
+    | { kind: 'bullet'; text: string; heading: string }
+    | { kind: 'prose'; text: string; heading: string }
+    | { kind: 'block'; heading: string }
+    | { kind: 'heading'; heading: string };
+  const tokens: Token[] = [];
+  let heading = '';
+  let open: Extract<Token, { kind: 'bullet' | 'prose' }> | null = null;
+  let blank = false;
+  let fence: string | null = null;
+  for (const raw of lines) {
+    const l = raw.trimEnd();
+    if (fence !== null) {
+      if (isFenceClose(l, fence)) fence = null;
+      continue;
+    }
+    const openFence = matchFenceOpen(l);
+    if (openFence) {
+      fence = openFence;
+      open = null;
+      tokens.push({ kind: 'block', heading });
+      continue;
+    }
+    const headingMatch = /^\s*(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*$/.exec(l);
+    if (headingMatch) {
+      if (headingMatch[1]!.length >= 2 && headingMatch[2]?.trim()) heading = headingMatch[2].trim();
+      open = null;
+      tokens.push({ kind: 'heading', heading });
+      continue;
+    }
+    if (!l.trim()) { blank = true; continue; }
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(l)) {
+      open = null;
+      blank = false;
+      tokens.push({ kind: 'block', heading });
+      continue;
+    }
+    const wasBlank = blank;
+    blank = false;
+    const unordered = /^[-*](?:[ \t]+(.*))?$/.exec(l);
+    if (unordered) {
+      open = { kind: 'bullet', text: (unordered[1] ?? '').trim(), heading };
+      tokens.push(open);
+      continue;
+    }
+    const ordered = /^\d+[.)](?:[ \t]+(.*))?$/.exec(l);
+    if (ordered) {
+      open = { kind: 'bullet', text: (ordered[1] ?? '').trim(), heading };
+      tokens.push(open);
+      continue;
+    }
+    if (/^\s*\|/.test(l) || /^\s*>/.test(l) || /^\s*<\/?(?:details|summary|!--|[a-z][a-z0-9-]*\b)/i.test(l)) {
+      open = null;
+      tokens.push({ kind: 'block', heading });
+      continue;
+    }
+    if (open && (/^\s/.test(l) || !wasBlank)) {
+      open.text = open.text ? `${open.text} ${l.trim()}` : l.trim();
+      continue;
+    }
+    open = { kind: 'prose', text: l.trim(), heading };
+    tokens.push(open);
+  }
+  const out: ChangelogChangeEntry[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t.kind !== 'bullet' && t.kind !== 'prose') continue;
+    const next = tokens[i + 1];
+    if (t.kind === 'prose' && /:$/.test(stripOuterBold(t.text).trim()) && next && next.heading === t.heading && (next.kind === 'bullet' || next.kind === 'block')) {
+      continue;
+    }
+    out.push({ text: t.text, heading: t.heading });
+  }
+  return out;
+}
+
+/** Advance past a CommonMark backslash escape or code-span delimiter run, updating openTicks. */
+function stepCodeSpan(text: string, i: number, openTicks: number): { next: number; openTicks: number } | null {
+  if (openTicks === 0 && text[i] === '\\' && i + 1 < text.length) {
+    return { next: i + 2, openTicks: 0 };
+  }
+  if (text[i] === '`') {
+    let run = 0;
+    while (i + run < text.length && text[i + run] === '`') run++;
+    const updated = openTicks === 0 ? run : run === openTicks ? 0 : openTicks;
+    return { next: i + run, openTicks: updated };
+  }
+  return null;
+}
+
+/** Remove Markdown bold (`**`) markers only outside inline code spans, preserving inline glob patterns. */
+function stripOuterBold(text: string): string {
+  let out = '';
+  let openTicks = 0;
+  for (let i = 0; i < text.length; ) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      out += text.slice(i, step.next);
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
+    if (openTicks === 0 && text[i] === '*' && text[i + 1] === '*') {
+      i += 2;
+      continue;
+    }
+    out += text[i]!;
+    i++;
+  }
+  return out;
+}
+
+/** True when `**` appears outside inline code spans. */
+function hasOuterDoubleAsterisk(text: string): boolean {
+  let openTicks = 0;
+  for (let i = 0; i < text.length; ) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
+    if (openTicks === 0 && text[i] === '*' && text[i + 1] === '*') return true;
+    i++;
+  }
+  return false;
+}
+
+/** True when text leaves an inline Markdown code span unclosed (respecting backslash escapes and matching tick runs). */
+function hasUnclosedCodeSpan(text: string): boolean {
+  let i = 0;
+  let openTicks = 0;
+  while (i < text.length) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
+    i++;
+  }
+  return openTicks !== 0;
+}
+
+/** Strip internal issue-tracker parentheticals while keeping CVE- and GHSA- advisories. */
+export function stripInternalIssueCodes(text: string): string {
+  return text.replace(/\s*\((?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+(?:(?:,\s*|\s+and\s+)(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+)*\)/g, '');
+}
+
+/** First sentence of prose, ignoring sentence punctuation inside inline code backticks. */
+export function firstReleaseSentence(text: string): string {
+  let openTicks = 0;
+  for (let i = 0; i < text.length; ) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
+    const c = text[i]!;
+    if (openTicks === 0 && '.!?'.includes(c)) {
+      const rest = text.slice(i + 1);
+      if (/^["')*]*$/.test(rest) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(rest)) return text.slice(0, i + 1) + (/^["')*]+/.exec(rest)?.[0] ?? '');
+    }
+    i++;
+  }
+  return text;
+}
+
+/**
+ * Extract one plain release-note lead from a changelog entry: strips any leading ordered-list
+ * numeral, uses a leading bold span only when that bold span is itself a complete sentence
+ * (ends in . ! or ?), otherwise takes the first sentence of the full entry so bold labels like
+ * `**Title:** body.` keep their description, and strips outer `**` and internal issue codes.
+ */
+export function releaseNoteLead(text: string): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim().replace(/^\d+[.)]\s+/, '');
+  if (!collapsed) return '';
+  const bold = /^\*\*(.+?)\*\*/.exec(collapsed);
+  const lead = bold && /[.!?]["')`]*$/.test(bold[1]!.trim()) ? bold[1]! : firstReleaseSentence(collapsed);
+  return stripInternalIssueCodes(stripOuterBold(lead))
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim()
+    .replace(/[,;]+$/, '');
+}
+
+/**
+ * Deterministic guard rejecting empty or half-formed release note bullets (bare dashes,
+ * punctuation/numeral-only bullets, colon-ending intro stubs, dangling dashes, or unbalanced markdown).
+ * Returns null when the bullet is well-formed, or a concise reason string when invalid.
+ */
+export function validateReleaseNoteBullet(bullet: string): string | null {
+  const raw = bullet.trim();
+  if (!/^-(?: |$)/.test(raw)) return 'release note bullet must start with "- "';
+  const withoutDash = raw.slice(1).trim();
+  const body = withoutDash.replace(/\s*\((?:#\d+|\[#\d+\]\([^)]+\))\)\s*$/, '').trim();
+  if (!body) return 'empty release note bullet';
+  if (!/\p{L}/u.test(body)) return 'release note bullet has no descriptive text';
+  if (body.length < 3) return 'release note bullet is too short';
+  if (body.startsWith(':')) return 'half-formed release note bullet starts with ":"';
+  if (/:$/.test(body)) return 'half-formed release note bullet ends with ":"';
+  if (/(?:^|\s)[—–-]$/.test(body)) return 'half-formed release note bullet ends with a dangling dash';
+  if (hasOuterDoubleAsterisk(body)) return 'half-formed release note bullet contains stray "**" markdown';
+  if (hasUnclosedCodeSpan(body)) return 'half-formed release note bullet has an unclosed backtick';
+  return null;
+}
+
+/** Validate every generated release note bullet, returning all failures in order. */
+export function validateReleaseNoteBullets(bullets: readonly string[]): MalformedBullet[] {
+  const bad: MalformedBullet[] = [];
+  for (const bullet of bullets) {
+    const reason = validateReleaseNoteBullet(bullet);
+    if (reason) bad.push({ bullet, reason });
+  }
+  return bad;
 }

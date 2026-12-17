@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { classifyRelease, openRelease } from '../lib/release-stamp';
+import { classifyRelease, openRelease, releaseNoteLines } from '../lib/release-stamp';
+import { validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
 import { checkBodyShape, visibleOpening } from '../lib/pr-body-shape';
 import { DEFAULT_TERMS } from '../lib/plain-title';
 import { sectionText } from '../lib/squash-message';
@@ -309,4 +310,110 @@ describe('gstack-release-stamp open', () => {
     expect(none.ok).toBe(false);
     expect((none as { code: string }).code).toBe('RELEASE_STAMP_EMPTY');
   });
+
+  test('validateReleaseNoteBullet accepts valid bullets including escaped and double-backtick code spans and rejects empty or half-formed bullets', () => {
+    expect(validateReleaseNoteBullet('- Fix zsh status abort in egress helper. (#5484)')).toBeNull();
+    expect(validateReleaseNoteBullet('- /autoplan under restrictive `umask 0077`: Accept owner-readable files. (#5476)')).toBeNull();
+    expect(validateReleaseNoteBullet('- Fix rendering of \\` in docs. (#5491)')).toBeNull();
+    expect(validateReleaseNoteBullet('- Preserve literal `` ` `` inside double-backtick code spans. (#5492)')).toBeNull();
+    expect(validateReleaseNoteBullet('- Support `**` globs in `src/**/*.ts`. (#5493)')).toBeNull();
+    for (const bad of [
+      '- ',
+      '- (#42)',
+      '- ([#42](https://github.com/o/r/pull/42))',
+      '- :',
+      '- —',
+      '- Scoped CI path filters: (#5533)',
+      '- /autoplan under restrictive `umask 0077`: (#5476)',
+      '- : missing title before colon',
+      '- Dangling separator —',
+      '- Unclosed `backtick here',
+      '- Unclosed ``double` backtick span',
+      '- Escaped slash before unclosed \\\\`backtick',
+      '- Stray **bold marker',
+      '- 10.',
+      '- 1.',
+    ]) {
+      expect(validateReleaseNoteBullet(bad), `expected rejection for ${JSON.stringify(bad)}`).not.toBeNull();
+    }
+    expect(validateReleaseNoteBullets(['- Valid release note line. (#1)', '- Half-formed title: (#2)'])).toHaveLength(1);
+  });
+
+  test('releaseNoteLines extracts full first sentences for bold-colon labels and drops colon-ended intro lead-ins', () => {
+    const repo = landed({
+      'a-umask.md': '- **/autoplan under restrictive `umask 0077`:** Accept owner-readable read-only files instead of requiring 0444. Extra detail.\n',
+      'b-aside.md': '### Fixed\n- **Aside private-CDP compatibility**: Stop calling private Aside CDP methods on newer releases. More context.\n',
+      'c-multi.md': 'Fix three reliability issues across CLI and inline review:\n\n- **Shell compatibility:** Remove process substitutions from preludes.\n- **Checklist routing:** Route inline mode through Step 2.\n',
+      'd-backticks.md': '- Fix rendering of \\` and preserve `` ` `` inside double-backtick spans. Extra detail.\n',
+      'e-rich.md': [
+        '- Support `**` globs in `src/**/*.ts`. Extra detail.',
+        'Measured before and after:',
+        '',
+        '| Metric | Value |',
+        '|---|---|',
+        '| Latency | 10ms |',
+        '',
+        '---',
+        '',
+        '1. **Artifact order.** Fixed sort.',
+        '10. Fixed timeout during retry.',
+        '',
+        '```foo``` now parses cleanly.',
+        '',
+        '~~~~md',
+        '```sh',
+        'echo broken:',
+        '```',
+        '~~~~',
+        '',
+        '###',
+        '- Fixed bare heading handling.',
+        '',
+      ].join('\n'),
+    });
+    const base = repo.git('rev-parse', 'origin/main');
+    const lines = releaseNoteLines(repo.work, base, [
+      'changelog.d/a-umask.md',
+      'changelog.d/b-aside.md',
+      'changelog.d/c-multi.md',
+      'changelog.d/d-backticks.md',
+      'changelog.d/e-rich.md',
+    ]);
+    expect(validateReleaseNoteBullets(lines)).toEqual([]);
+    expect(lines).toEqual([
+      '- /autoplan under restrictive `umask 0077`: Accept owner-readable read-only files instead of requiring 0444.',
+      '- Aside private-CDP compatibility: Stop calling private Aside CDP methods on newer releases.',
+      '- Shell compatibility: Remove process substitutions from preludes.',
+      '- Checklist routing: Route inline mode through Step 2.',
+      '- Fix rendering of \\` and preserve `` ` `` inside double-backtick spans.',
+      '- Support `**` globs in `src/**/*.ts`.',
+      '- Artifact order.',
+      '- Fixed timeout during retry.',
+      '- ```foo``` now parses cleanly.',
+      '- Fixed bare heading handling.',
+    ]);
+  }, 15_000);
+
+  test('openRelease fails closed before pushing when a fragment yields an empty or half-formed bullet', () => {
+    for (const [label, body] of [
+      ['empty bullet', '- \n'],
+      ['colon-only stub', '- **Scoped CI path filters:**\n'],
+      ['punctuation-only bullet', '- :\n'],
+      ['cross-heading colon intro', 'Highlights:\n\n### Fixed\n- Fix crash.\n'],
+      ['internal-code-stripped colon stub', '- **Fix crash:** (TRACK-123)\n'],
+    ] as const) {
+      const badRepo = landed({ 'bad.md': body });
+      badRepo.git('config', 'diff.noprefix', 'true');
+      const dry = openRelease({ repoRoot: badRepo.work, base: 'main', dryRun: true, gh: () => { throw new Error('must fail before gh'); } });
+      expect(dry.ok, label + ' dryRun').toBe(false);
+      if (!dry.ok) expect(dry.code, label + ' dryRun').toBe('RELEASE_STAMP_INVALID');
+      const res = openRelease({ repoRoot: badRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
+      expect(res.ok, label).toBe(false);
+      if (!res.ok) {
+        expect(res.code, label).toBe('RELEASE_STAMP_INVALID');
+        expect(res.message, label).toContain('malformed bullet');
+      }
+      expect(badRepo.git('--git-dir', badRepo.origin, 'branch', '--list', 'release/*'), label).toBe('');
+    }
+  }, 45_000);
 });
