@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { runMergedCi, type CiDeps } from '../lib/land-merged-ci';
-import { landPolicyErrors } from '../lib/land-merged-checks';
+import { isValidMergeCommitPaths, isValidMergeCommitPathspec, landPolicyErrors } from '../lib/land-merged-checks';
 import type { ApiRun } from '../lib/run-evidence';
 
 const COMMIT = 'c'.repeat(40), TREE = 't'.repeat(40);
@@ -83,6 +83,12 @@ describe('land.merged_ci', () => {
     expect(landPolicyErrors({ merged_ci: CI })).toEqual([]);
     expect(landPolicyErrors({ merged_checks: ['true'], merged_ci: CI })).toEqual([]);
     for (const bad of [{ workflow: '../x.yml', profile: 'p' }, { workflow: 'free-tests.yml' }, { ...CI, extra: 1 }, 'free-tests.yml', null]) expect(landPolicyErrors({ merged_ci: bad }).map(e => e.path)).toContain('land.merged_ci');
+    expect(isValidMergeCommitPathspec('evals/**')).toBe(true);
+    expect(isValidMergeCommitPaths(['evals/**', 'docs/a.md'])).toBe(true);
+    for (const bad of [':(glob)evals/**', ':/evals', ' evals/**', 'evals/** ', '/abs', '../x', 'a/../b', 'a\0b', '']) {
+      expect(isValidMergeCommitPathspec(bad)).toBe(false);
+      expect(landPolicyErrors({ merge_commit_paths: [bad] }).map(e => e.path)).toContain('land.merge_commit_paths');
+    }
   });
 
   test('gstack\'s own base policy runs Free Tests on the merged tree under a run profile its pregate config declares', () => {

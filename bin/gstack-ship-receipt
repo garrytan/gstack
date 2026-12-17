@@ -37,6 +37,9 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
+import { isAttemptScopedStopReason, isPermanentConvergenceStop, isTransientOrReversibleStop, isTransientOrReversibleStopReason, sanitizeStopReason } from '../lib/review-convergence-types';
+import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -1513,7 +1516,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (renderMode(visibility, false) !== 'full') return refused('RECEIPT_CARRY_REFUSED', `the carried receipt or the body's runs block holds ${leaks.join(', ')} from an earlier write, and the repository's visibility is ${visibility}, not private: a PR body is public, so take it out of the runs block entry, or run /gstack-ship on ${head.slice(0, 12)} for a fresh receipt`);
   const targetedVerdict = receiptTargetedAtHead(repoRoot, baseRef, carried, head);
   if (!targetedVerdict.ok) return refused('RECEIPT_CARRY_REFUSED', `${targetedVerdict.line}: ${targetedVerdict.message}, so the queue refuses it too (#3859); run /gstack-ship on ${head.slice(0, 12)}`);
-  const carryCapStop = unresolvedCapStopAt(repoRoot, process.env, { head, tree: headTree, body: newBody, base });
+  const carryCapStop = unresolvedCapStopAt(repoRoot, process.env, { head, tree: headTree, body, base });
   if (carryCapStop.blocked) return refused('RECEIPT_CARRY_REFUSED', `${carryCapStop.reason}; run /gstack-ship on ${head.slice(0, 12)}`);
   const line = receiptSummaryLine(carried);
   if (scopedDryRun) return refused('RECEIPT_CARRY_SCOPED_REVIEW', scopedDryRun);
@@ -1984,7 +1987,63 @@ function cmdStop(rest: string[]): number {
       coveredRuns: stopPriorNeed.coveredRuns,
     }));
   }
-  const err = read?.ok ? postBody(rest, read.pr, removeReceiptFooter(placeRunEntry(nextStopBody, stopMarker({ head: found.head, tree: found.tree, run, review_loop: loop })))) : null;
+  const reasonArgIdx = rest.indexOf('--reason');
+  const reasonEqArg = rest.find(a => a.startsWith('--reason='));
+  let explicitStopReason: string | undefined;
+  if (reasonArgIdx >= 0 || reasonEqArg !== undefined) {
+    const rawVal = reasonArgIdx >= 0 ? rest[reasonArgIdx + 1] : reasonEqArg!.slice('--reason='.length);
+    const trimmedVal = rawVal?.trim() ?? '';
+    if (!rawVal || (reasonArgIdx >= 0 && rawVal.startsWith('--')) || !trimmedVal || /[\x00-\x1f\x7f]/.test(rawVal)) {
+      process.stderr.write('gstack-ship-receipt stop: --reason must be a single non-empty line without control characters\n');
+      return EXIT.usage;
+    }
+    explicitStopReason = trimmedVal;
+  }
+  const branchPermStop = preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
+  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
+  const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop);
+  const priorExplicitHuman = Boolean(branchPermStop?.explicit_human_stop || bodyPermStop?.explicit_human_stop);
+  const branchPermStopReason = branchPermStop?.reason?.trim() || bodyPermStop?.reason?.trim() || undefined;
+  const curHead = preStopBranch?.revision.head;
+  const curTree = preStopBranch?.revision.tree;
+  const latestStopAtRev = preStopBranch?.stops.filter(s =>
+    (s.head === found.head && s.tree === found.tree) || (Boolean(curHead && curTree) && s.head === curHead && s.tree === curTree),
+  ).at(-1);
+  const latestIsRev = Boolean(latestStopAtRev && isTransientOrReversibleStop(latestStopAtRev));
+  const latestIsAttemptScoped = Boolean(latestStopAtRev && isAttemptScopedStopReason(latestStopAtRev.reason));
+  const stopCapMode = resolveReviewCapMode(process.env);
+  const reversibleModeReason = !hasBranchPermStop && (!latestStopAtRev || latestIsRev)
+    && stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed'
+    ? (stopCapMode.rollbackActive ? 'convergence rollback is active; enforcing hard 2-round review cap' : `review_cap_mode=fixed2 (${stopCapMode.source}); enforcing hard 2-round review cap`)
+    : undefined;
+  const isMachineRefusalReason = Boolean(
+    explicitStopReason && /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b)/i.test(explicitStopReason),
+  );
+  const explicitIsHuman = Boolean(explicitStopReason && !isMachineRefusalReason);
+  const explicitCanApply = Boolean(explicitStopReason && (explicitIsHuman || !hasBranchPermStop || isPermanentConvergenceStop({ source: 'stop', reason: explicitStopReason })));
+  const inheritedMachineReason = hasBranchPermStop ? branchPermStopReason : (latestIsRev || latestIsAttemptScoped ? latestStopAtRev!.reason : reversibleModeReason);
+  const rawStopMarkerReason = explicitCanApply
+    ? explicitStopReason
+    : (inheritedMachineReason ? sanitizeStopReason(inheritedMachineReason) : undefined);
+  const isExplicitHumanStop = explicitCanApply ? explicitIsHuman : (hasBranchPermStop && priorExplicitHuman);
+  const isReversibleStop = !hasBranchPermStop && !isExplicitHumanStop && Boolean(rawStopMarkerReason && isTransientOrReversibleStopReason(rawStopMarkerReason));
+  let stopMarkerReason = rawStopMarkerReason;
+  let stopBodyToPost: string | null = null;
+  if (read?.ok) {
+    if (stopMarkerReason && !keepsInternalIds(stopMarkerReason, repoRoot, process.env, flag(rest, '--repo'))) {
+      process.stderr.write('RUN_STOP_REDACTED: --reason named a Capy thread or message id, and gh does not report this repository private, so the PR body says a private message in its place\n');
+      stopMarkerReason = redactInternalIds(stopMarkerReason);
+    }
+    const marker = stopMarker({ head: found.head, tree: found.tree, run, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: loop });
+    stopBodyToPost = removeReceiptFooter(placeRunEntry(nextStopBody, marker));
+    const stopLeaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(stopBodyToPost)];
+    const stopVis = stopLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
+    if (renderMode(stopVis, false) !== 'full') {
+      process.stderr.write(`gstack-ship-receipt stop: the runs block would hold ${stopLeaks.join(', ')}, and the repository's visibility is ${stopVis}, not private: a PR body is public, so keep home paths out of --reason and take any out of the body's earlier entries; nothing recorded\n`);
+      return EXIT.refused;
+    }
+  }
+  const err = read?.ok && stopBodyToPost !== null ? postBody(rest, read.pr, stopBodyToPost) : null;
   if (err) { process.stderr.write(`gstack-ship-receipt stop: ${err}; nothing recorded\n`); return EXIT.fail; }
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
@@ -2010,7 +2069,9 @@ function cmdStop(rest: string[]): number {
   }
   const stopPersisted = recordBranchStop(repoRoot, process.env, {
     run, head: found.head, tree: found.tree, passes: runLocalStopRounds,
-    unresolvedBlockers: [...stopOpen], reason: 'PR_ROUND_CAP',
+    unresolvedBlockers: [...stopOpen], reason: stopMarkerReason ?? 'PR_ROUND_CAP',
+    ...(isReversibleStop ? { reversibleOptOut: true } : {}),
+    ...(isExplicitHumanStop ? { explicitHumanStop: true } : {}),
   });
   if (!stopPersisted.ok) {
     process.stderr.write(`gstack-ship-receipt stop: BRANCH_LEDGER_PERSIST_FAILED (${stopPersisted.error})\n`);

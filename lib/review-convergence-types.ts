@@ -1,11 +1,65 @@
 /**
  * review-convergence-types — schema v1.0.0 contract types and policy defaults
- * for bounded, reversible convergence-based review continuation.
+ * for evidence-gated, reversible convergence-based review continuation.
  */
 
 export const CONVERGENCE_SCHEMA_VERSION = "1.0.0" as const;
+export const CONVERGENCE_SCHEMA_VERSION_V2 = "2.0.0" as const;
+export type ConvergenceSchemaVersion = typeof CONVERGENCE_SCHEMA_VERSION | typeof CONVERGENCE_SCHEMA_VERSION_V2;
+export const SHADOW_SCHEMA_VERSION = 2 as const;
+export const TELEMETRY_CUTOVER = "pr-b-v2" as const;
 export const CONVERGENCE_TOGGLE_ENV = "GSTACK_REVIEW_CONVERGENCE_PILOT" as const;
+export const CONVERGENCE_DISABLED_ENV = "GSTACK_CONVERGENCE_DISABLED" as const;
 export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as const;
+export const FUTURE_CLOCK_SKEW_MS = 5_000;
+export const sanitizeStopReason = (reason: string): string =>
+  reason.replace(/\bbranch=\S+/gi, "branch=<redacted>").replace(/\bbranch\s+\S+/gi, "branch <redacted>").replace(/\bmanifest\s+\S+/gi, "manifest <redacted>").replace(/(?:\/Users\/|\/home\/|C:\\\\Users\\\\)[^\s"'\)\]]+/g, "<redacted-path>");
+const PERMANENT_CONVERGENCE_STOP_RE = /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|stop_retroactive_unlock_forbidden|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
+export function isTransientOrReversibleStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  if (/invalid_fail_closed|persisted_rollback_active|persisted\s+pilot_config\.|pilot_config\.review_cap_mode=fixed2/i.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return false;
+  return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
+}
+const ATTEMPT_SCOPED_CONVERGENCE_STOP_RE = /(?:stop_risk_escalation|risk_escalation_detected|stop_lineage_violation|lineage_violation|counter_reset_detected|missing_supersedes_ref|missing_supersedes_lineage|cost_reset_detected|elapsed_reset_detected|missing_material_redesign|missing_inherited_reproducers|invalid_lineage_metrics|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|future_round_timestamp|invalid_objective_started_at|hard_stop_after_r4|hard_stop_after_r4_no_r5_loop|r5_loop_prohibited|exceeds persisted max_rounds|stop_stale_revision|stop_evidence_incomplete|stop_hard_two_round_cap|stop_rollback_active|invalid_fail_closed|invalid GSTACK_OBJECTIVE_|invalid_cost_env|invalid_elapsed_hours_env|convergence fail-closed:|converged_zero_blockers|advisory_only_no_extra_pass)/i;
+export interface PermanentStopLike {
+  source?: string; mark?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true; explicit_human_stop?: true;
+  rounds?: number; unresolved_blockers?: readonly string[]; review_loop?: { passes?: number; rounds?: number; blocking_found?: number };
+}
+export function isTransientOrReversibleStop(stop: { source?: string; reason?: string; reversible_opt_out?: true; transient_refusal?: true; explicit_human_stop?: true }): boolean {
+  if (stop.explicit_human_stop === true) return false;
+  return stop.reversible_opt_out === true || stop.transient_refusal === true || isTransientOrReversibleStopReason(stop.reason);
+}
+export function isAttemptScopedStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized);
+}
+export function isPermanentStopLock(stop: PermanentStopLike): boolean {
+  if (stop.mark !== undefined && stop.mark !== "stop") return false;
+  if (stop.explicit_human_stop === true) return true;
+  if (isTransientOrReversibleStop(stop)) return false;
+  const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
+  const sanitized = raw ? sanitizeStopReason(raw) : "";
+  if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
+  if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;
+  if (stop.source === "stop" || stop.mark === "stop") {
+    if (sanitized && !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized)) return true;
+    const loop = stop.review_loop;
+    if (loop) return (loop.passes ?? 0) >= 2 || (loop.rounds ?? 0) >= 2 || (loop.blocking_found ?? 0) > 0;
+    return typeof stop.rounds === "number" && stop.rounds >= 2;
+  }
+  return false;
+}
+export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {
+  if (!isPermanentStopLock(stop)) return false;
+  const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
+  return stop.explicit_human_stop === true || (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw));
+}
+export const isPermanentConvergenceStop = (stop: PermanentStopLike): boolean => isPermanentStopLock(stop);
+export const isPermanentReceiptStop = (r: { mark?: string; reason?: string; explicit_human_stop?: true; review_loop?: { passes?: number; rounds?: number; blocking_found?: number } }): boolean =>
+  r.mark === "stop" && isPermanentStopLock({ source: "stop", mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop });
 export const DEFAULT_MAX_ROUNDS = 4 as const;
 export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;
 export const DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS = 24;
@@ -21,24 +75,13 @@ export type FindingStatus = "open" | "verified_closed" | "reopened" | "new_regre
 export type ReproducerType = "failing_regression_test" | "deterministic_command" | "trace_or_diff_proof" | "none";
 
 export type DecisionAction =
-  | "allow_normal_r2"
-  | "allow_autonomous_r3"
-  | "allow_captain_r4"
-  | "converged_zero_blockers"
-  | "advisory_only_no_extra_pass"
-  | "stop_hard_two_round_cap"
-  | "stop_rollback_active"
-  | "stop_retroactive_unlock_forbidden"
-  | "stop_anti_hindsight_violation"
-  | "stop_lineage_violation"
-  | "stop_stale_revision"
-  | "stop_evidence_incomplete"
-  | "stop_objective_cost_ceiling"
-  | "stop_objective_elapsed_ceiling"
-  | "stop_critical_defect"
-  | "stop_severe_regression"
-  | "stop_captain_rescope"
-  | "hard_stop_after_r4";
+  | "allow_normal_r2" | "allow_autonomous_r3" | "allow_converging_continue" | "allow_captain_r4"
+  | "converged_zero_blockers" | "advisory_only_no_extra_pass"
+  | "stop_hard_two_round_cap" | "stop_rollback_active" | "stop_retroactive_unlock_forbidden"
+  | "stop_anti_hindsight_violation" | "stop_lineage_violation" | "stop_stale_revision"
+  | "stop_evidence_incomplete" | "stop_objective_cost_ceiling" | "stop_objective_elapsed_ceiling"
+  | "stop_critical_defect" | "stop_severe_regression" | "stop_risk_escalation"
+  | "stop_captain_rescope" | "hard_stop_after_r4";
 
 export interface Evidence {
   revision_sha: string;
@@ -50,10 +93,16 @@ export interface Evidence {
 export interface Finding {
   finding_id: string;
   root_cause_id: string;
+  defect_fingerprint?: string | null;
+  replaces_root_cause_id?: string | null;
+  parent_root_cause_id?: string | null;
+  split_from?: string | null;
+  renamed_from?: string | null;
   classification: FindingClassification;
   severity: FindingSeverity;
   status: FindingStatus;
   is_regression: boolean;
+  voice_class?: string | null;
   summary?: string;
   evidence: Evidence | null;
 }
@@ -68,6 +117,7 @@ export interface RoundSnapshot {
   model_families_used?: string[];
   scope_drift_detected: boolean;
   scope_drift_details?: string | null;
+  risk_escalation_detected?: boolean;
   round_review_cost_usd?: number;
   round_implementation_cost_usd?: number;
   findings: Finding[];
@@ -82,6 +132,8 @@ export interface PredecessorAttempt {
   implementation_cost_usd: number;
   disposition: StopDisposition;
   preserved_reproducers: string[];
+  closed_root_cause_ids?: string[];
+  open_root_cause_ids_at_stop?: string[];
   stopped_at_utc: string;
 }
 
@@ -103,6 +155,8 @@ export interface ObjectiveLineage {
   redesign_approved_by_captain?: string | null;
   inherited_reproducers: string[];
   claimed_cumulative_rounds?: number | null;
+  claimed_cumulative_cost_usd?: number | null;
+  claimed_cumulative_elapsed_wall_seconds?: number | null;
   prior_r171_stop_locked: boolean;
   prior_stopped_attempt_exists?: boolean;
 }
@@ -134,15 +188,16 @@ export interface RollbackState {
 export interface PilotPolicyConfig {
   pilot_enabled: boolean;
   toggle_env_var: typeof CONVERGENCE_TOGGLE_ENV;
+  review_cap_mode?: "convergence" | "fixed2";
   pilot_activated_at_utc?: string | null;
-  max_rounds: number;
+  max_rounds?: number | null;
   max_cumulative_cost_usd: number;
   max_cumulative_elapsed_hours: number;
   rollback_state: RollbackState;
 }
 
 export interface DecisionPointInput {
-  schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
+  schema_version: ConvergenceSchemaVersion;
   decision_timestamp_utc: string;
   current_head_sha: string;
   current_tree_sha?: string | null;
@@ -196,7 +251,7 @@ export interface GateResults {
 }
 
 export interface ConvergenceDecision {
-  schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
+  schema_version: ConvergenceSchemaVersion;
   decision: DecisionAction;
   trajectory: TrajectoryClass;
   allow_continue: boolean;
@@ -214,10 +269,13 @@ export interface ConvergenceDecision {
 }
 
 export interface RollbackEvaluationInput {
-  r3_r4_post_merge_escapes: number;
-  r3_r4_post_merge_reverts: number;
+  r3_r4_post_merge_escapes?: number;
+  r3_r4_post_merge_reverts?: number;
+  r3_plus_post_merge_escapes?: number;
+  r3_plus_post_merge_reverts?: number;
   merges_with_unresolved_verified_blockers: number;
   counter_reset_bypasses: number;
+  runaway_unstopped_loops?: number;
   pilot_cost_per_correct_shipment_usd: number;
   baseline_cost_per_correct_shipment_usd: number;
   pilot_median_elapsed_hours_to_safe_land: number;
@@ -233,59 +291,27 @@ export interface RollbackDecision {
   revert_to_hard_two_round_cap: boolean;
   triggered_reasons: string[];
   recommended_toggle_value: "0" | "1";
+  recommended_cap_mode?: "convergence" | "fixed2";
 }
 
 export const FORBIDDEN_HINDSIGHT_FIELDS: ReadonlySet<string> = new Set([
-  "hidden_outcome",
-  "eventual_outcome",
-  "eventual_status",
-  "final_disposition",
-  "merged_at_utc",
-  "actual_land_timestamp_utc",
-  "post_merge_revert",
-  "post_merge_escape",
-  "post_merge_defects",
-  "reverted",
-  "reverted_at_utc",
-  "future_rounds",
-  "subsequent_rounds",
-  "post_decision_outcomes",
-  "post_decision_metrics",
+  "hidden_outcome", "eventual_outcome", "eventual_status", "final_disposition", "merged_at_utc",
+  "actual_land_timestamp_utc", "post_merge_revert", "post_merge_escape", "post_merge_defects",
+  "reverted", "reverted_at_utc", "future_rounds", "subsequent_rounds", "post_decision_outcomes", "post_decision_metrics",
 ]);
 
 export interface ShadowBranchRound {
-  id: string;
-  round_kind: "full" | "scoped";
-  head: string;
-  tree: string;
-  started_at: string;
-  completed_at?: string;
-  status: "in_progress" | "clean" | "issues_found" | "stopped";
-  blocking_open: string[];
-  unlocated_blocking?: true;
-  read_only?: true;
+  id: string; round_kind: "full" | "scoped"; head: string; tree: string; started_at: string; completed_at?: string;
+  status: "in_progress" | "clean" | "issues_found" | "stopped"; blocking_open: string[];
+  unlocated_blocking?: true; read_only?: true; convergence_mode?: true; convergence_round?: number;
 }
-
 export interface ShadowBranchStop {
-  at: string;
-  run?: string;
-  head: string;
-  tree: string;
-  rounds: number;
-  cap: number;
-  reason: string;
-  unresolved_blockers: string[];
-  source: "stop" | "cap-refusal";
+  at: string; run?: string; head: string; tree: string; rounds: number; cap: number; reason: string;
+  unresolved_blockers: string[]; source: "stop" | "cap-refusal"; reversible_opt_out?: true; transient_refusal?: true;
 }
-
 export interface ShadowBranchLedger {
-  branch: string;
-  slug: string;
-  rounds: ShadowBranchRound[];
-  stops: ShadowBranchStop[];
-  external_prior_rounds?: number;
-  external_prior_full?: number;
-  external_prior_stop_locked?: true;
+  branch: string; slug: string; rounds: ShadowBranchRound[]; stops: ShadowBranchStop[];
+  external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true;
 }
 
 export interface ShadowBranchSummary {
@@ -366,16 +392,25 @@ export interface ShadowLineageTelemetry {
 
 export type ShadowObservationStatus = "complete" | "incomplete";
 export type ShadowReviewLogStatus = "ok" | "missing" | "no_ship_rows" | "malformed" | "unreadable";
+export type ResolvedCapMode = "default_on" | "env_convergence" | "config_convergence" | "fixed2" | "config_fixed2" | "pilot0" | "rollback" | "invalid_fail_closed";
 
 export interface ShadowConvergenceTelemetry {
   schema_version: typeof CONVERGENCE_SCHEMA_VERSION;
+  shadow_schema_version: 2;
+  telemetry_cutover: string;
+  gstack_version: string;
+  cap_mode: "convergence" | "fixed2";
+  resolved_cap_mode: ResolvedCapMode;
+  cap_mode_source: string;
+  head_sha: string;
+  round_index: number;
   recorded_at_utc: string;
   observation_status: ShadowObservationStatus;
   missing_fields: string[];
-  pilot_enabled: false;
+  pilot_enabled: boolean;
   pilot_env_requested: boolean;
-  shadow_only: true;
-  non_mutating: true;
+  shadow_only: boolean;
+  non_mutating: boolean;
   event_kind: "plan" | "pass" | "stop" | "dispatch";
   next_step: string | null;
   standing_allowed: boolean;
@@ -418,9 +453,12 @@ const isFinitePositive = (v: unknown): v is number => typeof v === "number" && N
 export const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 export const nonEmpty = (value: string | null | undefined): boolean => typeof value === "string" && value.trim().length > 0;
 export const sortedUnique = (items: Iterable<string>): string[] => Array.from(new Set(items)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+const ISO_UTC_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 export const parseIsoUtcMs = (ts: string | null | undefined): number | null => {
-  if (typeof ts !== "string" || ts.trim().length === 0) return null;
-  const ms = Date.parse(ts);
+  if (typeof ts !== "string") return null;
+  const trimmed = ts.trim();
+  if (!ISO_UTC_TZ_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
   return Number.isFinite(ms) ? ms : null;
 };
 
@@ -497,7 +535,7 @@ function isValidRoundShape(r: unknown): boolean {
 }
 
 export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInput {
-  if (!isPlainObj(raw) || raw.schema_version !== CONVERGENCE_SCHEMA_VERSION) return false;
+  if (!isPlainObj(raw) || (raw.schema_version !== CONVERGENCE_SCHEMA_VERSION && raw.schema_version !== CONVERGENCE_SCHEMA_VERSION_V2)) return false;
   if (!isNonEmptyStr(raw.decision_timestamp_utc) || !isNonEmptyStr(raw.current_head_sha)) return false;
   if (raw.current_tree_sha !== undefined && raw.current_tree_sha !== null && typeof raw.current_tree_sha !== "string") return false;
   const lin = raw.lineage;
@@ -524,7 +562,7 @@ export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInpu
   if (!isPlainObj(g) || typeof g.mandatory_reviews_complete !== "boolean" || typeof g.exact_final_code_verified !== "boolean" || typeof g.required_ci_green !== "boolean" || typeof g.hard_holds_clear !== "boolean" || typeof g.native_decisions_clear !== "boolean") return false;
   const cfg = raw.pilot_config;
   if (!isPlainObj(cfg) || typeof cfg.pilot_enabled !== "boolean") return false;
-  if (cfg.max_rounds !== undefined && (typeof cfg.max_rounds !== "number" || !Number.isInteger(cfg.max_rounds) || cfg.max_rounds < 1)) return false;
+  if (cfg.max_rounds !== undefined && cfg.max_rounds !== null && (typeof cfg.max_rounds !== "number" || !Number.isInteger(cfg.max_rounds) || cfg.max_rounds < 1)) return false;
   if (cfg.max_cumulative_cost_usd !== undefined && !isFinitePositive(cfg.max_cumulative_cost_usd)) return false;
   if (cfg.max_cumulative_elapsed_hours !== undefined && !isFinitePositive(cfg.max_cumulative_elapsed_hours)) return false;
   if (cfg.rollback_state !== undefined && cfg.rollback_state !== null) {
@@ -631,6 +669,23 @@ export function mergeActiveIntervalsMs(intervals: Array<[number, number]>): numb
     }
   }
   return Math.max(0, Math.round(total + (curEnd - curStart)));
+}
+
+export function computeActiveReviewSeconds(records: readonly ShadowBranchRound[], nowMs: number): number {
+  const intervals: Array<[number, number]> = [];
+  for (let i = 0; i < records.length; i += 1) {
+    const r = records[i]!, sMs = Date.parse(r.started_at);
+    if (!Number.isFinite(sMs)) continue;
+    const eMs = r.completed_at ? Date.parse(r.completed_at) : (r.status === "in_progress" ? nowMs : NaN);
+    if (Number.isFinite(eMs)) intervals.push([sMs, Math.max(sMs, eMs)]);
+  }
+  return Math.max(0, Math.round(mergeActiveIntervalsMs(intervals) / 1000));
+}
+export function resolveElapsedCapPolicy(env: NodeJS.ProcessEnv, persistedMaxHours: number | null): { ok: true; maxHours: number; enforceRawWallClock: boolean } | { ok: false; reason: string } {
+  const rawEnv = typeof env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS === "string" && env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS.trim() !== "" ? Number(env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS.trim()) : null;
+  if (rawEnv !== null && (!Number.isFinite(rawEnv) || rawEnv <= 0)) return { ok: false, reason: "invalid_elapsed_hours_env" };
+  const baseMax = persistedMaxHours !== null ? Math.min(DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, persistedMaxHours) : DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
+  return { ok: true, maxHours: rawEnv !== null ? Math.min(baseMax, rawEnv) : baseMax, enforceRawWallClock: rawEnv !== null || env.GSTACK_OBJECTIVE_ENFORCE_WALL_CLOCK === "1" || persistedMaxHours !== null };
 }
 
 export function parsePrNumber(ref: string | null | undefined, explicit?: number | null): number | null {

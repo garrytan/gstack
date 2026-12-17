@@ -7,8 +7,12 @@
  * The job name "Plain title" is what ship-policy's required_checks will name.
  */
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { bunIsolationArgs } from '../lib/bun-isolation';
+import { runBashScript } from './helpers/bash-script';
 
 const WORKFLOW = path.resolve(import.meta.dir, '..', '.github/workflows/plain-title.yml');
 const content = fs.readFileSync(WORKFLOW, 'utf8');
@@ -98,5 +102,135 @@ describe('plain-title.yml pull_request_target safety', () => {
     const job = content.split(/^  plain-title:\s*$/m)[1]!.split(/^    steps:\s*$/m)[0]!;
     expect(job).toMatch(/name: Plain title/);
     expect(job).not.toMatch(/^    if:/m);
+  });
+
+  // Value: protects=sparse-checkout in plain-title.yml always includes every runtime module
+  // bin/gstack-plain-title loads so a future import cannot break the required check on main;
+  // fails_when=bin/gstack-plain-title imports a file outside sparse-checkout directories;
+  // why_new=plain-title.yml sparse-checkout narrowing; seam=Bun.build metafile + workflow YAML;
+  // no_claim=actions/checkout network timing
+  test('sparse-checkout covers every runtime module bin/gstack-plain-title imports and executes ok/refuse/warn', async () => {
+    const wf = Bun.YAML.parse(content) as any;
+    const checkout = wf.jobs['plain-title'].steps.find((s: any) => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
+    const sparseRaw: string = checkout?.with?.['sparse-checkout'] ?? '';
+    const prefixes = sparseRaw.split(/\r?\n/).map((l: string) => l.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean);
+    const isCovered = (rel: string, dirs: string[]) => dirs.some(p => rel === p || rel.startsWith(p + '/'));
+    expect(prefixes).toContain('.gstack');
+    expect(prefixes).toContain('bin');
+    // Negative control: an unconfigured directory outside sparse-checkout must fail coverage.
+    expect(isCovered('scripts/other.ts', prefixes)).toBe(false);
+    const root = path.resolve(import.meta.dir, '..');
+    const rootNorm = process.platform === 'win32' ? root.toLowerCase() : root;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plain-title-sparse-'));
+    try {
+      const entry = path.join(tmp, 'entry.ts');
+      const binText = fs.readFileSync(path.join(root, 'bin', 'gstack-plain-title'), 'utf8');
+      const rootPosix = root.replaceAll('\\', '/');
+      const binPosix = path.join(root, 'bin').replaceAll('\\', '/');
+      const rewritten = binText
+        .replace(/^#!.*\r?\n/, '')
+        .replace(/(from\s+['"])\.\.\//g, `$1${rootPosix}/`)
+        .replace(/(from\s+['"])\.\//g, `$1${binPosix}/`);
+      fs.writeFileSync(entry, rewritten);
+      const res = await Bun.build({ entrypoints: [entry], target: 'bun', metafile: true });
+      expect(res.success).toBe(true);
+      const inputs = Object.keys(res.metafile?.inputs ?? {});
+      const checked: string[] = [];
+      const uncovered: string[] = [];
+      for (const inp of inputs) {
+        const abs = path.resolve(inp);
+        const absNorm = process.platform === 'win32' ? abs.toLowerCase() : abs;
+        if (!absNorm.startsWith(rootNorm + path.sep)) continue;
+        const rel = path.relative(root, abs).replaceAll(path.sep, '/');
+        checked.push(rel);
+        if (!isCovered(rel, prefixes)) uncovered.push(rel);
+      }
+      expect(checked).toContain('lib/plain-title.ts');
+      expect(uncovered).toEqual([]);
+
+      // Runtime smoke inside a temp copy holding ONLY the sparse-checkout directories.
+      const sparseTree = path.join(tmp, 'sparse');
+      fs.mkdirSync(sparseTree, { recursive: true });
+      for (const dir of prefixes) {
+        fs.cpSync(path.join(root, dir), path.join(sparseTree, dir), { recursive: true });
+      }
+      const titleOk = path.join(tmp, 'ok.txt');
+      const titleBad = path.join(tmp, 'bad.txt');
+      const commitsEmpty = path.join(tmp, 'commits.txt');
+      fs.writeFileSync(titleOk, 'Narrow CI trigger paths on five workflows');
+      fs.writeFileSync(titleBad, 'GST-9999 internal code in front');
+      fs.writeFileSync(commitsEmpty, '');
+      const runPlain = (args: string[]) => spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(sparseTree, 'bin', 'gstack-plain-title'), 'check', ...args],
+        { cwd: sparseTree, encoding: 'utf8', timeout: 30_000 },
+      );
+      expect(runPlain(['--title-file', titleOk, '--created-at', '2026-12-16T00:00:00Z', '--mode', 'refuse']).status).toBe(0);
+      expect(runPlain(['--title-file', titleBad, '--created-at', '2026-12-16T00:00:00Z', '--mode', 'refuse']).status).toBe(1);
+      expect(runPlain(['--branch', 'feat/example', '--commits-file', commitsEmpty, '--created-at', '2026-12-16T00:00:00Z', '--mode', 'warn']).status).toBe(0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // Value: protects=edited and ready_for_review skip the paginated gh api commit fetch while still
+  // creating an empty pr-commits.txt (so Check the branch name and commit subjects never fails exit 2),
+  // and opened/synchronize/reopened still invoke gh api; fails_when=EVENT_ACTION skips creating the file
+  // or skips gh api on opened/synchronize/reopened; why_new=plain-title.yml EVENT_ACTION narrowing;
+  // seam=the workflow Write step executed under bash with stubbed gh and jq; no_claim=GitHub API payload shape
+  test('Write step skips gh api on edited/ready_for_review and runs it on opened/synchronize/reopened', () => {
+    const wf = Bun.YAML.parse(content) as any;
+    const step = wf.jobs['plain-title'].steps.find((s: any) => s.name === 'Write the PR fields to files');
+    expect(step?.run).toBeDefined();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plain-title-event-'));
+    try {
+      const stubDir = path.join(tmp, 'stubs');
+      const runnerTemp = path.join(tmp, 'runner-temp');
+      const eventPath = path.join(tmp, 'event.json');
+      const ghCalls = path.join(tmp, 'gh-calls.log');
+      fs.mkdirSync(stubDir, { recursive: true });
+      fs.mkdirSync(runnerTemp, { recursive: true });
+      fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { body: 'Plain PR body' } }));
+      fs.writeFileSync(path.join(stubDir, 'gh'), '#!/usr/bin/env bash\necho "$*" >> "$GH_CALLS"\necho "Commit subject"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(stubDir, 'jq'), '#!/usr/bin/env bash\nprintf "%s" "Plain PR body"\n', { mode: 0o755 });
+      const runFor = (action: string) => {
+        fs.rmSync(ghCalls, { force: true });
+        fs.rmSync(path.join(runnerTemp, 'pr-commits.txt'), { force: true });
+        const r = runBashScript(step.run, {
+          cwd: tmp,
+          timeout: 15_000,
+          env: {
+            PATH: `${stubDir}${path.delimiter}${process.env.PATH ?? ''}`,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_EVENT_PATH: eventPath,
+            GH_CALLS: ghCalls,
+            PR_TITLE: 'Plain title',
+            GH_TOKEN: 'stub-token',
+            PR_NUM: '123',
+            REPO: 'garrytan/gstack',
+            EVENT_ACTION: action,
+          },
+        });
+        expect(r.status, r.stderr).toBe(0);
+        return {
+          ghCalled: fs.existsSync(ghCalls),
+          commitsExists: fs.existsSync(path.join(runnerTemp, 'pr-commits.txt')),
+          commitsText: fs.readFileSync(path.join(runnerTemp, 'pr-commits.txt'), 'utf8'),
+        };
+      };
+      for (const skipAction of ['edited', 'ready_for_review']) {
+        const res = runFor(skipAction);
+        expect(res.ghCalled).toBe(false);
+        expect(res.commitsExists).toBe(true);
+        expect(res.commitsText).toBe('');
+      }
+      for (const fetchAction of ['opened', 'synchronize', 'reopened']) {
+        const res = runFor(fetchAction);
+        expect(res.ghCalled).toBe(true);
+        expect(res.commitsText.trim()).toBe('Commit subject');
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

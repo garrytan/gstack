@@ -1,1 +1,0 @@
-- **Fix zsh `read-only variable: status` abort in `bin/gstack-egress-lib.sh` (#5478):** Rename the local `status` variable inside `_gstack_egress_run` to `_egress_rc` so sourcing `gstack-egress-lib.sh` under zsh (macOS default shell) runs wrapped `_aside_exec` commands and propagates exit codes cleanly instead of aborting. Reported by @limtaegeun.

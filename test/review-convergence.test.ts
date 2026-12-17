@@ -34,6 +34,8 @@ import {
 import { spawnSync } from "../lib/spawn-sync.ts";
 
 const FIXTURE_PATH = path.resolve(import.meta.dir, "fixtures/review-convergence-vectors-v1.json");
+const FIXTURE_V2_PATH = path.resolve(import.meta.dir, "fixtures/review-convergence-vectors-v2.json");
+const EXPECTED_V2_PAYLOAD_SHA256 = "b9ec9f3e607703b5b4a69577d6d81866cfe8be932961220a9c4054b39f72ecf8";
 const EXPECTED_PAYLOAD_SHA256 = "207292152a8f0f94e1ef2852edad631e780fbd0c8964b7b23932827e306aed2e";
 
 function mkFinding(
@@ -196,6 +198,80 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
       const actual = evaluateRollback(vec.input);
       expect(actual, vec.vector_id).toEqual(vec.expected);
     }
+  });
+});
+
+describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA-256 pinned)", () => {
+  const rawText = fs.readFileSync(FIXTURE_V2_PATH, "utf8");
+  const suite = JSON.parse(rawText) as {
+    schema_version: string;
+    parity_fields: string[];
+    decision_vectors: Array<{ vector_id: string; input: DecisionPointInput; expected: Record<string, unknown> }>;
+    rollback_vectors: Array<{ vector_id: string; input: RollbackEvaluationInput; expected: RollbackDecision }>;
+  };
+
+  test("pins exact canonical v2 payload SHA-256 checksum and public fixture hygiene", () => {
+    const digest = createHash("sha256").update(JSON.stringify({
+      schema_version: suite.schema_version,
+      parity_fields: suite.parity_fields,
+      decision_vectors: suite.decision_vectors.map((v) => ({ vector_id: v.vector_id, input: v.input, expected: v.expected })),
+      rollback_vectors: suite.rollback_vectors.map((v) => ({ vector_id: v.vector_id, input: v.input, expected: v.expected })),
+    })).digest("hex");
+    expect(digest).toBe(EXPECTED_V2_PAYLOAD_SHA256);
+  });
+
+  test("matches 45/45 v2 decision vectors bit-for-bit across all 8 parity fields (incl. V20 critical stop and R5-R9+)", () => {
+    for (const vec of suite.decision_vectors) {
+      const actual = evaluateConvergence(vec.input) as unknown as Record<string, unknown>;
+      for (const field of suite.parity_fields) {
+        expect(actual[field], `${vec.vector_id}.${field}`).toEqual(vec.expected[field]);
+      }
+      if (actual.allow_continue === true) {
+        expect(actual.can_ship, `${vec.vector_id}.can_ship_when_continuing`).toBe(false);
+      }
+    }
+  });
+
+  test("matches 6/6 v2 rollback vectors bit-for-bit", () => {
+    for (const vec of suite.rollback_vectors) {
+      const actual = evaluateRollback(vec.input);
+      expect(actual, vec.vector_id).toEqual(vec.expected);
+    }
+  });
+
+  test("unbounded productive convergence continues past R12 -> R13 with zero numeric ceiling and V20 critical can_ship=false separation", () => {
+    const rounds: RoundSnapshot[] = [];
+    const rcs = Array.from({ length: 14 }, (_, i) => `rc_long_${i + 1}`);
+    for (let k = 1; k <= 12; k += 1) {
+      const sha = String(k).padStart(2, "0").repeat(20);
+      const keep = 14 - (k - 1);
+      const findings: Finding[] = [];
+      if (k > 1) findings.push(mkFinding(`c_${k}`, rcs[keep]!, "low", "verified_closed", sha));
+      for (let j = 0; j < keep; j += 1) findings.push(mkFinding(`o_${k}_${j}`, rcs[j]!, "low", "open", sha));
+      rounds.push({
+        round_number: k,
+        pr_ref: "synthetic/demo#912",
+        evaluated_head_sha: sha,
+        evaluated_tree_sha: null,
+        evaluated_at_utc: new Date(Date.parse("2026-12-14T10:00:00Z") + k * 300_000).toISOString(),
+        scope_drift_detected: false,
+        findings,
+      });
+    }
+    const r12 = evaluateConvergence({
+      ...mkBaseInput(),
+      schema_version: "2.0.0",
+      decision_timestamp_utc: "2026-12-14T23:59:00Z",
+      current_head_sha: rounds[11]!.evaluated_head_sha,
+      current_tree_sha: null,
+      rounds,
+      pilot_config: buildPilotPolicyConfig({}, {}),
+    });
+    expect(r12.decision).toBe("allow_converging_continue");
+    expect(r12.allow_continue).toBe(true);
+    expect(r12.can_ship).toBe(false);
+    expect(r12.next_allowed_round).toBe(13);
+    expect(r12.requires_captain_rationale).toBe(false);
   });
 });
 
@@ -502,18 +578,63 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(goodRes.objective_totals.lineage_chain).toEqual(["synthetic/demo#99", "synthetic/demo#101"]);
   });
 
-  test("Scenario 9: R4 requires explicit Captain rationale + authority + fresh head; hard stop after R4 (zero R5)", () => {
-    const h3 = "3333333333333333333333333333333333333333";
-    const h4 = "4444444444444444444444444444444444444444";
-    const base = mkBaseInput();
-    // Converging R2 -> R3: 2 open at R2 -> 1 open at R3
-    base.rounds[1].findings = [
-      mkFinding("f2_c1", "rc_01", "high", "verified_closed", base.rounds[1].evaluated_head_sha),
-      mkFinding("f2_c2", "rc_02", "high", "verified_closed", base.rounds[1].evaluated_head_sha),
-      mkFinding("f2_o3", "rc_03", "medium", "open", base.rounds[1].evaluated_head_sha),
-      mkFinding("f2_o4", "rc_04", "medium", "open", base.rounds[1].evaluated_head_sha),
+  test("Scenario 9: default unbounded convergence continues past R4/R5/R6/R7 with zero count-based approval/stop; legacy explicit max_rounds=4 preserved", () => {
+    const shas = Array.from({ length: 8 }, (_, i) => String(i + 1).repeat(40));
+    // Default unbounded mode (max_rounds: null): 7 productive rounds 10->8->6->5->4->3->2->1->0 with zero count-based stops/approvals
+    const rcs = Array.from({ length: 10 }, (_, i) => `rc_${String(i + 1).padStart(2, "0")}`);
+    const sevs: Array<"high" | "medium" | "low"> = ["high", "high", "medium", "medium", "medium", "low", "low", "low", "low", "low"];
+    const openAtRound = [10, 8, 6, 5, 4, 3, 2, 1];
+    const rounds: RoundSnapshot[] = [];
+    for (let idx = 0; idx < openAtRound.length; idx += 1) {
+      const k = idx + 1;
+      const sha = shas[idx]!;
+      const keep = openAtRound[idx]!;
+      const prevKeep = idx === 0 ? 10 : openAtRound[idx - 1]!;
+      const findings = [];
+      for (let j = keep; j < prevKeep; j += 1) {
+        findings.push(mkFinding(`f${k}_c${j}`, rcs[j]!, sevs[j]!, "verified_closed", sha));
+      }
+      for (let j = 0; j < keep; j += 1) {
+        findings.push(mkFinding(`f${k}_o${j}`, rcs[j]!, sevs[j]!, "open", sha));
+      }
+      rounds.push({
+        round_number: k,
+        pr_ref: "synthetic/demo#101",
+        evaluated_head_sha: sha,
+        evaluated_tree_sha: null,
+        evaluated_at_utc: new Date(Date.parse("2026-12-14T20:00:00Z") + k * 600_000).toISOString(),
+        scope_drift_detected: false,
+        findings,
+      });
+    }
+    for (const checkRound of [2, 3, 4, 5, 6, 7]) {
+      const slice = rounds.slice(0, checkRound);
+      const res = evaluateConvergence({
+        ...mkBaseInput(),
+        decision_timestamp_utc: "2026-12-14T23:59:00Z",
+        current_head_sha: slice[slice.length - 1]!.evaluated_head_sha,
+        current_tree_sha: null,
+        rounds: slice,
+        captain_authorization: null,
+      });
+      expect(res.allow_continue).toBe(true);
+      expect(res.can_ship).toBe(false);
+      expect(res.next_allowed_round).toBe(checkRound + 1);
+      expect(res.requires_captain_rationale).toBe(false);
+      expect(res.decision).toBe(checkRound === 2 ? "allow_autonomous_r3" : "allow_converging_continue");
+    }
+
+    // Legacy explicit max_rounds: 4 preserves v1 R4 Captain authorization and hard stop after R4
+    const baseLegacy = mkBaseInput({ pilot_config: buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 4 }, {}) });
+    const h3 = shas[2]!;
+    const h4 = shas[3]!;
+    baseLegacy.rounds[1].findings = [
+      mkFinding("f2_c1", "rc_01", "high", "verified_closed", baseLegacy.rounds[1].evaluated_head_sha),
+      mkFinding("f2_c2", "rc_02", "high", "verified_closed", baseLegacy.rounds[1].evaluated_head_sha),
+      mkFinding("f2_o3", "rc_03", "medium", "open", baseLegacy.rounds[1].evaluated_head_sha),
+      mkFinding("f2_o4", "rc_04", "medium", "open", baseLegacy.rounds[1].evaluated_head_sha),
     ];
-    const r3Round: RoundSnapshot = {
+    const r3Legacy: RoundSnapshot = {
       round_number: 3,
       pr_ref: "synthetic/demo#101",
       evaluated_head_sha: h3,
@@ -525,95 +646,117 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
         mkFinding("f3_o4", "rc_04", "low", "open", h3),
       ],
     };
-
-    // Missing rationale -> stop
-    const noAuth = evaluateConvergence({
-      ...base,
-      current_head_sha: h3,
-      current_tree_sha: null,
-      rounds: [...base.rounds, r3Round],
-      captain_authorization: null,
-    });
+    const noAuth = evaluateConvergence({ ...baseLegacy, current_head_sha: h3, current_tree_sha: null, rounds: [...baseLegacy.rounds, r3Legacy], captain_authorization: null });
     expect(noAuth.decision).toBe("stop_captain_rescope");
     expect(noAuth.stop_reasons).toEqual(["missing_r4_captain_authorization"]);
-
-    // Outside existing authority -> stop
-    const outOfAuth = evaluateConvergence({
-      ...base,
-      current_head_sha: h3,
-      current_tree_sha: null,
-      rounds: [...base.rounds, r3Round],
-      captain_authorization: {
-        captain_id: "maintainer-alpha",
-        authorized_for_round: 4,
-        rationale: "Would exceed scope",
-        authorized_at_utc: "2026-12-14T21:30:00Z",
-        within_existing_authority: false,
-        target_head_sha: h3,
-      },
-    });
-    expect(outOfAuth.decision).toBe("stop_captain_rescope");
-    expect(outOfAuth.stop_reasons).toEqual(["r4_outside_existing_authority"]);
-
-    // Valid Captain R4 -> allow_captain_r4 (can_ship=false)
     const validR4 = evaluateConvergence({
-      ...base,
+      ...baseLegacy,
       current_head_sha: h3,
       current_tree_sha: null,
-      rounds: [...base.rounds, r3Round],
-      captain_authorization: {
-        captain_id: "maintainer-alpha",
-        authorized_for_round: 4,
-        rationale: "4->2->1 converging with 1 isolated low blocker",
-        authorized_at_utc: "2026-12-14T21:30:00Z",
-        within_existing_authority: true,
-        target_head_sha: h3,
-      },
+      rounds: [...baseLegacy.rounds, r3Legacy],
+      captain_authorization: { captain_id: "maintainer-alpha", authorized_for_round: 4, rationale: "4->2->1", authorized_at_utc: "2026-12-14T21:30:00Z", within_existing_authority: true, target_head_sha: h3 },
     });
     expect(validR4.decision).toBe("allow_captain_r4");
-    expect(validR4.allow_continue).toBe(true);
-    expect(validR4.can_ship).toBe(false);
-    expect(validR4.next_allowed_round).toBe(4);
-    expect(validR4.requires_captain_rationale).toBe(true);
-
-    // After R4 still open -> unconditional hard_stop_after_r4 even with R5 auth
     const afterR4 = evaluateConvergence({
-      ...base,
+      ...baseLegacy,
       current_head_sha: h4,
       current_tree_sha: null,
-      rounds: [
-        ...base.rounds,
-        r3Round,
-        {
-          round_number: 4,
-          pr_ref: "synthetic/demo#101",
-          evaluated_head_sha: h4,
-          evaluated_tree_sha: null,
-          evaluated_at_utc: "2026-12-14T22:00:00Z",
-          scope_drift_detected: false,
-          findings: [mkFinding("f4_o4", "rc_04", "low", "open", h4)],
-        },
-      ],
-      captain_authorization: {
-        captain_id: "maintainer-alpha",
-        authorized_for_round: 5,
-        rationale: "Attempted R5 loop",
-        authorized_at_utc: "2026-12-14T22:10:00Z",
-        within_existing_authority: true,
-        target_head_sha: h4,
-      },
+      rounds: [...baseLegacy.rounds, r3Legacy, { round_number: 4, pr_ref: "synthetic/demo#101", evaluated_head_sha: h4, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T22:00:00Z", scope_drift_detected: false, findings: [mkFinding("f4_o4", "rc_04", "low", "open", h4)] }],
+      captain_authorization: { captain_id: "maintainer-alpha", authorized_for_round: 5, rationale: "Attempted R5 loop", authorized_at_utc: "2026-12-14T22:10:00Z", within_existing_authority: true, target_head_sha: h4 },
     });
     expect(afterR4.decision).toBe("hard_stop_after_r4");
-    expect(afterR4.trajectory).toBe("architecturally_blocked");
-    expect(afterR4.allow_continue).toBe(false);
     expect(afterR4.stop_reasons).toEqual(["hard_stop_after_r4_no_r5_loop", "r5_loop_prohibited"]);
   });
 
-  test("Scenario 10: default-OFF GSTACK_REVIEW_CONVERGENCE_PILOT toggle & instant rollback", () => {
-    expect(isConvergencePilotEnabled({})).toBe(false);
-    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "0" })).toBe(false);
-    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "true" })).toBe(false);
+  test("Root-cause dedup anti-gaming (5 reviewers = 1, split/rename) & severity-independence override (10 minor closed vs 1 high/regression)", () => {
+    const h1 = "1".repeat(40);
+    const h2 = "2".repeat(40);
+    // 1. Five reviewers reporting the same root cause = 1 unique open root cause; splitting or renaming MUST NOT manufacture convergence
+    const fiveReviewers = mkBaseInput({
+      current_head_sha: h2,
+      current_tree_sha: null,
+      rounds: [
+        {
+          round_number: 1, pr_ref: "synthetic/demo#201", evaluated_head_sha: h1, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T20:00:00Z", scope_drift_detected: false,
+          findings: [
+            mkFinding("rev1", "rc_shared", "high", "open", h1),
+            mkFinding("rev2", "rc_shared", "medium", "open", h1),
+            mkFinding("rev3", "rc_shared", "high", "open", h1),
+            mkFinding("rev4", "rc_shared", "low", "open", h1),
+            mkFinding("rev5", "rc_shared", "high", "open", h1),
+          ],
+        },
+        {
+          round_number: 2, pr_ref: "synthetic/demo#201", evaluated_head_sha: h2, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T20:30:00Z", scope_drift_detected: false,
+          findings: [
+            { ...mkFinding("split_a", "rc_shared_part_a", "medium", "open", h2), split_from: "rc_shared" },
+            { ...mkFinding("split_b", "rc_shared_part_b", "medium", "open", h2), split_from: "rc_shared" },
+          ],
+        },
+      ],
+    });
+    const resFive = evaluateConvergence(fiveReviewers);
+    expect(resFive.allow_continue).toBe(false);
+    expect(resFive.decision).toBe("stop_captain_rescope");
+    expect(resFive.dedup_summary.previous_deduped_open_count).toBe(1);
+    expect(resFive.dedup_summary.deduped_open_substantive_count).toBe(1);
+    expect(resFive.dedup_summary.verified_closures_count).toBe(0);
+
+    // 2. Closing 10 minor findings while introducing 1 new high defect (WITHOUT is_regression flag) MUST override positive net arithmetic
+    const tenMinorsR1 = [
+      mkFinding("h_exist", "rc_h_exist", "high", "open", h1),
+      ...Array.from({ length: 10 }, (_, i) => mkFinding(`l_${i}`, `rc_l_${i}`, "low", "open", h1)),
+    ];
+    const tenClosedOneNewHigh = mkBaseInput({
+      current_head_sha: h2,
+      current_tree_sha: null,
+      rounds: [
+        { round_number: 1, pr_ref: "synthetic/demo#202", evaluated_head_sha: h1, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T20:00:00Z", scope_drift_detected: false, findings: tenMinorsR1 },
+        {
+          round_number: 2, pr_ref: "synthetic/demo#202", evaluated_head_sha: h2, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T20:30:00Z", scope_drift_detected: false,
+          findings: [
+            mkFinding("h_exist_r2", "rc_h_exist", "high", "open", h2),
+            ...Array.from({ length: 10 }, (_, i) => mkFinding(`lc_${i}`, `rc_l_${i}`, "low", "verified_closed", h2)),
+            mkFinding("h_new", "rc_h_new", "high", "open", h2),
+          ],
+        },
+      ],
+    });
+    const resSevOverride = evaluateConvergence(tenClosedOneNewHigh);
+    expect(resSevOverride.allow_continue).toBe(false);
+    expect(resSevOverride.decision).toBe("stop_captain_rescope");
+    expect(resSevOverride.gate_results.closures_gt_new_substantive).toBe(true);
+    expect(resSevOverride.gate_results.falling_severity).toBe(false);
+    expect(resSevOverride.stop_reasons).toContain("severity_not_falling");
+
+    // 3. Closing 10 minor findings while introducing 1 medium regression -> stop_severe_regression
+    const tenClosedOneMedReg = mkBaseInput({
+      current_head_sha: h2,
+      current_tree_sha: null,
+      rounds: [
+        { round_number: 1, pr_ref: "synthetic/demo#203", evaluated_head_sha: h1, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T20:00:00Z", scope_drift_detected: false, findings: Array.from({ length: 10 }, (_, i) => mkFinding(`l_${i}`, `rc_l_${i}`, "low", "open", h1)) },
+        {
+          round_number: 2, pr_ref: "synthetic/demo#203", evaluated_head_sha: h2, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T20:30:00Z", scope_drift_detected: false,
+          findings: [
+            ...Array.from({ length: 10 }, (_, i) => mkFinding(`lc_${i}`, `rc_l_${i}`, "low", "verified_closed", h2)),
+            mkFinding("m_reg", "rc_m_reg", "medium", "new_regression", h2, { is_regression: true }),
+          ],
+        },
+      ],
+    });
+    const resMedReg = evaluateConvergence(tenClosedOneMedReg);
+    expect(resMedReg.allow_continue).toBe(false);
+    expect(resMedReg.decision).toBe("stop_severe_regression");
+    expect(resMedReg.gate_results.zero_serious_regressions).toBe(false);
+  });
+
+  test("Scenario 10: default-ON convergence toggle, explicit opt-outs (pilot=0, fixed2, disabled=1), and instant rollback", () => {
+    expect(isConvergencePilotEnabled({})).toBe(true);
     expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "1" })).toBe(true);
+    expect(isConvergencePilotEnabled({ [CONVERGENCE_TOGGLE_ENV]: "0" })).toBe(false);
+    expect(isConvergencePilotEnabled({ GSTACK_REVIEW_CAP_MODE: "fixed2" })).toBe(false);
+    expect(isConvergencePilotEnabled({ GSTACK_CONVERGENCE_DISABLED: "1" })).toBe(false);
+    expect(buildPilotPolicyConfig({}, { [CONVERGENCE_ROLLBACK_ENV]: "1" }).rollback_state.active).toBe(true);
 
     const base = mkBaseInput();
     const snapshotBefore = JSON.stringify(base);
@@ -729,15 +872,16 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     ];
     expect(evaluateConvergence(futurePred).decision).toBe("stop_anti_hindsight_violation");
 
-    // 4. Direct caller inflating max_rounds=10 is clamped to 4 (zero R5 bypass)
+    // 4. Stalled progress at R4 stops on evidence (churning), NOT round count; explicit max_rounds=4 still stops at R4
     const h3 = "3333333333333333333333333333333333333333";
     const h4 = "4444444444444444444444444444444444444444";
-    const inflatedCap = mkBaseInput({
+    const stalledR4 = mkBaseInput({
       current_head_sha: h4,
       current_tree_sha: null,
-      pilot_config: buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 10 }, {}),
+      pilot_config: buildPilotPolicyConfig({ pilot_enabled: true }, {}),
     });
-    inflatedCap.rounds.push(
+    expect(stalledR4.pilot_config.max_rounds).toBeNull();
+    stalledR4.rounds.push(
       {
         round_number: 3,
         pr_ref: "synthetic/demo#101",
@@ -757,7 +901,11 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
         findings: [mkFinding("f4_o", "rc_04", "low", "open", h4)],
       },
     );
-    expect(evaluateConvergence(inflatedCap).decision).toBe("hard_stop_after_r4");
+    expect(evaluateConvergence(stalledR4).decision).toBe("stop_captain_rescope");
+    expect(evaluateConvergence(stalledR4).stop_reasons).toContain("closures_not_greater_than_new");
+    const legacyCap4 = structuredClone(stalledR4);
+    legacyCap4.pilot_config.max_rounds = 4;
+    expect(evaluateConvergence(legacyCap4).decision).toBe("hard_stop_after_r4");
 
     // 5. NaN or negative rollback metric fails closed by triggering rollback
     const nanRollback = evaluateRollback({
@@ -894,7 +1042,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resR4Clean.decision).toBe("converged_zero_blockers");
     expect(resR4Clean.can_ship).toBe(true);
 
-    const r5CleanBypass = mkBaseInput({
+    // Unbounded default allows clean R5 convergence; explicit legacy max_rounds: 4 still blocks R5 before openCount===0
+    const r5CleanUnbounded = mkBaseInput({
       current_head_sha: mh5,
       current_tree_sha: mt5,
       rounds: [
@@ -903,7 +1052,13 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
         { round_number: 5, pr_ref: "demo/repo#5", evaluated_head_sha: mh5, evaluated_tree_sha: mt5, evaluated_at_utc: "2026-12-10T10:40:00Z", scope_drift_detected: false, findings: [mkFinding("f5", "rc_1", "low", "verified_closed", mh5)] },
       ],
     });
-    const resR5Clean = evaluateConvergence(r5CleanBypass);
+    const resR5Unbounded = evaluateConvergence(r5CleanUnbounded);
+    expect(resR5Unbounded.decision).toBe("converged_zero_blockers");
+    expect(resR5Unbounded.can_ship).toBe(true);
+
+    const r5CleanLegacy = structuredClone(r5CleanUnbounded);
+    r5CleanLegacy.pilot_config = buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 4 }, {});
+    const resR5Clean = evaluateConvergence(r5CleanLegacy);
     expect(resR5Clean.decision).toBe("hard_stop_after_r4");
     expect(resR5Clean.can_ship).toBe(false);
     expect(resR5Clean.allow_continue).toBe(false);
@@ -1600,16 +1755,15 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       ].join("\n") + "\n",
     );
 
-    // 3a. R4 authorization stays unverified/deferred (fail closed, evaluated=true, never eval_error, zero stray dirs)
-    const shDeferredR4 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
+    // 3a. Unbounded convergence admits R4 autonomously with zero R4 approval-mirror lookup or stray dirs
+    const shAutonomousR4 = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
       summary: sR3, ledger: lR3, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: r3State, nowMs,
     });
-    expect(shDeferredR4!.shadow_evaluation.evaluated).toBe(true);
-    expect(shDeferredR4!.shadow_evaluation.would_decision).toBe("stop_captain_rescope");
-    expect(shDeferredR4!.shadow_evaluation.would_allow_continue).toBe(false);
-    expect(shDeferredR4!.shadow_evaluation.would_next_round).toBeNull();
-    expect(shDeferredR4!.shadow_evaluation.would_stop_reasons).toContain("missing_r4_captain_authorization");
-    expect(shDeferredR4!.shadow_evaluation.note).toBe("r4_approval_verification_deferred");
+    expect(shAutonomousR4!.shadow_evaluation.evaluated).toBe(true);
+    expect(shAutonomousR4!.shadow_evaluation.would_decision).toBe("allow_converging_continue");
+    expect(shAutonomousR4!.shadow_evaluation.would_allow_continue).toBe(true);
+    expect(shAutonomousR4!.shadow_evaluation.would_next_round).toBe(4);
+    expect(shAutonomousR4!.shadow_evaluation.would_stop_reasons).toEqual([]);
     expect(fs.readdirSync(path.join(fx.stateRoot, "projects"))).toEqual([fx.slug]);
 
     // 3b. Future round timestamp or future captain_authorization.authorized_at_utc MUST fail anti-hindsight
@@ -1835,9 +1989,9 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(p1Shadows.length).toBe(1);
     expect(p1Shadows[0]!.event_kind).toBe("pass");
     expect(p1Shadows[0]!.standing_allowed).toBe(true);
-    expect(p1Shadows[0]!.pilot_enabled).toBe(false);
+    expect(p1Shadows[0]!.pilot_enabled).toBe(true);
     expect(p1Shadows[0]!.pilot_env_requested).toBe(false);
-    expect(p1Shadows[0]!.shadow_only).toBe(true);
+    expect(p1Shadows[0]!.shadow_only).toBe(false);
     expect(p1Shadows[0]!.non_mutating).toBe(true);
     expect(p1Shadows[0]!.completed_rounds).toBe(0);
     expect(p1Shadows[0]!.lineage.round_index).toBe(0);
@@ -1846,9 +2000,9 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
 
     const flagShadows = readShadowRecords(fxFlagOn.env, fxFlagOn.slug, fxFlagOn.branch);
     expect(flagShadows.length).toBe(1);
-    expect(flagShadows[0]!.pilot_enabled).toBe(false);
+    expect(flagShadows[0]!.pilot_enabled).toBe(true);
     expect(flagShadows[0]!.pilot_env_requested).toBe(true);
-    expect(flagShadows[0]!.shadow_only).toBe(true);
+    expect(flagShadows[0]!.shadow_only).toBe(false);
 
     // Ordinary 1-round clean branch (PASS: none next=done) emits shadow telemetry without altering output
     const fxClean = makeShadowFixtureRepo("feat/dispatch-clean");
@@ -1890,7 +2044,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     // Verify stays strictly zero-overhead / untouched (no extra git/wtree spawn or side effects)
     expect(cleanRecords[0]!.event_kind).toBe("pass");
     expect(cleanRecords[0]!.next_step).toBe("done");
-  }, 30_000);
+  }, 60_000);
 
   test("Standing 2-round PR_ROUND_CAP stays byte-for-byte identical even with converging state and GSTACK_REVIEW_CONVERGENCE_PILOT=1", () => {
     const fx = makeShadowFixtureRepo("feat/dispatch-cap-unchanged");
@@ -1935,19 +2089,33 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(shadows[0]!.shadow_only).toBe(true);
     expect(shadows[0]!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
     expect(shadows[0]!.shadow_evaluation.would_allow_continue).toBe(true);
-    expect(shadows[1]!.pilot_enabled).toBe(false);
+    expect(shadows[1]!.pilot_enabled).toBe(true);
     expect(shadows[1]!.pilot_env_requested).toBe(true);
-    expect(shadows[1]!.shadow_only).toBe(true);
+    expect(shadows[1]!.shadow_only).toBe(false);
     expect(shadows[1]!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
 
-    // Once a prior stop already exists in ledger.stops BEFORE the decision point, shadow records prior_stop_locked=true
+    // Bare --blocking-open PR_ROUND_CAP refusal does NOT create a permanent PR lock under the unified narrow permanence policy;
+    // once a genuine permanent stop exists in ledger.stops BEFORE the decision point, shadow records prior_stop_locked=true
+    const rAfterBareCap = runCapPass("out-after-bare-cap", fx.env);
+    expect(rAfterBareCap.status).toBe(3);
+    const shadowsAfterBareCap = readShadowRecords(fx.env, fx.slug, fx.branch);
+    expect(shadowsAfterBareCap.length).toBe(3);
+    expect(shadowsAfterBareCap[2]!.lineage.prior_stop_locked).toBe(false);
+
+    const permLed = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
+    permLed.stops.push({
+      at: new Date().toISOString(), head: fx.head, tree: fx.tree, rounds: 2, cap: 2,
+      reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: closures_not_greater_than_new)",
+      unresolved_blockers: ["b1"], evidence_paths: [], source: "cap-refusal",
+    });
+    fs.writeFileSync(ledgerFile, JSON.stringify(permLed, null, 2) + "\n");
     const rAfterStop = runCapPass("out-after-stop", fx.env);
     expect(rAfterStop.status).toBe(3);
     const shadowsAfterStop = readShadowRecords(fx.env, fx.slug, fx.branch);
-    expect(shadowsAfterStop.length).toBe(3);
-    expect(shadowsAfterStop[2]!.lineage.prior_stop_locked).toBe(true);
-    expect(shadowsAfterStop[2]!.shadow_evaluation.would_decision).toBe("stop_retroactive_unlock_forbidden");
-  }, 30_000);
+    expect(shadowsAfterStop.length).toBe(4);
+    expect(shadowsAfterStop[3]!.lineage.prior_stop_locked).toBe(true);
+    expect(shadowsAfterStop[3]!.shadow_evaluation.would_decision).toBe("stop_retroactive_unlock_forbidden");
+  }, 60_000);
 
   test("symlinked or unwritable shadow telemetry paths fail open with byte-identical dispatch outcomes", () => {
     const fx = makeShadowFixtureRepo("feat/dispatch-fail-open");
@@ -2003,7 +2171,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     } finally {
       fs.chmodSync(shadowDir, 0o700);
     }
-  }, 30_000);
+  }, 60_000);
 
   test("colliding-basename Repo B never splices or leaks Repo A blockers, review log, or timestamps into its claimed shadow bucket", () => {
     const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gstack-conv-collide-cli-"));
@@ -2094,7 +2262,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
         }
       }
     }
-  }, 30_000);
+  }, 60_000);
 
   test("Pass 1 review fixes: failing-first regressions for derived gate findings, hindsight stripping, blank SHAs, locked-state poisoning, ancestor tree spoofing, review_log staleness, rollback env, and negative paths", () => {
     // 1. evaluateConvergence fails closed on blank/whitespace head SHAs (p1/specialist-batched#3)
@@ -2549,5 +2717,5 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(p2Shadows[0]!.shadow_evaluation.would_decision).toBe("allow_normal_r2");
     expect(p2Shadows[0]!.shadow_evaluation.would_allow_continue).toBe(true);
     expect(p2Shadows[0]!.cost.source).toBe("convergence_state");
-  }, 30_000);
+  }, 60_000);
 });

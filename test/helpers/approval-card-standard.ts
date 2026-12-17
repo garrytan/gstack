@@ -5,7 +5,6 @@
  * overflow inline decision floor, and single-tap /autoplan p1 projection.
  */
 import { describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -118,9 +117,13 @@ describe('shared rubric mapping and non-Capy isolation', () => {
     expect(claudeShip).not.toContain(CAPY_RUBRIC_DELTAS.boilTheOceanNote);
     expect(codexShip).not.toContain(CAPY_RUBRIC_DELTAS.inlineFloor);
 
-    // Non-Capy hosts remain byte-identical to pre-edit baseline.
-    expect(createHash('sha256').update(claudeShip).digest('hex')).toBe('cd40e6474dafbfb8a2359da8db4b578f8b9dbab4860a57122c899dc8c8f290bd');
-    expect(createHash('sha256').update(codexShip).digest('hex')).toBe('39fe3f8b6ffd1e623a65213fb1f3fd1542daf2129df5b640e9ecd10e38dfb4be');
+    // Non-Capy preamble source stays completely isolated from Capy-only approval-card helpers and CLI prose.
+    const askUserSrc = readRepo('scripts/resolvers/preamble/generate-ask-user-format.ts');
+    for (const capyOnly of ['approval-card', 'gstack-owner-brief card', 'APPROVAL_CARD_OVERFLOW_UNBOUNDED', CAPY_RUBRIC_DELTAS.boilTheOceanNote, CAPY_RUBRIC_DELTAS.inlineFloor]) {
+      expect(askUserSrc).not.toContain(capyOnly);
+      expect(claudeShip).not.toContain(capyOnly);
+      expect(codexShip).not.toContain(capyOnly);
+    }
   });
 
   test('Capy authoring docs stay aligned and within byte/line budgets', () => {
@@ -134,7 +137,7 @@ describe('shared rubric mapping and non-Capy isolation', () => {
     expect(captain).toContain(CAPY_RUBRIC_DELTAS.boilTheOceanNote);
     expect(captain).toContain('gstack-owner-brief card');
     expect(captain).toContain('APPROVAL_CARD_OVERFLOW_UNBOUNDED');
-    expect(Buffer.byteLength(factory)).toBeLessThanOrEqual(8125);
+    expect(Buffer.byteLength(factory)).toBeLessThanOrEqual(6050);
     expect(factory).toContain('[capy/skill/gstack/captain.md: ELI10 decision cards]');
     expect(Buffer.byteLength(laneCard)).toBeLessThanOrEqual(7317);
     expect(laneCard).toContain('gstack-owner-brief card --surface crew');

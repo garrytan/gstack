@@ -23,12 +23,12 @@ import {
   computeShadowCost,
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_SCHEMA_VERSION,
+  CONVERGENCE_TOGGLE_ENV,
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
-  DEFAULT_MAX_ROUNDS,
   evaluateConvergence,
   hasForbiddenHindsightKey,
-  isConvergencePilotEnabled,
+  isRollbackEnvActive,
   isFiniteNonNegative,
   isStructurallyValidInput,
   mergeActiveIntervalsMs,
@@ -42,13 +42,29 @@ import {
   type ShadowConvergenceTelemetry,
   type ShadowTimingTelemetry,
 } from "./review-convergence";
-import { deriveReviewStatus, isOpenFinding } from "./headless-artifacts";
-import { buildShadowFindings, type ShadowReviewLogMeta } from "./review-convergence-types";
-import { stampGateFindings } from "./review-evidence";
+import { isOpenFinding } from "./headless-artifacts";
+import {
+  buildShadowFindings,
+  FUTURE_CLOCK_SKEW_MS,
+  type ShadowBranchRound,
+  parseIsoUtcMs,
+  TELEMETRY_CUTOVER,
+  type ShadowReviewLogMeta,
+} from "./review-convergence-types";
+import {
+  convergenceStatePath,
+  isSafePathUnderProjects,
+  isValidSkippedVoiceRow,
+} from "./review-convergence-approvals";
+import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
+import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
+import { resolveAuthoritativeRowFindings } from "./review-convergence-log";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
 import { withFileLock } from "./spend-ledger";
 import { resolveStateRoot } from "./state-root";
+
+export { convergenceStatePath, isSafePathUnderProjects };
 
 export {
   clampLiveCosts,
@@ -68,7 +84,6 @@ export {
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
 const MAX_SHADOW_READ_BYTES = 4 * 1024 * 1024;
 const MAX_SHADOW_ROTATE_BYTES = 2 * 1024 * 1024;
-const FUTURE_CLOCK_SKEW_MS = 5_000;
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const THREAD_ID_ENV = "GSTACK_THREAD_ID";
 const MULTI_PR_SHARED_THREAD_ENV = "GSTACK_MULTI_PR_SHARED_THREAD";
@@ -107,31 +122,8 @@ function isOwnedProjectBucket(
   return readVersionedSlugCache(stateRoot, cwd, { scope: "repository" }) === slug;
 }
 
-export function isSafePathUnderProjects(stateRoot: string, targetPath: string): boolean {
-  const base = path.resolve(stateRoot, "projects");
-  const resolved = path.resolve(targetPath);
-  if (!resolved.startsWith(base + path.sep)) return false;
-  let cur = resolved;
-  while (cur === base || cur.startsWith(base + path.sep)) {
-    try {
-      if (fs.lstatSync(cur).isSymbolicLink()) return false;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return false;
-    }
-    if (cur === base) break;
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return true;
-}
-
 export function convergenceShadowPath(env: Env, slug: string, branch: string): string {
   return path.join(resolveStateRoot(env), "projects", slug, "convergence-shadow", `${branchKey(branch)}.jsonl`);
-}
-
-export function convergenceStatePath(env: Env, slug: string, branch: string): string {
-  return path.join(resolveStateRoot(env), "projects", slug, "review-convergence", `${branchKey(branch)}.json`);
 }
 
 function convergenceShadowMetaPath(shadowFile: string): string {
@@ -171,8 +163,8 @@ function isSupersededStopForR171Lock(
   return stop.source === "cap-refusal" && !stop.unresolved_blockers.some((b) => Boolean(b && b !== "?::")) && summary.rounds < summary.cap;
 }
 
-function hasPriorLockedStop(
-  ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked">,
+export function hasPriorLockedStop(
+  ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked"> & { rounds?: readonly ShadowBranchRound[] },
   summaryStops: readonly ShadowBranchStop[],
   prBody?: string,
   opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean } = {},
@@ -180,9 +172,9 @@ function hasPriorLockedStop(
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = ledger.stops.length > 0 ? ledger.stops : summaryStops;
   for (const s of stops) {
-    if (s.source === "stop" || !opts.isSupersededStop?.(s)) return true;
+    if (isStopPermanentWithLedger(s, stops, ledger.rounds) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
   }
-  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => r.mark === "stop");
+  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => isReceiptStopPermanentWithLedger(r, stops, ledger.rounds));
 }
 
 function defaultIsAncestor(cwd: string, ancestor: string, descendant: string): boolean {
@@ -286,31 +278,34 @@ function estimateCurrentPrWallSeconds(
 }
 
 function bindShadowDecisionInput(
+  cwd: string,
   raw: DecisionPointInput,
   env: Env,
   summary: ShadowBranchSummary,
   ledger: ShadowBranchLedger,
   opts: { prBody?: string; nowMs: number; liveWallSeconds: number; boundHeadSha: string; boundTreeSha?: string; isSupersededStop: (s: ShadowBranchStop) => boolean },
-): { ok: true; input: DecisionPointInput; costEnvClamped: boolean } | { ok: false; reason: string } {
+): { ok: true; input: DecisionPointInput; costEnvClamped: boolean; r4MirrorError?: string } | { ok: false; reason: string } {
   if (hasForbiddenHindsightKey(raw)) return { ok: false, reason: "anti_hindsight_violation" };
-  const decisionMs = Date.parse(raw.decision_timestamp_utc);
-  if (!Number.isFinite(decisionMs) || decisionMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "anti_hindsight_violation" };
-  const objStartMs = Date.parse(raw.lineage.objective_started_at_utc);
-  if (!Number.isFinite(objStartMs) || objStartMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+  const decisionMs = parseIsoUtcMs(raw.decision_timestamp_utc);
+  if (decisionMs === null || decisionMs > opts.nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "anti_hindsight_violation" };
+  const maxAllowedMs = decisionMs + FUTURE_CLOCK_SKEW_MS;
+  const objStartMs = parseIsoUtcMs(raw.lineage.objective_started_at_utc);
+  if (objStartMs === null || objStartMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   for (const p of raw.lineage.predecessor_attempts ?? []) {
-    const pMs = Date.parse(p.stopped_at_utc);
-    if (!Number.isFinite(pMs) || pMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+    const pMs = parseIsoUtcMs(p.stopped_at_utc);
+    if (pMs === null || pMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   for (const r of raw.rounds) {
-    const rMs = Date.parse(r.evaluated_at_utc);
-    if (!Number.isFinite(rMs) || rMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+    const rMs = parseIsoUtcMs(r.evaluated_at_utc);
+    if (rMs === null || rMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   if (raw.captain_authorization) {
-    const authMs = Date.parse(raw.captain_authorization.authorized_at_utc);
-    if (!Number.isFinite(authMs) || authMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
+    const authMs = parseIsoUtcMs(raw.captain_authorization.authorized_at_utc);
+    if (authMs === null || authMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
   const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop });
-  const envRollback = env[CONVERGENCE_ROLLBACK_ENV] === "1";
+  const resolvedCap = resolveReviewCapMode(env);
+  const envRollback = isRollbackEnvActive(env) || resolvedCap.rollbackActive;
   const rawCfg = raw.pilot_config;
   const rollbackActive = Boolean(rawCfg.rollback_state?.active) || envRollback;
   const boundHead = opts.boundHeadSha.trim().toLowerCase();
@@ -324,10 +319,9 @@ function bindShadowDecisionInput(
   const costs = clampLiveCosts(raw, env, costParseErrors);
   const costEnvClamped = costParseErrors.length > 0;
   const effectiveReviewUsd = costEnvClamped ? Math.max(costs.reviewUsd, DEFAULT_MAX_CUMULATIVE_COST_USD) : costs.reviewUsd;
-  const boundCaptainAuth =
-    raw.captain_authorization && raw.captain_authorization.authorized_for_round >= DEFAULT_MAX_ROUNDS + 1
-      ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
-      : null;
+  const boundCaptainAuth = raw.captain_authorization
+    ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
+    : null;
   return {
     ok: true,
     costEnvClamped,
@@ -347,7 +341,7 @@ function bindShadowDecisionInput(
       pilot_config: buildPilotPolicyConfig({
         ...rawCfg,
         pilot_enabled: true,
-        max_rounds: Math.min(rawCfg.max_rounds ?? DEFAULT_MAX_ROUNDS, DEFAULT_MAX_ROUNDS),
+        max_rounds: null,
         max_cumulative_cost_usd: Math.min(rawCfg.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD, DEFAULT_MAX_CUMULATIVE_COST_USD),
         max_cumulative_elapsed_hours: Math.min(rawCfg.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS),
         rollback_state: {
@@ -361,13 +355,18 @@ function bindShadowDecisionInput(
   };
 }
 
-function readShadowMetaSidecar(shadowFile: string, stateRoot: string): ShadowClockSummary | null {
+function shadowLineageKey(objectiveId: string, prNumber: number | null): string {
+  return prNumber != null ? `pr:${prNumber}` : `obj:${objectiveId}`;
+}
+
+function readShadowMetaSidecar(shadowFile: string, stateRoot: string, lineageKey?: string, fallbackKey?: string): ShadowClockSummary | null {
   const metaFile = convergenceShadowMetaPath(shadowFile);
   if (!isSafePathUnderProjects(stateRoot, metaFile)) return null;
   try {
     const st = fs.lstatSync(metaFile);
     if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 65_536) return null;
-    const parsed = JSON.parse(fs.readFileSync(metaFile, "utf8")) as Partial<ShadowClockSummary>;
+    const parsed = JSON.parse(fs.readFileSync(metaFile, "utf8")) as Partial<ShadowClockSummary & { lineageKey?: string }>;
+    if (lineageKey && typeof parsed.lineageKey === "string" && parsed.lineageKey !== lineageKey && (!fallbackKey || parsed.lineageKey !== fallbackKey)) return null;
     return {
       earliestStartMs: typeof parsed.earliestStartMs === "number" && Number.isFinite(parsed.earliestStartMs) ? parsed.earliestStartMs : null,
       maxWallMs: isFiniteNonNegative(parsed.maxWallMs) ? parsed.maxWallMs : null,
@@ -378,8 +377,8 @@ function readShadowMetaSidecar(shadowFile: string, stateRoot: string): ShadowClo
   }
 }
 
-function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowClockSummary {
-  const meta = readShadowMetaSidecar(shadowFile, stateRoot);
+function readPriorShadowSummary(shadowFile: string, stateRoot: string, lineageKey?: string, fallbackKey?: string): ShadowClockSummary {
+  const meta = readShadowMetaSidecar(shadowFile, stateRoot, lineageKey, fallbackKey);
   let earliestStartMs: number | null = meta?.earliestStartMs ?? null;
   let maxWallMs: number | null = meta?.maxWallMs ?? null;
   let maxActiveMs: number | null = meta?.maxActiveMs ?? null;
@@ -390,7 +389,12 @@ function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowCl
     for (const line of fs.readFileSync(shadowFile, "utf8").split("\n")) {
       if (!line.trim()) continue;
       try {
-        const t = (JSON.parse(line) as { timing?: Partial<ShadowTimingTelemetry> }).timing;
+        const rec = JSON.parse(line) as { timing?: Partial<ShadowTimingTelemetry>; lineage?: { objective_id?: string; pr_number?: number | null } };
+        if (lineageKey && rec.lineage) {
+          const recKey = shadowLineageKey(rec.lineage.objective_id ?? "", rec.lineage.pr_number ?? null);
+          if (recKey !== lineageKey && (!fallbackKey || recKey !== fallbackKey)) continue;
+        }
+        const t = rec.timing;
         if (!t) continue;
         const startMs = typeof t.objective_started_at_utc === "string" ? Date.parse(t.objective_started_at_utc) : NaN;
         if (Number.isFinite(startMs) && (earliestStartMs === null || startMs < earliestStartMs)) earliestStartMs = startMs;
@@ -406,62 +410,20 @@ function readPriorShadowSummary(shadowFile: string, stateRoot: string): ShadowCl
   return { earliestStartMs, maxWallMs, maxActiveMs };
 }
 
-const DERIVED_CHECK_KEYS = ["status", "unresolved", "issues_found", "critical_gaps", "findings_total", "findings_open"] as const;
-
-function verifyDerivedFindings(
-  lastRow: Record<string, unknown>,
-  rows: Array<Record<string, unknown>>,
-): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; status: "unreadable" } {
-  if (lastRow.status_source !== "derived") return { ok: true, findings: rows };
-  const cloned = rows.map((r) => ({ ...r }));
-  stampGateFindings(cloned, "unattended");
-  const derived = deriveReviewStatus(cloned) as unknown as Record<string, unknown>;
-  for (const k of DERIVED_CHECK_KEYS) {
-    if (lastRow[k] !== derived[k]) return { ok: false, status: "unreadable" };
-  }
-  return { ok: true, findings: cloned };
-}
+const SHADOW_VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review"]);
 
 function resolveReviewRowFindings(
   lastRow: Record<string, unknown>,
+  stateRoot: string,
+  cwd: string,
 ): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; status: "malformed" | "unreadable" } {
-  const inline = Array.isArray(lastRow.findings) ? (lastRow.findings as Array<Record<string, unknown>>) : null;
-  if (inline && inline.length > 0) return verifyDerivedFindings(lastRow, inline);
-  if (typeof lastRow.findings_file === "string" && lastRow.findings_file.trim().length > 0) {
-    if (lastRow.status_source !== "derived") return { ok: false, status: "unreadable" };
-    const filePath = lastRow.findings_file.trim();
-    let st: fs.Stats;
-    try { st = fs.lstatSync(filePath); } catch { return { ok: false, status: "unreadable" }; }
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SHADOW_READ_BYTES) return { ok: false, status: "unreadable" };
-    let text = "";
-    try { text = fs.readFileSync(filePath, "utf8"); } catch { return { ok: false, status: "unreadable" }; }
-    const rows: Array<Record<string, unknown>> = [];
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as unknown;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false, status: "malformed" };
-        rows.push(parsed as Record<string, unknown>);
-      } catch {
-        return { ok: false, status: "malformed" };
-      }
-    }
-    return verifyDerivedFindings(lastRow, rows);
-  }
-  const claimedNonZero =
-    Number(lastRow.issues_found ?? 0) > 0 ||
-    Number(lastRow.findings_open ?? 0) > 0 ||
-    Number(lastRow.unresolved ?? 0) > 0 ||
-    Number(lastRow.critical ?? 0) > 0 ||
-    Number(lastRow.critical_gaps ?? 0) > 0 ||
-    Number(lastRow.informational ?? 0) > 0 ||
-    Number(lastRow.findings_total ?? 0) > 0;
-  const claimedNotClean = typeof lastRow.status === "string" && lastRow.status !== "clean";
-  if (claimedNonZero || claimedNotClean) return { ok: false, status: "unreadable" };
-  return verifyDerivedFindings(lastRow, []);
+  const res = resolveAuthoritativeRowFindings(lastRow, stateRoot, cwd);
+  if (res.ok) return res;
+  const malformed = res.reason.includes("invalid") || res.reason.includes("malformed") || res.reason.includes("not_array") || res.reason.includes("not_object");
+  return { ok: false, status: malformed ? "malformed" : "unreadable" };
 }
 
-function parseReviewLogMeta(reviewLogPath: string): ShadowReviewLogMeta {
+function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: string): ShadowReviewLogMeta {
   const counts = { critical: 0, high: 0, medium: 0, low: 0, cosmetic: 0, unknown: 0 };
   if (!reviewLogPath) return { status: "missing", earliestTsMs: null, counts, malformedLines: 0 };
   let st: fs.Stats;
@@ -476,25 +438,46 @@ function parseReviewLogMeta(reviewLogPath: string): ShadowReviewLogMeta {
   let earliestTsMs: number | null = null;
   let malformedLines = 0;
   const shipRows: Record<string, unknown>[] = [];
+  const voiceRows: Record<string, unknown>[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line) as Record<string, unknown>;
       if (!row || typeof row !== "object" || Array.isArray(row)) { malformedLines += 1; continue; }
-      if (row.skill === "review" && row.via === "ship" && row.event !== "start") {
-        shipRows.push(row);
-        const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
-        if (Number.isFinite(ts) && (earliestTsMs === null || ts < earliestTsMs)) earliestTsMs = ts;
+      const isShipOrUnscoped = row.via === "ship" || row.via === undefined;
+      if (isShipOrUnscoped && row.event !== "start") {
+        if (row.skill === "review") {
+          shipRows.push(row);
+          const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
+          if (Number.isFinite(ts) && (earliestTsMs === null || ts < earliestTsMs)) earliestTsMs = ts;
+        } else if (typeof row.skill === "string" && SHADOW_VOICE_SKILLS.has(row.skill)) {
+          voiceRows.push(row);
+        }
       }
     } catch { malformedLines += 1; }
   }
   if (shipRows.length === 0) return { status: malformedLines > 0 ? "malformed" : "no_ship_rows", earliestTsMs, counts, malformedLines };
   const lastRow = shipRows.at(-1)!;
-  if (lastRow.findings !== undefined && !Array.isArray(lastRow.findings)) return { status: "malformed", earliestTsMs, counts, malformedLines: malformedLines + 1 };
-  const resolved = resolveReviewRowFindings(lastRow);
+  const resolved = resolveReviewRowFindings(lastRow, stateRoot, cwd);
   if (!resolved.ok) return { status: resolved.status, earliestTsMs, counts, malformedLines: malformedLines + (resolved.status === "malformed" ? 1 : 0) };
-  for (const f of resolved.findings) {
-    if (!f || typeof f !== "object") continue;
+  const allFindings = [...resolved.findings];
+  const lastHeadKey = typeof lastRow.commit_full === "string" ? lastRow.commit_full.trim().toLowerCase() : "";
+  const lastPass = typeof lastRow.pass === "number" ? lastRow.pass : null;
+  for (const vr of voiceRows) {
+    const vStatus = typeof vr.status === "string" ? vr.status.trim().toLowerCase() : "";
+    if (vStatus === "skipped") {
+      if (!isValidSkippedVoiceRow(vr)) return { status: "malformed", earliestTsMs, counts, malformedLines: malformedLines + 1 };
+      continue;
+    }
+    const vHead = typeof vr.commit_full === "string" ? vr.commit_full.trim().toLowerCase() : "";
+    const vPass = typeof vr.pass === "number" ? vr.pass : null;
+    if (vHead ? (lastHeadKey !== "" && vHead === lastHeadKey) : (lastPass !== null && vPass === lastPass)) {
+      const vRes = resolveReviewRowFindings(vr, stateRoot, cwd);
+      if (!vRes.ok) return { status: vRes.status, earliestTsMs, counts, malformedLines: malformedLines + (vRes.status === "malformed" ? 1 : 0) };
+      allFindings.push(...vRes.findings);
+    }
+  }
+  for (const f of allFindings) {
     if (!isOpenFinding(f)) continue;
     const sev = typeof f.severity === "string" ? f.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
     if (sev === "critical" || sev === "p0") counts.critical += 1;
@@ -579,9 +562,12 @@ function evaluateShadowOnly(
     if (hasForbiddenHindsightKey(raw)) {
       return { decision: null, summary: { evaluated: true, would_decision: "stop_anti_hindsight_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["anti_hindsight_violation"] } };
     }
-    const nonVerified = summary.records.find((r) => !r.read_only && r.status !== "clean" && r.status !== "issues_found");
+    if (summary.unconsumed_starts.length > 0) {
+      return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["unconsumed_review_starts"] } };
+    }
+    const nonVerified = summary.records.find((r) => !r.read_only && (r.unlocated_blocking === true || (r.status !== "clean" && r.status !== "issues_found")));
     if (nonVerified) {
-      const reason = nonVerified.status === "stopped" ? "non_verified_stopped_round" : "non_verified_in_progress_round";
+      const reason = nonVerified.unlocated_blocking === true ? "unlocated_blocking_finding" : nonVerified.status === "stopped" ? "non_verified_stopped_round" : "non_verified_in_progress_round";
       return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: [reason] } };
     }
     if (summary.rounds <= 0 || raw.rounds.length !== summary.rounds) {
@@ -591,7 +577,7 @@ function evaluateShadowOnly(
     if (!alignment.ok) {
       return { decision: null, summary: { evaluated: true, would_decision: alignment.reason === "counter_reset_detected" ? "stop_lineage_violation" : "stop_stale_revision", would_allow_continue: false, would_next_round: null, would_stop_reasons: [alignment.reason] } };
     }
-    const bound = bindShadowDecisionInput(raw, env, summary, ledger, {
+    const bound = bindShadowDecisionInput(cwd, raw, env, summary, ledger, {
       prBody: opts.prBody, nowMs: opts.nowMs,
       liveWallSeconds: estimateCurrentPrWallSeconds(summary, ledger, raw, opts.priorShadow, opts.reviewLogEarliestMs, opts.nowMs),
       boundHeadSha: alignment.boundHead, boundTreeSha: alignment.boundTree,
@@ -604,10 +590,13 @@ function evaluateShadowOnly(
     if (alignment.isAncestorHead && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {
       return { decision: null, summary: { evaluated: true, would_decision: "stop_stale_revision", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["stale_revision_sha"] } };
     }
+    if (summary.unresolved_blockers.length > 0 && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {
+      return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["unresolved_blockers_mismatch"] } };
+    }
     const note = bound.costEnvClamped
       ? "cost_env_parse_error_clamped"
-      : decision.stop_reasons.includes("missing_r4_captain_authorization")
-        ? "r4_approval_verification_deferred"
+      : bound.r4MirrorError
+        ? "r4_approval_mirror_error"
         : undefined;
     return { decision, summary: { evaluated: true, would_decision: decision.decision, would_allow_continue: decision.allow_continue, would_next_round: decision.next_allowed_round, would_stop_reasons: [...decision.stop_reasons], ...(note ? { note } : {}) } };
   } catch {
@@ -615,7 +604,7 @@ function evaluateShadowOnly(
   }
 }
 
-function persistShadowLocked(shadowFile: string, stateRoot: string, entry: ShadowConvergenceTelemetry, nowMs: number): boolean {
+function persistShadowLocked(shadowFile: string, stateRoot: string, entry: ShadowConvergenceTelemetry, nowMs: number, lineageKey: string): boolean {
   if (!isSafePathUnderProjects(stateRoot, shadowFile)) return false;
   fs.mkdirSync(path.dirname(shadowFile), { recursive: true, mode: 0o700 });
   if (!isSafePathUnderProjects(stateRoot, shadowFile)) return false;
@@ -628,7 +617,8 @@ function persistShadowLocked(shadowFile: string, stateRoot: string, entry: Shado
     } catch (err) {
       if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return;
     }
-    const prev = readPriorShadowSummary(shadowFile, stateRoot);
+    const fallbackKey = entry.lineage.pr_number != null ? shadowLineageKey(entry.lineage.objective_id, null) : undefined;
+    const prev = readPriorShadowSummary(shadowFile, stateRoot, lineageKey, fallbackKey);
     const entryStartMs = entry.timing.objective_started_at_utc ? Date.parse(entry.timing.objective_started_at_utc) : NaN;
     const earliestStartMs = prev.earliestStartMs !== null && Number.isFinite(entryStartMs) ? Math.min(prev.earliestStartMs, entryStartMs) : (prev.earliestStartMs ?? (Number.isFinite(entryStartMs) ? entryStartMs : null));
     const wallCandidates = [prev.maxWallMs, entry.timing.wall_clock_elapsed_ms].filter(isFiniteNonNegative);
@@ -663,9 +653,9 @@ function persistShadowLocked(shadowFile: string, stateRoot: string, entry: Shado
     persisted = true;
     const metaFile = convergenceShadowMetaPath(shadowFile);
     if (isSafePathUnderProjects(stateRoot, metaFile)) {
-      const tmp = `${metaFile}.${process.pid}.${Date.now()}.tmp`;
-      try {
-        fs.writeFileSync(tmp, JSON.stringify({ earliestStartMs, maxWallMs, maxActiveMs }) + "\n", { mode: 0o600 });
+      const tmp = `${metaFile}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+      if (isSafePathUnderProjects(stateRoot, tmp)) try {
+        fs.writeFileSync(tmp, JSON.stringify({ lineageKey, earliestStartMs, maxWallMs, maxActiveMs }) + "\n", { mode: 0o600, flag: "wx" });
         fs.renameSync(tmp, metaFile);
       } catch {
         // Best-effort sidecar persistence; primary JSONL record is already appended.
@@ -692,6 +682,8 @@ export function recordShadowConvergenceTelemetry(
     convergenceInput?: DecisionPointInput;
     nowMs?: number;
     allowCreateProjectDir?: boolean;
+    liveEnforcementActive?: boolean;
+    capMode?: "convergence" | "fixed2";
     isSupersededStop?: (s: ShadowBranchStop) => boolean;
     isAncestor?: (ancestor: string, descendant: string) => boolean;
   },
@@ -710,8 +702,12 @@ export function recordShadowConvergenceTelemetry(
       ? (isStructurallyValidInput(args.convergenceInput) ? { status: "valid" as const, state: args.convergenceInput } : { status: "invalid" as const, state: null })
       : loadConvergenceState(env, summary.slug, summary.branch);
     const raw = loaded.state;
-    const priorShadow = readPriorShadowSummary(shadowFile, stateRoot);
-    const logMeta = parseReviewLogMeta(summary.review_log);
+    const provisionalObjId = raw?.lineage?.objective_id ?? `${summary.slug}:${summary.branch}`;
+    const provisionalPrNum = parsePrNumber(raw?.lineage?.current_pr_ref, args.prNumber);
+    const lineageKey = shadowLineageKey(provisionalObjId, provisionalPrNum);
+    const fallbackKey = provisionalPrNum != null ? shadowLineageKey(provisionalObjId, null) : undefined;
+    const priorShadow = readPriorShadowSummary(shadowFile, stateRoot, lineageKey, fallbackKey);
+    const logMeta = parseReviewLogMeta(summary.review_log, stateRoot, cwd);
     const stopCheck = args.isSupersededStop ?? ((s: ShadowBranchStop) => isSupersededStopForR171Lock(s, summary));
     const authoritativePriorLocked = hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck });
     const shadowEval = evaluateShadowOnly(cwd, raw, loaded.status, env, summary, ledger, authoritativePriorLocked, { prBody: args.prBody, nowMs, priorShadow, reviewLogEarliestMs: logMeta.earliestTsMs, isSupersededStop: stopCheck, isAncestor: args.isAncestor });
@@ -744,14 +740,24 @@ export function recordShadowConvergenceTelemetry(
       prior_stop_locked: priorLocked,
     };
     const missingFields = collectShadowMissingFields(timing, cost, findings, lineage, shadowEval.summary, logMeta.status, logMeta.malformedLines, loaded.status);
+    const resolvedCap = resolveReviewCapMode(env);
+    const liveActive = args.liveEnforcementActive === true;
     const entry: ShadowConvergenceTelemetry = {
       schema_version: CONVERGENCE_SCHEMA_VERSION,
+      shadow_schema_version: 2,
+      telemetry_cutover: TELEMETRY_CUTOVER,
+      gstack_version: resolveGstackVersion(),
+      cap_mode: args.capMode ?? resolvedCap.mode,
+      resolved_cap_mode: resolvedCap.resolved,
+      cap_mode_source: resolvedCap.source,
+      head_sha: summary.revision.head,
+      round_index: summary.rounds,
       recorded_at_utc: new Date(nowMs).toISOString(),
       observation_status: missingFields.length === 0 ? "complete" : "incomplete",
       missing_fields: missingFields,
-      pilot_enabled: false,
-      pilot_env_requested: isConvergencePilotEnabled(env),
-      shadow_only: true,
+      pilot_enabled: liveActive,
+      pilot_env_requested: env[CONVERGENCE_TOGGLE_ENV] === "1",
+      shadow_only: !liveActive,
       non_mutating: true,
       event_kind: args.eventKind,
       next_step: args.nextStep ?? null,
@@ -767,7 +773,8 @@ export function recordShadowConvergenceTelemetry(
       shadow_evaluation: shadowEval.summary,
     };
 
-    if (!persistShadowLocked(shadowFile, stateRoot, entry, nowMs)) return null;
+    const finalKey = shadowLineageKey(lineage.objective_id, lineage.pr_number);
+    if (!persistShadowLocked(shadowFile, stateRoot, entry, nowMs, finalKey)) return null;
     return entry;
   } catch {
     return null;

@@ -39,12 +39,19 @@ jobs:
       group: plain-title-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      # Base repo only: trusted code. No PR-head checkout.
+      # Base repo only: trusted code. No PR-head checkout. Sparse-checkout only
+      # the directories bin/gstack-plain-title loads (enforced by
+      # test/plain-title-workflow-safety.test.ts).
       - name: Checkout base repo (trusted)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
+          sparse-checkout: |
+            .gstack
+            bin
+            lib
+            crew/lib
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -58,13 +65,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUM: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
         run: |
           set -euo pipefail
           printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
           # The body comes from the event file: a large body overflows one environment string (E2BIG).
           jq -j '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.txt"
-          # Commit subjects are a warning only: skip quietly when the API read fails.
-          if ! gh api --paginate "repos/$REPO/pulls/$PR_NUM/commits" \
+          # Commit subjects are a warning only and cannot change on title/body edits
+          # or mark-ready transitions; skip the paginated API read on those events.
+          if [ "$EVENT_ACTION" = "edited" ] || [ "$EVENT_ACTION" = "ready_for_review" ]; then
+            : > "$RUNNER_TEMP/pr-commits.txt"
+          elif ! gh api --paginate "repos/$REPO/pulls/$PR_NUM/commits" \
               --jq '.[] | select((.parents | length) < 2) | .commit.message | split("\n")[0]' \
               > "$RUNNER_TEMP/pr-commits.txt" 2>/dev/null; then
             : > "$RUNNER_TEMP/pr-commits.txt"
