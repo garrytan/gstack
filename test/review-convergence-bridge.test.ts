@@ -870,12 +870,8 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         { mode: 0o755 },
       );
       const envGh = { ...baseEnv, PATH: stubDir + path.delimiter + baseEnv.PATH };
-      let failGet = true;
       const hHosted = host(repoDir, envGh);
-      hHosted.tools.thread.get = async () => {
-        if (failGet) throw new Error('thread billing outage during hosted hydration');
-        return { cost: { tokens: 250_000, dollars: '$40.00', charged_dollars: '$1.00' } } as never;
-      };
+      hHosted.tools.thread.get = async () => { throw new Error('thread billing outage during hosted hydration'); };
       // Real hosted-hydrated PR with 0 local review records already fails closed in dispatch (authoritative_round_count_mismatch, 0 subagents)
       const outHosted1 = path.join(root, 'out-hosted-1');
       const resHostedFail = await runPass(hHosted, {
@@ -927,8 +923,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const v' + i + ' = ' + i + ';').join('\n') + '\n');
       fgit('add', '.');
       fgit('commit', '-m', 'feat');
+      let postFail = true;
       const hPost = host(freshRepo, freshEnv);
-      hPost.tools.thread.get = async () => { throw new Error('thread billing outage'); };
+      hPost.tools.thread.get = async () => {
+        if (postFail) throw new Error('thread billing outage');
+        return { cost: { tokens: 250_000, dollars: '$40.00', charged_dollars: '$1.00' } } as never;
+      };
       const resPost = await runPass(hPost, {
         base: 'main',
         out: outHosted2,
@@ -939,6 +939,96 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(hPost.creates).toHaveLength(0);
       const ledgerText = fs.readFileSync(path.join(outHosted2, 'review-ledger.jsonl'), 'utf8');
       expect(ledgerText).toContain('cancelled');
+      // After recovery, a fresh pass succeeds (cancelled zero-reader round was retired cleanly)
+      postFail = false;
+      const resPostRecover = await runPass(hPost, {
+        base: 'main',
+        out: path.join(freshRoot, 'out-hosted-3'),
+        pass: 'p2',
+        planFlags: ['--gate-tagged', '0'],
+      });
+      expect(resPostRecover).not.toContain('STOP:');
+      expect(resPostRecover).toContain('NEXT: judge');
+    }
+
+    // 3c. Missing tools.thread.get fails closed on Pass 3+ with COST_SENSOR_UNAVAILABLE and 0 subagents
+    {
+      const fx = setupConvergingBranch('feat/missing-thread-get');
+      const hMissing = host(fx.repoDir, fx.env);
+      delete (hMissing.tools as Record<string, unknown>).thread;
+      const resMissing = await runPass(hMissing, {
+        base: 'main',
+        out: path.join(fx.root, 'out-p3-missing'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resMissing).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hMissing.creates).toHaveLength(0);
+    }
+
+    // 3d. Separate voices_only manifest on Pass 3+ (rounds=3 > cap=2) fails closed even with empty/stale planFlags when thread.get fails
+    {
+      const fx = setupConvergingBranch('feat/voices-only-conv-outage');
+      let failVoices = false;
+      const hV = host(fx.repoDir, fx.env);
+      hV.tools.thread.get = async () => {
+        if (failVoices) throw new Error('thread billing outage on voices_only retry');
+        return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
+      };
+      const outStep9 = path.join(fx.root, 'out-p3-step9');
+      const resS9 = await runPass(hV, {
+        base: 'main',
+        out: outStep9,
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resS9).toContain('NEXT: judge');
+      const tok = /REVIEW_LOG_START: review token=(\S+)/.exec(resS9)![1]!;
+      const sha = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const s9Row = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+        issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 3,
+        review_scope: 'frozen', commit: sha, findings: [],
+      });
+      expect(spawnSync(path.join(BIN, 'gstack-review-log'), [s9Row, '--finish', tok], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      // Create a separate voices_only manifest (no convergence_mode stamped) with planned reader
+      const outVoicesOnly = path.join(fx.root, 'out-p3-voices-only');
+      const seededV = spawnSync(
+        path.join(BIN, 'gstack-review-dispatch'),
+        ['pass', '--base', 'main', '--out', outVoicesOnly, '--pass', 'p3v', '--voices', '--', '--pass', '3', '--last', 'full', '--gate-tagged', '1'],
+        { cwd: fx.repoDir, env: { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: '120' }, encoding: 'utf8', timeout: 60_000 },
+      );
+      expect(seededV.status, seededV.stdout + seededV.stderr).toBe(0);
+      const createsBefore = hV.creates.length;
+      failVoices = true;
+      // Even with empty planFlags (or stale --pass 2 --last full), voices_only Pass 3+ MUST fail closed with COST_SENSOR_UNAVAILABLE
+      for (const flags of [[], ['--gate-tagged', '1'], ['--pass', '2', '--last', 'full', '--gate-tagged', '1']]) {
+        const resVO = await runPass(hV, {
+          base: 'main',
+          out: outVoicesOnly,
+          pass: 'p3v',
+          stage: 'voices',
+          laneModel: 'google/gemini-4-neon',
+          models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+          planFlags: flags,
+        });
+        expect(resVO, JSON.stringify(flags)).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+        expect(hV.creates.length, JSON.stringify(flags)).toBe(createsBefore);
+      }
+      // Recovery: once thread.get returns, separate voices_only manifest dispatches cleanly
+      failVoices = false;
+      const resVOk = await runPass(hV, {
+        base: 'main',
+        out: outVoicesOnly,
+        pass: 'p3v',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--gate-tagged', '1'],
+      });
+      expect(resVOk).not.toContain('STOP:');
+      expect(resVOk).toContain('NEXT: judge');
     }
 
     // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
