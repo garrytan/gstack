@@ -70,10 +70,14 @@ _gstack_codex_guard_fail_to_ask() {
   esac
   exit 0
 }
-case "$0" in
-  */*) _dir="${0%/*}"; _dir="${_dir:-/}" ;;
+_self="$0"
+case "${OSTYPE:-}" in msys*|cygwin*) _self="${_self//\\//}" ;; esac
+case "$_self" in [A-Za-z]:\\*|\\\\*) _self="${_self//\\//}" ;; esac
+case "$_self" in
+  */*) _dir="${_self%/*}"; _dir="${_dir:-/}" ;;
   *) _dir="." ;;
 esac
+case "$_dir" in [A-Za-z]:) _dir="${_dir}/" ;; esac
 HERE_POSIX="$(CDPATH="" cd -- "$_dir" >/dev/null 2>&1 && pwd -P)" || _gstack_codex_guard_fail_to_ask
 HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac

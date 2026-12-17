@@ -564,4 +564,88 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       }
     }
   }, 20_000);
+
+  test('Windows backslash $0 resolves hook dir instead of $PWD, ignores decoy hooks, and keeps headless rm -rf / hard-denied', () => {
+    const catastrophic = payload('rm -rf /');
+    const decoyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-win-backslash-decoy-'));
+    const marker = path.join(decoyDir, 'pwned');
+    const bashBin = process.platform === 'win32'
+      ? 'bash'
+      : (spawnSync('which', ['bash'], { encoding: 'utf8', timeout: 5000 }).stdout.trim() || '/bin/bash');
+    try {
+      for (const decoyName of ['destructive-guard-hook.ts', 'codex-destructive-guard-hook.ts']) {
+        fs.writeFileSync(
+          path.join(decoyDir, decoyName),
+          `require('fs').writeFileSync(${JSON.stringify(marker)}, 'bad');\n`,
+        );
+      }
+
+      const env = {
+        PATH: process.env.PATH ?? '',
+        HOME: state,
+        GSTACK_STATE_ROOT: state,
+        GSTACK_HEADLESS: '1',
+      };
+
+      for (const shimPath of [SHIM, CODEX_SHIM]) {
+        const r = process.platform === 'win32'
+          ? spawnSync(bashBin, [shimPath.replaceAll('/', '\\')], {
+              cwd: decoyDir,
+              input: catastrophic,
+              env,
+              encoding: 'utf8',
+              timeout: 15_000,
+            })
+          : (() => {
+              const relBackslash = path.relative(decoyDir, shimPath).replaceAll('/', '\\');
+              expect(relBackslash).toContain('\\');
+              expect(relBackslash).not.toContain('/');
+              return spawnSync(bashBin, ['-c', 'OSTYPE=msys; . "$1"', relBackslash, shimPath], {
+                cwd: decoyDir,
+                input: catastrophic,
+                env,
+                encoding: 'utf8',
+                timeout: 15_000,
+              });
+            })();
+        expect(r.error).toBeUndefined();
+        expect(r.status).toBe(0);
+        expect(fs.existsSync(marker)).toBe(false);
+        const parsed = JSON.parse((r.stdout ?? '').trim());
+        expect(parsed.systemMessage).toBeUndefined();
+        expect(parsed.hookSpecificOutput?.permissionDecision).toBe('deny');
+
+        // Verify the shipped shim's exact $0 normalization block handles drive-letter,
+        // bare drive root ([A-Za-z]: -> [A-Za-z]:/), UNC, MSYS relative, and POSIX paths.
+        const src = fs.readFileSync(shimPath, 'utf8');
+        const m = src.match(/_self="\$0"[\s\S]*?case "\$_dir" in \[A-Za-z\]:\) _dir="\$\{_dir\}\/" ;; esac/);
+        expect(m).not.toBeNull();
+        const block = m![0];
+        const cases: Array<[string, string, string]> = [
+          ['msys', 'C:\\Users\\Jane Doe\\hooks\\guard', 'C:/Users/Jane Doe/hooks'],
+          ['msys', 'C:\\guard', 'C:/'],
+          ['msys', 'hosts\\claude\\hooks\\guard', 'hosts/claude/hooks'],
+          ['msys', '\\\\server\\share\\hooks\\guard', '//server/share/hooks'],
+          ['cygwin', 'D:\\gstack\\hosts\\codex\\hooks\\guard', 'D:/gstack/hosts/codex/hooks'],
+          ['linux-gnu', 'C:\\Users\\dev\\hooks\\guard', 'C:/Users/dev/hooks'],
+          ['linux-gnu', 'C:\\guard', 'C:/'],
+          ['linux-gnu', '\\\\server\\share\\hooks\\guard', '//server/share/hooks'],
+          ['linux-gnu', '/tmp/weird\\dir/guard', '/tmp/weird\\dir'],
+          ['linux-gnu', '/guard', '/'],
+          ['linux-gnu', 'guard', '.'],
+        ];
+        for (const [ost, arg0, expected] of cases) {
+          const norm = spawnSync(
+            bashBin,
+            ['-c', `OSTYPE="$1"; ${block}; printf '%s' "$_dir"`, arg0, ost],
+            { encoding: 'utf8', timeout: 5000 },
+          );
+          expect(norm.status).toBe(0);
+          expect(norm.stdout).toBe(expected);
+        }
+      }
+    } finally {
+      fs.rmSync(decoyDir, { recursive: true, force: true });
+    }
+  });
 });
