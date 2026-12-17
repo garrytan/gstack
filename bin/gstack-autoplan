@@ -56,7 +56,7 @@ import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from
 import { FILES, RunError, currentPhase, defaultSessionKind, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { createRunner, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
+import { createRunner, expandModelAlias, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
 import { DEFAULT_MAX_TOKENS, apiTimeoutMs } from '../lib/outside-voice-api';
 import { estimateCostUsd, pricingRow } from '../lib/pricing';
 import { resultLine } from '../lib/result-codes';
@@ -518,11 +518,14 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
   const price = (voice: Voice, promptFile: string) => {
     if (voice === 'seat-2' && !seat2Model) return 0;
     if (voice !== 'native' && isOffline(process.env)) return 0;
-    const row = isApi(voice) ? pricingRow(modelOf(voice)) : undefined;
+    const resolved = expandModelAlias(modelOf(voice));
+    const row = isApi(voice) ? pricingRow(resolved) : undefined;
     return row ? +((fs.statSync(promptFile).size / 3 * row.input_per_mtok + (maxTokens ?? DEFAULT_MAX_TOKENS) * row.output_per_mtok) / 1e6).toFixed(6) : undefined;
   };
-  const usdOf = (voice: Voice, used: { input_tokens?: number; output_tokens?: number } | undefined) =>
-    isApi(voice) && pricingRow(modelOf(voice)) && typeof used?.input_tokens === 'number' && typeof used?.output_tokens === 'number' ? estimateCostUsd({ input: used.input_tokens, output: used.output_tokens }, modelOf(voice)) : undefined;
+  const usdOf = (voice: Voice, used: { input_tokens?: number; output_tokens?: number } | undefined) => {
+    const resolved = expandModelAlias(modelOf(voice));
+    return isApi(voice) && pricingRow(resolved) && typeof used?.input_tokens === 'number' && typeof used?.output_tokens === 'number' ? estimateCostUsd({ input: used.input_tokens, output: used.output_tokens }, resolved) : undefined;
+  };
   // Every exit after a paid call went out settles its attempt: a failure, a cancel, a refused result, or a process that died
   // mid-call (sent_at, found on the next run) settles at its usage, or its reservation when the usage is unknown. Only a call
   // refused before any request left this machine bills nothing, so its attempt stays open for the rerun.
@@ -612,7 +615,7 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       const retire = () => { if (NOT_SENT.has(res.reason ?? '')) markSent(out, phase as Phase, voice, open.attempt, false); else retireAttempt(out, phase as Phase, voice, open.attempt, usdOf(voice, res.usage) ?? 'unknown'); };
       if (res.status === 'cancelled') { withRunLock(out, () => { retire(); }); interrupted = true; continue; }
       if (res.status !== 'completed' && res.status !== 'unverified') {
-        if (voice !== 'native') { withRunLock(out, () => markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`, undefined, process.cwd())); continue; }
+        if (voice !== 'native') { withRunLock(out, () => { if (NOT_SENT.has(res.reason ?? '')) markSent(out, phase as Phase, voice, open.attempt, false); markSeatOutcome(out, phase as Phase, voice, 'unavailable', `${res.runner} ${res.status}${res.detail ? `: ${res.detail}` : ''}`, res.reason, process.cwd()); }); continue; }
         process.stderr.write(`gstack-autoplan run: native voice ${res.status}${res.reason ? `: ${res.reason}` : ''}${res.detail ? `: ${res.detail}` : ''}\n`);
         withRunLock(out, () => { retire(); });
         interrupted = true;

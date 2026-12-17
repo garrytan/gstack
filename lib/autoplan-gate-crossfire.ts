@@ -37,7 +37,9 @@ export function buildDisagreeItem(args: {
   const nCluster = clusterById.get(n.id), oCluster = clusterById.get(o.id);
   const shared = nCluster && oCluster && nCluster.cluster_id === oCluster.cluster_id ? nCluster : undefined;
   const cluster = shared ?? (nCluster?.resolution_basis === 'verified_evidence' ? nCluster : oCluster?.resolution_basis === 'verified_evidence' ? oCluster : nCluster ?? oCluster);
-  const seat2 = (shared ?? nCluster ?? oCluster)?.members.find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
+  const isVerifiedNoChangeRebuttal = (id: string, sev?: string | null) =>
+    evWinner?.id === id && (sev === 'Low' || sev === 'Informational');
+  const seat2 = [shared, nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
   if (seat2) challenged.add(seat2.id);
   const SEV_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
   const candidateIds = new Set([n.id, o.id, ...(seat2 ? [seat2.id] : [])]);
@@ -52,18 +54,22 @@ export function buildDisagreeItem(args: {
   const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
   const ids = seat2 ? `${row.native_id}+${row.outside_id}+${seat2.id}` : `${row.native_id}+${row.outside_id}`;
   const seat2Detail = seat2 ? (seat2.evidence?.verified ? `, verified evidence: ${seat2.resolution ?? seat2.title}` : seat2.resolution ? `: ${seat2.resolution}` : '') : '';
+  const bChanges = !isVerifiedNoChangeRebuttal(o.id, row.severity.outside ?? o.severity);
+  const cChanges = seat2 ? !isVerifiedNoChangeRebuttal(seat2.id, seat2.severity) : false;
   const options: GateOption[] = [
     { key: 'a', text: `native position (${row.severity.native})`, changes_plan: false },
-    { key: 'b', text: `${o.voice} position (${row.severity.outside})`, changes_plan: true },
-    ...(seat2 ? [{ key: 'c', text: `${seat2.voice} position (${seat2.severity}${seat2Detail})`, changes_plan: true }] : []),
+    { key: 'b', text: `${o.voice} position (${row.severity.outside})`, changes_plan: bChanges },
+    ...(seat2 ? [{ key: 'c', text: `${seat2.voice} position (${seat2.severity}${seat2Detail})`, changes_plan: cChanges }] : []),
   ];
+  const reopenList = options.filter(opt => opt.changes_plan).map(opt => opt.key);
+  const costText = reopenList.length ? `${reopenList.join('/')} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
   return {
     ids,
     item: {
       id, title: `${n.title} [${row.native_id} vs ${row.outside_id}${seat2 ? ` vs ${seat2.id}` : ''}]`,
       kind: 'auto', recommended: recOpt, ...(basis ? { recommended_basis: basis } : {}), phase, item_class: 'disagree',
       why: `voices disagree: ${row.resolution}${dissentNote}`,
-      cost: `${seat2 ? 'b/c' : 'b'} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
+      cost: costText,
       options,
     },
   };
@@ -111,7 +117,7 @@ export function emitClusterDisagrees(
       ...live.filter(m => m.voice !== 'native' && m.voice !== 'outside'),
     ].slice(0, 3);
     ordered.forEach(m => ctx.challenged.add(m.id));
-    const optLetters = ['a', 'b', 'c'] as const;
+    const optLetters = ['a', 'b', 'c', 'd'] as const;
     const evWinner = c.resolution_basis === 'verified_evidence' && ordered.some(m => m.id === c.winner.id) ? c.winner : undefined;
     const recIdx = evWinner ? Math.max(0, ordered.findIndex(m => m.id === evWinner.id)) : 0;
     const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
@@ -121,6 +127,10 @@ export function emitClusterDisagrees(
       const changesPlan = m.voice === 'native' ? false : (m.severity === 'Critical' || m.severity === 'High' || (m.severity === 'Medium' && Boolean(m.resolution)));
       return { key: k, text: `${m.voice} position (${m.severity}${m.evidence?.verified ? `, verified evidence: ${m.resolution ?? m.title}` : m.resolution ? `: ${m.resolution}` : ''})`, changes_plan: changesPlan };
     });
+    if (!options.some(o => o.changes_plan === false)) {
+      const keepOpt = optLetters[options.length]!;
+      options.push({ key: keepOpt, text: 'keep the plan as reviewed (no plan change)', changes_plan: false });
+    }
     const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
     const costText = reopenList.length ? `${reopenList.join('/')} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
     ctx.push({

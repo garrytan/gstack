@@ -144,7 +144,7 @@ export function ownerContext(state: RunState, recorded: Array<string | OwnerRepl
     return key.trim().split(/\s+/).length >= 3 && !wordKey(q.text).includes(key) && cited.length === 1 && wordKey(cited[0]!.text).includes(key);
   };
   const ruled = new Set(words.quotes.filter(ruledBy).map(q => q.n));
-  return { words, verified, ruled, dayOne: parseDayOne(text), cuts: parseCuts(text), app: !!state.scope?.ui, lean: !!state.lean,
+  return { words, verified, ruled, dayOne: parseDayOne(text), cuts: parseCuts(text), app: !!state.scope?.ui, lean: Boolean(state.lean && state.crossfire?.size_risk !== 'high_risk_irreversible'),
     firstVersion: isFirstVersion(text, !!state.scope?.first_version) };
 }
 

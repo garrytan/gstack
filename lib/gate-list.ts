@@ -267,7 +267,7 @@ export function keepDirection(item: GateItem): string {
 
 /** The driver's own pick when nobody answers (a CEO-only run, and the shadow's free baseline): the direction kept; a cap approval stays undecided. */
 export function ruleKept(item: GateItem): string | null {
-  return (item.cap && item.kind === 'approval') || item.finding ? null : keepDirection(item);
+  return ((item.cap || item.item_class === 'coverage') && item.kind === 'approval') || item.finding ? null : keepDirection(item);
 }
 
 /** How the owner's own words answered: their reply mode, and the item ids they named with an `<id><option>` token. */

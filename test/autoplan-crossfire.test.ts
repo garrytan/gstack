@@ -465,12 +465,13 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
     let maxInFlight = 0;
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
-    const barrierTimer = setTimeout(() => releaseBarrier(), 2000);
+    let barrierTimer: ReturnType<typeof setTimeout> | undefined;
 
     const srv = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', c => chunks.push(c));
       req.on('end', async () => {
+        if (!barrierTimer) barrierTimer = setTimeout(() => releaseBarrier(), 2000);
         inFlight++;
         maxInFlight = Math.max(maxInFlight, inFlight);
         const body = Buffer.concat(chunks).toString('utf8');
@@ -1880,5 +1881,23 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const clBothVer: any = { cluster_id: 'cf-bv', members: [nVerLow, oVerCrit], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: oVerCrit, verified_count: 2, summary: '' };
     const disBv = buildDisagreeItem({ id: 'd12', phase: 'eng', row: { native_id: 'nvl', outside_id: 'ovc', resolution: 'disagree', severity: { native: 'Low', outside: 'Critical' } }, n: nVerLow, o: oVerCrit, clusterById: new Map([['nvl', clBothVer], ['ovc', clBothVer]]), challenged: new Set(['nvl', 'ovc']) });
     expect(disBv.item.recommended).toBe('b');
+
+    // 19. emitClusterDisagrees appends keep-plan changes_plan:false option when native is absent and both options change the plan
+    const disBothHigh: any[] = [];
+    const oH: any = { id: 'oh1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Lock', resolution: 'add mutex' };
+    const sH: any = { id: 'sh1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'High', title: 'Lock', resolution: 'remove shared state' };
+    emitClusterDisagrees([{ cluster_id: 'cf-bh', members: [oH, sH], seats: ['outside', 'seat-2'], families: ['openai', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: oH, verified_count: 0, summary: '' }], {
+      phase: 'eng', byId: new Map([['oh1', oH], ['sh1', sH]]), challenged: new Set(), nextD: () => 'd13', push: (it) => disBothHigh.push(it),
+    });
+    expect(disBothHigh[0].options.some((o: any) => o.changes_plan === false)).toBe(true);
+
+    // 20. buildDisagreeItem gives changes_plan:false when outside/seat-2 wins via verified Low/Informational rebuttal
+    const nAlarm: any = { id: 'na2', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'Missing guard', resolution: 'add guard' };
+    const oRebut: any = { id: 'or2', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Low', title: 'Missing guard', resolution: 'guard already exists', evidence: { kind: 'file_line', ref: 'src/g.ts:5', verified: true } };
+    const clRebut: any = { cluster_id: 'cf-rb', members: [nAlarm, oRebut], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: oRebut, verified_count: 1, summary: '' };
+    const disRb = buildDisagreeItem({ id: 'd14', phase: 'eng', row: { native_id: 'na2', outside_id: 'or2', resolution: 'disagree', severity: { native: 'High', outside: 'Low' } }, n: nAlarm, o: oRebut, clusterById: new Map([['na2', clRebut], ['or2', clRebut]]), challenged: new Set(['na2', 'or2']) });
+    expect(disRb.item.recommended).toBe('b');
+    expect(disRb.item.options.find(o => o.key === 'b')!.changes_plan).toBe(false);
+    expect(disRb.item.cost).toBe('no phase reopens');
   }, 30_000);
 });
