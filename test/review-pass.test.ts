@@ -165,9 +165,9 @@ describe('pass manifest', () => {
 });
 
 describe('the targeted reader in a pass (GST-257 on main)', () => {
-  // Value: protects=a pass whose plan dispatches the targeted reader stages it with Step 11's voices on the merge base, its brief byte for byte the render CLI's, and its ledger row carrying the classes, rules, brief and patch the receipt's review_targeted record reads; fails_when=the manifest refuses or drops the targeted role, renders it on another base, or writes a rendered row verify --targeted-out cannot use;
-  //   why_new=#3671 added the targeted reader after PR 2's manifest; seam=none; no_claim=the reader's findings
-  test('a secret-path diff stages the targeted reader with the voices, identical to the render CLI, with its targeted ledger fields', () => {
+  // Value: protects=a pass whose plan dispatches the targeted reader stages it in Pass 1 specialists on the merge base, its brief byte for byte the render CLI's, and its ledger row carrying the classes, rules, brief and patch the receipt's review_targeted record reads; fails_when=the manifest refuses or drops the targeted role, renders it on another base, or writes a rendered row verify --targeted-out cannot use;
+  //   why_new=#3671 added the targeted reader after PR 2's manifest; promoted into Pass 1 specialists so targeted security findings surface before Round 2; seam=none; no_claim=the reader's findings
+  test('a secret-path diff stages the targeted reader in Pass 1 specialists, identical to the render CLI, with its targeted ledger fields', () => {
     const { dir, env } = repo();
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout; };
     sh("echo 'export const apiKeyName = \"X\";' > src/secrets.ts && git add -A && git commit -qm secret");
@@ -178,7 +178,7 @@ describe('the targeted reader in a pass (GST-257 on main)', () => {
     const mf = path.join(out, 'pass-manifest.json');
     let m = JSON.parse(fs.readFileSync(mf, 'utf8')) as Manifest;
     const t = m.readers.find(r => r.role === 'targeted')!;
-    expect(t).toMatchObject({ reader: 'targeted', stage: 'voices', classes: ['secret'] });
+    expect(t).toMatchObject({ reader: 'targeted', stage: 'specialists', state: 'rendered', classes: ['secret'] });
     const mergeBase = sh('git merge-base main HEAD').trim();
     expect(t.diff_base).toBe(mergeBase);
     for (const st of ['specialists', 'red-team']) {

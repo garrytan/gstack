@@ -8,7 +8,7 @@ import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
-import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, DEFAULT_MAX_CUMULATIVE_COST_USD, clampLiveCosts, computeActiveReviewSeconds, parseEnvUsdStrict, resolveElapsedCapPolicy, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
+import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, DEFAULT_MAX_CUMULATIVE_COST_USD, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveElapsedCapPolicy, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
 import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
@@ -694,8 +694,8 @@ function buildAuthoritativeSnapshots(
     }
     const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base));
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
-    const recStartMs = Date.parse(rec.started_at);
-    if (Number.isFinite(recStartMs) && recStartMs < earliestMs) earliestMs = recStartMs;
+    const recStartMs = earliestRecordStartMs([rec], earliestMs);
+    if (recStartMs < earliestMs) earliestMs = recStartMs;
     const evalTsMs = parseIsoUtcMsStrict(row.timestamp) ?? (Number.isFinite(Date.parse(rec.completed_at ?? "")) ? Date.parse(rec.completed_at!) : nowMs);
     if (evalTsMs > nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "future_round_timestamp" };
     if (evalTsMs < prevEvalTsMs) return { ok: false, reason: "non_monotonic_round_timestamps" };

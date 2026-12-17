@@ -152,6 +152,35 @@ describe("docs/context-bill.md freshness & determinism", () => {
     const readme = fs.readFileSync(path.join(ROOT, "docs", "README.md"), "utf8");
     expect(readme).toContain("(context-bill.md)");
   });
+
+  it("README.md Core-10 passive frontmatter token counts stay synced with docs/context-bill.md", () => {
+    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+    const upgradeRow = tableData.rows.find((r) => r.id === "gstack-upgrade" && r.pack === "opt-in");
+    expect(upgradeRow).toBeDefined();
+
+    const corePassiveTok = tableData.coreSummary.passiveTokens;
+    const installedPassiveTok = corePassiveTok + upgradeRow!.passiveTokens;
+    const savedInstallPct = Math.round(
+      ((tableData.totalSummary.passiveTokens - installedPassiveTok) / tableData.totalSummary.passiveTokens) * 100,
+    );
+    const totalSkills = tableData.totalSummary.count;
+
+    const match = readme.match(
+      /Core-10 currently loads ~([\d,]+) tokens of passive frontmatter at session start \(~([\d,]+) tokens including `\/gstack-upgrade`, cutting passive overhead by (\d+)% compared with all (\d+) shipped top-level skills/,
+    );
+    expect(
+      match,
+      "README.md is missing the Light footprint passive frontmatter summary line synced with docs/context-bill.md",
+    ).not.toBeNull();
+
+    const parseIntComma = (s: string) => Number.parseInt(s.replaceAll(",", ""), 10);
+    const fixHint = `Update README.md Light footprint line to: ~${corePassiveTok.toLocaleString("en-US")} tokens (~${installedPassiveTok.toLocaleString("en-US")} tokens including \`/gstack-upgrade\`, ${savedInstallPct}% compared with all ${totalSkills} shipped top-level skills)`;
+
+    expect(parseIntComma(match![1]), fixHint).toBe(corePassiveTok);
+    expect(parseIntComma(match![2]), fixHint).toBe(installedPassiveTok);
+    expect(Number.parseInt(match![3], 10), fixHint).toBe(savedInstallPct);
+    expect(Number.parseInt(match![4], 10), fixHint).toBe(totalSkills);
+  });
 });
 
 describe("docs/context-bill-measured.json counted-only ledger", () => {
@@ -185,6 +214,8 @@ describe("docs/context-bill-measured.json counted-only ledger", () => {
       expect(review.caveat).toContain("4,815");
       expect(review.caveat).toContain("36.36%");
       expect(review.caveat).toContain("31.58%");
+      expect(review.suite).toContain("/review --army");
+      expect(review.caveat).toContain("lean single-pass inline default");
     }
     expect(ledger!.skills["digital-twin"]).toBeUndefined();
 
