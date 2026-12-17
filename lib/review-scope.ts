@@ -16,6 +16,13 @@
  */
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
+import {
+  hydratedMatchesDiskRows,
+  isDerivedBlockingResolved,
+  isGateTaggedFinding,
+  loadVerifiedDerivedFindings,
+  type DerivedFindingsReadOpts,
+} from './review-derived-findings';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -546,7 +553,7 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
-export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
+export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = [], readOpts?: DerivedFindingsReadOpts): ReviewLoopSummary {
   const sinceMs = Date.parse(since);
   const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
   const inRun = (r: Record<string, any>) => r && r.via === 'ship' && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
@@ -578,7 +585,21 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   for (let rowIdx = 0; rowIdx < loopRows.length; rowIdx++) {
     const row = loopRows[rowIdx]!;
     if (REVIEW_SCOPE_POLICIES.includes(row.review_scope)) scope = row.review_scope;
-    const rowFindings = Array.isArray(row.findings) ? row.findings : [];
+    const inlineFindings = Array.isArray(row.findings) ? row.findings : [];
+    let rowFindings: any[] = inlineFindings;
+    let fromVerifiedDerived = false;
+    if (row.status_source === 'derived' && typeof row.findings_file === 'string' && !row.findings_unread) {
+      const hydratedFromFile = inlineFindings.length > 0 && row.findings_from === row.findings_file;
+      if (hydratedFromFile || inlineFindings.length === 0) {
+        const loaded = loadVerifiedDerivedFindings(row, readOpts);
+        if (loaded.ok && (!hydratedFromFile || hydratedMatchesDiskRows(inlineFindings, loaded.rows))) {
+          rowFindings = hydratedFromFile
+            ? loaded.rows.map((diskRow, idx) => (isGateTaggedFinding(diskRow) && inlineFindings[idx] && typeof inlineFindings[idx] === 'object' ? inlineFindings[idx] : diskRow))
+            : loaded.rows;
+          fromVerifiedDerived = true;
+        }
+      }
+    }
     for (let findingIdx = 0; findingIdx < rowFindings.length; findingIdx++) {
       const f = rowFindings[findingIdx];
       if (!f || typeof f !== 'object') continue;
@@ -607,13 +628,14 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
+      const derivedFixed = fromVerifiedDerived && isDerivedBlockingResolved(f);
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
         classified: classified || !!prior?.classified,
         blocks: classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f),
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true,
-        disposed: !!prior?.disposed || DISPOSITIONS.includes(f.action),
+        disposed: !!prior?.disposed || DISPOSITIONS.includes(f.action) || derivedFixed,
         action: typeof f.action === 'string' ? f.action : prior?.action,
         gate: !!prior?.gate || f.gate !== undefined,
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
@@ -624,7 +646,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);
-      if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
+      if (f.action === 'fixed' || f.action === 'auto-fixed' || derivedFixed) fixed.add(id);
     }
   }
   for (const p of ledgerPasses) {

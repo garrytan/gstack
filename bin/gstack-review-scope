@@ -224,8 +224,8 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
-  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
+  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, scopeRoot ? { repoRoot: scopeRoot } : undefined);
   const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
@@ -316,6 +316,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     summary, rows: logged, files, run, since, base: resolvedBase,
     unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),
     reviewedTree, citationVerified, carriedFromTree,
+    ...(scopeRoot ? { repoRoot: scopeRoot } : {}),
   });
   const line = reviewLoopLine(summary);
   // A /ship invocation always runs Step 9 once, or, answering a stop with a fix-check grant, only that fix-check (GST-2968); no row at all means the wrong --since or a review log written elsewhere, never a loop to record.
