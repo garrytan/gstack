@@ -734,7 +734,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       "stop_severe_regression",
       "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_severe_regression: serious_regression_detected))",
       "stop_objective_cost_ceiling",
-      "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round",
+      "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round", // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       "stop_objective_elapsed_ceiling",
       "cumulative objective elapsed time (90000s) reached ceiling (24h); halting active convergence round",
       "stop_captain_rescope",

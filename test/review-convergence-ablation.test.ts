@@ -214,7 +214,7 @@ function makeTempLiveRepo(branch: string) {
 }
 
 describe("Convergence default ceiling ablation, explicit owner caps, advisory demotion, and $1,000 list_usd async audit hook", () => {
-  test("default policy removes $150 cost, 24h elapsed, R4/max_rounds, rollback->fixed2, and dead risk_escalation stops", () => {
+  test("default policy removes legacy cost, 24h elapsed, R4/max_rounds, rollback->fixed2, and dead risk_escalation stops", () => {
     expect(DEFAULT_MAX_ROUNDS).toBeNull();
     expect(DEFAULT_MAX_CUMULATIVE_COST_USD).toBeNull();
     expect(DEFAULT_ASYNC_AUDIT_THRESHOLD_LIST_USD).toBe(1000);
@@ -227,7 +227,7 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     // $450 cost + 72h elapsed + risk_escalation_detected + legacy max_rounds: 2 -> continues cleanly with observational totals
     const inp = mkConvergingInput();
     inp.lineage.current_pr_review_cost_usd = 300;
-    inp.lineage.current_pr_implementation_cost_usd = 150;
+    inp.lineage.current_pr_implementation_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     inp.lineage.current_pr_elapsed_wall_seconds = 72 * 3600;
     inp.rounds[1]!.risk_escalation_detected = true;
     inp.pilot_config.max_rounds = 2;
@@ -684,7 +684,7 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     expect(floorListRes.async_audit_signal?.observed_list_usd).toBe(1050);
 
     const listCapInp = mkConvergingInput({
-      pilot_config: buildPilotPolicyConfig({ max_cumulative_cost_usd: 150 }, {}),
+      pilot_config: buildPilotPolicyConfig({ max_cumulative_cost_usd: 150 }, {}), // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     listCapInp.lineage.current_pr_review_cost_usd = 10;
     listCapInp.lineage.current_pr_implementation_cost_usd = 0;
@@ -820,7 +820,7 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
       fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-stopped-latch", objective_list_cost_usd: 1200 } }) + "\n");
       const guardListCap = checkActiveConvergenceGuard(
         fx.repoDir,
-        { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" },
+        { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
         { summary: fx.readSummary(), ledger: fx.readLedger(), effectiveRound: 3, cleanUnchangedTree: true, nowMs },
       );
       expect(guardListCap.allowed).toBe(false);

@@ -602,14 +602,14 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(isAttemptScopedStopReason("stop_risk_escalation")).toBe(true);
     }
 
-    // 3. Default cost has no $150 stop; explicit caller cost/elapsed ceilings still halt on post-convergence new-HEAD
+    // 3. Default cost is uncapped; explicit caller cost/elapsed ceilings still halt on post-convergence new-HEAD
     {
       const fx = initTestRepo();
       seedVerifiedCleanR3(fx.repo, fx.env, fx.commits);
       const defaultCostGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, { kind: "pass", base: "main" });
       expect(defaultCostGate?.allowed).toBe(true);
 
-      const costGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { kind: "pass", base: "main" });
+      const costGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { kind: "pass", base: "main" }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       expect(costGate?.allowed).toBe(false);
       expect(costGate?.reason).not.toContain("converged_zero_blockers");
       expect(isPermanentStopLock({ source: "cap-refusal", reason: costGate?.reason, rounds: 3 })).toBe(true);

@@ -856,7 +856,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
   });
 
   test("Bounded guardrails: cumulative cost ceiling, elapsed-time ceiling, unresolved critical, and anti-hindsight timestamps", () => {
-    // Default cost is observational (no $150 stop); explicit caller cap still enforces stop_objective_cost_ceiling
+    // Default cost is observational (uncapped); explicit caller cap still enforces stop_objective_cost_ceiling
     const overCost = mkBaseInput();
     overCost.lineage.current_pr_review_cost_usd = 80;
     overCost.lineage.current_pr_implementation_cost_usd = 75; // $155
@@ -865,7 +865,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resCostDefault.can_ship).toBe(false);
     expect(resCostDefault.objective_totals.objective_total_cost_usd).toBe(155);
     const overCostExplicit = structuredClone(overCost);
-    overCostExplicit.pilot_config.max_cumulative_cost_usd = 150;
+    overCostExplicit.pilot_config.max_cumulative_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     const resCost = evaluateConvergence(overCostExplicit);
     expect(resCost.decision).toBe("stop_objective_cost_ceiling");
     expect(resCost.trajectory).toBe("architecturally_blocked");
@@ -1020,7 +1020,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(omitRes.can_ship).toBe(false);
     expect(omitRes.stop_reasons).toContain("unaccounted_prior_blocker");
 
-    // 7. Negative lineage cost/elapsed/rounds fail closed rather than offsetting $150/24h ceilings
+    // 7. Negative lineage cost/elapsed/rounds fail closed rather than offsetting explicit cost/elapsed ceilings
     const negCost = mkBaseInput({
       current_head_sha: mh2,
       current_tree_sha: mt2,
@@ -1057,7 +1057,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     const r1CostOver = structuredClone(r1Base);
     r1CostOver.lineage.current_pr_review_cost_usd = 160;
     expect(evaluateConvergence(r1CostOver).decision).toBe("allow_normal_r2");
-    r1CostOver.pilot_config.max_cumulative_cost_usd = 150;
+    r1CostOver.pilot_config.max_cumulative_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(evaluateConvergence(r1CostOver).decision).toBe("stop_objective_cost_ceiling");
 
     const r1WallOver = structuredClone(r1Base);
@@ -1789,7 +1789,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     });
     expect(shOverCost!.cost.decision_point_cumulative_list_usd).toBe(200);
     expect(shOverCost!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
-    const shOverCostExplicit = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "", GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, {
+    const shOverCostExplicit = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "", GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       summary: sPost,
       ledger: lPost,
       eventKind: "stop",
@@ -2033,7 +2033,7 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     });
     expect(shOverChargedDefault!.shadow_evaluation.would_allow_continue).toBe(true);
     expect(shOverChargedDefault!.cost.decision_point_cumulative_charged_usd).toBe(160);
-    const shOverChargedExplicit = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, {
+    const shOverChargedExplicit = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
     });
     expect(shOverChargedExplicit!.shadow_evaluation.would_allow_continue).toBe(false);
@@ -2694,7 +2694,7 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(roundCostRes.objective_totals.objective_total_cost_usd).toBe(178);
     expect(roundCostRes.gate_results.within_cost_ceiling).toBe(true);
     expect(roundCostRes.allow_continue).toBe(true);
-    roundCostInput.pilot_config.max_cumulative_cost_usd = 150;
+    roundCostInput.pilot_config.max_cumulative_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     const roundCostExplicitRes = evaluateConvergence(roundCostInput);
     expect(roundCostExplicitRes.gate_results.within_cost_ceiling).toBe(false);
     expect(roundCostExplicitRes.decision).toBe("stop_objective_cost_ceiling");

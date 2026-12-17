@@ -1853,7 +1853,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(contSev.status).toBe(0);
     expect(contSev.stdout).toContain("CONVERGENCE_CONTINUE:");
 
-    // 3. Reopening an R1 root cause at R5, material scope drift at R5, and $150 budget boundary all halt fail-closed!
+    // 3. Reopening an R1 root cause at R5 (advisory), material scope drift at R5, and explicit budget boundary
     const fx3 = makeLiveRepo("feat/rev7-r5-stops");
     const commits = Array.from({ length: 6 }, (_, i) => fx3.commitFile("app.ts", `export const z = ${i + 1};\n`, `r${i + 1}`));
     const rcs = makeFindings(8, "rc5", commits[0]!.head, { severities: ["high", "high", "medium", "medium", "low", "low", "low", "low"] });
@@ -1901,14 +1901,14 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(stopReopenR5.stdout).toContain("PR_ROUND_CAP:");
     expect(stopReopenR5.stdout).toContain("closures_not_greater_than_new");
 
-    // 4. Default cost has no $150 stop; explicit owner budget cap (GSTACK_OBJECTIVE_MAX_COST_USD=150) still halts
+    // 4. Default cost is uncapped; explicit owner budget cap still halts
     const fx4Default = make12To3Fixture("feat/rev7-budget-default").fx;
     const contBudget = fx4Default.runDispatch(["pass", "--base", "main", "--out", path.join(fx4Default.root, "out-p3-default"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_OBJECTIVE_COST_USD: "155" });
     expect(contBudget.status).toBe(0);
     expect(contBudget.stdout).toContain("CONVERGENCE_CONTINUE:");
 
     const fx4 = make12To3Fixture("feat/rev7-budget-boundary").fx;
-    const stopBudget = fx4.runDispatch(["pass", "--base", "main", "--out", path.join(fx4.root, "out-p3-budget"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_OBJECTIVE_COST_USD: "155", GSTACK_OBJECTIVE_MAX_COST_USD: "150" });
+    const stopBudget = fx4.runDispatch(["pass", "--base", "main", "--out", path.join(fx4.root, "out-p3-budget"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_OBJECTIVE_COST_USD: "155", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(stopBudget.status).toBe(3);
     expect(stopBudget.stdout).toContain("PR_ROUND_CAP:");
     expect(stopBudget.stdout).toContain("objective_cost_ceiling_reached");
@@ -2007,7 +2007,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         pilot_enabled: true,
         toggle_env_var: CONVERGENCE_TOGGLE_ENV,
         max_rounds: 4,
-        max_cumulative_cost_usd: 150,
+        max_cumulative_cost_usd: 150, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
         max_cumulative_elapsed_hours: 24,
         rollback_state: { active: false, triggered_reasons: [] },
       },
@@ -2232,7 +2232,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         pilot_enabled: true,
         toggle_env_var: CONVERGENCE_TOGGLE_ENV,
         max_rounds: 4,
-        max_cumulative_cost_usd: 150,
+        max_cumulative_cost_usd: 150, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
         max_cumulative_elapsed_hours: 24,
         rollback_state: { active: false, triggered_reasons: [] },
       },
@@ -3071,7 +3071,7 @@ EOF`);
     expect(JSON.parse(String(planStop.stdout)).next.step).toBe("stop");
     expect(fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-f2"), "--pass", "p3f2", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
     expect(runBrk(["check", "--run", "par-run"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
-    // Switching back to default convergence: dispatch admits Round 3 cleanly (reversible opt-out + preserved successor cost $25 < $150)
+    // Switching back to default convergence: dispatch admits Round 3 cleanly (reversible opt-out + preserved successor cost $25)
     const dispOk = fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-ok"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(dispOk.status).toBe(0);
     expect(dispOk.stdout).toContain("CONVERGENCE_CONTINUE:");
@@ -3152,12 +3152,12 @@ EOF`);
     const fxRt6 = make12To3Fixture("feat/rc3-rt6-active-guard");
     const p3Rt6 = path.join(fxRt6.fx.root, "out-p3");
     expect(fxRt6.fx.runDispatch(["pass", "--base", "main", "--out", p3Rt6, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]).status).toBe(0);
-    // 6a: default $200 objective cost env stays observational; explicit GSTACK_OBJECTIVE_MAX_COST_USD=150 blocks active stage
+    // 6a: default $200 objective cost env stays observational; explicit GSTACK_OBJECTIVE_MAX_COST_USD blocks active stage
     const gCostDefault = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, {
       kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
     });
     expect(gCostDefault?.allowed).toBe(true);
-    const gCost = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, {
+    const gCost = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
     });
     expect(gCost?.allowed).toBe(false);
@@ -3211,7 +3211,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(s1.allow_continue).toBe(false);
     expect(s1.dedup_summary.verified_closures_count).toBe(0);
@@ -3247,7 +3247,7 @@ EOF`);
     expect(ledS2.stops.length).toBe(2);
     expect(hasAuthoritativePriorStopLock(ledS2, ledS2.stops)).toBe(true);
 
-    // S3: checkActiveConvergenceGuard fails closed on persisted prior_r171_stop_locked, negative cap, invalid review_cap_mode, and exact $150 / 24h ceilings
+    // S3: checkActiveConvergenceGuard fails closed on persisted prior_r171_stop_locked, negative cap, invalid review_cap_mode, and exact explicit cost / elapsed ceilings
     const fxS3 = make12To3Fixture("feat/hardening-s3-active-guard");
     const stS3 = convergenceStatePath(fxS3.fx.env, fxS3.fx.slug, fxS3.fx.branch);
     fs.mkdirSync(path.dirname(stS3), { recursive: true });
@@ -3256,7 +3256,7 @@ EOF`);
       { lineage: { prior_r171_stop_locked: true } },
       { pilot_config: { max_cumulative_cost_usd: -1 } },
       { pilot_config: { review_cap_mode: "bogus" } },
-      { pilot_config: { max_cumulative_cost_usd: 150 }, lineage: { current_pr_review_cost_usd: 150, current_pr_implementation_cost_usd: 0 } },
+      { pilot_config: { max_cumulative_cost_usd: 150 }, lineage: { current_pr_review_cost_usd: 150, current_pr_implementation_cost_usd: 0 } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       { pilot_config: { max_cumulative_elapsed_hours: 24 }, lineage: { current_pr_elapsed_wall_seconds: 24 * 3600 } },
     ]) {
       fs.writeFileSync(stS3, JSON.stringify(payload) + "\n");
@@ -3587,7 +3587,7 @@ EOF`);
     const ledP = JSON.parse(fs.readFileSync(fxP.fx.ledgerPath(), "utf8"));
     fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, cumulative_cost_usd: 155, wall_time_seconds: 100 }] } }));
     expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
-    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
 
     fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, wall_time_seconds: 25 * 3600 }] } }));
     expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
@@ -3595,7 +3595,7 @@ EOF`);
 
     fs.writeFileSync(statePath, JSON.stringify({ rounds: [{ round_review_cost_usd: 80 }, { round_review_cost_usd: 75 }] }));
     expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
-    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
 
     fs.writeFileSync(statePath, JSON.stringify({ pilot_config: { max_rounds: 3 } }));
     expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
@@ -3644,7 +3644,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(dAlias.allow_continue).toBe(true);
     expect(dAlias.can_ship).toBe(false);
@@ -3660,7 +3660,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: true, triggered_reasons: ["manual"] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: true, triggered_reasons: ["manual"] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(v2Open0Rb.can_ship).toBe(false);
     expect(v2Open0Rb.decision).toBe("stop_rollback_active");
@@ -3682,7 +3682,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(v2MaxRounds.allow_continue).toBe(false);
     expect(v2MaxRounds.decision).toBe("stop_captain_rescope");
@@ -3702,8 +3702,8 @@ EOF`);
     expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: true })).toBe(true);
 
     expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200" }, { nextPass: 3 }).allowed).toBe(true);
-    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false);
-    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "not-a-num", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false);
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "not-a-num", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "12" }, { nextPass: 3 }).allowed).toBe(true);
   }, 60_000);
 
@@ -3725,7 +3725,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(atMax.allow_continue).toBe(true);
     expect(atMax.can_ship).toBe(false);
@@ -3747,7 +3747,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(transAlias.decision).toBe("converged_zero_blockers");
     expect(transAlias.can_ship).toBe(true);
@@ -3989,7 +3989,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(dReopen.allow_continue).toBe(true);
     expect(dReopen.can_ship).toBe(false);
@@ -4127,7 +4127,7 @@ EOF`);
     for (const badEnv of [
       { ...fxR3V.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" },
       { ...fxR3V.fx.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" },
-      { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" },
+      { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     ]) {
       const r = branchRounds.evaluateDispatchGate(fxR3V.fx.repoDir, badEnv, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 3, last: "full", summary: sumR3V });
       expect(r?.allowed).toBe(false);
@@ -4393,7 +4393,7 @@ EOF`);
     // Active-convergence cost ceiling halt is permanent and unshadowed by a later transient refusal
     const ledShadow = JSON.parse(fs.readFileSync(pmLedPath, "utf8"));
     ledShadow.stops = [
-      { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
+      { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       { at: tB, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "working_tree_dirty", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal", transient_refusal: true },
     ];
     fs.writeFileSync(pmLedPath, JSON.stringify(ledShadow, null, 2) + "\n");
