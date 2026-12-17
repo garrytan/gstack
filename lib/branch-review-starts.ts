@@ -181,6 +181,33 @@ function runSyncLockCallback<T>(fn: () => T, label: string): T {
   return result;
 }
 
+function resolveLedgerDirSync(rawDir: string): string {
+  const root = path.parse(rawDir).root;
+  const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  const rest = root ? rawDir.slice(root.length) : rawDir;
+  let cur = root || fs.realpathSync.native(process.cwd());
+  for (const seg of rest.split(sepRe)) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      cur = path.dirname(fs.realpathSync.native(cur));
+      continue;
+    }
+    cur = path.join(cur, seg);
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      cur = fs.realpathSync.native(cur);
+    }
+  }
+  fs.mkdirSync(cur, { recursive: true, mode: 0o700 });
+  return fs.realpathSync.native(cur);
+}
+
 function withResolvedLedgerLock<T>(
   file: string,
   fn: (resolvedFile: string) => T,
@@ -195,9 +222,7 @@ function withResolvedLedgerLock<T>(
     throw new Error(`invalid branch review round ledger path: ${file}`);
   }
   validateLockOptions(lockOpts);
-  const rawDir = path.dirname(file);
-  fs.mkdirSync(rawDir, { recursive: true, mode: 0o700 });
-  const target = path.join(fs.realpathSync.native(rawDir), base);
+  const target = path.join(resolveLedgerDirSync(path.dirname(file)), base);
   const mapKey = process.platform === 'win32' ? target.toLowerCase() : target;
   if (heldLedgerLocks.has(mapKey)) {
     return runSyncLockCallback(() => fn(target), label);
