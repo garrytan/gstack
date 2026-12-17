@@ -273,6 +273,7 @@ export function evaluateLiveConvergenceGate(
     prNumber?: number | null;
     hostedError?: string;
     isSupersededStop?: (s: ShadowBranchStop) => boolean;
+    postConvergenceNewHead?: boolean;
     nowMs?: number;
   },
 ): LiveConvergenceGateResult {
@@ -324,6 +325,32 @@ export function evaluateLiveConvergenceGate(
       stopReasons: ["stop_retroactive_unlock_forbidden"],
       reason: "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)",
       lines: [],
+    };
+  }
+
+  if (args.postConvergenceNewHead === true) {
+    const nextRound = Math.max(summary.rounds + 1, LEGACY_FIXED_ROUND_CAP + 1);
+    const ceilingErr = checkActiveConvergenceCeilings(env, summary, persisted.state, nextRound, args.nowMs ?? Date.now());
+    if (ceilingErr) {
+      return {
+        allowed: false,
+        optedOut: false,
+        capMode,
+        stopReasons: [ceilingErr.includes("stop_retroactive_unlock_forbidden") ? "stop_retroactive_unlock_forbidden" : "active_convergence_ceiling_reached"],
+        reason: `convergence fail-closed: ${ceilingErr}`,
+        lines: [],
+      };
+    }
+    return {
+      allowed: true,
+      optedOut: false,
+      capMode,
+      convergenceRound: nextRound,
+      stopReasons: [],
+      reason: `post-convergence new-HEAD fix pass admitted (round=${nextRound}; prior pass clean blocking=0)`,
+      lines: [
+        `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${nextRound} decision=post_convergence_new_head head=${summary.revision.head.slice(0, 12)}`,
+      ],
     };
   }
 

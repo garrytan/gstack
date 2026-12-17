@@ -290,7 +290,8 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(sDirty.evidence.invalidated_by_tree_change).toBe(true);
     expect(fs.existsSync(path.join(p2Out, 'pass-manifest.json'))).toBe(true);
 
-    // Committing the edit moves HEAD and HEAD^{tree}: clean credit stays invalid, round count stays 2, Round 3 refused.
+    // Committing the edit moves HEAD and HEAD^{tree}: clean credit stays invalid, round count stays 2;
+    // explicit fixed2 opt-out refuses Round 3 while default convergence admits a post-convergence fix pass on the new HEAD.
     const rev3 = f.commitFile('src/a.ts', 'export function value(): number {\n  return 99;\n}\n', 'feat: edit after clean pass');
     const sMoved = readBranchRoundSummary(f.dir, f.env)!;
     expect(sMoved.rounds).toBe(2);
@@ -301,11 +302,20 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(sMoved.evidence.reviewed_tree).toBe(rev2.tree);
     expect(sMoved.evidence.invalidated_by_tree_change).toBe(true);
 
-    const blockedAfterEdit = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3b'), '--pass', 'p3b', '--', '--gate-tagged', '0']);
+    const blockedAfterEdit = f.run(
+      'gstack-review-dispatch',
+      ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3b'), '--pass', 'p3b', '--', '--gate-tagged', '0'],
+      { GSTACK_REVIEW_CAP_MODE: 'fixed2' },
+    );
     expect(blockedAfterEdit.status).toBe(3);
     expect(String(blockedAfterEdit.stdout)).toContain('REVIEW_EVIDENCE: invalidated');
     expect(String(blockedAfterEdit.stdout)).toContain('rounds=2/2');
     expect(fs.existsSync(path.join(runsRoot, 'p3b'))).toBe(false);
+
+    const admittedAfterEdit = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'p3c'), '--pass', 'p3c', '--', '--gate-tagged', '0']);
+    expect(admittedAfterEdit.status, String(admittedAfterEdit.stderr)).toBe(0);
+    expect(String(admittedAfterEdit.stdout)).toContain('decision=post_convergence_new_head');
+    expect(fs.existsSync(path.join(runsRoot, 'p3c', 'pass-manifest.json'))).toBe(true);
   }, 120_000);
 
   test('4c: unresolved blockers at cap emit structured escalation and fail closed across scope, receipt write/verify, and queue ready', () => {
