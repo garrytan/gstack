@@ -545,7 +545,7 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
-export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
+function collectLoopRows(rows: readonly Record<string, any>[], since: string): { loopRows: Record<string, any>[]; unbound: string[]; inRun: (r: Record<string, any>) => boolean } {
   const sinceMs = Date.parse(since);
   const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
   const inRun = (r: Record<string, any>) => r && r.via === 'ship' && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
@@ -557,20 +557,36 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     if (dedupedRows.has(key)) dedupedRows.delete(key);
     dedupedRows.set(key, r);
   }
-  const loopRows = [...dedupedRows.values()];
-  const passes = loopRows.filter(r => r.skill === 'review');
+  return { loopRows: [...dedupedRows.values()], unbound, inRun };
+}
+
+function ledgerPassNo(p: LedgerPass): number | undefined {
+  if (p.fixCheck) return undefined;
+  const parsed = parsePassDir(p.name ?? '');
+  return parsed && !parsed.voices ? parsed.pass : undefined;
+}
+
+function voidedIndicesForRows(loopRows: readonly Record<string, any>[], allPasses: readonly LedgerPass[]): Set<number> {
   const named = (dir: string) => {
     const parsed = parsePassDir(dir);
     const n = parsed && !parsed.voices ? String(parsed.pass) : undefined;
     return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`))));
   };
-  const passNo = (p: LedgerPass) => {
-    if (p.fixCheck) return undefined;
-    const parsed = parsePassDir(p.name ?? '');
-    return parsed && !parsed.voices ? parsed.pass : undefined;
-  };
-  const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
-  const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : []; }));
+  const replaced = (n: number) => allPasses.some(q => (ledgerPassNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
+  return new Set(allPasses.flatMap((p, i) => {
+    const n = ledgerPassNo(p);
+    return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : [];
+  }));
+}
+
+export function voidedLedgerIndices(rows: readonly Record<string, any>[], since: string, allPasses: readonly LedgerPass[]): Set<number> {
+  return voidedIndicesForRows(collectLoopRows(rows, since).loopRows, allPasses);
+}
+
+export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
+  const { loopRows, unbound, inRun } = collectLoopRows(rows, since);
+  const passes = loopRows.filter(r => r.skill === 'review');
+  const voidedAt = voidedIndicesForRows(loopRows, allPasses);
   const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids!.length} collected findings are left out`);
   const ledgers = allLedgers.filter((_, i) => !voidedAt.has(i));
   const ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
@@ -635,7 +651,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     }
   }
   for (const p of ledgerPasses) {
-    const n = passNo(p);
+    const n = ledgerPassNo(p);
     if (n !== undefined && Number.isFinite(n) && !p.targetedOnly && !passes.some(r => String(r.pass) === String(n))) unbound.push(`pass ${n} (ledger ${p.name}): no review-log row, so its fixes and dispositions cannot be counted`);
   }
   const known = ledgerPasses.some(p => p.ids) ? new Set(ledgerPasses.flatMap(p => p.ids ?? [])) : null;
