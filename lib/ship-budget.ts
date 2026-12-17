@@ -23,6 +23,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { withFileLock } from './spend-ledger';
 import type { RunOwner } from './ship-run-record';
+import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { capyDriveFolder } from './autoplan-checkpoint';
@@ -582,7 +583,8 @@ export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: stri
   const slug = s.stdout?.trim(), branch = b.stdout?.trim();
   if (s.status !== 0 || b.status !== 0 || !slug || !branch) throw usageError(`cannot resolve the repository slug and branch in ${cwd} (bin/gstack-slug exit ${s.status || b.status})`);
   const dir = path.join(resolveStateRoot(env), 'projects', slug);
-  return { marker: path.join(dir, `${branch}-ship-budget.json`), reviewLog: path.join(dir, `${branch}-reviews.jsonl`) };
+  const markerName = isLabSession(env) ? `${branch}-ship-budget.lab.json` : `${branch}-ship-budget.json`;
+  return { marker: path.join(dir, markerName), reviewLog: path.join(dir, `${branch}-reviews.jsonl`) };
 }
 
 export function pointMarker(marker: string | undefined, l: Ledger): void {
@@ -659,7 +661,7 @@ function treeStarts(l: Ledger, seen = new Set<string>()): Array<{ token: string;
 }
 
 /** close's audit: review-log rows of this run with no reservation, its own or a handoff child's, consumed before they started. */
-export function unreservedDispatches(l: Ledger): Array<{ skill: string; step: string; started: string }> {
+export function unreservedDispatches(l: Ledger, env: NodeJS.ProcessEnv = process.env): Array<{ skill: string; step: string; started: string }> {
   if (!l.review_log) return [];
   let lines: string[];
   try { lines = fs.readFileSync(l.review_log, 'utf8').split('\n').filter(Boolean); } catch { return []; }
@@ -668,6 +670,7 @@ export function unreservedDispatches(l: Ledger): Array<{ skill: string; step: st
   for (const line of lines) {
     let row: any;
     try { row = JSON.parse(line); } catch { continue; }
+    if (!isAuthoritativeForChannel(row, env)) continue;
     const step = DIFF_REVIEW_STEP[row?.skill];
     const started = row?.review_binding?.started_at ?? row?.timestamp;
     if (!step || typeof started !== 'string' || Date.parse(started) < Date.parse(l.created_at)) continue;

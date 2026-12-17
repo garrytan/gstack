@@ -174,32 +174,51 @@ _mem_is_broad_dir() {
   return 1
 }
 
+_mem_lab_active() {
+  local raw="${GSTACK_LAB_ACTIVE:-}" trimmed lower
+  case "$raw" in *$'\n'*|*$'\r'*) return 0 ;; esac
+  trimmed="${raw#"${raw%%[![:space:]]*}"}"
+  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+  lower="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    ""|0|false|off|no) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
 _guard_isolated_install_settings() {
-  [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] || return 0
+  if [ -z "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && ! _mem_lab_active; then
+    return 0
+  fi
   case "/$SETTINGS_FILE/" in
     */../*)
-      _err "refusing to modify settings file containing '..' segments while GSTACK_CLAUDE_INSTALL_ROOT is set: $SETTINGS_FILE"
+      _err "refusing to modify settings file containing '..' segments in isolated/lab mode: $SETTINGS_FILE"
       return 1 ;;
   esac
   if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
     case "/$CLAUDE_CONFIG_DIR/" in
       */../*)
-        _err "refusing to modify settings under CLAUDE_CONFIG_DIR containing '..' segments while GSTACK_CLAUDE_INSTALL_ROOT is set: $CLAUDE_CONFIG_DIR"
+        _err "refusing to modify settings under CLAUDE_CONFIG_DIR containing '..' segments in isolated/lab mode: $CLAUDE_CONFIG_DIR"
         return 1 ;;
     esac
   fi
-  local eff_canon home_settings home_claude sr_canon root_parent isolated=0
+  local eff_canon home_settings home_claude sr_canon norm_root root_parent isolated=0
   eff_canon="$(_mem_canon_path "$SETTINGS_FILE")"
   home_settings="$(_mem_canon_path "$HOME/.claude/settings.json")"
   home_claude="$(_mem_canon_path "$HOME/.claude")"
+  local _guard_why="GSTACK_LAB_ACTIVE"
+  [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && _guard_why="GSTACK_CLAUDE_INSTALL_ROOT=$GSTACK_CLAUDE_INSTALL_ROOT"
   if [ "$eff_canon" = "$home_settings" ] || [ "$(dirname -- "$eff_canon")" = "$home_claude" ]; then
-    _err "refusing to modify default $HOME/.claude/settings.json while GSTACK_CLAUDE_INSTALL_ROOT is set ($GSTACK_CLAUDE_INSTALL_ROOT). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install or state root."
+    _err "refusing to modify default $HOME/.claude/settings.json in isolated/lab mode ($_guard_why). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install or state root."
     return 1
   fi
-  if [ "$(basename -- "$GSTACK_CLAUDE_INSTALL_ROOT")" = "skills" ]; then
-    root_parent="$(_mem_canon_path "$(dirname -- "$GSTACK_CLAUDE_INSTALL_ROOT")")"
-    if ! _mem_is_broad_dir "$root_parent" && [ "$eff_canon" = "$root_parent/settings.json" ]; then
-      isolated=1
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+    norm_root="$(dirname -- "$CANONICAL_GSTACK_ROOT")"
+    if [ "$(basename -- "$norm_root")" = "skills" ]; then
+      root_parent="$(_mem_canon_path "$(dirname -- "$norm_root")")"
+      if ! _mem_is_broad_dir "$root_parent" && [ "$eff_canon" = "$root_parent/settings.json" ]; then
+        isolated=1
+      fi
     fi
   fi
   if [ "$isolated" -eq 0 ]; then
@@ -211,9 +230,11 @@ _guard_isolated_install_settings() {
     fi
   fi
   if [ "$isolated" -ne 1 ]; then
-    _err "refusing to modify non-isolated settings file $SETTINGS_FILE while GSTACK_CLAUDE_INSTALL_ROOT is set ($GSTACK_CLAUDE_INSTALL_ROOT). Point CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install config dir or isolated GSTACK_STATE_ROOT."
+    _err "refusing to modify non-isolated settings file $SETTINGS_FILE in isolated/lab mode ($_guard_why). Point CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install config dir or isolated GSTACK_STATE_ROOT."
     return 1
   fi
+  SETTINGS_FILE="$eff_canon"
+  export GSTACK_SETTINGS_FILE="$eff_canon"
 }
 
 # ─── lock: one lifecycle transition at a time ────────────────────────────

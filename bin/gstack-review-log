@@ -229,7 +229,23 @@ case "$(uname -s)" in
     ;;
 esac
 export GSTACK_REVIEW_LOG="$GSTACK_REVIEW_DIR/$BRANCH-reviews.jsonl"
-export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+_BUDGET_LAB=0
+case "${GSTACK_LAB_ACTIVE:-}" in
+  *$'\n'*|*$'\r'*) _BUDGET_LAB=1 ;;
+  *)
+    _b_trim="${GSTACK_LAB_ACTIVE:-}"
+    _b_trim="${_b_trim#"${_b_trim%%[![:space:]]*}"}"
+    _b_trim="${_b_trim%"${_b_trim##*[![:space:]]}"}"
+    case "$(printf '%s' "$_b_trim" | tr '[:upper:]' '[:lower:]')" in
+      ""|0|false|off|no) _BUDGET_LAB=0 ;;
+      *) _BUDGET_LAB=1 ;;
+    esac ;;
+esac
+if [ "$_BUDGET_LAB" -eq 1 ]; then
+  export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.lab.json"
+else
+  export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+fi
 
 # Fast skip-record path (bypass gstack-wtree temp-index fingerprinting so
 # time-budgeted exits append an honest incomplete receipt in <20ms).
@@ -362,10 +378,13 @@ const { bindReview } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
+let bound;
 try {
-  console.log(JSON.stringify(bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined)));
+  bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);
+  console.log(JSON.stringify(bound));
 } catch (e) { console.error(e.message); process.exit(1); }
-if (process.env.GSTACK_REVIEW_TOKEN) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd()); } catch {}
+const tokenBound = !bound?.review_binding || bound.review_binding.state !== 'uncaptured';
+if (process.env.GSTACK_REVIEW_TOKEN && tokenBound) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd()); } catch {}
 ") || exit 1
 
 echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
@@ -373,8 +392,12 @@ echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
 # A finished pass settles the budget reservation its start consumed (its
 # completion receipt) and every other dispatch reservation started in the same
 # step; stdout stays unchanged and a failure never undoes the row.
+# Never settle when a cross-channel token was refused (review_binding.state === 'uncaptured').
 if [ -n "$TOKEN" ] && [ -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
-  GSTACK_REVIEW_TOKEN="$TOKEN" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_STAMPED_ROW="$STAMPED" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    let boundOk = true;
+    try { const s = JSON.parse(process.env.GSTACK_STAMPED_ROW || "{}"); if (s?.review_binding?.state === "uncaptured") boundOk = false; } catch { boundOk = false; }
+    if (!boundOk) process.exit(0);
     const { settleReviewFinish } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
     try { const id = settleReviewFinish(process.env.GSTACK_SHIP_BUDGET_MARKER, process.env.GSTACK_REVIEW_TOKEN); if (id) console.error("review-log: settled budget reservations " + id); }
     catch (e) { console.error("review-log: budget reservation not settled: " + e.message); }

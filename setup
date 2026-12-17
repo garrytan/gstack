@@ -5429,7 +5429,7 @@ if [ -n "$_MIGRATION_FAILED" ]; then
   echo "  warning: migration $_MIGRATION_FAILED failed; the state root stays marked at ${_MIGRATED_TO:-its previous version}, so the next ./setup retries it" >&2
   _SETUP_ROWS="$_SETUP_ROWS""state	global	$SOURCE_GSTACK_DIR	$GSTACK_STATE_ROOT	${_MIGRATED_TO:--}	$CURRENT_VERSION	failed	migration $_MIGRATION_FAILED failed; installs are active, the migration is retried by: cd $SOURCE_GSTACK_DIR && ./setup
 "
-elif [ "$CURRENT_VERSION" != "unknown" ]; then
+elif [ "$LAB_MODE" -eq 0 ] && [ "$CURRENT_VERSION" != "unknown" ]; then
   echo "$CURRENT_VERSION" > "$MIGRATION_MARKER"
 fi
 if [ "$LAB_MODE" -eq 0 ] || [ "$INIT_NOTES_SET" -eq 1 ]; then

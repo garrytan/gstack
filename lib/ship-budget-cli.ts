@@ -502,7 +502,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
     if (l.notes?.length) lines.push(`BUDGET_TIMELINE: ${l.notes.map(noteText).join('; ')}`);
     lines.push(`BUDGET_DRIFT: steps=${count('step')} step_projected=${sum('step', 'projected')} step_actual=${sum('step', 'actual')} dispatches=${count('dispatch')} dispatch_projected=${sum('dispatch', 'projected')} dispatch_actual=${sum('dispatch', 'actual')}`);
     const accepted = new Set((l as any).accepted_skips as string[] | undefined ?? []);
-    const skipped = l.cap === null || l.mode === 'observe' ? [] : unreservedDispatches(l).filter(s => !accepted.has(s.started));
+    const skipped = l.cap === null || l.mode === 'observe' ? [] : unreservedDispatches(l, ctx.env).filter(s => !accepted.has(s.started));
     const dropped = l.reservations.filter(r => r.remaining?.length && !accepted.has(r.id));
     if ((skipped.length || dropped.length) && str(o, 'approved-by') && str(o, 'words')) {
       (l as any).accepted_skips = [...accepted, ...skipped.map(s => s.started), ...dropped.map(r => r.id)];

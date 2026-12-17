@@ -238,9 +238,9 @@ function guardLedgerCollection(
   prov: StampedProvenanceFields,
   sortField?: 'at' | 'started_at',
 ): unknown[] | undefined {
-  const stableQueues = new Map<string, Array<Record<string, unknown>>>();
+  const preservedStable: Array<Record<string, unknown>> = [];
+  const stableQuota = new Map<string, number>();
   const labQueues = new Map<string, Array<{ payload: string; prov: StampedProvenanceFields }>>();
-  let preservedCount = 0;
   if (Array.isArray(existingList)) {
     for (const item of existingList) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -254,26 +254,25 @@ function guardLedgerCollection(
         else labQueues.set(key, [entry]);
         continue;
       }
-      const queue = stableQueues.get(key);
-      if (queue) queue.push(structuredClone(rec));
-      else stableQueues.set(key, [structuredClone(rec)]);
-      preservedCount += 1;
+      preservedStable.push(structuredClone(rec));
+      stableQuota.set(key, (stableQuota.get(key) ?? 0) + 1);
     }
   }
 
-  let out = nextList;
-  if (out === undefined && preservedCount > 0) out = [];
-  if (!Array.isArray(out)) return out;
-
-  for (let i = 0; i < out.length; i += 1) {
-    const item = out[i];
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+  if (nextList === undefined && preservedStable.length === 0) return undefined;
+  const incoming = Array.isArray(nextList) ? nextList : [];
+  const labEntries: unknown[] = [];
+  for (const item of incoming) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      labEntries.push(item);
+      continue;
+    }
     const rec = item as Record<string, unknown>;
     const key = keyOf(rec);
-    if (!isLabOriginatedRecord(rec)) {
-      const queue = key !== null ? stableQueues.get(key) : undefined;
-      if (queue && queue.length > 0) {
-        out[i] = structuredClone(queue.shift()!);
+    if (!isLabOriginatedRecord(rec) && key !== null) {
+      const rem = stableQuota.get(key) ?? 0;
+      if (rem > 0) {
+        stableQuota.set(key, rem - 1);
         continue;
       }
     } else if (key !== null) {
@@ -284,29 +283,38 @@ function guardLedgerCollection(
         if (matchIdx >= 0) {
           const matched = lq.splice(matchIdx, 1)[0]!;
           stripAndStamp(rec, matched.prov);
+          labEntries.push(rec);
           continue;
         }
       }
     }
     stripAndStamp(rec, prov);
+    labEntries.push(rec);
   }
 
-  const missing: Array<Record<string, unknown>> = [];
-  for (const queue of stableQueues.values()) {
-    for (const entry of queue) missing.push(structuredClone(entry));
+  if (!sortField || preservedStable.length === 0 || labEntries.length === 0) {
+    return [...preservedStable, ...labEntries];
   }
-  if (missing.length > 0) {
-    out.unshift(...missing);
-    if (sortField) {
-      out.sort((a, b) => {
-        const atA = a && typeof a === 'object' ? Date.parse(String((a as Record<string, unknown>)[sortField] ?? '')) : NaN;
-        const atB = b && typeof b === 'object' ? Date.parse(String((b as Record<string, unknown>)[sortField] ?? '')) : NaN;
-        if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA - atB;
-        return 0;
-      });
+  // Two-pointer merge: preservedStable keeps its exact original index order
+  // unconditionally (immune to lab reordering, tied timestamps, and NaN dates),
+  // while labEntries interleave only where both timestamps are finite and lab < stable.
+  const merged: unknown[] = [];
+  let si = 0;
+  let li = 0;
+  const tsOf = (v: unknown) =>
+    v && typeof v === 'object' ? Date.parse(String((v as Record<string, unknown>)[sortField] ?? '')) : NaN;
+  while (si < preservedStable.length && li < labEntries.length) {
+    const sTs = tsOf(preservedStable[si]);
+    const lTs = tsOf(labEntries[li]);
+    if (Number.isFinite(sTs) && Number.isFinite(lTs) && lTs < sTs) {
+      merged.push(labEntries[li++]!);
+    } else {
+      merged.push(preservedStable[si++]!);
     }
   }
-  return out;
+  while (si < preservedStable.length) merged.push(preservedStable[si++]!);
+  while (li < labEntries.length) merged.push(labEntries[li++]!);
+  return merged;
 }
 
 /**

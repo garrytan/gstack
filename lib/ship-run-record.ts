@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isLabSession } from './lab-provenance';
 import type { RecordError } from './approval-record';
 import { spawnSync } from './spawn-sync';
 
@@ -116,8 +117,8 @@ const gitOut = (cwd: string, args: string[]) => {
 };
 
 /** The record's path in this checkout's git dir, or '' outside a checkout. */
-export function runRecordPath(cwd: string): string {
-  const p = gitOut(cwd, ['rev-parse', '--git-path', 'gstack-ship-run']);
+export function runRecordPath(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+  const p = gitOut(cwd, ['rev-parse', '--git-path', isLabSession(env) ? 'gstack-ship-run.lab' : 'gstack-ship-run']);
   return p ? path.resolve(cwd, p) : '';
 }
 

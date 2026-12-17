@@ -65,6 +65,8 @@ import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGate
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
 import { finishPlanLine, readStore, recordFinishPlan } from '../lib/plan-record';
+import { reviewPaths, unreservedDispatches } from '../lib/ship-budget';
+import { runRecordPath } from '../lib/ship-run-record';
 import {
   cleanupFixtures,
   cleanupSeed,
@@ -1145,6 +1147,8 @@ describe.skipIf(process.platform === 'win32')('setup --lab-mode & --claude-insta
     expect(fs.existsSync(path.join(labClaudeSkills, 'gstack'))).toBe(true);
     expect(fs.existsSync(path.join(labClaudeSkills, 'review', 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(labStateRoot, 'installs.tsv'))).toBe(true);
+    // Lab mode must not advance or create .last-setup-version in the shared or isolated state root.
+    expect(fs.existsSync(path.join(labStateRoot, '.last-setup-version'))).toBe(false);
     // Root _gstack-command/SKILL.md must point to the isolated lab install root, not ~/.claude/skills/gstack.
     const rootAliasSkill = fs.readFileSync(path.join(labClaudeSkills, '_gstack-command', 'SKILL.md'), 'utf8');
     expect(rootAliasSkill).toContain(path.join(labClaudeSkills, 'gstack'));
@@ -2095,5 +2099,152 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       },
     );
     expect(fs.existsSync(corruptPath)).toBe(false);
+  });
+
+  test('Pass 6 regressions: stable order preservation, ship-budget & ship-run isolation, lab PR-body refusal, review-read filtering, and .last-setup-version guard', () => {
+    const repo = makeTmp('gstack-p6-repo-');
+    const sr = makeTmp('gstack-p6-sr-');
+    const branch = 'feat/p6-reg';
+    git(repo, ['init', '-b', branch]);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p6reg.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const z = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const treeSha = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+    const stableEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: '' };
+    const labEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-p6', GSTACK_LAB_HEAD: LAB_SHA };
+
+    // 1. guardBranchLedgerWrite never lets a lab write reverse or invert stable round order (even with tied timestamps).
+    const orderFile = path.join(sr, 'order-ledger.json');
+    const r1 = { id: 'r-clean-1', round_kind: 'full', source: 'stop', head, tree: treeSha, started_at: '2026-12-17T01:00:00Z', completed_at: '2026-12-17T01:00:00Z', status: 'clean', blocking_open: [], evidence_paths: [] };
+    const r2 = { id: 'r-block-2', round_kind: 'full', source: 'stop', head, tree: treeSha, started_at: '2026-12-17T01:00:00Z', completed_at: '2026-12-17T01:00:00Z', status: 'issues_found', blocking_open: ['app.ts::crit-1'], evidence_paths: [] };
+    fs.writeFileSync(orderFile, JSON.stringify({ v: 1, branch, slug: 'example-p6reg', updated_at: '2026-12-17T01:00:00Z', rounds: [r1, r2], stops: [] }), 'utf8');
+    // Case A: lab reverses [r2, r1] with missing.length === 0
+    const gRev = guardBranchLedgerWrite(orderFile, { v: 1, rounds: [r2, r1], stops: [] }, labEnv);
+    expect((gRev.rounds as Array<{ id: string }>).map(r => r.id)).toEqual(['r-clean-1', 'r-block-2']);
+    // Case B: lab drops r2 (missing.length > 0) while sharing timestamp with r1
+    const gDrop = guardBranchLedgerWrite(orderFile, { v: 1, rounds: [r1], stops: [] }, labEnv);
+    expect((gDrop.rounds as Array<{ id: string }>).map(r => r.id)).toEqual(['r-clean-1', 'r-block-2']);
+
+    // 2. reviewPaths & runRecordPath split marker/run files per channel; unreservedDispatches ignores lab rows on stable.
+    const stablePaths = reviewPaths(repo, stableEnv);
+    const labPaths = reviewPaths(repo, labEnv);
+    expect(stablePaths.marker.endsWith('-ship-budget.json')).toBe(true);
+    expect(labPaths.marker.endsWith('-ship-budget.lab.json')).toBe(true);
+    expect(stablePaths.marker).not.toBe(labPaths.marker);
+    expect(path.basename(runRecordPath(repo, stableEnv))).toBe('gstack-ship-run');
+    expect(path.basename(runRecordPath(repo, labEnv))).toBe('gstack-ship-run.lab');
+
+    fs.mkdirSync(path.dirname(stablePaths.reviewLog), { recursive: true });
+    fs.writeFileSync(
+      stablePaths.reviewLog,
+      JSON.stringify({ skill: 'review', via: 'ship', status: 'clean', commit: head.slice(0, 7), commit_full: head, tree: treeSha, timestamp: '2026-12-17T02:00:00Z', tool_channel: 'lab', lab_name: 'exp-p6' }) + '\n',
+      'utf8',
+    );
+    const fakeBudgetLedger = {
+      v: 1, run: 'r-1', file: path.join(sr, 'b.json'), dir: sr, record: path.join(sr, 'b.json'),
+      created_at: '2026-12-17T01:00:00Z', cap: 100, mode: 'enforce',
+      review_log: stablePaths.reviewLog, reservations: [], handoffs: [],
+    } as any;
+    expect(unreservedDispatches(fakeBudgetLedger, stableEnv)).toEqual([]);
+    expect(unreservedDispatches(fakeBudgetLedger, labEnv).length).toBe(1);
+
+    // 3. bin/gstack-review-read hides lab rows on stable by default and exposes them with --all-channels.
+    const readStable = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-review-read')], {
+      cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(readStable.status, readStable.stderr).toBe(0);
+    expect(readStable.stdout.split('\n---CONFIG---')[0]!.trim()).toBe('NO_REVIEWS');
+    const readAll = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-review-read'), '--all-channels'], {
+      cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(readAll.status, readAll.stderr).toBe(0);
+    expect(readAll.stdout).toContain('"tool_channel":"lab"');
+
+    // 4. saveFinishReviewContext splits gstack/review-finish.json vs gstack/review-finish.lab.json.
+    const prevLab = process.env.GSTACK_LAB_ACTIVE;
+    try {
+      delete process.env.GSTACK_LAB_ACTIVE;
+      saveFinishReviewContext(repo, ['--review-since', '2026-12-17T01:00:00Z']);
+      process.env.GSTACK_LAB_ACTIVE = 'exp-p6';
+      saveFinishReviewContext(repo, ['--review-since', '2026-12-17T02:00:00Z']);
+      const gitDir = git(repo, ['rev-parse', '--git-dir']);
+      const stableCtx = JSON.parse(fs.readFileSync(path.resolve(repo, gitDir, 'gstack', 'review-finish.json'), 'utf8'));
+      const labCtx = JSON.parse(fs.readFileSync(path.resolve(repo, gitDir, 'gstack', 'review-finish.lab.json'), 'utf8'));
+      expect(stableCtx.since).toBe('2026-12-17T01:00:00Z');
+      expect(stableCtx.tool_channel).toBeUndefined();
+      expect(labCtx.since).toBe('2026-12-17T02:00:00Z');
+      expect(labCtx.tool_channel).toBe('lab');
+    } finally {
+      if (prevLab === undefined) delete process.env.GSTACK_LAB_ACTIVE;
+      else process.env.GSTACK_LAB_ACTIVE = prevLab;
+    }
+
+    // 5. gstack-ship-receipt refuses shared --pr mutation under GSTACK_LAB_ACTIVE without running gh pr edit.
+    const fakeBin = makeTmp('gstack-p6-gh-');
+    const ghLog = path.join(fakeBin, 'gh.log');
+    fs.writeFileSync(
+      path.join(fakeBin, 'gh'),
+      `#!/usr/bin/env bash\necho "$*" >> ${JSON.stringify(ghLog)}\nif [ "$1" = "pr" ] && [ "$2" = "view" ]; then echo '{"body":"PR body"}'; exit 0; fi\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const rcptRefuse = spawnSync(
+      'bun',
+      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'stub', '--pr', '999', '--run', 'r-lab-1', '--passes', '1'],
+      { cwd: repo, env: { ...labEnv, PATH: fakeBin + path.delimiter + (process.env.PATH ?? '') }, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(rcptRefuse.status).not.toBe(0);
+    expect(rcptRefuse.stderr).toContain('LAB_PR_MUTATION_REFUSED');
+    expect(fs.readFileSync(ghLog, 'utf8')).not.toContain('pr edit');
+
+    // 6. bin/gstack-memorable refuses default settings.json under GSTACK_LAB_ACTIVE even without GSTACK_CLAUDE_INSTALL_ROOT.
+    const memHome = makeTmp('gstack-p6-mem-home-');
+    fs.mkdirSync(path.join(memHome, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(memHome, '.claude', 'settings.json'), '{"hooks":{}}\n', 'utf8');
+    const memLabOnly = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-memorable'), 'enable'], {
+      cwd: repo,
+      env: { ...process.env, HOME: memHome, GSTACK_STATE_ROOT: sr, GSTACK_LAB_ACTIVE: 'exp-p6', GSTACK_CLAUDE_INSTALL_ROOT: '', CLAUDE_CONFIG_DIR: '', GSTACK_SETTINGS_FILE: '' },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(memLabOnly.status).toBe(1);
+    expect(memLabOnly.stderr).toContain('GSTACK_LAB_ACTIVE');
+
+    // 7. Lab gstack-review-log --finish with a stable start token is rejected as cross-channel and leaves stable budget marker untouched.
+    const stableStart = spawnSync(
+      'bash',
+      [path.resolve(__dirname, '..', 'bin', 'gstack-review-log'), '--start', 'review'],
+      { cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(stableStart.status, stableStart.stderr).toBe(0);
+    const stableTok = stableStart.stdout.trim();
+    expect(stableTok.length).toBeGreaterThan(10);
+    const budgetLedgerFile = path.join(sr, 'stable-budget-ledger.json');
+    const initialBudget = JSON.stringify({
+      v: 1, run: 'r-stable-1', cap: 100000, mode: 'enforce',
+      reservations: [{ id: 'res-1', role: 'review', status: 'open', estimated: 1000, started_at: '2026-12-17T01:00:00Z' }],
+      handoffs: [],
+    });
+    fs.writeFileSync(budgetLedgerFile, initialBudget, 'utf8');
+    fs.writeFileSync(stablePaths.marker, JSON.stringify({ run: 'r-stable-1', ledger: budgetLedgerFile, review_log: stablePaths.reviewLog }), 'utf8');
+    const labFinishStableTok = spawnSync(
+      'bash',
+      [
+        path.resolve(__dirname, '..', 'bin', 'gstack-review-log'),
+        '--finish', stableTok,
+        JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', commit: head.slice(0, 7), commit_full: head, tree: treeSha }),
+      ],
+      { cwd: repo, env: labEnv, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(labFinishStableTok.status).toBe(0);
+    expect(labFinishStableTok.stderr).toContain('refusing cross-channel review start token');
+    // Stable budget ledger reservation must remain untouched (open, not settled by lab!).
+    expect(fs.readFileSync(budgetLedgerFile, 'utf8')).toBe(initialBudget);
+    // Stable start token file must still exist on disk (not consumed/unlinked by lab!).
+    const stableStartsDir = path.join(path.dirname(stablePaths.reviewLog), '.review-starts');
+    expect(fs.existsSync(path.join(stableStartsDir, `${stableTok}.json`))).toBe(true);
   });
 });

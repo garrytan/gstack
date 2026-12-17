@@ -603,12 +603,16 @@ function finishContextFile(root: string, env = process.env): string | null {
 }
 
 function readFinishReviewContext(root: string, env = process.env): FinishReviewContext | undefined {
-  const file = finishContextFile(root, env);
-  if (!file || !fs.existsSync(file)) return;
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (isAuthoritativeForChannel(raw, env) && typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
-  } catch { /* ignore unreadable context */ }
+  const names = isLabSession(env) ? ['gstack/review-finish.lab.json', 'gstack/review-finish.json'] : ['gstack/review-finish.json'];
+  for (const name of names) {
+    const rel = git(root, ['rev-parse', '--git-path', name]);
+    const file = rel ? path.resolve(root, rel) : null;
+    if (!file || !fs.existsSync(file)) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (isAuthoritativeForChannel(raw, env) && typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
+    } catch { /* ignore unreadable context */ }
+  }
 }
 
 export function saveFinishReviewContext(root: string, argv: readonly string[]): void {

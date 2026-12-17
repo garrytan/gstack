@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { isAuthoritativeForChannel } from '../lib/lab-provenance';
+import { isAuthoritativeForChannel, isLabSession } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isPermanentConvergenceStop, isTransientOrReversibleStop, isTransientOrReversibleStopReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -1830,6 +1830,9 @@ function resolveRestPatchTarget(repo: string | undefined, prUrl?: string): { api
 function postBody(rest: string[], pr: string | undefined, body: string, opts: { stderrHandoff?: boolean; prUrl?: string } = {}): string | null {
   const bodyFile = flag(rest, '--body');
   if (bodyFile) { fs.writeFileSync(bodyFile, body); return null; }
+  if (isLabSession(process.env)) {
+    return 'LAB_PR_MUTATION_REFUSED: refusing to mutate a shared GitHub PR body from an experimental lab session; use --body <file> locally or roll back to stable gstack before publishing';
+  }
   const repo = flag(rest, '--repo');
   if (hostPublishes()) {
     const target = repo ?? (process.env.GH_REPO?.trim() || undefined);
