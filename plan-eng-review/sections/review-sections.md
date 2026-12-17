@@ -390,6 +390,13 @@ For one fixed approved contract, coverage choices vary implementation or proof
 depth. Apply the preamble's Completeness scores or kind-note accordingly.
 Test-review scores rate existing/proposed tests, not answer status.
 
+**Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
+- **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
+- **Irreversible protection:** Prevent catastrophic data loss, privacy, or security harm before shipping — a fast patch cannot unpublish a document or recover erased history.
+- **Epistemic discipline:** Unknown reversibility is not evidence (unproven != reversible); verify rollback, backups, and external side effects before treating harm as reversible.
+- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
+- **In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility without inventing new gates or dropping required coverage.
+
 **Audit the commitments.** Build a separate **comparison grid** for the whole
 brief. Give every selectable
 behavior, approach, guarantee or bound a row. Show its concrete current value,

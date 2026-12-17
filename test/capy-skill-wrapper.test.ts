@@ -736,7 +736,7 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     return [...new Set(problems)];
   }
 
-  test('it fits the 4,400-byte budget, and every citation, heading and skill it names resolves', () => {
+  test('it fits the 6,050-byte budget, and every citation, heading and skill it names resolves', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
     // 3,300 since #3634; raised to 3,450 (the page's new size, rounded up to the next 25 bytes) for point 12's
     // R68 clause (Garry, 2026-11-03: crew threads ask their Captain for new threads). Raise it only by what a rule needs.
@@ -765,9 +765,40 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
     // 7,625 for point 22's clear writing, fewer moving parts, and deterministic code checks rule (ETHOS.md Principle 10).
     // 8,125 for point 13's task-class routing defaults (routine Neon xhigh, bounded Codex-host Astra high with host-gap fallback, and complementary parallel implementer/breaker split on hard problems).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8125);
+    // 6,050 after tightening factory.md prose while keeping all 22 numbered rules, exact-head protections, non-builder visual-gate qualification, weekly share stop + hotfix exception, and inline READY/flake/measurement triggers with zero extra required reads (measured 6,038 B).
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6050);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
+  });
+
+  test('concise factory.md keeps READY, daily flake, visual-gate, measurement/eval, and exact-head protections inline with negative controls', () => {
+    const text = fs.readFileSync(FACTORY, 'utf8');
+    const checks: Array<{ id: string; re: RegExp }> = [
+      { id: 'exact-head-sha', re: /exact commit\/tree\/head SHAs/i },
+      { id: 'ready-handoff-quote-verify', re: /send `READY` quoting verify, and stop/i },
+      { id: 'ready-report-headers', re: /Failed or skipped:.*Unverified:.*Also changed:/s },
+      { id: 'ready-word-cap', re: /<250`?\s*words/i },
+      { id: 'flake-single-rerun-no-loosen', re: /Single rerun only[\s\S]*never loosen a test/i },
+      { id: 'flake-ledger-daily-pass', re: /flake ledger[\s\S]*daily fix ownership[\s\S]*The daily flaky pass/i },
+      { id: 'visual-gate-platforms', re: /gstack-first-use visual-gate[\s\S]*Appllama[\s\S]*>=2 distinct non-builder visual judge families[\s\S]*gemini-4-carbon[\s\S]*gpt-6\.3-astra[\s\S]*for Anthropic UI[\s\S]*non-builder families for Google\/OpenAI UI[\s\S]*zero open P0\/P1/i },
+      { id: 'weekly-share-stop', re: /at weekly share limit finish open PRs and start no new threads \(hotfix exception\)[\s\S]*Captains audit top spenders and stalls daily/i },
+      { id: 'measurement-live-check', re: /Smoke\/hand-check live inputs, counts, and denominators[\s\S]*actual outputs, not just green exit codes[\s\S]*Separate measured actuals from projections/i },
+      { id: 'eval-sanity-controls', re: /Preregister bars, cap, and stop rule[\s\S]*cheap deterministic proof first[\s\S]*no-skill, placebo, and clean-decoy controls/i },
+      { id: 'blocking-floor', re: /would fail a test, break production, or lose data or secrets/i },
+      { id: 'urgency-never-waives-gates', re: /urgency never waives gates[\s\S]*never merge unapproved/i },
+    ];
+    const missing = (doc: string) => checks.filter(c => !c.re.test(doc)).map(c => c.id);
+    expect(missing(text)).toEqual([]);
+    // Zero private org/internal path leaks or hidden mandatory reads in public factory.md.
+    expect(text).not.toMatch(/org-gstack-gbrain|software-factory\/|rules-reference\.md|\bBT-\d+/i);
+    // Negative controls: dropping any single critical trigger fails the check.
+    expect(missing(text.replace(/gstack-first-use visual-gate/g, 'manual-check'))).toContain('visual-gate-platforms');
+    expect(missing(text.replace(/never loosen a test/g, 'adjust test'))).toContain('flake-single-rerun-no-loosen');
+    expect(missing(text.replace(/Failed or skipped:/g, 'Summary:'))).toContain('ready-report-headers');
+    expect(missing(text.replace(/Separate measured actuals from projections/g, 'Share estimates'))).toContain('measurement-live-check');
+    expect(missing(text.replace(/exact commit\/tree\/head SHAs/g, 'branch name'))).toContain('exact-head-sha');
+    expect(missing(text.replace(/start no new threads \(hotfix exception\)/g, 'keep going'))).toContain('weekly-share-stop');
+    expect(missing(text.replace(/for Anthropic UI/g, ''))).toContain('visual-gate-platforms');
   });
 
   test('negative controls: a missing file, a missing heading and an unknown skill are each caught', () => {

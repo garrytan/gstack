@@ -15,6 +15,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
@@ -24,9 +25,11 @@ export const REVIEW_START_HOLD_MS = 120 * 60_000;
 const PREFLIGHT_AFTER_START_MS = 5 * 60_000;
 
 const ENDED = new Set(['finished', 'abandoned']);
-const recordEnded = (checkout: unknown, ours: (r: RunRecord) => boolean) => {
+const channelEnv = (forLab: boolean): NodeJS.ProcessEnv =>
+  forLab ? { ...process.env, GSTACK_LAB_ACTIVE: 'lab' } : { ...process.env, GSTACK_LAB_ACTIVE: '' };
+const recordEnded = (checkout: unknown, ours: (r: RunRecord) => boolean, forLab = false) => {
   if (typeof checkout !== 'string' || !checkout) return false;
-  const read = readRunRecord(checkout);
+  const read = readRunRecord(checkout, undefined, channelEnv(forLab));
   return read.kind === 'record' && ENDED.has(read.record.state) && ours(read.record);
 };
 const fresh = (file: string, within: number, now: number) => { try { return now - fs.statSync(file).mtimeMs < within; } catch { return false; } };
@@ -38,9 +41,10 @@ type Ledgers = Array<{ file: string; l: Record<string, any> }>;
 const shipLedgers = (stateRoot: string): Ledgers => dirs(path.join(stateRoot, 'ship-runs')).map(d => ({ file: path.join(d, 'budget.json'), l: json(path.join(d, 'budget.json')) }))
   .filter((x): x is Ledgers[number] => x.l?.kind === 'gstack-ship-budget');
 const created = (l: Record<string, any>) => Date.parse(String(l.created_at));
-/** Whether a run record is this ledger's: the ledger is the one newest ledger for its checkout created at or before the record opened. */
+/** Whether a run record is this ledger's: the ledger is the one newest same-channel ledger for its checkout created at or before the record opened. */
 const owns = (ledgers: Ledgers, l: Record<string, any>) => (r: RunRecord) => {
-  const before = ledgers.filter(x => x.l.checkout === l.checkout && created(x.l) <= Date.parse(r.started_at)).map(x => created(x.l));
+  const isLab = isLabOriginatedRecord(l);
+  const before = ledgers.filter(x => isLabOriginatedRecord(x.l) === isLab && x.l.checkout === l.checkout && created(x.l) <= Date.parse(r.started_at)).map(x => created(x.l));
   const newest = Math.max(...before);
   return created(l) === newest && before.filter(t => t === newest).length === 1;
 };
@@ -57,7 +61,8 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
   const began = Date.parse(preflightAt);
   const otherSession = (o: RunOwner | undefined) => !!o && !!owner && !o.shared && !owner.shared
     && (o.machine !== owner.machine || o.boot !== owner.boot || o.pid !== owner.pid || o.start !== owner.start);
-  const candidates = shipLedgers(resolveStateRoot(env)).filter(({ l }) => l.checkout === checkout && l.role !== 'child' && !l.closed_at && !l.superseded_by && !l.ship_run
+  const inLab = isLabSession(env);
+  const candidates = shipLedgers(resolveStateRoot(env)).filter(({ l }) => isLabOriginatedRecord(l) === inLab && l.checkout === checkout && l.role !== 'child' && !l.closed_at && !l.superseded_by && !l.ship_run
     && created(l) <= began && began - created(l) <= PREFLIGHT_AFTER_START_MS && !otherSession(l.owner));
   const newest = Math.max(...candidates.map(x => created(x.l)));
   const mine = candidates.filter(x => created(x.l) === newest);
@@ -71,36 +76,42 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
  * ledger belongs to another run (a later run that wrote no ledger of its own, such as an unmetered start, sits behind it), so its late
  * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
-export function endClosedRun(checkout: string, stateRoot: string): string | null {
-  const read = readRunRecord(checkout);
+export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const inLab = isLabSession(env);
+  const read = readRunRecord(checkout, undefined, env);
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
   const run = read.record.run;
-  const mine = shipLedgers(stateRoot).find(x => x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
+  const mine = shipLedgers(stateRoot).find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
   if (!mine) return null;
-  const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' });
+  const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
   return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(mine.file))} closed at ${mine.l.closed_at})` : null;
 }
 
 /** The first run that still holds upgrades, as "<kind> run <id> (<file>)", or undefined; ended lists what no longer holds and why. */
-export function liveRun(stateRoot: string, now = Date.now()): { live?: string; ended: string[] } {
+export function liveRun(stateRoot: string, now = Date.now(), env: NodeJS.ProcessEnv = process.env): { live?: string; ended: string[] } {
+  const inLab = isLabSession(env);
   let live: string | undefined;
   const ended: string[] = [];
   const ledgers = shipLedgers(stateRoot);
   for (const { file, l } of ledgers) {
     if (!fresh(file, LEDGER_HOLD_MS, now)) continue;
     if (!l || l.closed_at || l.superseded_by) continue;
+    const isLab = isLabOriginatedRecord(l);
+    if (!inLab && isLab) continue;
     const id = path.basename(path.dirname(file));
     if (ownerGone(l.owner)) { ended.push(`/ship run ${id}: its owner process ${l.owner.pid} is gone`); continue; }
-    if (recordEnded(l.checkout, owns(ledgers, l))) { ended.push(`/ship run ${id}: the run record in ${l.checkout} has ended`); continue; }
+    if (recordEnded(l.checkout, owns(ledgers, l), isLab)) { ended.push(`/ship run ${id}: the run record in ${l.checkout} has ended`); continue; }
     live ??= `/ship run ${id} (${file})`;
   }
   for (const project of dirs(path.join(stateRoot, 'projects'))) {
     for (const file of files(path.join(project, '.review-starts'), '.json')) {
       if (!fresh(file, REVIEW_START_HOLD_MS, now)) continue;
       const s = json(file);
+      const isLab = s ? isLabOriginatedRecord(s) : false;
+      if (!inLab && isLab) continue;
       const id = path.basename(file, '.json');
       if (ownerGone(s?.owner)) { ended.push(`review run ${id}: its owner process ${s!.owner.pid} is gone`); continue; }
-      if (s?.fix_check && recordEnded(s.repo, r => r.run === s.fix_check.run)) { ended.push(`review run ${id}: the /ship run record in ${s.repo} has ended`); continue; }
+      if (s?.fix_check && recordEnded(s.repo, r => r.run === s.fix_check.run, isLab)) { ended.push(`review run ${id}: the /ship run record in ${s.repo} has ended`); continue; }
       live ??= `review run ${id} (${file})`;
     }
   }

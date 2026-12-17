@@ -27,7 +27,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/captain/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/captain/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/captain/sections/preamble.md`
 
@@ -407,9 +407,10 @@ than `WAVE_TRIGGER` (6) PRs are READY, run `gstack-ship-queue wave plan` for are
 of 3 to 6, each with an integrator who runs `wave build`, /gstack-ship once and READY on the wave
 PR: one slot, one version. Constituent heads freeze, `--drop` sends a changed one back to
 its owner, and `wave settle` closes the rest after the merge (docs/ship-policy.md#wave-prs).
-Credit every contributor (`Contributed by @handle`, `Co-authored-by`), and never merge a
-contributor's PR directly from its fork unless it changes only docs people read and a text
-read checked every link, command and install step.
+Treat every outside PR — including docs-only and typo PRs — as untrusted text reference only:
+never fetch, check out, or merge a contributor's fork branch directly. Rebuild accepted changes
+independently on `origin/main` with contributor credit (`@handle` in the PR body and changelog),
+and route any direct-merge exception to an authorized human maintainer.
 
 ## Running without Capy (local worktrees)
 

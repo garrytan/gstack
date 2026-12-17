@@ -197,7 +197,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on a `full` round 2 only; at 2/2 `PR_ROUND_CAP` stops dispatch — `READ_ONLY:` is a label, never a 3rd pass)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` is label only)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
@@ -210,7 +210,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('returns stay at or under 32 KB, a fix is one gated program, and unattended push defers the pre-push offer', () => {
     const f = flat(doc);
     for (const s of ['Returns: ≤32 KB per program; split longer reads at headings, each byte once, before first use',
-      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on a `full` round 2 only; at 2/2 `PR_ROUND_CAP` stops dispatch',
+      'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`',
       'Unattended, push defers the pre-push offer; else its STOP runs Step 17\'s guard block', 'plus a keep-alive per 200 s waited']) expect(f).toContain(s);
     expect(flat(doc.slice(doc.indexOf('**Budget: start and close only.**')))).toContain('No note per program');
   });

@@ -9,6 +9,7 @@
  * effect that depends on it.
  */
 import { spawnSync } from '../../lib/spawn-sync';
+import { isLabSession } from '../../lib/lab-provenance';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -175,15 +176,63 @@ export const landPath = (repoKey: string, pr: string, pin: string) => path.join(
 
 /** Hosts that serve GitHub repositories at /<owner>/<repo> (git.capy.ai is Capy's GitHub proxy, set through url.insteadOf). */
 const GITHUB_HOSTS = ['github.com', 'www.github.com', 'ssh.github.com', 'git.capy.ai'];
+const GITHUB_NETWORK_SCHEMES = new Set(['https', 'http', 'ssh', 'git', 'git+ssh', 'ssh+git']);
+const HAS_SPACE_OR_CTRL = /[\s\x00-\x1f\x7f]/;
+const GITHUB_SEG_RE = /^[A-Za-z0-9_.-]+$/;
 
 /** Before 1.91.187.0 the key hashed origin's URL with only .git, git@github.com: and trailing slashes normalized. */
 const legacyNorm = (url: string) => url.replace(/\.git$/, '').replace(/^git@github\.com:/, 'https://github.com/').replace(/\/+$/, '');
 
-/** A remote URL as https://github.com/<owner>/<repo> when it names a GitHub repository in any form (scp, ssh, http(s), credentials, proxy host); otherwise the legacy form. */
+function parseGithubOwnerRepo(rawPath: string): readonly [string, string] | null {
+  if (!rawPath || /[?#\\]/.test(rawPath) || HAS_SPACE_OR_CTRL.test(rawPath)) return null;
+  const segs = rawPath.replace(/\/+$/, '').split('/');
+  if (segs.length !== 2) return null;
+  const owner = segs[0]!;
+  const repo = segs[1]!.replace(/\.git$/i, '');
+  if (!owner || !repo || owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  if (!GITHUB_SEG_RE.test(owner) || !GITHUB_SEG_RE.test(repo)) return null;
+  return [owner.toLowerCase(), repo.toLowerCase()];
+}
+
+/** A remote URL as https://github.com/<owner>/<repo> when it names a GitHub repository in any form (scp, ssh, http(s), credentials, proxy host); otherwise credential-stripped legacy form. */
 export function normalizeRemoteUrl(url: string): string {
-  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/*$/i.exec(url.trim());
-  if (m && GITHUB_HOSTS.includes(m[1]!.toLowerCase())) return `https://github.com/${m[2]!.toLowerCase()}/${m[3]!.toLowerCase()}`;
-  return legacyNorm(url.trim().replace(/^([a-z+]+:\/\/)[^@/]+@/i, '$1'));
+  const raw = url.trim();
+  const schemeIdx = raw.indexOf('://');
+  if (schemeIdx > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(raw.slice(0, schemeIdx))) {
+    const scheme = raw.slice(0, schemeIdx).toLowerCase();
+    const rest = raw.slice(schemeIdx + 3);
+    if (!HAS_SPACE_OR_CTRL.test(raw) && GITHUB_NETWORK_SCHEMES.has(scheme)) {
+      const slashIdx = rest.indexOf('/');
+      const auth = slashIdx > 0 ? rest.slice(0, slashIdx) : '';
+      if (auth && !/[?#\\]/.test(auth)) {
+        const hostPort = auth.slice(auth.lastIndexOf('@') + 1);
+        const hp = /^([^:]+)(?::([1-9]\d{0,4}))?$/.exec(hostPort);
+        const port = hp?.[2] ? Number(hp[2]) : null;
+        if (hp && (port === null || port <= 65535) && GITHUB_HOSTS.includes(hp[1]!.toLowerCase())) {
+          const parsed = parseGithubOwnerRepo(rest.slice(slashIdx + 1));
+          if (parsed) return `https://github.com/${parsed[0]}/${parsed[1]}`;
+        }
+      }
+    }
+    const stripped = scheme !== 'file'
+      ? raw.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#\\\s\x00-\x1f\x7f]*@/, '$1')
+      : raw;
+    return stripped.replace(/([^/])\.git$/, '$1').replace(/\/+$/, '');
+  }
+  const colonIdx = raw.indexOf(':');
+  if (!HAS_SPACE_OR_CTRL.test(raw) && colonIdx > 0) {
+    const auth = raw.slice(0, colonIdx);
+    if (!/[/\\?#]/.test(auth)) {
+      const host = auth.slice(auth.lastIndexOf('@') + 1).toLowerCase();
+      if (GITHUB_HOSTS.includes(host)) {
+        const afterColon = raw.slice(colonIdx + 1);
+        const scpPath = afterColon.startsWith('/') ? afterColon.slice(1) : afterColon;
+        const parsed = parseGithubOwnerRepo(scpPath);
+        if (parsed) return `https://github.com/${parsed[0]}/${parsed[1]}`;
+      }
+    }
+  }
+  return raw.replace(/([^/])\.git$/, '$1').replace(/\/+$/, '');
 }
 
 /**
@@ -276,9 +325,27 @@ export function noteName(r: AnyRecord): string {
 const NOTES_IDENTITY = { GIT_AUTHOR_NAME: 'gstack-ship-queue', GIT_AUTHOR_EMAIL: 'ship-queue@gstack.local', GIT_COMMITTER_NAME: 'gstack-ship-queue', GIT_COMMITTER_EMAIL: 'ship-queue@gstack.local' };
 const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
-function isPartialRemote(repoRoot: string, remote: string): boolean {
-  return Boolean(git(repoRoot, ['config', '--get', `remote.${remote}.partialclonefilter`]).out.trim())
-    || git(repoRoot, ['config', '--bool', '--get', `remote.${remote}.promisor`]).out.trim() === 'true';
+export function isPartialRemote(repoRoot: string, remote: string): boolean {
+  const escaped = remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cfg = git(repoRoot, ['config', '--get-regexp', '-z', `^remote\\.${escaped}\\.(partialclonefilter|promisor)$`]);
+  if (!cfg.ok || !cfg.out) return false;
+  let lastFilter = '';
+  let lastPromisor: string | undefined;
+  for (const rec of cfg.out.split('\0')) {
+    if (!rec) continue;
+    const nl = rec.indexOf('\n');
+    const key = (nl < 0 ? rec : rec.slice(0, nl)).toLowerCase();
+    const hasVal = nl >= 0;
+    const val = hasVal ? rec.slice(nl + 1).trim() : '';
+    if (key.endsWith('.partialclonefilter')) lastFilter = val;
+    else if (key.endsWith('.promisor')) lastPromisor = hasVal ? val : 'true';
+  }
+  if (lastFilter) return true;
+  if (lastPromisor === undefined) return false;
+  if (/^(?:true|yes|on)$/i.test(lastPromisor)) return true;
+  if (/^(?:false|no|off|)$/i.test(lastPromisor)) return false;
+  const num = Number(lastPromisor);
+  return Number.isFinite(num) && num !== 0;
 }
 const partialFetchArgs = (repoRoot: string, remote: string): string[] => (isPartialRemote(repoRoot, remote) ? ['--no-filter'] : []);
 
@@ -339,6 +406,7 @@ function remoteHoldsNotes(repoRoot: string, remote: string): { ok: boolean; deta
  * next write to carry, and says so.
  */
 export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: boolean; remote?: string } = {}): { pushed: boolean; detail: string } {
+  if (isLabSession(process.env)) return { pushed: false, detail: 'LAB_PR_MUTATION_REFUSED: refusing to write or push shared merge-queue train records from an experimental lab session' };
   for (const r of records) writeJsonAtomic(recordPath(r), r);
   if (!records.every(r => addNote(repoRoot, r))) return { pushed: false, detail: 'could not write the notes locally' };
   if (opts.push === false) return { pushed: false, detail: 'notes written locally (not pushed)' };

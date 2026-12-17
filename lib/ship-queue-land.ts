@@ -12,6 +12,7 @@
  */
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
+import { isLabSession } from './lab-provenance';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { mergeChangelogs, parseChangelog } from './changelog-check';
@@ -270,6 +271,9 @@ export function census(ctx: QueueContext): StepOutput {
  * its land takes over #n's drift lock and releases it.
  */
 function repair(ctx: QueueContext, policy: ShipPolicy, j: LandJournal | null, file: string, run: string): StepOutput {
+  if (isLabSession(process.env)) {
+    return fail([], { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing merge-queue repair push/PR creation from an experimental lab session; roll back to stable gstack first' }, run);
+  }
   const root = ctx.repoRoot;
   if (!j || j.phase !== 'drift' || !j.drift_main || !j.base_sha) return fail([], { code: 'QUEUE_NOT_READY', message: `#${j?.pr ?? '?'} has no drift record; --repair runs only after QUEUE_LAND_DRIFT` }, run);
   const lines = [`REPAIR: #${j.pr} landed on ${j.drift_main.slice(0, 12)} beside a merge outside land`];
@@ -321,6 +325,9 @@ function repair(ctx: QueueContext, policy: ShipPolicy, j: LandJournal | null, fi
 
 /** `gstack-ship-queue land --pr <n>`: one resumable pass of the merge step. */
 export function land(ctx: QueueContext, o: LandOptions): StepOutput {
+  if ((!o.dryRun || o.repair) && isLabSession(process.env)) {
+    return fail([], { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue land from an experimental lab session; roll back to stable gstack before merging' }, landJournalRel(o.pr));
+  }
   const root = ctx.repoRoot;
   const run = landJournalRel(o.pr);
   const file = path.join(root, run);

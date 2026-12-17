@@ -115,6 +115,86 @@ EOF
   exit 1
 fi
 
+_sh_lab_dir="$(dirname "$0")"
+_lab_early_active=0
+if [ -r "$_sh_lab_dir/gstack-lab-env.sh" ]; then
+  . "$_sh_lab_dir/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+if [ "$_lab_early_active" -eq 1 ]; then
+  case "$ACTION" in
+    list-sources|list-items|diff-event|trust-status|-h|--help) ;;
+    *)
+      _sh_canon() {
+        local raw="$1" dir base prefix="" rel="" full="" _seg _rest _hops=0 _target
+        while [ "$raw" != "/" ] && [ "${raw%/}" != "$raw" ]; do raw="${raw%/}"; done
+        case "$raw" in /*) full="$raw" ;; *) full="$(pwd -P)/$raw" ;; esac
+        while [ "$_hops" -lt 40 ]; do
+          local _norm=""
+          _rest="${full#/}"
+          while [ -n "$_rest" ]; do
+            case "$_rest" in */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;; *) _seg="$_rest"; _rest="" ;; esac
+            case "$_seg" in ""|".") ;; "..") _norm="${_norm%/*}" ;; *) _norm="$_norm/$_seg" ;; esac
+          done
+          [ -n "$_norm" ] || _norm="/"
+          dir="$_norm"
+          rel=""
+          while [ ! -e "$dir" ] && [ ! -L "$dir" ] && [ "$dir" != "/" ] && [ "$dir" != "." ]; do
+            base="$(basename -- "$dir")"
+            rel="$base${rel:+/$rel}"
+            dir="$(dirname -- "$dir")"
+          done
+          if [ -L "$dir" ]; then
+            _target="$(readlink "$dir" 2>/dev/null || true)"
+            [ -n "$_target" ] || return 1
+            case "$_target" in
+              /*) full="${_target%/}${rel:+/$rel}" ;;
+              *) full="$(dirname -- "$dir")/${_target%/}${rel:+/$rel}" ;;
+            esac
+            _hops=$((_hops + 1))
+            continue
+          fi
+          if [ -d "$dir" ]; then prefix="$(cd -P -- "$dir" 2>/dev/null && pwd -P || printf '%s' "$dir")"
+          elif [ -e "$dir" ]; then
+            local _pd _pb
+            _pd="$(cd -P -- "$(dirname -- "$dir")" 2>/dev/null && pwd -P || dirname -- "$dir")"
+            _pb="$(basename -- "$dir")"
+            prefix="${_pd%/}/$_pb"
+          else prefix="$dir"; fi
+          [ -n "$rel" ] && printf '%s\n' "${prefix%/}/$rel" || printf '%s\n' "$prefix"
+          return 0
+        done
+        return 1
+      }
+      _sh_overlap() {
+        local a b
+        a="$(_sh_canon "$1")" || return 0
+        b="$(_sh_canon "$2")" || return 0
+        [ -n "$a" ] && [ -n "$b" ] || return 0
+        if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
+        case "$a" in "$b"/*) return 0 ;; esac
+        case "$b" in "$a"/*) return 0 ;; esac
+        return 1
+      }
+      if _sh_overlap "$SETTINGS_FILE" "$HOME/.claude" || _sh_overlap "$SETTINGS_FILE" "$HOME/.codex"; then
+        echo "gstack-settings-hook: LAB_SETTINGS_REFUSED: refusing to modify shared host config ($SETTINGS_FILE) while GSTACK_LAB_ACTIVE is set" >&2
+        exit 3
+      fi
+      ;;
+  esac
+fi
+
 if ! command -v bun >/dev/null 2>&1; then
   echo "Error: bun is required but not installed." >&2
   exit 1
@@ -362,9 +442,16 @@ function gsCodexTrimSlots(groups) {
   while (groups.length > 0 && groups[groups.length - 1] && groups[groups.length - 1].gsSlot === true) groups.pop();
   return groups;
 }
-function gsHadBashPrefix(c) { return String(c == null ? "" : c).trim().indexOf("bash ") === 0; }
+var GS_UNSET_BASH_ENV = "env -u BASH_ENV ";
+function gsHadUnsetBashEnv(c) { return String(c == null ? "" : c).trim().indexOf(GS_UNSET_BASH_ENV) === 0; }
+function gsHadBashPrefix(c) {
+  var s = String(c == null ? "" : c).trim();
+  if (s.indexOf(GS_UNSET_BASH_ENV) === 0) s = s.slice(GS_UNSET_BASH_ENV.length).trim();
+  return s.indexOf("bash ") === 0;
+}
 function gsStripWrap(c) {
   var s = String(c == null ? "" : c).trim();
+  if (s.indexOf(GS_UNSET_BASH_ENV) === 0) s = s.slice(GS_UNSET_BASH_ENV.length).trim();
   if (s.indexOf("bash ") === 0) s = s.slice(5).trim();
   if (s.length >= 2 && s.charAt(0) === "\"" && s.charAt(s.length - 1) === "\"") {
     // Unescape the gsQuoteCmd form so a re-pointed escaped command is still
@@ -462,18 +549,21 @@ function gsIsAlive(cmd) {
     return !(code === "ENOENT" || code === "ENOTDIR");
   }
 }
-function gsQuoteCmd(target, hadBash) {
+function gsQuoteCmd(target, hadBash, hadUnsetBashEnv) {
   // Shell-metacharacter hardening: Claude Code and Codex both run the command
   // string through a shell, so any path character outside the plain set
   // (letters, digits, non-ASCII, and _ @ % + = : , . / -) is wrapped in double
   // quotes, with $, backtick (x60 -- written as an escape so the prelude itself
   // stays backtick-free), quote and backslash escaped. A bare ( or & is a
   // syntax error, exit 2, which Codex reads as a block on every event.
+  // When env -u BASH_ENV precedes a path containing =, POSIX env would treat
+  // the path as NAME=VALUE and print the environment unless bash sits between.
+  var useBash = !!hadBash || (!!hadUnsetBashEnv && target.indexOf("=") !== -1);
   var needsQuote = /[^A-Za-z0-9_@%+=:,.\/\x2d\u0080-\uffff]/.test(target);
   var quoted = needsQuote
     ? "\"" + target.replace(/[\\"$\x60]/g, function (ch) { return "\\" + ch; }) + "\""
     : target;
-  return (hadBash ? "bash " : "") + quoted;
+  return (hadUnsetBashEnv ? GS_UNSET_BASH_ENV : "") + (useBash ? "bash " : "") + quoted;
 }
 function gsRotateBackups(settingsPath, keep) {
   // Backup files are change-gated but unbounded across months of setups --
@@ -568,6 +658,17 @@ export GSTACK_SETTINGS_INPUT
 SETTINGS_FILE=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$_HOOK_JS_PRELUDE"'gsMain(function () {
   process.stdout.write(gsResolveSettingsPath(process.env.GSTACK_SETTINGS_INPUT));
 });') || exit $?
+if [ "$_lab_early_active" -eq 1 ]; then
+  case "$ACTION" in
+    list-sources|list-items|diff-event|trust-status|-h|--help) ;;
+    *)
+      if _sh_overlap "$SETTINGS_FILE" "$HOME/.claude" || _sh_overlap "$SETTINGS_FILE" "$HOME/.codex"; then
+        echo "gstack-settings-hook: LAB_SETTINGS_REFUSED: refusing to modify shared host config ($SETTINGS_FILE) while GSTACK_LAB_ACTIVE is set" >&2
+        exit 3
+      fi
+      ;;
+  esac
+fi
 
 # ─── Mutation lock ────────────────────────────────────────────────────
 # Accepted tradeoffs (adversarial-reviewed): (1) the lock serializes gstack
@@ -799,7 +900,7 @@ case "$ACTION" in
       // through the same round-trip the healer uses so metachar paths are
       // registered in the escaped-quoted form from the start (a caller-side
       // quoting step would drift per call site).
-      const cmdNorm = gsQuoteCmd(gsStripWrap(cmd), gsHadBashPrefix(cmd));
+      const cmdNorm = gsQuoteCmd(gsStripWrap(cmd), gsHadBashPrefix(cmd), gsHadUnsetBashEnv(cmd));
       const hookEntry = { type: "command", command: cmdNorm };
       if (GS_CODEX && commandWindows) {
         if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(commandWindows)) {
@@ -1099,7 +1200,7 @@ case "$ACTION" in
               if (row && root && !(ptOptout && PT_SOURCES[row.source])) {
                 const target = root + "/" + row.relpath;
                 if (gsIsAlive(target)) {
-                  const newCmd = gsQuoteCmd(target, gsHadBashPrefix(cmdRaw));
+                  const newCmd = gsQuoteCmd(target, gsHadBashPrefix(cmdRaw), gsHadUnsetBashEnv(cmdRaw));
                   if (h.command !== newCmd) {
                     if (GS_CODEX && (h.commandWindows !== undefined || h.command_windows !== undefined)) {
                       if (gsIsAlive(cmdRaw)) {

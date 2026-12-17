@@ -24,12 +24,12 @@ const COPIED = [
   'bin/gstack-launch-probe.sh',
   'bin/gstack-doctor-check.sh', 'bin/gstack-doctor-components.sh', 'bin/gstack-runtime-pins.ts', 'lib/runtime-pins.ts',
   'bin/gstack-repo-trap-scan.ts', 'lib/repo-trap-scan.ts', 'lib/repo-trap/types.ts', 'lib/repo-trap/jsonc.ts', 'lib/repo-trap/ini-toml.ts', 'lib/repo-trap/unicode.ts', 'lib/repo-trap/git-ide.ts', 'lib/repo-trap/devcontainer-agent.ts', 'lib/repo-trap/compose.ts',
-  'bin/gstack-windows-bash.ts', 'lib/script-invocation.ts', 'lib/spawn-sync.ts', 'lib/bun-isolation.ts', 'lib/result-codes.ts', 'lib/result-codes-release.ts', 'lib/result-codes-capy.ts', 'lib/result-codes-budget.ts', 'lib/result-codes-eval.ts', 'lib/result-codes-plan.ts', 'lib/result-codes-autoplan.ts', 'lib/result-codes-browse.ts', 'lib/result-codes-clean.ts', 'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts', 'lib/result-codes-port.ts', // the windows bash row
+  'bin/gstack-windows-bash.ts', 'lib/script-invocation.ts', 'lib/spawn-sync.ts', 'lib/bun-isolation.ts', 'lib/result-codes.ts', 'lib/result-codes-release.ts', 'lib/result-codes-capy.ts', 'lib/result-codes-budget.ts', 'lib/result-codes-eval.ts', 'lib/result-codes-plan.ts', 'lib/result-codes-autoplan.ts', 'lib/result-codes-browse.ts', 'lib/result-codes-clean.ts', 'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts', 'lib/result-codes-port.ts', 'lib/result-codes-complexity-killer.ts', // the windows bash row
 ];
 const bases: string[] = [];
 /** Registers the per-test fixture cleanup; each test file calls it at top level (a hook in this module would bind to the first importing file only). */
 export function useDoctorCleanup() {
-  afterEach(() => { for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true }); });
+  afterEach(() => { for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 }
 
 export const write = (file: string, text: string, mode = 0o644) => {

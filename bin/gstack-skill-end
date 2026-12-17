@@ -79,28 +79,47 @@ case "$TEL_START" in ''|*[!0-9]*) ;; *) _TEL_DUR=$(( _TEL_END - TEL_START )) ;; 
 # Release the workflow lease run gstack-skill-start opened (SESSION_ID starts
 # with its harness pid), so a finished run stops blocking gstack-upgrade (GST-1205).
 [ -n "$SESSION_ID" ] && "$_BIN/gstack-lease" release --pid "${SESSION_ID%%-*}" --run "$SESSION_ID" >/dev/null 2>&1 || true
-_SHIP_RUN=$(git rev-parse --git-path gstack-ship-run 2>/dev/null || true)
+_SE_LAB_ACTIVE=0
+_SHIP_RUN_NAME="gstack-ship-run"
+[ -r "$_BIN/gstack-lab-env.sh" ] && . "$_BIN/gstack-lab-env.sh" 2>/dev/null || true
+if command -v gstack_lab_active >/dev/null 2>&1; then
+  gstack_lab_active && _SE_LAB_ACTIVE=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _SE_LAB_ACTIVE=1 ;; esac
+  if [ "$_SE_LAB_ACTIVE" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    _SE_LAB_ACTIVE=1
+  else
+    _SE_LAB_TRIM="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_SE_LAB_TRIM# }" != "$_SE_LAB_TRIM" ]; do _SE_LAB_TRIM="${_SE_LAB_TRIM# }"; done
+    while [ "${_SE_LAB_TRIM% }" != "$_SE_LAB_TRIM" ]; do _SE_LAB_TRIM="${_SE_LAB_TRIM% }"; done
+    case "$(printf '%s' "$_SE_LAB_TRIM" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _SE_LAB_ACTIVE=1 ;; esac
+  fi
+fi
+[ "$_SE_LAB_ACTIVE" -eq 1 ] && _SHIP_RUN_NAME="gstack-ship-run.lab"
+_SHIP_RUN=$(git rev-parse --git-path "$_SHIP_RUN_NAME" 2>/dev/null || true)
 [ -n "$SESSION_ID" ] && [ -n "$_SHIP_RUN" ] && [ -f "$_SHIP_RUN" ] && "$_BIN/gstack-ship-run" skill-end --run "$SESSION_ID" >/dev/null 2>&1 || true
 
 # Record completion before the final drain, including its durable enqueue.
 # The normal sync gates still decide publication: full may sync timelines,
-# artifacts-only retains them locally, and unattended never enqueues or drains.
-"$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"completed","branch":"'"$(_b=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-'); echo "${_b:-unknown}")"'","outcome":"'"$OUTCOME"'","duration_s":"'"$_TEL_DUR"'","session":"'"$SESSION_ID"'"}' 2>/dev/null || true
+# artifacts-only retains them locally, and unattended/lab never enqueues or drains.
+if [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
+  "$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"completed","branch":"'"$(_b=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-'); echo "${_b:-unknown}")"'","outcome":"'"$OUTCOME"'","duration_s":"'"$_TEL_DUR"'","session":"'"$SESSION_ID"'"}' 2>/dev/null || true
+fi
 
 # Skill-end artifacts sync (drain + push; formerly its own inline fence).
-if [ "$_SESSION_KIND" != "unattended" ]; then
+if [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
   "$_BIN/gstack-brain-sync" --discover-new 2>/dev/null || true
   "$_BIN/gstack-brain-sync" --once 2>/dev/null || true
 fi
 
 # Local analytics (gated on telemetry setting; an opted-in Capy session sends
 # its one telemetry row below and still records no usage of its own).
-if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ]; then
+if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
   echo '{"skill":"'"$SKILL_NAME"'","duration_s":"'"$_TEL_DUR"'","outcome":"'"$OUTCOME"'","browse":"'"$USED_BROWSE"'","session":"'"$SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
 
 # Remote telemetry (opt-in, requires binary).
-if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
+if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   # Which agent ran this: GSTACK_ACTIVE_HOST names an env-var host; otherwise
   # Claude Code sets CLAUDECODE and Codex sets CODEX_THREAD_ID.
   case "${GSTACK_ACTIVE_HOST:-}" in

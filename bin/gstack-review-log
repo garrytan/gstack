@@ -35,6 +35,7 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 print_usage() {
   echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
+  echo '       gstack-review-log --abort-start TOKEN [--reason TEXT]'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
   echo '       gstack-review-log --help | -h'
@@ -47,6 +48,11 @@ usage() {
 }
 start_usage() {
   echo 'Usage: gstack-review-log --start SKILL [--fix-range] [--reservation ID]' >&2
+  echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
+  exit 2
+}
+abort_start_usage() {
+  echo 'Usage: gstack-review-log --abort-start TOKEN [--reason TEXT]' >&2
   echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
   exit 2
 }
@@ -74,6 +80,9 @@ START_HAS_RESERVATION=0
 SKIP_SKILL=""
 SKIP_REASON=""
 CHECK_TOKEN=""
+ABORT_TOKEN=""
+ABORT_REASON=""
+ABORT_HAS_REASON=0
 
 case "$1" in
   --skip-record)
@@ -124,6 +133,43 @@ case "$1" in
       esac
     done
     ;;
+  --abort-start|--abort-start=*)
+    MODE=abort-start
+    if [ "$1" = --abort-start ]; then
+      [ "$#" -ge 2 ] || abort_start_usage
+      case "$2" in ""|--*) abort_start_usage ;; esac
+      ABORT_TOKEN="$2"
+      shift 2
+    else
+      ABORT_TOKEN="${1#*=}"
+      case "$ABORT_TOKEN" in ""|--*) abort_start_usage ;; esac
+      shift
+    fi
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --reason)
+          [ "$#" -ge 2 ] && [ "$ABORT_HAS_REASON" -eq 0 ] || abort_start_usage
+          case "$2" in ""|--*) abort_start_usage ;; esac
+          [ -n "${2//[[:space:]]/}" ] || abort_start_usage
+          ABORT_REASON="$2"
+          ABORT_HAS_REASON=1
+          shift 2
+          ;;
+        --reason=*)
+          [ "$ABORT_HAS_REASON" -eq 0 ] || abort_start_usage
+          _val="${1#*=}"
+          case "$_val" in ""|--*) abort_start_usage ;; esac
+          [ -n "${_val//[[:space:]]/}" ] || abort_start_usage
+          ABORT_REASON="$_val"
+          ABORT_HAS_REASON=1
+          shift
+          ;;
+        *)
+          abort_start_usage
+          ;;
+      esac
+    done
+    ;;
   --check-shared-libs)
     [ "$#" -eq 2 ] || usage
     MODE=check-shared-libs
@@ -150,7 +196,7 @@ case "$1" in
           ;;
         --findings)
           [ "$#" -ge 2 ] && [ "$HAS_FINDINGS" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
           FINDINGS="$2"
           HAS_FINDINGS=1
           shift 2
@@ -165,7 +211,7 @@ case "$1" in
           ;;
         --payload)
           [ "$#" -ge 2 ] && [ "$HAS_INPUT" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
           INPUT="$2"
           HAS_INPUT=1
           shift 2
@@ -205,8 +251,16 @@ esac
 export GIT_OPTIONAL_LOCKS=0
 export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.fsmonitor=false' 'core.untrackedCache=false'"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null)"
-SLUG=$("$SCRIPT_DIR/gstack-slug" --get REPO_SLUG 2>/dev/null || true)
+_slug_out=$("$SCRIPT_DIR/gstack-slug" --repo 2>/dev/null) || {
+  echo "$0: failed to resolve repository slug via gstack-slug --repo" >&2
+  exit 1
+}
+SLUG=""; BRANCH=""
+eval "$_slug_out"
+if [ -z "$SLUG" ] || [ -z "$BRANCH" ]; then
+  echo "$0: gstack-slug --repo did not set SLUG and BRANCH" >&2
+  exit 1
+fi
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
@@ -218,18 +272,41 @@ export GSTACK_REVIEW_REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 export GSTACK_REVIEW_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
 export GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts"
 export GSTACK_SHIP_BUDGET_LIB="$SCRIPT_DIR/../lib/ship-budget.ts"
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*)
+case "${OSTYPE:-$(uname -s)}" in
+  msys*|cygwin*|MINGW*|MSYS*|CYGWIN*)
     if command -v cygpath >/dev/null 2>&1; then
-      GSTACK_REVIEW_LIB="$(cygpath -m "$GSTACK_REVIEW_LIB")"
-      GSTACK_SHIP_BUDGET_LIB="$(cygpath -m "$GSTACK_SHIP_BUDGET_LIB")"
-      GSTACK_REVIEW_DIR="$(cygpath -m "$GSTACK_REVIEW_DIR")"
-      GSTACK_REVIEW_STATE_ROOT="$(cygpath -m "$GSTACK_REVIEW_STATE_ROOT")"
+      if { IFS= read -r _p1 && IFS= read -r _p2 && IFS= read -r _p3 && IFS= read -r _p4; } < <(cygpath -m "$GSTACK_REVIEW_LIB" "$GSTACK_SHIP_BUDGET_LIB" "$GSTACK_REVIEW_DIR" "$GSTACK_REVIEW_STATE_ROOT"); then
+        GSTACK_REVIEW_LIB="$_p1"
+        GSTACK_SHIP_BUDGET_LIB="$_p2"
+        GSTACK_REVIEW_DIR="$_p3"
+        GSTACK_REVIEW_STATE_ROOT="$_p4"
+      fi
     fi
     ;;
 esac
 export GSTACK_REVIEW_LOG="$GSTACK_REVIEW_DIR/$BRANCH-reviews.jsonl"
-export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+  . "$SCRIPT_DIR/gstack-lab-env.sh"
+fi
+_BUDGET_LAB=0
+if command -v gstack_lab_active >/dev/null 2>&1; then
+  gstack_lab_active && _BUDGET_LAB=1 || _BUDGET_LAB=0
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _BUDGET_LAB=1 ;; esac
+  if [ "$_BUDGET_LAB" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    _BUDGET_LAB=1
+  else
+    _b_trim="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_b_trim# }" != "$_b_trim" ]; do _b_trim="${_b_trim# }"; done
+    while [ "${_b_trim% }" != "$_b_trim" ]; do _b_trim="${_b_trim% }"; done
+    case "$(printf '%s' "$_b_trim" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) _BUDGET_LAB=0 ;; *) _BUDGET_LAB=1 ;; esac
+  fi
+fi
+if [ "$_BUDGET_LAB" -eq 1 ]; then
+  export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.lab.json"
+else
+  export GSTACK_SHIP_BUDGET_MARKER="$GSTACK_REVIEW_DIR/$BRANCH-ship-budget.json"
+fi
 
 # Fast skip-record path (bypass gstack-wtree temp-index fingerprinting so
 # time-budgeted exits append an honest incomplete receipt in <20ms).
@@ -237,13 +314,71 @@ if [ "$MODE" = skip-record ]; then
   SKIP_COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "")
   SKIP_COMMIT_FULL=$(git rev-parse HEAD 2>/dev/null || echo "")
   SKIP_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"}"
+  # Trim leading/trailing whitespace and reject any CR/LF before matching so multi-line
+  # env vars can never bypass validation or inject extra JSONL lines, matching lib/lab-provenance.ts.
+  _skip_trim() {
+    local v="$1"
+    case "$v" in *$'\n'*|*$'\r'*) return 1 ;; esac
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s' "$v"
+  }
+  _skip_valid_sha() {
+    local cand
+    for cand in "$@"; do
+      cand="$(_skip_trim "$cand" || true)"
+      if [ -n "$cand" ] && [ "${#cand}" -eq 40 ] && printf '%s\n' "$cand" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        printf '%s' "$cand" | tr '[:upper:]' '[:lower:]'
+        return 0
+      fi
+    done
+    return 1
+  }
+  SKIP_PROV=""
+  if [ "$_BUDGET_LAB" -eq 1 ]; then
+    _SKIP_LAB_NAME="invalid"
+    if command -v gstack_lab_name >/dev/null 2>&1; then
+      _SKIP_LAB_NAME="$(gstack_lab_name)"
+    fi
+    SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"$_SKIP_LAB_NAME\""
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_LAB_HEAD:-}" "${GSTACK_TOOL_SHA:-}" || true)"
+    [ -n "$_SKIP_SHA" ] && SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$_SKIP_SHA\""
+  else
+    _SKIP_SHA="$(_skip_valid_sha "${GSTACK_TOOL_SHA:-}" || true)"
+    if [ -n "$_SKIP_SHA" ]; then
+      SKIP_PROV=",\"tool_channel\":\"stable\",\"tool_sha\":\"$_SKIP_SHA\""
+    fi
+  fi
+  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"$SKIP_PROV}"
   if ! printf '%s\n' "$SKIP_ROW" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"; then
     echo "gstack-review-log: failed to append skip record to $GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" >&2
     exit 1
   fi
   [ -s "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ] || { echo "gstack-review-log: skip record verification failed" >&2; exit 1; }
   exit 0
+fi
+if [ "$MODE" = abort-start ]; then
+  GSTACK_ABORT_TOKEN="$ABORT_TOKEN" GSTACK_ABORT_REASON="$ABORT_REASON" GSTACK_ABORT_HAS_REASON="$ABORT_HAS_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const fs = await import("node:fs");
+    const { abortZeroReaderReviewStart } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "branch-review-rounds.ts"));
+    const marker = process.env.GSTACK_SHIP_BUDGET_MARKER || "";
+    let beforeUnlink;
+    if (marker && fs.existsSync(marker)) {
+      const { abortReviewStart } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
+      beforeUnlink = (tok) => {
+        const id = abortReviewStart(marker, tok);
+        if (id) console.error("review-log: reverted budget reservation " + id);
+      };
+    }
+    const res = abortZeroReaderReviewStart(process.cwd(), process.env, {
+      token: process.env.GSTACK_ABORT_TOKEN || "",
+      ...(process.env.GSTACK_ABORT_HAS_REASON === "1" ? { reason: process.env.GSTACK_ABORT_REASON || "" } : {}),
+      ...(beforeUnlink ? { beforeUnlink } : {}),
+    });
+    if (!res.ok) { console.error(res.error); process.exit(1); }
+    console.log(res.line);
+  '
+  exit $?
 fi
 
 # Compute binding fields (best-effort; empty outside a git repo).
@@ -315,14 +450,17 @@ fi
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
 STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-const { bindReview } = await import(process.env.GSTACK_REVIEW_LIB);
+const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
+let bound;
 try {
-  console.log(JSON.stringify(bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined)));
+  bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);
+  console.log(JSON.stringify(bound));
 } catch (e) { console.error(e.message); process.exit(1); }
-if (process.env.GSTACK_REVIEW_TOKEN) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd()); } catch {}
+const crossChan = isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env);
+if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd(), process.env); } catch {}
 ") || exit 1
 
 echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
@@ -330,8 +468,11 @@ echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
 # A finished pass settles the budget reservation its start consumed (its
 # completion receipt) and every other dispatch reservation started in the same
 # step; stdout stays unchanged and a failure never undoes the row.
+# Never settle when a cross-channel token was refused (still intact on disk for the opposite channel).
 if [ -n "$TOKEN" ] && [ -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
   GSTACK_REVIEW_TOKEN="$TOKEN" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
+    if (isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env)) process.exit(0);
     const { settleReviewFinish } = await import(process.env.GSTACK_SHIP_BUDGET_LIB);
     try { const id = settleReviewFinish(process.env.GSTACK_SHIP_BUDGET_MARKER, process.env.GSTACK_REVIEW_TOKEN); if (id) console.error("review-log: settled budget reservations " + id); }
     catch (e) { console.error("review-log: budget reservation not settled: " + e.message); }
@@ -339,8 +480,10 @@ if [ -n "$TOKEN" ] && [ -f "$GSTACK_SHIP_BUDGET_MARKER" ]; then
 fi
 
 # gbrain-sync: enqueue for cross-machine sync (no-op if sync is off). Plan B1:
-# an unattended session never enqueues, whatever the inherited sync mode.
-if [ "$("$SCRIPT_DIR/gstack-session-kind" 2>/dev/null || echo interactive)" = "unattended" ]; then
+# an unattended or lab session never enqueues, whatever the inherited sync mode.
+if [ "$_BUDGET_LAB" -eq 1 ]; then
+  :
+elif [ "$("$SCRIPT_DIR/gstack-session-kind" 2>/dev/null || echo interactive)" = "unattended" ]; then
   echo "review-log: sync skipped (unattended session)" >&2
 else
   "$SCRIPT_DIR/gstack-brain-enqueue" "projects/$SLUG/$BRANCH-reviews.jsonl" 2>/dev/null &

@@ -69,12 +69,13 @@
     },
     "ops": {
       "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
-      "count": 12,
+      "count": 13,
       "skills": [
         "benchmark",
         "benchmark-models",
         "captain",
         "ci-audit",
+        "complexity-killer",
         "context-restore",
         "context-save",
         "eval-plan",
@@ -188,6 +189,14 @@
       "description": "OpenAI Codex CLI wrapper: three modes. Use for: codex review, second opinion, outside voice challenge. (gstack)",
       "path": "codex/SKILL.md",
       "template_path": "codex/SKILL.md.tmpl"
+    },
+    {
+      "name": "complexity-killer",
+      "dir": "complexity-killer",
+      "pack": "ops",
+      "description": "Rank safe simplifications across CI, hooks, rules, and docs: cost, harm, safe cut, and rollback. Read-only. (gstack)",
+      "path": "complexity-killer/SKILL.md",
+      "template_path": "complexity-killer/SKILL.md.tmpl"
     },
     {
       "name": "context-restore",

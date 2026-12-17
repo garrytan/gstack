@@ -17,7 +17,7 @@ import * as path from 'node:path';
 import { agentWords, ANSWERED_BY_RE, type GateItem } from './gate-list';
 import { settledIds } from './autoplan-confirm';
 import { sameProblem, type ConsensusRecord } from './autoplan-reconcile';
-import { FILES, RunError, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
 import { readLedger, release, setCap, summarize } from './spend-ledger';
 
 export const DEFAULT_MAX_ROUNDS = 2;
@@ -42,15 +42,20 @@ function openHigh(state: RunState, phase: string): number {
   const ps = state.phases[phase];
   if (ps?.deferred) return (ps.deferred.counts.High ?? 0) + (ps.deferred.counts.Critical ?? 0);
   const file = path.join(state.out, `${phase}-consensus.json`);
-  let rows: ConsensusRecord['rows'] = [];
-  try { rows = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord).rows : []; } catch {}
+  let parsed: ConsensusRecord | undefined;
+  try { parsed = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord) : undefined; } catch {}
+  const rows = parsed?.rows ?? [];
   const high = (s: string | undefined) => s === 'High' || s === 'Critical';
-  const native = voiceRows(state, phase, 'native');
-  const nativeHigh = new Set(native.filter(r => high(r.severity)).map(r => r.id));
-  const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id)).map(r => r.outside_id));
   const answered = settledIds(state);
-  return [...native, ...voiceRows(state, phase, 'outside')]
-    .filter(r => !paired.has(r.id) && !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity)).length;
+  const liveHigh = allPhaseRows(state, phase).filter(r => !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity));
+  const liveHighIds = new Set(liveHigh.map(r => r.id));
+  const nativeHigh = new Set(voiceRows(state, phase, 'native').filter(r => liveHighIds.has(r.id)).map(r => r.id));
+  const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id) && liveHighIds.has(r.outside_id)).map(r => r.outside_id));
+  for (const c of parsed?.clusters ?? []) {
+    const highMembers = c.members.filter(m => liveHighIds.has(m.id));
+    if (highMembers.length >= 2) for (const m of highMembers.slice(1)) paired.add(m.id);
+  }
+  return liveHigh.filter(r => !paired.has(r.id)).length;
 }
 
 /** At the round cap with High or Critical findings still open, more rounds buy nothing: the owner decides. */
@@ -146,6 +151,7 @@ export function changeBudget(state: RunState, o: BudgetChange): string[] {
     change.max_rounds = { from: state.max_rounds ?? null, to: o.maxRounds };
     parts.push(`max_rounds=${state.max_rounds ?? 'none'}->${o.maxRounds}`);
     state.max_rounds = o.maxRounds;
+    state.max_rounds_explicit = true;
   }
   journal(state.out, change);
   const lines = [`BUDGET: ${parts.join(' ')} by=${o.by}`];

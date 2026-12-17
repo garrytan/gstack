@@ -13,6 +13,7 @@
 import { spawnSync } from '../spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lab-provenance';
 import * as path from 'node:path';
 import { ARTIFACT_SCHEMAS, checkSchema, type PregateException, type PregateFile, type PregateReceiptSubstitution, type PregateRemote, type ValidationError } from '../headless-artifacts';
 import { wtreeFingerprint, type WtreeResult } from '../script-invocation';
@@ -195,6 +196,7 @@ export function mirrorGap(file: PregateFile, base: string): string | null {
 
 /** Best-effort atomic publish of a pregate JSON payload to the shared by-tree mirror; returns true when published. */
 export function mirrorPregateFile(tree: string, json: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isLabSession(env)) return false;
   if (!/^[0-9a-f]{12,128}$/.test(tree)) return false;
   try {
     const mirror = pregateMirrorPath(tree, env);
@@ -214,17 +216,45 @@ export function mirrorPregateFile(tree: string, json: string, env: NodeJS.Proces
  * verdict for its tree through `gstack-ship-queue ready`. The mirror is best
  * effort: a failure to write it never fails the record.
  */
-export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean }): string {
+export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean; env?: NodeJS.ProcessEnv }): string {
+  const env = opts?.env ?? process.env;
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
+  if (!isLabSession(env) && !isAuthoritativeForChannel(file, env)) {
+    throw new Error('refusing to write a lab-originated pregate record in a stable session');
+  }
+  if (isLabSession(env) && fs.existsSync(abs)) {
+    const existing = readPregateFile(abs).file;
+    if (existing && !isLabOriginatedRecord(existing)) {
+      throw new Error(`refusing to overwrite existing stable pregate record at ${abs} from an experimental lab session`);
+    }
+  }
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const errors: ValidationError[] = [];
   const plain = JSON.parse(JSON.stringify(file));
+  for (const k of PROVENANCE_SPOOF_KEYS) delete plain[k];
+  Object.assign(plain, stampToolProvenance(env));
   checkSchema(plain, ARTIFACT_SCHEMAS.pregate, '', errors, rel);
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
-  fs.writeFileSync(abs, json);
+  const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, json);
+    try {
+      fs.renameSync(tmp, abs);
+    } catch (e: any) {
+      if (process.platform === 'win32' && (e?.code === 'EPERM' || e?.code === 'EBUSY')) {
+        fs.writeFileSync(abs, json);
+        try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+      } else {
+        throw e;
+      }
+    }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+    throw e;
+  }
   if (opts?.mirror !== false) {
-    mirrorPregateFile(file.tree, json);
+    mirrorPregateFile(file.tree, json, env);
   }
   return abs;
 }
@@ -256,8 +286,11 @@ export interface Verification { ok: boolean; code?: 'PREGATE_STALE' | 'PREGATE_R
  * user-owned policy behind the run (or its absence, under the defaults) must
  * still hold, since it lives outside the tree.
  */
-export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: WtreeResult = wtreeFingerprint({ cwd: repoRoot }), base?: string): Verification {
+export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: WtreeResult = wtreeFingerprint({ cwd: repoRoot }), base?: string, env: NodeJS.ProcessEnv = process.env): Verification {
   const uncleared = (file.requires_remote ?? []).filter(r => !r.receipt);
+  if (!isAuthoritativeForChannel(file, env)) {
+    return { ok: false, code: 'PREGATE_STALE', message: 'pregate.json was recorded in an experimental lab session and cannot certify a stable checkout; rerun gstack-pregate under stable gstack', current: false, uncleared };
+  }
   const treeCurrent = 'tree' in treeNow && treeNow.tree === file.tree;
   if (!treeCurrent) return { ok: false, code: 'PREGATE_STALE', message: `pregate.json was recorded against tree ${file.tree.slice(0, 12)}; ${'tree' in treeNow ? `the tree is now ${treeNow.tree.slice(0, 12)}` : `the tree cannot be fingerprinted now (${treeNow.error})`}`, current: false, uncleared };
   const recordedBase = base === undefined ? null : baseBranchOf(file.base);
@@ -589,8 +622,8 @@ export function clearObligation(file: PregateFile, lane: string, receipt: string
  * exceptions come along exactly when its `lanes` result does. Any other record keeps nothing, and verify then refuses
  * the partial record PREGATE_INCOMPLETE. Returns the PREGATE_MERGED line, or null when nothing was kept.
  */
-export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile): string | null {
-  if (!prev || prev.head !== file.head || prev.tree !== file.tree || prev.base !== file.base || prev.policy !== file.policy || prev.policy_digest !== file.policy_digest || prev.policy_user_path !== file.policy_user_path || prev.registry !== file.registry) return null;
+export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!prev || !isAuthoritativeForChannel(prev, env) || prev.head !== file.head || prev.tree !== file.tree || prev.base !== file.base || prev.policy !== file.policy || prev.policy_digest !== file.policy_digest || prev.policy_user_path !== file.policy_user_path || prev.registry !== file.registry) return null;
   const ran = new Set(file.checks.map(c => c.id));
   const kept = prev.checks.filter(c => !ran.has(c.id) && CHECK_IDS.includes(c.id));
   if (!kept.length) return null;
@@ -617,9 +650,9 @@ export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile)
  * since a receipt and its exception were vetted against the head they name), or a rerun with a failed or unfinished check (a remote gate
  * that timed out this time), keeps nothing. Returns one PREGATE_CLEAR_KEPT line per lane.
  */
-export function keepSameTreeClears(prev: PregateFile | null, file: PregateFile): string[] {
+export function keepSameTreeClears(prev: PregateFile | null, file: PregateFile, env: NodeJS.ProcessEnv = process.env): string[] {
   const source = (label: string | undefined) => (label ?? '').replace(/^(\S+?)@[0-9a-f]{7,40}(?=:|\s|$)/, '$1');
-  if (!prev || prev.head !== file.head || prev.tree !== file.tree || source(prev.policy) !== source(file.policy) || prev.policy_digest !== file.policy_digest || baseBranchOf(prev.base) !== baseBranchOf(file.base)) return [];
+  if (!prev || !isAuthoritativeForChannel(prev, env) || prev.head !== file.head || prev.tree !== file.tree || source(prev.policy) !== source(file.policy) || prev.policy_digest !== file.policy_digest || baseBranchOf(prev.base) !== baseBranchOf(file.base)) return [];
   if (file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed')) return [];
   const kept: string[] = [];
   for (const r of file.requires_remote ?? []) {

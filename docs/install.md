@@ -44,7 +44,7 @@ The other 53 specialized skills stay in the repository (64 leaf skills total in 
 | `ios` | 5 | `ios-clean`, `ios-design-review`, `ios-fix`, `ios-qa`, `ios-sync` |
 | `browser` | 6 | `browse`, `open-gstack-browser`, `pair-agent`, `scrape`, `setup-browser-cookies`, `skillify` |
 | `release` | 9 | `build-check`, `canary`, `document-release`, `gstack-upgrade` (always enabled), `land-and-deploy`, `landing-report`, `merge-queue`, `modernize`, `setup-deploy` |
-| `ops` | 11 | `benchmark`, `benchmark-models`, `captain`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
+| `ops` | 13 | `benchmark`, `benchmark-models`, `captain`, `ci-audit`, `complexity-killer`, `context-restore`, `context-save`, `eval-plan`, `health`, `learn`, `retro`, `runaway-stopper`, `ubicloud` |
 | `dev-tools` | 15 | `claude-code`, `codex`, `deslop-shared-libs`, `devex-review`, `diagram`, `digital-twin`, `document-generate`, `guard`, `make-pdf`, `plan-devex-review`, `plan-tune`, `qa-only`, `spec`, `test-audit`, `write-skill` |
 | `gbrain` | 2 | `setup-gbrain`, `sync-gbrain` |
 | `full` | all 63 registry entries | `core` plus every opt-in pack above (host-restricted skills such as Capy-only `/captain` are skipped on standalone hosts) |

@@ -36,6 +36,14 @@ in an unattended run, never a warning; interactive runs follow the repair rule a
 
 **STOP here and present the one-page brief to the user.**
 
+### Adaptive Crossfire Policy & What Actually Changed
+
+- **Size/risk → distinct-family seats:** `small_reversible` = 1 cheap seat; `standard` = 2 parallel; `large_narrow` = 2 parallel + anti-scope-creep lock; `high_risk_irreversible` (data loss, privacy/PII, auth/security, billing, external side effects) = 3 parallel upfront even on tiny diffs.
+- **Ambition (independent of size):** `--ambition narrow|standard|ambitious` (`ambitious` probes 10x outcome + simplest path; `narrow` stays crisp).
+- **Evidence & honesty:** Blind review anchored to original user goal; verified file/diff evidence beats unverified majority; keep strongest dissent; never fake missing/offline/same-family seats (explicit `CROSSFIRE_COVERAGE:` warning).
+
+Include the **What Actually Changed** block (plan line delta from original plan, key review deltas with verified-evidence provenance, strongest dissent, honest panel coverage banner when any seat was missing/capped/disabled, and advisory telemetry) right before final approval.
+
 Write `$_AP/gate.json` (shape: `gstack-gate --help`): one item per User Challenge
 (`uc<n>`, approval; `why` = you said / both recommend / why / blind spots / cost if
 wrong), per taste decision (`d<n>`, auto; `why` = principle and the alternative's

@@ -3,8 +3,8 @@
  *
  * gstack-review-dispatch pass turns gstack-review-plan's dispatches into a manifest: stage `first`
  * (audit readers that may write tests, so they settle before any reviewer reads the tree), stage
- * `specialists` (the specialists, plus the other audit readers), stage `red-team` and stage
- * `voices` (Step 11). Each reviewer keeps its plan entry (role, effort, exclusions) and is rendered
+ * `specialists` (the specialists, the targeted security reader on Pass 1/Pass 2, plus the other audit readers), stage `red-team` and stage
+ * `voices` (Step 11 and targeted-only passes). Each reviewer keeps its plan entry (role, effort, exclusions) and is rendered
  * once, when its inputs exist, by lib/review-brief.ts; the Red Team's findings file is the
  * specialists' merged.jsonl lines, byte for byte. Briefs travel to the dispatch program in bounded
  * indexed chunks, so no tool output line carries a whole brief. Every reader's dispatch intent is
@@ -90,6 +90,10 @@ export interface Manifest {
   bound_tree?: string;
   /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
+  /** Convergence continuation metadata when admitted past the default 2-round cap. */
+  convergence_mode?: true;
+  convergence_round?: number;
+  convergence_r4_approval?: string;
   /** True once a zero-reader cancelled pass is retired from the branch round ledger so it cannot be revived without a round. */
   retired_zero_readers?: true;
 }
@@ -147,7 +151,7 @@ export function detectTestFw(root: string): string {
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const safe = (reader: string) => reader.replace(/[^a-zA-Z0-9._-]/g, '_');
-const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'voices' };
+const STAGE_OF: Record<string, Stage> = { specialist: 'specialists', 'fix-check': 'specialists', 'red-team': 'red-team', 'adversarial-native': 'voices', 'outside-voice': 'voices', targeted: 'specialists' };
 
 const PASS_RESERVED_FILES = new Set(['pass-manifest.json', 'merged.jsonl', 'judged.jsonl', 'voice-models.json', 'extras.json']);
 
@@ -176,7 +180,7 @@ export function buildManifest(o: {
   const selection = policySelection(o.reviewExclude, o.readers);
   for (const planned of o.dispatches) {
     const d = planned.role === 'fix-check' ? planned : selectFor(planned, selection);
-    const stage = STAGE_OF[d.role];
+    const stage = d.role === 'targeted' && (o.next === 'targeted' || o.next === 'voices') ? 'voices' : STAGE_OF[d.role];
     if (!stage) throw new BriefError(`a pass dispatches no ${d.role} reader`);
     if (o.voices && stage !== 'voices') continue;
     if (d.role === 'fix-check' && !o.fixCheck) throw new BriefError('the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests (decision 3.5\'s files; --callers optional)');

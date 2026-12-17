@@ -28,9 +28,11 @@ compare two with `git diff <old-tree> <new-tree>`.
 **Review policy** (docs/review-policy.md): only a finding that would fail a test,
 break production, or lose data or secrets blocks a pass; the rest is a PR-body
 note. Step 9's plan sets both reviews' depth (`--depth-floor standard|full` only
-raises it). Pass 1 reads the diff, later passes the range; the cap is two review rounds per branch/PR across runs and scopes
-(`PR_ROUND_CAP` refuses a 3rd pass; historical `read-only`/`READ_ONLY:` labels grant no 3rd pass). `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
+raises it). Pass 1 reads the diff, later passes the range; repeats are convergence-gated across runs and scopes
+(unbounded while root causes fall; `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` adds no pass). `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
 is the knob.
+
+{{RECOVERABLE_SPEED:ship}}
 
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base origin/<base>`
 with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops <next_hops>`, `--eval-subject`).

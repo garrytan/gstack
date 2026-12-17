@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { branchKey, captainApprovalsDir } from './approval-record';
+import { isAuthoritativeForChannel, validateApprovalSchemaVersion } from './lab-provenance';
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
 import { cutDrops, cutQuote, droppedAsk, isFirstVersion, parseCuts, parseDayOne, parseOwnerWords, quoteGaps, quoteWhen, wordKey, type CheckedQuote, type DayOneTable, type DroppedAsk, type OwnerQuote, type OwnerWordsSection } from './autoplan-owner-text';
 import { SETTLEABLE_CHANGES } from './autoplan-reconcile';
@@ -64,7 +65,7 @@ export function ledgerWords(cwd: string, env: NodeJS.ProcessEnv = process.env): 
     let text: string;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
-      try { const row = JSON.parse(line); if (typeof row?.words === 'string' && !row.words_by) words.push({ text: row.words, at: row.recorded_at, id: row.id }); } catch { /* a torn line */ }
+      try { const row = JSON.parse(line); if (row && typeof row === 'object' && !Array.isArray(row) && validateApprovalSchemaVersion(row).ok && isAuthoritativeForChannel(row, env) && typeof row.words === 'string' && !row.words_by) words.push({ text: row.words, at: row.recorded_at, id: row.id }); } catch { /* a torn line */ }
     }
   }
   return words;
@@ -144,7 +145,7 @@ export function ownerContext(state: RunState, recorded: Array<string | OwnerRepl
     return key.trim().split(/\s+/).length >= 3 && !wordKey(q.text).includes(key) && cited.length === 1 && wordKey(cited[0]!.text).includes(key);
   };
   const ruled = new Set(words.quotes.filter(ruledBy).map(q => q.n));
-  return { words, verified, ruled, dayOne: parseDayOne(text), cuts: parseCuts(text), app: !!state.scope?.ui, lean: !!state.lean,
+  return { words, verified, ruled, dayOne: parseDayOne(text), cuts: parseCuts(text), app: !!state.scope?.ui, lean: Boolean(state.lean && state.crossfire?.size_risk !== 'high_risk_irreversible'),
     firstVersion: isFirstVersion(text, !!state.scope?.first_version) };
 }
 
@@ -187,17 +188,20 @@ export function heaviestChanges(rows: Array<{ changes?: string } | undefined>): 
  * After the owner approved an earlier revision (`approved`), a packaging or ordering proposal only rearranges the plan they
  * approved, so it is a `d` item the relaying agent may settle; scope, cost and direction stay the owner's `uc` items.
  */
-export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean; approved?: boolean } = {}): NewItem {
+export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean; approved?: boolean; verifiedDefense?: { seat: string; title: string; ref: string } } = {}): NewItem {
   const changes = heaviestChanges(rows) ?? 'direction';
   const settleable = !!o.approved && rows.every(r => !!r.changes && SETTLEABLE_CHANGES.includes(r.changes));
-  const keep = blockingProposal(rows) ? "keep the plan's draft; carry it into the build as a blocking task (no plan change)" : "keep the plan's draft";
+  const def = o.verifiedDefense;
+  const keepBase = blockingProposal(rows) ? "keep the plan's draft; carry it into the build as a blocking task (no plan change)" : "keep the plan's draft";
+  const keep = def ? `${keepBase} (verified by ${def.seat}: ${def.title})` : keepBase;
   const fixes = [...new Set(rows.map(r => r.resolution).filter((r): r is string => !!r))];
   const voices = rows.map(r => r.voice).join(' + ');
   const ids = rows.map(r => r.id).join(' + ');
-  return { idKind: settleable ? 'd' : 'uc', key: rows.map(r => r.id).join('+'), title: `${rows[0]!.title} [${ids}]`, kind: settleable ? 'auto' : 'approval', recommended: 'a', phase, item_class: 'proposal', changes,
-    recommended_basis: settleable ? `the reviewer's change: it only changes the ${changes} of a plan the owner approved at an earlier revision, so the agent may settle it`
+  return { idKind: settleable ? 'd' : 'uc', key: rows.map(r => r.id).join('+'), title: `${rows[0]!.title} [${ids}]`, kind: settleable ? 'auto' : 'approval', recommended: def ? 'b' : 'a', phase, item_class: 'proposal', changes,
+    recommended_basis: def ? `verified evidence defends plan (${def.ref})`
+      : settleable ? `the reviewer's change: it only changes the ${changes} of a plan the owner approved at an earlier revision, so the agent may settle it`
       : "the reviewer's change: only the owner's words are direction, and this changes text the planning agent wrote",
-    why: `${voices} recommend${rows.length > 1 ? '' : 's'} changing the plan's ${changes} (${rows[0]!.severity}); no quoted owner line says otherwise${o.carried ? '; raised in an earlier round and still open' : ''}`,
+    why: `${voices} recommend${rows.length > 1 ? '' : 's'} changing the plan's ${changes} (${rows[0]!.severity}); no quoted owner line says otherwise${o.carried ? '; raised in an earlier round and still open' : ''}${def ? `; verified defense (${def.seat}): ${def.title}` : ''}`,
     cost: proposalCost(ctx, phase, changes),
     options: [{ key: 'a', text: `take the change: ${fixes.length ? fixes.join('; ') : rows[0]!.title}`, changes_plan: true }, { key: 'b', text: keep, changes_plan: false }] };
 }

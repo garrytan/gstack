@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { resultLine } from './result-codes';
 import { readRunRecord, thisRunOwner } from './ship-run-record';
+import { isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 import { endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
 import { withFileLock } from './spend-ledger';
@@ -296,9 +297,20 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     return { file, child: file !== named ? named : undefined };
   };
   let child: string | undefined;
+  const existingBlock = parseRecordBlock(record);
+  if (existingBlock) {
+    const blockChannel = existingBlock.channel ?? 'stable';
+    const blockIsLab = blockChannel === 'lab';
+    if ((blockChannel !== 'lab' && blockChannel !== 'stable') || blockIsLab !== isLabSession(ctx.env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget start against --record ${record} (record block belongs to channel ${blockChannel}; use a separate --record for ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+    }
+  }
   const begin = (prior: Ledger | undefined): Outcome => {
+    if (prior && isLabOriginatedRecord(prior) !== isLabSession(ctx.env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget start against --record ${record} (existing run ${prior.run} belongs to channel ${isLabOriginatedRecord(prior) ? 'lab' : 'stable'}; use a separate --record for ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+    }
     const open = prior && !prior.closed_at ? prior : undefined;
-    const newer = open && !open.stopped && !liveRecord(open, ctx.cwd) ? newerRun(open, ctx.cwd) : undefined;
+    const newer = open && !open.stopped && !liveRecord(open, ctx.cwd, ctx.env) ? newerRun(open, ctx.cwd, ctx.env) : undefined;
     if (open && !newer) {
       const out = reattach(open, o, ctx, rawCap === undefined ? undefined : cap, scope === 'tree' || parentCounter);
       if (child && open.record) writeRecordBlock(open.record, readLedger(child));
@@ -306,6 +318,16 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     }
     const ledgerOpt = str(o, 'ledger');
     if (prior && ledgerOpt !== undefined && sameFile(ledgerOpt, prior.file)) throw usageError(`--ledger ${ledgerOpt} is the earlier run ${prior.run}'s ledger (${prior.file}); a new run never writes over it: pass a new path, or omit --ledger`);
+    if (ledgerOpt !== undefined) {
+      if (isLabSession(ctx.env)) assertPathInsideStateRoot(ledgerOpt, ctx.env, '--ledger');
+      if (fs.existsSync(ledgerOpt)) {
+        let existing: Ledger | undefined;
+        try { existing = readLedger(ledgerOpt); } catch { existing = undefined; }
+        if (!existing || isLabOriginatedRecord(existing) !== isLabSession(ctx.env) || existing.run) {
+          throw budgetError('BUDGET_LEDGER_INVALID', `refusing --ledger ${ledgerOpt}: path already exists (${existing ? `run ${existing.run}, channel ${isLabOriginatedRecord(existing) ? 'lab' : 'stable'}` : 'unreadable file'}); pass a new path, or omit --ledger`);
+        }
+      }
+    }
     const meter = pickMeter(o);
     if (!meter) {
       if (cap !== null) throw budgetError('BUDGET_METER_UNAVAILABLE', 'tried --reading (absent), a Claude Code session (--session/--nonce absent) and --meter estimate (not passed)');
@@ -329,6 +351,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
       ...(callFloor !== undefined ? { call_floor: callFloor } : {}), ...(mode === 'observe' ? { mode } : {}),
       ...(scope === 'tree' || parentCounter ? { meter_scope: 'tree' as const } : {}),
       ...(checkout ? { checkout } : {}), ...(owner ? { owner } : {}),
+      ...stampToolProvenance(ctx.env),
     };
     if (meter === 'capy' && tokensOpt(o, 'reading') === undefined) throw budgetError('BUDGET_READING_MISSING', 'start --meter capy');
     if (meter === 'capy') l.meter.baseline = tokensOpt(o, 'reading')!;
@@ -415,8 +438,8 @@ const RESTART_MS = 5 * 60_000;
  * after its start. While it is, start always re-attaches the run (GST-4132, reattach), whatever this start's --token-cap says. A /ship
  * that ended (its record finished, stopped, abandoned or removed) is superseded untouched: the thread's later counter is never charged to it.
  */
-const liveRecord = (l: Ledger, cwd: string) => {
-  const read = readRunRecord(gitToplevel(cwd) || cwd);
+const liveRecord = (l: Ledger, cwd: string, env: NodeJS.ProcessEnv = process.env) => {
+  const read = readRunRecord(gitToplevel(cwd) || cwd, undefined, env);
   return read.kind === 'record' && read.record.state === 'open' && (l.ship_run ? l.ship_run === read.record.run : Date.parse(read.record.started_at) >= Date.parse(l.created_at));
 };
 /** Whether an open, unstopped ledger is already past its cap at this start's reading, or past 100 active minutes: a stop its next note would record, since an observe run stops lazily. */
@@ -426,9 +449,9 @@ function lapsed(prior: Ledger, o: Opts, env: NodeJS.ProcessEnv): boolean {
   const t = tally(trial);
   return (trial.cap !== null && t.used + t.unknown > trial.cap) || (trial.mode === 'observe' && runClock(trial, env).active > TIME_LIMIT_MIN);
 }
-function newerRun(l: Ledger, cwd: string): string | undefined {
+function newerRun(l: Ledger, cwd: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (l.notes?.length || l.steps_done?.length || l.handoffs.length || l.reservations.length > 1 || l.reservations.some(r => r.state !== 'open')) return 'already ran past its start';
-  const read = readRunRecord(gitToplevel(cwd) || cwd);
+  const read = readRunRecord(gitToplevel(cwd) || cwd, undefined, env);
   if (read.kind === 'record' && read.record.state !== 'open' && Date.parse(read.record.started_at) >= Date.parse(l.created_at)) return `belongs to /ship run ${read.record.run}, which passed preflight and is ${read.record.state}`;
   if (Date.now() - Date.parse(l.created_at) > RESTART_MS) return `started over ${RESTART_MS / 60_000} minutes ago`;
   return undefined;
@@ -502,7 +525,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
     if (l.notes?.length) lines.push(`BUDGET_TIMELINE: ${l.notes.map(noteText).join('; ')}`);
     lines.push(`BUDGET_DRIFT: steps=${count('step')} step_projected=${sum('step', 'projected')} step_actual=${sum('step', 'actual')} dispatches=${count('dispatch')} dispatch_projected=${sum('dispatch', 'projected')} dispatch_actual=${sum('dispatch', 'actual')}`);
     const accepted = new Set((l as any).accepted_skips as string[] | undefined ?? []);
-    const skipped = l.cap === null || l.mode === 'observe' ? [] : unreservedDispatches(l).filter(s => !accepted.has(s.started));
+    const skipped = l.cap === null || l.mode === 'observe' ? [] : unreservedDispatches(l, ctx.env).filter(s => !accepted.has(s.started));
     const dropped = l.reservations.filter(r => r.remaining?.length && !accepted.has(r.id));
     if ((skipped.length || dropped.length) && str(o, 'approved-by') && str(o, 'words')) {
       (l as any).accepted_skips = [...accepted, ...skipped.map(s => s.started), ...dropped.map(r => r.id)];
@@ -520,7 +543,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
     if (l.marker && !l.superseded_by) { try { fs.unlinkSync(l.marker); } catch {} }
     return { stdout: lines, exit: 0 };
   });
-  const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env)) : null;
+  const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env), ctx.env) : null;
   return ended ? { ...out, stdout: [...out.stdout, ended] } : out;
 }
 
@@ -594,9 +617,16 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
   let file: string;
   const record = str(o, 'record');
   const block = record ? parseRecordBlock(record) : undefined;
+  if (block) {
+    const blockChannel = block.channel ?? 'stable';
+    const blockIsLab = blockChannel === 'lab';
+    if ((blockChannel !== 'lab' && blockChannel !== 'stable') || blockIsLab !== isLabSession(ctx.env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget resume against --record ${record} (record block belongs to channel ${blockChannel}; current session is ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+    }
+  }
   const run = str(o, 'run') ?? block?.run;
   file = block?.ledger ?? ledgerFileFor({ run }, ctx.env);
-  if (!fs.existsSync(file) && run) {
+  if (!fs.existsSync(file) && run && !isLabSession(ctx.env)) {
     const restored = restoreRun(run, ctx.env);
     if (restored) { file = restored.ledger; lines.push(`RESTORED: ledger=${restored.ledger} record=${restored.record ?? 'none'} from=${restored.from}`); }
   }
@@ -672,6 +702,18 @@ function supersedeSuccessor(l: Ledger, env: NodeJS.ProcessEnv): string[] {
 function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Opts): void {
   const b = record ? parseRecordBlock(record) : undefined;
   if (!b?.run || !b.meter || !(b.meter in METER_CONTRACTS)) throw budgetError('BUDGET_LEDGER_INVALID', `${record ?? '--record'}: no usable gstack-budget block to rebuild from`);
+  const blockChannel = b.channel ?? 'stable';
+  if ((blockChannel !== 'lab' && blockChannel !== 'stable') || (blockChannel === 'lab') !== isLabSession(ctx.env)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel --rebuild-from-record on ${record ?? file} (record channel=${blockChannel}, session=${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+  }
+  if (isLabSession(ctx.env)) {
+    assertPathInsideStateRoot(file, ctx.env, '--rebuild-from-record');
+    const shipRunsRoot = path.join(resolveStateRoot(ctx.env), 'ship-runs');
+    const relToRuns = path.relative(path.resolve(shipRunsRoot), path.resolve(file));
+    if (!relToRuns || relToRuns.startsWith('..') || path.isAbsolute(relToRuns) || path.basename(file) !== 'budget.json') {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing lab --rebuild-from-record outside ship-runs/*/budget.json (${file})`);
+    }
+  }
   const meter = b.meter as MeterKind;
   const reading = tokensOpt(o, 'reading');
   if (meter === 'capy' && reading === undefined) throw budgetError('BUDGET_READING_MISSING', 'resume --rebuild-from-record on meter=capy');
@@ -685,12 +727,35 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
     meter: { contract: METER_CONTRACTS[meter], epoch: num('epoch') + 1, baseline: meter === 'capy' ? reading! : 0, last: meter === 'capy' ? reading! : null, ...(str(o, 'meter-source') ? { source: str(o, 'meter-source') } : {}) },
     ...(credits === undefined ? {} : { credits: { baseline: credits, last: credits, ...(b.credits === undefined ? {} : { carried: num('credits') }) } }),
     epochs: [], carried_used: num('used'), estimate_used: 0, unknown: num('unknown') + num('reserved'), next_id: 1, reservations: [], handoffs: [], cap_raises: [],
-    ...(() => { try { return { marker: reviewPaths(ctx.cwd, ctx.env).marker, review_log: reviewPaths(ctx.cwd, ctx.env).reviewLog }; } catch { return {}; } })(),
+    ...(() => { try { const p = reviewPaths(ctx.cwd, ctx.env); return { marker: p.marker, review_log: p.reviewLog }; } catch { return {}; } })(),
     ...(b.mode === 'observe' ? { mode: 'observe' as const } : {}), ...(b.meter_scope === 'tree' ? { meter_scope: 'tree' as const } : {}),
+    ...stampToolProvenance(ctx.env),
   };
   if (meter === 'estimate') l.estimate_used = 0;
   fs.mkdirSync(l.dir, { recursive: true, mode: 0o700 });
   writeLedger(l, ctx.env);
+}
+
+function assertPathInsideStateRoot(target: string, env: NodeJS.ProcessEnv, label: string): void {
+  const canonExisting = (p: string): string => {
+    const abs = path.resolve(p);
+    const tail: string[] = [];
+    let cur = abs;
+    while (!fs.existsSync(cur)) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+    try { cur = fs.realpathSync(cur); } catch {}
+    return path.join(cur, ...tail);
+  };
+  const rootCanon = canonExisting(resolveStateRoot(env));
+  const fileCanon = canonExisting(target);
+  const rel = path.relative(rootCanon, fileCanon);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing lab ${label} writing outside isolated GSTACK_STATE_ROOT (${target} not under ${rootCanon})`);
+  }
 }
 
 export { SHIP_STEPS, stepProjection, BudgetError };

@@ -20,6 +20,7 @@ Conventions:
 - [/careful](careful/SKILL.md): Safety guardrails for destructive commands (not for general coding cautions).
 - [/ci-audit](ci-audit/SKILL.md): Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults.
 - [/codex](codex/SKILL.md): OpenAI Codex CLI wrapper: three modes.
+- [/complexity-killer](complexity-killer/SKILL.md): Rank safe simplifications across CI, hooks, rules, and docs: cost, harm, safe cut, and rollback.
 - [/context-restore](context-restore/SKILL.md): Restore working context from /context-save.
 - [/context-save](context-save/SKILL.md): Save working context.
 - [/design-consultation](design-consultation/SKILL.md): Design consultation: researches your space, proposes a complete design system, and previews fonts and colors.

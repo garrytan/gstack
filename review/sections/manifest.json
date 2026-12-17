@@ -14,13 +14,13 @@
       "id": "full-workflow",
       "file": "full-workflow.md",
       "title": "Interactive workflow",
-      "trigger": "non-inline"
+      "trigger": "full"
     },
     {
       "id": "review-army",
       "file": "review-army.md",
       "title": "Review Army",
-      "trigger": "4.5 army"
+      "trigger": "4.5"
     },
     {
       "id": "edge-case-audit",
@@ -32,7 +32,7 @@
       "id": "shared-code-reuse",
       "file": "shared-code-reuse.md",
       "title": "Shared-code skip reuse",
-      "trigger": "5.0 skip reuse"
+      "trigger": "5.0"
     }
   ]
 }

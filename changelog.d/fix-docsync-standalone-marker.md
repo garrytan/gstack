@@ -1,1 +1,0 @@
-- **Accept single-backticked standalone `SESSION_KIND: spawned` lines in ship docs audits**: Allow optional matching single backticks around standalone `SESSION_KIND` lines, clarify the Step 14.5 audit prompt to echo a bare standalone marker line, and print the truthful `2/2` retry-cap hint when broad attempts are exhausted.

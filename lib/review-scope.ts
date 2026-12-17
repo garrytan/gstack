@@ -15,6 +15,7 @@
  * Pure functions here; bin/gstack-review-scope runs git.
  */
 import * as path from 'node:path';
+import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
@@ -549,12 +550,13 @@ function applyFixTrailer(
 export function summarizeReviewLoop(rows: readonly Record<string, any>[], since: string, allLedgers: readonly (readonly LedgerBlocker[])[] = [], allPasses: readonly LedgerPass[] = [], trailers: readonly FixTrailer[] = []): ReviewLoopSummary {
   const sinceMs = Date.parse(since);
   const loopSkill = (r: Record<string, any>) => r.skill === 'review' || r.skill === LATE_DEFER_SKILL || r.skill === FIX_CHECK_SKILL || VOICES_SKILLS.includes(r.skill);
-  const inRun = (r: Record<string, any>) => r && r.via === 'ship' && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
-  const unbound: string[] = rows.filter(r => r && r.via === 'ship' && loopSkill(r) && !Number.isFinite(rowTime(r)))
+  const inRun = (r: Record<string, any>) => r && r.via === 'ship' && isAuthoritativeForChannel(r) && Number.isFinite(rowTime(r)) && (!Number.isFinite(sinceMs) || rowTime(r) >= sinceMs);
+  const unbound: string[] = rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && loopSkill(r) && !Number.isFinite(rowTime(r)))
     .map(r => `row ${String(r.skill)} pass=${String(r.pass ?? '?')}: no start token and no readable timestamp, so it cannot be placed in this run`);
   const dedupedRows = new Map<string, Record<string, any>>();
   for (const [i, r] of rows.filter(r => inRun(r) && loopSkill(r)).entries()) {
-    const key = r.commit_full || r.commit ? reviewRowKey(r) : `#${i}`;
+    const baseKey = r.commit_full || r.commit ? reviewRowKey(r) : `#${i}`;
+    const key = `${isLabOriginatedRecord(r) ? 'lab' : 'stable'}:${baseKey}`;
     if (dedupedRows.has(key)) dedupedRows.delete(key);
     dedupedRows.set(key, r);
   }

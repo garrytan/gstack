@@ -178,12 +178,6 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree2);
     markCollected(dir, env, mfPath, spec.reader);
 
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
-    const rt = readManifest(mfPath).readers.find(r => r.reader === 'red-team')!;
-    completeReader(dir, env, m0.ledger, m0.merged, rt.file!, rt.role!, rt.name, tree2);
-    markCollected(dir, env, mfPath, rt.reader);
-
-    expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']).status).toBe(EXIT.ok);
     const mV = readManifest(mfPath);
     const targeted = mV.readers.find(r => r.reader === 'targeted')!;
     // Targeted was sent but returned no output (NOT_COLLECTED)
@@ -293,9 +287,10 @@ describe('combined decoupled stage-resume and two-round branch cap', () => {
     const mfPath = path.join(p2Out, 'pass-manifest.json');
     const m0 = readManifest(mfPath);
     const tree2 = checkoutTree(dir)!;
-    const spec = m0.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, m0.ledger, m0.merged, spec.file!, spec.role!, spec.name, tree2);
-    markCollected(dir, env, mfPath, spec.reader);
+    for (const r of m0.readers.filter(x => x.stage === 'specialists')) {
+      completeReader(dir, env, m0.ledger, m0.merged, r.file!, r.role!, r.name, tree2);
+      markCollected(dir, env, mfPath, r.reader);
+    }
     expect(runBin(dir, env, 'gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team']).status).toBe(EXIT.ok);
     const rt = readManifest(mfPath).readers.find(r => r.reader === 'red-team')!;
     completeReader(dir, env, m0.ledger, m0.merged, rt.file!, rt.role!, rt.name, tree2);
@@ -450,9 +445,10 @@ exit 1
     const origMf = path.join(origOut, 'pass-manifest.json');
     const mOrig = readManifest(origMf);
     const tree1 = checkoutTree(dir)!;
-    const specOrig = mOrig.readers.find(r => r.role === 'specialist-batched')!;
-    completeReader(dir, env, mOrig.ledger, mOrig.merged, specOrig.file!, specOrig.role!, specOrig.name, tree1);
-    markCollected(dir, env, origMf, specOrig.reader);
+    for (const r of mOrig.readers.filter(x => x.stage === 'specialists')) {
+      completeReader(dir, env, mOrig.ledger, mOrig.merged, r.file!, r.role!, r.name, tree1);
+      markCollected(dir, env, origMf, r.reader);
+    }
 
     // Clone an unrelated manifest before simulating a pre-ledger interrupted start
     const otherOut = path.join(workDir, 'run/p1-other');
@@ -605,10 +601,10 @@ exit 1
 
   test('9. pass(), stage(), and pass() resume hydrate 2/2 PR history on --post-review, stale --prior-rounds 1, and fresh checkouts; --audit-only rejected on full manifest', () => {
     const { dir, env, workDir } = makeFixtureRepo('feat/hydrate-all-paths');
-    sh(dir, env, 'git remote add origin https://github.com/example/stage-cap.git');
     const p1Out = path.join(workDir, 'run/p1-local');
     expect(runBin(dir, env, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Out, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const p1Mf = path.join(p1Out, 'pass-manifest.json');
+    sh(dir, env, 'git remote add origin https://github.com/example/stage-cap.git');
 
     // Fresh state root with fake gh reporting 2/2 PR history
     const freshState = path.join(workDir, 'gstack-hydrate-state');

@@ -30,7 +30,7 @@ fs.writeFileSync(promptFile, 'You are the outside CEO reviewer.\n');
 /** Env with no provider keys and a PATH that holds only the fake bins. */
 function cleanEnv(fakeBin: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC)_/.test(k) && k !== 'GSTACK_OUTSIDE_RUNNER') env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC|GEMINI|GOOGLE)_/.test(k) && k !== 'GSTACK_OUTSIDE_RUNNER' && k !== 'GSTACK_OFFLINE') env[k] = v;
   env.PATH = `${fakeBin}:${path.dirname(Bun.which('bun')!)}:/usr/bin:/bin`;
   env.GSTACK_STATE_ROOT = path.join(TMP, 'state');
   return env;
@@ -529,10 +529,15 @@ describe('api runner (supplied-input review)', () => {
     expect(directCall.provider).toBe('openai');
 
     const countBeforeLocalRefusal = seen.length;
-    for (const unsupported of ['neon', 'carbon', 'argon']) {
-      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `alias-${unsupported}.md`), '--model', unsupported], { ...openaiEnv, ...anthropicEnv });
+    for (const googleAlias of ['neon', 'carbon', 'argon']) {
+      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `alias-${googleAlias}.md`), '--model', googleAlias], { ...openaiEnv, ...anthropicEnv });
       expect(refused.status).toBe(3);
-      expect(refused.stderr).toContain('no API adapter for model family google');
+      expect(refused.stderr).toContain('GEMINI_API_KEY');
+    }
+    for (const [model, fam] of [['grok-3', 'xai'], ['deepseek-r1', 'deepseek']] as const) {
+      const refused = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', path.join(TMP, 'api-out', `unsupported-${fam}.md`), '--model', model], { ...openaiEnv, ...anthropicEnv });
+      expect(refused.status).toBe(3);
+      expect(refused.stderr).toContain(`no API adapter for model family ${fam}`);
     }
     expect(seen.length).toBe(countBeforeLocalRefusal);
   });

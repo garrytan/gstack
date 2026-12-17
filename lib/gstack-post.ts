@@ -33,6 +33,7 @@
 import { createHash } from "crypto";
 import { scan, type Finding, type RepoVisibility } from "./redact-engine";
 import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
+import { isLabSession } from "./lab-provenance";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
@@ -817,6 +818,10 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       const policy = plainPolicy(env), folded = foldSections(readText(env, req.bodyFile!, "body"), policy === "invalid" ? [] : policy?.unfolded_headings);
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
       return plainBody({ ...env, out: env.err }, folded, policy, () => undefined) ? EXIT.posted : EXIT.plainTitle;
+    }
+    if (isLabSession(env.hostEnv ?? process.env)) {
+      env.err(`gstack-post ${req.op}: LAB_PR_MUTATION_REFUSED: refusing remote GitHub/GitLab mutation from an experimental lab session; roll back to stable gstack before posting to shared PRs or issues\n`);
+      return EXIT.cliFailed;
     }
     const remote = resolveRemote(env, req.host);
     if (req.op === "reply" && remote.kind !== "github") throw new UsageError("reply is supported on GitHub only");

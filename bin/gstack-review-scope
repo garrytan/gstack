@@ -22,6 +22,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
+import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
@@ -197,7 +198,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   const rows: Record<string, unknown>[] = [];
   for (const line of (read.stdout ?? '').split('---CONFIG---')[0]!.split('\n')) {
     if (!line.trim() || line === 'NO_REVIEWS') continue;
-    try { rows.push(JSON.parse(line)); } catch { /* malformed row: gstack-review-read already warned */ }
+    try { const r = JSON.parse(line); if (isAuthoritativeForChannel(r, process.env)) rows.push(r); } catch { /* malformed row: gstack-review-read already warned */ }
   }
   const files: string[] = [];
   for (let i = 0; i < rest.length; i++) {

@@ -4081,6 +4081,54 @@ These codes come from `bin/gstack-e2e-receipt` (`lib/e2e-receipt.ts`, `lib/e2e-r
 ### `E2E_LOG_OVERSIZE`
 **Meaning.** Captured suite output exceeded the bounded secret-scan byte limit and could not be safely verified (exit 4). **Fix.** Reduce verbose debug logging in the E2E suite so stdout/stderr stays within the bounded scan limit, then rerun.
 
+## Complexity Killer codes
+
+These codes come from `bin/gstack-complexity-killer` (`lib/complexity-killer/*`). See [docs/complexity-killer.md](complexity-killer.md) for usage and exit-code details.
+
+<a id="complexity-killer-usage"></a>
+### `COMPLEXITY_KILLER_USAGE`
+**Meaning.** Invalid CLI flags, conflicting options, or missing values for `gstack-complexity-killer` (exit 2). **Fix.** Run `gstack-complexity-killer --help` to see valid options.
+
+<a id="complexity-killer-not-a-repo"></a>
+### `COMPLEXITY_KILLER_NOT_A_REPO`
+**Meaning.** Target `--root` does not exist or is not a readable directory (exit 2). **Fix.** Pass `--root <path to repository directory>` and rerun.
+
+<a id="complexity-killer-unsafe-output-path"></a>
+### `COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH`
+**Meaning.** Requested `--out` path traversed a symlink or failed atomic write checks (exit 2). **Fix.** Write to a regular file path inside a private directory without symlinks.
+
+<a id="complexity-killer-gh-missing"></a>
+### `COMPLEXITY_KILLER_GH_MISSING`
+**Meaning.** GitHub auth (`gh`, `GH_TOKEN`, `GITHUB_TOKEN`) is missing for `--live` (exit 3). **Fix.** Run `gh auth login` or export `GH_TOKEN`, or omit `--live` to run offline.
+
+<a id="complexity-killer-gh-unauthenticated"></a>
+### `COMPLEXITY_KILLER_GH_UNAUTHENTICATED`
+**Meaning.** GitHub API credentials were rejected or expired during `--live` (exit 3). **Fix.** Refresh auth via `gh auth login` or a read-only `GH_TOKEN`, or run `--offline`.
+
+<a id="complexity-killer-repo-not-found"></a>
+### `COMPLEXITY_KILLER_REPO_NOT_FOUND`
+**Meaning.** Target GitHub repository could not be read with the active token (exit 3). **Fix.** Verify `--repo owner/name` and token `actions:read` + `contents:read` access, or run `--offline`.
+
+<a id="complexity-killer-rate-limit"></a>
+### `COMPLEXITY_KILLER_RATE_LIMIT`
+**Meaning.** GitHub API rate-limit quota was too low for the planned live window (exit 3). **Fix.** Wait for reset and retry once (cache is reused), narrow `--days`, or run `--offline`.
+
+<a id="complexity-killer-gh-api-error"></a>
+### `COMPLEXITY_KILLER_GH_API_ERROR`
+**Meaning.** Non-retryable GitHub API error during live CI collection (exit 3). **Fix.** Inspect stderr status details, verify scopes, and retry once or run `--offline`.
+
+<a id="complexity-killer-partial"></a>
+### `COMPLEXITY_KILLER_PARTIAL`
+**Meaning.** Live CI history hit `--max-list-calls`, `--max-job-calls`, or `--deadline-s` (exit 4; report still printed and cache kept). **Fix.** Rerun once with higher limits or pass `--allow-partial`.
+
+<a id="complexity-killer-redaction-failed"></a>
+### `COMPLEXITY_KILLER_REDACTION_FAILED`
+**Meaning.** Serialized report matched an unredactable secret pattern and was withheld fail-closed (exit 2). **Fix.** Inspect the audited repository for raw private keys or credentials before rerunning.
+
+<a id="complexity-killer-internal"></a>
+### `COMPLEXITY_KILLER_INTERNAL`
+**Meaning.** Unexpected internal error in `gstack-complexity-killer` (exit 70; mode-0600 redacted trace saved under `$GSTACK_STATE_ROOT`). **Fix.** Inspect the trace path printed to stderr or rerun with `--verbose`.
+
 ## CI audit codes
 
 These codes come from `bin/gstack-ci-audit` (`lib/ci-audit/*`). See [docs/ci-audit.md](ci-audit.md) for usage and exit-code details.
@@ -4646,5 +4694,5 @@ matching section in the crew guide.
 
 <a id="vendored-mode"></a>[`vendored-mode`](../crew/docs/troubleshooting.md#vendored-mode) · <a id="vendored-not-allowlisted"></a>[`vendored-not-allowlisted`](../crew/docs/troubleshooting.md#vendored-not-allowlisted) · <a id="vendored-unreachable"></a>[`vendored-unreachable`](../crew/docs/troubleshooting.md#vendored-unreachable) · <a id="wtree-unavailable"></a>[`wtree-unavailable`](../crew/docs/troubleshooting.md#wtree-unavailable)
 
-<a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree)
+<a id="receipt-review-incomplete"></a>[`receipt-review-incomplete`](../crew/docs/troubleshooting.md#receipt-review-incomplete) · <a id="stage-resume-stale-tree"></a>[`stage-resume-stale-tree`](../crew/docs/troubleshooting.md#stage-resume-stale-tree) · <a id="autoplan-internal"></a>[`autoplan-internal`](../crew/docs/troubleshooting.md#autoplan-internal) · <a id="crossfire-coverage-degraded"></a>[`crossfire-coverage-degraded`](../crew/docs/troubleshooting.md#crossfire-coverage-degraded) · <a id="crossfire-flag-invalid"></a>[`crossfire-flag-invalid`](../crew/docs/troubleshooting.md#crossfire-flag-invalid)
 <!-- gstack:moved-crew-anchors:end -->

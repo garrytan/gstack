@@ -69,6 +69,15 @@ if [ -n "$OBJ_DIR" ] && [ ! -d "$OBJ_DIR" ]; then
   echo "gstack-wtree: private object directory $OBJ_DIR does not exist" >&2
   exit 1
 fi
+if [ -z "${GIT_INDEX_FILE:-}" ] && [ -d "${TMPDIR:-/tmp}" ] && [ -w "${TMPDIR:-/tmp}" ]; then
+  if WTREE_STATUS=$(GIT_OPTIONAL_LOCKS=0 git --no-optional-locks -C "$TOP" status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null) \
+    && [ -z "$WTREE_STATUS" ] \
+    && HEAD_TREE=$(git -C "$TOP" rev-parse --verify -q 'HEAD^{tree}' 2>/dev/null) \
+    && [ -n "$HEAD_TREE" ]; then
+    printf '%s\n' "$HEAD_TREE"
+    exit 0
+  fi
+fi
 TMPCACHE=""
 TMPPS=""
 TMPTRK=""

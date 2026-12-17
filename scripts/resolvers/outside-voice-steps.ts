@@ -156,7 +156,7 @@ Read the diff for this branch. First list changed files: ${!isShip && ctx.host =
 
 Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust-boundary invariant violations. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment). A finding blocks only if it ${BLOCKING_FLOOR}; end each finding with \`Severity: Critical|High|Medium|Low\` and \`Blocks: yes|no\`. After listing findings, end your output with ONE line in the canonical format \`Recommendation: <action> because <one-line reason naming the highest-impact finding>\` — examples: \`Recommendation: Fix the unbounded retry at queue.ts:78 because it will exhaust the worker pool under sustained 429s\` or \`Recommendation: Ship as-is because the strongest finding is a theoretical race that requires conditions we can't trigger in production\`. The reason must point to a specific finding (or no-fix rationale). Generic reasons like 'because it's safer' do not qualify."
 
-Present findings under an \`${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. **FIXABLE or \`Blocks: yes\` findings** are CRITICAL and ${isShip ? 'are queued for the parent; do not edit during Step 11' : "are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8"}. **Other INVESTIGATE findings** are informational; \`Blocks: no\` never lowers a FIXABLE one.
+Present findings under an \`${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. ${isShip ? '**FIXABLE or `Blocks: yes` findings** are CRITICAL and are queued for the parent; do not edit during Step 11. **Other INVESTIGATE findings** are informational; `Blocks: no` never lowers a FIXABLE one.' : "**`Blocks: yes` findings and FIXABLE findings that meet Step 4's CRITICAL bar** (verified behavioral defect, silent safety/validation skip, or broken contract) are CRITICAL; `Blocks: no` never lowers a qualifying FIXABLE defect. **Other FIXABLE findings** (such as docs/comment polish or minor non-defect fixes) and **other INVESTIGATE findings** stay INFORMATIONAL. Queue all findings for the parent's Fix-First handling at Step 5; do not edit during Step 4.8."}
 
 If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.${isShip ? LIGHT_RELIABILITY_NATIVE_BLOCK : ''}
 
@@ -326,13 +326,14 @@ in order before leaving Step 11:
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
    Under \`review_scope frozen\`, scope the queue first as Step 9.4 item 0 does; when
    nothing is \`scope: fix\`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise, if two cumulative review rounds are already spent (\`PR_ROUND_CAP\`:
-   \`prior_rounds + PASS >= 2\` or \`CYCLES >= 2\`), STOP for Captain/human disposition
-   instead of scheduling a third Step 9 pass. Below the two-round cap, insert Steps 9,
-   10 and 11 before the pending Step 11.5 in the work list.
-   Step 9 completes full review before fixes; any further repair inserts its checks
-   ahead of the remaining items. These fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's two-round cap (\`PR_ROUND_CAP\` across all scopes).
+   Otherwise, delegate continuation to \`gstack-review-plan\` and \`gstack-review-dispatch\`:
+   productive convergence never stops on round count; on \`NEXT: stop\` (churn, regression,
+   budget ceiling, or explicit \`fixed2\` opt-out), STOP for Captain/human disposition instead of
+   scheduling another Step 9 pass. When continuation is authorized, insert Steps 9, 10 and 11
+   before the pending Step 11.5. Step 9 completes full review before fixes; any further repair
+   inserts its checks ahead of remaining items. Fresh reviews after code edits are not recovery
+   retries. Returning here or handing off never resets prior review history, cumulative cost/budget,
+   or Step 9's convergence/cap gate.
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.` : 'The native pass is required for Step 5.8 completion. Outside failures remain separately recorded, not completed by native coverage. Return all findings and structured-review decisions to Step 5; the parent owns fixes and the full rerun.'}
 

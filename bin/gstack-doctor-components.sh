@@ -8,7 +8,7 @@ GSTACK_DOCTOR_COMPONENTS="claude codex patch codex-cli browse-bundle browser hel
 GSTACK_DOCTOR_CORE="runtime pins state-root privacy cores revision floor wrapper"
 GSTACK_DOCTOR_HOSTS="claude codex"
 GSTACK_DOCTOR_OPTIONAL="codex-cli"
-GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
+GSTACK_DOCTOR_SKILLS="autoplan plan-ceo-review plan-eng-review plan-design-review plan-devex-review plan-tune office-hours spec review ship codex browse qa qa-only design-review design-consultation design-html design-motion design-taste devex-review scrape skillify canary benchmark make-pdf diagram pair-agent open-gstack-browser setup-browser-cookies connect-chrome land-and-deploy benchmark-models captain careful ci-audit complexity-killer claude-code context-restore context-save design-shotgun deslop-shared-libs digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync landing-report merge-queue learn write-skill modernize port retro runaway-stopper setup-deploy setup-gbrain sync-gbrain test-audit ubicloud unfreeze build-check review-voice"
 GSTACK_BROWSER_LAZY_REASON="lazy; gstack-browser-ensure installs on first use"
 GSTACK_DOCTOR_HELPERS="gstack-pregate gstack-plan-reality gstack-artifact gstack-autoplan"
 GSTACK_DOCTOR_NOT_NEEDED="none"
@@ -66,7 +66,7 @@ gstack_doctor_skill_requires() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'claude codex patch' ;;
     codex) printf '%s' 'claude codex patch codex-cli' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'claude codex patch browse-bundle browser' ;;
-    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
+    benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' 'claude' ;;
     review-voice) printf '%s' 'helpers' ;;
     *) return 1 ;;
   esac
@@ -78,7 +78,7 @@ gstack_doctor_skill_optional() {
     autoplan|plan-ceo-review|plan-eng-review|plan-design-review|plan-devex-review|plan-tune|office-hours|spec|review|ship) printf '%s' 'codex-cli' ;;
     codex) printf '%s' '' ;;
     browse|qa|qa-only|design-review|design-consultation|design-html|design-motion|design-taste|devex-review|scrape|skillify|canary|benchmark|make-pdf|diagram|pair-agent|open-gstack-browser|setup-browser-cookies|connect-chrome|land-and-deploy) printf '%s' 'codex-cli' ;;
-    benchmark-models|captain|careful|ci-audit|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
+    benchmark-models|captain|careful|ci-audit|complexity-killer|claude-code|context-restore|context-save|design-shotgun|deslop-shared-libs|digital-twin|document-generate|document-release|eval-plan|freeze|gstack-upgrade|guard|health|ios-clean|ios-design-review|ios-fix|ios-qa|ios-sync|landing-report|merge-queue|learn|write-skill|modernize|port|retro|runaway-stopper|setup-deploy|setup-gbrain|sync-gbrain|test-audit|ubicloud|unfreeze|build-check) printf '%s' '' ;;
     review-voice) printf '%s' '' ;;
     *) return 1 ;;
   esac
@@ -475,6 +475,9 @@ gstack_result_anchor() {
     CEO_ONLY_NO_GATE) printf '%s' 'ceo-only-no-gate' ;;
     SHADOW_BEFORE_ANSWER) printf '%s' 'shadow-before-answer' ;;
     ARTIFACT_OWNER_WORDS) printf '%s' 'artifact-owner-words' ;;
+    CROSSFIRE_FLAG_INVALID) printf '%s' 'crossfire-flag-invalid' ;;
+    CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crossfire-coverage-degraded' ;;
+    AUTOPLAN_INTERNAL) printf '%s' 'autoplan-internal' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'browse-tab-unrecoverable' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'browse-session-invalid' ;;
     BROWSE_SESSION_ROOT_ONLY) printf '%s' 'browse-session-root-only' ;;
@@ -599,6 +602,17 @@ gstack_result_anchor() {
     PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'port-adapter-output-cap' ;;
     PORT_SLICE_UNCOUNTABLE_SOURCE) printf '%s' 'port-slice-uncountable-source' ;;
     PORT_INTERNAL) printf '%s' 'port-internal' ;;
+    COMPLEXITY_KILLER_USAGE) printf '%s' 'complexity-killer-usage' ;;
+    COMPLEXITY_KILLER_NOT_A_REPO) printf '%s' 'complexity-killer-not-a-repo' ;;
+    COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH) printf '%s' 'complexity-killer-unsafe-output-path' ;;
+    COMPLEXITY_KILLER_GH_MISSING) printf '%s' 'complexity-killer-gh-missing' ;;
+    COMPLEXITY_KILLER_GH_UNAUTHENTICATED) printf '%s' 'complexity-killer-gh-unauthenticated' ;;
+    COMPLEXITY_KILLER_REPO_NOT_FOUND) printf '%s' 'complexity-killer-repo-not-found' ;;
+    COMPLEXITY_KILLER_RATE_LIMIT) printf '%s' 'complexity-killer-rate-limit' ;;
+    COMPLEXITY_KILLER_GH_API_ERROR) printf '%s' 'complexity-killer-gh-api-error' ;;
+    COMPLEXITY_KILLER_PARTIAL) printf '%s' 'complexity-killer-partial' ;;
+    COMPLEXITY_KILLER_REDACTION_FAILED) printf '%s' 'complexity-killer-redaction-failed' ;;
+    COMPLEXITY_KILLER_INTERNAL) printf '%s' 'complexity-killer-internal' ;;
     *) return 1 ;;
   esac
 }
@@ -972,6 +986,9 @@ gstack_result_doc() {
     CEO_ONLY_NO_GATE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SHADOW_BEFORE_ANSWER) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_OWNER_WORDS) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    CROSSFIRE_FLAG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    AUTOPLAN_INTERNAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_ROOT_ONLY) printf '%s' 'docs/troubleshooting.md' ;;
@@ -1096,6 +1113,17 @@ gstack_result_doc() {
     PORT_ADAPTER_OUTPUT_CAP) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_SLICE_UNCOUNTABLE_SOURCE) printf '%s' 'docs/troubleshooting.md' ;;
     PORT_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_USAGE) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_NOT_A_REPO) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_GH_MISSING) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_GH_UNAUTHENTICATED) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_REPO_NOT_FOUND) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_RATE_LIMIT) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_GH_API_ERROR) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_PARTIAL) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_REDACTION_FAILED) printf '%s' 'docs/troubleshooting.md' ;;
+    COMPLEXITY_KILLER_INTERNAL) printf '%s' 'docs/troubleshooting.md' ;;
     *) return 1 ;;
   esac
 }

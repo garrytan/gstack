@@ -1,10 +1,13 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import type { GitFixtureTemplate } from './helpers/git-fixture-template';
+import { cleanup, cloneFixture, fixtureTemplate, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { extractReceipt } from '../lib/ship-receipt';
 
 const repos: FixtureRepo[] = [];
+let baseTemplate: GitFixtureTemplate<null> | null = null;
+afterAll(() => { baseTemplate?.dispose(); });
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 const longSequenceMs = process.platform === 'win32' ? 225_000 : 120_000;
 const id = 'p1-voices/outside-voice#1';
@@ -12,7 +15,7 @@ const claim = (n: number) => `Sample ${n}: ${n}.5 ms`;
 const issue = { ledger_id: id, action: 'open', fingerprint: 'docs/guide.md:3:citation', raised_by: 'outside-voice', severity: 'CRITICAL', blocking: true };
 
 function setup(initial = 2, finding = 'The missing citation leaves the timings unsupported.', date = '2026-01-02') {
-  const repo = makeFixtureRepo({ policy: null, prefix: 'citation-' });
+  const repo = cloneFixture((baseTemplate ??= fixtureTemplate({ policy: null, prefix: 'citation-tpl-' })), 'citation-');
   repos.push(repo);
   const { root, work, git } = repo;
   const run = (cmd: string, ...args: string[]) => {

@@ -53,7 +53,7 @@ export function laneOfReader(reader: string, role?: string, hasTargetedClasses =
 
 function stageOfRole(role: string): string {
   if (role === 'red-team') return 'red-team';
-  if (role === 'adversarial-native' || role === 'outside-voice' || role === 'targeted') return 'voices';
+  if (role === 'adversarial-native' || role === 'outside-voice') return 'voices';
   return 'specialists';
 }
 

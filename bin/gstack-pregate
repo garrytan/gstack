@@ -37,12 +37,13 @@ import { cmdPin } from '../lib/pregate/pin-command';
 import { entryPatterns, patternRisk } from '../lib/pregate/config';
 import { buildRunCheck } from '../lib/pregate/run-check';
 import { buildContext, defaultUserConfigPath, describeRefusal, loadedDotenvFiles } from '../lib/pregate/context';
-import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
+import { CHECKS, CHECK_IDS, PREGATE_GUARDS_OUT_REL, PREGATE_OUT_REL, PREGATE_TIER2, PREPUSH_CHECK_IDS, clearDecision, clearObligation, keepSameTreeClears, mergeSameTreeChecks, pregateMirrorPath, readPregateFile, renderTable, runPregate, verifyPregate, writePregateFile } from '../lib/pregate/index';
 import { describeLane, discoverLanes } from '../lib/pregate/workflows';
 import { REMOTE_GATE_LANE } from '../lib/pregate/checks/lanes';
 import { baseBranchOf, describeSubstitution } from '../lib/pregate/remote-receipt';
 import { approvalGrants, describeExceptions, type FlakyInput } from '../lib/pregate/flaky-exception';
 import { ensureTmpExcluded } from '../lib/restamp';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from '../lib/lab-provenance';
 import { RESULT_CODES, resultCodeSuffix, resultLine } from '../lib/result-codes';
 import { DEFAULT_STALL_TIMEOUT_S } from '../lib/pregate/context';
 import { cancelActive, cancelActiveGraceful } from '../lib/pregate/supervise';
@@ -121,7 +122,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
   --no-mirror                   do not mirror pregate.json under the shared state root
   --no-ci-carry                 without --from-run, the tests stage looks up the newest verified CI run at HEAD's clean tree under
                                 those profiles itself and uses it (CI_CARRY: accepted <receipt> or CI_CARRY: none (<reason>);
-                                docs/pregate.md#ci-carry); this flag skips that lookup
+                                docs/pregate.md#ci-carry), and guards reuse verified same-tree passes; this flag skips both
   --explain                     print each selected test's provenance and each uncertain mapping
   --json                        one JSON object on stdout; a refusal before any check runs (unavailable base, invalid pin
                                 file, WTREE_UNAVAILABLE) is {ok:false,status:'refused',code,detail,fix,docs} with exit 3,
@@ -170,7 +171,9 @@ function repoRoot(): string | null {
   const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 15_000 });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
-function outPath(root: string, rest: string[]): string { const o = flag(rest, '--out'); return o ? path.resolve(o) : path.join(root, PREGATE_OUT_REL); }
+const PREGATE_LAB_OUT_REL = '.gstack/tmp/pregate.lab.json';
+const PREGATE_LAB_GUARDS_OUT_REL = '.gstack/tmp/pregate-guards.lab.json';
+function outPath(root: string, rest: string[]): string { const o = flag(rest, '--out'); return o ? path.resolve(o) : path.join(root, isLabSession(process.env) ? PREGATE_LAB_OUT_REL : PREGATE_OUT_REL); }
 
 async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
   const stage = (flag(rest, '--stage') ?? 'all') as 'preflight' | 'tests' | 'guards' | 'all';
@@ -201,7 +204,7 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
     if (!Number.isFinite(cap) || cap <= 0) { process.stderr.write('gstack-pregate: --remote spends money; pass --spend-cap <usd> (or set GSTACK_SPEND_CAP_USD)\n'); return EXIT.usage; }
     remote = { spendCapUsd: cap };
   } else if (flag(rest, '--spend-cap') !== undefined) { process.stderr.write('gstack-pregate: --spend-cap applies only with --remote\n'); return EXIT.usage; }
-  const out = stage === 'guards' && !flag(rest, '--out') ? path.join(root, PREGATE_GUARDS_OUT_REL) : outPath(root, rest);
+  const out = stage === 'guards' && !flag(rest, '--out') ? path.join(root, isLabSession(process.env) ? PREGATE_LAB_GUARDS_OUT_REL : PREGATE_GUARDS_OUT_REL) : outPath(root, rest);
   const prev = fs.existsSync(out) ? readPregateFile(out).file : null;
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 15_000 }).stdout?.trim();
   const recordedBase = flag(rest, '--base') === undefined && prev?.head && prev.head === head ? baseBranchOf(prev.base) : null;
@@ -219,6 +222,96 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
   const ctx = loaded.ctx;
   if (fromRun !== undefined) ctx.fromRun = { ref: fromRun, check: buildRunCheck(root, null, allow, base) };
   if (rest.includes('--no-ci-carry')) ctx.ciCarry = false;
+  if (ctx.ciCarry !== false) {
+    const lstatKind = (p: string): 'missing' | 'exists' | 'error' => {
+      try { fs.lstatSync(p); return 'exists'; }
+      catch (e: any) { return e?.code === 'ENOENT' ? 'missing' : 'error'; }
+    };
+    const realish = (p: string): { path: string; dangling: boolean } => {
+      const abs = path.resolve(p);
+      const tail: string[] = [];
+      let cur = abs;
+      while (true) {
+        try {
+          const st = fs.lstatSync(cur);
+          if (st.isSymbolicLink()) {
+            try { return { path: path.join(fs.realpathSync.native(cur), ...tail), dangling: false }; }
+            catch { return { path: abs, dangling: true }; }
+          }
+          try { return { path: path.join(fs.realpathSync.native(cur), ...tail), dangling: false }; }
+          catch { return { path: abs, dangling: true }; }
+        } catch (e: any) {
+          if (e?.code !== 'ENOENT') return { path: abs, dangling: true };
+          const parent = path.dirname(cur);
+          if (parent === cur) return { path: abs, dangling: false };
+          tail.unshift(path.basename(cur));
+          cur = parent;
+        }
+      }
+    };
+    const loadGuardReuseFiles = () => {
+      let blocked = false;
+      const vetoPaths = new Set<string>();
+      const addVeto = (raw: string): void => {
+        const r = realish(raw);
+        if (r.dangling) { blocked = true; return; }
+        vetoPaths.add(r.path);
+      };
+      addVeto(pregateMirrorPath(ctx.wtree, ctx.env));
+      const shadowRels = ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json'];
+      const gp = spawnSync('git', ['rev-parse', ...shadowRels.flatMap(rel => ['--git-path', rel])], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
+      const gpLines = gp.status === 0 ? gp.stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+      if (gpLines.length !== shadowRels.length) blocked = true;
+      else for (const relOut of gpLines) addVeto(path.resolve(root, relOut));
+      const norm = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+      const rootCanon = realish(root);
+      if (rootCanon.dangling) blocked = true;
+      const rootNorm = norm(rootCanon.path);
+      const vetoNorm = new Set([...vetoPaths].map(norm));
+      const withinRoot = (canon: string): boolean => {
+        const rel = path.relative(rootNorm, norm(canon));
+        return Boolean(rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+      };
+      const passPaths = new Set<string>();
+      const passNorm = new Set<string>();
+      const passRels = isLabSession(ctx.env)
+        ? [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL, PREGATE_LAB_OUT_REL, PREGATE_LAB_GUARDS_OUT_REL]
+        : [PREGATE_OUT_REL, PREGATE_GUARDS_OUT_REL];
+      for (const rel of passRels) {
+        const rawPath = path.join(root, rel);
+        const kind = lstatKind(rawPath);
+        if (kind === 'error') { blocked = true; continue; }
+        const r = realish(rawPath);
+        if (r.dangling || !withinRoot(r.path) || vetoNorm.has(norm(r.path))) {
+          if (kind === 'exists') blocked = true;
+          continue;
+        }
+        passPaths.add(r.path);
+        passNorm.add(norm(r.path));
+      }
+      // Non-default --out paths (including .git/gstack/*, pregate-carry-* copies, or external files) are veto-only:
+      // they never grant guard reuse, while any newer failure or corrupt JSON at --out still vetoes stale passes.
+      const outCanon = realish(out);
+      if (outCanon.dangling) blocked = true;
+      else if (!passNorm.has(norm(outCanon.path))) vetoPaths.add(outCanon.path);
+      const loadFiles = (paths: Set<string>): PregateFile[] => {
+        const outFiles: PregateFile[] = [];
+        for (const p of paths) {
+          const kind = lstatKind(p);
+          if (kind === 'missing') continue;
+          if (kind === 'error') { blocked = true; continue; }
+          try { if (!fs.statSync(p).isFile()) { blocked = true; continue; } } catch { blocked = true; continue; }
+          const parsed = readPregateFile(p).file;
+          if (!parsed) { blocked = true; continue; }
+          if (!isAuthoritativeForChannel(parsed, ctx.env)) continue;
+          outFiles.push(parsed);
+        }
+        return outFiles;
+      };
+      return { prior: loadFiles(passPaths), veto: loadFiles(vetoPaths), blocked };
+    };
+    ctx.loadGuardReuseFiles = loadGuardReuseFiles;
+  }
   ensureTmpExcluded(root);
   let shuttingDown = false;
   const shutdown = (reason: 'SIGINT' | 'SIGTERM' | 'SIGHUP' | 'parent-exit' | 'pipe-close', exitCode: number) => {
@@ -338,6 +431,10 @@ function cmdClear(root: string, rest: string[]): number {
   const out = outPath(root, rest);
   const read = fs.existsSync(out) ? readPregateFile(out) : { file: null, errors: [] };
   if (!read.file) { process.stderr.write(resultLine('gstack-pregate clear', 'PREGATE_STALE', `${out} is missing or invalid; run gstack-pregate first`) + '\n'); return EXIT.fail; }
+  if (!isAuthoritativeForChannel(read.file, process.env) || (isLabSession(process.env) && !isLabOriginatedRecord(read.file))) {
+    process.stderr.write(resultLine('gstack-pregate clear', 'PREGATE_STALE', `${out} belongs to the other tool channel (lab vs stable); rerun gstack-pregate on this channel`) + '\n');
+    return EXIT.fail;
+  }
   const runs = rest.flatMap((a, i) => a === '--run' ? [rest[i + 1]!] : []);
   const runUrls = rest.flatMap((a, i) => a === '--run-url' ? [rest[i + 1]!] : []);
   if (runUrls.some(u => !u || u.startsWith('--'))) { process.stderr.write('gstack-pregate clear: --run-url requires a run URL or id\n'); return EXIT.usage; }

@@ -655,11 +655,34 @@ describe('gstack-checks on a fixture repo', () => {
     expect(fbSkip.status).toBe(1);
     expect(fbSkip.out).toContain('CHECK tests ZERO_RUN');
     expect(fbSkip.out).toContain('1 skipped, 0 executed');
+    // Local-fallback status and quick must also refuse readiness on all-skipped runs (never READY_LOCAL or READY_FOR_SHIP).
+    const fbSkipStatus = runBin(nodeFx.repo, 'gstack-checks', ['status'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbSkipStatus.status).toBe(1);
+    expect(fbSkipStatus.out).toStartWith('NOT_READY');
+    expect(fbSkipStatus.out).toContain('tests=ZERO_RUN');
+    expect(fbSkipStatus.out).not.toMatch(/READY_(?:FOR_SHIP|LOCAL)/);
+    expect(runBin(nodeFx.repo, 'gstack-checks', ['trust'], { GSTACK_OFFLINE: '1' }, fbDir).status).toBe(0);
+    const fbSkipQuick = runBin(nodeFx.repo, 'gstack-checks', ['quick'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbSkipQuick.status).toBe(1);
+    expect(fbSkipQuick.out).toContain('VERIFY FAIL: tests ZERO_RUN');
+    // Mixed fail + skip must also fail and never report ready.
+    write(fbDir, 'test/skip.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('fails', () => assert.strictEqual(1, 2));\ntest.skip('skips', () => {});\n");
+    const fbFailSkip = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbFailSkip.status).toBe(1);
+    expect(fbFailSkip.out).toContain('CHECK tests FAIL');
+    const fbFailSkipStatus = runBin(nodeFx.repo, 'gstack-checks', ['status'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbFailSkipStatus.status).toBe(1);
+    expect(fbFailSkipStatus.out).toStartWith('NOT_READY');
+    expect(fbFailSkipStatus.out).toContain('tests=FAIL');
+    expect(fbFailSkipStatus.out).not.toMatch(/READY_(?:FOR_SHIP|LOCAL)/);
     write(fbDir, 'test/skip.test.js', "const test = require('node:test');\ntest('runs', () => {});\ntest.skip('skips', () => {});\n");
     const fbMix = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
     expect(fbMix.status).toBe(0);
     expect(fbMix.out).toContain('CHECK tests PASS');
     expect(fbMix.out).toContain('1 skipped');
+    const fbMixStatus = runBin(nodeFx.repo, 'gstack-checks', ['status'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbMixStatus.status).toBe(0);
+    expect(fbMixStatus.out).toStartWith('READY_LOCAL');
   }, 60_000);
 
   // Value: protects=upgraded verdict rules invalidate pre-upgrade same-tree PASS ledgers in status and selective reruns

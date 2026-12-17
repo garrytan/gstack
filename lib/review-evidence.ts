@@ -7,7 +7,11 @@ import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
+import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { thisRunOwner } from './ship-run-record';
+
+export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
 const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
@@ -149,7 +153,7 @@ export function checkSharedLibsReuse(finding: unknown, token: string, env = proc
   try {
     const start = JSON.parse(readFileSync(join(env.GSTACK_REVIEW_DIR, '.review-starts', `${token}.json`), 'utf8'));
     result.review_start = start;
-    if (start.skill !== 'review' || start.repo !== env.GSTACK_REVIEW_REPO ||
+    if (!isAuthoritativeForChannel(start, env) || start.skill !== 'review' || start.repo !== env.GSTACK_REVIEW_REPO ||
         start.branch !== env.GSTACK_REVIEW_BRANCH || start.wtree !== env.GSTACK_STAMP_WTREE) return result;
     const snapshot = {
       wtree: start.wtree, branch_id: sha256(start.branch),
@@ -160,7 +164,7 @@ export function checkSharedLibsReuse(finding: unknown, token: string, env = proc
     for (const row of rows.reverse()) {
       let prior;
       try { prior = JSON.parse(row); } catch { continue; }
-      if (!record(prior) || prior.shared_libs_coverage_version !== SHARED_LIBS_COVERAGE_VERSION ||
+      if (!record(prior) || !isAuthoritativeForChannel(prior, env) || prior.shared_libs_coverage_version !== SHARED_LIBS_COVERAGE_VERSION ||
           !Array.isArray(prior.findings)) continue;
       if (prior.findings.some(value => canReuseSharedLibsAdvisory(value, finding, prior, snapshot))) {
         result.reusable = true;
@@ -186,7 +190,7 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
   let rows: Record<string, any>[] = [];
   try {
     rows = readFileSync(env.GSTACK_REVIEW_LOG!, 'utf8').split('\n').filter(Boolean).flatMap(line => {
-      try { const row = JSON.parse(line); return record(row) ? [row] : []; } catch { return []; }
+      try { const row = JSON.parse(line); return record(row) && isAuthoritativeForChannel(row, env) ? [row] : []; } catch { return []; }
     });
   } catch {}
   const at = rows.findLastIndex(row => sameReviewSkill(row.skill, skill));
@@ -213,10 +217,15 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   const dir = join(env.GSTACK_REVIEW_DIR!, '.review-starts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const token = crypto.randomUUID();
+  const rawHead = typeof env.GSTACK_STAMP_COMMIT_FULL === 'string' ? env.GSTACK_STAMP_COMMIT_FULL.trim().toLowerCase() : '';
+  const rawTree = typeof env.GSTACK_STAMP_TREE === 'string' ? env.GSTACK_STAMP_TREE.trim().toLowerCase() : '';
   writeFileSync(join(dir, `${token}.json`), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
+    ...(HASH.test(rawHead) ? { head: rawHead } : {}),
+    ...(HASH.test(rawTree) ? { tree: rawTree } : {}),
     wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
+    ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
   return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
 }
@@ -302,7 +311,8 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath) };
+  const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
+  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
 }
 
 function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
@@ -310,8 +320,27 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
   return { rec: out, rows: readJsonl(findingsPath).rows };
 }
 
+/** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */
+export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const startsDir = env.GSTACK_REVIEW_STARTS_DIR || (env.GSTACK_REVIEW_DIR ? join(env.GSTACK_REVIEW_DIR, '.review-starts') : '');
+  if (!token || !startsDir) return false;
+  if (!/^[0-9a-f-]{36}$/.test(token)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(join(startsDir, `${token}.json`), 'utf8'));
+    return isLabOriginatedRecord(parsed) !== isLabSession(env);
+  } catch {
+    return false;
+  }
+}
+
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'scope', 'fix_base']) delete rec[key];
+  if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
+    throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
+  }
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only']) delete rec[key];
+  if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
+    throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');
+  }
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
@@ -342,21 +371,38 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
       rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
+  for (const key of PROVENANCE_SPOOF_KEYS) delete rec[key];
+  Object.assign(rec, stampToolProvenance(env));
   if (!DIFF_REVIEWS.has(rec.skill)) {
     if (env.GSTACK_STAMP_WTREE) rec.wtree = env.GSTACK_STAMP_WTREE;
     return rec;
   }
 
+  class CrossChannelTokenError extends Error {}
   let start;
   if (/^[0-9a-f-]{36}$/.test(token)) {
     const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
     try {
       const saved = readFileSync(file, 'utf8');
-      unlinkSync(file);
-      const parsed = JSON.parse(saved);
-      if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
-          parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(saved);
+      } catch (parseErr: any) {
+        if (!isLabSession(env)) {
+          try { unlinkSync(file); } catch { /* ignore */ }
+        }
+        throw parseErr;
+      }
+      if (isLabOriginatedRecord(parsed) !== isLabSession(env)) {
+        // Cross-channel start token: never bind, unlink, or append a polluted row across channels.
+        throw new CrossChannelTokenError(`gstack-review-log: refusing cross-channel review start token ${token}`);
+      } else {
+        unlinkSync(file);
+        if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
+            parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
+      }
     } catch (error: any) {
+      if (error instanceof ReviewLogError || error instanceof CrossChannelTokenError) throw error;
       if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
     }
   }
@@ -401,123 +447,6 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     }
   }
   return rec;
-}
-
-function normalizeFindingPath(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value !== value.trim()) return undefined;
-  const normalized = value.replace(/^\.\//, '');
-  return relativeSourcePath(normalized) ? normalized : undefined;
-}
-
-function findingOutsidePaths(f: Record<string, any>): string[] | null {
-  const paths: string[] = [];
-  if (f.path !== undefined) {
-    const p = normalizeFindingPath(f.path);
-    if (!p) return null;
-    paths.push(p);
-  }
-  if (f.cause !== undefined) {
-    if (!record(f.cause)) return null;
-    if (f.cause.path !== undefined) {
-      const p = normalizeFindingPath(f.cause.path);
-      if (!p) return null;
-      paths.push(p);
-    }
-  }
-  if (typeof f.fingerprint === 'string' && !f.fingerprint.startsWith('shared-libs:') && f.fingerprint.includes(':')) {
-    const head = f.fingerprint.slice(0, f.fingerprint.indexOf(':'));
-    if (head !== '?') {
-      const p = normalizeFindingPath(head);
-      if (!p) return null;
-      paths.push(p);
-    }
-  }
-  const unique = [...new Set(paths)];
-  return unique.length ? unique : null;
-}
-
-/**
- * A non-gate deferred finding whose locus=outside is verified against the PR diff:
- * every path referenced by the finding (path, cause.path, and fingerprint path) must be a valid
- * placed path that has an empty PR diff against the base. Fails closed whenever no diff verifier is supplied.
- */
-export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
-  if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
-  const paths = findingOutsidePaths(f);
-  return paths !== null && paths.every(p => hasEmptyPrDiff(p));
-}
-
-/**
- * Build a path verifier for diff-verified locus=outside deferred findings against `base`:
- * returns true only under review_scope=frozen for a tracked base regular file that has an empty PR diff
- * (not modified, added, deleted, renamed, staged, unstaged, or untracked). Returns undefined on any git
- * or policy error so callers fail closed.
- */
-export function prOutsideDiffChecker(cwd: string, base: string, commit?: string): ((path: string) => boolean) | undefined {
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 30_000 });
-  const root = top.status === 0 ? top.stdout.trim() : '';
-  if (!root) return undefined;
-  const run = (args: string[]) => spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
-    cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024,
-  });
-  const rev = (spec: string) => { const r = run(['rev-parse', '--verify', '--quiet', spec]); return r.status === 0 ? r.stdout.trim() : undefined; };
-  const head = rev('HEAD^{commit}');
-  const rawBase = base.trim();
-  const hadOrigin = rawBase.startsWith('origin/');
-  const branch = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
-  if (!head || !branch || branch === 'HEAD' || branch.startsWith('-') || branch.startsWith('refs/') ||
-      run(['check-ref-format', `refs/heads/${branch}`]).status !== 0) return undefined;
-  const baseRef = rev(`refs/remotes/origin/${branch}^{commit}`)
-    ? `refs/remotes/origin/${branch}`
-    : !hadOrigin && rev(`refs/heads/${branch}^{commit}`)
-      ? `refs/heads/${branch}`
-      : undefined;
-  const baseSha = baseRef ? rev(`${baseRef}^{commit}`) : undefined;
-  if (!baseRef || !baseSha || baseSha === head) return undefined;
-  if (run(['cat-file', '-e', `${baseSha}:.gstack/ship-policy.json`]).status === 0) {
-    const policyShow = run(['show', `${baseSha}:.gstack/ship-policy.json`]);
-    if (policyShow.status !== 0) return undefined;
-    try {
-      const parsed = JSON.parse(policyShow.stdout);
-      if (!record(parsed) || (parsed.review_scope ?? 'frozen') !== 'frozen') return undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  const mbRes = run(['merge-base', baseRef, head]);
-  const mergeBase = mbRes.status === 0 ? mbRes.stdout.trim() : '';
-  if (!mergeBase || mergeBase === head) return undefined;
-  const touched = new Set<string>();
-  const collect = (args: string[]) => {
-    const r = run(args);
-    if (r.status !== 0) return false;
-    for (const p of r.stdout.split('\0')) if (p) touched.add(p);
-    return true;
-  };
-  if (!collect(['diff', '--name-only', '-z', '--no-renames', mergeBase, head]) ||
-      !collect(['diff', '--name-only', '-z', '--no-renames', head]) ||
-      !collect(['diff', '--cached', '--name-only', '-z', '--no-renames', head]) ||
-      !collect(['ls-files', '--others', '--exclude-standard', '-z'])) return undefined;
-  let recMb: string | undefined;
-  if (commit && HASH.test(commit) && commit !== head) {
-    if (baseSha === commit) return undefined;
-    const rmb = run(['merge-base', baseRef, commit]);
-    recMb = rmb.status === 0 ? rmb.stdout.trim() : '';
-    if (!recMb || recMb === commit || !collect(['diff', '--name-only', '-z', '--no-renames', recMb, commit])) return undefined;
-  }
-  const baseFiles = new Map<string, boolean>();
-  const isRegularFileAt = (ref: string, p: string) => {
-    const r = run(['ls-tree', '-z', ref, '--', p]);
-    if (r.status !== 0) return false;
-    const entry = r.stdout.split('\0').find(Boolean);
-    return !!entry && /^100(?:644|755) blob [0-9a-f]+\t/.test(entry) && entry.slice(entry.indexOf('\t') + 1) === p;
-  };
-  const isBaseRegularFile = (p: string) => {
-    if (!baseFiles.has(p)) baseFiles.set(p, isRegularFileAt(mergeBase, p) && (recMb === undefined || isRegularFileAt(recMb, p)));
-    return baseFiles.get(p)!;
-  };
-  return (p: string) => !touched.has(p) && isBaseRegularFile(p);
 }
 
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
@@ -606,7 +535,7 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
   }
   for (const rec of rows) {
     if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec)) continue;
-    const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && same(r.commit_full, rec.commit_full) &&
+    const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && isLabOriginatedRecord(r) === isLabOriginatedRecord(rec) && same(r.commit_full, rec.commit_full) &&
       same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
     if (pass && !listsNone(pass)) {
       rec.findings = structuredClone(pass.findings);
@@ -656,9 +585,13 @@ export function rulingGap(
  */
 export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
   baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
-  hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
+  hasEmptyPrDiff?: (path: string) => boolean,
+  env: Record<string, string | undefined> = process.env): { status: string; reason: string } | undefined {
   if (!DIFF_REVIEWS.has(rec.skill)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
+  if (!isAuthoritativeForChannel(rec, env)) {
+    return { status: 'UNVERIFIED', reason: 'lab-originated review pass cannot certify a stable checkout; run a stable review pass' };
+  }
   const binding = rec.review_binding;
   if (binding?.state === 'changed') {
     const short = (w: unknown) => typeof w === 'string' ? w.slice(0, 12) : 'unknown';

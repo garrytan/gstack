@@ -54,6 +54,22 @@ _ROOT_DIR="${_BIN%/*}"; [ -n "$_ROOT_DIR" ] || _ROOT_DIR="/"
 if declare -F gstack_config_load_batch >/dev/null 2>&1; then gstack_config_load_batch; else gstack_state_root_select; fi
 _GH="$_gstack_sr_root"
 _CFG_LOADED="${_gstack_cfg_batch_loaded:-0}"
+_SS_LAB_ACTIVE=0
+if [ -r "$_BIN/gstack-lab-env.sh" ]; then
+  . "$_BIN/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _SS_LAB_ACTIVE=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _SS_LAB_ACTIVE=1 ;; esac
+  if [ "$_SS_LAB_ACTIVE" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _SS_LAB_ACTIVE=1
+    else
+      _ss_lab_trim="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_ss_lab_trim# }" != "$_ss_lab_trim" ]; do _ss_lab_trim="${_ss_lab_trim# }"; done
+      while [ "${_ss_lab_trim% }" != "$_ss_lab_trim" ]; do _ss_lab_trim="${_ss_lab_trim% }"; done
+      case "$(printf '%s' "$_ss_lab_trim" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _SS_LAB_ACTIVE=1 ;; esac
+    fi
+  fi
+fi
 
 _sanitize() {
   if [ "$_FAST_LIB" -eq 1 ]; then gstack_fast_sanitize; return; fi
@@ -103,9 +119,11 @@ _LEASE_ROOT_ARGS=()
 _LEASE_PID=""
 _UPD=""
 if [ "$_NO_HUMAN" != "yes" ]; then
-  _UPD=$("$_BIN/gstack-update-check" 2>/dev/null || true)
-  [ -n "$_UPD" ] && _sanitize_str "$_UPD" || true
-  "$_BIN/gstack-lease" touch "${_LEASE_ROOT_ARGS[@]}" --pid "$PARENT_PID" --run "$_SESSION_ID" </dev/null >/dev/null 2>&1 &
+  if [ "$_SS_LAB_ACTIVE" -eq 0 ]; then
+    _UPD=$("$_BIN/gstack-update-check" 2>/dev/null || true)
+    [ -n "$_UPD" ] && _sanitize_str "$_UPD" || true
+  fi
+  "$_BIN/gstack-lease" touch ${_LEASE_ROOT_ARGS[@]+"${_LEASE_ROOT_ARGS[@]}"} --pid "$PARENT_PID" --run "$_SESSION_ID" </dev/null >/dev/null 2>&1 &
   _LEASE_PID=$!
 fi
 
@@ -175,6 +193,27 @@ _CAPY=off
 if [ "$_CAPY" = "on" ] && [ "${GSTACK_CAPY_ASKS:-}" = "0" ]; then echo "CAPY: on (asks block off: GSTACK_CAPY_ASKS=0)"; else echo "CAPY: $_CAPY"; fi
 echo "STATE_ROOT: $_GH durable=$_DURABLE"
 echo "SESSIONS: ${_SESSIONS:-0}"
+if [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
+  if declare -F gstack_lab_name >/dev/null 2>&1; then
+    _SS_LAB_NAME="$(gstack_lab_name 2>/dev/null || echo invalid)"
+  else
+    _SS_LAB_NAME="invalid"
+  fi
+  _SS_TOOL_ROOT="$_ROOT_DIR"
+  if [ -f "$_ROOT_DIR/.source-path" ]; then
+    _ss_sp="$(head -1 "$_ROOT_DIR/.source-path" 2>/dev/null || true)"
+    [ -n "$_ss_sp" ] && [ -d "$_ss_sp" ] && _SS_TOOL_ROOT="$_ss_sp"
+  fi
+  _ss_canon="$(cd "$_SS_TOOL_ROOT" 2>/dev/null && pwd -P)" && [ -n "$_ss_canon" ] && _SS_TOOL_ROOT="$_ss_canon"
+  _SS_TOOL_HEAD=""
+  [ -e "$_SS_TOOL_ROOT/.git" ] && _SS_TOOL_HEAD="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$_SS_TOOL_ROOT" rev-parse HEAD 2>/dev/null || true)"
+  if [ -z "$_SS_TOOL_HEAD" ] && [[ "${GSTACK_LAB_HEAD:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    _SS_TOOL_HEAD="$(printf '%s' "$GSTACK_LAB_HEAD" | LC_ALL=C tr 'A-Z' 'a-z')"
+  fi
+  echo "LAB_ACTIVE: $_SS_LAB_NAME"
+  _sanitize_str "TOOL_ROOT: $_SS_TOOL_ROOT"
+  echo "TOOL_HEAD: ${_SS_TOOL_HEAD:-unknown}"
+fi
 case "$_SESSION_KIND" in
   unattended|spawned)
     if . "$_BIN/gstack-install-verdict.sh" 2>/dev/null && . "$_BIN/gstack-bun-version.sh" 2>/dev/null && . "$_BIN/gstack-doctor-components.sh" 2>/dev/null; then
@@ -281,6 +320,8 @@ echo "UPDATE_CHECK: $_UPDATE_CHECK"
 [ -d "$_GH/analytics" ] || mkdir -p "$_GH/analytics" 2>/dev/null || true
 if [ "$_SESSION_KIND" = "unattended" ]; then
   echo "TELEMETRY_WRITE: skipped (unattended session)"
+elif [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
+  echo "TELEMETRY_WRITE: skipped (lab session)"
 else
 if [ "$_TEL" != "off" ]; then
   _tel_top="$_SS_GIT_ROOT"; [ -n "$_tel_top" ] || _tel_top=$(git rev-parse --show-toplevel 2>/dev/null || true)
@@ -334,7 +375,9 @@ if [ "$SKILL_NAME" = "autoplan" ]; then
     echo "autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)"
   fi
 fi
-GSTACK_TIMELINE_SLUG="${SLUG:-}" "$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"started","branch":"'"$_BRANCH"'","session":"'"$_SESSION_ID"'"}' >/dev/null 2>&1 &
+if [ "$_SS_LAB_ACTIVE" -eq 0 ]; then
+  GSTACK_TIMELINE_SLUG="${SLUG:-}" "$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"started","branch":"'"$_BRANCH"'","session":"'"$_SESSION_ID"'"}' >/dev/null 2>&1 &
+fi
 _HAS_ROUTING="no"
 for _RF in CLAUDE.md AGENTS.md; do
   if [ -f "$_RF" ] && grep -q "## Skill routing" "$_RF" 2>/dev/null; then
@@ -496,9 +539,9 @@ if [ -f "$_BRAIN_REMOTE_FILE" ] && [ ! -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE"
   fi
 fi
 
-# Privacy at the sync entrypoint (plan B1): an unattended session neither pulls
+# Privacy at the sync entrypoint (plan B1): an unattended or lab session neither pulls
 # nor pushes the artifacts repo, whatever the inherited mode or queue depth.
-if [ "$_SESSION_KIND" = "unattended" ]; then
+if [ "$_SESSION_KIND" = "unattended" ] || [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
   :
 elif [ -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE" != "off" ]; then
   _BRAIN_LAST_PULL_FILE="$_GH/.brain-last-pull"
@@ -542,6 +585,8 @@ if [ "$_SESSION_KIND" = "unattended" ]; then
   [ -d "$_GH/.brain-queue.d" ] && _BRAIN_QUEUE_DEPTH=$(find "$_GH/.brain-queue.d" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
   [ -f "$_GH/.brain-queue.jsonl" ] && _BRAIN_QUEUE_DEPTH=$(( _BRAIN_QUEUE_DEPTH + $(wc -l < "$_GH/.brain-queue.jsonl" | tr -d ' ') ))
   echo "ARTIFACTS_SYNC: skipped (unattended session; mode=$_BRAIN_SYNC_MODE queue=$_BRAIN_QUEUE_DEPTH retained)"
+elif [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
+  echo "ARTIFACTS_SYNC: skipped (lab session; mode=$_BRAIN_SYNC_MODE)"
 elif [ "$_GBRAIN_MCP_MODE" = "remote-http" ]; then
   # Remote-MCP mode: local artifacts sync is a no-op by design (the brain
   # admin's server pulls from GitHub/GitLab).
@@ -670,7 +715,7 @@ if [ "$_ACTIVATED" = "no" ]; then
     _emit_block first-run-tip <<EOI
 Show this one project-specific line as a heads-up, then CONTINUE with whatever the user actually asked — do NOT halt their task: $_FT_TIP
 EOI
-    "$_BIN/gstack-telemetry-log" --event-type first_task_scaffold_shown --skill "$_FIRST_TASK" --outcome shown 2>/dev/null || true
+    [ "$_SS_LAB_ACTIVE" -eq 0 ] && "$_BIN/gstack-telemetry-log" --event-type first_task_scaffold_shown --skill "$_FIRST_TASK" --outcome shown 2>/dev/null || true
   fi
   touch "$_GH/.activated" 2>/dev/null || true
 elif [ "$_FIRST_LOOP_SHOWN" = "no" ]; then

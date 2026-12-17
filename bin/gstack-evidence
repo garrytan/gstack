@@ -92,6 +92,7 @@
  */
 
 import { openSync, writeSync, closeSync, readdirSync, statSync, unlinkSync, chmodSync, readFileSync } from "fs";
+import { isAuthoritativeForChannel, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from "../lib/lab-provenance";
 import { mkdirpSync } from "../lib/fs-utils";
 import { join, dirname } from "path";
 import { spawnSync } from "../lib/spawn-sync";
@@ -156,6 +157,9 @@ interface EvidenceRecord {
   rerun?: Record<string, { files: number; attempts: number[] }>;
   /** Per carried run (`<id>/<attempt>`) whose tree.json came from its job log because it held no artifact (HARN-118). */
   tree_source?: Record<string, "job-log">;
+  tool_channel?: "stable" | "lab";
+  lab_name?: string;
+  tool_sha?: string;
 }
 
 /** Bytes of streamed output kept for the tests_ran parse (the 2MB log would truncate the summary). */
@@ -637,6 +641,8 @@ function record(
       }
     }
     if (logPath) rec.log_path = logPath;
+    for (const k of PROVENANCE_SPOOF_KEYS) delete (rec as unknown as Record<string, unknown>)[k];
+    Object.assign(rec, stampToolProvenance(process.env));
     appendJsonl(paths.file, rec, { mode: 0o600 });
     try {
       chmodSync(paths.file, 0o600);
@@ -682,7 +688,7 @@ function cmdPassed(argv: string[]): number {
   let records: EvidenceRecord[] = [];
   try { records = readJsonl<EvidenceRecord>(ledgerPath().file); } catch { records = []; }
   const cmdSha = sha256(command);
-  const local = records.filter((r) => r.cmd_sha256 === cmdSha && r.source === undefined);
+  const local = records.filter((r) => isAuthoritativeForChannel(r, process.env) && r.cmd_sha256 === cmdSha && r.source === undefined);
   if (!local.length) { console.log("NOT_PASSED: no local ledger row for this command"); return 1; }
   const wtree = currentWtree();
   if (!wtree) { console.log("NOT_PASSED: no working-tree fingerprint"); return 1; }
@@ -706,10 +712,13 @@ function reused(file: string, label: string, cmdSha: string, maxAgeHours: number
   } catch {
     return false;
   }
-  const newest = records.findLast((r) => r.label === label && r.cmd_sha256 === cmdSha && r.wtree === wtree && r.source === undefined);
+  const newest = records.findLast((r) => isAuthoritativeForChannel(r, process.env) && r.label === label && r.cmd_sha256 === cmdSha && r.wtree === wtree && r.source === undefined);
   if (!newest || !countedPass(newest, maxAgeHours)) return false;
   try {
-    appendJsonl(file, { ...newest, reused_from: newest.reused_from ?? newest.ts }, { mode: 0o600 });
+    const reusedRow: Record<string, unknown> = { ...newest, reused_from: newest.reused_from ?? newest.ts };
+    for (const k of PROVENANCE_SPOOF_KEYS) delete reusedRow[k];
+    Object.assign(reusedRow, stampToolProvenance(process.env));
+    appendJsonl(file, reusedRow, { mode: 0o600 });
   } catch (e: any) {
     warn(`ledger append failed (${e?.message ?? e}) — running the command instead`);
     return false;
@@ -734,6 +743,7 @@ function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: 
   let rows: EvidenceRecord[] = [];
   try { rows = readJsonl<EvidenceRecord>(ledgerPath().file); } catch { return null; }
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  rows = rows.filter((x) => isAuthoritativeForChannel(x, process.env));
   const at = rows.findLastIndex((x) => x.label === label);
   const r = rows[at];
   if (!r || r.source !== "ci" || r.exception || r.dirty !== false || r.tree !== want.wtree) return null;
@@ -801,7 +811,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
       console.error(`gstack-evidence record-ci: ledger setup failed (${e?.message ?? e}); nothing recorded`);
       return 1;
     }
-    const row: EvidenceRecord = { ts: gate.clearedAt, label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0, commit: head, tree, dirty: false, wtree: tree, tests_ran: gate.tests, source: "remote_gate", remote_gate: gate.receipt, policy: loaded.label };
+    const row: EvidenceRecord = { ts: gate.clearedAt, label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0, commit: head, tree, dirty: false, wtree: tree, tests_ran: gate.tests, source: "remote_gate", remote_gate: gate.receipt, policy: loaded.label, ...stampToolProvenance(process.env) };
     appendJsonl(gatePaths.file, row, { mode: 0o600 });
     console.error(`CARRY_STANDIN: ${v.reason}: ${v.detail}`);
     console.error(`gstack-evidence: recorded label=${label} exit=0 tests_ran=${gate.tests} log=- source=remote_gate receipt=${gate.receipt}`);
@@ -880,7 +890,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
   }
   const rec: EvidenceRecord = {
     ts: new Date(v.runs.map((r) => r.finished_at).sort()[0]!).toISOString(), label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0,
-    commit: head, tree, dirty: false, wtree: tree, tests_ran: testsRan, source: "ci", runs, profiles: m.profiles, policy: loaded.label, ...(m.jobs ? { jobs: m.jobs } : {}), ...(v.unit ? { tests_unit: v.unit } : {}), ...(v.notOwed ? { not_owed: v.notOwed } : {}), ...(here ? { skipped_here: here } : {}), ...(exception ? { exception } : {}), ...(rerun ? { rerun } : {}), ...(tree_source ? { tree_source } : {}),
+    commit: head, tree, dirty: false, wtree: tree, tests_ran: testsRan, source: "ci", runs, profiles: m.profiles, policy: loaded.label, ...(m.jobs ? { jobs: m.jobs } : {}), ...(v.unit ? { tests_unit: v.unit } : {}), ...(v.notOwed ? { not_owed: v.notOwed } : {}), ...(here ? { skipped_here: here } : {}), ...(exception ? { exception } : {}), ...(rerun ? { rerun } : {}), ...(tree_source ? { tree_source } : {}), ...stampToolProvenance(process.env),
   };
   appendJsonl(paths.file, rec, { mode: 0o600 });
   console.error(recordedCiLine(rec));
@@ -907,7 +917,7 @@ function cmdCarried(argv: string[]): number {
   }
   const wtree = currentWtree();
   const latest = new Map<string, EvidenceRecord>();
-  for (const r of records) latest.set(r.label, r);
+  for (const r of records) if (isAuthoritativeForChannel(r, process.env)) latest.set(r.label, r);
   const carried = [...latest.values()].filter((r) => r.source === "ci" && !!wtree && r.wtree === wtree && Array.isArray(r.runs) && typeof r.policy === "string" && r.policy.startsWith(policyRef)
     && gradeRecord(r, { maxAgeHours: DEFAULT_MAX_AGE_HOURS, allowPaths: [], wtreeNow: wtree }).verdict === "FRESH")
     .flatMap((r) => r.runs!.map((ref) => {
@@ -1019,7 +1029,7 @@ function cmdCheck(argv: string[]): number {
 
   let records: EvidenceRecord[] = [];
   try {
-    records = readJsonl<EvidenceRecord>(ledgerPath().file);
+    records = readJsonl<EvidenceRecord>(ledgerPath().file).filter((r) => isAuthoritativeForChannel(r, process.env));
   } catch {
     records = [];
   }
@@ -1077,7 +1087,7 @@ function cmdBundle(argv: string[]): number {
   if (!out) { console.error("usage: gstack-evidence bundle --out <file> [--label <L>]... [--require <csv>] [--selection L=<text>]... [--run-url L=<url>]... [--import <json>]"); return 2; }
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let records: Record<string, unknown>[] = [];
-  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
+  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file).filter((r) => isAuthoritativeForChannel(r, process.env)); } catch { records = []; }
   const policy = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, base));
   const p = isUnavailable(policy) ? null : policy.policy;
   const head = versionAtRef(repoRoot, "HEAD");
@@ -1124,7 +1134,7 @@ function cmdVerify(argv: string[]): number {
   if (!read.bundle) { console.error(resultLine("gstack-evidence verify", read.error!.code, read.error!.message)); return 1; }
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let records: Record<string, unknown>[] = [];
-  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
+  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file).filter((r) => isAuthoritativeForChannel(r, process.env)); } catch { records = []; }
   const v = verifyBundle({ repoRoot, bundle: read.bundle, bundlePath: file, rerun: argv.includes("--rerun"), ledgerRecords: records });
   const outIdx = argv.indexOf("--out");
   if (outIdx >= 0 && argv[outIdx + 1]) {

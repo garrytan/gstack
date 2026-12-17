@@ -167,6 +167,24 @@ describe('official recommendation and lifecycle structures', () => {
     expect(() => parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\n| Shutdown date | Affected model | Status | Recommended replacement |\n| --- | --- | --- | --- |\n')).toThrow('missing-deprecation-tables');
     expect(() => parseOfficialSource('openai-lifecycle', '# Deprecations\n\n## Upcoming deprecations\n\nWe are retiring gpt-6.2-astra on Apr 1, 2027.\n\n## Past deprecations\n\n| Shutdown date | Affected model or feature | Listed replacement |\n| --- | --- | --- |\n| **Dec 1, 2026** | `gpt-image-1-mini` | `gpt-image-2.6-sunburst` |\n')).toThrow('missing-deprecation-tables');
     expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5.3-codex`', '`gpt-5.3-codex` (replaced by `gpt-6.2-sol`)'))).toThrow('unrecognized-deprecated-model-cell');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5.3-codex`', '<a id="anchor">text</a>`gpt-5.3-codex`'))).toThrow('unrecognized-deprecated-model-cell');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5.3-codex`', '<a id="anchor" href="https://example.com"></a>`gpt-5.3-codex`'))).toThrow('unrecognized-deprecated-model-cell');
+    expect(() => parseOfficialSource('openai-lifecycle', openaiTables.replace('`gpt-5.3-codex`', '<span></span>`gpt-5.3-codex`'))).toThrow('unrecognized-deprecated-model-cell');
+  });
+
+  test('OpenAI deprecation cells with leading empty HTML anchors and self-serve fine-tuning feature rows parse cleanly', () => {
+    const readLayout = (name: string) => readFileSync(new URL(`./fixtures/model-policy-freshness/${name}`, import.meta.url), 'utf8');
+    const anchored = readLayout('openai-lifecycle-tables.md')
+      .replace('| `gpt-5.3-codex` |', '| <a id="2026-10-01-gpt-53-codex"></a>`gpt-5.3-codex` |')
+      .replace('| `gpt-image-1-mini` |', '| <a id="2026-06-02-image"></a><a id="image-deprecations"></a>`gpt-image-1-mini` |')
+      .replace('| Videos API |', '| <a id="2026-03-24-videos-api"></a>Videos API |')
+      .replace('| `/v1/prompts` and reusable prompt objects |', '| <a id="2026-06-03-prompts"></a>`/v1/prompts` and reusable prompt objects |')
+      + '| **Dec 15, 2026** | Self-serve fine-tuning API and dashboard | Use existing models | May 7, 2026 |\n';
+
+    const parsed = parseOfficialSource('openai-lifecycle', anchored);
+    expect(parsed.lifecycle?.map(row => row.modelId)).toEqual([
+      'gpt-5', 'gpt-5-2025-08-07', 'gpt-4o-2024-08-06', 'gpt-4o-2024-11-20', 'gpt-5.3-codex', 'gpt-image-1-mini', 'gpt-4-0314',
+    ]);
   });
 });
 
