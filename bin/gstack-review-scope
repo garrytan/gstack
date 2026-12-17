@@ -26,7 +26,7 @@ import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
-import { computeExactHeadClearedPasses } from '../lib/review-exact-head-clearing';
+import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
@@ -238,7 +238,6 @@ function cmdSummary(rest: string[], json: boolean): number {
       ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
       : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
   }) : null;
-  const runDirReal = run && fs.existsSync(run) ? fs.realpathSync(run) : undefined;
   const exactHeadClearing = files.length && scopeRoot && scopeHead && runStages
     ? computeExactHeadClearedPasses({
       workdir: scopeRoot,
@@ -253,10 +252,10 @@ function cmdSummary(rest: string[], json: boolean): number {
       runStages,
       reviewedTree,
     })
-    : { clearedPassDirs: new Set<string>() };
+    : { clearedFileIndices: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
-    clearedPassDirs: exactHeadClearing.clearedPassDirs,
-    runDirReal,
+    clearedFileIndices: exactHeadClearing.clearedFileIndices,
+    runDirReal: exactHeadClearing.runDirReal,
   });
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
