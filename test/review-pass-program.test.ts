@@ -630,9 +630,61 @@ describe('Capy pass program (fake host, real bins)', () => {
       );
       const hShim = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH });
       const rTrans = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
-      expect(rTrans).toContain('STOP:');
-      expect(rTrans).toContain('PR_HISTORY_UNAVAILABLE');
+      expect(rTrans).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
+      expect(rTrans).toContain('existing active subagent(s) 1 left running');
+      expect(rTrans).not.toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
+
+      // Transient STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED and PR_ROUND_CAP+PR_HISTORY_PERSIST_FAILED both preserve subagents
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (discovered PR review history could not be persisted: EACCES)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rPersist1 = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rPersist1).toContain('STOP: PR_HISTORY_PERSIST_FAILED:');
+      expect(rPersist1).toContain('existing active subagent(s) 1 left running');
+      expect(hShim.stops).toEqual([]);
+
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rPersist2 = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rPersist2).toContain('STOP: PR_HISTORY_PERSIST_FAILED:');
+      expect(rPersist2).toContain('existing active subagent(s) 1 left running');
+      expect(hShim.stops).toEqual([]);
+
+      // PR_ROUND_CAP with mismatched pass id must NOT stop p1's running subagent (exercises manifestOwned false)
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rMismatchCap = await runPass(hShim, { base: 'main', out, pass: 'p9', planFlags: ['--depth-floor', 'full'] });
+      expect(rMismatchCap).toContain('STOP: PR_ROUND_CAP:');
+      expect(rMismatchCap).toContain('zero prompts or subagents dispatched');
+      expect(hShim.stops).toEqual([]);
+
+      // Unmatched intent reader (empty subagent.list) reports unresolvedIntents instead of zero prompts dispatched
+      const mfPath7 = path.join(out, 'pass-manifest.json');
+      const mf7 = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      const sp7 = mf7.readers.find(x => x.stage === 'specialists')!;
+      sp7.state = 'intent';
+      delete sp7.path;
+      fs.writeFileSync(mfPath7, JSON.stringify(mf7));
+      hShim.tools.subagent.list = (async () => ({ tasks: [] })) as never;
+      const rUnres = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rUnres).toContain('STOP: PR_ROUND_CAP:');
+      expect(rUnres).toContain('unresolved intent reader(s) specialist-batched');
+      expect(rUnres).not.toContain('zero prompts or subagents dispatched');
     }
 
     // 8. Partial subagent.stop failure marks stopped reader failed, preserves unstopped reader, and reports both in STOP

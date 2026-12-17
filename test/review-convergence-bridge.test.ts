@@ -535,4 +535,41 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(nativeAfter.state).toBe('failed');
     expect(nativeAfter.error).toContain('stopped by cap refusal');
   }, 180_000);
+
+  test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at $155', async () => {
+    const fx = setupConvergingBranch('fix/PR_HISTORY_UNAVAILABLE-guard');
+    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    let spend = '$145.00';
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
+
+    const relOut = '.gstack-rel-out-p3';
+    const relLedger = relOut + '/review-ledger.jsonl';
+    const res1 = await runPass(h, {
+      base: 'main',
+      out: relOut,
+      ledger: relLedger,
+      pass: 'pass-3',
+      budgetMs: 1,
+      tickMs: 1,
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res1).toContain('NEXT: poll');
+    expect(h.creates.length).toBeGreaterThanOrEqual(1);
+    expect(h.stops).toEqual([]);
+
+    spend = '$155.00';
+    const res2 = await runPass(h, {
+      base: 'main',
+      out: relOut,
+      ledger: relLedger,
+      pass: 'pass-3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res2).toContain('STOP: PR_ROUND_CAP:');
+    expect(res2).toContain('stopped active subagent(s) 1');
+    expect(res2).not.toContain('zero prompts or subagents dispatched');
+    expect(h.stops).toEqual(['1']);
+    const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
+    expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
+  }, 180_000);
 });
