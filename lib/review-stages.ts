@@ -16,7 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
 import { activeBlocked, canonicalPath, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
-import { parsePassDir } from './review-ledger-id';
+import { isMalformedPassDir, parsePassDir } from './review-ledger-id';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { resolveBaseBranch } from './ship-policy';
 import {
@@ -268,35 +268,70 @@ interface DuplicatePassSlot {
   pass: number;
   voices: boolean;
   files: string[];
+  rawFiles: string[];
   dirs: string[];
+  dirPaths: string[];
 }
 
-function findDuplicatePassSlots(ledgers: readonly string[]): {
+interface PassDirAudit {
   slots: DuplicatePassSlot[];
   collidingFiles: Set<string>;
   collidingDirs: Set<string>;
-} {
+  malformed: Array<{ file: string; dirName: string; dirPath: string; canonicalDir: string }>;
+  malformedFiles: Set<string>;
+  malformedDirs: Set<string>;
+}
+
+const hasActiveBlockedEpisode = (episodes: readonly ReaderEvidence[]): boolean =>
+  episodes.some(ep => !ep.quarantined && Boolean(ep.blocked || ep.brief?.status === 'BLOCKED'));
+
+const ledgerHasBlocked = (file: string): boolean => {
+  for (const episodes of collectLedgerEvidence(file, true).values()) {
+    if (hasActiveBlockedEpisode(episodes)) return true;
+  }
+  return false;
+};
+
+function auditPassDirs(ledgers: readonly string[]): PassDirAudit {
   const bySlot = new Map<string, DuplicatePassSlot>();
-  const seenFiles = new Set<string>();
+  const seenPassEntries = new Set<string>();
+  const seenMalformed = new Set<string>();
+  const malformed: PassDirAudit['malformed'] = [];
   for (const lf of ledgers) {
     const abs = path.resolve(lf);
+    const dirPath = path.dirname(abs);
+    const dirName = path.basename(dirPath);
     const canonical = canonicalPath(abs);
-    if (seenFiles.has(canonical)) continue;
-    seenFiles.add(canonical);
-    const dirName = path.basename(path.dirname(abs));
+    const canonicalDir = canonicalPath(dirPath);
+    if (isMalformedPassDir(dirName)) {
+      const mKey = `${canonical}\0${dirName}`;
+      if (!seenMalformed.has(mKey)) {
+        seenMalformed.add(mKey);
+        malformed.push({ file: abs, dirName, dirPath, canonicalDir });
+      }
+      continue;
+    }
     const parsed = parsePassDir(dirName);
     if (!parsed) continue;
+    const dedupeKey = `${canonical}\0${canonicalPath(path.dirname(dirPath))}\0${dirName}`;
+    if (seenPassEntries.has(dedupeKey)) continue;
+    seenPassEntries.add(dedupeKey);
     const key = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
-    const slot = bySlot.get(key) ?? { pass: parsed.pass, voices: parsed.voices, files: [], dirs: [] };
+    const slot = bySlot.get(key) ?? { pass: parsed.pass, voices: parsed.voices, files: [], rawFiles: [], dirs: [], dirPaths: [] };
     slot.files.push(canonical);
+    slot.rawFiles.push(abs);
     slot.dirs.push(dirName);
+    slot.dirPaths.push(dirPath, canonicalDir, canonicalPath(path.dirname(canonical)));
     bySlot.set(key, slot);
   }
   const slots = [...bySlot.values()].filter(s => s.files.length > 1);
   return {
     slots,
-    collidingFiles: new Set(slots.flatMap(s => s.files)),
-    collidingDirs: new Set(slots.flatMap(s => s.files.map(f => canonicalPath(path.dirname(f))))),
+    collidingFiles: new Set(slots.flatMap(s => [...s.files, ...s.rawFiles])),
+    collidingDirs: new Set(slots.flatMap(s => s.dirPaths)),
+    malformed,
+    malformedFiles: new Set(malformed.flatMap(m => [m.file, canonicalPath(m.file)])),
+    malformedDirs: new Set(malformed.flatMap(m => [m.dirPath, m.canonicalDir, canonicalPath(path.dirname(canonicalPath(m.file)))])),
   };
 }
 
@@ -306,36 +341,33 @@ function evaluateFromSources(opts: {
   currentTree: string | null;
   workdirClean: boolean;
   carry?: StageTreeCarryContext;
+  allLedgers?: readonly string[];
 }): ReviewStagesReport {
-  const { slots: duplicateSlots, collidingFiles, collidingDirs } = findDuplicatePassSlots(opts.ledgers);
+  const audit = auditPassDirs(opts.allLedgers ?? opts.ledgers);
   const episodesByReader = new Map<string, ReaderEvidence[]>();
-  const blockedSlotKeys = new Set<string>();
-  let anyPassDir = duplicateSlots.length > 0;
+  let anyPassDir = audit.slots.length > 0 || audit.malformed.length > 0;
   let anyJudgeBad = false;
   let anyJudgeMissing = false;
   let anyOutput = false;
   for (const lf of opts.ledgers) {
     const abs = path.resolve(lf);
     const canonical = canonicalPath(abs);
-    const parsed = parsePassDir(path.basename(path.dirname(abs)));
-    const isPassDir = parsed !== null;
-    if (collidingFiles.has(canonical)) {
-      if (parsed) {
-        const key = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
-        for (const episodes of collectLedgerEvidence(lf, true).values()) {
-          if (episodes.some(ep => Boolean(ep.blocked || ep.brief?.status === 'BLOCKED'))) blockedSlotKeys.add(key);
-        }
-      }
+    const dirName = path.basename(path.dirname(abs));
+    if (audit.collidingFiles.has(abs) || audit.collidingFiles.has(canonical) || audit.malformedFiles.has(abs) || audit.malformedFiles.has(canonical)) {
       continue;
     }
+    const isPassDir = parsePassDir(dirName) !== null;
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
     for (const [reader, episodes] of map) {
       const ev = episodes.at(-1)!;
-      const prev = episodesByReader.get(reader)?.at(-1);
+      const prevList = episodesByReader.get(reader);
+      const prev = prevList?.at(-1);
+      const prevBlocked = Boolean(prevList && hasActiveBlockedEpisode(prevList));
+      const nextBlocked = hasActiveBlockedEpisode(episodes);
       const prevMs = prev && typeof prev.render.at === 'string' ? Date.parse(prev.render.at) : NaN;
       const nextMs = typeof ev.render.at === 'string' ? Date.parse(ev.render.at) : NaN;
-      const keepPrev = !!prev && Number.isFinite(prevMs) && Number.isFinite(nextMs) && prevMs > nextMs;
+      const keepPrev = !!prev && (prevBlocked || (!nextBlocked && Number.isFinite(prevMs) && Number.isFinite(nextMs) && prevMs > nextMs));
       if (!keepPrev) {
         episodesByReader.set(reader, episodes);
       }
@@ -348,9 +380,16 @@ function evaluateFromSources(opts: {
   const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
   for (const m of opts.manifests) {
-    const manifestLedger = canonicalPath(m.ledger);
-    const manifestDir = canonicalPath(path.dirname(path.resolve(m.ledger)));
-    if (collidingFiles.has(manifestLedger) || collidingDirs.has(manifestDir)) continue;
+    const absLedger = path.resolve(m.ledger);
+    const manifestLedger = canonicalPath(absLedger);
+    const manifestDir = path.dirname(absLedger);
+    const canonicalManifestDir = canonicalPath(manifestDir);
+    if (
+      audit.collidingFiles.has(absLedger) || audit.collidingFiles.has(manifestLedger)
+      || audit.collidingDirs.has(manifestDir) || audit.collidingDirs.has(canonicalManifestDir)
+      || audit.malformedFiles.has(absLedger) || audit.malformedFiles.has(manifestLedger)
+      || audit.malformedDirs.has(manifestDir) || audit.malformedDirs.has(canonicalManifestDir)
+    ) continue;
     for (const r of m.readers) {
       if (r.prompt_file) continue;
       byReader.set(r.reader, r);
@@ -370,10 +409,9 @@ function evaluateFromSources(opts: {
     ...[...episodesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
   ]);
   const stages: StageState[] = [];
-  for (const slot of duplicateSlots) {
-    const key = `${slot.pass}:${slot.voices ? 'voices' : 'pass'}`;
+  for (const slot of audit.slots) {
     const sortedDirs = [...new Set(slot.dirs)].sort();
-    const hasBlocked = blockedSlotKeys.has(key);
+    const hasBlocked = slot.rawFiles.some(ledgerHasBlocked);
     stages.push({
       reader: `pass-dir/${sortedDirs[0]}`,
       stage: slot.voices ? 'voices' : 'specialists',
@@ -387,6 +425,23 @@ function evaluateFromSources(opts: {
       action: hasBlocked
         ? `escalate to owner: duplicate pass directories (${sortedDirs.join(', ')}) include a blocked review (do not edit, retry, or reroute)`
         : `remove duplicate pass directories (${sortedDirs.join(', ')}) and run a single clean pass`,
+    });
+  }
+  for (const m of audit.malformed) {
+    const hasBlocked = ledgerHasBlocked(m.file);
+    stages.push({
+      reader: `pass-dir/${m.dirName}`,
+      stage: 'specialists',
+      role: 'specialist-batched',
+      lane: 'functional',
+      mandatory: true,
+      status: 'incomplete',
+      tree: null,
+      reason: 'malformed_pass_dir',
+      owner: hasBlocked ? 'owner' : 'lane',
+      action: hasBlocked
+        ? `escalate to owner: malformed pass directory (${m.dirName}) includes a blocked review (do not edit, retry, or reroute)`
+        : `remove malformed pass directory (${m.dirName}) and run a clean pass`,
     });
   }
   const carryCache = new Map<string, StageTreeCarryResult>();
@@ -547,7 +602,8 @@ export function evaluateRunStages(opts: {
   scoped?: readonly string[];
 }): ReviewStagesReport | null {
   const active = latestPassGroup(opts.ledgers);
-  if (!active.length) return null;
+  const allAudit = auditPassDirs(opts.ledgers);
+  if (!active.length && !allAudit.slots.length && !allAudit.malformed.length) return null;
   const manifests = active.map(readSiblingManifest).filter((m): m is Manifest => m !== null);
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
@@ -555,7 +611,7 @@ export function evaluateRunStages(opts: {
   const carry = opts.carryCheck
     ? { workdir, base: opts.base ?? manifests.find(m => m.base)?.base ?? resolveBaseBranch(workdir), head: opts.head, scoped: opts.scoped, checkCarry: opts.carryCheck }
     : undefined;
-  return evaluateFromSources({ ledgers: active, manifests, currentTree, workdirClean, carry });
+  return evaluateFromSources({ ledgers: active, manifests, currentTree, workdirClean, carry, allLedgers: opts.ledgers });
 }
 
 export function formatStageStatusLines(report: ReviewStagesReport): string[] {

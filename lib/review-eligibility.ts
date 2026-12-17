@@ -7,7 +7,7 @@ import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
-import { parsePassDir } from './review-ledger-id';
+import { isMalformedPassDir, parsePassDir } from './review-ledger-id';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -243,6 +243,7 @@ function proveLegacy(input: RunInput, row: Row) {
   const dir = fs.realpathSync(run);
   const id = path.basename(dir);
   const entries = fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() || e.isSymbolicLink());
+  if (entries.some(e => isMalformedPassDir(e.name))) return ambiguous;
   const passEntries = entries
     .map(e => ({ name: e.name, parsed: parsePassDir(e.name) }))
     .filter((e): e is { name: string; parsed: { pass: number; voices: boolean } } => e.parsed !== null);
@@ -320,12 +321,17 @@ export function evaluateReviewRun(input: RunInput) {
   const seenPassSlots = new Set<string>();
   for (const file of input.files) {
     const abs = path.resolve(file);
+    const dirName = path.basename(path.dirname(abs));
+    if (isMalformedPassDir(dirName)) return { refusal: ambiguous };
+    const parsed = parsePassDir(dirName);
+    if (!parsed) continue;
     let canonical = abs;
     try { canonical = fs.realpathSync(abs); } catch { /* fall back to resolved path */ }
-    if (seenFiles.has(canonical)) continue;
-    seenFiles.add(canonical);
-    const parsed = parsePassDir(path.basename(path.dirname(abs)));
-    if (!parsed) continue;
+    let parentCanonical = path.dirname(path.dirname(abs));
+    try { parentCanonical = fs.realpathSync(parentCanonical); } catch { /* fall back to resolved parent */ }
+    const dedupeKey = `${canonical}\0${parentCanonical}\0${dirName}`;
+    if (seenFiles.has(dedupeKey)) continue;
+    seenFiles.add(dedupeKey);
     const slot = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
     if (seenPassSlots.has(slot)) return { refusal: ambiguous };
     seenPassSlots.add(slot);

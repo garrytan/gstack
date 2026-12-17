@@ -70,6 +70,7 @@ export function isWellFormedBareLedgerId(raw: string): boolean {
 
 /** Matches pass directories named `pN`, `pN-voices`, `pass-pN`, or `pass-pN-voices` (positive N without leading zeros). */
 export const PASS_DIR_RE = /^(?:pass-)?p([1-9]\d*)(-voices)?$/;
+const PASS_LIKE_DIR_RE = /^(?:(?:pass-)?p\d+|pass-\d+)(?:-voices)?$/i;
 
 /** Parse a pass directory name (`pN`, `pN-voices`, `pass-pN`, `pass-pN-voices`), or null when not a pass directory. */
 export function parsePassDir(dirName: string): { pass: number; voices: boolean } | null {
@@ -78,6 +79,10 @@ export function parsePassDir(dirName: string): { pass: number; voices: boolean }
   const pass = Number(m[1]);
   return Number.isSafeInteger(pass) && pass > 0 ? { pass, voices: Boolean(m[2]) } : null;
 }
+
+/** Whether a directory name looks like a pass directory (e.g. `p0`, `p01`, `pass-1`, `P1`, unsafe-integer pass) but fails strict `parsePassDir`. */
+export const isMalformedPassDir = (dirName: string): boolean =>
+  parsePassDir(dirName) === null && PASS_LIKE_DIR_RE.test(dirName);
 
 /** Parse a positive pass number from either a number or a base-10 digit string. */
 export function positivePassNumber(value: unknown): number | undefined {

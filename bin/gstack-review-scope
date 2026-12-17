@@ -34,7 +34,7 @@ import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
-import { parsePassDir, parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
+import { isMalformedPassDir, parsePassDir, parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -280,7 +280,9 @@ function cmdSummary(rest: string[], json: boolean): number {
     ? ran.filter(p => !p.fixCheck)
     : ran.filter(p => {
         if (p.fixCheck || p.targetedOnly) return false;
-        const parsed = parsePassDir(p.name ?? '');
+        const name = p.name ?? '';
+        if (isMalformedPassDir(name)) return true;
+        const parsed = parsePassDir(name);
         return parsed !== null && !parsed.voices && !passRows.some(r => Number(r.pass) === parsed.pass);
       });
   const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
@@ -288,10 +290,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
   let citationVerified = false;
   if (summary.passes === 0 && files.length === 2 && !summary.fix_checks) {
-    const final = files.find(file => {
-      const parsed = parsePassDir(path.basename(path.dirname(file)));
-      return parsed?.pass === 2 && parsed.voices;
-    });
+    const final = files.find(file => path.basename(path.dirname(file)) === 'p2-voices');
     if (final) {
       try {
         const root = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
