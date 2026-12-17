@@ -352,5 +352,15 @@ describe('classifyLedgerEvents pure episode and supersession classifier', () => 
       { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
     ]);
     expect(nr.outputs.get(2)?.kind).toBe('not_reviewed');
+
+    // Same-family cyber_policy_refused does not set refusalRetried even when retried by a cross-family reader
+    const sfRef = classifyLedgerEvents([
+      ...rs('outside-voice', 's1', T1),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [], outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } },
+      ...rs('outside-voice/opus-read-only', 's2', T1, { retry_of: 'outside-voice' }),
+      cleanOut('outside-voice/opus-read-only', T1),
+    ]);
+    expect(sfRef.episodes[0]?.refusalRetried).toBe(false);
+    expect(sfRef.outputs.get(2)?.kind).toBe('invalid');
   });
 });

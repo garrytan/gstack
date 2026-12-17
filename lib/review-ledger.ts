@@ -974,7 +974,6 @@ export interface ClassifiedOutput {
   replacedSameEpisode: boolean;
   cyberPolicy: boolean;
   quarantined: boolean;
-  disqualified?: boolean;
   renderAtIso?: string;
   refusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string };
 }
@@ -1179,7 +1178,10 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
       && (q.retryOf ? chainsToEpisode(episodes, events, q, p) : true),
     );
     if (!p.collected && !p.unavailable && p.retriedClean) {
-      p.refusalRetried = p.outputs.some(({ e }) => hooks.refusalOf(p.reader, e, events[p.at])?.code === 'cyber_policy_refused');
+      p.refusalRetried = p.outputs.some(({ e }) =>
+        !sameFamilyOutput(e) && e.review === false && hasEmptyIds(e) && !hasUnavailableFlag(e)
+        && hooks.refusalOf(p.reader, e, events[p.at])?.code === 'cyber_policy_refused',
+      );
     }
   }
 
@@ -1191,15 +1193,13 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const p = reader ? episodes.find(q => q.reader === reader && q.at < i && i < q.next) : undefined;
     const render = p ? events[p.at]! : undefined;
     const renderAtIso = typeof render?.at === 'string' ? render.at : undefined;
-    const outputDisqualified = sameFamilyOutput(o) || o.incomplete_input !== undefined || o.blocked_kind !== undefined;
     const base = { index: i, reader, episodeAt: p?.at ?? -1, replacedSameEpisode: false, cyberPolicy: false, quarantined: false, ...(renderAtIso ? { renderAtIso } : {}) };
-    if (!p || !render) { outputs.set(i, { ...base, kind: 'invalid', disqualified: outputDisqualified }); continue; }
+    if (!p || !render) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
 
     const hasRenderSha = typeof render.sha256 === 'string' && render.sha256.length > 0;
     const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
     const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
     const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
-    const disqualified = disqualifiedBefore || outputDisqualified;
     const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
     const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
     const hasUnavail = hasUnavailableFlag(o);
@@ -1207,17 +1207,17 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
 
     if (quarantinedAfter) {
       const malformed = sameFamilyOutput(o) || (o.ids !== undefined && !Array.isArray(o.ids)) || (hasUnavail && !validUnavail);
-      if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true, disqualified }); continue; }
+      if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true }); continue; }
       const laterCleanSame = episodes.some(q =>
         q.at >= p.next && q.reader === p.reader && compatibleTrees(render, events[q.at])
         && (q.clean || q.refusalRetried || (q.unavailable && q.retriedClean)),
       );
-      outputs.set(i, { ...base, kind: laterCleanSame ? 'superseded_quarantined' : 'quarantined', quarantined: true, disqualified });
+      outputs.set(i, { ...base, kind: laterCleanSame ? 'superseded_quarantined' : 'quarantined', quarantined: true });
       continue;
     }
 
-    if (!sendOk) { outputs.set(i, { ...base, kind: 'invalid', disqualified }); continue; }
-    if (hooks.isReviewed(o, render)) { outputs.set(i, { ...base, kind: 'reviewed', disqualified }); continue; }
+    if (!sendOk) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+    if (hooks.isReviewed(o, render)) { outputs.set(i, { ...base, kind: 'reviewed' }); continue; }
 
     const later = events.slice(i + 1, p.next);
     const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
@@ -1226,24 +1226,24 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
 
     if (hasUnavail) {
-      if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid', disqualified }); continue; }
+      if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
       const cyberPolicy = /cyber_policy/i.test(String(o.unavailable));
       const sameEpClean = !cyberPolicy && p.clean && later.some(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
       const laterSameClean = !cyberPolicy && episodes.some(q => q.at > p.at && q.reader === p.reader && q.clean && compatibleTrees(render, events[q.at]));
       const superseded = p.retriedClean || sameEpClean || laterSameClean;
-      outputs.set(i, { ...base, kind: superseded ? 'superseded_unavailable' : 'unavailable', replacedSameEpisode, cyberPolicy, disqualified });
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_unavailable' : 'unavailable', replacedSameEpisode, cyberPolicy });
       continue;
     }
 
     if (replacedSameEpisode && p.clean && o.review === false && hasEmptyIds(o)) {
-      outputs.set(i, { ...base, kind: 'voided_replaced', replacedSameEpisode: true, disqualified, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+      outputs.set(i, { ...base, kind: 'voided_replaced', replacedSameEpisode: true, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
       continue;
     }
 
     if (validRefusal && refusal) {
       const cyberPolicy = refusal.code === 'cyber_policy_refused';
       const superseded = cyberPolicy && mayBeUnavailable(reader) && p.retriedClean;
-      outputs.set(i, { ...base, kind: superseded ? 'superseded_refusal' : 'refusal', replacedSameEpisode, cyberPolicy, disqualified, refusal });
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_refusal' : 'refusal', replacedSameEpisode, cyberPolicy, refusal });
       continue;
     }
 
@@ -1253,11 +1253,11 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
         ? (!!renderTreeSha(render) && renderTreeSha(o) === renderTreeSha(render) && o.reported_tree === o.tree)
         : (o.tree === undefined && o.reported_tree === undefined) || (!!renderTreeSha(o) && o.reported_tree === o.tree));
     if (validNotReviewed) {
-      outputs.set(i, { ...base, kind: 'not_reviewed', replacedSameEpisode, disqualified });
+      outputs.set(i, { ...base, kind: 'not_reviewed', replacedSameEpisode });
       continue;
     }
 
-    outputs.set(i, { ...base, kind: 'invalid', replacedSameEpisode, disqualified, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+    outputs.set(i, { ...base, kind: 'invalid', replacedSameEpisode, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
   }
   return { episodes, outputs };
 }

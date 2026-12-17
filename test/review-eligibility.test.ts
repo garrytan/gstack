@@ -1091,8 +1091,9 @@ describe('evaluateReviewRun carried stage tree eligibility', () => {
     const fullTree = `${tree} ${ROOT}`;
     const fullReported = `${reportedTree} ${ROOT}`;
     fs.writeFileSync(file, [
-      JSON.stringify({ event: 'rendered', reader: 'specialist:batched', tree: fullTree }),
-      JSON.stringify({ event: 'output', reader: 'specialist:batched', tree: fullTree, reported_tree: fullReported, tree_ok: true }),
+      JSON.stringify({ event: 'rendered', reader: 'specialist:batched', sha256: 'carry-sha', tree: fullTree }),
+      JSON.stringify({ event: 'sent', reader: 'specialist:batched', sha256: 'carry-sha' }),
+      JSON.stringify({ event: 'output', reader: 'specialist:batched', review: true, ids: [], tree: fullTree, reported_tree: fullReported, tree_ok: true }),
     ].join('\n') + '\n');
     return file;
   };
@@ -2082,7 +2083,37 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
           ...rs('outside-voice/opus-read-only#2/2', 's2c', T2, { retry_of: 'outside-voice#2/2' }), cleanOut('outside-voice/opus-read-only#2/2', T2),
         ] },
       ], [makeRow(1, T1), makeRow(2, T2)], T2)).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [
+          ...rs('outside-voice#1/2', 's2a', T2), cleanOut('outside-voice#1/2', T2),
+          ...rs('outside-voice#2/2', 's2b', T2), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] },
+          ...rs('outside-voice/opus-read-only#2/2', 's2c', T2, { retry_of: 'outside-voice#2/2' }), cleanOut('outside-voice/opus-read-only#2/2', T2),
+        ] },
+      ], [makeRow(1, T1), makeRow(2, T2)], T2)).toEqual({ mode: 'strict' });
     }
+
+    // Omitted or non-boolean review outputs (unrendered, wrong-send, null/string review, non-array ids) fail closed.
+    expect(evalWith([
+      { event: 'output', reader: 'red-team', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      { event: 'rendered', reader: 'red-team', sha256: 'sha-1', tree: full(T1) },
+      { event: 'sent', reader: 'red-team', sha256: 'sha-wrong' },
+      { event: 'output', reader: 'red-team', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: null, tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: 'false', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: 'bad' },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
 
     // Unrendered disqualified outputs, unsent/mismatched-send review:true outputs, single-pass not_reviewed, and mismatched-tree quarantined/not_reviewed fail closed.
     expect(evalWith([

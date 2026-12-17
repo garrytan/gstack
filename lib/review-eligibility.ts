@@ -516,7 +516,7 @@ export function evaluateReviewRun(input: RunInput) {
           const isUnavailable = e.unavailable !== undefined && e.unavailable !== null && e.unavailable !== false;
           const isRefusal = e.blocked_kind === 'returned_refusal';
           const co = classified.outputs.get(idx);
-          if (isUnavailable || isRefusal || e.review === false || co?.quarantined || co?.disqualified || (e.review === true && co?.kind !== 'reviewed')) {
+          if (co?.kind !== 'reviewed') {
             const hasTreeFields = e.tree !== undefined || e.reported_tree !== undefined || e.tree_ok !== undefined;
             if (isUnavailable && hasTreeFields) return { refusal: mismatch };
             if (isRefusal && hasTreeFields && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
