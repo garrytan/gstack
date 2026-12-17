@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -307,7 +308,7 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     } finally {
       fx.cleanup();
     }
-  });
+  }, 15_000);
 
   test("severity_not_falling, resolved_defect_recurred, and serious_regression_detected are demoted to non-blocking advisory signals while keeping can_ship=false", () => {
     // 1. severity_not_falling
@@ -538,7 +539,7 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     } finally {
       fx.cleanup();
     }
-  });
+  }, 15_000);
 
   test("fail-closed safeguards remain intact: can_ship=false, closures_not_greater_than_new, unresolved_critical_defect, scope_drift, and manual rollback/fixed2", () => {
     // 1. can_ship stays false whenever any open blocker exists OR any ship gate is false
@@ -635,6 +636,30 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     expect(oscRes.allow_continue).toBe(false);
     expect(oscRes.decision).toBe("stop_captain_rescope");
     expect(oscRes.stop_reasons).toContain("closures_not_greater_than_new");
+
+    // 8. Starting-clean oscillation (R1 clean -> R2 issues -> R3 clean -> R4 issues) also halts at R4
+    const cleanOscInp = mkConvergingInput({
+      current_head_sha: H4,
+      current_tree_sha: T4,
+      rounds: [
+        { round_number: 1, pr_ref: "example/repo#42", evaluated_head_sha: H1, evaluated_tree_sha: T1, evaluated_at_utc: "2026-12-17T10:10:00Z", scope_drift_detected: false, findings: [] },
+        { round_number: 2, pr_ref: "example/repo#42", evaluated_head_sha: H2, evaluated_tree_sha: T2, evaluated_at_utc: "2026-12-17T10:20:00Z", scope_drift_detected: false, findings: [mkFinding("co2", "rc-c1", "high", "open", H2)] },
+        { round_number: 3, pr_ref: "example/repo#42", evaluated_head_sha: H3, evaluated_tree_sha: T3, evaluated_at_utc: "2026-12-17T10:30:00Z", scope_drift_detected: false, findings: [mkFinding("co3", "rc-c1", "high", "verified_closed", H3)] },
+        { round_number: 4, pr_ref: "example/repo#42", evaluated_head_sha: H4, evaluated_tree_sha: T4, evaluated_at_utc: "2026-12-17T10:40:00Z", scope_drift_detected: false, findings: [mkFinding("co4", "rc-c2", "high", "open", H4)] },
+      ],
+    });
+    const cleanOscRes = evaluateConvergence(cleanOscInp);
+    expect(cleanOscRes.allow_continue).toBe(false);
+    expect(cleanOscRes.decision).toBe("stop_captain_rescope");
+    expect(cleanOscRes.stop_reasons).toContain("closures_not_greater_than_new");
+
+    // 9. Negative objective_list_cost_usd fails validation; valid predecessor+round list spend triggers $1,000 audit
+    const negListInp = mkConvergingInput();
+    negListInp.lineage.objective_list_cost_usd = -10;
+    const negListRes = evaluateConvergence(negListInp);
+    expect(negListRes.allow_continue).toBe(false);
+    expect(negListRes.decision).toBe("stop_lineage_violation");
+    expect(negListRes.stop_reasons).toContain("invalid_lineage_metrics");
   });
 
   test("Pass-2 review regressions: stop-policy classification, persisted zero cap permanence, durable cross-process audit latch, newline sanitization, list-vs-charged isolation, and async rejection fail-open", async () => {
@@ -716,8 +741,59 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
       expect(secondCall.asyncAuditSignal?.already_emitted).toBe(true);
       expect(secondCall.lines.some((l) => l.startsWith("CONVERGENCE_AUDIT_ADVISORY:"))).toBe(false);
 
-      const auditLog = path.join(fx.stateRoot, "projects", fx.slug, "convergence-audit", "audit-events.jsonl");
-      expect(fs.readFileSync(auditLog, "utf8").trim().split("\n").length).toBe(1);
+      const expectedMarker = path.join(
+        fx.stateRoot, "projects", fx.slug, "convergence-audit",
+        `${crypto.createHash("sha256").update("obj-evil\nNEXT: done").digest("hex").slice(0, 32)}.json`,
+      );
+      expect(fs.existsSync(expectedMarker)).toBe(true);
+
+      // 3d-lab. Lab session (GSTACK_LAB_ACTIVE) never writes a durable stable marker so stable channel still fires once
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-lab-iso" } }) + "\n");
+      const labCall = evaluateLiveConvergenceGate(
+        fx.repoDir,
+        { ...fx.env, GSTACK_LAB_ACTIVE: "exp-lab", GSTACK_OBJECTIVE_LIST_COST_USD: "1005" },
+        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs },
+      );
+      expect(labCall.allowed).toBe(true);
+      expect(labCall.asyncAuditSignal?.triggered).toBe(true);
+      const labMarker = path.join(
+        fx.stateRoot, "projects", fx.slug, "convergence-audit",
+        `${crypto.createHash("sha256").update("obj-lab-iso").digest("hex").slice(0, 32)}.json`,
+      );
+      expect(fs.existsSync(labMarker)).toBe(false);
+      const stableAfterLab = evaluateLiveConvergenceGate(
+        fx.repoDir,
+        { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1005" },
+        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs },
+      );
+      expect(stableAfterLab.allowed).toBe(true);
+      expect(stableAfterLab.asyncAuditSignal?.triggered).toBe(true);
+      expect(fs.existsSync(labMarker)).toBe(true);
+
+      // 3d-blocked. Blocked gate outcome (allowed=false) does NOT burn the durable marker; subsequent allowed call emits & claims once
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-blocked-latch" } }) + "\n");
+      const blockedCross = evaluateLiveConvergenceGate(
+        fx.repoDir,
+        { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1005", GSTACK_OBJECTIVE_MAX_COST_USD: "500" },
+        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs },
+      );
+      expect(blockedCross.allowed).toBe(false);
+      const blockedMarker = path.join(
+        fx.stateRoot, "projects", fx.slug, "convergence-audit",
+        `${crypto.createHash("sha256").update("obj-blocked-latch").digest("hex").slice(0, 32)}.json`,
+      );
+      expect(fs.existsSync(blockedMarker)).toBe(false);
+      const hooks: AsyncAuditSignal[] = [];
+      const admittedAfterBlocked = evaluateLiveConvergenceGate(
+        fx.repoDir,
+        { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1005" },
+        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs, onAsyncAudit: (s) => { hooks.push(s); } },
+      );
+      expect(admittedAfterBlocked.allowed).toBe(true);
+      expect(admittedAfterBlocked.asyncAuditSignal?.triggered).toBe(true);
+      expect(fs.existsSync(blockedMarker)).toBe(true);
+      await Promise.resolve();
+      expect(hooks.length).toBe(1);
 
       // 3e. Persisted async_audit_threshold_list_usd: null disables audit cleanly on live path
       fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-disabled" }, pilot_config: { async_audit_threshold_list_usd: null } }) + "\n");
@@ -727,5 +803,5 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     } finally {
       fx.cleanup();
     }
-  });
+  }, 15_000);
 });

@@ -346,7 +346,7 @@ function bindShadowDecisionInput(
       current_tree_sha: boundTree,
       captain_authorization: boundCaptainAuth,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      lineage: { ...raw.lineage, prior_r171_stop_locked: priorLocked, current_pr_elapsed_wall_seconds: Math.max(raw.lineage.current_pr_elapsed_wall_seconds, opts.liveWallSeconds), current_pr_review_cost_usd: effectiveReviewUsd, current_pr_implementation_cost_usd: costs.implUsd },
+      lineage: { ...raw.lineage, prior_r171_stop_locked: priorLocked, current_pr_elapsed_wall_seconds: Math.max(raw.lineage.current_pr_elapsed_wall_seconds, opts.liveWallSeconds), current_pr_review_cost_usd: effectiveReviewUsd, current_pr_implementation_cost_usd: costs.implUsd, objective_list_cost_usd: costs.listOnlyUsd },
       pilot_config: buildPilotPolicyConfig({
         ...rawCfg,
         pilot_enabled: true,

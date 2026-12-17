@@ -289,6 +289,7 @@ function checkLineageViolations(input: DecisionPointInput, totals: ObjectiveTota
   const reasons: string[] = [];
   const rounds = input.rounds ?? [];
   const lineageNums: unknown[] = [input.lineage.current_pr_review_cost_usd, input.lineage.current_pr_implementation_cost_usd, input.lineage.current_pr_elapsed_wall_seconds];
+  if (input.lineage.objective_list_cost_usd !== undefined && input.lineage.objective_list_cost_usd !== null) lineageNums.push(input.lineage.objective_list_cost_usd);
   let nonIntegerRounds = false;
   for (const p of input.lineage.predecessor_attempts ?? []) {
     if (typeof p.rounds_used !== "number" || !Number.isInteger(p.rounds_used) || p.rounds_used < 0) nonIntegerRounds = true;
@@ -532,16 +533,16 @@ function evaluateRoundTwoPlus(
   const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
   const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
-  // Count prior issues->clean transitions so a 2nd+ clean->issues oscillation cannot bypass closures_not_greater_than_new
-  let priorCleanAfterIssues = 0;
-  let sawIssues = false;
+  // Count prior clean->issues transitions so a 2nd+ clean->issues oscillation cannot bypass closures_not_greater_than_new
+  let priorCleanToIssues = 0;
+  let prevClean = false;
   for (let i = 0; i < input.rounds.length - 1; i++) {
     const hasOpen = input.rounds[i]!.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed");
-    if (hasOpen) sawIssues = true;
-    else if (sawIssues) { priorCleanAfterIssues += 1; sawIssues = false; }
+    if (!hasOpen) prevClean = true;
+    else if (prevClean) { priorCleanToIssues += 1; prevClean = false; }
   }
   const prevConvergedNewHead = prevOpen === 0
-    && priorCleanAfterIssues <= 1
+    && priorCleanToIssues === 0
     && Boolean(
       prevRound
       && prevRound.scope_drift_detected !== true
@@ -678,8 +679,10 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     within_elapsed_ceiling: withinElapsed,
   };
 
-  const listOnlyUsd = typeof input.lineage?.current_pr_list_cost_usd === "number" && Number.isFinite(input.lineage.current_pr_list_cost_usd)
-    ? input.lineage.current_pr_list_cost_usd
+  const predAndRoundUsd = (input.lineage.predecessor_attempts ?? []).reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0)
+    + (input.rounds ?? []).reduce((a, r) => a + (r.round_review_cost_usd ?? 0) + (r.round_implementation_cost_usd ?? 0), 0);
+  const listOnlyUsd = typeof input.lineage?.objective_list_cost_usd === "number" && Number.isFinite(input.lineage.objective_list_cost_usd)
+    ? Math.max(input.lineage.objective_list_cost_usd, predAndRoundUsd)
     : (Number.isFinite(totals.objective_total_cost_usd) ? totals.objective_total_cost_usd : null);
   const asyncAuditSignal = evaluateAsyncAuditSignal({
     objectiveId: totals.objective_id,

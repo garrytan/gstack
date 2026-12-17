@@ -113,7 +113,7 @@ export interface ObjectiveLineage {
   current_pr_elapsed_wall_seconds: number;
   current_pr_review_cost_usd: number;
   current_pr_implementation_cost_usd: number;
-  current_pr_list_cost_usd?: number | null;
+  objective_list_cost_usd?: number | null;
   predecessor_attempts: PredecessorAttempt[];
   supersedes_ref: string | null;
   material_redesign_declared: boolean;
@@ -515,6 +515,7 @@ export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInpu
   if (!isNonEmptyStr(lin.objective_started_at_utc) || !Number.isFinite(Date.parse(lin.objective_started_at_utc))) return false;
   if (!isFiniteNonNegative(lin.current_pr_elapsed_wall_seconds)) return false;
   if (!isFiniteNonNegative(lin.current_pr_review_cost_usd) || !isFiniteNonNegative(lin.current_pr_implementation_cost_usd)) return false;
+  if (lin.objective_list_cost_usd !== undefined && lin.objective_list_cost_usd !== null && !isFiniteNonNegative(lin.objective_list_cost_usd)) return false;
   if (typeof lin.material_redesign_declared !== "boolean" || typeof lin.prior_r171_stop_locked !== "boolean") return false;
   if (lin.prior_stopped_attempt_exists !== undefined && typeof lin.prior_stopped_attempt_exists !== "boolean") return false;
   if (lin.supersedes_ref !== undefined && lin.supersedes_ref !== null && typeof lin.supersedes_ref !== "string") return false;
@@ -619,7 +620,7 @@ export function parseEnvUsdStrict(env: Record<string, string | undefined>, key: 
   return round6(n);
 }
 
-export function clampLiveCosts(raw: DecisionPointInput, env: Record<string, string | undefined>, parseErrors: string[] = []): { reviewUsd: number; implUsd: number } {
+export function clampLiveCosts(raw: DecisionPointInput, env: Record<string, string | undefined>, parseErrors: string[] = []): { reviewUsd: number; implUsd: number; listOnlyUsd: number } {
   let sumReview = 0;
   let sumImpl = 0;
   for (const r of raw.rounds) {
@@ -631,14 +632,14 @@ export function clampLiveCosts(raw: DecisionPointInput, env: Record<string, stri
   const listEnv = parseEnvUsdStrict(env, OBJECTIVE_LIST_COST_ENV, parseErrors);
   const genericEnv = parseEnvUsdStrict(env, OBJECTIVE_COST_ENV, parseErrors);
   const chargedEnv = parseEnvUsdStrict(env, OBJECTIVE_CHARGED_COST_ENV, parseErrors);
-  const envVals = [listEnv, genericEnv, chargedEnv].filter((v): v is number => v !== null);
-  const envTotal = envVals.length > 0 ? Math.max(...envVals) : null;
-  if (envTotal !== null) {
-    const predCost = raw.lineage.predecessor_attempts.reduce((acc, p) => acc + p.review_cost_usd + p.implementation_cost_usd, 0);
-    const shortfall = envTotal - (predCost + reviewUsd + implUsd);
-    if (shortfall > 0) reviewUsd = round6(reviewUsd + shortfall);
-  }
-  return { reviewUsd, implUsd };
+  const predCost = raw.lineage.predecessor_attempts.reduce((acc, p) => acc + p.review_cost_usd + p.implementation_cost_usd, 0);
+  const baseCost = predCost + reviewUsd + implUsd;
+  const listEnvVals = [listEnv, genericEnv].filter((v): v is number => v !== null);
+  const listEnvMax = listEnvVals.length > 0 ? Math.max(...listEnvVals) : 0;
+  const listOnlyUsd = round6(Math.max(baseCost, listEnvMax, isFiniteNonNegative(raw.lineage.objective_list_cost_usd) ? raw.lineage.objective_list_cost_usd : 0));
+  const envTotal = chargedEnv !== null ? Math.max(listEnvMax, chargedEnv) : (listEnvVals.length > 0 ? listEnvMax : null);
+  if (envTotal !== null && envTotal > baseCost) reviewUsd = round6(reviewUsd + (envTotal - baseCost));
+  return { reviewUsd, implUsd, listOnlyUsd };
 }
 
 export function computeShadowCost(env: Record<string, string | undefined>, state: DecisionPointInput | null): ShadowCostTelemetry {

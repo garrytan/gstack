@@ -10,11 +10,12 @@
  * hard 2-round cap via GSTACK_REVIEW_CAP_MODE=fixed2, GSTACK_REVIEW_CONVERGENCE_PILOT=0,
  * GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1, or `gstack-config set review_cap_mode fixed2`.
  */
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
-import { isAuthoritativeForChannel } from "./lab-provenance";
+import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
@@ -351,11 +352,13 @@ export function evaluateLiveConvergenceGate(
     return failClosed(r, `convergence fail-closed: ${r}`);
   }
 
-  const durableLatch = args.auditLatch ?? loadDurableAuditLatch(env, summary.slug);
-  const decision = evaluateConvergence(derived.input, { onAsyncAudit: args.onAsyncAudit, auditLatch: durableLatch });
-  if (!args.auditLatch && decision.async_audit_signal?.triggered) {
-    recordDurableAuditEvent(env, summary.slug, summary.branch, decision.async_audit_signal);
-  }
+  const objId = derived.input.lineage.objective_id;
+  const useDurableLatch = !args.auditLatch;
+  const evalLatch = args.auditLatch ?? (hasDurableAuditMarker(env, summary.slug, objId) ? new Set([objId]) : undefined);
+  const decision = evaluateConvergence(derived.input, {
+    onAsyncAudit: useDurableLatch ? undefined : args.onAsyncAudit,
+    auditLatch: evalLatch,
+  });
   const auditLines = formatAuditAdvisoryLines(decision);
   if (isConvergenceContinuationDecision(decision)) {
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
@@ -379,7 +382,7 @@ export function evaluateLiveConvergenceGate(
       };
     }
     const roundNum = decision.next_allowed_round!;
-    return {
+    return finalizeDurableAuditOutcome(env, summary.slug, summary.branch, decision, useDurableLatch, args.onAsyncAudit, {
       allowed: true,
       optedOut: false,
       capMode,
@@ -393,7 +396,7 @@ export function evaluateLiveConvergenceGate(
         `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}`,
         ...auditLines,
       ],
-    };
+    });
   }
 
   if (args.postConvergenceNewHead === true) {
@@ -406,7 +409,7 @@ export function evaluateLiveConvergenceGate(
       persisted.state,
       args.nowMs ?? Date.now(),
     );
-    if (admitted) return admitted;
+    if (admitted) return finalizeDurableAuditOutcome(env, summary.slug, summary.branch, decision, useDurableLatch, args.onAsyncAudit, admitted);
   }
 
   const stopCodes = decision.stop_reasons.length > 0 ? decision.stop_reasons.join(",") : decision.decision;
@@ -427,48 +430,71 @@ function sanitizeAuditToken(v: string): string {
   return v.replace(/[\x00-\x1f\x7f\s]+/g, "_").slice(0, 200) || "unknown";
 }
 
-function durableAuditEventsPath(env: Env, slug: string): string | null {
+function durableAuditMarkerPath(env: Env, slug: string, objectiveId: string): string | null {
   if (!/^[a-zA-Z0-9._-]+$/.test(slug) || slug === "." || slug === "..") return null;
   const stateRoot = resolveStateRoot(env);
-  const p = path.join(stateRoot, "projects", slug, "convergence-audit", "audit-events.jsonl");
+  const hash = crypto.createHash("sha256").update(objectiveId).digest("hex").slice(0, 32);
+  const p = path.join(stateRoot, "projects", slug, "convergence-audit", `${hash}.json`);
   return isSafePathUnderProjects(stateRoot, p) ? p : null;
 }
 
-function loadDurableAuditLatch(env: Env, slug: string): Set<string> {
-  const latch = new Set<string>();
-  const p = durableAuditEventsPath(env, slug);
-  if (!p) return latch;
+function hasDurableAuditMarker(env: Env, slug: string, objectiveId: string): boolean {
+  if (isLabSession(env)) return false;
+  const p = durableAuditMarkerPath(env, slug, objectiveId);
+  if (!p) return false;
   try {
     const st = fs.lstatSync(p);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > 1024 * 1024) return latch;
-    for (const line of fs.readFileSync(p, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const row = JSON.parse(line) as { objective_id?: unknown };
-        if (typeof row.objective_id === "string" && row.objective_id) latch.add(row.objective_id);
-      } catch { /* Ignore malformed tail line (fail-open advisory telemetry). */ }
-    }
-  } catch { /* Fail open on missing or unreadable audit log. */ }
-  return latch;
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
-function recordDurableAuditEvent(env: Env, slug: string, branch: string, sig: AsyncAuditSignal): void {
-  const p = durableAuditEventsPath(env, slug);
-  if (!p) return;
+function tryClaimDurableAuditMarker(env: Env, slug: string, branch: string, sig: AsyncAuditSignal): boolean {
+  if (isLabSession(env)) return true;
+  const p = durableAuditMarkerPath(env, slug, sig.objective_id);
+  if (!p) return true;
   try {
     const dir = path.dirname(p);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stateRoot = resolveStateRoot(env);
+    if (!isSafePathUnderProjects(stateRoot, p)) return true;
     const stDir = fs.lstatSync(dir);
-    if (!stDir.isDirectory() || stDir.isSymbolicLink()) return;
-    try {
-      const st = fs.lstatSync(p);
-      if (!st.isFile() || st.isSymbolicLink()) return;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") return;
-    }
+    if (!stDir.isDirectory() || stDir.isSymbolicLink()) return true;
     const row = JSON.stringify({ at_utc: new Date().toISOString(), slug, branch, ...sig }) + "\n";
-    fs.appendFileSync(p, row, { encoding: "utf8", mode: 0o600 });
-  } catch { /* Non-stopping advisory telemetry always fails open. */ }
+    fs.writeFileSync(p, row, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException | undefined)?.code === "EEXIST" ? false : true;
+  }
+}
+
+function finalizeDurableAuditOutcome(
+  env: Env,
+  slug: string,
+  branch: string,
+  decision: ConvergenceDecision,
+  useDurableLatch: boolean,
+  onAsyncAudit: AsyncAuditHook | undefined,
+  res: LiveConvergenceGateResult,
+): LiveConvergenceGateResult {
+  if (!useDurableLatch || !res.allowed || !decision.async_audit_signal?.triggered) return res;
+  const claimed = tryClaimDurableAuditMarker(env, slug, branch, decision.async_audit_signal);
+  if (!claimed) {
+    const suppressed: AsyncAuditSignal = { ...decision.async_audit_signal, triggered: false, already_emitted: true };
+    decision.async_audit_signal = suppressed;
+    return {
+      ...res,
+      decision,
+      asyncAuditSignal: suppressed,
+      lines: res.lines.filter((l) => !l.startsWith("CONVERGENCE_AUDIT_ADVISORY:")),
+    };
+  }
+  if (onAsyncAudit) {
+    const sig = decision.async_audit_signal;
+    queueMicrotask(() => { try { Promise.resolve(onAsyncAudit(sig)).catch(() => {}); } catch { /* Non-stopping advisory hook never throws. */ } });
+  }
+  return res;
 }
 
 function formatAuditAdvisoryLines(decision: ConvergenceDecision): string[] {
