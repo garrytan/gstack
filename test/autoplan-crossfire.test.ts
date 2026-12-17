@@ -41,7 +41,7 @@ import { shadowSwitch } from '../lib/autoplan-shadow';
 import type { FindingRow } from '../lib/headless-artifacts';
 import { callModel } from '../lib/outside-voice-api';
 import { createRunner, modelFamily, selectRunner } from '../lib/outside-voice-runner';
-import { AUTOPLAN, ROOT, SMALL_PLAN, autoplan, env, readRun, recCarrying, resultOf, runPhase } from './helpers/autoplan-run-fixture';
+import { AUTOPLAN, ROOT, SMALL_PLAN, autoplan as rawAutoplan, env, readRun, recCarrying, resultOf, runPhase } from './helpers/autoplan-run-fixture';
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-crossfire-'));
 const ISO_GSTACK_HOME = path.join(TMP, 'gstack-home');
@@ -52,8 +52,13 @@ const mk = (name: string) => {
   fs.mkdirSync(d, { recursive: true });
   return d;
 };
-const isoEnv = (extra: Record<string, string> = {}) =>
-  env({ GSTACK_HOME: ISO_GSTACK_HOME, GSTACK_STATE_ROOT: ISO_GSTACK_HOME, ...extra });
+const isoEnv = (extra: Record<string, string> = {}) => {
+  const e = env({ GSTACK_HOME: ISO_GSTACK_HOME, GSTACK_STATE_ROOT: ISO_GSTACK_HOME, ...extra });
+  if (!('GSTACK_OFFLINE' in extra)) delete e.GSTACK_OFFLINE;
+  return e;
+};
+const autoplan = (args: string[], opts: Parameters<typeof rawAutoplan>[1] = {}) =>
+  rawAutoplan(args, { ...opts, env: opts.env ?? isoEnv() });
 const ARTIFACT = path.join(ROOT, 'bin', 'gstack-artifact');
 const OWNER_BRIEF = path.join(ROOT, 'bin', 'gstack-owner-brief');
 const OUTSIDE_VOICE = path.join(ROOT, 'bin', 'gstack-outside-voice');
@@ -2510,10 +2515,61 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     fs.writeFileSync(roU, makeReviewMd(promptInputSha(poU), [{ id: 'O1', severity: 'High', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'replace auth flow with signed token check', user_challenge: true, changes: 'direction' }], promptDraftSha(poU)));
     expect(autoplan(['submit', '--out', oDisUnv, '--phase', 'eng', '--seat', 'native', '--result', rnU, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oDisUnv).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
     expect(autoplan(['submit', '--out', oDisUnv, '--phase', 'eng', '--seat', 'outside', '--result', roU, '--model', 'openai/gpt-5.4', '--attempt', readRun(oDisUnv).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
-    const disUnv = JSON.parse(fs.readFileSync(path.join(oDisUnv, 'gate.json'), 'utf8')).items.find((i: any) => i.item_class === 'disagree');
+    const gDisUnv = JSON.parse(fs.readFileSync(path.join(oDisUnv, 'gate.json'), 'utf8'));
+    const disUnv = gDisUnv.items.find((i: any) => i.item_class === 'disagree');
+    const covUnv = gDisUnv.items.find((i: any) => i.item_class === 'coverage');
     expect(disUnv.recommended).toBe('a');
     expect(disUnv.id).toMatch(/^uc/);
     expect(disUnv.kind).toBe('approval');
     expect(disUnv.changes).toBe('direction');
+
+    // 12b. disagree_approval state-machine cells: partial_pending, accept_change, keep_plan
+    expect(autoplan(['answer', '--out', oDisUc, '--gate-rev', '1', '--by', 'human', '--reply', 'p1a'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    expect(readRun(oDisUc).status).toBe('gate_pending');
+    expect(readJsonl(path.join(oDisUc, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === disUc.id)?.status).toBe('pending');
+    const accDU = autoplan(['answer', '--out', oDisUc, '--gate-rev', '1', '--by', 'human', '--reply', `${disUc.id}b${covDU ? ` ${covDU.id}a` : ''} p1b`], { cwd: dDisUc, env: isoEnv() });
+    expect(accDU.status, accDU.stderr).toBe(0);
+    expect(readRun(oDisUc).status).toBe('amend_pending');
+    expect(readRun(oDisUc).amendments?.some((a: any) => a.item === disUc.id && a.changes === 'direction' && a.status === 'pending')).toBe(true);
+    expect(readJsonl(path.join(oDisUc, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === disUc.id)).toMatchObject({ chosen: 'b', status: 'approved' });
+    const keepDU = autoplan(['answer', '--out', oDisUnv, '--gate-rev', '1', '--by', 'human', '--reply', `${disUnv.id}a${covUnv ? ` ${covUnv.id}a` : ''} p1a`], { cwd: dDisUc, env: isoEnv() });
+    expect(keepDU.status, keepDU.stderr).toBe(0);
+    expect(readRun(oDisUnv).status).toBe('complete');
+    expect(readRun(oDisUnv).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(oDisUnv, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === disUnv.id)).toMatchObject({ chosen: 'a' });
+
+    // 12c. Unverified native High user_challenge vs outside Low sets aChanges=true, recommends keep-plan option, and emits uc approval
+    const oNatCh = path.join(dDisUc, 'run-nat-ch');
+    expect(autoplan(['next', '--out', oNatCh, '--plan', pDisUc, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    const pnNC = path.join(oNatCh, 'eng-native-prompt.md'), poNC = path.join(oNatCh, 'eng-outside-prompt.md');
+    const rnNC = resultOf(oNatCh, 'eng', 'native'), roNC = resultOf(oNatCh, 'eng', 'outside');
+    fs.writeFileSync(rnNC, makeReviewMd(promptInputSha(pnNC), [{ id: 'N1', severity: 'High', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'rewrite auth flow with signed token', user_challenge: true, changes: 'direction' }], promptDraftSha(pnNC)));
+    fs.writeFileSync(roNC, makeReviewMd(promptInputSha(poNC), [{ id: 'O1', severity: 'Low', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'keep current auth flow' }], promptDraftSha(poNC)));
+    expect(autoplan(['submit', '--out', oNatCh, '--phase', 'eng', '--seat', 'native', '--result', rnNC, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oNatCh).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oNatCh, '--phase', 'eng', '--seat', 'outside', '--result', roNC, '--model', 'openai/gpt-5.4', '--attempt', readRun(oNatCh).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    const disNC = JSON.parse(fs.readFileSync(path.join(oNatCh, 'gate.json'), 'utf8')).items.find((i: any) => i.item_class === 'disagree');
+    expect(disNC.id).toMatch(/^uc/);
+    expect(disNC.kind).toBe('approval');
+    expect(disNC.options.find((o: any) => o.key === 'a')?.changes_plan).toBe(true);
+    expect(disNC.options.find((o: any) => o.key === disNC.recommended)?.changes_plan).toBe(false);
+
+    // 12d. Disagree cluster with seat-2 narrows_quote does not swallow seat-2; preserves owner_choice approval
+    const dNarr = mk('s3-dis-narrows');
+    fs.mkdirSync(path.join(dNarr, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dNarr, 'src', 'auth.ts'), 'export function verify() { return true; }\n');
+    const pNarr = path.join(dNarr, 'plan.md');
+    fs.writeFileSync(pNarr, `# Auth flow\n\n### Owner's words\n- "Always require MFA for admin auth" (Owner, 2026-12-16) -> does it\n\n## Implementation plan\nUpdate auth flow in src/auth.ts.\n\n## Review record\n`);
+    const oNarr = path.join(dNarr, 'run');
+    expect(autoplan(['next', '--out', oNarr, '--plan', pNarr, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: dNarr, env: isoEnv() }).status).toBe(0);
+    const pnNr = path.join(oNarr, 'eng-native-prompt.md'), poNr = path.join(oNarr, 'eng-outside-prompt.md'), psNr = path.join(oNarr, 'eng-seat-2-prompt.md');
+    const rnNr = resultOf(oNarr, 'eng', 'native'), roNr = resultOf(oNarr, 'eng', 'outside'), rsNr = resultOf(oNarr, 'eng', 'seat-2');
+    fs.writeFileSync(rnNr, makeReviewMd(promptInputSha(pnNr), [{ id: 'N1', severity: 'Low', title: 'Admin auth skips MFA enforcement', file: 'src/auth.ts', line: 1, fix: 'keep current admin auth' }], promptDraftSha(pnNr)));
+    fs.writeFileSync(roNr, makeReviewMd(promptInputSha(poNr), [{ id: 'O1', severity: 'High', title: 'Admin auth skips MFA enforcement', file: 'src/auth.ts', line: 1, fix: 'enforce MFA token check' }], promptDraftSha(poNr)));
+    fs.writeFileSync(rsNr, makeReviewMd(promptInputSha(psNr), [{ id: 'S1', severity: 'High', title: 'Admin auth skips MFA enforcement', file: 'src/auth.ts', line: 1, fix: 'require MFA per owner quote', narrows_quote: 1 }], promptDraftSha(psNr)));
+    expect(autoplan(['submit', '--out', oNarr, '--phase', 'eng', '--seat', 'native', '--result', rnNr, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oNarr).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dNarr, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oNarr, '--phase', 'eng', '--seat', 'outside', '--result', roNr, '--model', 'openai/gpt-5.4', '--attempt', readRun(oNarr).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dNarr, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oNarr, '--phase', 'eng', '--seat', 'seat-2', '--result', rsNr, '--model', 'google/gemini-4-neon', '--attempt', readRun(oNarr).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dNarr, env: isoEnv() }).status).toBe(0);
+    const gNarr = JSON.parse(fs.readFileSync(path.join(oNarr, 'gate.json'), 'utf8'));
+    expect(gNarr.items.some((i: any) => i.item_class === 'owner_choice' && i.kind === 'approval')).toBe(true);
   }, 30_000);
 });

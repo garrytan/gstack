@@ -29,6 +29,7 @@ export function buildDisagreeItem(args: {
   id?: string;
   nextD?: () => string;
   nextUc?: () => string;
+  isNarrowed?: (row: FindingRow) => boolean;
   needsOwnerApproval?: (row: FindingRow) => boolean;
   heaviestChanges?: (rows: FindingRow[]) => string | undefined;
   phase: string;
@@ -44,8 +45,9 @@ export function buildDisagreeItem(args: {
   const nCluster = clusterById.get(n.id), oCluster = clusterById.get(o.id);
   const shared = nCluster && oCluster && nCluster.cluster_id === oCluster.cluster_id ? nCluster : undefined;
   const cluster = shared ?? (nCluster?.resolution_basis === 'verified_evidence' ? nCluster : oCluster?.resolution_basis === 'verified_evidence' ? oCluster : nCluster ?? oCluster);
-  const seat2 = [shared, nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id) && !isSettled(m));
+  const seat2 = [shared, nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id) && !isSettled(m) && !args.isNarrowed?.(byId?.get(m.id) ?? m));
   if (seat2) challenged.add(seat2.id);
+  const seat2Row = seat2 ? (byId?.get(seat2.id) ?? seat2) : undefined;
   const SEV_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
   const candidateIds = new Set([n.id, o.id, ...(seat2 ? [seat2.id] : [])]);
   const verifiedCandidates = [nCluster, oCluster].flatMap(c => c?.members ?? []).filter(m => candidateIds.has(m.id) && !isSettled(m) && m.evidence?.verified)
@@ -54,15 +56,15 @@ export function buildDisagreeItem(args: {
     ?? verifiedCandidates[0]
     ?? (nCluster?.resolution_basis === 'verified_evidence' && candidateIds.has(nCluster.winner.id) ? nCluster.winner : undefined)
     ?? (oCluster?.resolution_basis === 'verified_evidence' && candidateIds.has(oCluster.winner.id) ? oCluster.winner : undefined);
-  const recOpt = seat2 && evWinner?.id === seat2.id ? 'c' : evWinner?.id === o.id ? 'b' : 'a';
   const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
   const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
   const ids = seat2 ? `${row.native_id}+${row.outside_id}+${seat2.id}` : `${row.native_id}+${row.outside_id}`;
   const seat2Detail = seat2 ? (seat2.evidence?.verified ? `, verified evidence: ${seat2.resolution ?? seat2.title}` : seat2.resolution ? `: ${seat2.resolution}` : '') : '';
   const sevChanges = (sev?: string | null, res?: string) => sev === 'Critical' || sev === 'High' || (sev === 'Medium' && Boolean(res));
-  const aChanges = evWinner ? sevChanges(row.severity.native ?? n.severity, n.resolution) : false;
-  const bChanges = evWinner ? sevChanges(row.severity.outside ?? o.severity, o.resolution) : true;
-  const cChanges = seat2 ? (evWinner ? sevChanges(seat2.severity, seat2.resolution) : true) : false;
+  const isUserCh = (r?: FindingRow) => Boolean(r && ((r as { user_challenge?: boolean }).user_challenge || args.needsOwnerApproval?.(r)));
+  const aChanges = isUserCh(n) || (evWinner ? sevChanges(row.severity.native ?? n.severity, n.resolution) : false);
+  const bChanges = isUserCh(o) || (evWinner ? sevChanges(row.severity.outside ?? o.severity, o.resolution) : true);
+  const cChanges = seat2 ? (isUserCh(seat2Row) || (evWinner ? sevChanges(seat2.severity, seat2.resolution) : true)) : false;
   const options: GateOption[] = [
     { key: 'a', text: `native position (${row.severity.native})`, changes_plan: aChanges },
     { key: 'b', text: `${o.voice} position (${row.severity.outside})`, changes_plan: bChanges },
@@ -72,10 +74,11 @@ export function buildDisagreeItem(args: {
     const keepKey = (['a', 'b', 'c', 'd'] as const)[options.length]!;
     options.push({ key: keepKey, text: 'keep the plan as reviewed (no plan change)', changes_plan: false });
   }
+  const keepOpt = options.find(opt => opt.changes_plan === false);
+  const recOpt = evWinner ? (seat2 && evWinner.id === seat2.id ? 'c' : evWinner.id === o.id ? 'b' : 'a') : (aChanges && keepOpt ? keepOpt.key : 'a');
   const reopenList = options.filter(opt => opt.changes_plan).map(opt => opt.key);
   const costText = reopenList.length ? `${reopenList.join('/')} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
-  const optRows: Array<[string, FindingRow | undefined]> = [['a', n], ['b', o], ['c', seat2 && (byId?.get(seat2.id) ?? seat2)]];
-  const ownerChRows = optRows.filter(([k, r]) => Boolean(r && options.find(opt => opt.key === k)?.changes_plan && args.needsOwnerApproval?.(r))).map(([, r]) => r!);
+  const ownerChRows = [n, o, seat2Row].filter((r): r is FindingRow => Boolean(r && args.needsOwnerApproval?.(r)));
   const ownerApproval = ownerChRows.length > 0;
   const itemId = ownerApproval && args.nextUc ? args.nextUc() : args.nextD ? args.nextD() : (id ?? 'd0');
   const chg = ownerApproval ? args.heaviestChanges?.(ownerChRows) : undefined;
@@ -160,7 +163,9 @@ export function emitClusterDisagrees(
     const dissentNote = c.strongest_dissent ? `; strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : '';
     const options: GateOption[] = ordered.map((m, i) => {
       const k = optLetters[i]!;
-      const changesPlan = m.severity === 'Critical' || m.severity === 'High' || (m.severity === 'Medium' && Boolean(m.resolution));
+      const liveRow = ctx.byId.get(m.id) ?? m;
+      const isCh = Boolean((liveRow as { user_challenge?: boolean }).user_challenge || ctx.needsOwnerApproval?.(liveRow));
+      const changesPlan = isCh || m.severity === 'Critical' || m.severity === 'High' || (m.severity === 'Medium' && Boolean(m.resolution));
       return { key: k, text: `${m.voice} position (${m.severity}${m.evidence?.verified ? `, verified evidence: ${m.resolution ?? m.title}` : m.resolution ? `: ${m.resolution}` : ''})`, changes_plan: changesPlan };
     });
     if (!options.some(o => o.changes_plan === false)) {
@@ -169,9 +174,9 @@ export function emitClusterDisagrees(
     }
     const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
     const costText = reopenList.length ? `${reopenList.join('/')} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
-    const recKey = optLetters[recIdx]!;
-    const ownerChRows = ordered.map((m, i) => [optLetters[i]!, ctx.byId.get(m.id) ?? m] as const)
-      .filter(([k, r]) => Boolean(options.find(o => o.key === k)?.changes_plan && ctx.needsOwnerApproval?.(r))).map(([, r]) => r);
+    const keepChoice = options.find(o => o.changes_plan === false);
+    const recKey = evWinner ? optLetters[recIdx]! : (options[0]?.changes_plan && keepChoice ? keepChoice.key : optLetters[recIdx]!);
+    const ownerChRows = ordered.map(m => ctx.byId.get(m.id) ?? m).filter(r => Boolean(ctx.needsOwnerApproval?.(r)));
     const ownerApproval = ownerChRows.length > 0;
     const chg = ownerApproval ? ctx.heaviestChanges?.(ownerChRows) : undefined;
     ctx.push({

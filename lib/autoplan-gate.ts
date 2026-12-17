@@ -292,9 +292,9 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         continue;
       }
       const needsOwner = (r: FindingRow) => Boolean((r as ChallengeRow).user_challenge && directionIsOwners(owner, [r as ChallengeRow]));
-      if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
+      if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !narrowedQuoteOf(owner, n) && !narrowedQuoteOf(owner, o) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
         challenged.add(o.id); challenged.add(n.id);
-        const dis = buildDisagreeItem({ nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, needsOwnerApproval: needsOwner, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), phase, row, n, o, clusterById, challenged, byId });
+        const dis = buildDisagreeItem({ nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), needsOwnerApproval: needsOwner, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), phase, row, n, o, clusterById, challenged, byId });
         push(dis.item, dis.ids);
       }
     }
