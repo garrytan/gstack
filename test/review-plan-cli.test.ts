@@ -571,7 +571,48 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
     expect(numPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full /m);
     expect(numPlan.stdout).toContain('DISPATCH: outside-voice');
 
-    // 2. After 2 logged passes with Captain read_only_review approval under fixed2, omitting --pass preserves read-only-verify
+    // Explicit --pass 1 without --last full also preserves outside-voice
+    const numPlanExplicit = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1'], {
+      cwd: rNum.dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: rNum.state },
+    });
+    expect(numPlanExplicit.status, numPlanExplicit.stderr).toBe(0);
+    expect(numPlanExplicit.stdout).toContain('DISPATCH: outside-voice');
+
+    // Zero / leading-zero / pass-0 forms are also refused after pass 1 before consuming a round
+    for (const badId of ['0', '01', 'pass-0', 'pass0']) {
+      const badDisp = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', badId, '--out', path.join(rNum.dir, '.gstack', 'tmp', 'bad-' + badId), '--', '--gate-tagged', '0'], {
+        cwd: rNum.dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: rNum.state },
+      });
+      expect(badDisp.status, badId + ': ' + badDisp.stderr).toBe(2);
+    }
+
+    // Omitted --pass + --prior-rounds 1 --prior-full 1 after pass 1 enforces PR_ROUND_CAP under fixed2 (isolated repo so cap-refusal stop does not alter rNum)
+    const rCap = repo({ 'src/c.ts': 'export const c = 1;\n' });
+    const gitCap = (...a: string[]) => spawnSync('git', a, { cwd: rCap.dir, encoding: 'utf8', timeout: 10_000 });
+    const slugCap = spawnSync(path.join(import.meta.dir, '..', 'bin', 'gstack-slug'), ['--get', 'REPO_SLUG'], {
+      cwd: rCap.dir, encoding: 'utf8', timeout: 10_000, env: { ...process.env, GSTACK_STATE_ROOT: rCap.state },
+    }).stdout.trim();
+    const hCap1 = gitCap('rev-parse', 'HEAD').stdout.trim();
+    open(rCap, [1]);
+    fs.writeFileSync(path.join(rCap.state, 'projects', slugCap, 'feat-reviews.jsonl'), JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, status: 'issues_found', commit: hCap1.slice(0, 7), commit_full: hCap1, timestamp: new Date().toISOString(),
+    }) + '\n');
+    fs.writeFileSync(path.join(rCap.dir, 'src/c.ts'), 'export const c = 2;\n');
+    gitCap('add', '.'); gitCap('commit', '-qm', 'fix: cap pass 1');
+    const capEnv = { ...process.env, GSTACK_STATE_ROOT: rCap.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const capPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1', '--json'], {
+      cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
+    }).stdout);
+    expect(capPlan.branch_round_cap?.rounds).toBe(2);
+    expect(capPlan.branch_round_cap?.blocked).toBe(true);
+    const capDispDir = path.join(rCap.dir, '.gstack', 'tmp', 'cap-blocked');
+    const capDisp = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p2', '--out', capDispDir, '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1'], {
+      cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
+    });
+    expect(capDisp.status).toBe(3);
+    expect(fs.existsSync(path.join(capDispDir, 'pass-manifest.json'))).toBe(false);
+
+    // 2. After 2 logged passes with Captain read_only_review approval under fixed2, omitting --pass (and explicit --pass 2 without --last full) preserves read-only-verify
     const h2 = gitNum('rev-parse', 'HEAD').stdout.trim();
     fs.appendFileSync(path.join(stateNum, 'feat-reviews.jsonl'), JSON.stringify({
       skill: 'review', via: 'ship', pass: 2, status: 'issues_found', commit: h2.slice(0, 7), commit_full: h2, timestamp: new Date().toISOString(),
@@ -590,6 +631,12 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
     expect(roPlan.next.readOnly).toBe(true);
     expect(roPlan.branch_round_cap?.mode).toBe('read-only-verify');
     expect(roPlan.branch_round_cap?.blocked).toBe(false);
+    const roPlanExplicit = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '2', '--json'], {
+      cwd: rNum.dir, encoding: 'utf8', timeout: 60_000, env: fixed2NumEnv,
+    }).stdout);
+    expect(roPlanExplicit.next.readOnly).toBe(true);
+    expect(roPlanExplicit.branch_round_cap?.mode).toBe('read-only-verify');
+    expect(roPlanExplicit.branch_round_cap?.blocked).toBe(false);
 
     // 3. Dispatch guard: standalone p0 succeeds at pass 0, standalone stale p1 fails when pass=1, and cumulativeNext (p2 with --prior-rounds 1) succeeds in a fresh open run
     const rDisp = repo({ 'src/a.ts': 'export const a = 1;\n' });

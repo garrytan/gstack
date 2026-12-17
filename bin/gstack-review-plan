@@ -167,8 +167,9 @@ function main(): number {
   if (logged && (last === 'full' || explicitPass) && logged.passes !== pass) { process.stderr.write(`gstack-review-plan: --pass ${pass} says ${pass} full pass${pass === 1 ? '' : 'es'} finished, but the review log holds ${logged.passes} for /ship run ${logged.run}; --pass counts the passes already finished, not the pass about to run, so rerun with --pass ${logged.passes} (GSTA-891)\n`); return EXIT.usage; }
   const alignedFromLog = !explicitPass && last === 'none' && !!logged && logged.passes > 0 && !postReview && !has('--citation-ledger');
   const effectivePass = alignedFromLog ? logged.passes : pass;
+  const summaryLast: History['last'] = effectivePass > 0 ? 'full' : last;
   let branchSummary: ReturnType<typeof readBranchRoundSummary>;
-  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass: effectivePass, last }); } catch (e: unknown) {
+  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass: effectivePass, last: summaryLast }); } catch (e: unknown) {
     process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
     return EXIT.fail;
   }
@@ -268,12 +269,13 @@ function main(): number {
   const brief = targetedBriefSha();
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
   const fixedPost = !ruledAll && postReview && effectivePass > 0;
+  const noLastAfterPass = last === 'none' && effectivePass > 0;
   const planBaseInput = {
-    ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: alignedFromLog ? null : (platform?.ok ? platform.review : null) }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
+    ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: noLastAfterPass ? null : (platform?.ok ? platform.review : null) }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
   };
-  const planHistoryInput = alignedFromLog
-    ? { priorRounds: Math.max(priorRounds, branchSummary?.rounds ?? 0, effectivePass), priorFull: Math.max(priorFull, branchSummary?.full ?? 0, effectivePass), fullPasses: 0, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview }
+  const planHistoryInput = noLastAfterPass
+    ? { priorRounds: effectivePriorRounds + effectivePass, priorFull: effectivePriorFull + effectivePass, fullPasses: 0, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview }
     : { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: effectivePass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
   let plan = planReview({
     ...planBaseInput,
@@ -320,7 +322,7 @@ function main(): number {
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass: effectivePass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass: effectivePass, last: summaryLast, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
