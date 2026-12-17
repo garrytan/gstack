@@ -200,6 +200,8 @@ Structured approval does not waive advisory/test_stub ASK gates.
 For each finding, classify as AUTO-FIX or ASK per the Fix-First Heuristic in
 checklist.md. Critical findings lean toward ASK; informational toward AUTO-FIX.
 
+{{RECOVERABLE_SPEED:review}}
+
 **Advisory override:** After severity validation, `advisory:true` is ASK-only. Never auto-apply an optional extraction, even when mechanical. Show `[ADVISORY]`, helper, caller migration, tests and estimated total savings for approval or Skip. Handle real defects independently.
 
 **Test stub override:** Any finding with a `test_stub` field, from a specialist or exploratory QA,

@@ -66,6 +66,7 @@ Complete required stages & outputs; do not preemptively warn.
 * **Tests:** every behavior tested; no test without a regression it would catch.
 * **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
 * **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
+* {{RECOVERABLE_SPEED:compact}}
 
 ## Cognitive Patterns
 Boring tech.
