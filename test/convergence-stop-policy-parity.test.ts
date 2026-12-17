@@ -3014,16 +3014,29 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(boCapStop.reversible_opt_out).toBeUndefined();
     expect(boCapStop.transient_refusal).toBe(true);
     expect(isLegacyReasonlessCapStopReconciled({ mark: "stop", head: bo2.head, tree: bo2.tree, run: "leg-bo", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } }, [boCapStop])).toBe(false);
-    fxBo.appendReviewRow(mkVerifiedRow({ pass: 2, head: bo2.head, tree: bo2.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "bo.ts:1:bug", severity: "high", blocking: true, action: "open", path: "bo.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/bo.ts", revision_sha: bo2.head } }] }));
+    fxBo.appendReviewRow(mkVerifiedRow({ pass: 1, head: bo1.head, tree: bo1.tree, ts: new Date(nowMs - 90_000).toISOString(), status: "issues_found", findings: [
+      { root_cause_id: "bo.ts:1:bug", severity: "high", blocking: true, action: "open", path: "bo.ts", line: 1, summary: "bug1", evidence: { reproducer_type: "test_case", reference: "test/bo.ts", revision_sha: bo1.head } },
+      { root_cause_id: "bo.ts:2:bug", severity: "high", blocking: true, action: "open", path: "bo.ts", line: 2, summary: "bug2", evidence: { reproducer_type: "test_case", reference: "test/bo.ts", revision_sha: bo1.head } },
+    ] }));
+    fxBo.appendReviewRow(mkVerifiedRow({ pass: 2, head: bo2.head, tree: bo2.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "bo.ts:1:bug", severity: "high", blocking: true, action: "open", path: "bo.ts", line: 1, summary: "bug1", evidence: { reproducer_type: "test_case", reference: "test/bo.ts", revision_sha: bo2.head } }] }));
     const boBody = path.join(fxBo.root, "bo-pr.md");
     fs.writeFileSync(boBody, "## Summary\n\nBlocking-open non-fixed2 stop test.\n");
-    const boSpoof = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-spoof", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "fixed2"], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
+    const boSpoof = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-spoof", "--since", new Date(nowMs - 120_000).toISOString(), "--reason", "fixed2"], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
     expect(boSpoof.status, String(boSpoof.stdout) + String(boSpoof.stderr)).toBe(3);
-    const boPlain = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-plain", "--since", new Date(nowMs - 60_000).toISOString()], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
+    const boPlain = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-plain", "--since", new Date(nowMs - 120_000).toISOString()], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
     expect(boPlain.status, String(boPlain.stdout) + String(boPlain.stderr)).toBe(0);
     const boPlainStop = fxBo.readLedger().stops.at(-1)!;
     expect(boPlainStop.reversible_opt_out).toBeUndefined();
-    expect(boPlainStop.reason).toBe("PR_ROUND_CAP");
+    expect(boPlainStop.transient_refusal).toBe(true);
+    expect(isPermanentStopLock(boPlainStop)).toBe(false);
+    expect(isStopPermanentWithLedger(boPlainStop, fxBo.readLedger().stops, fxBo.readSummary().records)).toBe(false);
+    // Still refuses unverified --reason fixed2 after the transient plain stop
+    const boSpoofAfter = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-spoof-2", "--since", new Date(nowMs - 120_000).toISOString(), "--reason", "fixed2"], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
+    expect(boSpoofAfter.status, String(boSpoofAfter.stdout) + String(boSpoofAfter.stderr)).toBe(3);
+    // And after fixing the open blocker on a new commit, the branch is NOT permanently locked (can continue convergence)
+    fxBo.commitFile("bo.ts", "export const bo = 3;\n", "bo3-fix");
+    const boAfterFix = branchRounds.evaluateDispatchGate(fxBo.repoDir, fxBo.env, { base: "main", kind: "plan", nextStep: "full", prBody: fs.readFileSync(boBody, "utf8") });
+    expect(boAfterFix?.allowed, boAfterFix?.reason).toBe(true);
     const stageNullFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "stage", stage: "specialists" });
     expect(stageNullFallthrough?.allowed).toBe(false);
     expect(stageNullFallthrough?.reversibleOptOut).toBeFalsy();

@@ -2022,8 +2022,9 @@ function cmdStop(rest: string[]): number {
     && latestStopAtRev.explicit_human_stop !== true
     && (
       latestStopAtRev.reversible_opt_out === true
-      || (latestStopAtRev.transient_refusal === true && isTransientRefusalReason(latestStopAtRev.reason))
-      || (!latestStopAtRev.transient_refusal && (isTransientRefusalReason(latestStopAtRev.reason) || isReversibleTwoRoundCapReason(latestStopAtRev.reason)))
+      || latestStopAtRev.transient_refusal === true
+      || isTransientRefusalReason(latestStopAtRev.reason)
+      || isReversibleTwoRoundCapReason(latestStopAtRev.reason)
     ),
   );
   const latestIsAttemptScoped = Boolean(latestStopAtRev && isAttemptScopedStopReason(latestStopAtRev.reason));
@@ -2064,10 +2065,11 @@ function cmdStop(rest: string[]): number {
     && !isExplicitHumanStop
     && Boolean(rawStopMarkerReason && isReversibleTwoRoundCapReason(rawStopMarkerReason))
     && (hasVerifiedLocalReversibleCap || hasVerifiedActiveFixed2Mode);
+  const inheritedTransientRefusal = !explicitCanApply && Boolean(latestStopAtRev?.transient_refusal === true);
   const isTransientRefusalStop = !hasBranchPermStop
     && !isExplicitHumanStop
     && !isReversibleOptOutStop
-    && Boolean(rawStopMarkerReason && isTransientRefusalReason(rawStopMarkerReason));
+    && (inheritedTransientRefusal || Boolean(rawStopMarkerReason && isTransientRefusalReason(rawStopMarkerReason)));
   let stopMarkerReason = rawStopMarkerReason;
   let stopBodyToPost: string | null = null;
   if (read?.ok) {
