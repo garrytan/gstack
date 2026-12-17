@@ -324,7 +324,7 @@ function doClassify(rest: string[], json: boolean): number {
   const cfArgs = parseCrossfireArgs(rest);
   if (cfArgs.error) throw new RunError('CROSSFIRE_FLAG_INVALID', cfArgs.error, EXIT.usage);
   const abs = path.resolve(planFile);
-  if (!fs.existsSync(abs)) return usage(`plan not found: ${abs}`);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return usage(`plan not found: ${abs}`);
   const rawText = fs.readFileSync(abs, 'utf8');
   const heading = flag(rest, '--plan-heading');
   let planText = rawText;
@@ -585,7 +585,7 @@ async function doRun(out: string, args: string[], json: boolean): Promise<number
       withRunLock(out, () => markSeatOutcome(out, phase as Phase, u.voice, 'unavailable', u.detail, u.reason, process.cwd()));
     }
     for (const { voice, open } of launchable) {
-      const cost = price(voice, open.prompt);
+      const cost = price(voice, open.prompt) ?? (open.estimate_usd <= 0 ? attemptEstimate(state, undefined, process.env).usd : undefined);
       if (cost !== undefined) withRunLock(out, () => fitReservation(out, phase as Phase, voice, open.attempt, cost), { waitMs: 2_000 });
     }
     const runOne = async ({ voice, open }: typeof launchable[number]) => {
@@ -665,7 +665,10 @@ async function main(argv: string[]): Promise<number> {
   }
   if (cmd === 'classify' || (cmd === 'next' && (rest.includes('--classify-only') || rest.includes('--dry-run')))) {
     try { return doClassify(rest, json); }
-    catch (e: any) { if (!(e instanceof RunError)) throw e; process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n'); return e.exit; }
+    catch (e: any) {
+      if (e instanceof RunError) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n'); return e.exit; }
+      process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'AUTOPLAN_INTERNAL', e instanceof Error ? e.message : String(e)) + '\n'); return EXIT.fail;
+    }
   }
   if (cmd === 'checkpoints') {
     const from = flag(rest, '--from');

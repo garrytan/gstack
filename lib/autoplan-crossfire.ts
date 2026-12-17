@@ -417,8 +417,8 @@ export function planCrossfire(inp: PlanCrossfireInput): CrossfirePlan {
   else if (mode === '1' || mode === '2' || mode === '3') { target = Number(mode); }
   else if (inp.docsOnly && sr.size_risk !== 'high_risk_irreversible') { target = 1; disabledReason = 'docs_only'; }
 
-  if (!disabledReason && inp.offline) { disabledReason = 'offline'; target = 1; }
-  else if (!disabledReason && inp.consentDeniedReason) { disabledReason = inp.consentDeniedReason; target = 1; }
+  if (!disabledReason && target > 1 && inp.offline) { disabledReason = 'offline'; target = 1; }
+  else if (!disabledReason && target > 1 && inp.consentDeniedReason) { disabledReason = inp.consentDeniedReason; target = 1; }
 
   let rosterCapped = false;
   let distinctAvail: ModelFamily[] | undefined;

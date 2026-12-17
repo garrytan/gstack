@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, prepareSingleProposal, resolveChallenge1Context, resolveChallengeCluster, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, hasCluster2Challenge, prepareSingleProposal, resolveChallenge1Context, resolveChallengeCluster, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -257,12 +257,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       rows.forEach(r => challenged.add(r.id));
       add(proposalItem(owner, phase, rows, { carried: fromEarlier, approved, verifiedDefense }), options => [origin(rows.map(r => r.id).join('+'), options), ...(blockingProposal(rows) ? [FINDING_ORIGIN] : [])].join('|'));
     };
-    const hasCluster2Challenge = (id?: string | null) => {
-      const cl = id ? clusterById.get(id) : undefined;
-      if (!cl || cl.families.length < 2) return false;
-      const ch = cl.members.map(m => byId.get(m.id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.user_challenge && !m.settled_by && !challenged.has(m.id) && !narrowedQuoteOf(owner, m)));
-      return ch.length >= 2 && new Set(ch.map(m => m.voice)).size >= 2;
-    };
+    const hasCluster2 = (id?: string | null) => hasCluster2Challenge(id, clusterById, byId, challenged, r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)));
     const needsOwnerDis = (r: FindingRow, cr = r as ChallengeRow) => Boolean((cr.user_challenge && directionIsOwners(owner, [cr])) || (quoted && (cr.changes || cr.user_challenge) && !ownerQuoteOf(owner, cr) && !(approved && !!cr.changes && SETTLEABLE_CHANGES.includes(cr.changes))));
     for (const row of consensus.rows) {
       const o = byId.get(row.outside_id)! as FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string };
@@ -292,7 +287,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
           options: [keepOpt, { key: 'b', text: def.text, changes_plan: true }] }, chIds);
         continue;
       }
-      if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !narrowedQuoteOf(owner, n) && !narrowedQuoteOf(owner, o) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
+      if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !narrowedQuoteOf(owner, n) && !narrowedQuoteOf(owner, o) && !hasCluster2(n.id) && !hasCluster2(o.id)) {
         challenged.add(o.id); challenged.add(n.id);
         const dis = buildDisagreeItem({ nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), needsOwnerApproval: needsOwnerDis, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), phase, row, n, o, clusterById, challenged, byId });
         push(dis.item, dis.ids);

@@ -54,6 +54,7 @@ const mk = (name: string) => {
 };
 const isoEnv = (extra: Record<string, string> = {}) => {
   const e = env({ GSTACK_HOME: ISO_GSTACK_HOME, GSTACK_STATE_ROOT: ISO_GSTACK_HOME, ...extra });
+  for (const k of Object.keys(e)) if (/^(OPENAI|ANTHROPIC|GEMINI|GOOGLE)_/.test(k) && !(k in extra)) delete e[k];
   if (!('GSTACK_OFFLINE' in extra)) delete e.GSTACK_OFFLINE;
   return e;
 };
@@ -1610,11 +1611,11 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(ch3.has('f3')).toBe(true);
 
     const verMedWinner: any = { ...nRow, severity: 'Medium', resolution: 'verified minor fix', evidence: { kind: 'file_line', ref: 'src/a.ts:1', verified: true } };
-    const resMed = resolveFindingGroup([oRow, verMedWinner], { cluster_id: 'cf-4', members: [verMedWinner, oRow], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: verMedWinner, verified_count: 1, summary: '' });
+    const resMed = resolveFindingGroup([oRow, verMedWinner], { cluster_id: 'cf-4', members: [verMedWinner, oRow], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: verMedWinner, verified_count: 2, summary: '' });
     expect(resMed.severity).toBe('High');
-    expect(resMed.primary.id).toBe(verMedWinner.id);
-    expect(resMed.fixes).toEqual(['verified minor fix']);
-    expect(resMed.evBasis).toContain('verified evidence');
+    expect(resMed.primary.id).toBe(oRow.id);
+    expect(resMed.fixes).toEqual(['acquire in order']);
+    expect(resMed.evBasis).toContain('src/lock.ts:12');
     const resHigh = resolveFindingGroup([nRow, oRow], { cluster_id: 'cf-5', members: [oRow, nRow], seats: ['outside', 'native'], families: ['openai', 'anthropic'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: oRow, verified_count: 1, summary: '' });
     expect(resHigh.severity).toBe('High');
     expect(resHigh.fixes).toEqual(['acquire in order']);
@@ -2884,5 +2885,156 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const revS2 = autoplan(['revise', '--out', oS2Rev, '--plan', pS2Rev, '--incorporates', amendId], { cwd: dS2Rev, env: isoEnv() });
     expect(revS2.status, revS2.stderr).toBe(0);
     expect(revS2.stdout).toContain('reopened=eng');
+  }, 30_000);
+
+  test('Stage 2 + Stage 3 blocking fixes: corroborating verified Medium/Low severity, transitive verified Critical priority, shared isOpposingMember, resolveChallenge1Context isolation, spend-cap unpriced seat-2 retry, and safeguards', async () => {
+    const {
+      buildDisagreeItem,
+      emitClusterChallenges,
+      groupPhaseFindings,
+      prepareSingleProposal,
+      resolveChallenge1Context,
+      resolveFindingGroup,
+    } = await import('../lib/autoplan-gate-crossfire');
+
+    // 1a. Corroborating verified Medium preserves confirmed High severity (3-seat & 2-seat unanimous bug)
+    const nHi: any = { id: 'nh1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'SQL injection in billing', file: 'src/billing.ts', line: 1, resolution: 'Use parameterized query' };
+    const oHi: any = { id: 'oh1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'SQL injection in billing', file: 'src/billing.ts', line: 1, resolution: 'Use parameterized query' };
+    const s2Med: any = { id: 'sm1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Medium', title: 'SQL injection in billing', file: 'src/billing.ts', line: 1, resolution: 'Use parameterized query', evidence: { kind: 'file_line', ref: 'src/billing.ts:1', verified: true } };
+    const clCorr3: any = { cluster_id: 'cf-corr3', members: [s2Med, nHi, oHi], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: s2Med, verified_count: 1, summary: '' };
+    const rCorr3 = resolveFindingGroup([nHi, oHi, s2Med], clCorr3, [clCorr3]);
+    expect(rCorr3.severity).toBe('High');
+    expect(rCorr3.fixes).toContain('Use parameterized query');
+    expect(rCorr3.evBasis).toContain('src/billing.ts:1');
+    const clCorr2: any = { cluster_id: 'cf-corr2', members: [s2Med, nHi], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: s2Med, verified_count: 1, summary: '' };
+    expect(resolveFindingGroup([nHi, s2Med], clCorr2, [clCorr2]).severity).toBe('High');
+
+    // 1b. Transitive merge selects highest-severity verified Critical over iteration-first verified Medium
+    const vMed: any = { id: 'vm1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Medium', title: 'Log request id', file: 'src/db.ts', line: 10, resolution: 'Add request id to timeout log', evidence: { kind: 'file_line', ref: 'src/db.ts:10', verified: true } };
+    const vCrit: any = { id: 'vc1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Unbounded connection leak', file: 'src/db.ts', line: 10, resolution: 'Release pooled connection in finally', evidence: { kind: 'file_line', ref: 'src/db.ts:10', verified: true } };
+    const clVM1: any = { cluster_id: 'c-vm1', members: [vMed], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'verified_evidence', winner: vMed, verified_count: 1, summary: '' };
+    const clVC1: any = { cluster_id: 'c-vc1', members: [vCrit], seats: ['outside'], families: ['openai'], disposition: 'single_seat', resolution_basis: 'verified_evidence', winner: vCrit, verified_count: 1, summary: '' };
+    const byIdV = new Map<string, any>([['vm1', vMed], ['vc1', vCrit]]);
+    const gV = groupPhaseFindings([vMed, vCrit], byIdV, new Map([['vm1', 'vc1']]), new Map([['vm1', clVM1], ['vc1', clVC1]]));
+    expect(gV.length).toBe(1);
+    const rV = resolveFindingGroup(gV[0]!.rows, gV[0]!.cluster, gV[0]!.clusters);
+    expect(rV.primary.id).toBe('vc1');
+    expect(rV.severity).toBe('Critical');
+    expect(rV.fixes).toContain('Release pooled connection in finally');
+
+    // 2. Corroborating Low+verified peer with identical fix is NEVER misclassified as verifiedDefender across challenge2, proposal, and challenge1
+    const chM1: any = { id: 'cm1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Medium', title: 'Drop worker', user_challenge: true, changes: 'direction', resolution: 'Delete telemetry worker' };
+    const chM2: any = { id: 'cm2', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Medium', title: 'Drop worker', user_challenge: true, changes: 'direction', resolution: 'Delete telemetry worker' };
+    const corrLow: any = { id: 'cl1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Low', title: 'Drop worker', resolution: 'Delete telemetry worker', evidence: { kind: 'file_line', ref: 'src/worker.ts:1', verified: true } };
+    const clUnan: any = { cluster_id: 'cf-unan', members: [chM1, chM2, corrLow], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: corrLow, verified_count: 1, summary: 'unanimous' };
+    const ch2Out: any[] = [];
+    emitClusterChallenges([clUnan], {
+      phase: 'eng', reran: false, quoted: false,
+      byId: new Map([['cm1', chM1], ['cm2', chM2], ['cl1', corrLow]]),
+      challenged: new Set(), kept: [], keptIds: [],
+      directionIsOwners: () => true, heaviestChanges: () => 'direction',
+      nextD: () => 'd1', nextUc: () => 'uc1',
+      agentDecision: () => ({} as any), push: (it) => ch2Out.push(it),
+    });
+    expect(ch2Out.length).toBe(1);
+    expect(ch2Out[0].recommended).toBe('b');
+    expect(ch2Out[0].recommended_basis).not.toContain('defends plan');
+    const clPropSame: any = { cluster_id: 'cf-ps', members: [chM1, corrLow], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: corrLow, verified_count: 1, summary: '' };
+    const propSame = prepareSingleProposal(chM1, [corrLow], new Map([['cm1', clPropSame], ['cl1', clPropSame]]), new Map([['cm1', chM1], ['cl1', corrLow]]), new Set());
+    expect(propSame.verifiedDefense).toBeUndefined();
+    expect(propSame.rows.map(r => r.id).sort()).toEqual(['cl1', 'cm1']);
+    const chLowN: any = { id: 'cln1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Low', title: 'Drop worker', user_challenge: true, changes: 'direction', resolution: 'Delete telemetry worker' };
+    const clCh1Same: any = { cluster_id: 'cf-c1s', members: [chLowN, corrLow], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: corrLow, verified_count: 1, summary: '' };
+    const c1Same = resolveChallenge1Context(chLowN, [corrLow], new Map([['cln1', clCh1Same], ['cl1', clCh1Same]]), new Map([['cln1', chLowN], ['cl1', corrLow]]), new Set());
+    expect(c1Same.whyTail).not.toContain('verified defense');
+
+    // 3. resolveChallenge1Context never absorbs unrelated verified non-challenge High finding or flips single-voice user_challenge to 'b'
+    const c1Unv: any = { id: 'c1u', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'Switch JWT to opaque sessions', user_challenge: true, changes: 'direction', resolution: 'Switch JWT to opaque sessions' };
+    const p1Ver: any = { id: 'p1v', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'Null payload crash', resolution: 'Guard null payload in verifyToken', evidence: { kind: 'file_line', ref: 'src/jwt.ts:14', verified: true } };
+    const clMix: any = { cluster_id: 'cf-mix', members: [c1Unv, p1Ver], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'unverified', resolution_basis: 'verified_evidence', winner: p1Ver, verified_count: 1, summary: '' };
+    const chSetMix = new Set<string>();
+    const c1Mix = resolveChallenge1Context(c1Unv, [p1Ver], new Map([['c1u', clMix], ['p1v', clMix]]), new Map([['c1u', c1Unv], ['p1v', p1Ver]]), chSetMix);
+    expect(c1Mix.recommended).toBe('a');
+    expect(c1Mix.whyLead).toContain('one voice (native)');
+    expect(chSetMix.has('p1v')).toBe(false);
+
+    // 4. buildDisagreeItem (owner approval, no evWinner) does not mark Low/Informational keep-plan options as changes_plan:true
+    const dNat: any = { id: 'dn', voice: 'native', severity: 'High', title: 'Change lock', user_challenge: true, changes: 'scope', resolution: 'replace mutex' };
+    const dOut: any = { id: 'do', voice: 'outside', severity: 'Low', title: 'Change lock', resolution: 'keep current mutex' };
+    const dS2: any = { id: 'ds2', voice: 'seat-2', severity: 'Informational', title: 'Change lock', resolution: 'keep current mutex as documented' };
+    const clDis3: any = { cluster_id: 'cf-dis3', members: [dNat, dOut, dS2], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: dNat, verified_count: 0, summary: '' };
+    const dis3 = buildDisagreeItem({
+      id: 'uc9', phase: 'eng',
+      row: { native_id: 'dn', outside_id: 'do', resolution: 'disagree', severity: { native: 'High', outside: 'Low' } },
+      n: dNat, o: dOut,
+      clusterById: new Map([['dn', clDis3], ['do', clDis3], ['ds2', clDis3]]),
+      challenged: new Set(['dn', 'do']),
+      byId: new Map([['dn', dNat], ['do', dOut], ['ds2', dS2]]),
+      needsOwnerApproval: (r: any) => Boolean(r.user_challenge),
+      heaviestChanges: () => 'scope',
+    });
+    expect(dis3.item.options.length).toBe(3);
+    expect(dis3.item.options.find(o => o.key === 'b')!.changes_plan).toBe(false);
+    expect(dis3.item.options.find(o => o.key === 'c')!.changes_plan).toBe(false);
+
+    // 5. emitClusterChallenges counts distinct challenger families (same-family challengers + opposing other-family defender do not fire)
+    const sf1: any = { id: 'sf1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'Drop cache', user_challenge: true, changes: 'direction', resolution: 'drop cache' };
+    const sf2: any = { id: 'sf2', voice: 'outside', model: 'anthropic/claude-sonnet-4-6', severity: 'High', title: 'Drop cache', user_challenge: true, changes: 'direction', resolution: 'drop cache' };
+    const sfDef: any = { id: 'sfd', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Low', title: 'Keep cache', resolution: 'keep cache' };
+    const clSF: any = { cluster_id: 'cf-sf', members: [sf1, sf2, sfDef], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: sf1, verified_count: 0, summary: '' };
+    const sfOut: any[] = [];
+    emitClusterChallenges([clSF], {
+      phase: 'eng', reran: false, quoted: false,
+      byId: new Map([['sf1', sf1], ['sf2', sf2], ['sfd', sfDef]]),
+      challenged: new Set(), kept: [], keptIds: [],
+      directionIsOwners: () => true, heaviestChanges: () => 'direction',
+      nextD: () => 'd1', nextUc: () => 'uc1',
+      agentDecision: () => ({} as any), push: (it) => sfOut.push(it),
+    });
+    expect(sfOut.length).toBe(0);
+
+    // 6. small_reversible / --crossfire 1 with GSTACK_OFFLINE=1 does not set disabled_reason:'offline'
+    expect(planCrossfire({ planText: SMALL_PLAN, mode: 'auto', offline: true }).disabled_reason).toBeUndefined();
+    expect(planCrossfire({ planText: '# Auth\n\n## Implementation plan\nRewrite OAuth.\n', mode: '1', offline: true }).disabled_reason).toBeUndefined();
+
+    // 7. doClassify handles directory --plan cleanly without uncaught EISDIR stack trace
+    const dCls = mk('rt-classify-dir');
+    const rDir = autoplan(['classify', '--plan', dCls], { env: isoEnv() });
+    expect(rDir.status).toBe(2);
+    expect(rDir.stderr).not.toContain('EISDIR');
+
+    // 8. bin/gstack-autoplan:588 enforces --spend-cap on unpriced --seat2-model retry after preflight-aborted run without --seat2-model
+    const dCap = mk('rt-unpriced-s2-cap');
+    const pCap = path.join(dCap, 'plan.md');
+    fs.writeFileSync(pCap, '# Auth migration\n\n## Implementation plan\nDrop legacy sessions table in db/drop.sql and migrate auth tokens.\n\n## Review record\n');
+    const oCap = path.join(dCap, 'run');
+    const rAbort = autoplan(['run', '--out', oCap, '--plan', pCap, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'api', '--outside-model', 'openai/gpt-5.4'], {
+      cwd: dCap,
+      env: isoEnv({ OPENAI_API_KEY: 'sk-test-openai', GEMINI_API_KEY: 'gm-test-key' }),
+    });
+    expect(rAbort.status).toBe(1);
+    const stAbort = readRun(oCap);
+    expect(stAbort.status).toBe('interrupted');
+    expect(stAbort.phases.eng.seats['seat-2'].attempts[0].estimate_usd).toBe(0);
+    let googleHits = 0;
+    const srvCap = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req) {
+        const u = new URL(req.url).pathname;
+        if (u.includes('generateContent')) googleHits++;
+        return new Response(JSON.stringify({ content: [{ type: 'text', text: 'INPUT: eng 0000\n\nClean.\n' }], usage: { input_tokens: 10, output_tokens: 10 } }), { headers: { 'content-type': 'application/json' } });
+      },
+    });
+    try {
+      const base = 'http://127.0.0.1:' + srvCap.port;
+      const rRetry = autoplan(['run', '--out', oCap, '--plan', pCap, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'api', '--outside-model', 'openai/gpt-5.4', '--seat2-model', 'google/gemini-unpriced-test-99'], {
+        cwd: dCap,
+        env: isoEnv({ ANTHROPIC_API_KEY: 'ak-test', OPENAI_API_KEY: 'ok-test', GEMINI_API_KEY: 'gk-test', ANTHROPIC_BASE_URL: base, OPENAI_BASE_URL: base, GEMINI_BASE_URL: base }),
+      });
+      expect(rRetry.status).toBe(3);
+      expect(rRetry.stderr).toContain('SPEND_CAP_EXCEEDED');
+      expect(googleHits).toBe(0);
+    } finally { srvCap.stop(true); }
   }, 30_000);
 });

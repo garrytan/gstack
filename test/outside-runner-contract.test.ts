@@ -30,7 +30,7 @@ fs.writeFileSync(promptFile, 'You are the outside CEO reviewer.\n');
 /** Env with no provider keys and a PATH that holds only the fake bins. */
 function cleanEnv(fakeBin: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC)_/.test(k) && k !== 'GSTACK_OUTSIDE_RUNNER') env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC|GEMINI|GOOGLE)_/.test(k) && k !== 'GSTACK_OUTSIDE_RUNNER' && k !== 'GSTACK_OFFLINE') env[k] = v;
   env.PATH = `${fakeBin}:${path.dirname(Bun.which('bun')!)}:/usr/bin:/bin`;
   env.GSTACK_STATE_ROOT = path.join(TMP, 'state');
   return env;
