@@ -3141,6 +3141,31 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       expect(rRetryCodex.status).toBe(3);
       expect(rRetryCodex.stderr).toContain('SPEND_CAP_EXCEEDED');
       expect(rRetryCodex.stderr).toContain('eng outside');
+
+      // 1c. Multi-seat cap overrun under --spend-cap 6 is atomic: outside is NOT partially inflated to $5, and deferredUnavailable seat-2 stays open
+      const dAtomic = mk('rt-atomic-cap-precheck');
+      const pAtomic = path.join(dAtomic, 'plan.md');
+      fs.writeFileSync(pAtomic, '# Auth migration\n\n## Implementation plan\nDrop legacy sessions table in db/drop.sql and migrate auth tokens.\n\n## Review record\n');
+      const oAtomic = path.join(dAtomic, 'run');
+      const rAbortAtomic = autoplan(['run', '--out', oAtomic, '--plan', pAtomic, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '6.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'api', '--outside-model', 'openai/gpt-5.4', '--seat2-model', 'google/gemini-4-neon'], {
+        cwd: dAtomic,
+        env: isoEnv({ OPENAI_API_KEY: 'sk-test-openai', GEMINI_API_KEY: 'gm-test-key' }),
+      });
+      expect(rAbortAtomic.status).toBe(1);
+      const beforeOutsideEst = readRun(oAtomic).phases.eng.outside.attempts[0].estimate_usd;
+      expect(beforeOutsideEst).toBeGreaterThan(0);
+      expect(beforeOutsideEst).toBeLessThan(1);
+      const beforeSpend = fs.readFileSync(path.join(oAtomic, 'spend.json'), 'utf8');
+      const rAtomicFail = await runAsync(['run', '--out', oAtomic, '--plan', pAtomic, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '6.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'codex-cli', '--outside-model', 'openai/gpt-5.4', '--seat2-model', 'google/gemini-unpriced-test-99'], dAtomic, retryEnv);
+      expect(rAtomicFail.status).toBe(3);
+      expect(rAtomicFail.stderr).toContain('SPEND_CAP_EXCEEDED');
+      expect(readRun(oAtomic).phases.eng.outside.attempts[0].estimate_usd).toBe(beforeOutsideEst);
+      expect(fs.readFileSync(path.join(oAtomic, 'spend.json'), 'utf8')).toBe(beforeSpend);
+      // With --seat2-model unset (deferredUnavailable) and --runner codex-cli past cap 2.00 on oS2, seat-2 is NOT prematurely closed unavailable
+      const rDeferFail = await runAsync(['run', '--out', oS2, '--plan', pS2, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--spend-cap', '2.00', '--native-runner', 'api', '--native-model', 'anthropic/claude-opus-5-5', '--runner', 'codex-cli', '--outside-model', 'openai/gpt-5.4'], dS2, retryEnv);
+      expect(rDeferFail.status).toBe(3);
+      expect(rDeferFail.stderr).toContain('SPEND_CAP_EXCEEDED');
+      expect(readRun(oS2).phases.eng.seats['seat-2'].status).toBe('running');
       expect(hits).toBe(0);
     } finally { srv.stop(true); }
   }, 30_000);
@@ -3186,5 +3211,15 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const nCrit: any = { ...nHigh, id: 'r2n2', severity: 'Critical' };
     const clLiveCrit: any = { ...clPreDisagree, cluster_id: 'cf-live-crit', members: [s2Med, nCrit], winner: s2Med };
     expect(resolveFindingGroup([nCrit, s2Med], clLiveCrit, [clLiveCrit]).severity).toBeNull();
+
+    // Cross-cluster twin merge of non-disagree clusters must NOT drop unchallenged Critical/High via another cluster's verified Medium
+    const nMedPeer: any = { id: 'xm1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Medium', title: 'Lock order drift', file: 'src/transfer.ts', line: 18, resolution: 'Normalize lock order' };
+    const oHiPeer: any = { id: 'xh1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'Deadlock on transfer', file: 'src/transfer.ts', line: 18, resolution: 'Acquire locks in canonical id order' };
+    const s2VerMed: any = { id: 'xs1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Medium', title: 'Lock order drift', file: 'src/transfer.ts', line: 18, resolution: 'Sort account ids before lock', evidence: { kind: 'file_line', ref: 'src/transfer.ts:18', verified: true } };
+    const nCritTwin: any = { id: 'xc1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Critical', title: 'Deadlock on transfer', file: 'src/transfer.ts', line: 18, resolution: 'Acquire locks in canonical id order' };
+    const clUnv1: any = { cluster_id: 'cf-unv1', members: [s2VerMed, oHiPeer, nMedPeer], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'unverified', resolution_basis: 'verified_evidence', winner: s2VerMed, verified_count: 1, summary: '' };
+    const clSingle2: any = { cluster_id: 'cf-single2', members: [nCritTwin], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'single_seat', winner: nCritTwin, verified_count: 0, summary: '' };
+    const resTwinMerge = resolveFindingGroup([nMedPeer, oHiPeer, s2VerMed, nCritTwin], clUnv1, [clUnv1, clSingle2]);
+    expect(resTwinMerge.severity).toBe('Critical');
   }, 30_000);
 });

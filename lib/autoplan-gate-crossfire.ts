@@ -133,7 +133,7 @@ export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireClus
     const refutesHigh = highMembers.length > 0 && !sameHighRemedy && (
       verWinner.severity === 'Informational'
       || highMembers.some(h => Boolean(verWinner.resolution && h.resolution && contradictory(verWinner.resolution, h.resolution)))
-      || highMembers.some(h => (CH_RANK[verWinner.severity] ?? 2) - (CH_RANK[h.severity] ?? 2) >= 2)
+      || clusters.some(c => c.disposition === 'disagree' && c.members.some(m => m.id === verWinner.id) && highMembers.some(h => c.members.some(m => m.id === h.id) && (CH_RANK[verWinner.severity] ?? 2) - (CH_RANK[h.severity] ?? 2) >= 2))
       || isDefensiveText(verWinner.resolution, verWinner.title)
     );
     if (refutesHigh || !severity) return { primary: verWinner, severity: null, fixes: verWinner.resolution ? [verWinner.resolution] : [], evBasis, dissentNote };
