@@ -169,7 +169,7 @@ function resolveSlug(cwd: string, env: Env): string {
 function claimSlugForWrite(cwd: string, env: Env): string {
   const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
   if (envSlug && envSlug !== '.' && envSlug !== '..') return envSlug;
-  return slugFromEnvironment(resolveStateRoot(env), cwd, { scope: 'repository' }) || resolveSlug(cwd, env);
+  return slugFromEnvironment(resolveStateRoot(env), cwd, { scope: 'repository', env }) || resolveSlug(cwd, env);
 }
 
 function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env: Env): boolean {
@@ -653,7 +653,7 @@ export function readActiveRejectedShipHolds(
   cwd: string,
   env: Env = process.env,
   branch?: string,
-  opts?: { requireBranch?: boolean },
+  opts?: { requireBranch?: boolean; requireResolvedBranch?: boolean },
 ): RejectedShipHold[] {
   const explicitBranch = branch?.trim() || '';
   if (opts?.requireBranch && !explicitBranch) {
@@ -667,11 +667,37 @@ export function readActiveRejectedShipHolds(
     }];
   }
   const effectiveBranch = explicitBranch || git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']) || '';
-  if (!effectiveBranch) return [];
+  if (!effectiveBranch) {
+    if (opts?.requireResolvedBranch) {
+      return [{
+        id: 'MISSING_BRANCH_NAME',
+        scope: 'ship_hold',
+        by: 'approval-store',
+        ask: 'HEAD is detached and no branch name was provided; refusing to skip shipping hold check',
+        words: 'detached HEAD without branch name',
+        recorded_at: '',
+      }];
+    }
+    return [];
+  }
   const stateRoot = resolveStateRoot(env);
   const slug = resolveSlug(cwd, env);
   if (!hasApprovalsSource(stateRoot, slug, effectiveBranch, env)) return [];
-  const loc = locate({ cwd, branch: effectiveBranch, env });
+  let loc: ReturnType<typeof locate>;
+  const needSlugSync = env !== process.env && (env.GSTACK_PROJECT_SLUG ?? '') !== (process.env.GSTACK_PROJECT_SLUG ?? '');
+  if (needSlugSync) {
+    const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+    try {
+      if (env.GSTACK_PROJECT_SLUG === undefined) delete process.env.GSTACK_PROJECT_SLUG;
+      else process.env.GSTACK_PROJECT_SLUG = env.GSTACK_PROJECT_SLUG;
+      loc = locate({ cwd, branch: effectiveBranch, env });
+    } finally {
+      if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG;
+      else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+    }
+  } else {
+    loc = locate({ cwd, branch: effectiveBranch, env });
+  }
   if ('code' in loc) {
     return [{
       id: loc.code,
@@ -682,12 +708,26 @@ export function readActiveRejectedShipHolds(
       recorded_at: '',
     }];
   }
-  const authRows = readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env));
+  let rows: ReturnType<typeof readRecord>['rows'];
+  try {
+    rows = readRecord(loc).rows;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return [{
+      id: 'APPROVAL_RECORD_UNREADABLE',
+      scope: 'ship_hold',
+      by: 'approval-store',
+      ask: `approval store read failed (${msg}); refusing to skip shipping hold check`,
+      words: msg,
+      recorded_at: '',
+    }];
+  }
+  const authRows = rows.filter(r => isAuthoritativeForChannel(r, env));
   return activeRejectedShipHolds(authRows, by => !isGstackActor(by));
 }
 
 export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[], branch?: string): string {
-  const clean = (s: string) => s.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = (s: string) => s.replace(/[\r\n\t]+/g, ' ').replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim();
   const detail = holds
     .map(h => `${clean(h.id)}[scope=${clean(h.scope)}]`)
     .join('; ');
@@ -1264,6 +1304,10 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const boundCleanEarly = !rev.dirty && rev.wtree === rev.tree
     && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head)
     && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree);
+  const preservedManifestStop = ledger.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
+  if (preservedManifestStop) {
+    return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
+  }
   if (summary.unconsumed_starts.length > 0) {
     const admittedConvForResume = !isRetiredZero && !meta.read_only && boundCleanEarly
       && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
@@ -1290,10 +1334,6 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
   }
   const capRefusedHere = ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env));
-  const preservedManifestStop = ledger.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
-  if (preservedManifestStop) {
-    return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
-  }
   const blockerCapRefusalAtHead = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::'));
   const sameStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
@@ -2252,9 +2292,10 @@ export function recordDispatchedRound(
 
     if (!gate.allowed) {
       let extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
+      const hadExternalStopLock = ledger.external_prior_stop_locked === true;
       if (opts.hosted?.hasStopLock === true && !ledger.external_prior_stop_locked) { ledger.external_prior_stop_locked = true; extDirty = true; }
       if (opts.hosted?.hasHardStopLock === true && ledger.external_prior_hard_stop_locked !== true) { ledger.external_prior_hard_stop_locked = true; extDirty = true; }
-      else if (opts.hosted?.authoritative === true && opts.hosted?.hasHardStopLock === false && ledger.external_prior_hard_stop_locked === undefined) { ledger.external_prior_hard_stop_locked = false; extDirty = true; }
+      else if (opts.hosted?.authoritative === true && opts.hosted?.hasHardStopLock === false && !hadExternalStopLock && ledger.external_prior_hard_stop_locked === undefined) { ledger.external_prior_hard_stop_locked = false; extDirty = true; }
       const skipPoisonOnValidHead = gate.liveShipHoldRefusal === true
         || (summary.evidence.valid
           && summary.evidence.head === rev.head
@@ -2401,19 +2442,20 @@ export type CapStopCheck =
 export function unresolvedCapStopAt(
   cwd: string,
   env: Env,
-  opts: { branch?: string; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
+  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head: string; tree?: string; body?: string; base?: string; reviewTargeted?: ReviewTargeted; targetedReadHead?: string; productPatchId?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[] },
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
   const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base });
   const effectiveBranch = summary?.branch ?? opts.branch;
-  const rejectedHolds = summary
-    ? (summary.rejected_ship_holds.length > 0 ? summary.rejected_ship_holds : readActiveRejectedShipHolds(cwd, env, effectiveBranch))
-    : readActiveRejectedShipHolds(cwd, env, effectiveBranch);
+  const holdBranch = (opts.requireBranch || opts.requireResolvedBranch) ? opts.branch : effectiveBranch;
+  const rejectedHolds = (!opts.requireBranch && !opts.requireResolvedBranch && summary && summary.rejected_ship_holds.length > 0)
+    ? summary.rejected_ship_holds
+    : readActiveRejectedShipHolds(cwd, env, holdBranch, { requireBranch: opts.requireBranch, requireResolvedBranch: opts.requireResolvedBranch });
   if (rejectedHolds.length > 0) {
     return {
       blocked: true,
-      reason: formatRejectedShipHoldsReason(rejectedHolds, effectiveBranch),
+      reason: formatRejectedShipHoldsReason(rejectedHolds, holdBranch ?? effectiveBranch),
       blockers: [],
       head,
       tree,
@@ -2440,6 +2482,18 @@ export function unresolvedCapStopAt(
     const permanentStop = summary.stops
       .filter(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);
+    const preservedStop = !permanentStop
+      ? summary.stops
+          .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree)) && isPreservedMachineLocalStopReason(s.reason) && !isSupersededCapRefusal(s, stopRev, summary, env))
+          .at(-1)
+      : undefined;
+    if (preservedStop) {
+      return {
+        blocked: true,
+        reason: `preserved stop on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${preservedStop.reason})`,
+        blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
+      };
+    }
     const latestStop = permanentStop ?? summary.stops
       .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);

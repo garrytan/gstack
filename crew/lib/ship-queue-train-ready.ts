@@ -214,6 +214,11 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   if (info.headRefOid !== head) return outRefused({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, lines, 'push, then ready again', 'none');
   const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
   if (shipHolds.length > 0) return outRefused({ code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(shipHolds, info.headRefName) }, lines, 'resolve the active owner shipping hold in gstack-approvals before marking ready', 'none');
+  const waveCheck = checkWavePin(env, o.pr, info);
+  if (waveCheck && 'failure' in waveCheck) {
+    return outRefused(waveCheck.failure, lines, 'fix or drop the blocked wave constituent before marking ready', 'none');
+  }
+  if (waveCheck?.lines) lines.push(...waveCheck.lines);
   const red = extractReceipt(info.body).receipt?.base_red;
   const again = `gstack-base-red classify on the current base, /gstack-ship, then ${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${o.baseRed!.fixer}`;
   if (!red) return outRefused({ code: 'SHIP_BASE_RED_FIXER', message: `#${o.pr}'s receipt carries no base_red condition; ready --base-red is only for a paused /ship` }, lines, `${Q} ready --pr ${o.pr} --no-screen`, 'none');

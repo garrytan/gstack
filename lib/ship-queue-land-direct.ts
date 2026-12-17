@@ -32,6 +32,7 @@ import * as fs from 'node:fs';
 import { isLabSession } from './lab-provenance';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type FreezeRecord } from '../crew/lib/ship-queue-train-record';
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
@@ -64,6 +65,8 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
       },
     };
   }
+  const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin');
+  if (waveHold) return { lines, failure: waveHold };
   const noted = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin)?.gate_dispositions;
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
   return { lines: [...lines, ...gates.lines], ...(gates.failure ? { failure: gates.failure } : {}) };
@@ -372,6 +375,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   rebuildFromNotes(root, ctx.remote ?? 'origin');
   const directHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
   if (directHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(directHolds, info.headRefName), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' });
+  const directWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
+  if (directWaveHold) return fail(lines, directWaveHold);
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
   else {
     let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
@@ -480,6 +485,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
 
     const preMergeHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
     if (preMergeHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(preMergeHolds, info.headRefName), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' });
+    const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
+    if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     const lost = held!.set('merging');
     if (lost) return fail(lines, lost);
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));

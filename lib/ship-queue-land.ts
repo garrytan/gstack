@@ -28,6 +28,7 @@ import { landMessage, mergeArgs, messageLines } from './squash-message';
 import { withAgentNotes } from './agent-notes';
 import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from './branch-review-rounds';
 import { bindShippedReceipt } from './ship-receipt-depth';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { TERMINAL_STATES, freezeLockCleared, loadReady, loadTrain, rebuildFromNotes, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
 export { LAND_LOCK_REF } from '../crew/lib/ship-queue-land-lock';
@@ -370,6 +371,8 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
         fix: 'resolve the active owner shipping hold in gstack-approvals before merging',
       }, run);
     }
+    const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin', keys);
+    if (waveHold) return fail(lines, waveHold, run);
     const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
     if (plan.line) lines.push(plan.line);
     if (plan.failure) return fail(lines, plan.failure, run);
@@ -472,7 +475,15 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
       if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: MESSAGE_FIX }, run);
       lines.push(...messageLines(msg));
       const postWaitHolds = readActiveRejectedShipHolds(root, process.env, j.branch, { requireBranch: true });
-      if (postWaitHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(postWaitHolds, j.branch), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' }, run);
+      if (postWaitHolds.length > 0) {
+        if (!driftOf) lock.release();
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(postWaitHolds, j.branch), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' }, run);
+      }
+      const postWaitWaveHold = checkWaveConstituentHoldsForContext(ctx, j.branch, ctx.remote ?? 'origin', keys);
+      if (postWaitWaveHold) {
+        if (!driftOf) lock.release();
+        return fail(lines, postWaitWaveHold, run);
+      }
       const fm = setLock('merging');
       if (fm) return fail(lines, fm, run);
       const m = ctx.gh(mergeArgs(o.pr, j.stamp_commit!, msg));

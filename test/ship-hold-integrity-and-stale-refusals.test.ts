@@ -13,7 +13,12 @@ import {
   recordDispatchedRound,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
-import { isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
+import { persist as persistQueueRecord, repoIdentity } from '../crew/lib/ship-queue-train-record';
+import { readLock } from '../crew/lib/ship-queue-land-lock';
+import { land } from '../lib/ship-queue-land';
 import {
   activeRejectedShipHolds,
   isAttemptScopedStopReason,
@@ -770,10 +775,14 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
     const prevStateRoot = process.env.GSTACK_STATE_ROOT;
     const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
     const prevCapy = process.env.GSTACK_CAPY;
+    const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+    const prevApprovalsDir = process.env.GSTACK_APPROVALS_DIR;
     try {
       process.env.GSTACK_STATE_ROOT = f.state;
       process.env.GSTACK_APPROVALS_MIRROR = '0';
       process.env.GSTACK_CAPY = '0';
+      delete process.env.GSTACK_PROJECT_SLUG;
+      delete process.env.GSTACK_APPROVALS_DIR;
       // Ensure origin/main exists for bindShippedReceipt
       f.git(['update-ref', 'refs/remotes/origin/main', 'main']);
       const pinRes = pinAcceptance(
@@ -789,6 +798,8 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
       if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
       if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
       if (prevCapy === undefined) delete process.env.GSTACK_CAPY; else process.env.GSTACK_CAPY = prevCapy;
+      if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+      if (prevApprovalsDir === undefined) delete process.env.GSTACK_APPROVALS_DIR; else process.env.GSTACK_APPROVALS_DIR = prevApprovalsDir;
     }
 
     // 2. gstack-ship-receipt verify --pr 42 invoked from main uses PR headRefName and refuses the held PR
@@ -1144,5 +1155,311 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
     });
     expect(resultRes.code).not.toBe(0);
     expect(resultRes.out + resultRes.err).toContain('ship_hold');
+  }, 60_000);
+
+  test('Pass 4 hardening: formatCapEscalationLines hold regex, standing state-matrix cells, unresolvedCapStopAt + manifest/bridge preserved stops, cmdStop soft/cleared handling, slug mismatch, detached-HEAD/empty headRefName, and legacy external lock preservation', () => {
+    const t1 = '2026-12-17T10:00:00.000Z';
+    const t2 = '2026-12-17T10:02:00.000Z';
+
+    // 1. Real formatCapEscalationLines output with head/tree/wtree/dirty + bracketed scope stays non-permanent at rounds>=2
+    const bracketHoldReason = formatRejectedShipHoldsReason([
+      { id: 'a-1', scope: 'ship_hold [critical] release', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: t1 },
+    ], 'feat/x');
+    expect(bracketHoldReason).not.toContain('[critical]');
+    expect(sanitizeStopReason(bracketHoldReason)).toContain('[scope=<redacted>]');
+    const formattedHoldCap = formatCapEscalationLines({
+      branch: 'feat/x',
+      rounds: 2,
+      cap: 2,
+      head: 'a'.repeat(40),
+      tree: 'b'.repeat(40),
+      wtree: 'b'.repeat(40),
+      dirty: false,
+      evidenceValid: false,
+      roundBrief: 'none',
+      evidenceLine: 'REVIEW_EVIDENCE: none',
+      preserved: 'none',
+      unresolvedBlockers: [],
+      extraReason: bracketHoldReason,
+    })[0]!;
+    expect(isPermanentStopLock({ source: 'stop', mark: 'stop', rounds: 2, reason: formattedHoldCap })).toBe(false);
+    expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', rounds: 2, reason: formattedHoldCap })).toBe(false);
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: formattedHoldCap, review_loop: { passes: 2, rounds: 2 } })).toBe(false);
+
+    // 2. All 4 standing outcome state-matrix cells neither arm nor clear holds
+    const standingStandalone = activeRejectedShipHolds([
+      { id: 'st-1', scope: 'ship_hold', outcome: 'standing', by: 'Owner', words: 'standing rule', ask: 'rule?', recorded_at: t1 },
+      { id: 'st-2', scope: 'ruled_note ship_hold', outcome: 'standing', by: 'Owner', words: 'standing rule', ask: 'rule?', recorded_at: t1 },
+      { id: 'st-3', scope: 'unrelated_scope', outcome: 'standing', by: 'Owner', words: 'standing rule', ask: 'rule?', recorded_at: t1 },
+      { id: 'st-4', scope: 'ship_hold', outcome: 'standing', by: 'Owner', words: 'standing rule', source: 'autoplan:run-1', ask: 'rule?', recorded_at: t1 },
+    ], () => true);
+    expect(standingStandalone).toEqual([]);
+    const standingDoesNotClear = activeRejectedShipHolds([
+      { id: 'h-1', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: t1 },
+      { id: 'st-1', scope: 'ship_hold', outcome: 'standing', by: 'Owner', words: 'standing', ask: 'rule?', recorded_at: t2 },
+      { id: 'st-2', scope: 'ruled_note ship_hold', outcome: 'standing', by: 'Owner', words: 'standing', ask: 'rule?', recorded_at: t2 },
+      { id: 'st-3', scope: 'unrelated_scope', outcome: 'standing', by: 'Owner', words: 'standing', ask: 'rule?', recorded_at: t2 },
+      { id: 'st-4', scope: 'ship_hold', outcome: 'standing', by: 'Owner', words: 'standing', source: 'autoplan:run-1', ask: 'rule?', recorded_at: t2 },
+    ], () => true);
+    expect(standingDoesNotClear.map(h => h.id)).toEqual(['h-1']);
+
+    // 3. unresolvedCapStopAt blocks on same-HEAD preserved cost/churn stops regardless of rounds<cap, clean round, or trailing transient refusal
+    const f = makeFixture('feat/p4-preserved-cap');
+    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    f.appendCleanReview(f.c1, 1, t2);
+    f.writeLedger(
+      [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [] }],
+      [
+        { at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] },
+        { at: t2, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_stale_revision: head_changed)', transient_refusal: true, unresolved_blockers: [], evidence_paths: [] },
+      ],
+    );
+    const sameHeadBlocked = unresolvedCapStopAt(f.repo, f.env, { head: f.c1.head, tree: f.c1.tree, base: 'main' });
+    expect(sameHeadBlocked.blocked).toBe(true);
+    if (sameHeadBlocked.blocked) expect(sameHeadBlocked.reason).toContain('stop_objective_cost_ceiling');
+
+    // 4. checkManifestGate blocks interrupted manifest with matching unconsumed start when same-HEAD preserved cost/churn stop exists, and checkActiveConvergenceGuard blocks too
+    const fm = makeFixture('feat/p4-manifest-preserved');
+    const startTok = fm.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+    const mfOut = path.join(fm.state, 'mf-p1');
+    fs.mkdirSync(mfOut, { recursive: true });
+    const mfLedger = path.join(mfOut, 'review-ledger.jsonl');
+    fs.writeFileSync(mfLedger, JSON.stringify({ event: 'rendered', reader: 'specialist-batched', tree: fm.c1.tree }) + '\n');
+    const mfPath = path.join(mfOut, 'pass-manifest.json');
+    fs.writeFileSync(mfPath, JSON.stringify({
+      version: 2, pass: 'p1', base: 'main', diff_base: fm.git(['rev-parse', 'main']), next: 'full', out: mfOut, ledger: mfLedger,
+      bound_head: fm.c1.head, bound_tree: fm.c1.tree, log_starts: { review: startTok },
+      readers: [{ role: 'specialist-batched', state: 'sent' }],
+    }));
+    fm.writeLedger(
+      [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: mfOut, head: fm.c1.head, tree: fm.c1.tree, wtree: fm.c1.tree, started_at: t1, status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+      [{ at: t2, head: fm.c1.head, tree: fm.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] }],
+    );
+    const mfGate = evaluateDispatchGate(fm.repo, fm.env, { kind: 'stage', manifestPath: mfPath, base: 'main', stage: 'specialists' });
+    expect(mfGate?.allowed).toBe(false);
+    expect(mfGate?.reason).toContain('stop_objective_cost_ceiling');
+    const fmSum = readBranchRoundSummary(fm.repo, fm.env)!;
+    const bridgeGuard = checkActiveConvergenceGuard(fm.repo, fm.env, {
+      summary: fmSum,
+      effectiveRound: 3,
+      cleanUnchangedTree: true,
+    });
+    expect(bridgeGuard.allowed).toBe(false);
+    expect(bridgeGuard.reason).toContain('stop_objective_cost_ceiling');
+
+    // 5. cmdStop without --reason does NOT promote soft_stop_refusal / stop_retroactive_unlock_forbidden to permanent mark:stop, and does NOT resurrect a cleared hold reason
+    const fsSoft = makeFixture('feat/p4-cmdstop-soft');
+    fsSoft.appendCleanReview(fsSoft.c1, 1, t1);
+    fsSoft.writeLedger(
+      [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: fsSoft.c1.head, tree: fsSoft.c1.tree, wtree: fsSoft.c1.tree, started_at: t1, completed_at: t1, status: 'clean', blocking_open: [], evidence_paths: [] }],
+      [
+        { at: t1, head: fsSoft.c1.head, tree: fsSoft.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'explicit rejected shipping authorization hold active on branch=feat/p4-cmdstop-soft (a-1[scope=ship_hold]; outcome=rejected)', unresolved_blockers: [], evidence_paths: [] },
+        { at: t2, head: fsSoft.c1.head, tree: fsSoft.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', soft_stop_refusal: true, reason: 'prior stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)', unresolved_blockers: [], evidence_paths: [] },
+      ],
+    );
+    const softBody = path.join(fsSoft.root, 'soft-body.md');
+    fs.writeFileSync(softBody, '## Summary\n\nSoft stop check.\n');
+    const softStop = fsSoft.runBin(SHIP_RECEIPT, ['stop', '--body', softBody, '--run', 'soft-1', '--since', '2026-12-17T09:55:00.000Z']);
+    expect(softStop.code, softStop.err).toBe(0);
+    const softRun = receiptRuns(fs.readFileSync(softBody, 'utf8')).at(-1)!;
+    expect(softRun.reason ?? '').not.toContain('stop_retroactive_unlock_forbidden');
+    expect(softRun.reason ?? '').not.toContain('explicit rejected shipping authorization hold');
+    expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: softRun.reason, review_loop: softRun.review_loop })).toBe(false);
+
+    // 6. Explicit env.GSTACK_PROJECT_SLUG differing from ambient process.env still enforces rejected ship holds
+    const fSlug = makeFixture('feat/p4-slug-env');
+    const slugEnv = { ...fSlug.env, GSTACK_PROJECT_SLUG: 'custom-explicit-slug' };
+    const rejSlug = fSlug.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold', '--outcome', 'rejected',
+      '--by', 'Owner', '--ask', 'Hold?', '--words', 'hold custom slug',
+    ], { env: slugEnv });
+    expect(rejSlug.code, rejSlug.err).toBe(0);
+    const prevAmbientSlug = process.env.GSTACK_PROJECT_SLUG;
+    try {
+      process.env.GSTACK_PROJECT_SLUG = 'different-ambient-slug';
+      const holdsViaExplicitEnv = readActiveRejectedShipHolds(fSlug.repo, slugEnv, fSlug.branch);
+      expect(holdsViaExplicitEnv.length).toBe(1);
+      expect(holdsViaExplicitEnv[0]!.scope).toBe('ship_hold');
+    } finally {
+      if (prevAmbientSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG;
+      else process.env.GSTACK_PROJECT_SLUG = prevAmbientSlug;
+    }
+
+    // 7. Detached HEAD and explicit empty headRefName fail closed in gstack-ship-receipt write/result/carry/verify
+    const fDet = makeFixture('feat/p4-detached-fail-closed');
+    fDet.appendCleanReview(fDet.c1, 1, t1);
+    const detReceiptPath = path.join(fDet.root, 'det-receipt.md');
+    expect(fDet.writeCleanReceipt(fDet.c1, detReceiptPath, ['--pr', '77']).code).toBe(0);
+    const detBody = fs.readFileSync(detReceiptPath, 'utf8');
+    fDet.git(['checkout', '-q', '--detach', fDet.c1.head]);
+    const detWritePath = path.join(fDet.root, 'det-write.md');
+    const detWrite = fDet.writeCleanReceipt(fDet.c1, detWritePath, ['--pr', '77']);
+    expect(detWrite.code).not.toBe(0);
+    expect(detWrite.err).toMatch(/detached HEAD|MISSING_BRANCH_NAME/);
+    const detHolds = readActiveRejectedShipHolds(fDet.repo, fDet.env, undefined, { requireResolvedBranch: true });
+    expect(detHolds.map(h => h.id)).toEqual(['MISSING_BRANCH_NAME']);
+    const fakeBinDet = path.join(fDet.root, 'fake-bin-det');
+    fs.mkdirSync(fakeBinDet, { recursive: true });
+    const ghEmptyBranch = path.join(fDet.root, 'gh-empty-branch.json');
+    fs.writeFileSync(ghEmptyBranch, JSON.stringify({ body: detBody, headRefOid: fDet.c1.head, headRefName: '' }));
+    fs.writeFileSync(path.join(fakeBinDet, 'gh'), '#!/bin/sh\ncat ' + JSON.stringify(ghEmptyBranch) + '\n', { mode: 0o755 });
+    const detGhEnv = { ...fDet.env, PATH: fakeBinDet + ':' + (fDet.env.PATH ?? process.env.PATH ?? '') };
+    const resEmpty = fDet.runBin(SHIP_RECEIPT, ['result', '--pr', '77'], { env: detGhEnv });
+    expect(resEmpty.code).not.toBe(0);
+    expect(resEmpty.out + resEmpty.err).toContain('MISSING_BRANCH_NAME');
+    const carryEmpty = fDet.runBin(SHIP_RECEIPT, ['carry', '--pr', '77', '--base', 'main'], { env: detGhEnv });
+    expect(carryEmpty.code).not.toBe(0);
+    expect(carryEmpty.out + carryEmpty.err).toContain('MISSING_BRANCH_NAME');
+    const verEmpty = fDet.runBin(SHIP_RECEIPT, ['verify', '--pr', '77'], { env: detGhEnv });
+    expect(verEmpty.code).not.toBe(0);
+    expect(verEmpty.out + verEmpty.err).toContain('MISSING_BRANCH_NAME');
+
+    // 8. Legacy external_prior_stop_locked=true & external_prior_hard_stop_locked=undefined is NOT downgraded to false on PR body edit
+    const fExt = makeFixture('feat/p4-ext-no-downgrade');
+    fExt.writeLedger([], []);
+    const rawExt = JSON.parse(fs.readFileSync(fExt.ledgerPath, 'utf8'));
+    rawExt.external_prior_stop_locked = true;
+    delete rawExt.external_prior_hard_stop_locked;
+    fs.writeFileSync(fExt.ledgerPath, JSON.stringify(rawExt, null, 2));
+    const dispRefused = recordDispatchedRound(fExt.repo, fExt.env, {
+      out: path.join(fExt.state, 'ext-p1'),
+      passId: 'p1',
+      ledger: path.join(fExt.state, 'ext-p1', 'review-ledger.jsonl'),
+      merged: path.join(fExt.state, 'ext-p1', 'merged.jsonl'),
+      base: 'main',
+      hosted: { authoritative: true, queried: true, prNumber: 90, hasStopLock: false, hasHardStopLock: false, prBody: '' },
+    });
+    expect(dispRefused.ok).toBe(false);
+    const afterExt = JSON.parse(fs.readFileSync(fExt.ledgerPath, 'utf8'));
+    expect(afterExt.external_prior_hard_stop_locked).not.toBe(false);
+  }, 60_000);
+
+  test('Pass 4 hardening: wave constituent holds enforced in pinAcceptance, standard land (releasing lock on TOCTOU), and wave publish resume', () => {
+    const fx = trainFixture({ ...TRAIN_POLICY, min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } });
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
+    const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
+    const prevCapy = process.env.GSTACK_CAPY;
+    const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+    const prevApprovalsDir = process.env.GSTACK_APPROVALS_DIR;
+    try {
+      const aHead = fragmentPr(fx, '10', '- #10 wave constituent\n');
+      const bHead = fragmentPr(fx, '11', '- #11 wave constituent\n');
+      const waveBranch = 'wave/wtest1';
+      fx.repo.git('checkout', '-q', '-B', waveBranch, 'origin/main');
+      fx.repo.git('merge', '-q', '--no-ff', '-m', 'merge #10', aHead);
+      fx.repo.git('merge', '-q', '--no-ff', '-m', 'merge #11', bHead);
+      const waveHead = fx.repo.git('rev-parse', 'HEAD');
+      fx.repo.git('push', '-q', 'origin', waveHead + ':refs/heads/' + waveBranch);
+      fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+
+      process.env.GSTACK_STATE_ROOT = fx.state;
+      process.env.GSTACK_APPROVALS_MIRROR = '0';
+      process.env.GSTACK_CAPY = '0';
+      delete process.env.GSTACK_PROJECT_SLUG;
+      delete process.env.GSTACK_APPROVALS_DIR;
+
+      const repoId = repoIdentity(fx.repo.work);
+      persistQueueRecord(fx.repo.work, [{
+        schema: 1,
+        kind: 'wave',
+        nonce: 'wtest1',
+        repo_key: repoId.key,
+        base: 'main',
+        base_sha: fx.repo.git('rev-parse', 'origin/main'),
+        area: 'core',
+        branch: waveBranch,
+        state: 'built',
+        head: waveHead,
+        constituents: [
+          { pr: '10', head: aHead, area: 'core', merge_commit: waveHead },
+          { pr: '11', head: bHead, area: 'core', merge_commit: waveHead },
+        ],
+        conflict: null,
+        effects: [],
+        created_at: '2026-12-17T10:00:00Z',
+        updated_at: '2026-12-17T10:00:00Z',
+      } as any], { remote: 'origin' });
+
+      const holdEnv = { ...process.env, ...fx.repo.env, ...fx.env, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '0' };
+      const addHold = runScriptSync(APPROVALS, [
+        'add', '--branch', 'pr-10', '--scope', 'ship_hold', '--outcome', 'rejected',
+        '--by', 'Owner', '--ask', 'Hold constituent?', '--words', 'hold constituent 10',
+      ], { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+      expect(addHold.status, addHold.stderr).toBe(0);
+
+      fx.write(d => {
+        d.prs['20'] = {
+          state: 'OPEN',
+          baseRefName: 'main',
+          headRefName: waveBranch,
+          headRefOid: waveHead,
+          isCrossRepository: false,
+          title: 'Wave wtest1',
+          body: '',
+        };
+      });
+
+      const ghCtx = {
+        repoRoot: fx.repo.work,
+        base: 'main',
+        remote: 'origin',
+        gh: (args: string[]) => {
+          const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: { ...holdEnv, ...fx.env } });
+          return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+        },
+      } as any;
+
+      // 1. Shared helper catches held constituent #10 on wave/wtest1
+      const waveHold = checkWaveConstituentHoldsForContext(ghCtx, waveBranch, 'origin', repoId.keys);
+      expect(waveHold?.code).toBe('QUEUE_NOT_READY');
+      expect(waveHold?.message).toContain('#10');
+      expect(waveHold?.message).toContain('ship_hold');
+
+      // 2. wave build --wave wtest1 (resume of state='built' -> publish()) refuses before pushing
+      const pubResume = runTrainQueue(fx, ['wave', 'build', '--wave', 'wtest1'], { GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '0' });
+      expect(pubResume.status).not.toBe(0);
+      expect(pubResume.out + pubResume.err).toContain('ship_hold');
+
+      // 3. Standard land post-wait TOCTOU hold check refuses AND releases the repo-wide land lock
+      wrapLand(fx);
+      const journalDir = path.join(fx.repo.work, '.gstack', 'tmp', 'ship-queue', 'land');
+      fs.mkdirSync(journalDir, { recursive: true });
+      const baseSha = fx.repo.git('rev-parse', 'origin/main');
+      fs.writeFileSync(path.join(journalDir, '11.json'), JSON.stringify({
+        schema_version: 1, pr: '11', branch: 'pr-11', reviewed_pin: bHead,
+        last_pushed_head: bHead, stamp_commit: bHead, stamp_tree: fx.repo.git('rev-parse', bHead + '^{tree}'),
+        base_sha: baseSha, version: '1.2.4.0', date: '2026-12-17', restamps: 0, phase: 'pushed',
+      }));
+      let injectedHold = false;
+      const toctouCtx = {
+        repoRoot: fx.repo.work,
+        base: 'main',
+        remote: 'origin',
+        gh: (args: string[]) => {
+          // Inject rejected ship_hold on pr-11 AFTER land acquires lock and checks CI!
+          if (!injectedHold && (args[0] === 'api' || (args[0] === 'pr' && args[1] === 'checks'))) {
+            injectedHold = true;
+            runScriptSync(APPROVALS, [
+              'add', '--branch', 'pr-11', '--scope', 'ship_hold', '--outcome', 'rejected',
+              '--by', 'Owner', '--ask', 'TOCTOU hold?', '--words', 'hold after CI green',
+            ], { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+          }
+          const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: { ...holdEnv, ...fx.env } });
+          return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+        },
+      } as any;
+      const toctouRes = land(toctouCtx, { pr: '11' });
+      expect(injectedHold, JSON.stringify(toctouRes)).toBe(true);
+      expect(toctouRes.ok).toBe(false);
+      expect(toctouRes.failure?.message).toContain('ship_hold');
+      expect(['absent', 'released']).toContain(readLock(fx.repo.work, 'origin').state);
+    } finally {
+      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
+      if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
+      if (prevCapy === undefined) delete process.env.GSTACK_CAPY; else process.env.GSTACK_CAPY = prevCapy;
+      if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+      if (prevApprovalsDir === undefined) delete process.env.GSTACK_APPROVALS_DIR; else process.env.GSTACK_APPROVALS_DIR = prevApprovalsDir;
+      cleanupRestamp(fx.repo);
+    }
   }, 60_000);
 });

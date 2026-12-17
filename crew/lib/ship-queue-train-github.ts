@@ -9,6 +9,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Exec, RunSummary } from '../../scripts/eval-bg';
 import type { QueueContext } from '../../lib/ship-queue';
+import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from '../../lib/branch-review-rounds';
+import type { QueueFailure } from './ship-queue-gate';
+import { listWaves, rebuildFromNotes, repoIdentity } from './ship-queue-train-record';
 
 export interface PrInfo { headRefOid: string; isCrossRepository: boolean; state: string; headRefName: string; body: string; baseRefName?: string }
 export interface RunInfo { databaseId: number; status: string; conclusion: string | null; url: string; headSha: string; event: string; displayTitle: string }
@@ -119,4 +122,34 @@ export function checkRun(ctx: QueueContext, sha: string, name: string): CheckInf
 export function remoteBranchSha(git: (args: string[]) => { ok: boolean; out: string }, remote: string, branch: string): string | null {
   const r = git(['ls-remote', remote, `refs/heads/${branch}`]);
   return r.ok ? (r.out.split(/\s/)[0] || null) : null;
+}
+
+/** Pre-merge wave constituent shipping-hold check shared across train, direct land, stamp land, and ready. */
+export function checkWaveConstituentHoldsForContext(
+  ctx: QueueContext,
+  branch: string,
+  remote = ctx.remote ?? 'origin',
+  keys?: readonly string[],
+): QueueFailure | null {
+  if (!branch.startsWith('wave/')) return null;
+  const repoKeys = keys ?? repoIdentity(ctx.repoRoot).keys;
+  let w = listWaves(repoKeys).find(x => x.branch === branch) ?? null;
+  if (!w) {
+    rebuildFromNotes(ctx.repoRoot, remote);
+    w = listWaves(repoKeys).find(x => x.branch === branch) ?? null;
+  }
+  if (!w) return { code: 'QUEUE_WAVE_UNKNOWN', message: `wave branch ${branch} has no wave record in local state or refs/notes/gstack-trains` };
+  for (const c of w.constituents) {
+    const info = prInfo(ctx, c.pr);
+    if ('error' in info) return { code: 'QUEUE_PROOF_MISSING', message: `wave ${w.nonce}: #${c.pr}: ${info.error}` };
+    const holds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
+    if (holds.length > 0) {
+      return {
+        code: 'QUEUE_NOT_READY',
+        message: `wave ${w.nonce}: #${c.pr}: ${formatRejectedShipHoldsReason(holds, info.headRefName)}`,
+        fix: 'resolve the active owner shipping hold in gstack-approvals before merging',
+      };
+    }
+  }
+  return null;
 }

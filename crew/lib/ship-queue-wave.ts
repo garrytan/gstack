@@ -30,7 +30,7 @@ import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { guardVorfluxComment, isVorfluxHost } from '../../lib/vorflux-guard';
 import { git, sha256, type QueueFailure } from './ship-queue-gate';
 import { fetchBase, mergeCommit, mergeStep, outFailed, outOk, outRefused, parsePins, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
-import { prInfo, type PrInfo } from './ship-queue-train-github';
+import { checkWaveConstituentHoldsForContext, prInfo, type PrInfo } from './ship-queue-train-github';
 import { listWaves, loadWave, nowIso, persist, queueRoot, rebuildFromNotes, redactCause, wavePath, type ReadyReceipt, type WaveRecord } from './ship-queue-train-record';
 
 export const WAVE_TRIGGER = 6;
@@ -193,17 +193,7 @@ function constituentProblem(ctx: QueueContext, pr: string, pin: string): { failu
 
 /** Pre-merge wave constituent hold check (works on both pinned and stamped wave heads). */
 export function checkWaveConstituentHolds(env: TrainEnv, branch: string): QueueFailure | null {
-  if (!branch.startsWith('wave/')) return null;
-  let w = waveByBranch(env, branch);
-  if (!w) { rebuildFromNotes(env.ctx.repoRoot, env.remote); w = waveByBranch(env, branch); }
-  if (!w) return fail('QUEUE_WAVE_UNKNOWN', `wave branch ${branch} has no wave record in local state or refs/notes/gstack-trains`);
-  for (const c of w.constituents) {
-    const info = prInfo(env.ctx, c.pr);
-    if ('error' in info) return fail('QUEUE_PROOF_MISSING', `wave ${w.nonce}: #${c.pr}: ${info.error}`);
-    const holds = readActiveRejectedShipHolds(env.ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-    if (holds.length > 0) return fail('QUEUE_NOT_READY', `wave ${w.nonce}: #${c.pr}: ${formatRejectedShipHoldsReason(holds, info.headRefName)}`);
-  }
-  return null;
+  return checkWaveConstituentHoldsForContext(env.ctx, branch, env.remote, env.repo.keys);
 }
 
 /**
@@ -500,6 +490,17 @@ function confirmFrozenNotices(env: TrainEnv, w: WaveRecord, prefixLines: string[
 }
 
 function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
+  for (const c of w.constituents) {
+    const problem = constituentProblem(env.ctx, c.pr, c.head);
+    if (problem) {
+      return outRefused(
+        { ...problem.failure, message: `wave ${w.nonce}: ${problem.failure.message}` },
+        lines,
+        `${Q} wave build --wave ${w.nonce} --drop ${c.pr}`,
+        wavePath(w.nonce),
+      );
+    }
+  }
   const repo = env.ctx.repoRoot;
   const remote = git(repo, ['ls-remote', env.remote, `refs/heads/${w.branch}`]);
   if (!remote.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `cannot read ${env.remote} refs/heads/${w.branch}: ${remote.err.slice(0, 120)}`), lines, `${Q} wave build --wave ${w.nonce}`, wavePath(w.nonce));

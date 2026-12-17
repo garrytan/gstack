@@ -462,7 +462,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(gH2.reason).toContain("stop_retroactive_unlock_forbidden");
   }, 30_000);
 
-  test("T5 (anti_hindsight_corrected_retry): benign <=5s skew passes; real future timestamp rejects then valid recompute on H2 succeeds (local & hosted)", () => {
+  test("T5 (anti_hindsight_permanent_lock): benign <=5s skew passes; real future timestamp triggers permanent tamper stop lock across H2 (local & hosted)", () => {
     // 5a: Benign +3.5s and exact +5.0s clock skew pass cleanly without false stop_anti_hindsight_violation
     for (const skewMs of [3_500, FUTURE_CLOCK_SKEW_MS]) {
       const sk = seedConvergingTwoRounds(`feat/t5-skew-${skewMs}`, { r2TsOffsetMs: skewMs });
@@ -471,7 +471,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       expect(gSkew.decision?.decision).toBe("allow_converging_continue");
     }
 
-    // 5b: Real future predecessor timestamp (>5s) stops with stop_anti_hindsight_violation (temporarily_blocked); repairing lets H2 succeed
+    // 5b: Real future predecessor timestamp (>5s) stops with stop_anti_hindsight_violation and stays permanently locked across H2
     const s = seedConvergingTwoRounds("feat/t5-hindsight-retry");
     const stateFile = convergenceStatePath(s.fx.env, s.fx.slug, s.fx.branch);
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
@@ -531,7 +531,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(hostedGate?.reason).toContain("stop_retroactive_unlock_forbidden");
   }, 30_000);
 
-  test("T6 (anti_hindsight_negative_control): >5s future timestamp or forbidden hindsight key on H2 still fails closed as temporarily_blocked", () => {
+  test("T6 (anti_hindsight_negative_control): >5s future timestamp or forbidden hindsight key on H2 stays permanently locked / fails closed", () => {
     // 6a: >5s future review-log timestamp rejected as future_round_timestamp
     const skBad = seedConvergingTwoRounds("feat/t6-skew-over", { r2TsOffsetMs: FUTURE_CLOCK_SKEW_MS + 1_000 });
     const derivedBad = deriveAuthoritativeConvergenceInput(skBad.fx.repoDir, skBad.fx.env, {

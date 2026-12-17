@@ -24,6 +24,7 @@ import {
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
   earliestRecordStartMs,
+  isPreservedMachineLocalStopReason,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
@@ -555,6 +556,21 @@ export function checkActiveConvergenceGuard(
     return {
       allowed: false,
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
+    };
+  }
+  const guardStops = args.ledger?.stops?.length ? args.ledger.stops : args.summary.stops;
+  const preservedSameHeadStop = guardStops.findLast(
+    s =>
+      isAuthoritativeForChannel(s, env)
+      && s.head === args.summary.revision.head
+      && s.tree === args.summary.revision.tree
+      && isPreservedMachineLocalStopReason(s.reason)
+      && !(args.isSupersededStop?.(s)),
+  );
+  if (preservedSameHeadStop) {
+    return {
+      allowed: false,
+      reason: preservedSameHeadStop.reason,
     };
   }
   if (args.hostedError) {

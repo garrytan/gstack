@@ -166,7 +166,7 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
-  if (sanitized && /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+\s*\()?)?explicit rejected shipping authorization hold active\b/i.test(sanitized)) {
+  if (sanitized && /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+head=\S+\s+tree=\S+\s+wtree=\S+\s+dirty=\S+)?\s*\()?)?explicit rejected shipping authorization hold active\b/i.test(sanitized)) {
     return false;
   }
   if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
