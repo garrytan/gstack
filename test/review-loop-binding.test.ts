@@ -1274,6 +1274,35 @@ describe('pass-pN and pass-pN-voices pass-directory matching across stages, scop
     expect(targetedP2Report!.review_complete).toBe(true);
     expect(targetedP2Report!.bound.map(s => s.reader).sort()).toEqual(['specialist-batched', 'targeted/auth']);
 
+    // Newer targetedOnly pass-p3 retires older targetedOnly pass-p2 (no false duplicate_reader_ledger),
+    // and newer primary pass-p3 retires stale older targetedOnly pass-p2 (no false stale refusal).
+    const targetedPassP3 = createPassDirFixture(rootTargetedP2, 'pass-p3', [
+      { reader: 'targeted/auth', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const supersededTargetedReport = evaluateRunStages({
+      ledgers: [cleanP1ForTargeted.ledger, targetedPassP2.ledger, targetedPassP3.ledger],
+      currentTree: TREE_1,
+      workdirClean: true,
+    });
+    expect(supersededTargetedReport!.review_complete).toBe(true);
+    expect(supersededTargetedReport!.bound.map(s => s.reader).sort()).toEqual(['specialist-batched', 'targeted/auth']);
+
+    const rootTargetedPrimarySupersede = mkRunRoot();
+    const oldTargetedP2 = createPassDirFixture(rootTargetedPrimarySupersede, 'pass-p2', [
+      { reader: 'targeted/auth', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const newerPrimaryP3 = createPassDirFixture(rootTargetedPrimarySupersede, 'pass-p3', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_2 },
+    ]);
+    const retiredTargetedReport = evaluateRunStages({
+      ledgers: [oldTargetedP2.ledger, newerPrimaryP3.ledger],
+      currentTree: TREE_2,
+      workdirClean: true,
+    });
+    expect(retiredTargetedReport!.review_complete).toBe(true);
+    expect(retiredTargetedReport!.stale).toEqual([]);
+    expect(retiredTargetedReport!.bound.map(s => s.reader)).toEqual(['specialist-batched']);
+
     // Same fail-closed guard for colliding voices directories.
     const rootV = mkRunRoot();
     const v1 = createPassDirFixture(rootV, 'p1-voices', [

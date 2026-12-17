@@ -331,11 +331,20 @@ function latestPassGroup(files: readonly string[]): { active: string[]; orphanVo
   if (!stageActive.length) return { active: [], orphanVoices: [] };
   const primaryNums = stageActive.filter(c => c.isPrimaryPass).map(c => c.parsed!.pass);
   const voicesNums = stageActive.filter(c => c.isVoicesPass).map(c => c.parsed!.pass);
-  if (!primaryNums.length && !voicesNums.length) {
+  const allPassNums = stageActive.map(c => c.parsed?.pass ?? null).filter((n): n is number => n !== null);
+  if (!primaryNums.length && !voicesNums.length && !allPassNums.length) {
     return { active: stageActive.map(c => c.file), orphanVoices: [] };
   }
   const hasPrimary = primaryNums.length > 0;
-  const maxPass = Math.max(...(hasPrimary ? primaryNums : voicesNums));
+  const maxPass = Math.max(...(hasPrimary ? primaryNums : voicesNums.length ? voicesNums : allPassNums));
+  const maxTargetedPass = stageActive.reduce(
+    (m, c) => (c.parsed !== null && c.targetedOnly && c.parsed.pass >= maxPass ? Math.max(m, c.parsed.pass) : m),
+    -1,
+  );
+  const maxFixCheckPass = stageActive.reduce(
+    (m, c) => (c.parsed !== null && c.fixCheck && c.parsed.pass >= maxPass ? Math.max(m, c.parsed.pass) : m),
+    -1,
+  );
   const selectedCanonicals = new Set<string>();
   const active: string[] = [];
   const addActive = (c: ClassifiedLedger) => {
@@ -344,10 +353,19 @@ function latestPassGroup(files: readonly string[]): { active: string[]; orphanVo
     active.push(c.file);
   };
   for (const c of stageActive) {
-    if (c.parsed === null || c.fixCheck || c.targetedOnly || c.parsed.pass === maxPass) addActive(c);
+    if (
+      c.parsed === null
+      || (c.targetedOnly && c.parsed.pass === maxTargetedPass)
+      || (c.fixCheck && c.parsed.pass === maxFixCheckPass)
+      || (!c.targetedOnly && !c.fixCheck && c.parsed.pass === maxPass)
+    ) addActive(c);
   }
   for (const c of classified) {
-    if (c.hasActivity && c.parsed !== null && c.parsed.pass === maxPass) addActive(c);
+    if (c.hasActivity && c.parsed !== null && (
+      c.parsed.pass === maxPass
+      || (maxTargetedPass > maxPass && c.parsed.pass === maxTargetedPass)
+      || (maxFixCheckPass > maxPass && c.parsed.pass === maxFixCheckPass)
+    )) addActive(c);
   }
   const orphanVoices = hasPrimary
     ? stageActive.filter(c => c.isVoicesPass && c.parsed!.pass > maxPass).map(c => c.file)
