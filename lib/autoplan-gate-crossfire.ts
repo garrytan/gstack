@@ -371,12 +371,14 @@ export function carriedDisagreeItem(args: {
   }
   const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
   const cost = reopenList.length ? `${reopenList.join('/')} reopens ${args.phase}${args.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
+  const keepOpt = options.find(o => o.changes_plan === false);
+  const recommended = options[0]?.changes_plan && keepOpt ? keepOpt.key : 'a';
   return {
     ids: ordered.map(r => r.id).join('+'),
     item: {
       id: args.id,
       title: `${ordered[0]!.title} [${ordered.map(r => r.id).join(' vs ')}]`,
-      kind: 'auto', recommended: 'a', phase: args.phase, item_class: 'disagree',
+      kind: 'auto', recommended, phase: args.phase, item_class: 'disagree',
       why: `voices disagree: ${ordered.map(r => `${r.voice} ${r.severity}`).join(', ')}${args.stillOpen}`,
       cost, options,
     },

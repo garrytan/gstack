@@ -2636,4 +2636,126 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(readRun(qKeep.oq).amendments ?? []).toEqual([]);
     expect(readJsonl(path.join(qKeep.oq, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === qKeep.dis.id)).toMatchObject({ chosen: keepKey });
   }, 30_000);
+
+  test('disagree_3seat rec, carried native-less disagree state-matrix cells, and emitClusterDisagrees owner-approval/narrows_quote', () => {
+    const readJsonl = (fp: string) => fs.readFileSync(fp, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    // 14. disagree_3seat x accept_recommended via rec (verified winner -> amend_pending; unverified -> complete)
+    const d3Ver = mk('s3-dis3-rec-ver');
+    fs.mkdirSync(path.join(d3Ver, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(d3Ver, 'src', 'auth.ts'), 'export function check() { return true; }\n');
+    const p3Ver = path.join(d3Ver, 'plan.md');
+    fs.writeFileSync(p3Ver, '# Auth check\n\n## Implementation plan\nUpdate auth check in src/auth.ts.\n\n## Review record\n');
+    const o3Ver = path.join(d3Ver, 'run');
+    expect(autoplan(['next', '--out', o3Ver, '--plan', p3Ver, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: d3Ver, env: isoEnv() }).status).toBe(0);
+    const pn3v = path.join(o3Ver, 'eng-native-prompt.md'), po3v = path.join(o3Ver, 'eng-outside-prompt.md'), ps3v = path.join(o3Ver, 'eng-seat-2-prompt.md');
+    const rn3v = resultOf(o3Ver, 'eng', 'native'), ro3v = resultOf(o3Ver, 'eng', 'outside'), rs3v = resultOf(o3Ver, 'eng', 'seat-2');
+    fs.writeFileSync(rn3v, makeReviewMd(promptInputSha(pn3v), [{ id: 'N1', severity: 'Low', title: 'Missing signature verification on auth', file: 'src/auth.ts', line: 1, fix: 'keep bypass token check' }], promptDraftSha(pn3v)));
+    fs.writeFileSync(ro3v, makeReviewMd(promptInputSha(po3v), [{ id: 'O1', severity: 'High', title: 'Missing signature verification on auth', file: 'src/auth.ts', line: 1, fix: 'remove bypass and validate token' }], promptDraftSha(po3v)));
+    fs.writeFileSync(rs3v, makeReviewMd(promptInputSha(ps3v), [{ id: 'S1', severity: 'Critical', title: 'Missing signature verification on auth', file: 'src/auth.ts', line: 1, fix: 'verify HMAC signature on every request', evidence: { kind: 'file_line', ref: 'src/auth.ts:1:1', quote: 'export function check() { return true; }' } }], promptDraftSha(ps3v)));
+    expect(autoplan(['submit', '--out', o3Ver, '--phase', 'eng', '--seat', 'native', '--result', rn3v, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(o3Ver).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: d3Ver, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', o3Ver, '--phase', 'eng', '--seat', 'outside', '--result', ro3v, '--model', 'openai/gpt-5.4', '--attempt', readRun(o3Ver).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: d3Ver, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', o3Ver, '--phase', 'eng', '--seat', 'seat-2', '--result', rs3v, '--model', 'google/gemini-4-neon', '--attempt', readRun(o3Ver).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: d3Ver, env: isoEnv() }).status).toBe(0);
+    const rec3Ver = { d3: d3Ver, o3: o3Ver, dis: JSON.parse(fs.readFileSync(path.join(o3Ver, 'gate.json'), 'utf8')).items.find((i: any) => i.item_class === 'disagree') };
+    const r3VerAns = autoplan(['answer', '--out', rec3Ver.o3, '--gate-rev', '1', '--by', 'human', '--reply', 'rec'], { cwd: rec3Ver.d3, env: isoEnv() });
+    expect(r3VerAns.status, r3VerAns.stderr).toBe(0);
+    expect(readRun(rec3Ver.o3).status).toBe('amend_pending');
+    expect(readRun(rec3Ver.o3).amendments?.some((a: any) => a.item === rec3Ver.dis.id && a.chosen === 'c')).toBe(true);
+    expect(readJsonl(path.join(rec3Ver.o3, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === rec3Ver.dis.id)).toMatchObject({ chosen: 'c', status: 'approved' });
+    const d3Unv = mk('s3-dis3-rec-unv');
+    fs.mkdirSync(path.join(d3Unv, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(d3Unv, 'src', 'auth.ts'), 'export function check() { return true; }\n');
+    const p3Unv = path.join(d3Unv, 'plan.md');
+    fs.writeFileSync(p3Unv, '# Auth check\n\n## Implementation plan\nUpdate auth check in src/auth.ts.\n\n## Review record\n');
+    const o3Unv = path.join(d3Unv, 'run');
+    expect(autoplan(['next', '--out', o3Unv, '--plan', p3Unv, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: d3Unv, env: isoEnv() }).status).toBe(0);
+    const pn3u = path.join(o3Unv, 'eng-native-prompt.md'), po3u = path.join(o3Unv, 'eng-outside-prompt.md'), ps3u = path.join(o3Unv, 'eng-seat-2-prompt.md');
+    const rn3u = resultOf(o3Unv, 'eng', 'native'), ro3u = resultOf(o3Unv, 'eng', 'outside'), rs3u = resultOf(o3Unv, 'eng', 'seat-2');
+    fs.writeFileSync(rn3u, makeReviewMd(promptInputSha(pn3u), [{ id: 'N1', severity: 'Low', title: 'Missing signature check on auth', file: 'src/auth.ts', line: 1, fix: 'keep current check' }], promptDraftSha(pn3u)));
+    fs.writeFileSync(ro3u, makeReviewMd(promptInputSha(po3u), [{ id: 'O1', severity: 'High', title: 'Missing signature check on auth', file: 'src/auth.ts', line: 1, fix: 'enforce token check' }], promptDraftSha(po3u)));
+    fs.writeFileSync(rs3u, makeReviewMd(promptInputSha(ps3u), [{ id: 'S1', severity: 'Critical', title: 'Missing signature check on auth', file: 'src/auth.ts', line: 1, fix: 'enforce HMAC check' }], promptDraftSha(ps3u)));
+    expect(autoplan(['submit', '--out', o3Unv, '--phase', 'eng', '--seat', 'native', '--result', rn3u, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(o3Unv).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: d3Unv, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', o3Unv, '--phase', 'eng', '--seat', 'outside', '--result', ro3u, '--model', 'openai/gpt-5.4', '--attempt', readRun(o3Unv).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: d3Unv, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', o3Unv, '--phase', 'eng', '--seat', 'seat-2', '--result', rs3u, '--model', 'google/gemini-4-neon', '--attempt', readRun(o3Unv).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: d3Unv, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['answer', '--out', o3Unv, '--gate-rev', '1', '--by', 'human', '--reply', 'rec'], { cwd: d3Unv, env: isoEnv() }).status).toBe(0);
+    expect(readRun(o3Unv).status).toBe('complete');
+    expect(readRun(o3Unv).amendments ?? []).toEqual([]);
+
+    // 15. disagree_carried x (accept_recommended, accept_change, keep_plan) on native-less outside-vs-seat-2 carried disagree
+    const mkCarriedDis = (tag: string) => {
+      const dc = mk(tag);
+      const pc = path.join(dc, 'plan.md');
+      fs.writeFileSync(pc, '# Billing flow\n\n## Implementation plan\nUpdate Stripe billing flow in src/billing.ts.\n\n## Review record\n');
+      const oc = path.join(dc, 'run');
+      expect(autoplan(['next', '--out', oc, '--plan', pc, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--max-rounds', '2'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      const pn1 = path.join(oc, 'eng-native-prompt.md'), po1 = path.join(oc, 'eng-outside-prompt.md'), ps1 = path.join(oc, 'eng-seat-2-prompt.md');
+      const rn1 = resultOf(oc, 'eng', 'native'), ro1 = resultOf(oc, 'eng', 'outside'), rs1 = resultOf(oc, 'eng', 'seat-2');
+      fs.writeFileSync(rn1, makeReviewMd(promptInputSha(pn1), [], promptDraftSha(pn1)));
+      fs.writeFileSync(ro1, makeReviewMd(promptInputSha(po1), [{ id: 'O1', severity: 'Critical', title: 'Duplicate Stripe charge retry loop', file: 'src/billing.ts', line: 10, fix: 'remove duplicate retry loop' }], promptDraftSha(po1)));
+      fs.writeFileSync(rs1, makeReviewMd(promptInputSha(ps1), [{ id: 'S1', severity: 'High', title: 'Duplicate Stripe charge retry loop', file: 'src/billing.ts', line: 10, fix: 'keep retry loop with idempotency key' }], promptDraftSha(ps1)));
+      expect(autoplan(['submit', '--out', oc, '--phase', 'eng', '--seat', 'native', '--result', rn1, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oc).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', oc, '--phase', 'eng', '--seat', 'outside', '--result', ro1, '--model', 'openai/gpt-5.4', '--attempt', readRun(oc).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', oc, '--phase', 'eng', '--seat', 'seat-2', '--result', rs1, '--model', 'google/gemini-4-neon', '--attempt', readRun(oc).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      // Pre-owner revise before answering gate_rev 1 -> Round 2 silent -> gate_rev 2 carries outside-vs-seat-2 disagree
+      fs.writeFileSync(pc, '# Billing flow\n\n## Implementation plan\nUpdate Stripe billing flow in src/billing.ts with idempotency notes.\n\n## Review record\n');
+      expect(autoplan(['revise', '--out', oc, '--plan', pc], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['next', '--out', oc], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      const pn2 = path.join(oc, 'eng-native-prompt.md'), po2 = path.join(oc, 'eng-outside-prompt.md'), ps2 = path.join(oc, 'eng-seat-2-prompt.md');
+      const rn2 = resultOf(oc, 'eng', 'native'), ro2 = resultOf(oc, 'eng', 'outside'), rs2 = resultOf(oc, 'eng', 'seat-2');
+      fs.writeFileSync(rn2, makeReviewMd(promptInputSha(pn2), [], promptDraftSha(pn2)));
+      fs.writeFileSync(ro2, makeReviewMd(promptInputSha(po2), [], promptDraftSha(po2)));
+      fs.writeFileSync(rs2, makeReviewMd(promptInputSha(ps2), [], promptDraftSha(ps2)));
+      expect(autoplan(['submit', '--out', oc, '--phase', 'eng', '--seat', 'native', '--result', rn2, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oc).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', oc, '--phase', 'eng', '--seat', 'outside', '--result', ro2, '--model', 'openai/gpt-5.4', '--attempt', readRun(oc).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', oc, '--phase', 'eng', '--seat', 'seat-2', '--result', rs2, '--model', 'google/gemini-4-neon', '--attempt', readRun(oc).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dc, env: isoEnv() }).status).toBe(0);
+      const g2 = JSON.parse(fs.readFileSync(path.join(oc, 'gate.json'), 'utf8'));
+      return { dc, oc, g2, dis: g2.items.find((i: any) => i.item_class === 'disagree') };
+    };
+    const carRec = mkCarriedDis('s3-car-rec');
+    expect(carRec.dis.recommended).toBe('c');
+    expect(carRec.g2.items.find((i: any) => i.id === 'p1')?.recommended).toBe('a');
+    expect(autoplan(['answer', '--out', carRec.oc, '--gate-rev', '2', '--by', 'human', '--reply', 'rec'], { cwd: carRec.dc, env: isoEnv() }).status).toBe(0);
+    expect(readRun(carRec.oc).status).toBe('complete');
+    expect(readRun(carRec.oc).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(carRec.oc, 'decisions.jsonl')).filter((d: any) => d.gate_rev === 2).find((d: any) => d.label?.toLowerCase() === carRec.dis.id)).toMatchObject({ chosen: 'c', status: 'approved' });
+    const carAcc = mkCarriedDis('s3-car-acc');
+    expect(autoplan(['answer', '--out', carAcc.oc, '--gate-rev', '2', '--by', 'human', '--reply', `${carAcc.dis.id}a p1b`], { cwd: carAcc.dc, env: isoEnv() }).status).toBe(0);
+    expect(readRun(carAcc.oc).status).toBe('amend_pending');
+    expect(readRun(carAcc.oc).amendments?.some((a: any) => a.item === carAcc.dis.id && a.chosen === 'a' && a.status === 'pending')).toBe(true);
+    expect(readJsonl(path.join(carAcc.oc, 'decisions.jsonl')).filter((d: any) => d.gate_rev === 2).find((d: any) => d.label?.toLowerCase() === carAcc.dis.id)).toMatchObject({ chosen: 'a' });
+    const carKeep = mkCarriedDis('s3-car-keep');
+    expect(autoplan(['answer', '--out', carKeep.oc, '--gate-rev', '2', '--by', 'human', '--reply', `${carKeep.dis.id}c p1a`], { cwd: carKeep.dc, env: isoEnv() }).status).toBe(0);
+    expect(readRun(carKeep.oc).status).toBe('complete');
+    expect(readRun(carKeep.oc).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(carKeep.oc, 'decisions.jsonl')).filter((d: any) => d.gate_rev === 2).find((d: any) => d.label?.toLowerCase() === carKeep.dis.id)).toMatchObject({ chosen: 'c' });
+
+    // 16. emitClusterDisagrees (native vs seat-2, outside silent): enforces owner approval uc* and narrows_quote owner_choice preservation
+    const dClDis = mk('s3-cldis-s2');
+    const pClDis = path.join(dClDis, 'plan.md');
+    fs.writeFileSync(pClDis, `# Auth flow\n\n### Owner's words\n- "Require MFA on admin routes" (Owner, 2026-12-16) -> does it\n\n## Implementation plan\nUpdate admin auth in src/auth.ts.\n\n## Review record\n`);
+    const oClDis = path.join(dClDis, 'run');
+    expect(autoplan(['next', '--out', oClDis, '--plan', pClDis, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: dClDis, env: isoEnv() }).status).toBe(0);
+    const pnCD = path.join(oClDis, 'eng-native-prompt.md'), poCD = path.join(oClDis, 'eng-outside-prompt.md'), psCD = path.join(oClDis, 'eng-seat-2-prompt.md');
+    const rnCD = resultOf(oClDis, 'eng', 'native'), roCD = resultOf(oClDis, 'eng', 'outside'), rsCD = resultOf(oClDis, 'eng', 'seat-2');
+    fs.writeFileSync(rnCD, makeReviewMd(promptInputSha(pnCD), [
+      { id: 'N1', severity: 'Low', title: 'Expand admin scope to external SSO', file: 'src/auth.ts', line: 1, fix: 'keep current admin scope' },
+      { id: 'N2', severity: 'Low', title: 'Admin MFA enforcement missing', file: 'src/auth.ts', line: 20, fix: 'keep current MFA flow' },
+    ], promptDraftSha(pnCD)));
+    fs.writeFileSync(roCD, makeReviewMd(promptInputSha(poCD), [], promptDraftSha(poCD)));
+    fs.writeFileSync(rsCD, makeReviewMd(promptInputSha(psCD), [
+      { id: 'S1', severity: 'High', title: 'Expand admin scope to external SSO', file: 'src/auth.ts', line: 1, fix: 'add SSO provider integration', changes: 'scope' },
+      { id: 'S2', severity: 'High', title: 'Admin MFA enforcement missing', file: 'src/auth.ts', line: 20, fix: 'enforce MFA on admin routes', narrows_quote: 1 },
+    ], promptDraftSha(psCD)));
+    expect(autoplan(['submit', '--out', oClDis, '--phase', 'eng', '--seat', 'native', '--result', rnCD, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oClDis).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dClDis, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oClDis, '--phase', 'eng', '--seat', 'outside', '--result', roCD, '--model', 'openai/gpt-5.4', '--attempt', readRun(oClDis).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dClDis, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oClDis, '--phase', 'eng', '--seat', 'seat-2', '--result', rsCD, '--model', 'google/gemini-4-neon', '--attempt', readRun(oClDis).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dClDis, env: isoEnv() }).status).toBe(0);
+    const gClDis = JSON.parse(fs.readFileSync(path.join(oClDis, 'gate.json'), 'utf8'));
+    const clDisUc = gClDis.items.find((i: any) => i.item_class === 'disagree');
+    expect(clDisUc.id).toMatch(/^uc/);
+    expect(clDisUc.kind).toBe('approval');
+    expect(clDisUc.changes).toBe('scope');
+    expect(gClDis.items.some((i: any) => i.item_class === 'owner_choice' && i.kind === 'approval')).toBe(true);
+    const refCD = autoplan(['answer', '--out', oClDis, '--gate-rev', '1', '--by', 'agent:sub', '--words-by', 'agent:sub', '--owner-reply', 'accept', '--reply', `${clDisUc.id}b p1b`], { cwd: dClDis, env: isoEnv() });
+    expect(refCD.status).toBe(3);
+    expect(refCD.stderr).toContain('OWNER_REPLY_REQUIRED');
+  }, 30_000);
 });
