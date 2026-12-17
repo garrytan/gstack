@@ -359,6 +359,15 @@ export function evaluateLiveConvergenceGate(
     onAsyncAudit: useDurableLatch ? undefined : args.onAsyncAudit,
     auditLatch: evalLatch,
   });
+  if (useDurableLatch && decision.async_audit_signal?.triggered) {
+    if (!tryClaimDurableAuditMarker(env, summary.slug, summary.branch, decision.async_audit_signal)) {
+      decision.async_audit_signal = { ...decision.async_audit_signal, triggered: false, already_emitted: true };
+    } else if (args.onAsyncAudit) {
+      const hook = args.onAsyncAudit;
+      const sig = decision.async_audit_signal;
+      queueMicrotask(() => { try { Promise.resolve(hook(sig)).catch(() => {}); } catch { /* Non-stopping advisory hook never throws. */ } });
+    }
+  }
   const auditLines = formatAuditAdvisoryLines(decision);
   if (isConvergenceContinuationDecision(decision)) {
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
@@ -382,7 +391,7 @@ export function evaluateLiveConvergenceGate(
       };
     }
     const roundNum = decision.next_allowed_round!;
-    return finalizeDurableAuditOutcome(env, summary.slug, summary.branch, decision, useDurableLatch, args.onAsyncAudit, {
+    return {
       allowed: true,
       optedOut: false,
       capMode,
@@ -396,7 +405,7 @@ export function evaluateLiveConvergenceGate(
         `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}`,
         ...auditLines,
       ],
-    });
+    };
   }
 
   if (args.postConvergenceNewHead === true) {
@@ -409,7 +418,7 @@ export function evaluateLiveConvergenceGate(
       persisted.state,
       args.nowMs ?? Date.now(),
     );
-    if (admitted) return finalizeDurableAuditOutcome(env, summary.slug, summary.branch, decision, useDurableLatch, args.onAsyncAudit, admitted);
+    if (admitted) return admitted;
   }
 
   const stopCodes = decision.stop_reasons.length > 0 ? decision.stop_reasons.join(",") : decision.decision;
@@ -467,34 +476,6 @@ function tryClaimDurableAuditMarker(env: Env, slug: string, branch: string, sig:
   } catch (e) {
     return (e as NodeJS.ErrnoException | undefined)?.code === "EEXIST" ? false : true;
   }
-}
-
-function finalizeDurableAuditOutcome(
-  env: Env,
-  slug: string,
-  branch: string,
-  decision: ConvergenceDecision,
-  useDurableLatch: boolean,
-  onAsyncAudit: AsyncAuditHook | undefined,
-  res: LiveConvergenceGateResult,
-): LiveConvergenceGateResult {
-  if (!useDurableLatch || !res.allowed || !decision.async_audit_signal?.triggered) return res;
-  const claimed = tryClaimDurableAuditMarker(env, slug, branch, decision.async_audit_signal);
-  if (!claimed) {
-    const suppressed: AsyncAuditSignal = { ...decision.async_audit_signal, triggered: false, already_emitted: true };
-    decision.async_audit_signal = suppressed;
-    return {
-      ...res,
-      decision,
-      asyncAuditSignal: suppressed,
-      lines: res.lines.filter((l) => !l.startsWith("CONVERGENCE_AUDIT_ADVISORY:")),
-    };
-  }
-  if (onAsyncAudit) {
-    const sig = decision.async_audit_signal;
-    queueMicrotask(() => { try { Promise.resolve(onAsyncAudit(sig)).catch(() => {}); } catch { /* Non-stopping advisory hook never throws. */ } });
-  }
-  return res;
 }
 
 function formatAuditAdvisoryLines(decision: ConvergenceDecision): string[] {
@@ -608,7 +589,7 @@ function checkActiveConvergenceCeilings(
   if (costPolicy.maxCostUsd !== null) {
     const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
     const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
-    const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
+    const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl, d?.listCost ?? 0);
     if (totalCost >= costPolicy.maxCostUsd) {
       return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${costPolicy.maxCostUsd.toFixed(2)}); halting active convergence round`;
     }

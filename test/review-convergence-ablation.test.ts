@@ -653,17 +653,63 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
     expect(cleanOscRes.decision).toBe("stop_captain_rescope");
     expect(cleanOscRes.stop_reasons).toContain("closures_not_greater_than_new");
 
-    // 9. Negative objective_list_cost_usd fails validation; valid predecessor+round list spend triggers $1,000 audit
+    // 9. Negative objective_list_cost_usd fails validation; predecessor+round spend floors objective_list_cost_usd; explicit max cost honors objective_list_cost_usd
     const negListInp = mkConvergingInput();
     negListInp.lineage.objective_list_cost_usd = -10;
     const negListRes = evaluateConvergence(negListInp);
     expect(negListRes.allow_continue).toBe(false);
     expect(negListRes.decision).toBe("stop_lineage_violation");
     expect(negListRes.stop_reasons).toContain("invalid_lineage_metrics");
+
+    const floorListInp = mkConvergingInput();
+    floorListInp.lineage.objective_list_cost_usd = 100;
+    floorListInp.lineage.supersedes_ref = "example/repo#41";
+    floorListInp.lineage.material_redesign_declared = true;
+    floorListInp.lineage.material_redesign_rationale = "Separated state pipeline";
+    floorListInp.lineage.architectural_delta_summary = "Isolated audit state";
+    floorListInp.lineage.predecessor_attempts = [{
+      pr_ref: "example/repo#41",
+      head_sha: "0".repeat(40),
+      rounds_used: 1,
+      elapsed_wall_seconds: 600,
+      review_cost_usd: 600,
+      implementation_cost_usd: 450,
+      disposition: "implementation_rejected",
+      preserved_reproducers: [],
+      stopped_at_utc: "2026-12-17T09:00:00Z",
+    }];
+    const floorListRes = evaluateConvergence(floorListInp);
+    expect(floorListRes.allow_continue).toBe(true);
+    expect(floorListRes.async_audit_signal?.triggered).toBe(true);
+    expect(floorListRes.async_audit_signal?.observed_list_usd).toBe(1050);
+
+    const listCapInp = mkConvergingInput({
+      pilot_config: buildPilotPolicyConfig({ max_cumulative_cost_usd: 150 }, {}),
+    });
+    listCapInp.lineage.current_pr_review_cost_usd = 10;
+    listCapInp.lineage.current_pr_implementation_cost_usd = 0;
+    listCapInp.lineage.objective_list_cost_usd = 1200;
+    const listCapRes = evaluateConvergence(listCapInp);
+    expect(listCapRes.allow_continue).toBe(false);
+    expect(listCapRes.gate_results.within_cost_ceiling).toBe(false);
+    expect(listCapRes.decision).toBe("stop_objective_cost_ceiling");
+    expect(listCapRes.objective_totals.objective_total_cost_usd).toBe(1200);
   });
 
   test("Pass-2 review regressions: stop-policy classification, persisted zero cap permanence, durable cross-process audit latch, newline sanitization, list-vs-charged isolation, and async rejection fail-open", async () => {
-    const { isAttemptScopedStopReason, isMachineStopReason, isPermanentStopLock, resolveExplicitCostCap } = await import("../lib/review-convergence-types.ts");
+    const { computeShadowCost, isAttemptScopedStopReason, isMachineStopReason, isPermanentStopLock, resolveExplicitCostCap } = await import("../lib/review-convergence-types.ts");
+    // 0. computeShadowCost uses listOnlyUsd (honors objective_list_cost_usd and isolates CHARGED from LIST)
+    const listState = mkConvergingInput();
+    listState.lineage.current_pr_review_cost_usd = 10;
+    listState.lineage.current_pr_implementation_cost_usd = 0;
+    listState.lineage.objective_list_cost_usd = 1200;
+    expect(computeShadowCost({}, listState).decision_point_cumulative_list_usd).toBe(1200);
+    const splitState = mkConvergingInput();
+    splitState.lineage.current_pr_review_cost_usd = 10;
+    splitState.lineage.current_pr_implementation_cost_usd = 0;
+    const splitCost = computeShadowCost({ GSTACK_OBJECTIVE_LIST_COST_USD: "200", GSTACK_OBJECTIVE_CHARGED_COST_USD: "1200" }, splitState);
+    expect(splitCost.decision_point_cumulative_list_usd).toBe(200);
+    expect(splitCost.decision_point_cumulative_charged_usd).toBe(1200);
     // 1. Invalid GSTACK_OBJECTIVE_MAX_COST_USD emits invalid_cost_env (classified machine + attempt-scoped, NOT permanent human stop)
     const badCap = resolveExplicitCostCap({ GSTACK_OBJECTIVE_MAX_COST_USD: "bogus" }, null);
     expect(badCap.ok).toBe(false);
@@ -770,28 +816,41 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
       expect(stableAfterLab.asyncAuditSignal?.triggered).toBe(true);
       expect(fs.existsSync(labMarker)).toBe(true);
 
-      // 3d-blocked. Blocked gate outcome (allowed=false) does NOT burn the durable marker; subsequent allowed call emits & claims once
-      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-blocked-latch" } }) + "\n");
-      const blockedCross = evaluateLiveConvergenceGate(
+      // 3d-stopped. Crossing $1,000 on a terminal/stopped outcome claims atomic marker once, fires onAsyncAudit once, and suppresses repeats
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-stopped-latch", objective_list_cost_usd: 1200 } }) + "\n");
+      const guardListCap = checkActiveConvergenceGuard(
         fx.repoDir,
-        { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1005", GSTACK_OBJECTIVE_MAX_COST_USD: "500" },
-        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs },
+        { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" },
+        { summary: fx.readSummary(), ledger: fx.readLedger(), effectiveRound: 3, cleanUnchangedTree: true, nowMs },
       );
-      expect(blockedCross.allowed).toBe(false);
-      const blockedMarker = path.join(
-        fx.stateRoot, "projects", fx.slug, "convergence-audit",
-        `${crypto.createHash("sha256").update("obj-blocked-latch").digest("hex").slice(0, 32)}.json`,
-      );
-      expect(fs.existsSync(blockedMarker)).toBe(false);
+      expect(guardListCap.allowed).toBe(false);
+      expect(guardListCap.reason).toContain("$1200.00");
+
       const hooks: AsyncAuditSignal[] = [];
-      const admittedAfterBlocked = evaluateLiveConvergenceGate(
+      const stoppedCross = evaluateLiveConvergenceGate(
         fx.repoDir,
-        { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1005" },
+        { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "500" },
         { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs, onAsyncAudit: (s) => { hooks.push(s); } },
       );
-      expect(admittedAfterBlocked.allowed).toBe(true);
-      expect(admittedAfterBlocked.asyncAuditSignal?.triggered).toBe(true);
-      expect(fs.existsSync(blockedMarker)).toBe(true);
+      expect(stoppedCross.allowed).toBe(false);
+      expect(stoppedCross.asyncAuditSignal?.triggered).toBe(true);
+      const stoppedMarker = path.join(
+        fx.stateRoot, "projects", fx.slug, "convergence-audit",
+        `${crypto.createHash("sha256").update("obj-stopped-latch").digest("hex").slice(0, 32)}.json`,
+      );
+      expect(fs.existsSync(stoppedMarker)).toBe(true);
+      await Promise.resolve();
+      expect(hooks.length).toBe(1);
+
+      const repeatAfterStopped = evaluateLiveConvergenceGate(
+        fx.repoDir,
+        fx.env,
+        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs, onAsyncAudit: (s) => { hooks.push(s); } },
+      );
+      expect(repeatAfterStopped.allowed).toBe(true);
+      expect(repeatAfterStopped.asyncAuditSignal?.triggered).toBe(false);
+      expect(repeatAfterStopped.asyncAuditSignal?.already_emitted).toBe(true);
+      expect(repeatAfterStopped.lines.some((l) => l.startsWith("CONVERGENCE_AUDIT_ADVISORY:"))).toBe(false);
       await Promise.resolve();
       expect(hooks.length).toBe(1);
 

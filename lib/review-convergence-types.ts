@@ -646,13 +646,12 @@ export function computeShadowCost(env: Record<string, string | undefined>, state
   const parseErrors: string[] = [];
   const envCharged = parseEnvUsdStrict(env, OBJECTIVE_CHARGED_COST_ENV, parseErrors);
   if (state) {
-    const predCost = state.lineage.predecessor_attempts.reduce((acc, p) => acc + p.review_cost_usd + p.implementation_cost_usd, 0);
-    const { reviewUsd, implUsd } = clampLiveCosts(state, env, parseErrors);
+    const { listOnlyUsd } = clampLiveCosts(state, env, parseErrors);
     const latest = state.rounds[state.rounds.length - 1];
     return {
       observed: true,
       source: "convergence_state",
-      decision_point_cumulative_list_usd: round6(predCost + reviewUsd + implUsd),
+      decision_point_cumulative_list_usd: listOnlyUsd,
       decision_point_cumulative_charged_usd: envCharged,
       round_review_cost_usd: isFiniteNonNegative(latest?.round_review_cost_usd) ? latest!.round_review_cost_usd! : null,
       round_implementation_cost_usd: isFiniteNonNegative(latest?.round_implementation_cost_usd) ? latest!.round_implementation_cost_usd! : null,

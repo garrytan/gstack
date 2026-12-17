@@ -156,9 +156,12 @@ function computeObjectiveTotals(input: DecisionPointInput): ObjectiveTotals {
   const linImpl = input.lineage.current_pr_implementation_cost_usd;
   const curReview = typeof linReview === "number" && Number.isFinite(linReview) && linReview >= 0 ? Math.max(linReview, roundReview) : Number.NaN;
   const curImpl = typeof linImpl === "number" && Number.isFinite(linImpl) && linImpl >= 0 ? Math.max(linImpl, roundImpl) : Number.NaN;
+  const linList = input.lineage.objective_list_cost_usd;
+  const objListCost = linList === undefined || linList === null ? 0 : (typeof linList === "number" && Number.isFinite(linList) && linList >= 0 ? linList : Number.NaN);
   const totalWall = predWall + input.lineage.current_pr_elapsed_wall_seconds;
   const totalReview = predReview + curReview;
   const totalImpl = predImpl + curImpl;
+  const totalCost = Math.max(totalReview + totalImpl, objListCost);
   return {
     objective_id: input.lineage.objective_id,
     predecessor_count: preds.length,
@@ -167,7 +170,7 @@ function computeObjectiveTotals(input: DecisionPointInput): ObjectiveTotals {
     objective_elapsed_hours: Math.round((totalWall / 3600) * 1e6) / 1e6,
     objective_total_review_cost_usd: Math.round(totalReview * 1e6) / 1e6,
     objective_total_implementation_cost_usd: Math.round(totalImpl * 1e6) / 1e6,
-    objective_total_cost_usd: Math.round((totalReview + totalImpl) * 1e6) / 1e6,
+    objective_total_cost_usd: Math.round(totalCost * 1e6) / 1e6,
     lineage_chain: chain,
   };
 }

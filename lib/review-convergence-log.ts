@@ -73,7 +73,7 @@ export interface ValidatedPersistedState {
   rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2";
   maxRounds: number | null; maxCost: number | null; maxHours: number | null; asyncAuditThresholdListUsd?: number | null;
   startedMs: number | null; priorStopLocked: boolean;
-  predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number; roundsRevUsd: number; roundsImplUsd: number;
+  predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number; listCost: number; roundsRevUsd: number; roundsImplUsd: number;
 }
 const optNonNeg = (v: unknown): number | null =>
   v === undefined || v === null ? 0 : (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -125,7 +125,7 @@ export function validatePersistedConvergenceState(
   if (state.lineage !== undefined && state.lineage !== null && !isPlainObj(state.lineage)) return { ok: false, reason: "invalid_persisted_lineage" };
   const lin = isPlainObj(state.lineage) ? state.lineage : null;
   let startedMs: number | null = null; let priorStopLocked = false;
-  let predCost = 0; let predWall = 0; let curRev = 0; let curImpl = 0; let curWall = 0;
+  let predCost = 0; let predWall = 0; let curRev = 0; let curImpl = 0; let curWall = 0; let listCost = 0;
   if (lin) {
     if (lin.prior_r171_stop_locked !== undefined && typeof lin.prior_r171_stop_locked !== "boolean") return { ok: false, reason: "invalid_persisted_lineage" };
     priorStopLocked = lin.prior_r171_stop_locked === true;
@@ -137,7 +137,7 @@ export function validatePersistedConvergenceState(
     }
     const r0 = optNonNeg(lin.current_pr_review_cost_usd); const i0 = optNonNeg(lin.current_pr_implementation_cost_usd); const w0 = optNonNeg(lin.current_pr_elapsed_wall_seconds); const l0 = optNonNeg(lin.objective_list_cost_usd);
     if (r0 === null || i0 === null || w0 === null || l0 === null) return { ok: false, reason: "invalid_lineage_metrics" };
-    curRev = r0; curImpl = i0; curWall = w0;
+    curRev = r0; curImpl = i0; curWall = w0; listCost = l0;
     if (lin.predecessor_attempts !== undefined && lin.predecessor_attempts !== null) {
       if (!Array.isArray(lin.predecessor_attempts)) return { ok: false, reason: "invalid_predecessor_attempt" };
       for (const item of lin.predecessor_attempts) {
@@ -164,7 +164,7 @@ export function validatePersistedConvergenceState(
       roundsRevUsd += rr; roundsImplUsd += ri;
     }
   }
-  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, roundsRevUsd, roundsImplUsd } };
+  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, listCost, roundsRevUsd, roundsImplUsd } };
 }
 
 export function isPersistedRollbackActive(env: Env, slug: string, branch: string, nowMs = Date.now()): PersistedRollbackCheck {
