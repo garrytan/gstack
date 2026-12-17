@@ -725,7 +725,7 @@ export function recordShadowConvergenceTelemetry(
     const predCount = validatedState?.lineage?.predecessor_attempts?.length ?? 0;
     const predRounds = (validatedState?.lineage?.predecessor_attempts ?? []).reduce((acc, p) => acc + p.rounds_used, 0);
     const threadId = typeof env[THREAD_ID_ENV] === "string" && env[THREAD_ID_ENV]!.trim() ? env[THREAD_ID_ENV]!.trim() : null;
-    const findings = buildShadowFindings(summary, logMeta, validatedState, validatedState ? shadowEval.decision : null);
+    const findings = buildShadowFindings({ ...summary, records: summary.records.filter((r) => isAuthoritativeForChannel(r, env)) }, logMeta, validatedState, validatedState ? shadowEval.decision : null);
     const lineage: ShadowConvergenceTelemetry["lineage"] = {
       objective_id: validatedState?.lineage?.objective_id ?? `${summary.slug}:${summary.branch}`,
       repo: summary.slug,

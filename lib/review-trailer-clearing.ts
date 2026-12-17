@@ -597,7 +597,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     const bareOf = (v: unknown) => (typeof v === 'string' ? parsePassQualifiedLedgerId(v)?.bareId ?? v : undefined);
     const bareAlone = !!bare && raised.some(x => x.f.ledger_id === bare)
       && o.open.filter(c => { const n = nameOf(c); return bareOf(n) === bare || n.endsWith(':' + bare); }).length === 1
-      && !o.rows.some(r => findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
+      && !o.rows.some(r => isAuthoritativeForChannel(r) && findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
     const matching = trailers.filter(x => x.finding === id || (alone && x.finding === fp) || (bareAlone && x.finding === bare));
     const postRaise = matching.filter(t => SHA.test(t.commit) && at.every(a => !ancestor(repoRoot, t.commit, a)) && ancestor(repoRoot, newest, t.commit));
     if (!postRaise.length || postRaise.some(t => isSecurityFinding(t.finding) || isSecurityLedgerId(t.finding) || isSecurityRaiser(t.reader))) return [];

@@ -241,14 +241,14 @@ if [ "$MODE" = skip-record ]; then
   # env vars can never bypass validation or inject extra JSONL lines, matching lib/lab-provenance.ts.
   _skip_trim() {
     local v="$1"
-    case "$v" in *$'\n'*|*$''*) return 1 ;; esac
+    case "$v" in *$'\n'*|*$'\r'*) return 1 ;; esac
     v="${v#"${v%%[![:space:]]*}"}"
     v="${v%"${v##*[![:space:]]}"}"
     printf '%s' "$v"
   }
   SKIP_PROV=""
   _SKIP_LAB_HAS_NL=0
-  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$''*) _SKIP_LAB_HAS_NL=1 ;; esac
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _SKIP_LAB_HAS_NL=1 ;; esac
   if [ "$_SKIP_LAB_HAS_NL" -eq 1 ]; then
     SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"invalid\""
     _SKIP_SHA="$(_skip_trim "${GSTACK_LAB_HEAD:-${GSTACK_TOOL_SHA:-}}" || true)"

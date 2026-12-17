@@ -1035,12 +1035,18 @@ gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
 # trailing slashes, repeated slashes, '/.' segments, and symlinks on the nearest
 # existing ancestor so default-$HOME isolation checks cannot be bypassed.
 _gstack_canon_path() {
-  local p="$1" tail="" base cur parent
+  local p="$1" tail="" base cur parent full seg
   case "$p" in
     /*) ;;
     "") p="$PWD" ;;
     *) p="$PWD/$p" ;;
   esac
+  while :; do
+    case "$p" in
+      *//*) p="${p//\/\//\/}" ;;
+      *) break ;;
+    esac
+  done
   while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p="${p%/}"; done
   while :; do
     case "$p" in
@@ -1080,7 +1086,25 @@ _gstack_canon_path() {
     cur="${parent%/}/${cur##*/}"
   fi
   cur="${cur%/}"
-  printf '%s%s\n' "${cur:-/}" "$tail"
+  full="${cur}${tail}"
+  [ -n "$full" ] || full="/"
+  case "/$full/" in
+    */../*|*/./*|*//*)
+      local _norm="" _rest="${full#/}"
+      while [ -n "$_rest" ]; do
+        case "$_rest" in
+          */*) seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+          *)   seg="$_rest"; _rest="" ;;
+        esac
+        case "$seg" in
+          ''|'.') continue ;;
+          '..') _norm="${_norm%/*}" ;;
+          *) _norm="${_norm}/${seg}" ;;
+        esac
+      done
+      full="${_norm:-/}" ;;
+  esac
+  printf '%s\n' "$full"
 }
 _gstack_same_path() {
   local a b
@@ -1094,6 +1118,14 @@ if [ -n "$CLAUDE_INSTALL_ROOT_ARG" ]; then
   export GSTACK_CLAUDE_INSTALL_ROOT="$_validated_claude_root"
 fi
 if [ "$LAB_MODE" -eq 1 ]; then
+  if [ "$LOCAL_INSTALL" -eq 1 ]; then
+    echo "gstack setup: --lab-mode cannot be combined with --local (deprecated repo-local install)." >&2
+    exit 1
+  fi
+  if [ "$REFRESH_REGISTERED" -eq 1 ]; then
+    echo "gstack setup: --lab-mode cannot be combined with --refresh-registered." >&2
+    exit 1
+  fi
   case "/$GSTACK_STATE_ROOT/" in
     */../*)
       echo "gstack setup: --lab-mode requires GSTACK_STATE_ROOT without '..' segments: $GSTACK_STATE_ROOT" >&2
@@ -1103,6 +1135,20 @@ if [ "$LAB_MODE" -eq 1 ]; then
     case "/$CODEX_HOME/" in
       */../*)
         echo "gstack setup: --lab-mode requires CODEX_HOME without '..' segments: $CODEX_HOME" >&2
+        exit 1 ;;
+    esac
+  fi
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    case "/$CLAUDE_CONFIG_DIR/" in
+      */../*)
+        echo "gstack setup: --lab-mode requires CLAUDE_CONFIG_DIR without '..' segments: $CLAUDE_CONFIG_DIR" >&2
+        exit 1 ;;
+    esac
+  fi
+  if [ -n "${GSTACK_SETTINGS_FILE:-}" ]; then
+    case "/$GSTACK_SETTINGS_FILE/" in
+      */../*)
+        echo "gstack setup: --lab-mode requires GSTACK_SETTINGS_FILE without '..' segments: $GSTACK_SETTINGS_FILE" >&2
         exit 1 ;;
     esac
   fi
@@ -1449,6 +1495,11 @@ claude	"*) ;;
     done
     _rf_args=(--host "$_rf_host")
     if [ "$_rf_host" = codex ] && [ "$_rf_scope" = global ]; then _rf_args+=(--global); fi
+    if [ "$_rf_host" = claude ] && [ "$_rf_scope" = global ] && [ -n "$_rf_dest" ] && [ "$_rf_dest" != "-" ] \
+      && ! _gstack_same_path "$_rf_dest" "$HOME/.claude/skills" \
+      && ! _gstack_same_path "$_rf_dest" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"; then
+      _rf_args+=(--claude-install-root "$_rf_dest")
+    fi
     if [ "$PACK_SET" -eq 1 ]; then _rf_args+=(--pack "$PACK_ARG"); fi
     if [ "$INCLUDE_SET" -eq 1 ]; then _rf_args+=(--include "$INCLUDE_ARG"); fi
     if [ "$QUIET" -eq 1 ]; then _rf_args+=(-q); fi
@@ -1543,7 +1594,7 @@ GEMINI_GSTACK="$GEMINI_SKILLS/gstack"
 SKILLS_BASENAME="$(basename "$INSTALL_SKILLS_DIR")"
 SKILLS_PARENT_BASENAME="$(basename "$(dirname "$INSTALL_SKILLS_DIR")")"
 CODEX_REPO_LOCAL=0
-if [ "$(basename "$INSTALL_GSTACK_DIR")" = "gstack" ] && [ "$SKILLS_BASENAME" = "skills" ] \
+if [ "$LAB_MODE" -eq 0 ] && [ "$(basename "$INSTALL_GSTACK_DIR")" = "gstack" ] && [ "$SKILLS_BASENAME" = "skills" ] \
   && { [ "$SKILLS_PARENT_BASENAME" = ".agents" ] || [ "$SKILLS_PARENT_BASENAME" = ".claude" ]; } \
   && [ "$INSTALL_SKILLS_DIR" != "$HOME/.agents/skills" ] \
   && [ "$INSTALL_SKILLS_DIR" != "$HOME/.claude/skills" ] \
@@ -2590,6 +2641,9 @@ _persist_claude_loadout
 # claude_loadout (GSTA-161 / GST-4723): a non-default (non-lean) loadout renders
 # the Claude skills into the untracked render dir, like plan_mode_preamble=off.
 gstack_claude_loadout_arg "$GSTACK_CONFIG"
+if [ "$LAB_MODE" -eq 1 ] && [ "$LOADOUT_SET" -eq 1 ]; then
+  if [ "$LOADOUT_ARG" = lean ]; then _LOADOUT_ARG=""; else _LOADOUT_ARG="--loadout=$LOADOUT_ARG"; fi
+fi
 
 migrate_direct_codex_install() {
   local gstack_dir="$1"
@@ -2993,6 +3047,13 @@ fi
 # --claude-model writes it), else the generic claude overlay
 # (bin/gstack-render-claude.sh).
 gstack_claude_overlay "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/bin/gstack-config"
+if [ "$LAB_MODE" -eq 1 ] && [ "$CLAUDE_MODEL_SET" -eq 1 ]; then
+  _GSTACK_OVERLAY_SOURCE=explicit
+  _GSTACK_OVERLAY_ID="$CLAUDE_MODEL_ARG"
+  _GSTACK_OVERLAY="$(printf '%s' "$_CLAUDE_MODEL_RESOLVED" | tail -1 | cut -f1)"
+  _GSTACK_OVERLAY_GENERIC="$(printf '%s' "$_CLAUDE_MODEL_RESOLVED" | tail -1 | cut -f2)"
+  _GSTACK_OVERLAY_NOTE=""
+fi
 
 # Installed-hosts record (#1694): the build renders skills only for these
 # hosts, and step 7b prunes every other host's render from this checkout. The
@@ -5395,21 +5456,36 @@ if [ "$INSTALL_CLAUDE" -ne 1 ]; then
   SETTINGS_HOOK=""
 elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
   _lab_claude_cfg="${CLAUDE_CONFIG_DIR:-}"
+  _lab_eff_settings="${GSTACK_SETTINGS_FILE:-}"
+  if [ -z "$_lab_eff_settings" ] && [ -n "$_lab_claude_cfg" ]; then
+    _lab_eff_settings="$_lab_claude_cfg/settings.json"
+  fi
   _lab_cfg_isolated=0
-  if [ -n "$_lab_claude_cfg" ] \
-     && ! _gstack_same_path "$_lab_claude_cfg" "$HOME/.claude" \
-     && ! _gstack_same_path "$_lab_claude_cfg/settings.json" "$HOME/.claude/settings.json"; then
-    _lab_cfg_canon="$(_gstack_canon_path "$_lab_claude_cfg")"
+  _lab_has_dotdot=0
+  case "/$_lab_claude_cfg/" in */../*) _lab_has_dotdot=1 ;; esac
+  case "/$_lab_eff_settings/" in */../*) _lab_has_dotdot=1 ;; esac
+  if [ "$_lab_has_dotdot" -eq 0 ] && [ -n "$_lab_eff_settings" ] \
+     && ! _gstack_same_path "$_lab_eff_settings" "$HOME/.claude/settings.json" \
+     && ! _gstack_same_path "$(dirname "$_lab_eff_settings")" "$HOME/.claude"; then
+    _lab_eff_canon="$(_gstack_canon_path "$_lab_eff_settings")"
     _lab_sr_canon="$(_gstack_canon_path "$GSTACK_STATE_ROOT")"
-    if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && _gstack_same_path "$_lab_claude_cfg" "$(dirname "$GSTACK_CLAUDE_INSTALL_ROOT")"; then
-      _lab_cfg_isolated=1
-    else
-      case "$_lab_cfg_canon" in
-        "$_lab_sr_canon"|"$_lab_sr_canon"/*) _lab_cfg_isolated=1 ;;
+    if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+      _lab_root_parent_canon="$(_gstack_canon_path "$(dirname "$GSTACK_CLAUDE_INSTALL_ROOT")")"
+      case "$_lab_eff_canon" in
+        "$_lab_root_parent_canon"/*) _lab_cfg_isolated=1 ;;
+      esac
+    fi
+    if [ "$_lab_cfg_isolated" -eq 0 ] && ! _gstack_same_path "$GSTACK_STATE_ROOT" "$HOME/.gstack"; then
+      case "$_lab_eff_canon" in
+        "$_lab_sr_canon"/*) _lab_cfg_isolated=1 ;;
       esac
     fi
   fi
-  [ "$_lab_cfg_isolated" -eq 1 ] || SETTINGS_HOOK=""
+  if [ "$_lab_cfg_isolated" -eq 1 ]; then
+    export GSTACK_SETTINGS_FILE="$_lab_eff_canon"
+  else
+    SETTINGS_HOOK=""
+  fi
 fi
 
 # ─── Canonical hook paths + self-heal (phantom-hooks fix) ─────────────────────

@@ -433,7 +433,7 @@ function readReviewRows(root: string, base?: string): Row[] {
   if (read.status !== 0) return [];
   return (read.stdout ?? '').split(/\r?\n---CONFIG---/)[0]!.split('\n').flatMap(line => {
     if (!line.trim() || line === 'NO_REVIEWS') return [];
-    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' ? [parsed as Row] : []; } catch { return []; }
+    try { const parsed = JSON.parse(line); return parsed && typeof parsed === 'object' && isAuthoritativeForChannel(parsed, process.env) ? [parsed as Row] : []; } catch { return []; }
   });
 }
 

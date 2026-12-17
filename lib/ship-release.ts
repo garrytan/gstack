@@ -18,6 +18,7 @@ import { matchesAny, resolveBaseBranch } from './ship-policy';
 import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
@@ -286,7 +287,7 @@ function patchBase(cwd: string, baseRef: string, commit: string, parent: string 
 /** The owner's rulings and gate dispositions finish prints with stage 2's route (GST-1537, GST-2491). */
 function printRulings(cwd: string, r: Report, notes: readonly RuledNote[]): void {
   const reviewRows: Record<string, any>[] = bin(cwd, 'gstack-review-read', [], 60_000).stdout.split('\n---CONFIG---')[0].split('\n')
-    .flatMap(l => { try { const v = JSON.parse(l); return v?.skill === 'review' || v?.skill === 'review-fix-check' ? [v] : []; } catch { return []; } });
+    .flatMap(l => { try { const v = JSON.parse(l); return (v?.skill === 'review' || v?.skill === 'review-fix-check') && isAuthoritativeForChannel(v) ? [v] : []; } catch { return []; } });
   for (const n of notes) if (!n.finding.startsWith('edit:')) r.add(`RULED_NOTE: ${ruledNoteText(n)}`);
   for (const d of readGateDispositions(cwd)) r.add(`GATE_DISPOSITION: ${gateDispositionText(d)}${reviewRows.some(v => dispositionedOn(cwd, v, [d]).length) ? '' : ' (no open gate finding at this fingerprint on a review row whose range holds this head; not applied)'}`);
 }

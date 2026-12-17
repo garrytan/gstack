@@ -569,17 +569,18 @@ function buildExactEvidence(
   isRuledAtHead: (r: BranchReviewRound) => boolean = () => false,
   env: Env = process.env,
 ): ExactRevisionEvidence {
-  const exactIdx = completed.findLastIndex(
-    r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+  const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
+  const exactIdx = authCompleted.findLastIndex(
+    r => r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
   );
-  const exactRecord = exactIdx >= 0 ? completed[exactIdx]! : undefined;
+  const exactRecord = exactIdx >= 0 ? authCompleted[exactIdx]! : undefined;
   const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
     r => isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
   );
   const exactClean = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
   const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
-  const lastValid = completed.findLast(r => isAuthoritativeForChannel(r, env) && (r.status === 'clean' || isRuledAtHead(r)));
+  const lastValid = authCompleted.findLast(r => r.status === 'clean' || isRuledAtHead(r));
   const invalidated = !valid && !!lastValid && (
     lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree)
   );
@@ -598,8 +599,8 @@ function buildExactEvidence(
               : 'no completed clean review bound to this exact HEAD and tree';
   return {
     valid, reason, head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
-    reviewed_head: exactRecord?.head ?? lastValid?.head ?? completed.at(-1)?.head ?? null,
-    reviewed_tree: exactRecord?.tree ?? lastValid?.tree ?? completed.at(-1)?.tree ?? null,
+    reviewed_head: exactRecord?.head ?? lastValid?.head ?? authCompleted.at(-1)?.head ?? null,
+    reviewed_tree: exactRecord?.tree ?? lastValid?.tree ?? authCompleted.at(-1)?.tree ?? null,
     round_count: rounds,
     ...(valid ? { matching_round: exactIdx + 1 } : {}),
     preserved_paths: preserved,
@@ -609,7 +610,7 @@ function buildExactEvidence(
 
 export function readBranchRoundSummary(
   cwd: string, env: Env = process.env,
-  opts: { branch?: string; head?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean } = {},
+  opts: { branch?: string; head?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; externalStopLocked?: boolean; externalHardStopLocked?: boolean; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean } = {},
 ): BranchRoundSummary | null {
   const rev = readExactRevision(cwd, env, opts.branch);
   if (!rev) return null;
@@ -698,19 +699,18 @@ export function readBranchRoundSummary(
     env,
   );
 
-  const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
-
   const bodyRuns = opts.prBody ? receiptRuns(opts.prBody) : [];
   const authLedgerStops = ledger.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authRecords = records.filter(r => isAuthoritativeForChannel(r, env));
+  const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
-    cap: BRANCH_ROUND_CAP, rounds, full, scoped, runs: runIds.size || (records.length > 0 ? 1 : 0),
+    cap: BRANCH_ROUND_CAP, rounds, full, scoped, runs: runIds.size || (authRecords.length > 0 ? 1 : 0),
     external_prior_rounds: effExtR, external_prior_full: effExtF,
-    ...(ledger.external_prior_stop_locked || bodyStopLock ? { external_prior_stop_locked: true as const } : {}),
-    ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
+    ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked ? { external_prior_stop_locked: true as const } : {}),
+    ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records, stops: ledger.stops, preserved_evidence, unresolved_blockers, unconsumed_starts, evidence,
   };
 }
@@ -723,24 +723,26 @@ export function formatEvidenceLine(ev: ExactRevisionEvidence): string {
   return formatEvidenceLineCore(ev, BRANCH_ROUND_CAP);
 }
 
-export function formatCapEscalation(summary: BranchRoundSummary, extraReason?: string): string[] {
+export function formatCapEscalation(summary: BranchRoundSummary, extraReason?: string, env: Env = process.env): string[] {
   const rev = summary.revision;
+  const authRecords = summary.records.filter(r => isAuthoritativeForChannel(r, env));
   return formatCapEscalationLines({
     branch: summary.branch, rounds: summary.rounds, cap: summary.cap,
     head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
-    evidenceValid: summary.evidence.valid, roundBrief: formatRoundBrief(summary.records),
+    evidenceValid: summary.evidence.valid, roundBrief: formatRoundBrief(authRecords),
     evidenceLine: formatEvidenceLine(summary.evidence),
     preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
     unresolvedBlockers: summary.unresolved_blockers, extraReason,
   });
 }
 
-export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extraReason?: string): string[] {
+export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extraReason?: string, env: Env = process.env): string[] {
   const rev = summary.revision;
+  const authRecords = summary.records.filter(r => isAuthoritativeForChannel(r, env));
   return formatAmbiguousStartLines({
     branch: summary.branch, rounds: summary.rounds, cap: summary.cap,
     head: rev.head, tree: rev.tree, wtree: rev.wtree, dirty: rev.dirty,
-    starts: summary.unconsumed_starts, roundBrief: formatRoundBrief(summary.records), evidenceLine: formatEvidenceLine(summary.evidence),
+    starts: summary.unconsumed_starts, roundBrief: formatRoundBrief(authRecords), evidenceLine: formatEvidenceLine(summary.evidence),
     preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
     blockers: summary.unresolved_blockers.length ? summary.unresolved_blockers.join(', ') : 'none',
     extraReason,
@@ -1580,6 +1582,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     evidence_paths: [...summary.preserved_evidence], source: 'cap-refusal',
     ...(reversibleOptOut ? { reversible_opt_out: true as const } : {}),
     ...(transientRefusal ? { transient_refusal: true as const } : {}),
+    ...stampToolProvenance(env),
   });
   return true;
 }
@@ -1731,8 +1734,13 @@ export function retireCancelledZeroReaderRound(
       if (!fs.existsSync(loc.file)) return { ok: true as const, retired: 0 };
       const l = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
       let retired = 0;
+      const inLab = isLabSession(env);
       const kept: BranchReviewRound[] = [];
       for (const r of l.rounds) {
+        if (isLabOriginatedRecord(r) !== inLab) {
+          kept.push(r);
+          continue;
+        }
         if (
           r.source === 'dispatch'
           && r.ledger
@@ -1828,7 +1836,17 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const nextF = fixRecords.length > 0 ? Math.max(prF, found.unmatchedFull) : Math.max(prF, found.priorFull);
   const summary = readBranchRoundSummary(cwd, env, {
     ...opts, base,
-    ...(persisted.ok ? {} : { prBody: found.prBody, priorRounds: prR, priorFull: prF, unmatchedRounds: found.unmatchedRounds, unmatchedFull: found.unmatchedFull }),
+    ...(!persisted.ok || isLabSession(env)
+      ? {
+          prBody: found.prBody,
+          priorRounds: prR,
+          priorFull: prF,
+          unmatchedRounds: found.unmatchedRounds,
+          unmatchedFull: found.unmatchedFull,
+          ...(found.hasStopLock ? { externalStopLocked: true } : {}),
+          ...(found.hasHardStopLock ? { externalHardStopLocked: true } : {}),
+        }
+      : {}),
   });
   return { summary, priorRounds: nextR, priorFull: nextF, hosted, ...(persisted.ok ? {} : { persistError: persisted.error }) };
 }
@@ -1930,14 +1948,16 @@ export function recordDispatchedRound(
     }
 
     const readOnlyAuth = gate.mode === 'read-only-verify' ? readAuthorizedReadOnlyReview(cwd, env, rev.branch, rev.head) : null;
+    const idPrefix = isLabSession(env) ? 'lab:dispatch' : 'dispatch';
     const round: BranchReviewRound = {
-      id: `dispatch:${rev.head.slice(0, 12)}:${rev.tree.slice(0, 12)}:${ledger.rounds.length + 1}:${randomUUID().slice(0, 8)}`,
+      id: `${idPrefix}:${rev.head.slice(0, 12)}:${rev.tree.slice(0, 12)}:${ledger.rounds.length + 1}:${randomUUID().slice(0, 8)}`,
       round_kind: 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
       ...(gate.mode === 'read-only-verify' ? { read_only: true as const, ...(readOnlyAuth ? { read_only_approval: readOnlyAuth.id } : {}) } : {}),
       ...(gate.mode === 'convergence-continue' && gate.convergenceRound ? { convergence_mode: true as const, convergence_round: gate.convergenceRound, ...(gate.convergenceApprovalId ? { convergence_r4_approval: gate.convergenceApprovalId } : {}) } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,
       head: rev.head, tree: rev.tree, wtree: rev.wtree, base: opts.base,
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,
+      ...stampToolProvenance(env),
     };
     ledger.rounds.push(round);
     writeBranchRoundLedger(summary.file, ledger, env);
@@ -1966,10 +1986,12 @@ export function recordBranchStop(
       const now = new Date().toISOString(), head = opts.head.toLowerCase(), tree = opts.tree.toLowerCase();
       const paths = [...new Set([...summary.preserved_evidence, ...(opts.evidencePaths ?? [])])].sort();
       const totalRounds = Math.max(summary.rounds, opts.passes);
+      const prov = stampToolProvenance(env);
+      const stopIdPrefix = isLabSession(env) ? 'lab:stop' : 'stop';
       for (let n = summary.rounds + 1; n <= totalRounds; n++) {
-        ledger.rounds.push({ id: `stop:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: opts.unresolvedBlockers.length ? 'stopped' : 'clean', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths });
+        ledger.rounds.push({ id: `${stopIdPrefix}:${opts.run}:${head.slice(0, 12)}:${n}`, round_kind: 'full', source: 'stop', run: opts.run, head, tree, started_at: now, completed_at: now, status: opts.unresolvedBlockers.length ? 'stopped' : 'clean', blocking_open: [...opts.unresolvedBlockers], evidence_paths: paths, ...prov });
       }
-      ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}) });
+      ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
       writeBranchRoundLedger(summary.file, ledger, env);
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     });
@@ -1991,8 +2013,10 @@ export function recordBranchReceiptRounds(
       const head = opts.head.toLowerCase(), tree = opts.tree.toLowerCase(), now = new Date().toISOString();
       const already = summary.records.filter(r => isAuthoritativeForChannel(r, env)).length;
       if (already >= opts.passes) return { ok: true as const };
+      const prov = stampToolProvenance(env);
+      const rcptIdPrefix = isLabSession(env) ? 'lab:receipt' : 'receipt';
       for (let i = already + 1; i <= opts.passes; i++) {
-        ledger.rounds.push({ id: `receipt:${opts.run ?? 'anon'}:${head.slice(0, 12)}:${i}`, round_kind: 'full', source: 'receipt', ...(opts.run ? { run: opts.run } : {}), head, tree, base: opts.base, started_at: now, completed_at: now, status: 'clean', blocking_open: [], evidence_paths: [summary.file] });
+        ledger.rounds.push({ id: `${rcptIdPrefix}:${opts.run ?? 'anon'}:${head.slice(0, 12)}:${i}`, round_kind: 'full', source: 'receipt', ...(opts.run ? { run: opts.run } : {}), head, tree, base: opts.base, started_at: now, completed_at: now, status: 'clean', blocking_open: [], evidence_paths: [summary.file], ...prov });
       }
       writeBranchRoundLedger(summary.file, ledger, env);
       return { ok: true as const };
@@ -2132,11 +2156,12 @@ export function unresolvedCapStopAt(
   return { blocked: false };
 }
 
-export function branchPreflightLines(summary: BranchRoundSummary): string[] {
+export function branchPreflightLines(summary: BranchRoundSummary, env: Env = process.env): string[] {
+  const authRecords = summary.records.filter(r => isAuthoritativeForChannel(r, env));
   return formatBranchPreflightLines({
     branch: summary.branch, rounds: summary.rounds, cap: summary.cap, full: summary.full, scoped: summary.scoped,
-    runs: summary.runs, heads: new Set(summary.records.map(r => r.head)).size,
+    runs: summary.runs, heads: new Set(authRecords.map(r => r.head)).size,
     unconsumedCount: summary.unconsumed_starts.length, evidenceLine: formatEvidenceLine(summary.evidence),
-    ambiguousLines: summary.unconsumed_starts.length > 0 ? formatAmbiguousStartEscalation(summary) : [],
+    ambiguousLines: summary.unconsumed_starts.length > 0 ? formatAmbiguousStartEscalation(summary, undefined, env) : [],
   });
 }

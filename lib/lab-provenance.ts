@@ -115,6 +115,9 @@ export function stampToolProvenance(env: ProvenanceEnv = process.env): StampedPr
 export function parseRecordProvenance(row: unknown): ToolProvenance | null {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const rec = row as Record<string, unknown>;
+  const hasMalformedNested = rec.tool_provenance !== undefined
+    && rec.tool_provenance !== null
+    && (typeof rec.tool_provenance !== 'object' || Array.isArray(rec.tool_provenance));
   const nested = rec.tool_provenance && typeof rec.tool_provenance === 'object' && !Array.isArray(rec.tool_provenance)
     ? (rec.tool_provenance as Record<string, unknown>)
     : null;
@@ -123,11 +126,11 @@ export function parseRecordProvenance(row: unknown): ToolProvenance | null {
   const labCandidates = [rec.lab_name, nested?.lab_name].filter(v => v !== undefined);
   const rawSha = rec.tool_sha ?? nested?.tool_sha;
 
-  if (channelCandidates.length === 0 && labCandidates.length === 0 && rawSha === undefined) return null;
+  if (!hasMalformedNested && channelCandidates.length === 0 && labCandidates.length === 0 && rawSha === undefined) return null;
 
-  const hasNonStableChannel = channelCandidates.some(v => v !== 'stable');
+  const hasNonStableChannel = hasMalformedNested || channelCandidates.some(v => v !== 'stable');
   const firstLabRaw = labCandidates.find(v => typeof v === 'string' && v.trim().length > 0) as string | undefined;
-  const hasNonEmptyLab = labCandidates.some(v => v !== null && v !== '' && (typeof v !== 'string' || v.trim().length > 0));
+  const hasNonEmptyLab = hasMalformedNested || labCandidates.some(v => v !== null && v !== '' && (typeof v !== 'string' || v.trim().length > 0));
   const channel: ToolChannel = hasNonStableChannel || hasNonEmptyLab ? 'lab' : 'stable';
   const labName = firstLabRaw !== undefined
     ? (isValidLabName(firstLabRaw.trim()) ? firstLabRaw.trim() : 'invalid')
@@ -196,12 +199,83 @@ export interface GuardedLedgerShape {
 function stopIdentityKey(stop: unknown): string {
   if (!stop || typeof stop !== 'object') return '';
   const s = stop as Record<string, unknown>;
-  return `${String(s.at ?? '')}|${String(s.head ?? '')}|${String(s.tree ?? '')}|${String(s.reason ?? '')}`;
+  return `${String(s.at ?? '')}|${String(s.head ?? '')}|${String(s.tree ?? '')}|${String(s.reason ?? '')}|${String(s.source ?? '')}|${String(s.run ?? '')}|${String(s.rounds ?? '')}|${String(s.cap ?? '')}`;
 }
 
 function stripAndStamp(target: Record<string, unknown>, prov: StampedProvenanceFields): void {
   for (const k of PROVENANCE_SPOOF_KEYS) delete target[k];
   Object.assign(target, prov);
+}
+
+/**
+ * Reconcile one ledger array (stops, rounds, or voice_slots) under a lab write:
+ *  - Every existing stable entry is queued per key (preserving duplicate keys).
+ *  - Incoming entries already marked lab NEVER consume a stable entry and are
+ *    unconditionally re-stamped with the active lab provenance.
+ *  - Incoming non-lab entries consume AT MOST ONE matching queued stable entry
+ *    (restoring it verbatim); any surplus or unknown entry is stamped lab so a
+ *    single stable entry can never be cloned or forged across multiple slots.
+ *  - Any unconsumed stable entries are re-inserted verbatim (and sorted by
+ *    timestamp when sortField is provided).
+ */
+function guardLedgerCollection(
+  existingList: unknown[] | undefined,
+  nextList: unknown[] | undefined,
+  keyOf: (rec: Record<string, unknown>) => string | null,
+  prov: StampedProvenanceFields,
+  sortField?: 'at' | 'started_at',
+): unknown[] | undefined {
+  const stableQueues = new Map<string, Array<Record<string, unknown>>>();
+  let preservedCount = 0;
+  if (Array.isArray(existingList)) {
+    for (const item of existingList) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      if (isLabOriginatedRecord(rec)) continue;
+      const key = keyOf(rec);
+      if (key === null) continue;
+      const queue = stableQueues.get(key);
+      if (queue) queue.push(structuredClone(rec));
+      else stableQueues.set(key, [structuredClone(rec)]);
+      preservedCount += 1;
+    }
+  }
+
+  let out = nextList;
+  if (out === undefined && preservedCount > 0) out = [];
+  if (!Array.isArray(out)) return out;
+
+  for (let i = 0; i < out.length; i += 1) {
+    const item = out[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (!isLabOriginatedRecord(rec)) {
+      const key = keyOf(rec);
+      const queue = key !== null ? stableQueues.get(key) : undefined;
+      if (queue && queue.length > 0) {
+        out[i] = structuredClone(queue.shift()!);
+        continue;
+      }
+    }
+    stripAndStamp(rec, prov);
+  }
+
+  const missing: Array<Record<string, unknown>> = [];
+  for (const queue of stableQueues.values()) {
+    for (const entry of queue) missing.push(structuredClone(entry));
+  }
+  if (missing.length > 0) {
+    out.unshift(...missing);
+    if (sortField) {
+      out.sort((a, b) => {
+        const atA = a && typeof a === 'object' ? Date.parse(String((a as Record<string, unknown>)[sortField] ?? '')) : NaN;
+        const atB = b && typeof b === 'object' ? Date.parse(String((b as Record<string, unknown>)[sortField] ?? '')) : NaN;
+        if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA - atB;
+        return 0;
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -268,146 +342,33 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
     throw new Error(`LAB_LEDGER_INVALID: refusing to write non-array voice_slots to ${file}`);
   }
 
-  const preservedStableStops: Array<{ key: string; entry: Record<string, unknown> }> = [];
-  if (existing && Array.isArray(existing.stops)) {
-    for (const s of existing.stops) {
-      if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
-      const rec = s as Record<string, unknown>;
-      const key = stopIdentityKey(rec);
-      if (!isLabOriginatedRecord(rec)) preservedStableStops.push({ key, entry: structuredClone(rec) });
-    }
-  }
+  const stops = guardLedgerCollection(
+    existing?.stops,
+    nextLedger.stops,
+    (rec) => stopIdentityKey(rec),
+    prov,
+    'at',
+  );
+  if (stops !== undefined) nextLedger.stops = stops;
 
-  if (nextLedger.stops === undefined && preservedStableStops.length > 0) {
-    nextLedger.stops = [];
-  }
-  if (Array.isArray(nextLedger.stops)) {
-    const stableStopByKey = new Map(preservedStableStops.map(x => [x.key, x.entry]));
-    const nextKeys = new Set<string>();
-    for (let i = 0; i < nextLedger.stops.length; i += 1) {
-      const stop = nextLedger.stops[i];
-      if (!stop || typeof stop !== 'object' || Array.isArray(stop)) continue;
-      const key = stopIdentityKey(stop);
-      if (key) nextKeys.add(key);
-      const stableOriginal = stableStopByKey.get(key);
-      if (stableOriginal) {
-        nextLedger.stops[i] = structuredClone(stableOriginal);
-      } else {
-        // Unconditionally enforce lab provenance on every non-stable stop (new or updated)
-        // so existing lab stops cannot be laundered to stable authority.
-        stripAndStamp(stop as Record<string, unknown>, prov);
-      }
-    }
-    const missingStops: Array<Record<string, unknown>> = [];
-    for (const { key, entry } of preservedStableStops) {
-      if (!nextKeys.has(key)) {
-        missingStops.push(structuredClone(entry));
-        nextKeys.add(key);
-      }
-    }
-    if (missingStops.length > 0) {
-      nextLedger.stops.unshift(...missingStops);
-      nextLedger.stops.sort((a, b) => {
-        const atA = a && typeof a === 'object' ? Date.parse(String((a as Record<string, unknown>).at ?? '')) : NaN;
-        const atB = b && typeof b === 'object' ? Date.parse(String((b as Record<string, unknown>).at ?? '')) : NaN;
-        if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA - atB;
-        return 0;
-      });
-    }
-  }
+  const rounds = guardLedgerCollection(
+    existing?.rounds,
+    nextLedger.rounds,
+    (rec) => (typeof rec.id === 'string' && rec.id.length > 0 ? rec.id : null),
+    prov,
+    'started_at',
+  );
+  if (rounds !== undefined) nextLedger.rounds = rounds;
 
-  const existingRoundsById = new Map<string, Record<string, unknown>>();
-  const preservedStableRounds: Array<{ id: string; entry: Record<string, unknown> }> = [];
-  if (existing && Array.isArray(existing.rounds)) {
-    for (const r of existing.rounds) {
-      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
-      const rec = r as Record<string, unknown>;
-      if (typeof rec.id !== 'string') continue;
-      existingRoundsById.set(rec.id, rec);
-      if (!isLabOriginatedRecord(rec)) {
-        preservedStableRounds.push({ id: rec.id, entry: structuredClone(rec) });
-      }
-    }
-  }
-
-  if (nextLedger.rounds === undefined && preservedStableRounds.length > 0) {
-    nextLedger.rounds = [];
-  }
-  if (Array.isArray(nextLedger.rounds)) {
-    const stableRoundById = new Map(preservedStableRounds.map(x => [x.id, x.entry]));
-    const nextRoundIds = new Set<string>();
-    for (let i = 0; i < nextLedger.rounds.length; i += 1) {
-      const round = nextLedger.rounds[i];
-      if (!round || typeof round !== 'object' || Array.isArray(round)) continue;
-      const rec = round as Record<string, unknown>;
-      if (typeof rec.id === 'string') {
-        nextRoundIds.add(rec.id);
-        const stableOriginal = stableRoundById.get(rec.id);
-        if (stableOriginal) {
-          // Dispatched stable rounds stay status='in_progress' on disk, so restore EVERY
-          // existing stable round verbatim regardless of status.
-          nextLedger.rounds[i] = structuredClone(stableOriginal);
-          continue;
-        }
-      }
-      // Every non-stable round (new, updated, or malformed-id) is unconditionally stamped lab.
-      stripAndStamp(rec, prov);
-    }
-    const missingRounds: Array<Record<string, unknown>> = [];
-    for (const { id, entry } of preservedStableRounds) {
-      if (!nextRoundIds.has(id)) {
-        missingRounds.push(structuredClone(entry));
-        nextRoundIds.add(id);
-      }
-    }
-    if (missingRounds.length > 0) {
-      nextLedger.rounds.unshift(...missingRounds);
-      nextLedger.rounds.sort((a, b) => {
-        const atA = a && typeof a === 'object' ? Date.parse(String((a as Record<string, unknown>).started_at ?? '')) : NaN;
-        const atB = b && typeof b === 'object' ? Date.parse(String((b as Record<string, unknown>).started_at ?? '')) : NaN;
-        if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA - atB;
-        return 0;
-      });
-    }
-  }
-
-  // Preserve existing stable voice_slots verbatim and stamp any lab voice_slots.
-  const voiceSlotKey = (v: Record<string, unknown>) => `${String(v.head ?? '')}|${String(v.tree ?? '')}|${String(v.out ?? '')}|${String(v.started_at ?? '')}`;
-  const preservedStableVoices: Array<{ key: string; entry: Record<string, unknown> }> = [];
-  if (existing && Array.isArray(existing.voice_slots)) {
-    for (const v of existing.voice_slots) {
-      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
-      const rec = v as Record<string, unknown>;
-      if (!isLabOriginatedRecord(rec)) preservedStableVoices.push({ key: voiceSlotKey(rec), entry: structuredClone(rec) });
-    }
-  }
-  if (nextLedger.voice_slots === undefined && preservedStableVoices.length > 0) {
-    nextLedger.voice_slots = [];
-  }
-  if (Array.isArray(nextLedger.voice_slots)) {
-    const stableVoiceByKey = new Map(preservedStableVoices.map(x => [x.key, x.entry]));
-    const nextVoiceKeys = new Set<string>();
-    for (let i = 0; i < nextLedger.voice_slots.length; i += 1) {
-      const slot = nextLedger.voice_slots[i];
-      if (!slot || typeof slot !== 'object' || Array.isArray(slot)) continue;
-      const key = voiceSlotKey(slot as Record<string, unknown>);
-      nextVoiceKeys.add(key);
-      const stableOriginal = stableVoiceByKey.get(key);
-      if (stableOriginal) {
-        nextLedger.voice_slots[i] = structuredClone(stableOriginal);
-      } else {
-        stripAndStamp(slot as Record<string, unknown>, prov);
-      }
-    }
-    const missingVoices: unknown[] = [];
-    for (const { key, entry } of preservedStableVoices) {
-      if (!nextVoiceKeys.has(key)) {
-        missingVoices.push(structuredClone(entry));
-        nextVoiceKeys.add(key);
-      }
-    }
-    if (missingVoices.length > 0) nextLedger.voice_slots.unshift(...missingVoices);
-  }
+  const voiceSlotKey = (v: Record<string, unknown>) =>
+    `${String(v.head ?? '')}|${String(v.tree ?? '')}|${String(v.out ?? '')}|${String(v.started_at ?? '')}|${String(v.pass_id ?? '')}`;
+  const voices = guardLedgerCollection(
+    existing?.voice_slots,
+    nextLedger.voice_slots,
+    voiceSlotKey,
+    prov,
+  );
+  if (voices !== undefined) nextLedger.voice_slots = voices;
 
   return nextLedger;
 }

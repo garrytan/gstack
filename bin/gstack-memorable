@@ -90,6 +90,41 @@ USAGE
 
 _err() { printf 'gstack-memorable: %s\n' "$*" >&2; }
 
+_mem_canon_file() {
+  local f="$1" dir base hops=0 link
+  while [ -L "$f" ] && [ "$hops" -lt 40 ]; do
+    link="$(readlink "$f" 2>/dev/null || true)"
+    [ -n "$link" ] || break
+    case "$link" in
+      /*) f="$link" ;;
+      *)  f="$(dirname "$f")/$link" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  dir="$(dirname "$f")"
+  base="$(basename "$f")"
+  if [ -d "$dir" ]; then
+    dir="$(cd "$dir" 2>/dev/null && pwd -P || printf '%s' "$dir")"
+  fi
+  printf '%s/%s\n' "${dir%/}" "$base"
+}
+
+_guard_isolated_install_settings() {
+  [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] || return 0
+  case "/$SETTINGS_FILE/" in
+    */../*)
+      _err "refusing to modify settings file containing '..' segments while GSTACK_CLAUDE_INSTALL_ROOT is set: $SETTINGS_FILE"
+      return 1 ;;
+  esac
+  local eff_canon home_canon
+  eff_canon="$(_mem_canon_file "$SETTINGS_FILE")"
+  home_canon="$(_mem_canon_file "$HOME/.claude/settings.json")"
+  if [ "$eff_canon" = "$home_canon" ]; then
+    _err "refusing to modify default $HOME/.claude/settings.json while GSTACK_CLAUDE_INSTALL_ROOT is set ($GSTACK_CLAUDE_INSTALL_ROOT). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE to an isolated settings file."
+    return 1
+  fi
+}
+
 # ─── lock: one lifecycle transition at a time ────────────────────────────
 LOCK_DIR="$STATE_DIR/locks/memorable-bridge.lock"
 LOCK_STALE_S=30     # a holder older than this is a crashed writer
@@ -230,6 +265,7 @@ compat_check() {
 # ─── enable ──────────────────────────────────────────────────────────────
 enable_bridge() {
   local vendor prior_gate ensure_out ensure_rc verb
+  _guard_isolated_install_settings || return 1
   _lock_acquire || return $?
   [ -x "$SETTINGS_HOOK" ] || { _err "missing hook manager: $SETTINGS_HOOK"; return 1; }
   [ -x "$GSTACK_CONFIG" ] || { _err "missing $GSTACK_CONFIG"; return 1; }
@@ -304,6 +340,7 @@ DONE
 # ─── disable ─────────────────────────────────────────────────────────────
 disable_bridge() {
   local gate_rc=0 remove_rc=0 remove_out="" gate_after
+  _guard_isolated_install_settings || return 1
   _lock_acquire || return $?
   # Gate first: the hook reads it on every prompt, so consent is revoked
   # immediately even if the registration removal below fails. A missing

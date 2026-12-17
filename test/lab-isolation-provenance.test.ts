@@ -43,11 +43,16 @@ import { appendRows, buildRow, locate, readRecord, syncRecord } from '../lib/app
 import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
 import { isSupersededCapRefusal, readShipReviewRows, writeLedgerFileJson } from '../lib/branch-review-starts';
 import {
+  branchPreflightLines,
   branchRoundsPath,
   evaluateDispatchGate,
+  formatCapEscalation,
+  hydrateExternalPrHistory,
   readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
+  recordBranchReceiptRounds,
   recordBranchStop,
+  retireCancelledZeroReaderRound,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { clearByTrailer } from '../lib/review-trailer-clearing';
@@ -55,7 +60,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { evaluateReviewRun } from '../lib/review-eligibility';
 import { ledgerWords } from '../lib/autoplan-gate-items';
 import { hasAuthoritativePriorStopLock } from '../lib/review-convergence-bridge';
-import { readRuledNotes, ruledNoteRow } from '../lib/ruled-notes';
+import { readRuledNotes, ruledNoteRow, shiftedRulings } from '../lib/ruled-notes';
 import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGateDispositions, recordGateDisposition } from '../lib/gate-dispositions';
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
@@ -1519,4 +1524,357 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(histJson.rounds).toBe(0);
     expect(histJson.full).toBe(0);
   });
+
+  test('Pass 4 regressions: CR-free review-log, malformed provenance, queue-based ledger guard, and namespaced lab receipt/stop IDs', () => {
+    // 1. bin/gstack-review-log contains zero raw 0x0D CR bytes and rejects CR in --skip-record env vars.
+    const reviewLogBytes = fs.readFileSync(path.resolve(__dirname, '..', 'bin', 'gstack-review-log'));
+    expect([...reviewLogBytes].includes(0x0d)).toBe(false);
+
+    const repo = makeTmp('gstack-p4-repo-');
+    const sr = makeTmp('gstack-p4-sr-');
+    const branch = 'feat/p4-reg';
+    git(repo, ['init', '-b', branch]);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p4.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const treeSha = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+
+    const crRes = spawnSync(
+      'bash',
+      [path.resolve(__dirname, '..', 'bin', 'gstack-review-log'), '--skip-record', '--skill', 'review', '--reason', 'timeout'],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          GSTACK_STATE_ROOT: sr,
+          GSTACK_LAB_ACTIVE: 'exp-1\r{"injected":true}',
+          GSTACK_TOOL_SHA: LAB_SHA + '\rbad',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
+    expect(crRes.status, crRes.stderr).toBe(0);
+    const loc = branchRoundsPath(repo, { GSTACK_STATE_ROOT: sr, HOME: sr }, branch);
+    const crRow = JSON.parse(fs.readFileSync(loc.reviewLog, 'utf8').trim().split('\n')[0]!);
+    expect(crRow.tool_channel).toBe('lab');
+    expect(crRow.lab_name).toBe('invalid');
+    expect(crRow.tool_sha).toBeUndefined();
+
+    // 2. Malformed non-null/non-object tool_provenance fails closed as channel='lab'.
+    expect(parseRecordProvenance({ tool_provenance: 'lab' })).toEqual({ channel: 'lab', lab_name: 'invalid' });
+    expect(parseRecordProvenance({ tool_provenance: ['lab'] })).toEqual({ channel: 'lab', lab_name: 'invalid' });
+    expect(parseRecordProvenance({ tool_provenance: 42 })).toEqual({ channel: 'lab', lab_name: 'invalid' });
+    expect(isLabOriginatedRecord({ tool_provenance: 'spoof' })).toBe(true);
+
+    // 3. guardBranchLedgerWrite uses per-key consumable queues: never clones a stable entry,
+    // preserves duplicate stable entries, and never overwrites a lab entry sharing a stable ID.
+    const ledgerFile = path.join(sr, 'queue-ledger.json');
+    const baseRound = { id: 'receipt:run1:' + head.slice(0, 12) + ':1', round_kind: 'full', source: 'receipt', head, tree: treeSha, started_at: '2026-12-17T01:00:00Z', completed_at: '2026-12-17T01:00:00Z', status: 'clean', blocking_open: [], evidence_paths: [] };
+    const dupStop1 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'PR_ROUND_CAP', source: 'stop', run: 'r1', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::1'], evidence_paths: [] };
+    const dupStop2 = { at: '2026-12-17T01:00:00Z', head, tree: treeSha, reason: 'PR_ROUND_CAP', source: 'cap-refusal', run: 'r2', rounds: 2, cap: 2, unresolved_blockers: ['a.ts::2'], evidence_paths: [] };
+    fs.writeFileSync(ledgerFile, JSON.stringify({ v: 1, branch, slug: 'example-p4', updated_at: '2026-12-17T01:00:00Z', rounds: [baseRound], stops: [dupStop1, dupStop2] }), 'utf8');
+
+    const labEnv = { GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-1', GSTACK_LAB_HEAD: LAB_SHA };
+    const guarded = guardBranchLedgerWrite(
+      ledgerFile,
+      {
+        v: 1,
+        rounds: [
+          { ...baseRound, tool_channel: 'lab', lab_name: 'exp-1', status: 'issues_found' },
+          { ...baseRound },
+          { ...baseRound },
+        ],
+        stops: [dupStop1],
+      },
+      labEnv,
+    );
+    const stableRounds = (guarded.rounds as Array<Record<string, unknown>>).filter(r => !isLabOriginatedRecord(r));
+    const labRounds = (guarded.rounds as Array<Record<string, unknown>>).filter(r => isLabOriginatedRecord(r));
+    expect(stableRounds.length).toBe(1);
+    expect(labRounds.length).toBe(2);
+    expect((guarded.stops as Array<Record<string, unknown>>).length).toBe(2);
+    expect((guarded.stops as Array<Record<string, unknown>>).some(s => s.run === 'r2')).toBe(true);
+
+    // 4. recordBranchReceiptRounds & recordBranchStop namespace lab IDs so stable round count stays 1.
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    writeLedgerFileJson(loc.file, { v: 1, branch, slug: loc.slug, updated_at: '2026-12-17T01:00:00Z', rounds: [baseRound], stops: [] }, { GSTACK_STATE_ROOT: sr, HOME: sr });
+    expect(recordBranchReceiptRounds(repo, labEnv, { run: 'run1', head, tree: treeSha, passes: 2 }).ok).toBe(true);
+    expect(recordBranchStop(repo, labEnv, { run: 'run1', head, tree: treeSha, passes: 2, unresolvedBlockers: ['a.ts::lab-stop'] }).ok).toBe(true);
+    const afterStable = readBranchRoundSummary(repo, { GSTACK_STATE_ROOT: sr, HOME: sr }, { branch })!;
+    expect(afterStable.rounds).toBe(1);
+    const rawDisk = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    expect(rawDisk.rounds.some((r: { id: string }) => r.id.startsWith('lab:receipt:'))).toBe(true);
+  });
+
+  test('Pass 4 regressions: lab retireCancelledZeroReaderRound, hydrateExternalPrHistory, metadata filtering, and shiftedRulings/bareAlone', () => {
+    const repo = makeTmp('gstack-p4-iso-');
+    const sr = makeTmp('gstack-p4-iso-sr-');
+    const branch = 'feat/p4-iso';
+    git(repo, ['init', '-b', branch]);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p4iso.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const x = 1;\nexport const y = 2;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head1 = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const tree1 = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+    const stableEnv = { GSTACK_STATE_ROOT: sr, HOME: sr };
+    const labEnv = { GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-2', GSTACK_LAB_HEAD: LAB_SHA };
+    const loc = branchRoundsPath(repo, stableEnv, branch);
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+
+    // 1. Lab retireCancelledZeroReaderRound must NOT retire a stable zero-reader round's pass-manifest.json.
+    const stableOut = path.join(sr, 'stable-pass');
+    const stableLedger = path.join(stableOut, 'review-ledger.jsonl');
+    fs.mkdirSync(stableOut, { recursive: true });
+    const mfPath = path.join(stableOut, 'pass-manifest.json');
+    fs.writeFileSync(mfPath, JSON.stringify({ pass: 'p1', head: head1, tree: tree1, readers: [{ name: 'specialist-batched', status: 'cancelled' }] }), 'utf8');
+    fs.writeFileSync(stableLedger, '', 'utf8');
+    writeLedgerFileJson(
+      loc.file,
+      {
+        v: 1,
+        branch,
+        slug: loc.slug,
+        updated_at: '2026-12-17T01:00:00Z',
+        rounds: [
+          {
+            id: 'dispatch:stable-zero',
+            round_kind: 'full',
+            source: 'dispatch',
+            pass_id: 'p1',
+            out: stableOut,
+            ledger: stableLedger,
+            merged: path.join(stableOut, 'merged.jsonl'),
+            head: head1,
+            tree: tree1,
+            started_at: '2026-12-17T01:00:00Z',
+            status: 'in_progress',
+            blocking_open: [],
+            evidence_paths: [mfPath, stableLedger],
+          },
+        ],
+        stops: [],
+      },
+      stableEnv,
+    );
+    const labRetire = retireCancelledZeroReaderRound(repo, labEnv, stableLedger, { branch });
+    expect(labRetire).toEqual({ ok: true, retired: 0 });
+    expect(JSON.parse(fs.readFileSync(mfPath, 'utf8')).retired_zero_readers).toBeUndefined();
+
+    // 2. Lab-only round metadata must not leak into stable summary/evidence/preflight/escalation.
+    writeLedgerFileJson(
+      loc.file,
+      {
+        v: 1,
+        branch,
+        slug: loc.slug,
+        updated_at: '2026-12-17T02:00:00Z',
+        rounds: [
+          {
+            id: 'lab:dispatch:only',
+            round_kind: 'full',
+            source: 'dispatch',
+            run: 'lab-run-9',
+            pass_id: 'p1',
+            head: head1,
+            tree: tree1,
+            started_at: '2026-12-17T02:00:00Z',
+            completed_at: '2026-12-17T02:01:00Z',
+            status: 'clean',
+            blocking_open: [],
+            evidence_paths: [],
+            tool_channel: 'lab',
+            lab_name: 'exp-2',
+          },
+        ],
+        stops: [],
+      },
+      stableEnv,
+    );
+    const stableSummary = readBranchRoundSummary(repo, stableEnv, { branch })!;
+    expect(stableSummary.runs).toBe(0);
+    expect(stableSummary.evidence.reviewed_head).toBeNull();
+    expect(stableSummary.evidence.reviewed_tree).toBeNull();
+    expect(branchPreflightLines(stableSummary, stableEnv)).toEqual([]);
+    expect(formatCapEscalation(stableSummary, undefined, stableEnv).join('\n')).toContain('PRIOR_ROUNDS: none');
+    // When 1 stable round + 1 lab round on a second head coexist, preflight reports heads=1 and runs=1.
+    const otherHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    writeLedgerFileJson(
+      loc.file,
+      {
+        v: 1,
+        branch,
+        slug: loc.slug,
+        updated_at: '2026-12-17T02:05:00Z',
+        rounds: [
+          {
+            id: 'dispatch:stable-1',
+            round_kind: 'full',
+            source: 'dispatch',
+            run: 'stable-run-1',
+            pass_id: 'p1',
+            head: head1,
+            tree: tree1,
+            started_at: '2026-12-17T01:50:00Z',
+            completed_at: '2026-12-17T01:55:00Z',
+            status: 'clean',
+            blocking_open: [],
+            evidence_paths: [],
+          },
+          {
+            id: 'lab:dispatch:other',
+            round_kind: 'full',
+            source: 'dispatch',
+            run: 'lab-run-9',
+            pass_id: 'p2',
+            head: otherHead,
+            tree: tree1,
+            started_at: '2026-12-17T02:00:00Z',
+            completed_at: '2026-12-17T02:01:00Z',
+            status: 'clean',
+            blocking_open: [],
+            evidence_paths: [],
+            tool_channel: 'lab',
+            lab_name: 'exp-2',
+          },
+        ],
+        stops: [],
+      },
+      stableEnv,
+    );
+    const mixedSummary = readBranchRoundSummary(repo, stableEnv, { branch })!;
+    expect(mixedSummary.runs).toBe(1);
+    expect(mixedSummary.evidence.matching_round).toBe(1);
+    expect(branchPreflightLines(mixedSummary, stableEnv).join('\n')).toContain('heads=1');
+
+    // 3. hydrateExternalPrHistory in lab mode preserves external PR priors & stop lock in summary
+    //    starting from an empty ledger without mutating stable external_prior_* on disk.
+    writeLedgerFileJson(
+      loc.file,
+      { v: 1, branch, slug: loc.slug, updated_at: '2026-12-17T02:10:00Z', rounds: [], stops: [] },
+      stableEnv,
+    );
+    const fakeBin = makeTmp('gstack-fake-gh-');
+    const fakeGh = path.join(fakeBin, 'gh');
+    const receiptBody = [
+      'PR description',
+      '<!-- gstack:agent-notes -->',
+      '```gstack-receipt-runs',
+      JSON.stringify({ head: head1, tree: tree1, version: '1.0.0.0', gstack_version: '1.0.0.0', run: 'ext-run-1', review_loop: { passes: 2, blocking_found: 1 }, mark: 'stop', reason: 'CONVERGENCE_CHURN' }),
+      '```',
+    ].join('\n');
+    const fakePayload = path.join(fakeBin, 'prs.json');
+    fs.writeFileSync(fakePayload, JSON.stringify([{ number: 999, state: 'OPEN', body: receiptBody }]) + '\n', 'utf8');
+    fs.writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash\ncat '${fakePayload}'\n`,
+      { mode: 0o755 },
+    );
+    const labHydrateEnv = {
+      ...labEnv,
+      PATH: fakeBin + path.delimiter + (process.env.PATH ?? ''),
+    };
+    const hydrated = hydrateExternalPrHistory(repo, 'main', labHydrateEnv, { branch });
+    expect(hydrated.summary).not.toBeNull();
+    expect(hydrated.summary!.rounds).toBe(2);
+    expect(hydrated.summary!.external_prior_stop_locked).toBe(true);
+    const diskAfterHydrate = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+    expect(diskAfterHydrate.external_prior_rounds).toBeUndefined();
+    expect(diskAfterHydrate.external_prior_stop_locked).toBeUndefined();
+
+    // 4. shiftedRulings ignores lab-originated rows when finding raisedAt on stable.
+    const labReviewRow = {
+      skill: 'review',
+      via: 'ship',
+      commit_full: head1,
+      tool_channel: 'lab',
+      lab_name: 'exp-2',
+      findings: [{ id: 'app.ts:2:bug', fingerprint: 'app.ts:2:bug', action: 'open' }],
+    };
+    const shifted = shiftedRulings(
+      repo,
+      [{ id: 'app.ts:2:bug', fingerprint: 'app.ts:2:bug' }],
+      [labReviewRow],
+      [{ finding: 'app.ts:1:bug', head: head1, by: 'Owner', reason: 'ok', at: '2026-12-17T00:00:00Z', approval: 'r-1' }],
+      () => true,
+    );
+    expect(shifted).toEqual([]);
+  });
+
+  test('Pass 4 regressions: setup --lab-mode refuses --local/--refresh-registered/CLAUDE_CONFIG_DIR traversal/GSTACK_SETTINGS_FILE bypass, and gstack-memorable guards default settings.json', () => {
+    const f = makeFixture();
+    const src = makeSource(f, path.join(f.dir, 'lab-p4-src'));
+    const home = f.home;
+    const labSr = path.join(f.dir, 'lab-state');
+    const labSkills = path.join(f.dir, 'lab-claude', 'skills');
+    const homeSettings = path.join(home, '.claude', 'settings.json');
+    fs.mkdirSync(path.dirname(homeSettings), { recursive: true });
+    fs.writeFileSync(homeSettings, JSON.stringify({ hooks: {} }, null, 2) + '\n', 'utf8');
+    const beforeSettings = fs.readFileSync(homeSettings, 'utf8');
+
+    const runSetup = (args: string[], extraEnv: Record<string, string>) =>
+      spawnSync('bash', [path.join(src, 'setup'), ...args], {
+        cwd: src,
+        env: { ...process.env, HOME: home, GSTACK_STATE_ROOT: labSr, ...extraEnv },
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+
+    // 1. --lab-mode refuses --local and --refresh-registered
+    const localRes = runSetup(['--lab-mode', '--local', '--claude-install-root', labSkills, '--quiet'], {});
+    expect(localRes.status).not.toBe(0);
+    expect(localRes.stderr).toContain('--local');
+
+    const refreshRes = runSetup(['--lab-mode', '--refresh-registered', '--claude-install-root', labSkills, '--quiet'], {});
+    expect(refreshRes.status).not.toBe(0);
+    expect(refreshRes.stderr).toContain('--refresh-registered');
+
+    // 2. --lab-mode rejects '..' traversal in CLAUDE_CONFIG_DIR and GSTACK_SETTINGS_FILE
+    const travRes = runSetup(['--lab-mode', '--host', 'claude', '--claude-install-root', labSkills, '--quiet'], {
+      CLAUDE_CONFIG_DIR: `${labSr}/nonexistent/../../.claude`,
+    });
+    expect(travRes.status).not.toBe(0);
+    expect(travRes.stderr).toContain('CLAUDE_CONFIG_DIR');
+
+    const sfTravRes = runSetup(['--lab-mode', '--host', 'claude', '--claude-install-root', labSkills, '--quiet'], {
+      GSTACK_SETTINGS_FILE: `${labSr}/../settings.json`,
+    });
+    expect(sfTravRes.status).not.toBe(0);
+    expect(sfTravRes.stderr).toContain('GSTACK_SETTINGS_FILE');
+
+    // 3. Inherited GSTACK_SETTINGS_FILE pointing at $HOME/.claude/settings.json alongside isolated CLAUDE_CONFIG_DIR
+    //    must never mutate $HOME/.claude/settings.json.
+    const isoClaudeCfg = path.join(f.dir, 'lab-claude');
+    fs.mkdirSync(isoClaudeCfg, { recursive: true });
+    runSetup(['--lab-mode', '--host', 'claude', '--claude-install-root', labSkills, '--no-browser', '--quiet'], {
+      CLAUDE_CONFIG_DIR: isoClaudeCfg,
+      GSTACK_SETTINGS_FILE: homeSettings,
+    });
+    expect(fs.readFileSync(homeSettings, 'utf8')).toBe(beforeSettings);
+
+    // 4. bin/gstack-memorable refuses to modify $HOME/.claude/settings.json when GSTACK_CLAUDE_INSTALL_ROOT is set.
+    const memRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-memorable'), 'enable'], {
+      cwd: src,
+      env: {
+        ...process.env,
+        HOME: home,
+        GSTACK_STATE_ROOT: labSr,
+        GSTACK_CLAUDE_INSTALL_ROOT: labSkills,
+        CLAUDE_CONFIG_DIR: '',
+        GSTACK_SETTINGS_FILE: '',
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(memRes.status).toBe(1);
+    expect(memRes.stderr).toContain('GSTACK_CLAUDE_INSTALL_ROOT');
+    expect(fs.readFileSync(homeSettings, 'utf8')).toBe(beforeSettings);
+  }, 90_000);
 });
