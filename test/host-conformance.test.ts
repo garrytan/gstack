@@ -183,8 +183,20 @@ describe.skipIf(process.platform === 'win32')('host conformance kit', () => {
           for (const s of CODEX_SKILL_REFS) {
             const ref = join(runtimeRoot, s, 'SKILL.md');
             const top = join(dest, `gstack-${s.replace(/^gstack-/, '')}`, 'SKILL.md');
-            if (existsSync(ref) && existsSync(top)) expect(realpathSync(ref)).toBe(realpathSync(top));
-            else if (existsSync(ref)) expect(lstatSync(ref).isSymbolicLink()).toBe(true);
+            if (existsSync(ref) && existsSync(top)) {
+              expect(lstatSync(ref).isSymbolicLink()).toBe(true);
+              const topText = readFileSync(top, 'utf8');
+              if (topText.includes('`../gstack/references/preamble.md`')) {
+                expect(readFileSync(ref, 'utf8')).toBe(
+                  topText.replaceAll('`../gstack/references/preamble.md`', '`../references/preamble.md`'),
+                );
+                expect(existsSync(join(runtimeRoot, 'references', 'preamble.md'))).toBe(true);
+              } else {
+                expect(realpathSync(ref)).toBe(realpathSync(top));
+              }
+            } else if (existsSync(ref)) {
+              expect(lstatSync(ref).isSymbolicLink()).toBe(true);
+            }
           }
           const listed = listedNames(codexListedSkillMds(dest));
           expect(listed.filter((n, i) => listed.indexOf(n) !== i), 'skills Codex lists twice').toEqual([]);
