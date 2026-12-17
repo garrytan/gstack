@@ -12,7 +12,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseChangelog } from '../../lib/changelog-check';
+import { parseChangelog, type ChangelogSection } from '../../lib/changelog-check';
 import { restamp, versionAtRef, versionFiles } from '../../lib/restamp';
 import { matchesAny, type ShipPolicy } from '../../lib/ship-policy';
 import { git, type QueueFailure } from './ship-queue-gate';
@@ -37,6 +37,47 @@ export function isReleasePath(root: string, policy: ShipPolicy, versionRel: stri
     || matchesAny(policy.release_outputs, rel) || matchesAny(policy.stamp_paths, rel) || matchesAny(policy.stamp_files, rel);
 }
 
+type ReleasedSection = { version: string; text: string };
+
+function releasedSections(text: string): ReleasedSection[] {
+  return parseChangelog(text).sections
+    .filter((s): s is ChangelogSection & { version: string } => Boolean(s.version))
+    .map(s => ({ version: s.version, text: s.lines.join('\n').trimEnd() }));
+}
+
+function groupByVersion(sections: readonly ReleasedSection[]): Map<string, string[]> {
+  const byVersion = new Map<string, string[]>();
+  for (const s of sections) {
+    const copies = byVersion.get(s.version);
+    if (copies) copies.push(s.text);
+    else byVersion.set(s.version, [s.text]);
+  }
+  return byVersion;
+}
+
+function earlierChangelogMismatch(beforeText: string, afterText: string, cl: string): string | null {
+  const prev = releasedSections(beforeText);
+  if (!prev.length) return null;
+  const next = releasedSections(afterText);
+  const added = next.length - prev.length;
+  if (added >= 0 && prev.every((s, i) => next[added + i]!.version === s.version && next[added + i]!.text === s.text)) {
+    return null;
+  }
+  const beforeByVersion = groupByVersion(prev);
+  const afterByVersion = groupByVersion(next);
+  const lost: string[] = [];
+  for (const [version, expected] of beforeByVersion) {
+    const actual = afterByVersion.get(version) ?? [];
+    const tail = actual.length >= expected.length ? actual.slice(actual.length - expected.length) : null;
+    if (!tail || expected.some((text, i) => tail[i] !== text)) lost.push(version);
+  }
+  if (lost.length) {
+    return `the stamp rewrote or dropped the earlier release entr${lost.length > 1 ? 'ies' : 'y'} ${lost.map(v => `[${v}]`).join(', ')} in ${cl}`;
+  }
+  const reordered = [...new Set(prev.filter((s, i) => next[added + i]!.version !== s.version || next[added + i]!.text !== s.text).map(s => s.version))];
+  return `the stamp reordered earlier release entr${reordered.length > 1 ? 'ies' : 'y'} ${reordered.map(v => `[${v}]`).join(', ')} in ${cl}`;
+}
+
 /**
  * S_i is merge(S_(i-1), pin_i) modulo stamps, keeps every release entry of S_(i-1) (merged's first parent)
  * byte for byte, and equals T_i outside release paths. Null when all hold, else why not.
@@ -51,9 +92,10 @@ export function stampMismatch(o: StampChainOptions, merged: string, stamped: str
     const before = read(`${merged}^1`);
     const after = read(stamped);
     if (before.ok && !after.ok) return `the stamp removed ${cl}`;
-    const kept = new Map(parseChangelog(after.out).sections.filter(s => s.version).map(s => [s.version!, s.lines.join('\n').trimEnd()]));
-    const lost = parseChangelog(before.ok ? before.out : '').sections.filter(s => s.version && kept.get(s.version) !== s.lines.join('\n').trimEnd());
-    if (lost.length) return `the stamp rewrote or dropped the earlier release entr${lost.length > 1 ? 'ies' : 'y'} ${lost.map(s => `[${s.version}]`).join(', ')} in ${cl}`;
+    if (before.ok) {
+      const clErr = earlierChangelogMismatch(before.out, after.out, cl);
+      if (clErr) return clErr;
+    }
   }
   const at = versionAtRef(o.repoRoot, stamped);
   const versionRel = 'rel' in at ? at.rel : 'VERSION';
