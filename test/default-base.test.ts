@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { discoverOpenPrHistory } from '../lib/branch-review-starts';
 import { baseContainsHead, defaultBaseBranch } from '../lib/default-base';
 import { buildContext } from '../lib/pregate/context';
 import { runScriptSync } from '../lib/script-invocation';
@@ -326,6 +327,7 @@ describe('a remote HEAD naming the branch under another name is skipped; a real 
       expect(baseContainsHead(fx.alias, 'origin/pr-branch')).toContain('the real base is main');
       // Offline mode skips live remote HEAD lookup on trunk (where origin/HEAD equals checked-out trunk and no origin/main or origin/master exists).
       expect(defaultBaseBranch(fx.trunk)).toEqual({ branch: null, skipped: { remote: 'origin', branch: 'trunk' } });
+      expect(discoverOpenPrHistory(fx.control, 'main', { ...fx.env, GSTACK_OFFLINE: '1' })).toBeNull();
     });
   }, 60_000);
 });

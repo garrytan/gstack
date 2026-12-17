@@ -6,6 +6,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { baseContainsHead, defaultBaseBranch, noDefaultBaseLine } from './default-base';
 import { spawnSync } from './spawn-sync';
 import {
   TEMPLATE_TAG_ERE,
@@ -376,6 +377,151 @@ export function formatScopeOutput(result: ScopeResult): { stdout: string; exitCo
     return { stdout: lines.join('\n') + '\n', exitCode: 2 };
   }
   return { stdout: lines.join('\n') + '\n', exitCode: 0 };
+}
+
+const NOT_BRANCH_RE = /^[0-9a-f]{7,64}$|[~^]|@\{|^[A-Z_]*HEAD$|^refs\//;
+
+function gitOut(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 30_000): { ok: boolean; stdout: string } {
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, stdout: r.stdout ?? '' };
+}
+
+function gitBuf(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 60_000): Buffer | null {
+  const r = spawnSync('git', args, { cwd, env, timeout, maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0 || !r.stdout) return null;
+  return Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout);
+}
+
+function emptyFlagsOutput(errorCode: string, comment: string): { stdout: string; exitCode: number } {
+  return {
+    stdout: [
+      'SCOPE_FRONTEND=false',
+      'SCOPE_BACKEND=false',
+      'SCOPE_PROMPTS=false',
+      'SCOPE_TESTS=false',
+      'SCOPE_DOCS=false',
+      'SCOPE_CONFIG=false',
+      'SCOPE_MIGRATIONS=false',
+      'SCOPE_API=false',
+      'SCOPE_AUTH=false',
+      `SCOPE_ERROR=${errorCode}`,
+      `# ${comment}`,
+      '',
+    ].join('\n'),
+    exitCode: 2,
+  };
+}
+
+/**
+ * Native twin of bin/gstack-diff-scope: resolves base, checks reachability and
+ * BASE_CONTAINS_HEAD, collects NUL-delimited changed paths, classifies them and
+ * runs the GST-1718 template-UI arm in-process (zero bash / nested bun spawns).
+ */
+export function runDiffScope(
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): { stdout: string; exitCode: number } {
+  const cwd = opts.cwd ?? process.cwd();
+  const env = opts.env ?? process.env;
+  let base = args[0] ?? '';
+  let noDefault = '';
+  if (!base) {
+    const found = defaultBaseBranch(cwd, undefined, env);
+    if (found.branch) base = found.branch;
+    else if (found.skipped) noDefault = noDefaultBaseLine(found.skipped);
+    else base = 'main';
+  }
+  const hasHeadFlag = args[1] === '--head';
+  const headRef = hasHeadFlag ? (args[2] ?? '') : '';
+  const mergedHead = Boolean(headRef && args[3] === '--merged');
+
+  const commit = (ref: string) => {
+    const r = gitOut(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], env);
+    return r.ok ? r.stdout.trim() : '';
+  };
+  const sharesMergeBase = (a: string, b: string) => gitOut(cwd, ['merge-base', a, b], env).ok;
+  const remotes = gitOut(cwd, ['remote'], env).stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+
+  if (base) {
+    const qualified = base.startsWith('origin/') || remotes.some(r => base.startsWith(`${r}/`));
+    if (!NOT_BRANCH_RE.test(base) && !qualified) {
+      const originRef = `refs/remotes/origin/${base}`;
+      if (commit(originRef) && sharesMergeBase(originRef, headRef || 'HEAD')) {
+        base = originRef;
+      }
+    }
+  }
+
+  if (!base) return emptyFlagsOutput('no_base', noDefault);
+
+  const isBranchName = (ref: string) => !NOT_BRANCH_RE.test(ref);
+  const resolveBase = (ref: string, head: string): string => {
+    if (!isBranchName(ref)) return commit(ref);
+    const directRemote = commit(`refs/remotes/${ref}`);
+    if (directRemote) return directRemote;
+    const loc = commit(`refs/heads/${ref}`);
+    const order: string[] = [];
+    if (remotes.includes('origin')) order.push('origin');
+    if (loc) order.push(':local');
+    for (const r of remotes) if (r !== 'origin') order.push(r);
+    for (const entry of order) {
+      const sha = entry === ':local' ? loc : commit(`refs/remotes/${entry}/${ref}`);
+      if (sha && sharesMergeBase(sha, head)) return sha;
+    }
+    if (loc) return loc;
+    return commit(ref);
+  };
+
+  const baseSha = resolveBase(base, headRef || 'HEAD');
+  if (!baseSha) {
+    return emptyFlagsOutput('no_base', `base ref '${base}' is not resolvable — shallow checkout or missing fetch. Run: git fetch origin ${base}`);
+  }
+
+  if (!mergedHead && gitOut(cwd, ['merge-base', '--is-ancestor', headRef || 'HEAD', baseSha], env).ok) {
+    const why = baseContainsHead(cwd, base, headRef || 'HEAD', env);
+    if (why) return emptyFlagsOutput('base_contains_head', `${why} (BASE_CONTAINS_HEAD)`);
+  }
+
+  if (headRef || hasHeadFlag) {
+    if (!headRef || !commit(headRef)) {
+      return emptyFlagsOutput('no_head', `--head '${headRef}' is not a commit in this repository`);
+    }
+    if (!sharesMergeBase(baseSha, headRef)) {
+      return emptyFlagsOutput('no_merge_base', `'${base}' and '${headRef}' share no merge base`);
+    }
+  }
+
+  const acc = createScopeAccumulator();
+  const feedNul = (buf: Buffer | null) => {
+    if (!buf || buf.length === 0) return;
+    let start = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 0) {
+        if (i > start) acc.add(buf.subarray(start, i).toString('utf8'));
+        start = i + 1;
+      }
+    }
+    if (start < buf.length) acc.add(buf.subarray(start).toString('utf8'));
+  };
+
+  if (headRef) {
+    feedNul(gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...${headRef}`, '--name-only'], env));
+  } else {
+    const committed = gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...HEAD`, '--name-only'], env)
+      ?? gitBuf(cwd, ['diff', '--no-renames', '-z', baseSha, '--name-only'], env);
+    feedNul(committed);
+    feedNul(gitBuf(cwd, ['diff', '--no-renames', '-z', 'HEAD', '--name-only'], env));
+    feedNul(gitBuf(cwd, ['ls-files', '-z', '--others', '--exclude-standard'], env));
+  }
+
+  const res = acc.finish();
+  if (!res.flags.frontend && res.templateCandidates.length > 0 && baseSha) {
+    const root = gitOut(cwd, ['rev-parse', '--show-toplevel'], env).stdout.trim() || cwd;
+    if (detectTemplateFrontend(root, baseSha, headRef || undefined, res.templateCandidates)) {
+      res.flags.frontend = true;
+    }
+  }
+  return formatScopeOutput(res);
 }
 
 async function runCli(): Promise<number> {

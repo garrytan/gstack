@@ -21,6 +21,7 @@ import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './rev
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
+import { isOfflineEnv } from './default-base';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -998,6 +999,7 @@ export function discoverOpenPrHistory(
     localStops?: readonly LocalStopMatchLike[];
   } = {},
 ): DiscoveredHostedPrHistory | null {
+  if (isOfflineEnv(env)) return null;
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const origin = spawnSync('git', ['config', '--get', 'remote.origin.url'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const url = String(origin.stdout ?? '').trim();

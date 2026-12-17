@@ -113,9 +113,10 @@ export function outermostProjectRoot(startDir: string): string {
  * repo's remote (outermost wins). git spawns only at `.git`-bearing ancestors
  * — typically one. Exported for the parity tests.
  */
-function gitRawOriginUrl(dir: string): string {
+function gitRawOriginUrl(dir: string, env: NodeJS.ProcessEnv = process.env): string {
   const r = spawnSync("git", ["-C", dir, "config", "--get-all", "remote.origin.url"], {
     encoding: "utf-8",
+    env,
     timeout: 10_000,
   });
   if (r.status !== 0) return "";
@@ -126,14 +127,14 @@ function gitRawOriginUrl(dir: string): string {
   return "";
 }
 
-export function outermostRemoteRepo(startDir: string): { root: string; url: string } {
+export function outermostRemoteRepo(startDir: string, env: NodeJS.ProcessEnv = process.env): { root: string; url: string } {
   let dir = startDir;
   let root = "";
   let url = "";
   let depth = 0;
   while (dir && dir !== "/" && depth < 64) {
     if (existsSync(join(dir, ".git"))) {
-      const u = gitRawOriginUrl(dir);
+      const u = gitRawOriginUrl(dir, env);
       if (u) {
         root = dir;
         url = u;
@@ -202,16 +203,19 @@ export function slugCacheFile(stateRoot: string, cwd: string): string {
  * files without spawning git; "" outside git. A linked worktree's `.git` file
  * names its gitdir, whose `commondir` file points at the shared dir.
  */
-export function gitCommonDir(cwd: string): string {
+function gitDirs(cwd: string): { localDir: string; commonDir: string } {
   let dir = cwd;
   for (let depth = 0; dir && depth < 64; depth++) {
     const dotGit = join(dir, ".git");
     try {
       const st = statSync(dotGit);
-      if (st.isDirectory()) return realpathSync(dotGit);
+      if (st.isDirectory()) {
+        const phys = realpathSync(dotGit);
+        return { localDir: phys, commonDir: phys };
+      }
       if (st.isFile()) {
         const m = readFileSync(dotGit, "utf-8").match(/^gitdir: *(.+)$/m);
-        if (!m) return "";
+        if (!m) return { localDir: "", commonDir: "" };
         const gitdir = isAbsolute(m[1].trim()) ? m[1].trim() : resolve(dir, m[1].trim());
         let common = gitdir;
         try {
@@ -220,7 +224,7 @@ export function gitCommonDir(cwd: string): string {
         } catch {
           // no commondir file: a submodule or plain gitdir is its own common dir
         }
-        return realpathSync(common);
+        return { localDir: realpathSync(gitdir), commonDir: realpathSync(common) };
       }
     } catch {
       // no .git here (or unreadable) — keep walking
@@ -229,7 +233,11 @@ export function gitCommonDir(cwd: string): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return "";
+  return { localDir: "", commonDir: "" };
+}
+
+export function gitCommonDir(cwd: string): string {
+  return gitDirs(cwd).commonDir;
 }
 
 /**
@@ -1129,8 +1137,8 @@ function claimOrDisambiguateBucket(
  */
 export const PROJECT_MARKER_FILE = ".gstack-project";
 
-function homeForms(): string[] {
-  const home = process.env.HOME || process.env.USERPROFILE || "";
+function homeForms(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env.HOME || env.USERPROFILE || "";
   if (!home) return [];
   let phys = home;
   try {
@@ -1183,8 +1191,8 @@ export function markerIgnoredReason(dir: string, underHome: boolean, homes: stri
 }
 
 /** The innermost counted marker's folder (physical) on the cwd chain, plus every marker ignored on the way. */
-export function findProjectMarker(cwd: string): { root: string; ignored: string[] } {
-  const homes = homeForms();
+export function findProjectMarker(cwd: string, env: NodeJS.ProcessEnv = process.env): { root: string; ignored: string[] } {
+  const homes = homeForms(env);
   const underHome = homes.some((h) => isUnder(cwd, h));
   const ignored: string[] = [];
   let dir = cwd;
@@ -1226,12 +1234,12 @@ function markerCacheFile(stateRoot: string, root: string): string {
  * outside the marked folder follows its main checkout: on a miss the walk
  * repeats from there, as bin/gstack-slug does.
  */
-export function projectMarkerRoot(cwd: string): string {
-  let root = findProjectMarker(cwd).root;
+export function projectMarkerRoot(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+  let root = findProjectMarker(cwd, env).root;
   if (!root) {
     const common = gitCommonDir(cwd);
     const main = common && basename(common) === ".git" ? dirname(common) : "";
-    root = main && main !== cwd && !isUnder(cwd, main) ? findProjectMarker(main).root : "";
+    root = main && main !== cwd && !isUnder(cwd, main) ? findProjectMarker(main, env).root : "";
   }
   if (root && isFile(join(root, ".git"))) {
     const common = gitCommonDir(root);
@@ -1259,7 +1267,7 @@ function writeCacheEntry(file: string, content: string): void {
 }
 
 /** The marked folder's slug: its own canonical remote, else its basename; ownership-verified and v3-cached. */
-function markerSlug(stateRoot: string, cwd: string, root: string): string {
+function markerSlug(stateRoot: string, cwd: string, root: string, env: NodeJS.ProcessEnv = process.env): string {
   const v2File = markerCacheFile(stateRoot, root);
   const v3File = markerCacheV3File(stateRoot, root);
   const v3 = parseV3Entry(v3File);
@@ -1276,7 +1284,7 @@ function markerSlug(stateRoot: string, cwd: string, root: string): string {
   let url = "";
   let derivedRemote = "";
   if (existsSync(join(root, ".git"))) {
-    url = gitRawOriginUrl(root);
+    url = gitRawOriginUrl(root, env);
     const cand = url ? remoteSlug(url) : "";
     if (cand && cand !== "." && cand !== ".." && !cand.includes("/")) derivedRemote = cand;
   }
@@ -1423,9 +1431,10 @@ export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { s
 export function slugFromEnvironment(
   gstackHome?: string,
   cwd: string = process.cwd(),
-  opts: { scope?: "memory" | "repository" } = {},
+  opts: { scope?: "memory" | "repository"; env?: NodeJS.ProcessEnv } = {},
 ): string {
-  const home = gstackHome || resolveStateRoot();
+  const env = opts.env ?? process.env;
+  const home = gstackHome || resolveStateRoot(env);
   const pairs = slugCachePairs(home, cwd);
   const readOrder = slugCacheReadOrder(home, cwd);
   const writeV2Targets = [...new Set([readOrder[0], slugCacheFile(home, cwd)])];
@@ -1433,13 +1442,13 @@ export function slugFromEnvironment(
 
   // 0. explicit env override — per-invocation escape hatch, never persisted
   //    (caching it would rebind THIS cwd's slug for every later env-less run).
-  const envSlug = sanitizeSlug((process.env.GSTACK_PROJECT_SLUG || "").trim());
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || "").trim());
   if (envSlug && envSlug !== "." && envSlug !== "..") return envSlug;
 
   // 0m. project marker (#2649) — its own cache entry; the repo's entry below is never touched.
-  const markerRoot = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
+  const markerRoot = opts.scope === "repository" ? "" : projectMarkerRoot(cwd, env);
   if (markerRoot) {
-    const slug = markerSlug(home, cwd, markerRoot);
+    const slug = markerSlug(home, cwd, markerRoot, env);
     if (slug) return slug;
   }
 
@@ -1449,7 +1458,7 @@ export function slugFromEnvironment(
   // Lazy, memoized remote discovery (mirrors gstack-slug's _resolve_remote):
   // skipped entirely on warm v3 cache hits.
   let remote: { root: string; url: string } | null = null;
-  const resolveRemote = () => (remote ??= outermostRemoteRepo(cwd));
+  const resolveRemote = () => (remote ??= outermostRemoteRepo(cwd, env));
 
   const pwdBase = sanitizeSlug(basename(cwd));
   const rootBase = projectRoot ? sanitizeSlug(basename(projectRoot)) : "";
@@ -1457,7 +1466,7 @@ export function slugFromEnvironment(
     const oldBugShape = candidate === pwdBase && projectRoot !== "" && projectRoot !== cwd;
     if (oldBugShape) return true;
     if (projectRoot !== "" && candidate === rootBase && existsSync(join(projectRoot, ".git"))) {
-      const rootUrl = gitRawOriginUrl(projectRoot);
+      const rootUrl = gitRawOriginUrl(projectRoot, env);
       if (!rootUrl) {
         const r = resolveRemote();
         if (r.url !== "" && r.root !== projectRoot) return true;
@@ -1653,6 +1662,71 @@ export function resolveSlug(slugBinPath: string): string {
   if (m) return m[1].trim();
   if (NEEDS_NATIVE_SLUG_ON_WINDOWS) return slugFromEnvironment();
   return "unknown";
+}
+
+/**
+ * Sanitized git branch matching bin/gstack-slug --get BRANCH: reads .git/HEAD
+ * directly on unambiguous local branches and detached SHAs (zero git spawns),
+ * falling back to `git rev-parse --abbrev-ref HEAD`, then `/` -> `-` and
+ * sanitizeSlug (or "unknown").
+ */
+export function repoBranch(cwd: string = process.cwd(), env: NodeJS.ProcessEnv = process.env): string {
+  let raw = "";
+  let resolved = false;
+  if (!env.GIT_DIR && !env.GIT_WORK_TREE) {
+    const { localDir, commonDir } = gitDirs(cwd);
+    if (localDir) {
+      let headLine = "";
+      try {
+        headLine = readFileSync(join(localDir, "HEAD"), "utf-8").split(/\r?\n/, 1)[0] ?? "";
+      } catch {
+        headLine = "";
+      }
+      if (headLine && headLine !== "ref: refs/heads/.invalid") {
+        if (headLine.startsWith("ref: refs/heads/")) {
+          const bname = headLine.slice("ref: refs/heads/".length);
+          if (
+            commonDir &&
+            isFile(join(commonDir, "refs", "heads", bname)) &&
+            !existsSync(join(commonDir, "refs", "tags", bname)) &&
+            !existsSync(join(commonDir, "refs", "remotes", bname)) &&
+            !existsSync(join(commonDir, "refs", bname))
+          ) {
+            let packedAmbiguous = false;
+            const packedPath = join(commonDir, "packed-refs");
+            if (isFile(packedPath)) {
+              try {
+                const packed = readFileSync(packedPath, "utf-8");
+                packedAmbiguous =
+                  packed.includes(` refs/tags/${bname}`) ||
+                  packed.includes(` refs/remotes/${bname}`) ||
+                  packed.includes(` refs/${bname}`);
+              } catch {
+                packedAmbiguous = true;
+              }
+            }
+            if (!packedAmbiguous) {
+              raw = bname;
+              resolved = true;
+            }
+          }
+        } else if (/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(headLine)) {
+          raw = "HEAD";
+          resolved = true;
+        }
+      }
+    }
+  }
+  if (!resolved) {
+    const r = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+      cwd,
+      env,
+      encoding: "utf-8",
+      timeout: 10_000,
+    });
+    raw = r.status === 0 ? (r.stdout || "").trim() : "";
+  }
+  return sanitizeSlug(raw.replace(/\//g, "-")) || "unknown";
 }
 
 /** Current git branch, or undefined on detached HEAD / outside a repo. */

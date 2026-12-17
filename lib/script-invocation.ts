@@ -199,8 +199,23 @@ function readShebang(script: string): string {
 }
 
 const warned = new Set<string>();
+const defaultBashCache = new Map<string, Extract<BashResolution, { ok: true }>>();
 function windowsBash(o: InvocationOptions): { ok: true; bash: string } | { ok: false; error: string; tried: BashCandidate[] } {
-  const res = o.resolve ? o.resolve() : resolveWindowsBash(o);
+  let res: BashResolution;
+  const cacheable = !o.resolve && !o.exists && !o.gitExecPath && !o.which && !o.uname && !o.platform;
+  if (cacheable) {
+    const env = o.env ?? process.env;
+    const key = `${env.GSTACK_GIT_BASH ?? ''}\0${env.GSTACK_BASH ?? ''}\0${env.PATH ?? env.Path ?? ''}\0${env.LOCALAPPDATA ?? ''}\0${env.USERPROFILE ?? ''}`;
+    const hit = defaultBashCache.get(key);
+    if (hit && fs.existsSync(hit.bash)) {
+      res = hit;
+    } else {
+      res = resolveWindowsBash(o);
+      if (res.ok) defaultBashCache.set(key, res);
+    }
+  } else {
+    res = o.resolve ? o.resolve() : resolveWindowsBash(o);
+  }
   if (res.warning && !warned.has(res.warning)) { warned.add(res.warning); process.stderr.write(res.warning + '\n'); }
   return res.ok ? { ok: true, bash: res.bash } : { ok: false, error: res.message, tried: res.tried };
 }
