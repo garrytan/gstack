@@ -26,6 +26,7 @@ import {
   tripBreaker,
 } from '../lib/breaker';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
 
 setDefaultTimeout(30_000);
 
@@ -791,25 +792,38 @@ describe('two-round cap restoration switches and precedence', () => {
     });
     expect(clampedInit.status).toBe(EXIT_OK);
     expect(clampedInit.stdout).toContain('fix_round=0/2');
+
+    // Stricter --max-fix-rounds below 2 is preserved (never loosened to 2) under fixed2
+    const strictInit = runBin(BREAKER_BIN, ['init', '--run', 'cap-flag-1-kept', '--max-fix-rounds', '1'], {
+      ...CLEAN_CAP_ENV,
+      GSTACK_REVIEW_CAP_MODE: 'fixed2',
+    });
+    expect(strictInit.status).toBe(EXIT_OK);
+    expect(strictInit.stdout).toContain('fix_round=0/1');
+
+    // Documented per-branch convergence state path matches convergenceStatePath()
+    const policyDoc = fs.readFileSync(path.resolve(import.meta.dir, '..', 'docs', 'review-policy.md'), 'utf8');
+    expect(convergenceStatePath({ GSTACK_STATE_ROOT: '/state' }, 'slug', 'main')).toContain('/projects/slug/review-convergence/');
+    expect(policyDoc).toContain('<state root>/projects/<slug>/review-convergence/<branchKey>.json');
   });
 
   test('enforces exact switch precedence: rollback > disabled > pilot=0 > cap_mode env > config.yaml > default', () => {
     expect(runBin(CONFIG_BIN, ['set', 'review_cap_mode', 'convergence'], CLEAN_CAP_ENV).status).toBe(0);
 
-    // 1. ROLLBACK overrides DISABLED, PILOT=1, CAP_MODE=convergence, and config=convergence
+    // 1. ROLLBACK overrides DISABLED, PILOT=0, CAP_MODE=convergence, and config=convergence
     const p1 = {
       GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1',
       GSTACK_CONVERGENCE_DISABLED: '1',
-      GSTACK_REVIEW_CONVERGENCE_PILOT: '1',
+      GSTACK_REVIEW_CONVERGENCE_PILOT: '0',
       GSTACK_REVIEW_CAP_MODE: 'convergence',
     };
     expect(resolveReviewCapMode(capEnv(p1))).toMatchObject({ mode: 'fixed2', source: 'env:rollback', rollbackActive: true });
     expect(runBin(BREAKER_BIN, ['init', '--run', 'prec-1'], { ...CLEAN_CAP_ENV, ...p1 }).stdout).toContain('fix_round=0/2');
 
-    // 2. DISABLED overrides PILOT=1, CAP_MODE=convergence, and config=convergence
+    // 2. DISABLED overrides PILOT=0, CAP_MODE=convergence, and config=convergence
     const p2 = {
       GSTACK_CONVERGENCE_DISABLED: '1',
-      GSTACK_REVIEW_CONVERGENCE_PILOT: '1',
+      GSTACK_REVIEW_CONVERGENCE_PILOT: '0',
       GSTACK_REVIEW_CAP_MODE: 'convergence',
     };
     expect(resolveReviewCapMode(capEnv(p2))).toMatchObject({ mode: 'fixed2', source: 'env:disabled', rollbackActive: false });
