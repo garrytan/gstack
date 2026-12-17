@@ -796,7 +796,7 @@ describe('Bug B: multi-bullet FIXABLE / Blocks: no finding parsing and legacy se
     }
   });
 
-  test('negative control 3: omitting Blocks: no with Severity High, Critical, or Low under FIXABLE still fails closed as blocking', () => {
+  test('negative control 3: omitting Blocks: no with High, Critical, Blocks: yes, unrated FIXABLE, or lead FIXABLE: still fails closed as blocking while Classification: FIXABLE + Low stays Low', () => {
     const mk = (tail: string[]) => [
       '- **Classification:** FIXABLE',
       '- **Location:** `src/core.ts:50`',
@@ -807,7 +807,6 @@ describe('Bug B: multi-bullet FIXABLE / Blocks: no finding parsing and legacy se
     for (const [name, tail] of [
       ['FIXABLE + Severity: High (no Blocks)', ['- Severity: High']],
       ['FIXABLE + Severity: Critical (no Blocks)', ['- Severity: Critical']],
-      ['FIXABLE + Severity: Low (no Blocks)', ['- Severity: Low']],
       ['FIXABLE + Severity: Low + Blocks: yes', ['- Severity: Low', '- Blocks: yes']],
       ['FIXABLE + Severity: High + Blocks: yes', ['- Severity: High', '- Blocks: yes']],
       ['FIXABLE with no Severity or Blocks', []],
@@ -822,6 +821,22 @@ describe('Bug B: multi-bullet FIXABLE / Blocks: no finding parsing and legacy se
       fs.writeFileSync(outFile, body);
       collect(ledger, 'adversarial-native', body, merged, outFile);
       expect([name, ledgerBlockers(ledger).length]).toEqual([name, 1]);
+    }
+
+    // Classification: FIXABLE attribute paired with Severity: Low (without Blocks: yes) stays Low instead of phantom CRITICAL
+    for (const raises of [true, false]) {
+      expect(parseFindings('adversarial-native', mk(['- Severity: Low']), raises).map(f => f.label)).toEqual(['Low']);
+    }
+    const lowDir = mkPassDir('p1-voices');
+    const lowOut = path.join(lowDir.dir, 'out/nat-low.txt');
+    fs.writeFileSync(lowOut, mk(['- Severity: Low']));
+    collect(lowDir.ledger, 'adversarial-native', mk(['- Severity: Low']), lowDir.merged, lowOut);
+    expect(ledgerBlockers(lowDir.ledger)).toEqual([]);
+
+    // Lead FIXABLE: + Severity: Low (no Blocks: no) still fails closed as CRITICAL
+    const leadLow = 'FIXABLE: race drops pending write in src/core.ts:50\nSeverity: Low';
+    for (const raises of [true, false]) {
+      expect(parseFindings('adversarial-native', leadLow, raises).map(f => f.label)).toEqual(['CRITICAL']);
     }
 
     // FIXABLE + Blocks: no with NO Severity field still collects at CRITICAL
