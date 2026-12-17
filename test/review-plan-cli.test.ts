@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { branchRoundsPath, readBranchRoundSummary } from '../lib/branch-review-rounds';
 
 const BIN = path.join(import.meta.dir, '..', 'bin', 'gstack-review-plan');
 const dirs: string[] = [];
@@ -494,30 +495,123 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
 
     // Calling gstack-review-dispatch pass with stale --pass p1 is refused before consuming a round
     const dispatchBin = path.join(import.meta.dir, '..', 'bin', 'gstack-review-dispatch');
+    const fixed2Env = { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const roundsFile = branchRoundsPath(r.dir, fixed2Env).file;
+    expect(fs.existsSync(roundsFile)).toBe(false);
     const outDir = path.join(r.dir, '.gstack', 'tmp', 'p1-stale');
     const stale = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--gate-tagged', '0'], {
       cwd: r.dir,
       encoding: 'utf8',
       timeout: 60_000,
-      env: { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' },
+      env: fixed2Env,
     });
     expect(stale.status).toBe(2);
     expect(stale.stderr).toContain('--pass p1 does not match the plan\'s next pass p2');
     expect(stale.stderr).toContain('no review round consumed');
     expect(fs.existsSync(outDir)).toBe(false);
-    expect(fs.existsSync(path.join(stateDir, 'feat-review-rounds.json'))).toBe(false);
+    expect(fs.existsSync(roundsFile)).toBe(false);
+    expect(readBranchRoundSummary(r.dir, fixed2Env, { base: 'main' })?.rounds).toBe(1);
 
-    // Passing the aligned --pass p2 succeeds cleanly
+    // Too-high pass ID and p0 in an open run are also refused before round consumption
+    const tooHighDir = path.join(r.dir, '.gstack', 'tmp', 'p3-high');
+    const tooHigh = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p3', '--out', tooHighDir, '--', '--gate-tagged', '0'], {
+      cwd: r.dir,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: fixed2Env,
+    });
+    expect(tooHigh.status).toBe(2);
+    expect(fs.existsSync(roundsFile)).toBe(false);
+
+    const p0Open = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p0', '--out', path.join(r.dir, '.gstack', 'tmp', 'p0-open'), '--', '--gate-tagged', '0'], {
+      cwd: r.dir,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: fixed2Env,
+    });
+    expect(p0Open.status).toBe(2);
+    expect(fs.existsSync(roundsFile)).toBe(false);
+
+    // Passing the aligned --pass p2 succeeds cleanly and consumes round 2
     const okOutDir = path.join(r.dir, '.gstack', 'tmp', 'p2-ok');
     const aligned = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p2', '--out', okOutDir, '--', '--gate-tagged', '0'], {
       cwd: r.dir,
       encoding: 'utf8',
       timeout: 60_000,
-      env: { ...process.env, GSTACK_STATE_ROOT: r.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' },
+      env: fixed2Env,
     });
     expect(aligned.status, aligned.stderr).toBe(0);
     expect(fs.existsSync(path.join(okOutDir, 'pass-manifest.json'))).toBe(true);
+    expect(fs.existsSync(roundsFile)).toBe(true);
+    expect(readBranchRoundSummary(r.dir, fixed2Env, { base: 'main' })?.rounds).toBe(2);
   }, 60_000);
+
+  test('omitting --pass preserves Captain-authorized read-only-verify after 2 passes, outside-voice on numeric claims, and dispatch boundary rules', () => {
+    const dispatchBin = path.join(import.meta.dir, '..', 'bin', 'gstack-review-dispatch');
+    const approvalsBin = path.join(import.meta.dir, '..', 'bin', 'gstack-approvals');
+
+    // 1. Light diff with numeric claims: omitting --pass after pass 1 still dispatches outside-voice
+    const rNum = repo({ 'src/app.ts': 'export const x = 1;\n', 'README.md': '# Benchmarks\nLatency dropped 42% (from 120ms to 70ms).\n' });
+    const gitNum = (...a: string[]) => spawnSync('git', a, { cwd: rNum.dir, encoding: 'utf8', timeout: 10_000 });
+    const slugNum = spawnSync(path.join(import.meta.dir, '..', 'bin', 'gstack-slug'), ['--get', 'REPO_SLUG'], {
+      cwd: rNum.dir, encoding: 'utf8', timeout: 10_000, env: { ...process.env, GSTACK_STATE_ROOT: rNum.state },
+    }).stdout.trim();
+    const stateNum = path.join(rNum.state, 'projects', slugNum);
+    const h1 = gitNum('rev-parse', 'HEAD').stdout.trim();
+    open(rNum, [1]);
+    fs.writeFileSync(path.join(stateNum, 'feat-reviews.jsonl'), JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, status: 'issues_found', commit: h1.slice(0, 7), commit_full: h1, timestamp: new Date().toISOString(),
+    }) + '\n');
+    fs.writeFileSync(path.join(rNum.dir, 'src/app.ts'), 'export const x = 2;\n');
+    gitNum('add', '.'); gitNum('commit', '-qm', 'fix: pass 1');
+    const numPlan = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0'], {
+      cwd: rNum.dir, encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: rNum.state },
+    });
+    expect(numPlan.status, numPlan.stderr).toBe(0);
+    expect(numPlan.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full /m);
+    expect(numPlan.stdout).toContain('DISPATCH: outside-voice');
+
+    // 2. After 2 logged passes with Captain read_only_review approval under fixed2, omitting --pass preserves read-only-verify
+    const h2 = gitNum('rev-parse', 'HEAD').stdout.trim();
+    fs.appendFileSync(path.join(stateNum, 'feat-reviews.jsonl'), JSON.stringify({
+      skill: 'review', via: 'ship', pass: 2, status: 'issues_found', commit: h2.slice(0, 7), commit_full: h2, timestamp: new Date().toISOString(),
+    }) + '\n');
+    fs.writeFileSync(path.join(rNum.dir, 'src/app.ts'), 'export const x = 3;\n');
+    gitNum('add', '.'); gitNum('commit', '-qm', 'fix: pass 2');
+    const h3 = gitNum('rev-parse', 'HEAD').stdout.trim();
+    const fixed2NumEnv = { ...process.env, GSTACK_STATE_ROOT: rNum.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const auth = spawnSync(approvalsBin, ['add', '--ask', 'read-only verify', '--words', 'approve read-only', '--by', 'Captain', '--scope', `read_only_review ${h3}`, '--outcome', 'approved'], {
+      cwd: rNum.dir, encoding: 'utf8', timeout: 30_000, env: fixed2NumEnv,
+    });
+    expect(auth.status, auth.stderr).toBe(0);
+    const roPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--json'], {
+      cwd: rNum.dir, encoding: 'utf8', timeout: 60_000, env: fixed2NumEnv,
+    }).stdout);
+    expect(roPlan.next.readOnly).toBe(true);
+    expect(roPlan.branch_round_cap?.mode).toBe('read-only-verify');
+    expect(roPlan.branch_round_cap?.blocked).toBe(false);
+
+    // 3. Dispatch guard: standalone p0 succeeds at pass 0, standalone stale p1 fails when pass=1, and cumulativeNext (p2 with --prior-rounds 1) succeeds in a fresh open run
+    const rDisp = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const dispEnv = { ...process.env, GSTACK_STATE_ROOT: rDisp.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const p0Standalone = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p0', '--out', path.join(rDisp.dir, '.gstack', 'tmp', 'p0-standalone'), '--', '--gate-tagged', '0'], {
+      cwd: rDisp.dir, encoding: 'utf8', timeout: 60_000, env: dispEnv,
+    });
+    expect(p0Standalone.status, p0Standalone.stderr).toBe(0);
+
+    const p1StaleStandalone = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p1', '--out', path.join(rDisp.dir, '.gstack', 'tmp', 'p1-stale-sa'), '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking'], {
+      cwd: rDisp.dir, encoding: 'utf8', timeout: 60_000, env: dispEnv,
+    });
+    expect(p1StaleStandalone.status).toBe(2);
+
+    const rCum = repo({ 'src/b.ts': 'export const b = 1;\n' });
+    open(rCum, []);
+    const cumEnv = { ...process.env, GSTACK_STATE_ROOT: rCum.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const p2Cum = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p2', '--out', path.join(rCum.dir, '.gstack', 'tmp', 'p2-cum'), '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1'], {
+      cwd: rCum.dir, encoding: 'utf8', timeout: 60_000, env: cumEnv,
+    });
+    expect(p2Cum.status, p2Cum.stderr).toBe(0);
+  }, 120_000);
 });
 
 describe('gstack-review-plan: small non-security/non-gate bugfixes stay light without 4+ reviewer fan-out', () => {
