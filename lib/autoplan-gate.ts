@@ -321,11 +321,12 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       }
       if (!f.user_challenge || !directionIsOwners(owner, [f])) continue;
       const ch1 = resolveChallenge1Context(f, peers, clusterById, byId, challenged);
-      const why = `one voice (${f.voice}) recommends changing your stated direction${carried.includes(f) ? '; raised in an earlier round and still open' : ''}${ch1.whyTail}`;
-      if (reran && !f.changes) { push(agentDecision(`d${++d}`, `${f.title} [${f.id}]`, phase, why), f.id); continue; }
-      if (!quoted) { kept.push(`d${d + 1}`); keptIds.push(f.id); }
-      push({ id: `d${++d}`, title: `${f.title} [${f.id}]`, kind: 'auto', recommended: 'a', ...(ch1.basis ? { recommended_basis: ch1.basis } : {}), phase, item_class: 'challenge1', why, ...(f.changes ? { changes: f.changes } : {}),
-        cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`, options: [KEEP('keep your direction'), { key: 'b', text: 'accept the change', changes_plan: true }] }, f.id);
+      const ids = ch1.rows.map(r => r.id), idTag = ids.join(' + '), idOrigin = ids.join('+'), chg = heaviestChanges(ch1.rows);
+      const why = `${ch1.whyLead}${carried.includes(f) ? '; raised in an earlier round and still open' : ''}${ch1.whyTail}`;
+      if (reran && ch1.rows.every(r => !r.changes)) { push(agentDecision(`d${++d}`, `${f.title} [${idTag}]`, phase, why), idOrigin); continue; }
+      if (!quoted && ch1.recommended === 'a') { kept.push(`d${d + 1}`); keptIds.push(...ids); }
+      push({ id: `d${++d}`, title: `${f.title} [${idTag}]`, kind: 'auto', recommended: ch1.recommended, ...(ch1.basis ? { recommended_basis: ch1.basis } : {}), phase, item_class: 'challenge1', why, ...(chg ? { changes: chg } : {}),
+        cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`, options: [KEEP('keep your direction'), { key: 'b', text: ch1.acceptText, changes_plan: true }] }, idOrigin);
     }
     // An open Critical or High finding the items above do not cover: rec applies its fix to the plan. An earlier round's
     // finding or disagree item nobody answered (a pre-owner revise archived its gate) comes back in the shape it was asked.

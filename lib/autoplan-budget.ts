@@ -46,16 +46,16 @@ function openHigh(state: RunState, phase: string): number {
   try { parsed = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord) : undefined; } catch {}
   const rows = parsed?.rows ?? [];
   const high = (s: string | undefined) => s === 'High' || s === 'Critical';
-  const native = voiceRows(state, phase, 'native');
-  const nativeHigh = new Set(native.filter(r => high(r.severity)).map(r => r.id));
-  const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id)).map(r => r.outside_id));
+  const answered = settledIds(state);
+  const liveHigh = allPhaseRows(state, phase).filter(r => !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity));
+  const liveHighIds = new Set(liveHigh.map(r => r.id));
+  const nativeHigh = new Set(voiceRows(state, phase, 'native').filter(r => liveHighIds.has(r.id)).map(r => r.id));
+  const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id) && liveHighIds.has(r.outside_id)).map(r => r.outside_id));
   for (const c of parsed?.clusters ?? []) {
-    const highMembers = c.members.filter(m => high(m.severity));
+    const highMembers = c.members.filter(m => liveHighIds.has(m.id));
     if (highMembers.length >= 2) for (const m of highMembers.slice(1)) paired.add(m.id);
   }
-  const answered = settledIds(state);
-  return allPhaseRows(state, phase)
-    .filter(r => !paired.has(r.id) && !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity)).length;
+  return liveHigh.filter(r => !paired.has(r.id)).length;
 }
 
 /** At the round cap with High or Critical findings still open, more rounds buy nothing: the owner decides. */

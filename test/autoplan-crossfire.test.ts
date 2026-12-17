@@ -2126,5 +2126,27 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(disSurv.length).toBe(1);
     expect(disSurv[0].recommended).toBe('b');
     expect(disSurv[0].recommended_basis).toContain('verified evidence');
+
+    // 39. prepareSingleProposal scopes challenged marking to eligibleIds (never silences excluded owner_quote peer)
+    const qPeer: any = { id: 'qp1', voice: 'outside', severity: 'High', title: 'Owner quote challenge', user_challenge: true, owner_quote: 1 };
+    const clScope: any = { cluster_id: 'cf-sc', members: [propCh, qPeer], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'unverified', resolution_basis: 'strongest_severity', winner: qPeer, verified_count: 0, summary: '' };
+    const chScoped = new Set<string>();
+    prepareSingleProposal(propCh, [], new Map([['pch1', clScope], ['qp1', clScope]]), new Map([['pch1', propCh], ['qp1', qPeer]]), chScoped);
+    expect(chScoped.has('qp1')).toBe(false);
+
+    // 40. resolveChallenge1Context groups corroborating High verified peer into rows/origin and recommends 'b' with verified basis
+    const { resolveChallenge1Context, resolveFindingGroup } = await import('../lib/autoplan-gate-crossfire');
+    const c1Ch: any = { id: 'c1a', voice: 'native', severity: 'High', title: 'Auth bypass', user_challenge: true, changes: 'direction', resolution: 'enforce check' };
+    const c1Peer: any = { id: 'c1b', voice: 'outside', severity: 'Critical', title: 'Auth bypass', resolution: 'enforce check', evidence: { kind: 'file_line', ref: 'src/auth.ts:7', verified: true } };
+    const clC1: any = { cluster_id: 'cf-c1', members: [c1Ch, c1Peer], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: c1Peer, verified_count: 1, summary: '' };
+    const ch1Res = resolveChallenge1Context(c1Ch, [c1Peer], new Map([['c1a', clC1], ['c1b', clC1]]), new Map([['c1a', c1Ch], ['c1b', c1Peer]]), new Set());
+    expect(ch1Res.rows.map(r => r.id)).toEqual(['c1a', 'c1b']);
+    expect(ch1Res.recommended).toBe('b');
+    expect(ch1Res.basis).toContain('verified evidence');
+
+    // 41. resolveFindingGroup falls back to surviving verified member when cluster.winner was filtered out
+    const fgRes = resolveFindingGroup([survOut, survS2], { cluster_id: 'cf-fg', members: [winSettled, survOut, survS2], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: winSettled, verified_count: 2, summary: '' });
+    expect(fgRes.primary.id).toBe('ss1');
+    expect(fgRes.evBasis).toContain('verified evidence');
   }, 30_000);
 });
