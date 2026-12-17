@@ -249,11 +249,10 @@ export function isInteractiveClosedGate(f: unknown, mode: 'restored' | 'kept_or_
  */
 export function isActionFindingOpen(row: Record<string, unknown>): boolean {
   const s = inspectFindingState(row);
-  if (s.isReopened || s.isRegression || s.hasGate || !s.blockingValid || s.tierInvalid || !s.tokensValid || s.unknownToken) return true;
+  if (s.isReopened || s.isRegression || s.hasGate || !s.blockingValid || s.tierInvalid || s.sevInvalid || !s.tokensValid || s.unknownToken) return true;
   if (!s.act) return true;
   if (CLOSED_ACTIONS.has(s.act)) return false;
   if (s.act === 'deferred' || s.act === 'noted') {
-    if (s.sevInvalid) return true;
     return row.blocking !== false || isCriticalSeverity(row);
   }
   return true;
@@ -267,16 +266,16 @@ export function isActionFindingOpen(row: Record<string, unknown>): boolean {
  */
 export function isArtifactFindingOpen(row: Record<string, unknown>): boolean {
   const s = inspectFindingState(row);
-  if (s.isReopened || s.isRegression || !s.blockingValid || s.hasGate || s.tierInvalid || !s.tokensValid || s.unknownToken) return true;
+  if (s.isReopened || s.isRegression || !s.blockingValid || s.hasGate || s.tierInvalid || s.sevInvalid || !s.tokensValid || s.unknownToken) return true;
   if (s.isExplicitOpen) return true;
   if (s.st && !CLOSED_STATUS_TOKENS.has(s.st)) return true;
   if (s.disp && !ARTIFACT_RESOLVED_DISPOSITIONS.has(s.disp)) return true;
   if (s.act) {
-    if (CLOSED_ACTIONS.has(s.act) || CLOSED_STATUS_TOKENS.has(s.act)) {
+    if (CLOSED_ACTIONS.has(s.act)) {
       return Boolean(s.disp && !CLOSED_FINDING_TOKENS.has(s.disp));
     }
     if (s.act === 'deferred' || s.act === 'noted') {
-      if (isCriticalSeverity(row) || row.blocking === true || s.sevInvalid) return true;
+      if (isCriticalSeverity(row) || row.blocking === true) return true;
       if (s.disp || s.st) return false;
       return isActionFindingOpen(row);
     }
@@ -293,20 +292,22 @@ export function isArtifactFindingOpen(row: Record<string, unknown>): boolean {
  * action-less diff findings and rejects non-closed disposition/status tokens (e.g. pending)
  * on interactive gates and non-blocking notes.
  */
-export function isDiffFindingUnresolved(f: unknown, isOutsideDeferred: boolean): boolean {
+export function isDiffFindingUnresolved(f: unknown, isOutsideDeferred: boolean, derived = false): boolean {
   if (!isFindingRecord(f)) return false;
   const s = inspectFindingState(f);
-  if (s.isReopened || s.isRegression || !s.blockingValid || s.tierInvalid || !s.tokensValid || s.unknownToken) return true;
+  if (s.isReopened || s.isRegression || !s.blockingValid || s.tierInvalid || s.sevInvalid || !s.tokensValid || s.unknownToken) return true;
   if (isOutsideDeferred) return false;
   if (s.hasGate) return !isInteractiveClosedGate(f, 'kept_or_restored');
   if (s.isExplicitOpen) return true;
-  if (CLOSED_ACTIONS.has(s.act) || CLOSED_STATUS_TOKENS.has(s.act)) {
+  if (CLOSED_ACTIONS.has(s.act)) {
     return !((!s.disp || CLOSED_FINDING_TOKENS.has(s.disp)) && (!s.st || CLOSED_STATUS_TOKENS.has(s.st)));
   }
   if (isSafeNonBlockingNote(f)) return false;
   if (s.act === 'deferred' || s.act === 'noted') {
-    if (isCriticalSeverity(f) || f.blocking === true || s.sevInvalid) return true;
-    const isMinorSev = typeof f.severity === 'string' && SAFE_NON_BLOCKING_SEVERITIES.has(normalizeSeverityToken(f.severity));
+    if (isCriticalSeverity(f) || f.blocking === true) return true;
+    const tierSafeMinor = f.severity_tier === undefined || f.severity_tier === null
+      || (typeof f.severity_tier === 'string' && SAFE_NON_BLOCKING_SEVERITIES.has(normalizeSeverityToken(f.severity_tier)));
+    const isMinorSev = tierSafeMinor && typeof f.severity === 'string' && SAFE_NON_BLOCKING_SEVERITIES.has(normalizeSeverityToken(f.severity));
     const dispOk = !s.disp
       || CLOSED_FINDING_TOKENS.has(s.disp)
       || SAFE_NOTE_DISPOSITIONS.has(s.disp)
@@ -316,13 +317,13 @@ export function isDiffFindingUnresolved(f: unknown, isOutsideDeferred: boolean):
     return !(dispOk && stOk);
   }
   if (s.act === 'skipped') {
-    if (isCriticalSeverity(f) || f.blocking === true || s.sevInvalid) return true;
+    if (isCriticalSeverity(f) || f.blocking === true) return true;
     const dispOk = !s.disp || CLOSED_FINDING_TOKENS.has(s.disp) || SAFE_NOTE_DISPOSITIONS.has(s.disp);
     const stOk = !s.st || CLOSED_STATUS_TOKENS.has(s.st) || SAFE_NOTE_STATUSES.has(s.st);
     return !(dispOk && stOk);
   }
   if (!s.act) {
-    if (!s.disp && !s.st) return true;
+    if (!derived || (!s.disp && !s.st)) return true;
     return !((!s.disp || CLOSED_FINDING_TOKENS.has(s.disp)) && (!s.st || CLOSED_STATUS_TOKENS.has(s.st)));
   }
   return true;
@@ -454,7 +455,7 @@ export function isBranchFindingBlocking(f: Record<string, any>): boolean {
   if (f.blocking === true || s.hasGate || !s.blockingValid || s.tierInvalid || s.isReopened || s.isRegression) return true;
   if (isCriticalSeverity(f)) {
     const statedNo = String(f.stated?.blocks ?? '').toLowerCase() === 'no';
-    return !(statedNo && f.blocking === undefined && !isCriticalToken(f.severity_tier));
+    return !(statedNo && f.blocking !== true && !isCriticalToken(f.severity_tier));
   }
   if (f.blocking === false || f.advisory === true || isSafeNonBlockingNote(f)) return false;
   return false;
@@ -492,13 +493,23 @@ export function sanitizeFindingDispositionForRead(f: unknown, derived = false): 
     delete f.disposition;
     return;
   }
-  const beforeUnresolved = isDiffFindingUnresolved(f, false);
+  const s = inspectFindingState(f);
+  const beforeSafeNote = isSafeNonBlockingNote(f);
+  const beforeUnresolved = isDiffFindingUnresolved(f, false, false);
+  const beforeRulable = isFindingRulableByOwner(f, false);
+  const beforeGateDisp = isFindingGateDispositionable(f);
   const hadBadOutsideDisp = f.locus === 'outside'
-    && typeof f.action === 'string' && f.action.trim().toLowerCase() === 'deferred'
+    && s.act === 'deferred'
     && f.disposition !== null
     && (typeof f.disposition !== 'string' || f.disposition.trim().toLowerCase() !== 'deferred');
+  if (s.isReopened) f.reopened = true;
+  if (s.isRegression) f.is_regression = true;
   delete f.disposition;
-  if (hadBadOutsideDisp || (beforeUnresolved && !isDiffFindingUnresolved(f, false))) {
+  if (beforeSafeNote) return;
+  if (hadBadOutsideDisp || (beforeUnresolved && !isDiffFindingUnresolved(f, false, false))) {
     f.action = 'open';
+  }
+  if ((!beforeRulable && isFindingRulableByOwner(f, false)) || (!beforeGateDisp && isFindingGateDispositionable(f))) {
+    f.status = 'unresolved';
   }
 }

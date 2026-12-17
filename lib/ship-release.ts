@@ -288,7 +288,8 @@ function printRulings(cwd: string, r: Report, notes: readonly RuledNote[]): void
   const reviewRows: Record<string, any>[] = bin(cwd, 'gstack-review-read', [], 60_000).stdout.split('\n---CONFIG---')[0].split('\n')
     .flatMap(l => { try { const v = JSON.parse(l); return v?.skill === 'review' || v?.skill === 'review-fix-check' ? [v] : []; } catch { return []; } });
   for (const n of notes) if (!n.finding.startsWith('edit:')) r.add(`RULED_NOTE: ${ruledNoteText(n)}`);
-  for (const d of readGateDispositions(cwd)) r.add(`GATE_DISPOSITION: ${gateDispositionText(d)}${reviewRows.some(v => dispositionedOn(cwd, v, [d]).length) ? '' : ' (no open gate finding at this fingerprint on a review row whose range holds this head; not applied)'}`);
+  const allDisps = readGateDispositions(cwd), applied = new Set(reviewRows.flatMap(v => dispositionedOn(cwd, v, allDisps).map(d => d.approval)));
+  for (const d of allDisps) r.add(`GATE_DISPOSITION: ${gateDispositionText(d)}${applied.has(d.approval) ? '' : ' (no open gate finding at this fingerprint on a review row whose range holds this head; not applied)'}`);
 }
 
 /**

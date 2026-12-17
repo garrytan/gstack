@@ -376,10 +376,9 @@ export function checkSchema(value: unknown, schema: Schema, at: string, out: Val
 }
 
 /** Tolerant JSONL read: every line must be one object; a bad line (usually the tail) is an error, not a crash. */
-export function readJsonl(file: string): { rows: Record<string, unknown>[]; errors: ValidationError[] } {
+export function parseJsonlText(text: string, file = '<jsonl>'): { rows: Record<string, unknown>[]; errors: ValidationError[] } {
   const rows: Record<string, unknown>[] = [];
   const errors: ValidationError[] = [];
-  const text = fs.readFileSync(file, 'utf8');
   const lines = text.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   lines.forEach((line, i) => {
@@ -393,6 +392,10 @@ export function readJsonl(file: string): { rows: Record<string, unknown>[]; erro
     }
   });
   return { rows, errors };
+}
+
+export function readJsonl(file: string): { rows: Record<string, unknown>[]; errors: ValidationError[] } {
+  return parseJsonlText(fs.readFileSync(file, 'utf8'), file);
 }
 
 export function sha256File(file: string): string {

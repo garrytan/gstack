@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
 import { defaultBaseBranch } from './default-base';
 import { isCriticalSeverity } from './finding-state';
-import { readJsonl } from './headless-artifacts';
+import { parseJsonlText, readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
@@ -36,17 +36,22 @@ const hasRecordedDisposition = (f: Row, derived: boolean): boolean => {
 
 function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows: readonly Row[]; derived: boolean } | { error: string } {
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
-  const inline = Array.isArray(row.findings) ? row.findings : [];
-  if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
-    return { rows: inline, derived: row.status_source === 'derived' };
-  }
-  try {
-    const read = readJsonl(row.findings_file);
+  if (row.status_source === 'derived' && typeof row.findings_file === 'string') {
+    let rawBuf: Buffer;
+    try { rawBuf = fs.readFileSync(row.findings_file); }
+    catch { return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` }; }
+    if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) {
+      if (typeof row.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.findings_sha256.trim())
+        || createHash('sha256').update(rawBuf).digest('hex') !== row.findings_sha256.trim().toLowerCase()) {
+        return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} digest does not match findings_sha256` };
+      }
+    }
+    const read = parseJsonlText(rawBuf.toString('utf8'), row.findings_file);
     if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
     return { rows: read.rows, derived: true };
-  } catch {
-    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
   }
+  const inline = Array.isArray(row.findings) ? row.findings : [];
+  return { rows: inline, derived: row.status_source === 'derived' };
 }
 
 function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {

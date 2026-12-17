@@ -15,7 +15,7 @@ import {
   isSafeNonBlockingNote,
   sanitizeFindingDispositionForRead,
 } from './finding-state';
-import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
+import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, parseJsonlText } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
@@ -305,10 +305,11 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * severity + disposition/action). A claimed value that disagrees rejects the
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
-export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
-  let read;
-  try { read = readJsonl(findingsPath); }
+function deriveFromFindingsWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
+  let rawBuf: Buffer;
+  try { rawBuf = readFileSync(findingsPath); }
   catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
+  const read = parseJsonlText(rawBuf.toString('utf8'), findingsPath);
   if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
   validateFindingLedgerIds(read.rows, rec);
   stampGateFindings(read.rows, sessionKind);
@@ -318,13 +319,20 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
+  const findingsSha = createHash('sha256').update(rawBuf).digest('hex');
+  const { findings: _dropInline, ...rest } = rec;
+  return {
+    rec: { ...rest, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha },
+    rows: read.rows,
+  };
+}
+
+export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
+  return deriveFromFindingsWithRows(rec, findingsPath, sessionKind).rec;
 }
 
 function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  const out = deriveFromFindings(rec, findingsPath, sessionKind);
-  return { rec: out, rows: readJsonl(findingsPath).rows };
+  return deriveFromFindingsWithRows(rec, findingsPath, sessionKind);
 }
 
 export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
@@ -423,17 +431,19 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   return rec;
 }
 
-export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  isDiffFindingUnresolved(f, isVerifiedOutsideDeferred(f, hasEmptyPrDiff));
+export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean, derived = false) =>
+  isDiffFindingUnresolved(f, isVerifiedOutsideDeferred(f, hasEmptyPrDiff), derived);
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
- * What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking,
- * unless the reader recorded it cleanly fixed or auto-fixed, or it is a diff-verified outside deferred finding.
+ * What a ruling must cover before rulings can clear a row: every unresolved finding, every gate finding not
+ * interactively closed (kept or restored), and every finding marked blocking:true unless cleanly fixed,
+ * auto-fixed, interactively restored, or diff-verified outside-deferred.
  */
-export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
+export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean, derived = false) =>
   !record(f) || (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
-    (unresolvedFinding(f, hasEmptyPrDiff) || !hasValidBlockingFlag(f)
-      || ((f.blocking === true || hasGateField(f)) && !isCleanlyFixedFinding(f) && !isInteractiveClosedGate(f, 'kept_or_restored'))));
+    (unresolvedFinding(f, hasEmptyPrDiff, derived) || !hasValidBlockingFlag(f)
+      || (f.blocking === true && !isCleanlyFixedFinding(f) && !isInteractiveClosedGate(f, 'restored'))
+      || (hasGateField(f) && !isInteractiveClosedGate(f, 'kept_or_restored'))));
 
 /**
  * The row (claimed, or derived with its file's findings shown) with each finding the owner ruled a disclosed note
@@ -442,14 +452,22 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * the findings account for every claimed issue and critical; otherwise unchanged. A gate finding is taken out only when `gated`
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
-const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>, derived = false) => (f: unknown) => {
+const isRuledBy = (
+  ruled: ReadonlySet<string>,
+  gated: ReadonlySet<string>,
+  derived = false,
+  gateApprovals?: ReadonlyMap<string, ReadonlySet<string>>,
+) => (f: unknown) => {
   if (!record(f) || typeof f.fingerprint !== 'string') return false;
-  if (hasGateField(f)) return isFindingGateDispositionable(f) && gated.has(`${f.fingerprint} ${f.gate_id}`);
+  if (hasGateField(f)) {
+    const key = `${f.fingerprint} ${f.gate_id}`;
+    return isFindingGateDispositionable(f, gateApprovals?.get(key)) && gated.has(key);
+  }
   return isFindingRulableByOwner(f, derived) && ruled.has(f.fingerprint);
 };
 
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  holdsOpen(f, hasEmptyPrDiff) ||
+  holdsOpen(f, hasEmptyPrDiff, rec.status_source === 'derived') ||
   (rec.status_source === 'derived' && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
     isOpenFinding(f) && !isSafeNonBlockingNote(f));
 
@@ -458,11 +476,12 @@ function withoutRuledNotes(
   ruled: ReadonlySet<string>,
   gated: ReadonlySet<string>,
   hasEmptyPrDiff?: (path: string) => boolean,
+  gateApprovals?: ReadonlyMap<string, ReadonlySet<string>>,
 ): { rec: Record<string, any>; clearedByRuling: boolean } {
   if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
     return { rec, clearedByRuling: false };
   }
-  const isRuled = isRuledBy(ruled, gated, rec.status_source === 'derived');
+  const isRuled = isRuledBy(ruled, gated, rec.status_source === 'derived', gateApprovals);
   const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
   if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
@@ -488,15 +507,19 @@ const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
  */
 export function withCollectedFindings(rows: Record<string, any>[]): void {
   for (const rec of rows) {
+    const prevFrom = rec.findings_from;
     delete rec.findings_from;
     delete rec.findings_unread;
-    if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string') continue;
+    if (!listsNone(rec) && prevFrom !== rec.findings_file) {
+      rec.findings_unread = `its findings file ${rec.findings_file} cannot be verified alongside unexpected inline findings`;
+      delete rec.findings;
+      continue;
+    }
     let rawBuf: Buffer;
-    let read;
-    try {
-      rawBuf = readFileSync(rec.findings_file);
-      read = readJsonl(rec.findings_file);
-    } catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
+    try { rawBuf = readFileSync(rec.findings_file); }
+    catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; delete rec.findings; continue; }
+    const read = parseJsonlText(rawBuf.toString('utf8'), rec.findings_file);
     stampGateFindings(read.rows, 'unattended');
     const derived: Record<string, any> = deriveReviewStatus(read.rows);
     if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
@@ -536,6 +559,7 @@ export function rulingGap(
   ruled: ReadonlySet<string>,
   gated: ReadonlySet<string>,
   hasEmptyPrDiff?: (path: string) => boolean,
+  gateApprovals?: ReadonlyMap<string, ReadonlySet<string>>,
 ): string | undefined {
   const binding = rec.review_binding;
   if (!DIFF_REVIEWS.has(rec.skill) || rec.skill === 'ship' || rec.skill === 'codex-review') return;
@@ -550,7 +574,7 @@ export function rulingGap(
   if (rec.findings.length < issues || listedCritical < critical) {
     return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
   }
-  const isRuled = isRuledBy(ruled, gated, rec.status_source === 'derived');
+  const isRuled = isRuledBy(ruled, gated, rec.status_source === 'derived', gateApprovals);
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
     .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${hasGateField(f) ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
@@ -565,7 +589,8 @@ export function rulingGap(
  */
 export function reviewFreshness(rec: Record<string, any>, currentWtree: string, ruled: ReadonlySet<string> = new Set(), gated: ReadonlySet<string> = new Set(),
   baseMerged?: (rec: Record<string, any>, reviewedWtree: string) => { ok: true; note: string } | { ok: false; why: string },
-  hasEmptyPrDiff?: (path: string) => boolean): { status: string; reason: string } | undefined {
+  hasEmptyPrDiff?: (path: string) => boolean,
+  gateApprovals?: ReadonlyMap<string, ReadonlySet<string>>): { status: string; reason: string } | undefined {
   if (!DIFF_REVIEWS.has(rec.skill)) return;
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
   const binding = rec.review_binding;
@@ -575,7 +600,7 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   }
   if (rec.scope === 'fix-range') return { status: 'UNVERIFIED', reason: 'fix-range pass; only a later full pass can clear review' };
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
-  const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, rowOutsideDiff);
+  const { rec: cleared, clearedByRuling } = withoutRuledNotes(rec, ruled, gated, rowOutsideDiff, gateApprovals);
   const ruledStop = clearedByRuling && binding?.state === 'incomplete' && rec.converged === false;
   const wtree = ruledStop ? binding.end_wtree : rec.wtree;
   if ((binding?.state !== 'verified' && !ruledStop) || rec.completed !== true || (rec.converged !== true && !ruledStop) ||
@@ -599,7 +624,7 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   const accountedNotesOnly = open > 0 && allRecordedAccountedNotes(rec);
   if (rec.status !== 'clean' || (open > 0 && !accountedNotesOnly) || rec.critical > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
+      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff, rec.status_source === 'derived')))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };

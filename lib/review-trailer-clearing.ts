@@ -6,6 +6,7 @@
  * input is a record gstack's tools wrote (the review log and the branch's commits); the agent's --review-loop file only lists
  * which blockers are open.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
@@ -13,6 +14,8 @@ import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
 import {
   allRecordedAccountedNotes,
+  CLOSED_FINDING_TOKENS,
+  CLOSED_STATUS_TOKENS,
   hasGateField,
   inspectFindingState,
   isCriticalSeverity,
@@ -24,7 +27,7 @@ import {
   isNonBlockingAllowedSeverity,
   isSafeNonBlockingNote,
 } from './finding-state';
-import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
+import { deriveReviewStatus, isOpenFinding, parseJsonlText } from './headless-artifacts';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
@@ -51,7 +54,6 @@ const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);
 const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
-const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 const DERIVED_COMPARE_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
 const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/;
@@ -245,8 +247,8 @@ function isOpenFindingItem(
     const verified = key ? verifiedGates?.verified.get(key) : undefined;
     const allowedDisps = verified ? (verifiedGates?.display.get(key!) ?? [verified]) : [];
     if (verified && (s.act === 'open' || (s.act === 'kept' && f.actor !== 'interactive'))
-      && ((!s.unknownDisposition && (!s.disp || s.disp === 'open' || CLOSED_DERIVED.has(s.disp))) || allowedDisps.some(d => f.disposition === d.approval))
-      && (!s.st || s.st === 'open' || CLOSED_DERIVED.has(s.st))) return false;
+      && ((!s.unknownDisposition && (!s.disp || s.disp === 'open' || CLOSED_FINDING_TOKENS.has(s.disp))) || allowedDisps.some(d => f.disposition === d.approval))
+      && (!s.st || s.st === 'open' || CLOSED_STATUS_TOKENS.has(s.st))) return false;
     return true;
   }
   if (s.unknownDisposition) return true;
@@ -266,8 +268,8 @@ function isOpenFindingItem(
   if (!s.act && !s.disp && !s.st) return true;
   if (!derived && !s.act && !belowFloor) return true;
   if (s.act && !CLOSED_ACTIONS.has(s.act) && !(BELOW_FLOOR_ACTIONS.has(s.act) && belowFloor)) return true;
-  if (s.disp && !CLOSED_DERIVED.has(s.disp) && !(BELOW_FLOOR_ACTIONS.has(s.disp) && belowFloor)) return true;
-  if (s.st && !CLOSED_DERIVED.has(s.st)) return true;
+  if (s.disp && !CLOSED_FINDING_TOKENS.has(s.disp) && !(BELOW_FLOOR_ACTIONS.has(s.disp) && belowFloor)) return true;
+  if (s.st && !CLOSED_STATUS_TOKENS.has(s.st)) return true;
   return false;
 }
 
@@ -326,21 +328,22 @@ function hydratedMatchesStampedRow(inlineItem: Row, stampedItem: Row, verifiedGa
   return false;
 }
 
-/** Fail-closed verification of a derived --findings file so autoplan dispositions cannot mask unfixed blockers. */
-function derivedFindingsOpenOrUnreadable(
-  r: Row,
-  getOutsideDiff?: OutsideDiffProvider,
-  resolveRuledFps?: RuledResolver,
-  resolveGateDisps?: GateResolver,
-  hydratedInline?: readonly Row[],
-): boolean {
-  if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return true;
-  let read: ReturnType<typeof readJsonl>;
-  try { read = readJsonl(r.findings_file); }
-  catch { return true; }
-  if (read.errors.length > 0) return true;
+/** Single-read, SHA-256-verified, gate-stamped loader for derived --findings rows (zero TOCTOU). */
+function readVerifiedDerivedFindings(r: Row): { ok: true; stamped: Row[] } | { ok: false } {
+  if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return { ok: false };
+  let rawBuf: Buffer;
+  try { rawBuf = fs.readFileSync(r.findings_file); }
+  catch { return { ok: false }; }
+  if (r.findings_sha256 !== undefined && r.findings_sha256 !== null) {
+    if (typeof r.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(r.findings_sha256.trim())
+      || createHash('sha256').update(rawBuf).digest('hex') !== r.findings_sha256.trim().toLowerCase()) {
+      return { ok: false };
+    }
+  }
+  const read = parseJsonlText(rawBuf.toString('utf8'), r.findings_file);
+  if (read.errors.length > 0) return { ok: false };
   const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object' && !Array.isArray(f));
-  if (rows.length !== read.rows.length) return true;
+  if (rows.length !== read.rows.length) return { ok: false };
   const stamped = rows.map(f => {
     if (!isGateFinding(f)) return f;
     if (typeof f.gate === 'string' && f.gate.length > 0) {
@@ -350,6 +353,20 @@ function derivedFindingsOpenOrUnreadable(
     }
     return { ...f, action: 'open' };
   });
+  return { ok: true, stamped };
+}
+
+/** Fail-closed verification of a derived --findings file so autoplan dispositions cannot mask unfixed blockers. */
+function derivedFindingsOpenOrUnreadable(
+  r: Row,
+  getOutsideDiff?: OutsideDiffProvider,
+  resolveRuledFps?: RuledResolver,
+  resolveGateDisps?: GateResolver,
+  hydratedInline?: readonly Row[],
+): boolean {
+  const loaded = readVerifiedDerivedFindings(r);
+  if (!loaded.ok) return true;
+  const { stamped } = loaded;
   const derived = deriveReviewStatus(stamped);
   for (const key of DERIVED_COMPARE_KEYS) {
     if (r[key] !== undefined && r[key] !== null && r[key] !== derived[key]) return true;
@@ -544,10 +561,15 @@ function cleanReviewOf(
   });
 }
 
-/** The rows that hold blocker `b` open, each with its finding. */
+/** The rows that hold blocker `b` open, each with its finding (authoritative disk findings for derived rows). */
 const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
   const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-  return rows.flatMap(r => findingsOf(r).filter(f => isExplicitlyOpenFinding(f) && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
+  return rows.flatMap(r => {
+    const items = r?.status_source === 'derived' && typeof r.findings_file === 'string' && r.findings_file.trim()
+      ? (loaded => (loaded.ok ? loaded.stamped : findingsOf(r)))(readVerifiedDerivedFindings(r))
+      : findingsOf(r);
+    return items.filter(f => isExplicitlyOpenFinding(f) && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f }));
+  });
 };
 
 /**

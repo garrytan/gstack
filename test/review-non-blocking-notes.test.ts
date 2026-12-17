@@ -14,6 +14,9 @@ import * as path from 'node:path';
 import { findingBlocks, rowHasOpenBlockingFinding } from '../lib/branch-review-starts';
 import {
   allRecordedAccountedNotes,
+  isBranchFindingBlocking,
+  isFindingGateDispositionable,
+  isFindingRulableByOwner,
   isSafeNonBlockingNote,
   sanitizeFindingDispositionForRead,
 } from '../lib/finding-state';
@@ -41,6 +44,7 @@ import {
   unresolvedFinding,
   withCollectedFindings,
 } from '../lib/review-evidence';
+import { summarizeReviewLoop } from '../lib/review-scope';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -710,6 +714,231 @@ describe('unified allowlist finding-state and severity classification', () => {
       const pipedDerived = readPiped([derivedRaiseRow, pass2WithMinorNotes]);
       expect(pipedDerived[0].findings[0].disposition).toBeUndefined();
       expect(pipedDerived[0].review_freshness?.status).toBe('UNVERIFIED');
+      // Derived raise row piped through gstack-review-read stays visible to raisedBy via authoritative disk findings
+      expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedDerived, open })).toEqual([
+        { id: blockerId, commit: fixHead, review: fixHead },
+      ]);
     }
+  }, 30_000);
+
+  // Value: protects=Pass-1 cross-cutting, state-machine, and security invariants: blocking interactive kept gates hold open,
+  //   claimed rows reject raw disposition/status/action:resolved closures, severity_tier blocks minor accepted deferrals,
+  //   sanitizeFindingDispositionForRead preserves reopened/regression and non-rulable/non-dispositionable status,
+  //   hybrid derived rows and sha256 mismatches fail closed across withCollectedFindings, resolveRowFindings, and clearing,
+  //   clean derived disposition:fixed survives gstack-review-read into summarizeReviewLoop/validateShipRow,
+  //   derived Pass-2 reopen/security rows block clearing after gstack-review-read, Blocks:no CRITICAL stays non-blocking,
+  //   ranged dual gate dispositions survive showDispositioned, and status:verified_closed clears trailer clearing;
+  //   fails_when=any of these cross-caller state-machine or digest invariants regresses;
+  //   seam=finding-state, gate-dispositions, review-evidence, review-eligibility, review-trailer-clearing, gstack-review-read
+  test('Pass 1 regressions: claimed vs derived closures, monotonic read sanitization, digest verification, and state parity', () => {
+    const fx = makeGitFixture('feat/pass1-regressions');
+    const c1 = fx.head();
+    const t1 = fx.tree();
+    fs.writeFileSync(path.join(fx.repo, 'src', 'app.ts'), 'export const value = 3;\n');
+    git(fx.repo, ['add', '-A'], fx.env);
+    git(fx.repo, ['commit', '-m', 'fix bug\n\nReview-Finding: p1/outside-voice#1 reader=outside-voice'], fx.env);
+    const c2 = fx.head();
+    const t2 = fx.tree();
+    fs.writeFileSync(path.join(fx.repo, 'README.md'), 'updated\n');
+    git(fx.repo, ['add', '-A'], fx.env);
+    git(fx.repo, ['commit', '-m', 'docs touch'], fx.env);
+    const c3 = fx.head();
+    const t3 = fx.tree();
+
+    const repoSlug = process.platform !== 'win32'
+      ? spawnSync('bash', [SLUG_BIN, '--get', 'REPO_SLUG'], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim()
+      : '';
+    const safeBranch = process.platform !== 'win32'
+      ? spawnSync('bash', [SLUG_BIN, '--get', 'BRANCH'], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim()
+      : '';
+    const logPath = repoSlug && safeBranch
+      ? path.join(fx.stateRoot, 'projects', repoSlug, `${safeBranch}-reviews.jsonl`)
+      : '';
+    if (logPath) fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    const pipeRead = (rows: unknown[]) => {
+      fs.writeFileSync(logPath, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const r = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+    };
+
+    // 1. Blocking interactive kept gate holds stopped owner-ruled pass open; restored+blocking:true clears
+    const ruledP1 = new Set(['src/app.ts:1:p1']);
+    const mkStopped = (gateF: Record<string, unknown>) => ({
+      skill: 'review', via: 'ship', completed: true, converged: false, status: 'issues_found',
+      issues_found: 2, critical: 1, wtree: t3, commit_full: c3,
+      review_binding: { state: 'incomplete', start_wtree: t3, end_wtree: t3 },
+      findings: [gateF, { fingerprint: 'src/app.ts:1:p1', severity: 'high', action: 'open' }],
+    });
+    expect(reviewFreshness(mkStopped({ fingerprint: 'src/app.ts:2:g', gate: 'RH-1', gate_id: 'G-1', actor: 'interactive', action: 'kept', blocking: true, severity: 'CRITICAL' }), t3, ruledP1)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(mkStopped({ fingerprint: 'src/app.ts:2:g', gate: 'RH-1', gate_id: 'G-1', actor: 'interactive', action: 'restored', blocking: true, severity: 'CRITICAL' }), t3, ruledP1)?.status).toBe('CURRENT');
+
+    // 2. Claimed rows reject raw disposition:fixed, status:resolved, and action:resolved on CRITICAL
+    for (const badClaimed of [
+      { fingerprint: 'src/app.ts:1:sec', severity: 'CRITICAL', disposition: 'fixed' },
+      { fingerprint: 'src/app.ts:1:sec', severity: 'CRITICAL', status: 'resolved' },
+      { fingerprint: 'src/app.ts:1:sec', severity: 'CRITICAL', action: 'resolved' },
+    ]) {
+      expect(unresolvedFinding(badClaimed, undefined, false)).toBe(true);
+      expect(holdsOpen(badClaimed, undefined, false)).toBe(true);
+      const claimedRow = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true,
+        status: 'clean', status_source: 'claimed', issues_found: 0, critical: 0, wtree: t3, commit_full: c3,
+        review_binding: { state: 'verified', start_wtree: t3, end_wtree: t3 },
+        findings: [badClaimed],
+      };
+      expect(reviewFreshness(claimedRow, t3)?.status).toBe('UNVERIFIED');
+      if (logPath) {
+        const [piped] = pipeRead([claimedRow]);
+        expect(piped.review_freshness?.status).toBe('UNVERIFIED');
+      }
+    }
+
+    // 3. Unknown severity with action:fixed fails closed across all finding-state classifiers
+    const unknownFixed = { fingerprint: 'src/app.ts:1:unk', severity: 'mystery', action: 'fixed' };
+    expect(isOpenByAction(unknownFixed)).toBe(true);
+    expect(isOpenFinding(unknownFixed)).toBe(true);
+    expect(unresolvedFinding(unknownFixed, undefined, false)).toBe(true);
+    expect(unresolvedFinding(unknownFixed, undefined, true)).toBe(true);
+
+    // 4. severity:minor escalated via severity_tier:high rejects action:deferred + disposition:accepted/partially_accepted
+    expect(unresolvedFinding({ severity: 'minor', severity_tier: 'high', action: 'deferred', disposition: 'accepted' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'minor', severity_tier: 'high', action: 'deferred', disposition: 'partially_accepted' })).toBe(true);
+
+    // 5. Blocks:no CRITICAL note classified with blocking:false stays non-blocking in branch-review-starts
+    expect(isBranchFindingBlocking({ fingerprint: 'src/app.ts:5:nit', severity: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, scope: 'note', action: 'noted' })).toBe(false);
+    expect(isBranchFindingBlocking({ fingerprint: 'src/app.ts:5:crit', severity: 'CRITICAL', blocking: false, action: 'noted' })).toBe(true);
+
+    // 6. sanitizeFindingDispositionForRead preserves reopened/regression and blocks gate/ruling escalation
+    const unattGateRej: any = { fingerprint: 'src/app.ts:1:g', gate: 'RH-1', gate_id: 'G-1', actor: 'unattended', action: 'open', disposition: 'rejected' };
+    sanitizeFindingDispositionForRead(unattGateRej);
+    expect(unattGateRej.disposition).toBeUndefined();
+    expect(unattGateRej.status).toBe('unresolved');
+    expect(isFindingGateDispositionable(unattGateRej)).toBe(false);
+
+    const nonGateRej: any = { fingerprint: 'src/app.ts:1:b', severity: 'high', action: 'open', disposition: 'rejected' };
+    sanitizeFindingDispositionForRead(nonGateRej);
+    expect(nonGateRej.status).toBe('unresolved');
+    expect(isFindingRulableByOwner(nonGateRej, false)).toBe(false);
+
+    const minorReopened: any = { fingerprint: 'src/app.ts:1:m', severity: 'minor', action: 'noted', disposition: 'reopened' };
+    sanitizeFindingDispositionForRead(minorReopened);
+    expect(minorReopened.reopened).toBe(true);
+    expect(resolveFindingBlockingAndSeverity(minorReopened)).toEqual({ isBlocking: true, severity: 'medium' });
+    expect(isBranchFindingBlocking(minorReopened)).toBe(true);
+    expect(isFindingRulableByOwner(minorReopened, false)).toBe(false);
+
+    const outsideRej: any = { fingerprint: 'src/untouched.ts:1:pre', locus: 'outside', scope: 'defer', action: 'deferred', disposition: 'rejected' };
+    sanitizeFindingDispositionForRead(outsideRej);
+    expect(outsideRej.action).toBe('open');
+    expect(outsideRej.status).toBe('unresolved');
+    expect(isFindingRulableByOwner(outsideRej, false)).toBe(false);
+
+    // 7. ruledOn rejects disposition:rejected, disposition:pending, gate_id-only, and gate:true
+    const rNote = { finding: 'src/app.ts:1:r', head: c3, by: 'owner', reason: 'ok', words: 'ok', at: '2026-12-16T00:00:00Z', approval: 'a-111111111111' };
+    for (const badF of [
+      { fingerprint: 'src/app.ts:1:r', severity: 'high', action: 'open', disposition: 'rejected' },
+      { fingerprint: 'src/app.ts:1:r', severity: 'high', action: 'open', disposition: 'pending' },
+      { fingerprint: 'src/app.ts:1:r', severity: 'high', gate_id: 'G-9', action: 'open' },
+      { fingerprint: 'src/app.ts:1:r', severity: 'high', gate: true, action: 'open' },
+    ]) {
+      expect(ruledOn(fx.repo, { commit_full: c3, findings: [badF] }, [rNote])).toEqual([]);
+    }
+
+    // 8. Dual owner gate dispositions on ranged row survive showDispositioned across dispositionedOn and reviewFreshness
+    const d1 = { finding: 'src/app.ts:1:g', gate_id: 'G-1', head: c1, by: 'owner', reason: 'r1', words: 'w1', at: '2026-12-16T00:00:00Z', approval: 'a-111111111111' };
+    const d2 = { finding: 'src/app.ts:1:g', gate_id: 'G-1', head: c2, by: 'owner', reason: 'r2', words: 'w2', at: '2026-12-16T00:01:00Z', approval: 'a-222222222222' };
+    const rangedGateRow: Record<string, any> = {
+      skill: 'review', via: 'ship', completed: true, converged: false, status: 'issues_found',
+      issues_found: 1, critical: 1, range_base: c1, commit_full: c2, wtree: t2,
+      review_binding: { state: 'incomplete', start_wtree: t2, end_wtree: t2 },
+      findings: [{ fingerprint: 'src/app.ts:1:g', gate: 'RH-1', gate_id: 'G-1', actor: 'unattended', action: 'open', severity: 'CRITICAL', blocking: true }],
+    };
+    const closedDual = dispositionedOn(fx.repo, rangedGateRow, [d1, d2]);
+    expect(closedDual.map(d => d.approval)).toEqual([d1.approval, d2.approval]);
+    showDispositioned(rangedGateRow, closedDual);
+    expect(rangedGateRow.findings[0].disposition).toBe(d1.approval);
+    expect(dispositionedOn(fx.repo, rangedGateRow, [d1, d2]).map(d => d.approval)).toEqual([d1.approval, d2.approval]);
+    const gatedSet = new Set(['src/app.ts:1:g G-1']);
+    const gateApprovals = new Map([['src/app.ts:1:g G-1', new Set([d1.approval, d2.approval])]]);
+    expect(reviewFreshness(rangedGateRow, t2, new Set(), gatedSet, undefined, undefined, gateApprovals)?.status).toBe('CURRENT');
+
+    // 9. Hybrid derived row & deriveFromFindings inline drop
+    const critDefFile = path.join(fx.root, 'crit-def.jsonl');
+    const critDefRaw = JSON.stringify({ fingerprint: 'src/app.ts:1:cd', severity: 'CRITICAL', disposition: 'deferred' }) + '\n';
+    fs.writeFileSync(critDefFile, critDefRaw);
+    const derivedDrop = deriveFromFindings({ skill: 'review', findings: [{ fingerprint: 'src/app.ts:1:m', severity: 'minor', action: 'noted' }] }, critDefFile, 'unattended');
+    expect(derivedDrop.findings).toBeUndefined();
+    const hybridRow: Record<string, any> = {
+      ...derivedDrop, via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, wtree: t3, commit_full: c3,
+      review_binding: { state: 'verified', start_wtree: t3, end_wtree: t3 },
+      findings: [{ fingerprint: 'src/app.ts:1:m', severity: 'minor', action: 'noted' }],
+    };
+    withCollectedFindings([hybridRow]);
+    expect(hybridRow.findings_unread).toContain('unexpected inline findings');
+    expect(reviewFreshness(hybridRow, t3)?.status).toBe('UNVERIFIED');
+
+    // 10. Clean derived disposition:fixed survives gstack-review-read into summarizeReviewLoop & validateShipRow, while sha256 tampering fails
+    const cleanFixedFile = path.join(fx.root, 'clean-fixed.jsonl');
+    const cleanFixedRaw = JSON.stringify({ fingerprint: 'src/app.ts:1:cf', severity: 'CRITICAL', disposition: 'fixed' }) + '\n';
+    fs.writeFileSync(cleanFixedFile, cleanFixedRaw);
+    const cleanDerived = {
+      ...deriveFromFindings({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, timestamp: '2026-12-16T00:00:00Z' }, cleanFixedFile, 'unattended'),
+      wtree: t3, commit_full: c3, tree: t3,
+      review_binding: { state: 'verified', start_wtree: t3, end_wtree: t3 },
+    };
+    if (logPath) {
+      const [pipedClean] = pipeRead([cleanDerived]);
+      expect(pipedClean.review_freshness?.status).toBe('CURRENT');
+      expect(pipedClean.findings).toBeUndefined();
+      expect(() => validateShipRow(pipedClean)).not.toThrow();
+      const loopSummary = summarizeReviewLoop([pipedClean], '2026-12-15T00:00:00Z');
+      expect(loopSummary.unrecorded).toBeUndefined();
+      expect(() => validateShipRow({ ...pipedClean, findings_sha256: '0'.repeat(64) })).toThrow(/digest does not match/);
+    }
+
+    // 11. Derived Pass 2 reopening/security row blocks piped clearing, sha256 swap blocks clearing, and status:verified_closed clears
+    const blockerId = 'p1/outside-voice#1';
+    const open = [{ id: blockerId, fingerprint: 'src/app.ts:1:bug' }];
+    const p1Raise = {
+      skill: 'adversarial-review', via: 'ship', completed: true, status: 'issues_found',
+      commit_full: c1, tree: t1, timestamp: '2026-12-16T00:00:00Z',
+      review_binding: { state: 'verified', start_wtree: t1, end_wtree: t1 },
+      findings: [{ fingerprint: 'src/app.ts:1:bug', ledger_id: blockerId, severity: 'CRITICAL', blocking: true, action: 'open' }],
+    };
+    const p2ReopenFile = path.join(fx.root, 'p2-reopen.jsonl');
+    const p2ReopenRaw = JSON.stringify({ fingerprint: 'src/app.ts:1:bug', ledger_id: blockerId, severity: 'critical', category: 'security', disposition: 'reopened' }) + '\n';
+    fs.writeFileSync(p2ReopenFile, p2ReopenRaw);
+    const p2Reopen = {
+      ...deriveFromFindings({ skill: 'adversarial-review', via: 'ship', completed: true, timestamp: '2026-12-16T00:03:00Z' }, p2ReopenFile, 'unattended'),
+      commit_full: c2, tree: t2, review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 },
+    };
+    const p3Clean = {
+      skill: 'review', via: 'ship', pass: 3, review_scope: 'frozen', completed: true, converged: true,
+      status: 'clean', issues_found: 1, critical: 0, commit_full: c3, tree: t3, wtree: t3, timestamp: '2026-12-16T00:06:00Z',
+      review_binding: { state: 'verified', start_wtree: t3, end_wtree: t3 },
+      findings: [
+        { fingerprint: 'src/app.ts:1:fx', severity: 'CRITICAL', action: 'fixed', status: 'verified_closed' },
+        { fingerprint: 'src/app.ts:2:nit', severity: 'minor', action: 'noted' },
+      ],
+    };
+    if (logPath) {
+      const pipedReopen = pipeRead([p1Raise, p2Reopen, p3Clean]);
+      expect(clearByTrailer(fx.repo, { head: c3, baseRef: 'origin/main', rows: pipedReopen, open })).toEqual([]);
+      expect(clearByReview(fx.repo, { head: c3, baseRef: 'origin/main', rows: pipedReopen, open })).toEqual([]);
+    }
+    // Without Pass 2 reopen, status:verified_closed + safe minor note on p3Clean clears cleanly
+    expect(clearByTrailer(fx.repo, { head: c3, baseRef: 'origin/main', rows: [p1Raise, p3Clean], open })).toEqual([{ id: blockerId, commit: c2, review: c3 }]);
+    // Tampered findings_file on derived sibling (same derived counts, mismatched sha256) blocks clearing
+    const swapFile = path.join(fx.root, 'swap-derived.jsonl');
+    const origSwapRaw = JSON.stringify({ fingerprint: 'src/app.ts:1:cd', severity: 'critical', disposition: 'deferred' }) + '\n';
+    fs.writeFileSync(swapFile, origSwapRaw);
+    const swapDerived = {
+      ...deriveFromFindings({ skill: 'adversarial-review', via: 'ship', completed: true, timestamp: '2026-12-16T00:07:00Z' }, swapFile, 'unattended'),
+      commit_full: c3, tree: t3, review_binding: { state: 'verified', start_wtree: t3, end_wtree: t3 },
+    };
+    fs.writeFileSync(swapFile, JSON.stringify({ fingerprint: 'src/app.ts:1:m', severity: 'minor', action: 'noted', blocking: false }) + '\n');
+    expect(clearByTrailer(fx.repo, { head: c3, baseRef: 'origin/main', rows: [p1Raise, p3Clean, swapDerived], open })).toEqual([]);
+    expect(clearByReview(fx.repo, { head: c3, baseRef: 'origin/main', rows: [p1Raise, p3Clean, swapDerived], open })).toEqual([]);
   }, 30_000);
 });

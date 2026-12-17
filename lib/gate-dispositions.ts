@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
-import { hasGateField, inspectFindingState, isFindingGateDispositionable, isFindingRecord } from './finding-state';
+import { isFindingGateDispositionable, isFindingRulableByOwner } from './finding-state';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -221,12 +221,9 @@ export function dispositionedOn(cwd: string, row: Record<string, any>, dispositi
  * under the fingerprint the row carries, so receipt write and Step 11.5 read the same rulings.
  */
 export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly RuledNote[]): RuledNote[] {
-  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => {
-    if (!isFindingRecord(f) || hasGateField(f) || typeof f.fingerprint !== 'string') return [];
-    const s = inspectFindingState(f);
-    if (!s.tokensValid || s.unknownToken || !s.blockingValid || s.tierInvalid || s.sevInvalid || s.isReopened || s.isRegression) return [];
-    return [f.fingerprint];
-  }));
+  const derived = row?.status_source === 'derived';
+  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : [])
+    .flatMap((f: any) => isFindingRulableByOwner(f, derived) && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
   const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(row.commit_full) ? row.commit_full : '';
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
