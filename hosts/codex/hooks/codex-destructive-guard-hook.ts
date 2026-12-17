@@ -23,19 +23,23 @@
  */
 import {
   ASK_NOTE,
+  CLASSIFIER_TIMEOUT_MS,
+  GUARD_HOOK_BUDGET_MS,
+  MAX_STDIN_BYTES,
   carefulDecision,
   failToAskDecision,
   isDestructiveGuardOff,
   isNonInteractiveKind,
+  readBoundedStdin,
   resolveCodexSessionKind,
+  stdinReadBudgetMs,
+  writeStdout,
   type CarefulResult,
 } from '../../claude/hooks/destructive-guard-hook.ts';
 
 export const CODEX_ASK_NOTE = 'Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. '
   + 'If they want it, they can run it themselves by typing ! followed by the command in Codex, '
   + 'or turn this check off with gstack-config set destructive_guard off.';
-
-const GUARD_HOOK_BUDGET_MS = 9200;
 
 type CodexOutput = { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } | { systemMessage: string };
 
@@ -51,12 +55,6 @@ export function codexDecision(careful: CarefulResult, kind: string): CodexOutput
     return { systemMessage: `${reason} ${ASK_NOTE} Allowed without asking: this ${kind} session has nobody to answer.`.trim() };
   }
   return deny(`${reason} ${CODEX_ASK_NOTE}`.trim());
-}
-
-function writeStdout(text: string): Promise<void> {
-  return new Promise((resolve) => {
-    process.stdout.write(text, () => resolve());
-  });
 }
 
 async function emitCodexFailToAsk(detail: string, deadlineMs: number): Promise<void> {
@@ -75,17 +73,15 @@ async function main(): Promise<void> {
   const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
   process.env.GSTACK_HOOK_HOST = 'codex';
   if (isDestructiveGuardOff()) return;
-  let bytes: Buffer;
-  try {
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-    bytes = Buffer.concat(chunks);
-  } catch {
-    await emitCodexFailToAsk('could not read hook input', deadlineMs);
+  process.stdin.on('error', () => {});
+  const stdin = await readBoundedStdin(MAX_STDIN_BYTES, stdinReadBudgetMs(deadlineMs));
+  if (!stdin.ok) {
+    await emitCodexFailToAsk(stdin.reason, deadlineMs);
     return;
   }
+  const bytes = stdin.bytes;
   const input = bytes.toString('utf8');
-  const careful = await carefulDecision(bytes, { timeoutMs: Math.min(6500, Math.max(500, deadlineMs - Date.now() - 1500)) });
+  const careful = await carefulDecision(bytes, { timeoutMs: Math.min(CLASSIFIER_TIMEOUT_MS, Math.max(500, deadlineMs - Date.now() - 1500)) });
   if (!careful) return;
   const resolved = 'raw' in careful ? failToAskDecision('classifier returned malformed output') : careful;
   let kindEnv: NodeJS.ProcessEnv = process.env;
