@@ -1967,6 +1967,360 @@ describe('p12 redaction, file-addressed trigger, Tier-1/pure-lint, cross-host pr
   });
 });
 
+describe('complexity-killer fail-closed backstop, pure-lint YAML, and monorepo subdir git regressions', () => {
+  test('unparsed workflows fail backstops closed in offline and live mode, and referenced workflow harm.backstops stays empty when caller is excluded from retainedWorkflows', async () => {
+    const repo = makeTempDir('ck-wf-failed-');
+    const lintYaml = [
+      'name: Lint',
+      'on: [pull_request]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint src/',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/a-lint.yml', lintYaml);
+    writeFile(repo, '.github/workflows/b-lint.yml', lintYaml);
+    writeFile(repo, '.github/workflows/broken.yml', 'name: Broken\non: [pull_request\njobs:\n  x: [unclosed\n');
+
+    // Offline mode: broken.yml causes workflowsFailed.length > 0 -> zero REMOVE backstops
+    const rOff = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], rOff.io)).toBe(0);
+    const offRep = JSON.parse(rOff.out());
+    expect(offRep.data_sources.find((s: any) => s.name === 'workflows').status).toBe('partial');
+    expect(offRep.buckets.safe_to_simplify.filter((c: any) => c.action.disposition === 'remove')).toEqual([]);
+
+    // Live mode: even when both a-lint and b-lint are reported active, workflowsFailed > 0 fails backstops closed
+    initGitRepo(repo, { origin: 'https://github.com/acme/wf-failed.git', commitDate: '2026-12-15T00:00:00Z' });
+    const failedTransport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/wf-failed') return { status: 200, data: { private: false, visibility: 'public', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/wf-failed/actions/workflows?')) {
+          return {
+            status: 200,
+            data: {
+              workflows: [
+                { id: 1, name: 'Lint', path: '.github/workflows/a-lint.yml', state: 'active' },
+                { id: 2, name: 'Lint', path: '.github/workflows/b-lint.yml', state: 'active' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/wf-failed/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const rLive = makeIo(repo, { transport: failedTransport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/wf-failed', '--json', '--no-cache', '--today', '2026-12-16'], rLive.io)).toBe(0);
+    const liveRep = JSON.parse(rLive.out());
+    expect(liveRep.buckets.safe_to_simplify.filter((c: any) => c.action.disposition === 'remove')).toEqual([]);
+
+    // Referenced workflow harm.backstops stays [] when caller (workflow_run) is excluded from retainedWorkflows (disabled in live mode)
+    const refRepo = makeTempDir('ck-ref-backstop-');
+    writeFile(refRepo, '.github/workflows/pr-a.yml', lintYaml.replace('name: Lint', 'name: PrimaryNamed'));
+    writeFile(refRepo, '.github/workflows/pr-b.yml', lintYaml.replace('name: Lint', 'name: TargetNamed'));
+    writeFile(refRepo, '.github/workflows/after.yml', [
+      'name: After',
+      'on:',
+      '  workflow_run:',
+      '    workflows: ["TargetNamed"]',
+      '    types: [completed]',
+      'jobs:',
+      '  notify:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: echo done',
+    ].join('\n'));
+    initGitRepo(refRepo, { origin: 'https://github.com/acme/ref-backstop.git', commitDate: '2026-12-15T00:00:00Z' });
+    const refTransport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/ref-backstop') return { status: 200, data: { private: true, visibility: 'private', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/ref-backstop/actions/workflows?')) {
+          return {
+            status: 200,
+            data: {
+              workflows: [
+                { id: 1, name: 'PrimaryNamed', path: '.github/workflows/pr-a.yml', state: 'active' },
+                { id: 2, name: 'TargetNamed', path: '.github/workflows/pr-b.yml', state: 'active' },
+                { id: 3, name: 'After', path: '.github/workflows/after.yml', state: 'disabled_manually' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/ref-backstop/actions/workflows/2/runs')) {
+          return {
+            status: 200,
+            data: {
+              total_count: 1,
+              workflow_runs: [
+                { id: 201, workflow_id: 2, name: 'TargetNamed', path: '.github/workflows/pr-b.yml', event: 'pull_request', status: 'completed', head_branch: 'main', head_sha: 'abc1234', run_attempt: 1, conclusion: 'success', created_at: '2026-12-15T10:00:00Z', run_started_at: '2026-12-15T10:00:00Z', updated_at: '2026-12-15T10:20:00Z' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/ref-backstop/actions/runs/201/')) {
+          return {
+            status: 200,
+            data: {
+              jobs: [
+                { id: 301, name: 'lint', status: 'completed', conclusion: 'success', labels: ['ubuntu-latest'], started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:20:00Z', steps: [] },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/ref-backstop/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const rRef = makeIo(refRepo, { transport: refTransport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(refRepo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', refRepo, '--live', '--repo', 'acme/ref-backstop', '--json', '--no-cache', '--today', '2026-12-16'], rRef.io)).toBe(0);
+    const refRep = JSON.parse(rRef.out());
+    expect(refRep.buckets.safe_to_simplify.some((c: any) => c.id === 'workflow:.github/workflows/pr-b.yml')).toBe(false);
+    const prB = refRep.buckets.needs_evidence.find((c: any) => c.id === 'workflow:.github/workflows/pr-b.yml');
+    expect(prB).toBeDefined();
+    expect(prB.harm.backstops).toEqual([]);
+    expect(prB.fence_axes.downstream_detection).toContain('none_verified');
+  });
+
+  test('jobInspectionBlob scans wf/job/step env for Tier-1 signals and isPureLintWorkflow rejects env overrides, container/services, pull_request_target, and pages/actions write', () => {
+    const wfEnvTier1 = parseWorkflowYaml('.github/workflows/wf-env-t1.yml', [
+      'name: Lint', 'on: [pull_request]', 'env:', '  TARGET_ENV: production',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(wfEnvTier1).tier).toBe('tier1_irreversible');
+
+    const jobEnvTier1 = parseWorkflowYaml('.github/workflows/job-env-t1.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    env:', '      SCANNER: gitleaks',
+      '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(jobEnvTier1).tier).toBe('tier1_irreversible');
+
+    const stepEnvTier1 = parseWorkflowYaml('.github/workflows/step-env-t1.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:',
+      '      - run: eslint .', '        env:', '          MODE: rollback',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(stepEnvTier1).tier).toBe('tier1_irreversible');
+
+    const joblessEnvTier1 = parseWorkflowYaml('.github/workflows/jobless-env-t1.yml', [
+      'name: Lint', 'on: [pull_request]', 'env:', '  TARGET_ENV: production', 'jobs: {}',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(joblessEnvTier1).tier).toBe('tier1_irreversible');
+
+    const shadowedEnv = parseWorkflowYaml('.github/workflows/shadow-env.yml', [
+      'name: Shadow Env', 'on: [pull_request]',
+      'env:', '  BAD:', '    toString: null', '    valueOf: null',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(() => classifyWorkflowHarm(shadowedEnv)).not.toThrow();
+    expect(classifyWorkflowHarm(shadowedEnv).tier).toBe('unknown');
+
+    const rejectedUnknownCases = [
+      ['wf-env-path.yml', ['name: Lint', 'on: [pull_request]', 'env:', '  PATH: ./scripts:/usr/bin', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .']],
+      ['job-env-node-opts.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    env:', '      NODE_OPTIONS: --require ./scripts/hook.js', '    steps:', '      - run: eslint .']],
+      ['step-env-bash.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .', '        env:', '          BASH_ENV: ./scripts/init.sh']],
+      ['uses-step-env.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '        env:', '          PATH: ./scripts:/usr/bin', '      - run: eslint .']],
+      ['container.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    container: node:22', '    steps:', '      - run: eslint .']],
+      ['services.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    services:', '      db:', '        image: postgres:16', '    steps:', '      - run: eslint .']],
+      ['prt.yml', ['name: Lint', 'on: [pull_request_target]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .']],
+      ['pages-write-top.yml', ['name: Lint', 'on: [pull_request]', 'permissions:', '  pages: write', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .']],
+      ['actions-write-top.yml', ['name: Lint', 'on: [pull_request]', 'permissions:', '  actions: write', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .']],
+      ['pages-write-job.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    permissions:', '      pages: write', '    steps:', '      - run: eslint .']],
+      ['actions-write-job.yml', ['name: Lint', 'on: [pull_request]', 'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    permissions:', '      actions: write', '    steps:', '      - run: eslint .']],
+    ] as const;
+    for (const [name, lines] of rejectedUnknownCases) {
+      const wf = parseWorkflowYaml('.github/workflows/' + name, lines.join('\n'));
+      expect(classifyWorkflowHarm(wf).tier).toBe('unknown');
+    }
+
+    // Non-mapping job.env, step.env, and step.with must fail closed in signatures, harm inspection, and pure-lint check
+    const cleanLint = parseWorkflowYaml('.github/workflows/a-clean.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - uses: actions/checkout@v4', '      - run: eslint .',
+    ].join('\n'));
+    const exprJobEnv = parseWorkflowYaml('.github/workflows/b-expr-job-env.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    env: ${{ fromJSON(vars.ENV_JSON) }}',
+      '    steps:', '      - uses: actions/checkout@v4', '      - run: eslint .',
+    ].join('\n'));
+    const exprStepEnv = parseWorkflowYaml('.github/workflows/b-expr-step-env.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - uses: actions/checkout@v4', '      - run: eslint .', '        env: ["PATH=/custom"]',
+    ].join('\n'));
+    const exprStepWith = parseWorkflowYaml('.github/workflows/b-expr-step-with.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - uses: actions/checkout@v4', '        with: "deploy-token"', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(exprJobEnv).tier).toBe('unknown');
+    expect(classifyWorkflowHarm(exprStepEnv).tier).toBe('unknown');
+    expect(classifyWorkflowHarm(exprStepWith).tier).toBe('tier1_irreversible');
+    expect(detectWorkflowBackstops(cleanLint, [exprJobEnv, cleanLint])).toEqual([]);
+    expect(detectWorkflowBackstops(cleanLint, [exprStepEnv, cleanLint])).toEqual([]);
+    expect(detectWorkflowBackstops(cleanLint, [exprStepWith, cleanLint])).toEqual([]);
+
+    const nonMappingWithUnknown = parseWorkflowYaml('.github/workflows/b-expr-step-with-unk.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - uses: actions/checkout@v4', '        with: ["custom"]', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(nonMappingWithUnknown).tier).toBe('unknown');
+    expect(detectWorkflowBackstops(cleanLint, [nonMappingWithUnknown, cleanLint])).toEqual([]);
+
+    // UPPER_SNAKE_CASE env keys, secrets.* names, and underscore-delimited with/container values classify as tier1_irreversible
+    const upperSnakeEnv = parseWorkflowYaml('.github/workflows/upper-snake-env.yml', [
+      'name: Lint', 'on: [pull_request]', 'env:', '  GITLEAKS_LICENSE: "1"',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(upperSnakeEnv).tier).toBe('tier1_irreversible');
+
+    const secretWithCheckout = parseWorkflowYaml('.github/workflows/secret-with.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:', '          token: ${{ secrets.DEPLOY_TOKEN }}', '          repository: org/production_config',
+      '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(secretWithCheckout).tier).toBe('tier1_irreversible');
+
+    const underscoreContainer = parseWorkflowYaml('.github/workflows/underscore-container.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    container: ghcr.io/org/deploy_runner:v1',
+      '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(underscoreContainer).tier).toBe('tier1_irreversible');
+
+    // Non-Tier-1 substring like "redeploy" must not false-positive as Tier-1
+    const nonTier1Substring = parseWorkflowYaml('.github/workflows/redeploy-name.yml', [
+      'name: Redeployment Note', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(nonTier1Substring).tier).toBe('tier2_reversible');
+
+    // Tier-1 container and services images classify directly as tier1_irreversible
+    const tier1Container = parseWorkflowYaml('.github/workflows/t1-container.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    container: zricethezav/gitleaks:latest',
+      '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(tier1Container).tier).toBe('tier1_irreversible');
+
+    const tier1Service = parseWorkflowYaml('.github/workflows/t1-service.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    services:', '      scan:', '        image: aquasec/trivy:latest',
+      '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(tier1Service).tier).toBe('tier1_irreversible');
+
+    // Positive controls: read-only permissions and empty permissions/env still qualify as pure lint
+    const readOnlyPerms = parseWorkflowYaml('.github/workflows/readonly-perms.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'permissions:', '  contents: read', '  actions: none',
+      'env: {}',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    permissions: read-all',
+      '    steps:', '      - uses: actions/checkout@v4', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(readOnlyPerms).tier).toBe('tier2_reversible');
+  });
+
+  test('collectGitHistory scopes monorepo subdirectory --root via --show-prefix without leaking repo-root AGENTS.md churn, keeping repo-root runs unchanged', async () => {
+    const mono = makeTempDir('ck-mono-subdir-');
+    const gitCommit = (msg: string, date: string) => {
+      const env = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test Bot',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test Bot',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+      };
+      expect(spawnSync('git', ['-C', mono, 'add', '-A'], { encoding: 'utf8', timeout: 10_000, env }).status).toBe(0);
+      expect(spawnSync('git', ['-C', mono, 'commit', '-m', msg], { encoding: 'utf8', timeout: 10_000, env }).status).toBe(0);
+    };
+
+    const tick = String.fromCharCode(96);
+    writeFile(mono, 'AGENTS.md', '# Root\nSee ' + tick + 'src/root-ghost.ts' + tick + ' for details.\n');
+    initGitRepo(mono, { commitDate: '2026-12-10T10:00:00Z', commitMessage: 'root agents edit 1' });
+    writeFile(mono, 'AGENTS.md', '# Root v2\nSee ' + tick + 'src/root-ghost.ts' + tick + ' for details.\n');
+    gitCommit('root agents edit 2', '2026-12-11T10:00:00Z');
+    writeFile(mono, 'AGENTS.md', '# Root v3\nSee ' + tick + 'src/root-ghost.ts' + tick + ' for details.\n');
+    gitCommit('root agents edit 3', '2026-12-12T10:00:00Z');
+    writeFile(mono, 'AGENTS.md', '# Root v4\nSee ' + tick + 'src/root-ghost.ts' + tick + ' for details.\n');
+    gitCommit('root agents edit 4', '2026-12-13T10:00:00Z');
+
+    // Commit touching BOTH repo-root AGENTS.md and packages/app/AGENTS.md
+    writeFile(mono, 'AGENTS.md', '# Root v5\nSee ' + tick + 'src/root-ghost.ts' + tick + ' for details.\n');
+    writeFile(mono, 'packages/app/AGENTS.md', '# App\nSee ' + tick + 'src/app-ghost.ts' + tick + ' for details.\n');
+    gitCommit('feat(app): document app agent rules', '2026-12-14T10:00:00Z');
+
+    // Sibling package commit
+    writeFile(mono, 'packages/other/AGENTS.md', '# Other\nNotes.\n');
+    gitCommit('docs(other): unrelated package edit', '2026-12-14T12:00:00Z');
+
+    // Second commit in packages/app
+    writeFile(mono, 'packages/app/AGENTS.md', '# App v2\nSee ' + tick + 'src/app-ghost.ts' + tick + ' for details.\n');
+    gitCommit('fix(app): clarify app rule', '2026-12-15T10:00:00Z');
+
+    // Untracked/uncommitted fresh subdir
+    writeFile(mono, 'packages/fresh/AGENTS.md', '# Fresh\nSee ' + tick + 'src/fresh-ghost.ts' + tick + ' for details.\n');
+
+    // Subdirectory run matches packages/app/AGENTS.md (2 commits), NOT repo-root AGENTS.md (5 commits)
+    const appDir = path.join(mono, 'packages/app');
+    const rApp = makeIo(appDir, { env: { GSTACK_STATE_ROOT: path.join(mono, '.no-state') } });
+    expect(await complexityKillerMain(['--root', appDir, '--offline', '--json', '--today', '2026-12-16'], rApp.io)).toBe(0);
+    const appRep = JSON.parse(rApp.out());
+    expect(appRep.data_sources.find((s: any) => s.name === 'git').status).toBe('ok');
+    const appStale = appRep.buckets.safe_to_simplify.find((c: any) => c.id.includes('STALE_REPO_PATH:AGENTS.md'));
+    expect(appStale).toBeDefined();
+    expect(appStale.cost.churn_commits).toBe(2);
+    expect(appStale.original_failure_context).toContain('fix(app): clarify app rule');
+    expect(appStale.original_failure_context).toContain('feat(app): document app agent rules');
+    expect(appStale.original_failure_context).not.toContain('root agents edit');
+    expect(appStale.original_failure_context).not.toContain('unrelated package edit');
+
+    // Subdir with zero commits gets 0 churn and no repo-root history leak
+    const freshDir = path.join(mono, 'packages/fresh');
+    const rFresh = makeIo(freshDir, { env: { GSTACK_STATE_ROOT: path.join(mono, '.no-state') } });
+    expect(await complexityKillerMain(['--root', freshDir, '--offline', '--json', '--today', '2026-12-16'], rFresh.io)).toBe(0);
+    const freshRep = JSON.parse(rFresh.out());
+    const freshStale = freshRep.buckets.safe_to_simplify.find((c: any) => c.id.includes('STALE_REPO_PATH:AGENTS.md'));
+    expect(freshStale).toBeDefined();
+    expect(freshStale.cost.churn_commits).toBe(0);
+    expect(freshStale.original_failure_context).not.toContain('root agents edit');
+
+    // diff.relative=true must NOT discard subdirectory history
+    expect(spawnSync('git', ['-C', mono, 'config', 'diff.relative', 'true'], { encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
+    const rAppRel = makeIo(appDir, { env: { GSTACK_STATE_ROOT: path.join(mono, '.no-state') } });
+    expect(await complexityKillerMain(['--root', appDir, '--offline', '--json', '--today', '2026-12-16'], rAppRel.io)).toBe(0);
+    const appRelRep = JSON.parse(rAppRel.out());
+    const appRelStale = appRelRep.buckets.safe_to_simplify.find((c: any) => c.id.includes('STALE_REPO_PATH:AGENTS.md'));
+    expect(appRelStale).toBeDefined();
+    expect(appRelStale.cost.churn_commits).toBe(2);
+    expect(appRelStale.original_failure_context).toContain('fix(app): clarify app rule');
+    expect(spawnSync('git', ['-C', mono, 'config', '--unset', 'diff.relative'], { encoding: 'utf8', timeout: 10_000 }).status).toBe(0);
+
+    // Repo-root run stays unchanged: root AGENTS.md has 5 commits
+    const rRoot = makeIo(mono, { env: { GSTACK_STATE_ROOT: path.join(mono, '.no-state') } });
+    expect(await complexityKillerMain(['--root', mono, '--offline', '--json', '--today', '2026-12-16'], rRoot.io)).toBe(0);
+    const rootRep = JSON.parse(rRoot.out());
+    const rootStale = rootRep.buckets.safe_to_simplify.find((c: any) => c.id.includes('STALE_REPO_PATH:AGENTS.md'));
+    expect(rootStale).toBeDefined();
+    expect(rootStale.cost.churn_commits).toBe(5);
+    expect(rootStale.original_failure_context).toContain('root agents edit 4');
+  });
+});
+
 describe('analyzeEvidence empty-state contract', () => {
   test('empty repo produces headline=null and zero safe_to_simplify', () => {
     const rep = analyzeEvidence({
