@@ -558,7 +558,7 @@ function effectivePhaseCoverage(state: RunState, phase: string, raw?: CrossfireC
       planned_seats: Math.max(raw.planned_seats, 3),
       expected_families: 3,
       high_risk_degraded: true,
-      status: fams >= 2 ? 'degraded' : 'single_family',
+      status: (raw.status === 'roster_capped' || raw.status === 'disabled') ? raw.status : (fams >= 2 ? 'degraded' : 'single_family'),
       warning: raw.warning ?? `High-risk irreversible change requires 3 distinct families; ${phase} completed with ${fams}/3 (${raw.distinct_families.join(', ') || 'none'}).`,
     };
   }

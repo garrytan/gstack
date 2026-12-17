@@ -224,7 +224,7 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
   const rawLeanBrief = inp.lean?.brief ?? '';
   const leanBrief = totalSeats >= 2 && rawLeanBrief
-    ? rawLeanBrief.replace(/you are the one reviewer on this change\. No other phase or voice runs\./i, `you are one of ${totalSeats} independent Crossfire reviewers on this high-scrutiny change.`)
+    ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
     : rawLeanBrief;
   const leanReceipt = inp.lean?.receipt ?? '';
   const peerPrompt = (seat: SeatId, resFile: string) =>

@@ -2322,22 +2322,138 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(autoplan(['next', '--out', outOpenEsc], { env: isoEnv() }).status).toBe(0);
     expect(Object.keys(readRun(outOpenEsc).phases.ceo.seats)).toEqual(['native', 'outside', 'seat-2']);
 
-    // 8. Multi-seat lean prompt replaces single-reviewer contradiction
+    // 8. Multi-seat lean prompt replaces real leanPrompt() single-reviewer contradiction
+    const { leanPrompt } = await import('../lib/autoplan-lean');
     const dPr = mk('s3-lean-prompt');
     const snapP = path.join(dPr, 'snap.md');
     fs.writeFileSync(snapP, '# Snap\n');
     const cf3 = planCrossfire({ planText: 'DROP TABLE users;', mode: 'auto', outsideEnabled: true });
+    const realLean = leanPrompt({ scope: { ui: false, dx: false, docs_only: false }, lean: { source: 'kind', lenses: ['ceo', 'eng'], base: 'main' } } as any, { base: 'main', none: 'no diff' }, dPr);
     const wr = writePrompts({
       phase: 'eng',
       snapshot: { nativePrompt: 'native', snapshotPath: snapP, sha256: 'a'.repeat(64) },
       outDir: dPr,
       priorConsensus: [],
       sections: { loaded: [], skipped: [], checklist: '', line: '' },
-      lean: { brief: '\nLEAN RUN: you are the one reviewer on this change. No other phase or voice runs.\n', receipt: '' },
+      lean: realLean,
       crossfire: cf3,
     });
-    expect(fs.readFileSync(wr.outside, 'utf8')).not.toContain('you are the one reviewer');
-    expect(fs.readFileSync(wr.outside, 'utf8')).toContain('one of 3 independent Crossfire reviewers');
+    expect(fs.readFileSync(wr.outside, 'utf8')).not.toContain('you are the one reviewer of this plan');
+    expect(fs.readFileSync(wr.outside, 'utf8')).toContain('one of 3 independent Crossfire reviewers of this plan');
     expect(crossfireCoverageItems({ phase_order: ['eng'], phases: {}, crossfire: cf3 } as any, () => 'uc1')).toEqual([]);
+
+    // 9. doClassify handles bare plans (no ## Implementation plan / ## Review record) and --plan-heading
+    const dBare = mk('s3-bare-classify');
+    const barePlan = path.join(dBare, 'bare.md');
+    fs.writeFileSync(barePlan, '# Fix typo\n\nChange Submt to Submit in src/Button.tsx.\n');
+    const rBare = autoplan(['classify', '--plan', barePlan, '--json'], { env: isoEnv() });
+    expect(rBare.status, rBare.stderr).toBe(0);
+    expect(JSON.parse(rBare.stdout).crossfire.size_risk).toBe('small_reversible');
+    const multiPlan = path.join(dBare, 'multi.md');
+    fs.writeFileSync(multiPlan, '# Multi\n\n## Docs Section\nUpdate docs/readme.md only.\n\n## Prod Section\nRun DROP TABLE legacy_sessions.\n');
+    const rHead = autoplan(['classify', '--plan', multiPlan, '--plan-heading', 'Docs Section', '--ceo-only', '--json'], { env: isoEnv() });
+    expect(rHead.status, rHead.stderr).toBe(0);
+    expect(JSON.parse(rHead.stdout).crossfire.size_risk).toBe('small_reversible');
+    const rBadBase = autoplan(['classify', '--plan', barePlan, '--base', 'nonexistent-ref-xyz'], { cwd: dBare, env: isoEnv() });
+    expect(rBadBase.status).toBe(1);
+    expect(rBadBase.stderr).toContain('AUTOPLAN_INTERNAL');
+
+    // 10. effectivePhaseCoverage preserves roster_capped and disabled statuses in coverage gate titles
+    const covCapItems = crossfireCoverageItems({
+      phase_order: ['eng'],
+      phases: { eng: { closed_at: '2026-12-17T00:00:00Z', snapshot: 'abc', crossfire_coverage: { phase: 'eng', planned_seats: 3, expected_families: 3, completed_seats: 2, distinct_families: ['anthropic', 'openai'], status: 'roster_capped', can_confirm: true, high_risk_degraded: true, seats: [] } } },
+      crossfire: cf3,
+    } as any, () => 'uc1');
+    expect(covCapItems[0]?.title).toContain('roster_capped');
+
+    // 11. State-machine matrix cells: challenge1_approval (partial_pending, agent_words_refused, accept_change, keep_plan), coverage x interrogate, disagree_3seat (accept_change, keep_plan)
+    const readJsonl = (fp: string) => fs.readFileSync(fp, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    // 11a. challenge1_approval x partial_pending
+    expect(autoplan(['answer', '--out', outCh1, '--gate-rev', '1', '--by', 'human', '--reply', 'p1a'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(readRun(outCh1).status).toBe('gate_pending');
+    expect(readJsonl(path.join(outCh1, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === ch1Item.id)?.status).toBe('pending');
+    // 11b. challenge1_approval x agent_words_refused
+    const beforeCh1 = fs.readFileSync(path.join(outCh1, 'decisions.jsonl'), 'utf8');
+    const refCh1 = autoplan(['answer', '--out', outCh1, '--gate-rev', '1', '--by', 'agent:test', '--words-by', 'agent:test', '--owner-reply', 'accept', '--reply', `${ch1Item.id}b p1b`], { cwd: repo, env: isoEnv() });
+    expect(refCh1.status).toBe(3);
+    expect(refCh1.stderr).toContain('OWNER_REPLY_REQUIRED');
+    expect(fs.readFileSync(path.join(outCh1, 'decisions.jsonl'), 'utf8')).toBe(beforeCh1);
+    expect(readRun(outCh1).status).toBe('gate_pending');
+    // 11c. challenge1_approval x accept_change
+    const covCh1 = gCh1.items.find((i: any) => i.item_class === 'coverage');
+    const accReply = covCh1 ? `${ch1Item.id}b ${covCh1.id}a p1b` : `${ch1Item.id}b p1b`;
+    const accCh1 = autoplan(['answer', '--out', outCh1, '--gate-rev', '1', '--by', 'human', '--reply', accReply], { cwd: repo, env: isoEnv() });
+    expect(accCh1.status, accCh1.stderr).toBe(0);
+    expect(readRun(outCh1).status).toBe('amend_pending');
+    expect(readRun(outCh1).amendments?.some((a: any) => a.item === ch1Item.id && a.status === 'pending')).toBe(true);
+    expect(readJsonl(path.join(outCh1, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === ch1Item.id)).toMatchObject({ chosen: 'b', status: 'approved' });
+    // 11d. challenge1_approval x keep_plan
+    const outCh1Keep = path.join(repo, 'run-keep');
+    expect(autoplan(['next', '--out', outCh1Keep, '--plan', pCh1, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const pNK = path.join(outCh1Keep, 'eng-native-prompt.md'), pOK = path.join(outCh1Keep, 'eng-outside-prompt.md');
+    const rNK = resultOf(outCh1Keep, 'eng', 'native'), rOK = resultOf(outCh1Keep, 'eng', 'outside');
+    fs.writeFileSync(rNK, makeReviewMd(promptInputSha(pNK), [{ id: 'N1', severity: 'High', title: 'Retry loop uses blocking sleep', file: 'src/svc.ts', line: 1, fix: 'switch to async backoff', user_challenge: true, changes: 'direction' }], promptDraftSha(pNK)));
+    fs.writeFileSync(rOK, makeReviewMd(promptInputSha(pOK), [{ id: 'O1', severity: 'High', title: 'Retry loop uses blocking sleep', file: 'src/svc.ts', line: 1, fix: 'switch to async backoff', evidence: { kind: 'file_line', ref: 'src/svc.ts:1:1', quote: 'export function run() { return 1; }' } }], promptDraftSha(pOK)));
+    expect(autoplan(['submit', '--out', outCh1Keep, '--phase', 'eng', '--seat', 'native', '--result', rNK, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outCh1Keep).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', outCh1Keep, '--phase', 'eng', '--seat', 'outside', '--result', rOK, '--model', 'openai/gpt-5.4', '--attempt', readRun(outCh1Keep).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    const gCh1Keep = JSON.parse(fs.readFileSync(path.join(outCh1Keep, 'gate.json'), 'utf8'));
+    const ch1K = gCh1Keep.items.find((i: any) => i.item_class === 'challenge1');
+    const covK = gCh1Keep.items.find((i: any) => i.item_class === 'coverage');
+    const keepReply = covK ? `${ch1K.id}a ${covK.id}a p1a` : `${ch1K.id}a p1a`;
+    expect(autoplan(['answer', '--out', outCh1Keep, '--gate-rev', '1', '--by', 'human', '--reply', keepReply], { cwd: repo, env: isoEnv() }).status).toBe(0);
+    expect(readRun(outCh1Keep).status).toBe('complete');
+    expect(readRun(outCh1Keep).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(outCh1Keep, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === ch1K.id)).toMatchObject({ chosen: 'a', status: 'overridden' });
+
+    // 11e. coverage x interrogate (p1c holds gate without granting rounds; subsequent p1a triggers coverage_hold)
+    const dInt = mk('s3-cov-interrogate');
+    const pInt = path.join(dInt, 'plan.md');
+    fs.writeFileSync(pInt, '# Drop table\n\n## Implementation plan\nRun DROP TABLE legacy_sessions in db/drop.sql.\n\n## Review record\n');
+    const outInt = path.join(dInt, 'run');
+    expect(autoplan(['next', '--out', outInt, '--plan', pInt, '--no-ui', '--kind', 'feature', '--crossfire', 'off'], { env: isoEnv() }).status).toBe(0);
+    const pNI = path.join(outInt, 'eng-native-prompt.md'), rNI = resultOf(outInt, 'eng', 'native');
+    fs.writeFileSync(rNI, makeReviewMd(promptInputSha(pNI), [], promptDraftSha(pNI)));
+    expect(autoplan(['submit', '--out', outInt, '--phase', 'eng', '--seat', 'native', '--result', rNI, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outInt).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    const gInt = JSON.parse(fs.readFileSync(path.join(outInt, 'gate.json'), 'utf8'));
+    const covInt = gInt.items.find((i: any) => i.item_class === 'coverage');
+    expect(autoplan(['answer', '--out', outInt, '--gate-rev', '1', '--by', 'human', '--reply', `${covInt.id}b p1c`], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outInt).status).toBe('gate_pending');
+    expect(readRun(outInt).round_grants).toBeUndefined();
+    expect(readRun(outInt).phases.eng.closed_at).toBeTruthy();
+    expect(readJsonl(path.join(outInt, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === covInt.id)?.chosen).toBe('b');
+    expect(autoplan(['answer', '--out', outInt, '--gate-rev', '1', '--by', 'human', '--reply', 'p1a'], { env: isoEnv() }).status).toBe(0);
+    expect(readRun(outInt).status).toBe('running');
+    expect(readRun(outInt).round_grants?.eng).toBe(1);
+
+    // 11f. disagree_3seat x accept_change (option c) and disagree_3seat x keep_plan (synthesized option d)
+    const mkDis3 = (tag: string, nativeSev: 'Low' | 'Critical') => {
+      const d3 = mk(tag);
+      fs.mkdirSync(path.join(d3, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(d3, 'src', 'auth.ts'), 'export function check() { return true; }\n');
+      const p3 = path.join(d3, 'plan.md');
+      fs.writeFileSync(p3, '# Auth check\n\n## Implementation plan\nUpdate auth check in src/auth.ts.\n\n## Review record\n');
+      const o3 = path.join(d3, 'run');
+      expect(autoplan(['next', '--out', o3, '--plan', p3, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: d3, env: isoEnv() }).status).toBe(0);
+      const pn = path.join(o3, 'eng-native-prompt.md'), po = path.join(o3, 'eng-outside-prompt.md'), ps = path.join(o3, 'eng-seat-2-prompt.md');
+      const rn = resultOf(o3, 'eng', 'native'), ro = resultOf(o3, 'eng', 'outside'), rs = resultOf(o3, 'eng', 'seat-2');
+      fs.writeFileSync(rn, makeReviewMd(promptInputSha(pn), [{ id: 'N1', severity: nativeSev, title: 'Missing signature verification on auth', file: 'src/auth.ts', line: 1, fix: 'keep bypass token check' }], promptDraftSha(pn)));
+      fs.writeFileSync(ro, makeReviewMd(promptInputSha(po), [{ id: 'O1', severity: 'High', title: 'Missing signature verification on auth', file: 'src/auth.ts', line: 1, fix: 'remove bypass and validate token' }], promptDraftSha(po)));
+      fs.writeFileSync(rs, makeReviewMd(promptInputSha(ps), [{ id: 'S1', severity: 'Critical', title: 'Missing signature verification on auth', file: 'src/auth.ts', line: 1, fix: 'verify HMAC signature on every request', evidence: { kind: 'file_line', ref: 'src/auth.ts:1:1', quote: 'export function check() { return true; }' } }], promptDraftSha(ps)));
+      expect(autoplan(['submit', '--out', o3, '--phase', 'eng', '--seat', 'native', '--result', rn, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(o3).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: d3, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', o3, '--phase', 'eng', '--seat', 'outside', '--result', ro, '--model', 'openai/gpt-5.4', '--attempt', readRun(o3).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: d3, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', o3, '--phase', 'eng', '--seat', 'seat-2', '--result', rs, '--model', 'google/gemini-4-neon', '--attempt', readRun(o3).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: d3, env: isoEnv() }).status).toBe(0);
+      return { d3, o3, dis: JSON.parse(fs.readFileSync(path.join(o3, 'gate.json'), 'utf8')).items.find((i: any) => i.item_class === 'disagree') };
+    };
+    const acc3 = mkDis3('s3-dis3-acc', 'Low');
+    expect(autoplan(['answer', '--out', acc3.o3, '--gate-rev', '1', '--by', 'human', '--reply', `${acc3.dis.id}c p1b`], { cwd: acc3.d3, env: isoEnv() }).status).toBe(0);
+    expect(readRun(acc3.o3).status).toBe('amend_pending');
+    expect(readRun(acc3.o3).amendments?.some((a: any) => a.item === acc3.dis.id && a.chosen === 'c')).toBe(true);
+    expect(readJsonl(path.join(acc3.o3, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === acc3.dis.id)).toMatchObject({ chosen: 'c', status: 'approved' });
+    const keep3 = mkDis3('s3-dis3-keep', 'Critical');
+    expect(keep3.dis.options.some((o: any) => o.key === 'd' && o.changes_plan === false)).toBe(true);
+    expect(autoplan(['answer', '--out', keep3.o3, '--gate-rev', '1', '--by', 'human', '--reply', `${keep3.dis.id}d p1a`], { cwd: keep3.d3, env: isoEnv() }).status).toBe(0);
+    expect(readRun(keep3.o3).status).toBe('complete');
+    expect(readRun(keep3.o3).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(keep3.o3, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === keep3.dis.id)).toMatchObject({ chosen: 'd' });
   }, 30_000);
 });

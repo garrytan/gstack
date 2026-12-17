@@ -54,6 +54,7 @@ import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
 import { FILES, RunError, currentPhase, defaultSessionKind, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
+import { wrapBare } from '../lib/autoplan-plan-text';
 import { detectScope, driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { createRunner, expandModelAlias, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
@@ -344,31 +345,25 @@ function doClassify(rest: string[], json: boolean): number {
   const leanInfo = leanMode({ kind, full, ceoOnly, base: flag(rest, '--base'), sessionKind: defaultSessionKind(), env: process.env });
   const leanClassify = Boolean(leanInfo);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-classify-'));
-  let diffText: string | undefined;
-  let changedFiles: string[] | undefined;
+  let diffText: string | undefined, changedFiles: string[] | undefined, scopeDetected: ReturnType<typeof detectScope>;
   try {
-    const base = flag(rest, '--base') ?? leanInfo?.base;
+    const explicitBase = flag(rest, '--base'), base = explicitBase ?? leanInfo?.base;
     if (base || leanClassify) {
       try {
         const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
         if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
+        else if (explicitBase && draft.none) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
       } catch (err: unknown) {
-        if (base) throw new RunError('BASE_DIFF_FAILED', err instanceof Error ? err.message : String(err), EXIT.fail);
+        if (err instanceof RunError) throw err;
+        if (explicitBase) throw new RunError('AUTOPLAN_INTERNAL', err instanceof Error ? err.message : String(err), EXIT.fail);
       }
     }
+    const tmpPlan = path.join(tmpDir, 'plan.md');
+    fs.writeFileSync(tmpPlan, wrapBare(planText));
+    scopeDetected = detectScope(tmpPlan, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs);
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
-  const scopeDetected = detectScope(abs, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs);
   const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
-  let plan = planCrossfire({
-    planText, goalText: extractOriginalGoal(planText), diffText, changedFiles,
-    mode,
-    ambitionFlag: cfArgs.ambition,
-    ambitionMarker: marker?.ambition,
-    outsideEnabled,
-    offline,
-    consentDeniedReason,
-    docsOnly: Boolean(scopeDetected.docs_only && ceoOnly),
-  });
+  let plan = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText, changedFiles, mode, ambitionFlag: cfArgs.ambition, ambitionMarker: marker?.ambition, outsideEnabled, offline, consentDeniedReason, docsOnly: Boolean(scopeDetected.docs_only && ceoOnly) });
   if (!leanClassify && !cfExplicit && plan.mode === 'auto' && !plan.disabled_reason && plan.planned_seats < 2 && outsideEnabled && !offline && !consentDeniedReason) {
     plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
     delete plan.disabled_reason;
