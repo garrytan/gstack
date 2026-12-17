@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
@@ -9,6 +10,7 @@ import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { thisRunOwner } from './ship-run-record';
+import { resolveStateRoot } from './state-root';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
@@ -470,28 +472,140 @@ function withoutRuledNotes(
 const listsNone = (rec: Record<string, any>) => !Array.isArray(rec.findings) || rec.findings.length === 0;
 const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
 
+const MAX_COLLECTED_FINDINGS_BYTES = 2 * 1024 * 1024;
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
+const DERIVED_COUNT_KEYS = ['unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
+const hasNonZeroDerivedCount = (rec: Record<string, any>) =>
+  [rec.issues_found, rec.findings_total, rec.findings_resolved].some(v => v !== undefined && v !== null && Number(v) !== 0);
+
+function isContainedFindingsPath(root: string, candidate: string): boolean {
+  const rel = relative(resolve(root), resolve(candidate));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
+}
+
+function tryRealpath(p: string): string | null {
+  try { return realpathSync(p); } catch { return null; }
+}
+
+function isWithinAllowedRoots(roots: readonly string[], candidate: string, requireRealRoots: boolean): boolean {
+  for (const root of roots) {
+    if (!requireRealRoots && isContainedFindingsPath(root, candidate)) return true;
+    const realRoot = tryRealpath(root);
+    if (realRoot && isContainedFindingsPath(realRoot, candidate)) return true;
+  }
+  return false;
+}
+
+function parseJsonlBuffer(rawBuf: Buffer): { rows: Record<string, any>[]; malformed: boolean } {
+  const rows: Record<string, any>[] = [];
+  const lines = rawBuf.toString('utf8').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  for (const line of lines) {
+    if (line.trim() === '') return { rows: [], malformed: true };
+    try {
+      const parsed = JSON.parse(line);
+      if (!record(parsed)) return { rows: [], malformed: true };
+      rows.push(parsed);
+    } catch {
+      return { rows: [], malformed: true };
+    }
+  }
+  return { rows, malformed: false };
+}
+
+function readContainedFindingsFile(
+  rawPath: string,
+  allowedRoots: readonly string[],
+): { ok: true; rawBuf: Buffer } | { ok: false; reason: string } {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return { ok: false, reason: 'its findings_file path is empty' };
+  if (trimmed.includes('\0')) return { ok: false, reason: `its findings file ${rawPath} is invalid` };
+  const isAbs = isAbsolute(trimmed);
+  const filePath = isAbs ? resolve(trimmed) : resolve(allowedRoots[0]!, trimmed);
+  const roots = isAbs ? allowedRoots : [allowedRoots[0]!];
+  if (!isWithinAllowedRoots(roots, filePath, false)) {
+    return { ok: false, reason: `its findings file ${rawPath} escapes allowed roots` };
+  }
+  let st;
+  try { st = lstatSync(filePath); }
+  catch (e: any) { return { ok: false, reason: `its findings file ${rawPath} is unreadable (${e.code ?? e.message})` }; }
+  if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_COLLECTED_FINDINGS_BYTES) {
+    return { ok: false, reason: `its findings file ${rawPath} is a symlink, non-file, or oversize` };
+  }
+  let realPath: string;
+  try {
+    realPath = realpathSync(filePath);
+  } catch (e: any) {
+    return { ok: false, reason: `its findings file ${rawPath} is unreadable (${e.code ?? e.message})` };
+  }
+  if (!isWithinAllowedRoots(roots, realPath, true)) {
+    return { ok: false, reason: `its findings file ${rawPath} escapes allowed roots` };
+  }
+  let fd: number | undefined;
+  try {
+    fd = openSync(realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size > MAX_COLLECTED_FINDINGS_BYTES) {
+      return { ok: false, reason: `its findings file ${rawPath} is a symlink, non-file, or oversize` };
+    }
+    const rawBuf = readFileSync(fd);
+    if (rawBuf.length > MAX_COLLECTED_FINDINGS_BYTES) {
+      return { ok: false, reason: `its findings file ${rawPath} is a symlink, non-file, or oversize` };
+    }
+    return { ok: true, rawBuf };
+  } catch (e: any) {
+    return { ok: false, reason: `its findings file ${rawPath} is unreadable (${e.code ?? e.message})` };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * GST-3296 (harness-evals#515): gstack-review-read's view of the findings rulings match on a stopped row that lists none
- * inline. A Step 9 row logged with `--findings <file>` (status_source derived) takes that file's findings while the file still
- * derives the counts the row recorded. An adversarial-review row that lists none takes the findings of the review row of the
- * same pass, commit and bound tree, which carries Step 11's queued findings, so its rulings must cover that whole pass. A
- * clean row is left alone, and a file that cannot be read or no longer matches attaches nothing and sets `findings_unread`.
+ * inline. A Step 9 row logged with `--findings <file>` (status_source derived) takes that file's findings while the file stays
+ * within allowed roots (stateRoot, cwd, os.tmpdir()), passes optional SHA-256 verification, and still derives the counts the
+ * row recorded. Clean derived rows with no claimed issues are left alone, while clean derived rows with issues_found > 0 or
+ * findings_total > 0 still resolve and verify their findings file. An adversarial-review row that lists none takes the findings
+ * of the review row of the same pass, commit and bound tree, which carries Step 11's queued findings, so its rulings must cover
+ * that whole pass. A file that escapes allowed roots, cannot be read, fails digest verification, or no longer matches attaches
+ * nothing and sets `findings_unread`.
  */
-export function withCollectedFindings(rows: Record<string, any>[]): void {
+export function withCollectedFindings(rows: Record<string, any>[], opts?: { stateRoot?: string; cwd?: string }): void {
+  const cwd = opts?.cwd?.trim() || process.cwd();
+  const stateRoot = opts?.stateRoot !== undefined ? opts.stateRoot.trim() : resolveStateRoot();
+  const absAllowedRoots = [
+    cwd,
+    ...(stateRoot ? [stateRoot] : []),
+    tmpdir(),
+  ];
   for (const rec of rows) {
     delete rec.findings_from;
     delete rec.findings_unread;
-    if (rec.status_source !== 'derived' || rec.status === 'clean' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
-    let read;
-    try { read = readJsonl(rec.findings_file); }
-    catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
-    stampGateFindings(read.rows, 'unattended');
-    const derived: Record<string, any> = deriveReviewStatus(read.rows);
-    if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
-      rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
+    if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    if (rec.status === 'clean' && !hasNonZeroDerivedCount(rec)) continue;
+    const loaded = readContainedFindingsFile(rec.findings_file, absAllowedRoots);
+    if (!loaded.ok) { rec.findings_unread = loaded.reason; continue; }
+    const parsed = parseJsonlBuffer(loaded.rawBuf);
+    stampGateFindings(parsed.rows, 'unattended');
+    const derived: Record<string, any> = deriveReviewStatus(parsed.rows);
+    const countMismatch = rec.status !== derived.status ||
+      DERIVED_COUNT_KEYS.some(key => rec[key] !== undefined && rec[key] !== derived[key]);
+    if (parsed.malformed || countMismatch) {
+      rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${parsed.malformed ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
       continue;
     }
-    rec.findings = read.rows;
+    if (rec.findings_sha256 !== undefined) {
+      if (typeof rec.findings_sha256 !== 'string' || !SHA256_HEX.test(rec.findings_sha256.trim())) {
+        rec.findings_unread = `its findings file ${rec.findings_file} has an invalid findings_sha256 digest`;
+        continue;
+      }
+      const digest = createHash('sha256').update(loaded.rawBuf).digest('hex');
+      if (digest !== rec.findings_sha256.trim().toLowerCase()) {
+        rec.findings_unread = `its findings file ${rec.findings_file} digest mismatch`;
+        continue;
+      }
+    }
+    rec.findings = parsed.rows;
     rec.findings_from = rec.findings_file;
   }
   for (const rec of rows) {
@@ -568,6 +682,10 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
     const carried = currentWtree && currentWtree !== 'unknown' ? baseMerged?.(rec, wtree) : undefined;
     if (!carried?.ok) return { status: 'STALE', reason: `working-tree content differs from reviewed content${carried ? ` (${carried.why})` : ''}` };
     merged = carried.note;
+  }
+  if (rec.status_source === 'derived' && typeof rec.findings_file === 'string' &&
+      (rec.findings_unread || (hasNonZeroDerivedCount(rec) && listsNone(rec)))) {
+    return { status: 'UNVERIFIED', reason: rec.findings_unread ? `derived findings file invalid: ${rec.findings_unread}` : 'derived findings file was not loaded' };
   }
   // B7: a derived row carries findings_open; a resolved critical finding no
   // longer counts against it. Claimed rows keep the conservative reading of

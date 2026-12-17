@@ -1,0 +1,432 @@
+import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = path.join(ROOT, 'bin');
+const WTREE = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+function notedFindingsJsonl(count: number): string {
+  return Array.from({ length: count }, (_, idx) => JSON.stringify({
+    fingerprint: `src/a.ts:${idx + 1}:nit`,
+    severity: 'INFORMATIONAL',
+    blocking: false,
+    action: 'noted',
+    path: 'src/a.ts',
+    line: idx + 1,
+    summary: `noted item #${idx + 1}`,
+  })).join('\n') + '\n';
+}
+
+function sha256(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+function baseCleanDerivedRow(
+  findingsFile: string,
+  findingsSha?: string,
+  count = 4,
+): Record<string, any> {
+  return {
+    skill: 'review',
+    via: 'ship',
+    status: 'clean',
+    status_source: 'derived',
+    completed: true,
+    converged: true,
+    issues_found: count,
+    unresolved: 0,
+    critical_gaps: 0,
+    critical: 0,
+    findings_total: count,
+    findings_open: 0,
+    findings_resolved: count,
+    findings_file: findingsFile,
+    ...(findingsSha !== undefined ? { findings_sha256: findingsSha } : {}),
+    wtree: WTREE,
+    review_binding: { state: 'verified', start_wtree: WTREE, end_wtree: WTREE },
+  };
+}
+
+describe('withCollectedFindings and reviewFreshness on clean derived rows', () => {
+  test('resolves clean derived rows with issues_found > 0 under stateRoot, cwd, and os.tmpdir()', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-clean-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const cwd = path.join(tmp, 'repo');
+      const tmpFindingsDir = path.join(tmp, 'tmp-findings');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(cwd, { recursive: true });
+      fs.mkdirSync(tmpFindingsDir, { recursive: true });
+
+      const content = notedFindingsJsonl(4);
+      const digest = sha256(content);
+
+      const stateFile = path.join(stateRoot, 'findings-state.jsonl');
+      const cwdFile = path.join(cwd, 'findings-cwd.jsonl');
+      const tmpFile = path.join(tmpFindingsDir, 'findings-tmp.jsonl');
+      fs.writeFileSync(stateFile, content);
+      fs.writeFileSync(cwdFile, content);
+      fs.writeFileSync(tmpFile, content);
+
+      for (const [label, fileArg] of [
+        ['stateRoot absolute', stateFile],
+        ['cwd absolute', cwdFile],
+        ['cwd relative', 'findings-cwd.jsonl'],
+        ['os.tmpdir() absolute', tmpFile],
+      ] as const) {
+        const row = baseCleanDerivedRow(fileArg, digest, 4);
+        withCollectedFindings([row], { stateRoot, cwd });
+        expect(row.findings_unread, label).toBeUndefined();
+        expect(Array.isArray(row.findings), label).toBe(true);
+        expect(row.findings.length, label).toBe(4);
+        expect(row.findings_from, label).toBe(fileArg);
+        expect(reviewFreshness(row, WTREE)?.status, label).toBe('CURRENT');
+        expect(rulingGap(row, new Set(), new Set()), label).toBeUndefined();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('keeps stopped derived row CURRENT when all findings are owner-ruled leaving cleared.findings empty', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-ruled-'));
+    try {
+      const fp = 'src/a.ts:10:bug';
+      const content = JSON.stringify({
+        fingerprint: fp,
+        severity: 'CRITICAL',
+        blocking: true,
+        action: 'open',
+      }) + '\n';
+      const file = path.join(tmp, 'stopped-one.jsonl');
+      fs.writeFileSync(file, content);
+      const row: Record<string, any> = {
+        skill: 'review',
+        via: 'ship',
+        status: 'issues_open',
+        status_source: 'derived',
+        completed: true,
+        converged: false,
+        issues_found: 1,
+        unresolved: 1,
+        critical_gaps: 1,
+        critical: 1,
+        findings_total: 1,
+        findings_open: 1,
+        findings_resolved: 0,
+        findings_file: file,
+        findings_sha256: sha256(content),
+        wtree: WTREE,
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([row], { stateRoot: tmp, cwd: tmp });
+      expect(row.findings_unread).toBeUndefined();
+      expect(row.findings).toHaveLength(1);
+      expect(reviewFreshness(row, WTREE, new Set([fp]), new Set())?.status).toBe('CURRENT');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('leaves zero-finding clean derived rows skipped and CURRENT', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-zero-'));
+    try {
+      const emptyFile = path.join(tmp, 'empty.jsonl');
+      fs.writeFileSync(emptyFile, '');
+      const row = baseCleanDerivedRow(emptyFile, sha256(''), 0);
+      withCollectedFindings([row], { stateRoot: tmp, cwd: tmp });
+      expect(row.findings_unread).toBeUndefined();
+      expect(row.findings).toBeUndefined();
+      expect(reviewFreshness(row, WTREE)?.status).toBe('CURRENT');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('fails closed on missing, tampered digest, invalid digest, count mismatch, malformed, oversize, and unloaded rows', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-neg-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const cwd = path.join(tmp, 'repo');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(cwd, { recursive: true });
+
+      // Missing file inside allowed root
+      const missingPath = path.join(stateRoot, 'does-not-exist.jsonl');
+      const rMissing = baseCleanDerivedRow(missingPath, '0'.repeat(64), 4);
+      withCollectedFindings([rMissing], { stateRoot, cwd });
+      expect(rMissing.findings).toBeUndefined();
+      expect(rMissing.findings_unread).toContain('unreadable');
+      expect(reviewFreshness(rMissing, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Empty findings_file path
+      const rEmpty = baseCleanDerivedRow('   ', '0'.repeat(64), 4);
+      withCollectedFindings([rEmpty], { stateRoot, cwd });
+      expect(rEmpty.findings).toBeUndefined();
+      expect(rEmpty.findings_unread).toContain('empty');
+      expect(reviewFreshness(rEmpty, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Tampered digest (same counts, wrong sha256)
+      const twoLines = notedFindingsJsonl(2);
+      const validFile = path.join(stateRoot, 'two.jsonl');
+      fs.writeFileSync(validFile, twoLines);
+      const rBadSha = baseCleanDerivedRow(validFile, 'f'.repeat(64), 2);
+      withCollectedFindings([rBadSha], { stateRoot, cwd });
+      expect(rBadSha.findings).toBeUndefined();
+      expect(rBadSha.findings_unread).toContain('digest mismatch');
+      expect(reviewFreshness(rBadSha, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Tampered content in place (same counts and status, different line bytes)
+      const originalSha = sha256(twoLines);
+      const tamperedFile = path.join(stateRoot, 'tampered.jsonl');
+      fs.writeFileSync(tamperedFile, twoLines.replace('noted item #1', 'altered item #1'));
+      const rTamperedBytes = baseCleanDerivedRow(tamperedFile, originalSha, 2);
+      withCollectedFindings([rTamperedBytes], { stateRoot, cwd });
+      expect(rTamperedBytes.findings).toBeUndefined();
+      expect(rTamperedBytes.findings_unread).toContain('digest mismatch');
+      expect(reviewFreshness(rTamperedBytes, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Malformed / empty findings_sha256 value
+      for (const badDigest of ['', 'not-a-hex-digest', null, 123]) {
+        const rInvalidSha = baseCleanDerivedRow(validFile, undefined, 2);
+        rInvalidSha.findings_sha256 = badDigest;
+        withCollectedFindings([rInvalidSha], { stateRoot, cwd });
+        expect(rInvalidSha.findings).toBeUndefined();
+        expect(rInvalidSha.findings_unread).toContain('invalid findings_sha256');
+        expect(reviewFreshness(rInvalidSha, WTREE)?.status).toBe('UNVERIFIED');
+      }
+
+      // Count mismatch (file has 2 rows, row claims 4)
+      const rCountMismatch = baseCleanDerivedRow(validFile, sha256(twoLines), 4);
+      withCollectedFindings([rCountMismatch], { stateRoot, cwd });
+      expect(rCountMismatch.findings).toBeUndefined();
+      expect(rCountMismatch.findings_unread).toContain('no longer holds');
+      expect(reviewFreshness(rCountMismatch, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Status mismatch (file contains an open finding while row claims clean)
+      const openFile = path.join(stateRoot, 'open.jsonl');
+      const openLine = JSON.stringify({
+        fingerprint: 'src/a.ts:1:bug',
+        severity: 'CRITICAL',
+        blocking: true,
+        action: 'open',
+      }) + '\n';
+      fs.writeFileSync(openFile, openLine);
+      const rStatusMismatch = baseCleanDerivedRow(openFile, sha256(openLine), 1);
+      withCollectedFindings([rStatusMismatch], { stateRoot, cwd });
+      expect(rStatusMismatch.findings).toBeUndefined();
+      expect(rStatusMismatch.findings_unread).toContain('no longer holds');
+      expect(reviewFreshness(rStatusMismatch, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Malformed JSONL
+      const badJsonl = path.join(stateRoot, 'bad.jsonl');
+      fs.writeFileSync(badJsonl, '{not valid json\n');
+      const rMalformed = baseCleanDerivedRow(badJsonl, sha256('{not valid json\n'), 1);
+      withCollectedFindings([rMalformed], { stateRoot, cwd });
+      expect(rMalformed.findings).toBeUndefined();
+      expect(rMalformed.findings_unread).toContain('malformed');
+      expect(reviewFreshness(rMalformed, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Directory instead of regular file
+      const rDir = baseCleanDerivedRow(stateRoot, '0'.repeat(64), 1);
+      withCollectedFindings([rDir], { stateRoot, cwd });
+      expect(rDir.findings).toBeUndefined();
+      expect(rDir.findings_unread).toContain('symlink, non-file, or oversize');
+      expect(reviewFreshness(rDir, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Oversize file (> 2 MiB)
+      const bigFile = path.join(stateRoot, 'oversize.jsonl');
+      fs.writeFileSync(bigFile, Buffer.alloc(2 * 1024 * 1024 + 1, 0x20));
+      const rBig = baseCleanDerivedRow(bigFile, '0'.repeat(64), 1);
+      withCollectedFindings([rBig], { stateRoot, cwd });
+      expect(rBig.findings).toBeUndefined();
+      expect(rBig.findings_unread).toContain('symlink, non-file, or oversize');
+      expect(reviewFreshness(rBig, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Direct reviewFreshness without withCollectedFindings fails closed
+      const rUnloaded = baseCleanDerivedRow(validFile, sha256(twoLines), 2);
+      const unloadedFreshness = reviewFreshness(rUnloaded, WTREE);
+      expect(unloadedFreshness?.status).toBe('UNVERIFIED');
+      expect(unloadedFreshness?.reason).toContain('derived findings file was not loaded');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('fails closed on path escapes outside stateRoot, cwd, and os.tmpdir()', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-esc-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const cwd = path.join(tmp, 'repo');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(cwd, { recursive: true });
+
+      const siblingFile = path.join(tmp, 'sibling-outside-cwd.jsonl');
+      const content = notedFindingsJsonl(2);
+      fs.writeFileSync(siblingFile, content);
+
+      // Absolute system path outside all allowed roots
+      const outsideSystemPath = process.platform === 'win32'
+        ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'drivers', 'etc', 'hosts')
+        : '/etc/passwd';
+      const rSystem = baseCleanDerivedRow(outsideSystemPath, '0'.repeat(64), 2);
+      withCollectedFindings([rSystem], { stateRoot, cwd });
+      expect(rSystem.findings).toBeUndefined();
+      expect(rSystem.findings_unread).toContain('escapes allowed roots');
+      expect(reviewFreshness(rSystem, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Parent traversal escaping allowed roots
+      const parentEscape = path.join(stateRoot, '..', '..', '..', '..', '..', '..', 'outside-escape.jsonl');
+      const rParent = baseCleanDerivedRow(parentEscape, '0'.repeat(64), 2);
+      withCollectedFindings([rParent], { stateRoot, cwd });
+      expect(rParent.findings).toBeUndefined();
+      expect(rParent.findings_unread).toContain('escapes allowed roots');
+      expect(reviewFreshness(rParent, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Relative path escaping cwd even though the resolved target sits under os.tmpdir()
+      const rRelEscape = baseCleanDerivedRow('../sibling-outside-cwd.jsonl', sha256(content), 2);
+      withCollectedFindings([rRelEscape], { stateRoot, cwd });
+      expect(rRelEscape.findings).toBeUndefined();
+      expect(rRelEscape.findings_unread).toContain('escapes allowed roots');
+      expect(reviewFreshness(rRelEscape, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Home directory path outside stateRoot/cwd/os.tmpdir() must not be implicitly allowed
+      const homeOutsidePath = path.join(os.homedir(), '.gstack-non-allowed-findings-dir', 'findings.jsonl');
+      const rHomeOutside = baseCleanDerivedRow(homeOutsidePath, '0'.repeat(64), 2);
+      withCollectedFindings([rHomeOutside], { stateRoot, cwd });
+      expect(rHomeOutside.findings).toBeUndefined();
+      expect(rHomeOutside.findings_unread).toContain('escapes allowed roots');
+      expect(reviewFreshness(rHomeOutside, WTREE)?.status).toBe('UNVERIFIED');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('rejects direct file symlinks and directory symlinks escaping allowed roots', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-sym-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const cwd = path.join(tmp, 'repo');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(cwd, { recursive: true });
+
+      const target = path.join(stateRoot, 'real.jsonl');
+      const content = notedFindingsJsonl(2);
+      fs.writeFileSync(target, content);
+
+      // Direct symlink file inside allowed root
+      const fileLink = path.join(stateRoot, 'link.jsonl');
+      fs.symlinkSync(target, fileLink);
+      const rFileLink = baseCleanDerivedRow(fileLink, sha256(content), 2);
+      withCollectedFindings([rFileLink], { stateRoot, cwd });
+      expect(rFileLink.findings).toBeUndefined();
+      expect(rFileLink.findings_unread).toContain('symlink, non-file, or oversize');
+      expect(reviewFreshness(rFileLink, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Directory symlink inside allowed root pointing outside allowed roots (/etc)
+      const dirLink = path.join(stateRoot, 'etc-link');
+      fs.symlinkSync('/etc', dirLink);
+      const rDirLink = baseCleanDerivedRow(path.join(dirLink, 'passwd'), '0'.repeat(64), 2);
+      withCollectedFindings([rDirLink], { stateRoot, cwd });
+      expect(rDirLink.findings).toBeUndefined();
+      expect(rDirLink.findings_unread).toContain('escapes allowed roots');
+      expect(reviewFreshness(rDirLink, WTREE)?.status).toBe('UNVERIFIED');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('bin/gstack-review-read resolves clean derived findings_file end-to-end and fails closed on tamper', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-cli-'));
+    try {
+      const repo = path.join(tmp, 'repo');
+      const stateRoot = path.join(tmp, 'state');
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(stateRoot, { recursive: true });
+
+      const git = (...args: string[]) => {
+        const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 15_000 });
+        expect(res.status, res.stderr).toBe(0);
+        return res.stdout.trim();
+      };
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.name', 'Test User');
+      git('config', 'user.email', 'test@example.com');
+      fs.writeFileSync(path.join(repo, 'src.ts'), 'export const a = 1;\n');
+      git('add', 'src.ts');
+      git('commit', '-qm', 'init');
+      git('checkout', '-qb', 'feat/clean-derived');
+      fs.writeFileSync(path.join(repo, 'src.ts'), 'export const a = 2;\n');
+      git('add', 'src.ts');
+      git('commit', '-qm', 'change');
+
+      const env = {
+        ...process.env,
+        GSTACK_STATE_ROOT: stateRoot,
+        GSTACK_HOME: stateRoot,
+        GSTACK_APPROVALS_MIRROR: '0',
+      };
+      const runBin = (name: string, args: string[]) =>
+        spawnSync(path.join(BIN, name), args, { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
+
+      const findingsFile = path.join(stateRoot, 'clean-notes.jsonl');
+      const content = notedFindingsJsonl(4);
+      fs.writeFileSync(findingsFile, content);
+
+      const start = runBin('gstack-review-log', ['--start', 'review']);
+      expect(start.status, start.stderr).toBe(0);
+      const token = start.stdout.trim();
+
+      const logged = runBin('gstack-review-log', [
+        JSON.stringify({
+          skill: 'review',
+          via: 'ship',
+          pass: 1,
+          review_scope: 'frozen',
+          completed: true,
+          converged: true,
+          critical: 0,
+          informational: 4,
+          timestamp: '2026-12-16T00:00:00Z',
+        }),
+        '--finish',
+        token,
+        '--findings',
+        findingsFile,
+      ]);
+      expect(logged.status, logged.stderr).toBe(0);
+
+      const readOk = runBin('gstack-review-read', []);
+      expect(readOk.status, readOk.stderr).toBe(0);
+      const rowsOk = readOk.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(rowsOk).toHaveLength(1);
+      expect(rowsOk[0].status).toBe('clean');
+      expect(rowsOk[0].issues_found).toBe(4);
+      expect(rowsOk[0].findings).toHaveLength(4);
+      expect(rowsOk[0].findings_from).toBe(findingsFile);
+      expect(rowsOk[0].findings_unread).toBeUndefined();
+      expect(rowsOk[0].review_freshness).toEqual({
+        status: 'CURRENT',
+        reason: 'completed clean pass on unchanged content',
+      });
+
+      // Tamper the findings file in place (same count, changed summary) -> digest mismatch -> UNVERIFIED
+      fs.writeFileSync(findingsFile, content.replace('noted item #1', 'tampered item #1'));
+      const readTampered = runBin('gstack-review-read', []);
+      expect(readTampered.status, readTampered.stderr).toBe(0);
+      const rowsTampered = readTampered.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(rowsTampered).toHaveLength(1);
+      expect(rowsTampered[0].findings).toBeUndefined();
+      expect(rowsTampered[0].findings_unread).toContain('digest mismatch');
+      expect(rowsTampered[0].review_freshness.status).toBe('UNVERIFIED');
+      expect(rowsTampered[0].review_freshness.reason).toContain('digest mismatch');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
