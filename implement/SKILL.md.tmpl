@@ -82,11 +82,19 @@ supply. Slop is caught at the task that makes it, not at review.
    conventions, exported-API safety — and require each to map to at least one
    criterion; an unmapped promise is bounced with a sharpening question. A
    promise the plan makes that no criterion owns is a defect that ships.
+   **Record the inventory in `tasks.json` (`behavioral_promises`)**: each
+   promise's id, line, the task ids whose criteria enforce it, and the closure
+   test that will prove it across the cumulative tree — the first enforcing task
+   writes it, every repair of the promise extends it.
 {{SECTION:validation}}
    The validator fails closed on a missing `plan_source`, a task with no criteria
-   or no `files` scope, criteria with no observable outcome, or deps naming no
-   task. A FAIL halts the run: repair `tasks.json` from the plan (or ask) and
-   re-validate; never improvise around the gate.
+   or no `files` scope, criteria with no observable outcome, deps naming no task,
+   a `repair_of`/`consolidates` naming no promise, or a third pointwise repair of
+   one promise — from the third repair on, the gate forces a consolidation task
+   (one chokepoint every consumer consults, the promise's closure test extended
+   to enumerate every consumer), never another path-local guard. A FAIL halts the
+   run: repair `tasks.json` from the plan (or ask) and re-validate; never
+   improvise around the gate.
 5. **Resolve the gates.** Detect the target project's stack and its own
    typecheck/test/lint commands (checklist in `references/preflight.md`); record
    them in the run state. gstack's gates apply only when the target is a gstack
@@ -229,10 +237,12 @@ recorded `n/a` with the reason in every receipt, never passed silently:
 Durable run state lives at `$GSTACK_STATE_ROOT/projects/$SLUG/implement-runs/$RUN_ID/`:
 
 - `tasks.json` — `run_id`, `plan_source` (the plan artifact — required), the
-  resolved `gates` (the target project's own commands, per preflight), and tasks
-  with: id, description, scenario-shaped `acceptance_criteria`, `traceability`
-  (the plan section or story the task implements), `deps`, `files` scope,
-  `status`, `commit`.
+  resolved `gates` (the target project's own commands, per preflight), the
+  `behavioral_promises` inventory (each promise's enforcing task ids + its
+  closure test + `closure_verified_at`), and tasks with: id, description,
+  scenario-shaped `acceptance_criteria`, `traceability` (the plan section or
+  story the task implements), `deps`, `files` scope, `status`, `commit`, and on
+  repair tasks `repair_of`/`consolidates` (the promise repaired/consolidated).
 - `receipts/<task-id>.json` — `task_id`, `red_commit`, `green_commit`, `commit`
   (shas); `gates` (typecheck / tests / slop_lint, each the command it ran + its
   result); `negative_control` (recipe + red_confirmed + restored);
@@ -271,11 +281,14 @@ visible without opening a receipt:
 > T1 COMMIT: green commit <sha> — receipt validated
 
 The run's final line is the honest tally. Before stating it, verify each
-receipt's shas exist and run the test suite once more:
+receipt's shas exist, run the test suite once more, and run **run-end
+validation** (`sections/validation.md`): every behavioral promise's closure
+test re-run green at the run head, each head sha recorded in `tasks.json`.
+The tally may not be emitted over an open promise:
 
 > Result: N/N tasks committed — N red→green pairs, N negative controls
-> confirmed, N receipts validated, N tests green. Deviations: none | one line
-> each.
+> confirmed, N receipts validated, M/M behavioral promises closed at <head
+> sha>, N tests green. Deviations: none | one line each.
 
 Then recommend the downstream chain (Core skills — always installed):
 
@@ -290,21 +303,33 @@ Then recommend the downstream chain (Core skills — always installed):
   criteria prove untestable or ambiguous mid-task, (b) the task needs file changes
   outside its declared scope, (c) a dependency is unmet or its output differs from
   what this task assumed, (d) 3 repair attempts are exceeded, (e) you hit an
-  unplanned design fork, or (f) a frozen test fails because it covers a later
-  task's scope — a task-graph error; the fix is re-decomposition, not a commit.
+  unplanned design fork, (f) a frozen test fails because it covers a later
+  task's scope — a task-graph error; the fix is re-decomposition, not a commit —
+  or (g) a promise's closure test fails at run head: the promise is not closed,
+  the final Result line may not be emitted; repair it through a
+  decomposition-repair task, re-verify, and re-run run-end validation until PASS.
   State the task id, frozen criteria, observed deviation, attempts made, and the
   options (adjust plan / split task / needs-human).
+- **Re-decomposition marks its repairs.** When a deviation is repaired by
+  re-decomposition (trigger (f) or (g)), every task the repair adds carries
+  `repair_of` — the promise it repairs — and a task that collapses a promise's
+  enforcement into one chokepoint also carries `consolidates`. The decomposition
+  gate re-runs on the amended `tasks.json` and enforces the family rule: from a
+  promise's third repair on, a pointwise guard fails the gate — the repair must
+  consolidate, not add another path-local guard.
 
 ## Receipt verifier (re-check on demand)
 
 To independently re-verify a task's receipt: re-run its gates against the recorded
 commit and re-apply the negative-control recipe to confirm the frozen test goes red.
-A receipt that does not re-verify is a finding — surface it, do not bury it.
+To re-verify a promise: re-run its closure test at the recorded `closure_verified_at`
+commit and check the consumer enumeration against the tree at that commit. A receipt
+or a promise closure that does not re-verify is a finding — surface it, do not bury it.
 
 ## Look up the rest
 
 - The validation contract — scenario grammar, the decomposition-gate validator
-  script, receipt validation → `sections/validation.md`.
+  script, receipt validation, run-end promise closure → `sections/validation.md`.
 - The run-state schema — tasks.json, receipts, run-log → `references/state.md`.
 - The plan-lint testability checklist and gate-resolution details →
   `references/preflight.md`.

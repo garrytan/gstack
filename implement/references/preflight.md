@@ -51,6 +51,22 @@ bounced back to the plan and stays `pending` until sharpened. Re-run it (and the
 decomposition gate — validator script in `sections/validation.md`) after any
 amendment to `tasks.json`.
 
+## Recording the promise inventory
+
+The behavioral promises plan-lint surfaces (error semantics, compatibility
+constraints, CLI/UX conventions, exported-API safety) are recorded in
+`tasks.json` (`behavioral_promises`): each promise's id, its one-line statement,
+the task ids whose acceptance criteria enforce it, and the closure test that will
+prove it across the cumulative tree (`closure_verified_at` stays null until
+run-end validation). The closure test is written by the first task that enforces
+the promise and extended by every repair of it — it enumerates the consumers of
+the cumulative tree, not the ones one task happened to touch. Run-end validation
+re-runs each closure test at the run head before the final Result line, and the
+family rule (a third+ repair of one promise must consolidate, never add another
+pointwise guard) lives in `sections/validation.md`. A promise closed against a
+stale consumer list is a false closure — the on-demand re-verifier re-runs the
+closure test at the recorded sha and catches it.
+
 ## Resolving the project's gates
 
 The per-task gates are the **target project's own** deterministic commands — never
@@ -64,8 +80,10 @@ match wins per gate role:
    `Cargo.toml` (Rust), `go.mod` + `Makefile` (Go), CI workflow files. Map the three
    gate roles — typecheck, tests, slop/lint — to the commands the project actually
    defines.
-3. **A gstack checkout.** The gstack repo itself: `bun run typecheck`,
-   `bun run test:quick` (or the suite the task names), `bun run slop:diff`
+3. **A gstack checkout.** The gstack repo itself: `bun run typecheck`, the
+   project's test runner with the task's frozen test files run explicitly by
+   path (a selection-based quick runner can exit green without running a newly
+   frozen test), and the slop scan of the working tree's changed files
    (fail-closed on a missing or invalid `slop-scan`).
 
 Record the resolved commands in the run state (`gates` in `tasks.json`) and use them

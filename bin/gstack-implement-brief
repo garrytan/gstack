@@ -43,7 +43,17 @@ interface TaskRecord {
   description?: string;
   acceptance_criteria?: string[];
   files?: string[];
+  repair_of?: string | null;
+  consolidates?: string | null;
   [k: string]: unknown;
+}
+
+interface PromiseRecord {
+  id?: string;
+  promise?: string;
+  tasks?: string[];
+  closure_test?: string | null;
+  closure_verified_at?: string | null;
 }
 
 interface RunDoc {
@@ -51,6 +61,7 @@ interface RunDoc {
   /** tasks.json carries both shapes: the plain string state.md documents
    *  (the string IS the command) and the receipt's GateRecord object. */
   gates?: Record<string, GateRecord | string>;
+  behavioral_promises?: PromiseRecord[];
   tasks?: TaskRecord[];
 }
 
@@ -90,6 +101,40 @@ function gateCmd(doc: RunDoc, role: string): string {
 function bullet(lines: string[] | undefined, fallback: string): string {
   const items = (lines ?? []).filter(Boolean) as string[];
   return items.length ? items.map((l, i) => `${i + 1}. ${l}`).join('\n') : fallback;
+}
+
+// Promise context (allowlisted state): a task that enforces or repairs a
+// behavioral promise carries the promise's line, its repair history, and its
+// closure test — state fields only, never implementation context. The family
+// rule is state the child must see: a repair that cannot see its repair
+// history cannot know it is the third one, which is how pointwise guards
+// accumulate past the point where consolidation was required.
+function promiseSection(doc: RunDoc, task: TaskRecord): string {
+  const promises = doc.behavioral_promises ?? [];
+  const related = promises.filter(p =>
+    (p.tasks ?? []).includes(task.id) || p.id === task.repair_of || p.id === task.consolidates);
+  if (!related.length) return '';
+  const lines: string[] = [];
+  for (const p of related) {
+    const pid = p.id ?? '?';
+    // Position-based, matching the decomposition gate's family rule exactly:
+    // the gate counts repair tasks in list order and requires a consolidation
+    // from the third onward — the brief must not disagree with the gate.
+    const rids = (doc.tasks ?? []).filter(t => t.repair_of === pid).map(t => t.id);
+    const pos = rids.indexOf(task.id);
+    const prior = pos >= 0 ? rids.slice(0, pos) : rids;
+    lines.push(`- ${pid}: ${p.promise ?? '(no promise line recorded)'}`);
+    lines.push(`  enforced by: ${(p.tasks ?? []).join(', ') || '(none recorded)'} · repair history before this task: ${prior.length ? prior.join(', ') : 'none'}`);
+    lines.push(`  closure test: ${p.closure_test ?? '(none declared — the run cannot close this promise without one)'}`);
+    if (task.consolidates === pid) {
+      lines.push(`  This task CONSOLIDATES ${pid}: collapse the pointwise guards into one chokepoint every consumer consults, and extend the closure test to enumerate every consumer of the cumulative tree.`);
+    } else if (pos >= 2) {
+      lines.push(`  This is ${pid}'s repair #${pos + 1}: the family rule applies — the decomposition gate refuses another pointwise guard at this count. The task must consolidate ${pid} (one chokepoint every consumer consults) and extend its closure test; if it was not scoped that way, halt and escalate rather than add another pointwise guard.`);
+    } else if (task.repair_of === pid) {
+      lines.push(`  This task repairs ${pid}: extend its closure test with the repaired path's consumer.`);
+    }
+  }
+  return `## Behavioral promise context\n\n${lines.join('\n')}\n\n`;
 }
 
 const HALT = `## Halt-and-escalate (never improvise)
@@ -144,7 +189,7 @@ ${bullet(task.files, '(none declared — halt and ask)')}
 
 ${gateCmd(doc, 'tests')}
 
-## Your cycle
+${promiseSection(doc, task)}## Your cycle
 
 1. Write the failing test(s) from the criteria — one scenario per criterion.
 2. **Criterion fidelity is mandatory** (the dual of the negative control):
@@ -203,7 +248,7 @@ ${recipe}
 
 ${bullet(task.files, '(none declared — halt and ask)')}
 
-## Your cycle
+${promiseSection(doc, task)}## Your cycle
 
 1. Implement until the frozen tests pass (GREEN).
 2. Run every gate above. A gate the project has that cannot run blocks

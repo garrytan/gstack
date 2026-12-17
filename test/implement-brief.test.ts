@@ -215,4 +215,70 @@ describe('gstack-implement-brief', () => {
     expect(body).toContain('NO CRITERIA');
     expect(body).toContain('none declared');
   });
+
+  test('a task with no promises carries no promise context', () => {
+    const dir = world();
+    const r = brief('render', '--hat', 'spec', '--run', dir, '--task', 'T1');
+    expect(r.status).toBe(0);
+    const body = fs.readFileSync(path.join(dir, 'briefs', 'T1-spec.md'), 'utf8');
+    expect(body).not.toContain('Behavioral promise context');
+  });
+
+  test('a promise-enforcing task carries the promise context (allowlisted state only)', () => {
+    const dir = world();
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, 'tasks.json'), 'utf8'));
+    doc.behavioral_promises = [
+      { id: 'P1', promise: 'an acknowledged order is never released', tasks: ['T1'], closure_test: 'test/promises/ack.test.ts', closure_verified_at: null },
+    ];
+    fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(doc));
+    const r = brief('render', '--hat', 'spec', '--run', dir, '--task', 'T1');
+    expect(r.status).toBe(0);
+    const body = fs.readFileSync(path.join(dir, 'briefs', 'T1-spec.md'), 'utf8');
+    expect(body).toContain('## Behavioral promise context');
+    expect(body).toContain('P1: an acknowledged order is never released');
+    expect(body).toContain('test/promises/ack.test.ts');
+    // The isolation guarantee holds: promise context lifts state fields,
+    // never the task record's implementation-carrying ones.
+    expect(body).not.toContain('SECRET-IMPL-DETAIL-XYZ');
+  });
+
+  test('a repair task sees its repair history and the family rule', () => {
+    const dir = world();
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, 'tasks.json'), 'utf8'));
+    doc.behavioral_promises = [
+      { id: 'P1', promise: 'an acknowledged order is never released', tasks: ['T1'], closure_test: 'test/promises/ack.test.ts', closure_verified_at: null },
+    ];
+    const mk = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, description: 'd', acceptance_criteria: ['WHEN x THEN y'], files: [`${id}.ts`], ...extra,
+    });
+    doc.tasks = [mk('T1'), mk('T2', { repair_of: 'P1' }), mk('T3', { repair_of: 'P1' }), mk('T4', { repair_of: 'P1' })];
+    fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(doc));
+
+    // Second repair: extend the closure test, no family-rule alarm.
+    expect(brief('render', '--hat', 'spec', '--run', dir, '--task', 'T2').status).toBe(0);
+    const b2 = fs.readFileSync(path.join(dir, 'briefs', 'T2-spec.md'), 'utf8');
+    expect(b2).toContain('This task repairs P1');
+    expect(b2).not.toContain('family rule applies');
+
+    // Third repair: the family rule — consolidate, never another pointwise guard.
+    expect(brief('render', '--hat', 'spec', '--run', dir, '--task', 'T4').status).toBe(0);
+    const b4 = fs.readFileSync(path.join(dir, 'briefs', 'T4-spec.md'), 'utf8');
+    expect(b4).toContain("P1's repair #3");
+    expect(b4).toContain('family rule applies');
+    expect(b4).toContain('consolidate P1');
+
+    // A consolidation task says so — in both hats.
+    doc.tasks.push(mk('T5', { consolidates: 'P1' }));
+    fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(doc));
+    expect(brief('render', '--hat', 'spec', '--run', dir, '--task', 'T5').status).toBe(0);
+    const b5 = fs.readFileSync(path.join(dir, 'briefs', 'T5-spec.md'), 'utf8');
+    expect(b5).toContain('This task CONSOLIDATES P1');
+
+    fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'reports', 'T4-spec.md'),
+      'TESTS: T4.ts\nRECIPE: drop the guard\nRED_COMMIT: abc123\nDEVIATION: none\n');
+    expect(brief('render', '--hat', 'impl', '--run', dir, '--task', 'T4').status).toBe(0);
+    const b4i = fs.readFileSync(path.join(dir, 'briefs', 'T4-impl.md'), 'utf8');
+    expect(b4i).toContain('family rule applies');
+  });
 });

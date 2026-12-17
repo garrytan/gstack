@@ -33,6 +33,15 @@ The canonical task list, written at preflight and ticked as tasks complete.
     "tests": "pytest test/test_parser.py",
     "slop_lint": "n/a — the project has no linter gate"
   },
+  "behavioral_promises": [
+    {
+      "id": "P1",
+      "promise": "an acknowledged exchange order is never released, retried or double-written",
+      "tasks": ["T2", "T23"],
+      "closure_test": "test/promises/acknowledged_order.test.ts",
+      "closure_verified_at": null
+    }
+  ],
   "tasks": [
     {
       "id": "T1",
@@ -42,7 +51,9 @@ The canonical task list, written at preflight and ticked as tasks complete.
       "deps": ["T0"],
       "status": "pending",
       "commit": null,
-      "files": ["src/path.ts", "test/path.test.ts"]
+      "files": ["src/path.ts", "test/path.test.ts"],
+      "repair_of": null,
+      "consolidates": null
     }
   ]
 }
@@ -59,6 +70,21 @@ The canonical task list, written at preflight and ticked as tasks complete.
   `→ gated` (negative control passed) `→ committed`.
 - `gates` is the project's own commands, resolved at preflight (checklist in
   `references/preflight.md`); each receipt records what its task actually ran.
+- `behavioral_promises` is the preflight promise inventory: every behavioral promise
+  the plan makes, each with the task ids whose criteria enforce it and the closure
+  test that proves it across the cumulative tree. The closure test is written by the
+  first task that enforces the promise and extended by every repair of it — it
+  enumerates the consumers of the cumulative tree, not the ones one task happened to
+  touch. `closure_verified_at` is set at run-end validation: the head sha the closure
+  test ran green at. The run cannot emit its final Result line over an open promise.
+- `repair_of` — set on a decomposition-repair task that repairs an existing promise:
+  the promise id it repairs. The decomposition gate counts repairs per promise; from
+  the third repair on, a pointwise guard fails the gate — the task must be a
+  consolidation (`consolidates`), not another path-local guard.
+- `consolidates` — set on a task that collapses a promise's enforcement into a single
+  chokepoint (one predicate every consumer consults) and extends the promise's closure
+  test to enumerate every consumer. Mandatory for a third+ repair of the same promise;
+  it is also the shape a run-end closure failure takes its repair in.
 - `mode` — `dispatch` when the run's tasks execute in fresh sub-agent contexts
   (see the skill's separate-context section), `pruned` when one session runs
   the cycle with the pruning discipline. Resolved at preflight, recorded here;
@@ -135,6 +161,7 @@ A human-readable narrative — one line per state transition, newest last:
 2026-01-01T12:00:00Z T1 pending→spec: froze test/path.test.ts from criteria; watched it fail
 2026-01-01T12:04:10Z T1 spec→impl→gated: green; typecheck/tests/slop_lint pass; negative control red-confirmed then restored
 2026-01-01T12:05:00Z T1 gated→committed: abc1234
+2026-01-01T12:20:00Z run-end: PROMISE_CLOSURE PASS — P1 closed at abc1234 (closure test green at head)
 ```
 
 Keep it append-only; it is the audit trail a reviewer or a future session reads first.
