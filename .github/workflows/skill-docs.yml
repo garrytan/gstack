@@ -27,10 +27,10 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
-      # One generation pass for ALL 10 hosts. gen-skill-docs --host all
+      # One generation pass for ALL 13 hosts. gen-skill-docs --host all
       # hard-fails on any per-host generation error (scripts/gen-skill-docs.ts
       # aggregates failures and exits non-zero), so every host is gated on
-      # "generates cleanly." Known limitation, on purpose: the 9 gitignored
+      # "generates cleanly." Known limitation, on purpose: the 12 gitignored
       # host outputs (.agents/, .factory/, .kiro/, ...) are NOT byte-freshness
       # checked — `git diff` on ignored untracked paths is always empty (the
       # previous per-host `git diff -- .agents/` gates could never fail for

@@ -650,7 +650,6 @@
     "test/pr-body-shape.test.ts": 130,
     "test/pr-direct-cases.test.ts": 6678,
     "test/pr-review-history.test.ts": 142,
-    "test/pr-title-sync-workflow-safety.test.ts": 52,
     "test/preamble-hoist.test.ts": 9877,
     "test/pregate-always-run.test.ts": 19982,
     "test/pregate-carry-gate.test.ts": 134,
