@@ -1,0 +1,581 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  abortZeroReaderReviewStart,
+  readBranchRoundSummary,
+  unresolvedCapStopAt,
+} from '../lib/branch-review-rounds';
+import {
+  isAttemptScopedStopReason,
+  isHardPermanentStopLock,
+  isPermanentStopLock,
+} from '../lib/review-stop-policy';
+import { runScriptSync } from '../lib/script-invocation';
+import { spawnSync } from '../lib/spawn-sync';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = path.join(ROOT, 'bin');
+const REVIEW_LOG = path.join(BIN, 'gstack-review-log');
+const REVIEW_PLAN = path.join(BIN, 'gstack-review-plan');
+const SHIP_RECEIPT = path.join(BIN, 'gstack-ship-receipt');
+const APPROVALS = path.join(BIN, 'gstack-approvals');
+const SLUG_BIN = path.join(BIN, 'gstack-slug');
+
+const cleanups: string[] = [];
+afterEach(() => {
+  while (cleanups.length > 0) fs.rmSync(cleanups.pop()!, { recursive: true, force: true });
+});
+
+interface CommitInfo {
+  head: string;
+  tree: string;
+}
+
+interface Fixture {
+  root: string;
+  repo: string;
+  state: string;
+  env: NodeJS.ProcessEnv;
+  branch: string;
+  slug: string;
+  projDir: string;
+  startsDir: string;
+  ledgerPath: string;
+  reviewLog: string;
+  c1: CommitInfo;
+  git: (args: string[], cwd?: string) => string;
+  commit: (file: string, body: string, msg: string) => CommitInfo;
+  runBin: (binPath: string, args: string[], opts?: { env?: NodeJS.ProcessEnv }) => { code: number; out: string; err: string };
+  writeLedger: (rounds: unknown[], stops: unknown[]) => void;
+  appendCleanReview: (c: CommitInfo, pass: number, ts: string) => void;
+  writeCleanReceipt: (c: CommitInfo, outFile: string, extraArgs?: string[]) => { code: number; out: string; err: string };
+}
+
+function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixture {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-refusal-hold-')));
+  cleanups.push(root);
+  const repo = path.join(root, 'repo');
+  const state = path.join(root, 'state');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(state, { recursive: true });
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GSTACK_STATE_ROOT: state,
+    GSTACK_SESSION_KIND: 'unattended',
+    GSTACK_APPROVALS_MIRROR: '0',
+    GSTACK_OFFLINE: '1',
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  delete env.GSTACK_HOME;
+  delete env.GSTACK_STATE_DIR;
+  delete env.GSTACK_PROJECT_SLUG;
+  delete env.GSTACK_APPROVALS_DIR;
+  delete env.GSTACK_REVIEW_CAP_MODE;
+
+  const git = (args: string[], cwd = repo): string => {
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 20_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr || r.stdout}`);
+    return (r.stdout ?? '').trim();
+  };
+  const runBin = (binPath: string, args: string[], runOpts: { env?: NodeJS.ProcessEnv } = {}) => {
+    const r = runScriptSync(binPath, args, {
+      cwd: repo,
+      env: runOpts.env ?? env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    return { code: r.status ?? -1, out: r.stdout ?? '', err: r.stderr ?? '' };
+  };
+  const commit = (file: string, body: string, msg: string): CommitInfo => {
+    const abs = path.join(repo, file);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, body);
+    git(['add', file]);
+    git(['commit', '-q', '-m', msg]);
+    return {
+      head: git(['rev-parse', 'HEAD']).toLowerCase(),
+      tree: git(['rev-parse', 'HEAD^{tree}']).toLowerCase(),
+    };
+  };
+
+  git(['init', '-q', '-b', 'main']);
+  if (opts.withPolicy) {
+    fs.mkdirSync(path.join(repo, '.gstack'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.gstack', 'ship-policy.json'),
+      JSON.stringify({ review_exclude_paths: ['dist/**'], min_gstack_version: '1.109.1.0' }, null, 2) + '\n',
+    );
+    git(['add', '.gstack/ship-policy.json']);
+  }
+  commit('src/app.ts', 'export const v = 0;\n', 'base');
+  git(['checkout', '-q', '-b', branch]);
+  const c1 = opts.withPolicy
+    ? commit('dist/bundle.js', 'console.log(1);\n', 'c1-excluded')
+    : commit('src/app.ts', 'export const v = 1;\n', 'c1');
+
+  const slug = runBin(SLUG_BIN, ['--get', 'REPO_SLUG']).out.trim();
+  const projDir = path.join(state, 'projects', slug);
+  const startsDir = path.join(projDir, '.review-starts');
+  fs.mkdirSync(path.join(projDir, 'review-rounds'), { recursive: true });
+  const sanitized = branch.replace(/[^a-zA-Z0-9._-]/g, '-');
+  const brKey = `${sanitized}-${createHash('sha256').update(branch).digest('hex').slice(0, 10)}`;
+  const ledgerPath = path.join(projDir, 'review-rounds', `${brKey}.json`);
+  const reviewLog = path.join(projDir, `${sanitized}-reviews.jsonl`);
+
+  const writeLedger = (rounds: unknown[], stops: unknown[]) => {
+    fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+    fs.writeFileSync(
+      ledgerPath,
+      JSON.stringify({ v: 1, branch, slug, updated_at: new Date().toISOString(), rounds, stops }, null, 2) + '\n',
+    );
+  };
+
+  const appendCleanReview = (c: CommitInfo, pass: number, ts: string) => {
+    fs.mkdirSync(path.dirname(reviewLog), { recursive: true });
+    fs.appendFileSync(
+      reviewLog,
+      JSON.stringify({
+        skill: 'review',
+        via: 'ship',
+        pass,
+        commit: c.head.slice(0, 7),
+        commit_full: c.head,
+        tree: c.tree,
+        status: 'clean',
+        completed: true,
+        converged: true,
+        issues_found: 0,
+        critical: 0,
+        informational: 0,
+        findings: [],
+        review_binding: { state: 'verified', start_wtree: c.tree, end_wtree: c.tree },
+        timestamp: ts,
+      }) + '\n',
+    );
+  };
+
+  const writeCleanReceipt = (c: CommitInfo, outFile: string, extraArgs: string[] = []) =>
+    runBin(SHIP_RECEIPT, [
+      'write',
+      '--head', c.head,
+      '--base', 'main',
+      '--run', 'run-clean',
+      '--session-kind', 'unattended',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }),
+      '--out', outFile,
+      ...extraArgs,
+    ]);
+
+  return {
+    root, repo, state, env, branch, slug, projDir, startsDir, ledgerPath, reviewLog, c1,
+    git, commit, runBin, writeLedger, appendCleanReview, writeCleanReceipt,
+  };
+}
+
+describe('tamper and integrity stops stay fail-closed across follow-up commits', () => {
+  test('anti-hindsight and counter-reset stops remain hard permanent locks without explicit_human_stop', () => {
+    const integrityReasons = [
+      'stop_anti_hindsight_violation',
+      'PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
+      'anti_hindsight',
+      'counter_reset_detected',
+      'PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_lineage_violation: counter_reset_detected))',
+      'stop_lineage_violation: counter_reset_detected,missing_supersedes_lineage',
+      'cost_reset_detected',
+      'elapsed_reset_detected',
+      'stop_counter_reset',
+    ];
+
+    for (const reason of integrityReasons) {
+      const stop = { source: 'cap-refusal', reason, rounds: 2 };
+      expect(isPermanentStopLock(stop), `isPermanentStopLock(${reason})`).toBe(true);
+      expect(isHardPermanentStopLock(stop), `isHardPermanentStopLock(${reason})`).toBe(true);
+      expect(isAttemptScopedStopReason(reason), `isAttemptScopedStopReason(${reason})`).toBe(false);
+    }
+
+    for (const [slug, reason] of [
+      ['anti-hindsight', 'PR_ROUND_CAP: convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation)'],
+      ['counter-reset', 'PR_ROUND_CAP: convergence stopped (stop_lineage_violation: counter_reset_detected)'],
+    ] as const) {
+      const f = makeFixture(`feat/integrity-${slug}`);
+      const t1 = '2026-12-17T10:00:00.000Z';
+      const t2 = '2026-12-17T10:05:00.000Z';
+      const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+      f.writeLedger(
+        [
+          {
+            id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2',
+            head: c2.head, tree: c2.tree, wtree: c2.tree,
+            started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [],
+          },
+        ],
+        [
+          {
+            at: t1, head: f.c1.head, tree: f.c1.tree, rounds: 2, cap: 2,
+            reason, unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
+          },
+        ],
+      );
+      f.appendCleanReview(c2, 1, t2);
+
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked, slug).toBe(true);
+
+      const outReceipt = path.join(f.root, `receipt-${slug}.md`);
+      const writeRes = f.writeCleanReceipt(c2, outReceipt);
+      expect(writeRes.code, `${slug} write stderr=${writeRes.err}`).toBe(3);
+      expect(writeRes.err).toContain('RECEIPT_BLOCKER_OPEN');
+      expect(fs.existsSync(outReceipt)).toBe(false);
+
+      const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+      expect(planRes.code, planRes.err).toBe(0);
+      expect(planRes.out).toMatch(/^NEXT: stop /m);
+
+      // An unrelated zero-reader start abort cannot clear an integrity lock.
+      const tok = f.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+      f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'orphan']);
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked, `${slug} after abort-start`).toBe(true);
+    }
+  }, 60_000);
+});
+
+describe('rejected shipping authorization approvals remain fail-closed across commits', () => {
+  test('gstack-approvals --scope ship_hold --outcome rejected blocks receipt write and review plan across c2 and survives abort-start', () => {
+    const f = makeFixture('feat/owner-ship-hold');
+    const addRes = f.runBin(APPROVALS, [
+      'add',
+      '--ask', 'Approve shipping this branch',
+      '--words', 'hold shipping until migration check passes',
+      '--by', 'Owner',
+      '--scope', 'ship_hold',
+      '--outcome', 'rejected',
+    ]);
+    expect(addRes.code, addRes.err).toBe(0);
+
+    // Create a zero-reader start on c1, then advance to fresh cleanly reviewed commit c2.
+    const tok = f.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+    const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+    const t2 = '2026-12-17T10:10:00.000Z';
+    f.appendCleanReview(c2, 1, t2);
+
+    // Even with zero prior rounds/stops in branch round ledger, plan and receipt MUST fail closed.
+    const planZero = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+    expect(planZero.code, planZero.err).toBe(0);
+    expect(planZero.out).toMatch(/^NEXT: stop /m);
+
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(true);
+
+    const outReceipt = path.join(f.root, 'receipt-hold.md');
+    const writeRes = f.writeCleanReceipt(c2, outReceipt);
+    expect(writeRes.code, writeRes.err).toBe(3);
+    expect(writeRes.err).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(fs.existsSync(outReceipt)).toBe(false);
+
+    // Zero-reader start abort succeeds cleanly on the stale c1 start, and MUST NOT lift the hold.
+    const abortRes = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'cleanup']);
+    expect(abortRes.code, abortRes.err).toBe(0);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(true);
+
+    // Self-actor or unrelated scope approval cannot lift ship_hold.
+    const selfLift = f.runBin(APPROVALS, [
+      'add',
+      '--ask', 'Lift hold',
+      '--words', 'lift it',
+      '--by', 'gstack autonomous runner',
+      '--scope', 'ship_hold',
+      '--outcome', 'approved',
+    ]);
+    expect(selfLift.code, selfLift.err).toBe(0);
+    const unrelatedLift = f.runBin(APPROVALS, [
+      'add',
+      '--ask', 'Approve plan',
+      '--words', 'approved plan',
+      '--by', 'Owner',
+      '--scope', 'the reviewed plan',
+      '--outcome', 'approved',
+    ]);
+    expect(unrelatedLift.code, unrelatedLift.err).toBe(0);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(true);
+    expect(f.writeCleanReceipt(c2, outReceipt).code).toBe(3);
+
+    // Explicit human owner approval on the same ship_hold scope lifts it cleanly.
+    const ownerLift = f.runBin(APPROVALS, [
+      'add',
+      '--ask', 'Lift shipping hold',
+      '--words', 'migration check passed, ship it',
+      '--by', 'Owner',
+      '--scope', 'ship_hold',
+      '--outcome', 'approved',
+    ]);
+    expect(ownerLift.code, ownerLift.err).toBe(0);
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(false);
+    expect(f.writeCleanReceipt(c2, outReceipt).code).toBe(0);
+  }, 60_000);
+
+  test('non-shipping rejected approvals (e.g. spend cap or read_only_review) do not falsely block shipping', () => {
+    const f = makeFixture('feat/non-ship-rejection');
+    const rej = f.runBin(APPROVALS, [
+      'add',
+      '--ask', 'Raise optional budget',
+      '--words', 'no keep current cap',
+      '--by', 'Owner',
+      '--scope', 'spend cap',
+      '--outcome', 'rejected',
+    ]);
+    expect(rej.code, rej.err).toBe(0);
+    const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(false);
+    const outReceipt = path.join(f.root, 'receipt-ok.md');
+    expect(f.writeCleanReceipt(c2, outReceipt).code).toBe(0);
+  }, 30_000);
+});
+
+describe('stale prior-HEAD zero-reader review starts do not deadlock fresh HEADs', () => {
+  test('advancing from orphan zero-reader start on c1 to clean c2 unblocks plan and allows abort-start cleanup', () => {
+    const f = makeFixture('feat/stale-start-advance');
+    const startRes = f.runBin(REVIEW_LOG, ['--start', 'review']);
+    expect(startRes.code, startRes.err).toBe(0);
+    const tok = startRes.out.trim();
+
+    // Advance branch to fresh commit c2
+    const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+
+    // Plan on fresh clean c2 MUST NOT deadlock with AMBIGUOUS_REVIEW_START
+    const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+    expect(planRes.code, planRes.err).toBe(0);
+    expect(planRes.out).not.toContain('AMBIGUOUS_REVIEW_START');
+    expect(planRes.out).toMatch(/^NEXT: full /m);
+
+    // Explicit --abort-start on c2 cleanly clears the stale ancestor c1 zero-reader token
+    const abortRes = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'superseded by fresh commit']);
+    expect(abortRes.code, abortRes.err).toBe(0);
+    expect(abortRes.out).toContain('REVIEW_START_ABORTED:');
+    expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
+
+    // Receipt write on c2 also succeeds cleanly
+    const outReceipt = path.join(f.root, 'receipt-c2.md');
+    expect(f.writeCleanReceipt(c2, outReceipt).code).toBe(0);
+  }, 60_000);
+
+  test('genuinely ambiguous same-HEAD, non-zero-reader prior-HEAD, dirty-tree, and non-ancestor starts stay fail-closed', () => {
+    // 1. Prior-HEAD start where c1 already has a review round MUST stay blocked on c2
+    {
+      const f = makeFixture('feat/stale-start-had-round');
+      const tok = f.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+      const t1 = '2026-12-17T10:00:00.000Z';
+      f.writeLedger(
+        [
+          {
+            id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1',
+            head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree,
+            started_at: t1, completed_at: t1, status: 'clean', blocking_open: [], evidence_paths: [],
+          },
+        ],
+        [],
+      );
+      f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+      const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '1', '--gate-tagged', '0']);
+      expect(planRes.out).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
+      const abortRes = abortZeroReaderReviewStart(f.repo, f.env, { token: tok });
+      expect(abortRes.ok).toBe(false);
+    }
+
+    // 2. Non-ancestor moved HEAD (amended commit) stays refused
+    {
+      const f = makeFixture('feat/stale-start-amended');
+      const tok = f.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+      f.git(['commit', '--amend', '--allow-empty', '-q', '-m', 'c1-amended']);
+      const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+      expect(planRes.out).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
+      const abortRes = abortZeroReaderReviewStart(f.repo, f.env, { token: tok });
+      expect(abortRes.ok).toBe(false);
+    }
+
+    // 3. Same-HEAD dirty working tree stays blocked
+    {
+      const f = makeFixture('feat/stale-start-dirty');
+      const tok = f.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+      fs.writeFileSync(path.join(f.repo, 'src/app.ts'), 'export const v = 99;\n');
+      const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+      expect(planRes.out).toMatch(/^NEXT: stop \(AMBIGUOUS_REVIEW_START:/m);
+      const abortRes = abortZeroReaderReviewStart(f.repo, f.env, { token: tok });
+      expect(abortRes.ok).toBe(false);
+    }
+
+    // 4. Dirty working tree on fresh commit c2 refuses aborting prior-HEAD start
+    {
+      const f = makeFixture('feat/stale-start-c2-dirty');
+      const tok = f.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+      f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+      fs.writeFileSync(path.join(f.repo, 'src/app.ts'), 'export const v = 99;\n');
+      expect(readBranchRoundSummary(f.repo, f.env)?.unconsumed_starts.map(s => s.token)).toEqual([tok]);
+      const abortRes = abortZeroReaderReviewStart(f.repo, f.env, { token: tok });
+      expect(abortRes.ok).toBe(false);
+    }
+  }, 60_000);
+});
+
+describe('old persisted c1 machine-local refusals do not hard-lock fresh cleanly-reviewed c2', () => {
+  test('persisted_state_corrupt_json, derived stop_retroactive_unlock_forbidden, stop_churning, stop_objective_cost_ceiling, and soft_stop_refusal unblock clean c2', () => {
+    const cases: Array<{ name: string; stop: Record<string, unknown> }> = [
+      {
+        name: 'corrupt-json',
+        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json', rounds: 1 },
+      },
+      {
+        name: 'derived-retroactive',
+        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)', rounds: 1 },
+      },
+      {
+        name: 'churning',
+        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_churning: closures_not_greater_than_new)', rounds: 1 },
+      },
+      {
+        name: 'cost-ceiling',
+        stop: { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)', rounds: 1 },
+      },
+      {
+        name: 'soft-stop-refusal',
+        stop: { source: 'stop', reason: 'PR_ROUND_CAP', rounds: 2, soft_stop_refusal: true },
+      },
+    ];
+
+    for (const tc of cases) {
+      expect(isPermanentStopLock(tc.stop), `isPermanentStopLock(${tc.name})`).toBe(false);
+      expect(isHardPermanentStopLock(tc.stop), `isHardPermanentStopLock(${tc.name})`).toBe(false);
+
+      const f = makeFixture(`feat/local-refusal-${tc.name}`);
+      const t1 = '2026-12-17T10:00:00.000Z';
+      const t2 = '2026-12-17T10:05:00.000Z';
+      const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+      f.writeLedger(
+        [
+          {
+            id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1',
+            head: c2.head, tree: c2.tree, wtree: c2.tree,
+            started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [],
+          },
+        ],
+        [
+          {
+            at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2,
+            unresolved_blockers: [], evidence_paths: [],
+            ...tc.stop,
+          },
+        ],
+      );
+      f.appendCleanReview(c2, 1, t2);
+
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked, tc.name).toBe(false);
+
+      const outReceipt = path.join(f.root, `receipt-${tc.name}.md`);
+      const writeRes = f.writeCleanReceipt(c2, outReceipt);
+      expect(writeRes.code, `${tc.name} write err=${writeRes.err}`).toBe(0);
+      expect(fs.existsSync(outReceipt)).toBe(true);
+
+      const planRes = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+      expect(planRes.code, planRes.err).toBe(0);
+      expect(planRes.out, tc.name).toMatch(/^NEXT: full /m);
+    }
+  }, 60_000);
+});
+
+describe('protected shipping integrity checks and explicit holds remain fail-closed', () => {
+  test('all 7 shipping integrity checks and explicit_human_stop / stop_critical_defect remain strictly fail-closed', () => {
+    const f = makeFixture('feat/integrity-controls');
+    const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+    const t2 = '2026-12-17T10:05:00.000Z';
+    f.appendCleanReview(c2, 1, t2);
+
+    // 1. Stale --head c1 when checked-out HEAD is c2
+    const rStaleHead = f.writeCleanReceipt(f.c1, path.join(f.root, 'r1.md'));
+    expect(rStaleHead.code).toBe(1);
+    expect(rStaleHead.err).toContain('RECEIPT_INVALID');
+
+    // 2. Stale c1 receipt evaluated at c2
+    const staleBody = path.join(f.root, 'stale-body.md');
+    fs.writeFileSync(
+      staleBody,
+      `\`\`\`gstack-ship-receipt\n${JSON.stringify({ schema_version: 1, head: f.c1.head, base: 'main' })}\n\`\`\`\n`,
+    );
+    const rStaleRes = f.runBin(SHIP_RECEIPT, ['result', '--body', staleBody, '--head', c2.head]);
+    expect(rStaleRes.code).toBe(3);
+    expect(rStaleRes.out + rStaleRes.err).toContain('QUEUE_RECEIPT_STALE');
+
+    // 3. Missing receipt body
+    const emptyBody = path.join(f.root, 'empty-body.md');
+    fs.writeFileSync(emptyBody, 'No receipt here.\n');
+    const rMissing = f.runBin(SHIP_RECEIPT, ['result', '--body', emptyBody, '--head', c2.head]);
+    expect(rMissing.code).toBe(3);
+    expect(rMissing.out + rMissing.err).toContain('QUEUE_RECEIPT_MISSING');
+
+    // 4. Stale --review-stages bound to c1 tree on c2
+    const staleStages = path.join(f.root, 'c1-stages.json');
+    fs.writeFileSync(
+      staleStages,
+      JSON.stringify({
+        schema_version: 1,
+        tree: `${f.c1.tree} ${fs.realpathSync(f.repo)}`,
+        review_complete: true,
+        stages: [{ reader: 'specialist-batched', lane: 'specialists', status: 'complete', tree: f.c1.tree }],
+        incomplete_stages: [],
+        stale_stages: [],
+      }),
+    );
+    const rStaleStages = f.writeCleanReceipt(c2, path.join(f.root, 'r4.md'), ['--review-stages', `@${staleStages}`]);
+    expect(rStaleStages.code).toBe(3);
+    expect(rStaleStages.err).toContain('STAGE_RESUME_STALE_TREE');
+
+    // 5. Empty --review-ledger on c2
+    const emptyLedger = path.join(f.root, 'empty-ledger.jsonl');
+    fs.writeFileSync(emptyLedger, '');
+    const rEmptyLedger = f.writeCleanReceipt(c2, path.join(f.root, 'r5.md'), ['--review-ledger', emptyLedger]);
+    expect(rEmptyLedger.code).toBe(3);
+    expect(rEmptyLedger.err).toMatch(/RECEIPT_REVIEW_INCOMPLETE|RECEIPT_INVALID/);
+
+    // 6. Open unfixed blocker in --review-loop
+    const rOpenBlocker = f.runBin(SHIP_RECEIPT, [
+      'write',
+      '--head', c2.head,
+      '--base', 'main',
+      '--run', 'run-open',
+      '--session-kind', 'unattended',
+      '--review-loop', JSON.stringify({ passes: 1, blocking_found: 1, deferred: 0, open: ['src/app.ts:1:correctness'] }),
+      '--out', path.join(f.root, 'r6.md'),
+    ]);
+    expect(rOpenBlocker.code).toBe(3);
+    expect(rOpenBlocker.err).toContain('RECEIPT_BLOCKER_OPEN');
+
+    // 7. Missing --review-exclude on repo with .gstack/ship-policy.json
+    const fPol = makeFixture('feat/policy-exclude', { withPolicy: true });
+    const rMissingExcl = fPol.writeCleanReceipt(fPol.c1, path.join(fPol.root, 'r7.md'));
+    expect(rMissingExcl.code).toBe(1);
+    expect(rMissingExcl.err).toContain('review_exclude');
+
+    // Protected hard stops survive c2 and --abort-start
+    for (const [label, stopRow] of [
+      ['explicit-human', { source: 'stop', reason: 'Hold for owner sign-off', explicit_human_stop: true, rounds: 1 }],
+      ['critical-defect', { source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_critical_defect: unresolved_critical_defect)', rounds: 2 }],
+    ] as const) {
+      const fh = makeFixture(`feat/hard-hold-${label}`);
+      const hc2 = fh.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+      fh.writeLedger(
+        [{ id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: hc2.head, tree: hc2.tree, wtree: hc2.tree, started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [] }],
+        [{ at: '2026-12-17T10:00:00.000Z', head: fh.c1.head, tree: fh.c1.tree, cap: 2, unresolved_blockers: [], evidence_paths: [], ...stopRow }],
+      );
+      fh.appendCleanReview(hc2, 1, t2);
+      const tok = fh.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+      fh.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'orphan']);
+      expect(unresolvedCapStopAt(fh.repo, fh.env, { head: hc2.head, tree: hc2.tree, base: 'main' }).blocked, label).toBe(true);
+      expect(fh.writeCleanReceipt(hc2, path.join(fh.root, `r-${label}.md`)).code, label).toBe(3);
+      const plan = fh.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0']);
+      expect(plan.out, label).toMatch(/^NEXT: stop /m);
+    }
+  }, 60_000);
+});

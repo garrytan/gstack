@@ -3448,7 +3448,7 @@ EOF`);
 
     const fakeStop = {
       at: new Date().toISOString(), head: s2.head, tree: s2.tree, rounds: 2, cap: 2,
-      reason: "PR_ROUND_CAP: branch=fix/working_tree_dirty rounds=2/2 (convergence stopped (stop_churning: no_net_progress))",
+      reason: "PR_ROUND_CAP: branch=fix/working_tree_dirty rounds=2/2 (convergence stopped (stop_critical_defect: unresolved_critical_defect))",
       unresolved_blockers: ["rc-1"], source: "cap-refusal" as const,
     };
     expect(hasAuthoritativePriorStopLock({ branch: "fix/working_tree_dirty", slug: "s", rounds: [], stops: [fakeStop] }, [fakeStop])).toBe(true);
@@ -4333,7 +4333,7 @@ EOF`);
         { id: "d2", round_kind: "full", source: "dispatch", head: pm1.head, tree: pm1.tree, wtree: pm1.tree, started_at: tB, completed_at: tB, status: "clean", read_only: true, blocking_open: [], evidence_paths: [] },
       ],
       stops: [
-        { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "PR_ROUND_CAP: convergence stop (stop_objective_cost_ceiling)", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
+        { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "PR_ROUND_CAP: convergence stop (stop_objective_elapsed_ceiling)", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
       ],
     }, null, 2) + "\n");
     const pmAuth = spawnSync(
@@ -4351,10 +4351,10 @@ EOF`);
     const permCapCheck = branchRounds.unresolvedCapStopAt(fxPerm.repoDir, fxPerm.env, { branch: fxPerm.branch, head: pm1.head, tree: pm1.tree, base: "main" });
     expect(permCapCheck.blocked).toBe(true);
     if (permCapCheck.blocked) expect(permCapCheck.reason).toContain("stop_retroactive_unlock_forbidden");
-    // Active-convergence cost ceiling halt is permanent and unshadowed by a later transient refusal
+    // Active-convergence elapsed ceiling halt is permanent and unshadowed by a later transient refusal
     const ledShadow = JSON.parse(fs.readFileSync(pmLedPath, "utf8"));
     ledShadow.stops = [
-      { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
+      { at: tA, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "cumulative objective elapsed time (90000s) reached ceiling (24h); halting active convergence round", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal" },
       { at: tB, head: pm1.head, tree: pm1.tree, rounds: 1, cap: 2, reason: "working_tree_dirty", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal", transient_refusal: true },
     ];
     fs.writeFileSync(pmLedPath, JSON.stringify(ledShadow, null, 2) + "\n");

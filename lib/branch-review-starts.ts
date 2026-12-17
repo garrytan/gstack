@@ -762,6 +762,7 @@ export function matchesAdmittedOut(targetOut: string | undefined, roundOut: stri
 
 export interface UnconsumedReviewStart {
   token: string; file: string; skill: string; wtree: string; started_at: string;
+  head?: string; tree?: string;
   repo?: string; branch: string;
 }
 
@@ -941,8 +942,11 @@ function manifestLogStartTokens(manifestFile?: string): string[] {
 export function readUnconsumedStarts(
   cwd: string,
   env: Env,
-  rev: { branch: string; slug: string },
+  rev: { branch: string; slug: string; head?: string; tree?: string; wtree?: string; dirty?: boolean },
   recordedOuts: readonly (string | undefined)[],
+  opts?: {
+    isStaleZeroReaderStart?: (start: { token: string; skill: string; head: string; tree: string; wtree: string }) => boolean;
+  },
 ): UnconsumedReviewStart[] {
   const startsDir = path.join(resolveStateRoot(env), 'projects', rev.slug, '.review-starts');
   if (!fs.existsSync(startsDir)) return [];
@@ -970,10 +974,25 @@ export function readUnconsumedStarts(
       if (branch && branch !== rev.branch) continue;
       if (repo && canonicalPath(repo) !== cwdCanon) continue;
       if (skill && !START_SKILLS.has(skill)) continue;
+      const parsedHead = typeof parsed.head === 'string' && SHA40_RE.test(parsed.head.trim()) ? parsed.head.trim().toLowerCase() : undefined;
+      const parsedTree = typeof parsed.tree === 'string' && SHA40_RE.test(parsed.tree.trim()) ? parsed.tree.trim().toLowerCase() : undefined;
+      const parsedWtree = typeof parsed.wtree === 'string' && SHA40_RE.test(parsed.wtree.trim()) ? parsed.wtree.trim().toLowerCase() : undefined;
+      if (
+        suffix === '.json'
+        && skill === 'review'
+        && parsedHead && parsedTree && parsedWtree
+        && rev.head && rev.tree && rev.wtree && !rev.dirty && rev.wtree === rev.tree
+        && parsedHead !== rev.head
+        && opts?.isStaleZeroReaderStart?.({ token, skill, head: parsedHead, tree: parsedTree, wtree: parsedWtree })
+      ) {
+        continue;
+      }
       out.push({
         token, file: full, skill: skill || 'unknown',
         wtree: typeof parsed.wtree === 'string' ? parsed.wtree.toLowerCase() : 'unknown',
         started_at: typeof parsed.started_at === 'string' ? parsed.started_at : 'unknown',
+        ...(parsedHead ? { head: parsedHead } : {}),
+        ...(parsedTree ? { tree: parsedTree } : {}),
         ...(repo ? { repo } : {}), branch: branch || rev.branch,
       });
     } catch {
@@ -1002,12 +1021,13 @@ export function isInFlightPass1Start(
   stopsCount: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
   currentWtree: string,
-  opts: { kind: string; pass?: number; last?: string },
+  opts: { kind: string; pass?: number; last?: string; currentHead?: string },
 ): boolean {
   if (opts.kind !== 'plan' || rounds !== 0 || stopsCount !== 0) return false;
   if ((opts.pass ?? 0) !== 0 || (opts.last && opts.last !== 'none')) return false;
   if (unconsumedStarts.length !== 1) return false;
   const s = unconsumedStarts[0]!;
+  if (opts.currentHead && s.head && s.head !== opts.currentHead) return false;
   return s.skill === 'review' && s.wtree === currentWtree && !s.file.endsWith('.aborting.json');
 }
 

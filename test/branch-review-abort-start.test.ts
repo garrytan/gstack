@@ -430,11 +430,21 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
     {
       const f = makeFixture('feat/moved-head', 'empty');
       const tok = f.startToken('review');
-      f.git(['commit', '--allow-empty', '-q', '-m', 'empty-move-head']);
+      // Non-ancestor moved HEAD (amend / rewrite) still refuses
+      f.git(['commit', '--amend', '--allow-empty', '-q', '-m', 'amended-move-head']);
       const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
       expect(res.code).toBe(1);
       expect(res.err).toContain('does not match HEAD');
       expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+    {
+      const f = makeFixture('feat/forward-ancestor-head', 'empty');
+      const tok = f.startToken('review');
+      // Strict-ancestor forward commit supersedes the stale prior-HEAD zero-reader start
+      f.git(['commit', '--allow-empty', '-q', '-m', 'forward-ancestor-head']);
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code, res.err).toBe(0);
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
     }
     {
       const f = makeFixture('feat/dirty-wtree', 'empty');

@@ -24,7 +24,8 @@ import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
-import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isPermanentStopLock, isTransientRefusalReason, type ConvergenceDecision } from './review-convergence-types';
+import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
+export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -97,6 +98,7 @@ export interface BranchRoundSummary {
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
   unconsumed_starts: UnconsumedReviewStart[];
+  rejected_ship_holds: RejectedShipHold[];
   evidence: ExactRevisionEvidence;
 }
 
@@ -169,8 +171,24 @@ function claimSlugForWrite(cwd: string, env: Env): string {
 }
 
 function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env: Env): boolean {
-  if (fs.existsSync(path.join(stateRoot, 'projects', slug, 'approvals', `${branchKey(branch)}.jsonl`))) return true;
-  if (env.GSTACK_APPROVALS_DIR && fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, slug, `${branchKey(branch)}.jsonl`))) return true;
+  const file = `${branchKey(branch)}.jsonl`;
+  if (fs.existsSync(path.join(stateRoot, 'projects', slug, 'approvals', file))) return true;
+  if (env.GSTACK_APPROVALS_DIR && fs.existsSync(env.GSTACK_APPROVALS_DIR)) {
+    if (fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, slug, file))) return true;
+    try {
+      for (const ent of fs.readdirSync(env.GSTACK_APPROVALS_DIR)) {
+        if (fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, ent, file))) return true;
+      }
+    } catch { return true; }
+  }
+  const projectsDir = path.join(stateRoot, 'projects');
+  if (fs.existsSync(projectsDir)) {
+    try {
+      for (const ent of fs.readdirSync(projectsDir)) {
+        if (fs.existsSync(path.join(projectsDir, ent, 'approvals', file))) return true;
+      }
+    } catch { return true; }
+  }
   return env.GSTACK_CAPY === '1' && env.GSTACK_APPROVALS_MIRROR !== '0';
 }
 
@@ -623,6 +641,35 @@ export function readAuthorizedReadOnlyReview(
   return match;
 }
 
+/**
+ * Read active rejected shipping/merge/owner hold approvals for this branch.
+ * Fails closed when an explicit owner rejection applies (across follow-up commits),
+ * and only clears a hold when a later genuine non-gstack owner approval in the owner's
+ * own words explicitly approves the same scope.
+ */
+export function readActiveRejectedShipHolds(
+  cwd: string,
+  env: Env = process.env,
+  branch?: string,
+): RejectedShipHold[] {
+  const effectiveBranch = branch?.trim() || git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']) || '';
+  if (!effectiveBranch) return [];
+  const stateRoot = resolveStateRoot(env);
+  const slug = resolveSlug(cwd, env);
+  if (!hasApprovalsSource(stateRoot, slug, effectiveBranch, env)) return [];
+  const loc = locate({ cwd, branch: effectiveBranch, env });
+  if ('code' in loc) return [];
+  const authRows = readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env));
+  return activeRejectedShipHolds(authRows, by => !isGstackActor(by));
+}
+
+export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[], branch?: string): string {
+  const detail = holds
+    .map(h => `${h.id}[scope=${h.scope}, by=${h.by || 'owner'}]`)
+    .join('; ');
+  return `explicit rejected shipping authorization hold active${branch ? ` on ${branch}` : ''} (${detail}; outcome=rejected; stop_retroactive_unlock_forbidden)`;
+}
+
 function buildExactEvidence(
   rev: ExactRevision,
   completed: readonly BranchReviewRound[],
@@ -748,10 +795,27 @@ export function readBranchRoundSummary(
         ? [...blockerCandidates].filter(b => !isFindingClosed(cwd, targetHead, b, getRuled(), getGated())).sort()
         : [...blockerCandidates].sort())
     : [];
+  const isStaleZeroReaderStart = (start: { token: string; skill: string; head: string; tree: string; wtree: string }): boolean => {
+    if (!ABORTABLE_START_SKILLS.has(start.skill)) return false;
+    if (rev.dirty || rev.wtree !== rev.tree || start.head === rev.head) return false;
+    if (!isAncestor(cwd, start.head, rev.head)) return false;
+    const actualStartTree = git(cwd, ['rev-parse', '--verify', '--quiet', `${start.head}^{tree}`])?.toLowerCase();
+    if (!actualStartTree || actualStartTree !== start.tree) return false;
+    const startRev: ExactRevision = { ...rev, head: start.head, tree: start.tree, wtree: start.wtree, dirty: start.wtree !== start.tree };
+    const tokenLower = start.token.toLowerCase();
+    if (!verifyLedgerZeroReadersForAbort(ledger.rounds, ledger.voice_slots, start.token, tokenLower, startRev).ok) return false;
+    const isDetachedHead = !opts.branch && !git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const detachedLog = isDetachedHead ? path.join(resolveStateRoot(env), 'projects', rev.slug, 'HEAD-reviews.jsonl') : undefined;
+    for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedLog])) {
+      if (!scanReviewLogForAbort(rlPath, tokenLower, startRev, cwd).ok) return false;
+    }
+    return true;
+  };
   const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, [
     ...ledger.rounds.filter(r => isAuthoritativeForChannel(r, env)).map(r => r.out),
     ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)).map(v => v.out),
-  ]);
+  ], { isStaleZeroReaderStart });
+  const rejected_ship_holds = readActiveRejectedShipHolds(cwd, env, rev.branch);
   const evidenceRev: ExactRevision = targetHead === rev.head
     ? rev
     : { ...rev, head: targetHead, tree: targetTree, wtree: targetTree, dirty: false };
@@ -778,7 +842,7 @@ export function readBranchRoundSummary(
     external_prior_rounds: effExtR, external_prior_full: effExtF,
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
-    records, stops: ledger.stops, preserved_evidence, unresolved_blockers, unconsumed_starts, evidence,
+    records, stops: ledger.stops, preserved_evidence, unresolved_blockers, unconsumed_starts, rejected_ship_holds, evidence,
   };
 }
 
@@ -1332,12 +1396,21 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
 
+  const rejectedHolds = summary.rejected_ship_holds.length > 0
+    ? summary.rejected_ship_holds
+    : readActiveRejectedShipHolds(cwd, env, summary.branch);
+  if (rejectedHolds.length > 0) {
+    const why = formatRejectedShipHoldsReason(rejectedHolds, summary.branch);
+    const lines = formatCapEscalation(summary, why, env);
+    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+  }
+
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
   if (meta && manifestFile) return checkManifestGate(cwd, env, summary, ledger, manifestFile, meta, opts, retryable);
 
   if (summary.unconsumed_starts.length > 0) {
-    if (summary.rounds < summary.cap && isInFlightPass1Start(summary.records.filter(r => isAuthoritativeForChannel(r, env)).length, summary.stops.filter(s => isAuthoritativeForChannel(s, env)).length, summary.unconsumed_starts, rev.wtree, opts)) {
+    if (summary.rounds < summary.cap && isInFlightPass1Start(summary.records.filter(r => isAuthoritativeForChannel(r, env)).length, summary.stops.filter(s => isAuthoritativeForChannel(s, env)).length, summary.unconsumed_starts, rev.wtree, { ...opts, currentHead: rev.head })) {
       const s = summary.unconsumed_starts[0]!;
       return {
         allowed: true, mode: 'normal', summary,
@@ -1759,7 +1832,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     || summary.external_prior_hard_stop_locked === true
     || (Boolean(ledger.external_prior_stop_locked) && ledger.external_prior_hard_stop_locked !== false);
   const hasSoftPrior =
-    authStops.some(s => isStopPermanentWithLedger(s, authStops, authRecs) && !isSupersededCapRefusal(s, rev, summary, env))
+    authStops.some(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, authStops, authRecs) && !isSupersededCapRefusal(s, rev, summary, env))
     || (ledger.external_prior_stop_locked === true && ledger.external_prior_hard_stop_locked === false);
   const softStopRefusal = Boolean(isDerivedRetroactiveUnlockRefusal(reason) && !hasHardPrior && (softStopOnly || hasSoftPrior));
   const transientRefusal = !reversibleOptOut && (transientRefusalFlag || isTransientRefusalReason(reason));
@@ -1786,6 +1859,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     && lastPermanent === nextPermanent
     && lastHard === nextHard
     && isAttemptScopedStopReason(last.reason) === isAttemptScopedStopReason(reason)
+    && isMachineLocalRefusalReason(last.reason) === isMachineLocalRefusalReason(reason)
     && !isSupersededCapRefusal(last, rev, summary, env)
     && JSON.stringify(last.unresolved_blockers) === JSON.stringify(summary.unresolved_blockers)
   ) return false;
@@ -2128,7 +2202,10 @@ export function recordDispatchedRound(
     const run = opts.run ?? activeRunId(cwd, env);
 
     if (!gate.allowed) {
-      const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
+      let extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
+      if (opts.hosted?.hasStopLock === true && !ledger.external_prior_stop_locked) { ledger.external_prior_stop_locked = true; extDirty = true; }
+      if (opts.hosted?.hasHardStopLock === true && ledger.external_prior_hard_stop_locked !== true) { ledger.external_prior_hard_stop_locked = true; extDirty = true; }
+      else if (opts.hosted?.hasHardStopLock === false && ledger.external_prior_hard_stop_locked === undefined) { ledger.external_prior_hard_stop_locked = false; extDirty = true; }
       const skipPoisonOnValidHead = summary.evidence.valid
         && summary.evidence.head === rev.head
         && summary.evidence.tree === rev.tree
@@ -2280,6 +2357,19 @@ export function unresolvedCapStopAt(
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
   const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base });
   const effectiveBranch = summary?.branch ?? opts.branch;
+  const rejectedHolds = summary
+    ? (summary.rejected_ship_holds.length > 0 ? summary.rejected_ship_holds : readActiveRejectedShipHolds(cwd, env, effectiveBranch))
+    : readActiveRejectedShipHolds(cwd, env, effectiveBranch);
+  if (rejectedHolds.length > 0) {
+    return {
+      blocked: true,
+      reason: formatRejectedShipHoldsReason(rejectedHolds, effectiveBranch),
+      blockers: [],
+      head,
+      tree,
+      evidence_paths: summary?.preserved_evidence ?? [],
+    };
+  }
   const canReadApprovals = summary
     ? hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env)
     : hasApprovalsSource(resolveStateRoot(env), resolveSlug(cwd, env), resolveBranchName(cwd, opts.branch), env);
@@ -2588,14 +2678,15 @@ function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: E
     if (!rawCommit && !rawTree && !rawEndWtree) {
       return { ok: false, reason: `review log ${reviewLogPath} contains unpinned ${skill || 'review'} row without commit or tree` };
     }
+    const matchesRevTree = (t: string) => Boolean(t && (t === rev.tree || t === rev.wtree));
     if (rawCommit) {
       const resolvedHead = resolveCommit(cwd, rawCommit, rawTree || rawEndWtree).head.toLowerCase();
       if (resolvedHead === rev.head
         || (resolvedHead.length < rev.head.length && rev.head.startsWith(resolvedHead))
-        || (!SHA40.test(resolvedHead) && (rawTree === rev.tree || rawEndWtree === rev.tree))) {
+        || (!SHA40.test(resolvedHead) && (matchesRevTree(rawTree) || matchesRevTree(rawEndWtree)))) {
         return { ok: false, reason: `review log already records a ${skill || 'review'} row on HEAD ${rev.head.slice(0, 12)}` };
       }
-    } else if (rawTree === rev.tree || rawEndWtree === rev.tree) {
+    } else if (matchesRevTree(rawTree) || matchesRevTree(rawEndWtree)) {
       return { ok: false, reason: `review log already records an unpinned ${skill || 'review'} row on tree ${rev.tree.slice(0, 12)}` };
     }
   }
@@ -2703,9 +2794,20 @@ export function abortZeroReaderReviewStart(
       const isDetachedHead = !opts.branch && !git(repoTop, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
       const detachedBranchMatch = isDetachedHead && startBranch.toLowerCase() === rev.head;
       if (!startBranch || (startBranch !== rev.branch && !detachedBranchMatch)) return fail(`start token ${token} belongs to branch ${JSON.stringify(startBranch)}, not ${JSON.stringify(rev.branch)}`);
-      if (!SHA40.test(startHead) || startHead !== rev.head) return fail(`start token ${token} head ${startHead ? startHead.slice(0, 12) : 'missing'} does not match HEAD ${rev.head.slice(0, 12)}`);
-      if (!SHA40.test(startTree) || startTree !== rev.tree) return fail(`start token ${token} tree ${startTree ? startTree.slice(0, 12) : 'missing'} does not match HEAD tree ${rev.tree.slice(0, 12)}`);
-      if (!SHA40.test(startWtree) || startWtree !== rev.wtree) return fail(`start token ${token} working tree ${startWtree ? startWtree.slice(0, 12) : 'missing'} does not match current working tree ${rev.wtree.slice(0, 12)}`);
+      if (!SHA40.test(startHead)) return fail(`start token ${token} head ${startHead ? startHead.slice(0, 12) : 'missing'} is missing or invalid`);
+      if (!SHA40.test(startTree)) return fail(`start token ${token} tree ${startTree ? startTree.slice(0, 12) : 'missing'} is missing or invalid`);
+      if (!SHA40.test(startWtree)) return fail(`start token ${token} working tree ${startWtree ? startWtree.slice(0, 12) : 'missing'} is missing or invalid`);
+      let abortCheckRev: ExactRevision = rev;
+      if (startHead === rev.head) {
+        if (startTree !== rev.tree) return fail(`start token ${token} tree ${startTree.slice(0, 12)} does not match HEAD tree ${rev.tree.slice(0, 12)}`);
+        if (startWtree !== rev.wtree) return fail(`start token ${token} working tree ${startWtree.slice(0, 12)} does not match current working tree ${rev.wtree.slice(0, 12)}`);
+      } else {
+        if (rev.dirty || rev.wtree !== rev.tree) return fail(`working tree ${rev.wtree.slice(0, 12)} has uncommitted edits; commit or stash before aborting prior-HEAD start token ${token}`);
+        if (!isAncestor(repoTop, startHead, rev.head)) return fail(`start token ${token} head ${startHead.slice(0, 12)} does not match HEAD ${rev.head.slice(0, 12)} and is not an ancestor`);
+        const actualStartTree = git(repoTop, ['rev-parse', '--verify', '--quiet', `${startHead}^{tree}`])?.toLowerCase();
+        if (!actualStartTree || actualStartTree !== startTree) return fail(`start token ${token} tree ${startTree.slice(0, 12)} does not match ancestor commit ${startHead.slice(0, 12)} tree`);
+        abortCheckRev = { ...rev, head: startHead, tree: startTree, wtree: startWtree, dirty: startWtree !== startTree };
+      }
 
       const ledgerRead = readRegularFileSafe(loc.file);
       let rounds: unknown[] = [];
@@ -2719,7 +2821,7 @@ export function abortZeroReaderReviewStart(
         voiceSlots = parsedLedger.voiceSlots;
       }
 
-      const ledgerCheck = verifyLedgerZeroReadersForAbort(rounds, voiceSlots, token, tokenLower, rev);
+      const ledgerCheck = verifyLedgerZeroReadersForAbort(rounds, voiceSlots, token, tokenLower, abortCheckRev);
       if (!ledgerCheck.ok) return fail(ledgerCheck.reason);
 
       const detachedHeadReviewLog = isDetachedHead
@@ -2729,7 +2831,7 @@ export function abortZeroReaderReviewStart(
       let alreadyAborted = false;
       let auditNeedsLeadingNewline = false;
       for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedHeadReviewLog ?? undefined])) {
-        const logScan = scanReviewLogForAbort(rlPath, tokenLower, rev, repoTop);
+        const logScan = scanReviewLogForAbort(rlPath, tokenLower, abortCheckRev, repoTop);
         if (!logScan.ok) return fail(logScan.reason);
         if (path.resolve(rlPath) === path.resolve(auditReviewLog)) {
           alreadyAborted = logScan.alreadyAborted;
@@ -2752,11 +2854,13 @@ export function abortZeroReaderReviewStart(
           throw e;
         }
       }
+      const isPriorHead = startHead !== rev.head;
       if (!alreadyAborted) {
         const auditRow = {
           event: 'abort-start', skill: 'review-start-abort', aborted_skill: skill, timestamp: new Date().toISOString(),
           status: 'aborted', via: 'abort-start', completed: false, converged: false, aborted_token: token, aborted_started_at: startedAt,
           reason: cleanReason, readers_dispatched: 0, commit: rev.head.slice(0, 7), commit_full: rev.head, tree: rev.tree, wtree: rev.wtree,
+          ...(isPriorHead ? { aborted_head: startHead, aborted_tree: startTree, aborted_wtree: startWtree } : {}),
         };
         fs.mkdirSync(path.dirname(auditReviewLog), { recursive: true, mode: 0o700 });
         fs.appendFileSync(auditReviewLog, (auditNeedsLeadingNewline ? '\n' : '') + JSON.stringify(auditRow) + '\n', { mode: 0o600 });
@@ -2765,7 +2869,7 @@ export function abortZeroReaderReviewStart(
       const resumed = alreadyAborted || alreadyClaimed;
       return {
         ok: true, token, skill, head: rev.head, tree: rev.tree, auditPath: auditReviewLog, resumed,
-        line: `REVIEW_START_ABORTED: token=${token} skill=${skill} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0 resumed=${resumed} audit=${auditReviewLog}`,
+        line: `REVIEW_START_ABORTED: token=${token} skill=${skill} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)}${isPriorHead ? ` aborted_head=${startHead.slice(0, 12)}` : ''} readers=0 resumed=${resumed} audit=${auditReviewLog}`,
       };
     });
     return 'code' in held ? fail(`${held.code}: ${held.message}`) : held;

@@ -22,10 +22,12 @@ export const sanitizeStopReason = (reason: string): string =>
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
 const DIRECT_PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+  /(?:stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_rollback_active|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
 
-const PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|stop_retroactive_unlock_forbidden|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+const PERMANENT_CONVERGENCE_STOP_RE = DIRECT_PERMANENT_CONVERGENCE_STOP_RE;
+
+const MACHINE_LOCAL_REFUSAL_STOP_RE =
+  /(?:persisted_state_corrupt_json|stop_retroactive_unlock_forbidden|stop_churning|stop_objective_cost_ceiling|cumulative objective cost \([^)]*\) reached ceiling)/i;
 
 const NON_CAP_TRANSIENT_REFUSAL_RE =
   /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|--blocking-open/i;
@@ -37,10 +39,10 @@ export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE =
   /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
 
 const ATTEMPT_SCOPED_CONVERGENCE_STOP_RE =
-  /(?:stop_risk_escalation|risk_escalation_detected|stop_lineage_violation|lineage_violation|counter_reset_detected|missing_supersedes_ref|missing_supersedes_lineage|cost_reset_detected|elapsed_reset_detected|missing_material_redesign|missing_inherited_reproducers|invalid_lineage_metrics|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|future_round_timestamp|invalid_objective_started_at|hard_stop_after_r4|hard_stop_after_r4_no_r5_loop|r5_loop_prohibited|exceeds persisted max_rounds|stop_stale_revision|stop_evidence_incomplete|stop_hard_two_round_cap|stop_rollback_active|invalid_fail_closed|invalid GSTACK_OBJECTIVE_|invalid_cost_env|invalid_elapsed_hours_env|convergence fail-closed:|converged_zero_blockers|advisory_only_no_extra_pass)/i;
+  /(?:stop_risk_escalation|risk_escalation_detected|stop_lineage_violation|lineage_violation|missing_supersedes_ref|missing_supersedes_lineage|missing_material_redesign|missing_inherited_reproducers|invalid_lineage_metrics|future_round_timestamp|invalid_objective_started_at|hard_stop_after_r4|hard_stop_after_r4_no_r5_loop|r5_loop_prohibited|exceeds persisted max_rounds|stop_stale_revision|stop_evidence_incomplete|stop_hard_two_round_cap|stop_rollback_active|invalid_fail_closed|invalid GSTACK_OBJECTIVE_|invalid_cost_env|invalid_elapsed_hours_env|convergence fail-closed:|converged_zero_blockers|advisory_only_no_extra_pass)/i;
 
 const MACHINE_STOP_REASON_RE =
-  /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|--blocking-open(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b)/i;
+  /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|--blocking-open(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|counter_reset|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b)/i;
 
 const FAIL_CLOSED_OR_PERSISTED_FIXED2_RE =
   /invalid_fail_closed|persisted_rollback_active|persisted\s+pilot_config\.|pilot_config\.review_cap_mode=fixed2/i;
@@ -83,10 +85,16 @@ export function isMachineStopReason(reason: string | undefined): boolean {
   return MACHINE_STOP_REASON_RE.test(reason.trim());
 }
 
+export function isMachineLocalRefusalReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized);
+}
+
 export function isReversibleTwoRoundCapReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
-  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) {
+  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) {
     return false;
   }
   return REVERSIBLE_TWO_ROUND_CAP_RE.test(sanitized);
@@ -95,7 +103,7 @@ export function isReversibleTwoRoundCapReason(reason: string | undefined): boole
 export function isTransientRefusalReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
-  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) {
+  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) {
     return false;
   }
   return NON_CAP_TRANSIENT_REFUSAL_RE.test(sanitized);
@@ -104,7 +112,7 @@ export function isTransientRefusalReason(reason: string | undefined): boolean {
 export function isTransientOrReversibleStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
-  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) {
+  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) {
     return false;
   }
   return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
@@ -124,7 +132,8 @@ export function isTransientOrReversibleStop(stop: {
 export function isAttemptScopedStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
   const sanitized = sanitizeStopReason(reason);
-  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized);
+  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)
+    && (ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized));
 }
 
 export function isDerivedRetroactiveUnlockRefusal(reason: string | undefined): boolean {
@@ -140,11 +149,12 @@ export function isDerivedRetroactiveUnlockRefusal(reason: string | undefined): b
 export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.mark !== undefined && stop.mark !== "stop") return false;
   if (stop.explicit_human_stop === true) return true;
+  if (stop.soft_stop_refusal === true) return false;
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
   if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
-  if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;
+  if (sanitized && (ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized) || MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized))) return false;
   if (stop.source === "stop" || stop.mark === "stop") {
     if (sanitized && !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized)) return true;
     const loop = stop.review_loop;
@@ -155,10 +165,75 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
 }
 
 export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {
+  if (stop.mark !== undefined && stop.mark !== "stop") return false;
+  if (stop.explicit_human_stop === true) return true;
   if (!isPermanentStopLock(stop)) return false;
   if (stop.soft_stop_refusal === true) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
-  return stop.explicit_human_stop === true || (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw));
+  return raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw);
+}
+
+const NON_SHIP_HOLD_SCOPE_RE = /^(?:ruled_note|gate_disposition|test_lane_exception|read_only_review)\b/i;
+const SHIP_HOLD_SCOPE_RE =
+  /(?:^|[\s:/_-])(?:ship(?:ping)?[_-]hold|merge[_-]hold|release[_-]hold|owner[_-]hold|publish[_-]hold|land[_-]hold|deploy[_-]hold|ship(?:ping)?[_-]auth(?:orization)?|merge[_-]auth(?:orization)?|release[_-]auth(?:orization)?)(?:$|[\s:/_-])|\b(?:hold\s+(?:ship|shipping|merge|release|publish|land)|(?:ship|shipping|merge|release|publish|land)\s+hold|do\s+not\s+(?:ship|merge|release|publish|land))\b|^(?:ship|shipping|merge|release|publish|land)(?:\s+(?:authorization|approval|this\b|pr\b|branch\b|changes?\b|release\b)|$)/i;
+
+export interface ApprovalHoldRowLike {
+  id: string;
+  scope: string;
+  outcome: string;
+  by: string;
+  words: string;
+  ask: string;
+  recorded_at: string;
+  source?: string;
+  words_by?: string;
+}
+
+export interface RejectedShipHold {
+  id: string;
+  scope: string;
+  by: string;
+  words: string;
+  ask: string;
+  recorded_at: string;
+}
+
+export function isShippingHoldScope(scope: string): boolean {
+  const trimmed = scope.trim();
+  if (!trimmed || NON_SHIP_HOLD_SCOPE_RE.test(trimmed)) return false;
+  return SHIP_HOLD_SCOPE_RE.test(trimmed);
+}
+
+export function activeRejectedShipHolds(
+  rows: readonly ApprovalHoldRowLike[],
+  isHumanActor: (by: string) => boolean,
+): RejectedShipHold[] {
+  const indexed = rows.map((row, idx) => ({ row, idx }));
+  indexed.sort((a, b) => a.row.recorded_at.localeCompare(b.row.recorded_at) || a.idx - b.idx);
+  const active = new Map<string, RejectedShipHold>();
+  for (const { row } of indexed) {
+    if (typeof row.source === "string" && /^autoplan:/i.test(row.source.trim())) continue;
+    const scope = typeof row.scope === "string" ? row.scope.trim() : "";
+    if (!isShippingHoldScope(scope)) continue;
+    const key = scope.toLowerCase().replace(/[\s_-]+/g, "_");
+    if (row.outcome === "rejected") {
+      active.set(key, {
+        id: row.id,
+        scope,
+        by: typeof row.by === "string" ? row.by.trim() : "",
+        words: typeof row.words === "string" ? row.words.trim() : "",
+        ask: typeof row.ask === "string" ? row.ask.trim() : "",
+        recorded_at: row.recorded_at,
+      });
+    } else if (row.outcome === "approved") {
+      const by = typeof row.by === "string" ? row.by.trim() : "";
+      const words = typeof row.words === "string" ? row.words.trim() : "";
+      if (by && isHumanActor(by) && words && !row.words_by) {
+        active.delete(key);
+      }
+    }
+  }
+  return [...active.values()];
 }
 
 export const isPermanentConvergenceStop = (stop: PermanentStopLike): boolean => isPermanentStopLock(stop);
