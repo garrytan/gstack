@@ -38,6 +38,8 @@ STOP blocks advancement until the stated repair/resume route clears; answer AskU
 
 **Policy:** only a finding that would fail a test, break production, or lose data or secrets blocks (`NO FINDINGS` = done; converge-gated or `fixed2`). Follow `gstack-review-plan` `DISPATCH:` (`<100L` non-security/non-gate = `light`). Never hand-poll `subagent_list`, `subagent_get`, or `pr_get_checks` in a loop: use one `wait`. `gstack-ship-receipt write` & `gstack-ship-queue ready --no-screen` are idempotent at same head/base. An outside review reporting `unverified` or `unavailable` is listed as missing coverage, never a pass. Opt-in escalation: `gstack-models classify --git-diff --base origin/<base>` (25–100 USD/leg, `max_hops: 2`). **Budget:** `--token-cap`/`--resume`/`--continue` → `gstack-ship-budget start`, `check` (`verdict=`), `close`, `sections/budget-handoff.md`.
 
+{{RECOVERABLE_SPEED:compact}}
+
 {{SECTION_INDEX:ship}}
 
 ## Steps 0–3: Pre-flight, Distribution & Base Merge
