@@ -73,6 +73,7 @@
         "benchmark-models",
         "captain",
         "ci-audit",
+        "complexity-killer",
         "context-restore",
         "context-save",
         "eval-plan",

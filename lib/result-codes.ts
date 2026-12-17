@@ -18,6 +18,7 @@ import { PREGATE_POLICY_RESULT_CODES } from './result-codes-pregate';
 import { E2E_RESULT_CODES } from './result-codes-e2e';
 import { CI_AUDIT_RESULT_CODES } from './result-codes-ci-audit';
 import { PORT_RESULT_CODES } from './result-codes-port';
+import { COMPLEXITY_KILLER_RESULT_CODES } from './result-codes-complexity-killer';
 
 export type TroubleshootingDocPath = 'docs/troubleshooting.md' | 'crew/docs/troubleshooting.md';
 
@@ -768,6 +769,7 @@ export const RESULT_CODES = {
   ...E2E_RESULT_CODES,
   ...CI_AUDIT_RESULT_CODES,
   ...PORT_RESULT_CODES,
+  ...COMPLEXITY_KILLER_RESULT_CODES,
 } as const satisfies Record<string, ResultCode>;
 
 export type ResultCodeName = keyof typeof RESULT_CODES;
