@@ -621,6 +621,29 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
       withCollectedFindings([blockedRow], { stateRoot, cwd: repoDir });
       expect(reviewFreshness(blockedRow, WTREE, ruled)?.status).toBe('UNVERIFIED');
       expect(rulingGap(blockedRow, ruled, new Set())).toContain('a.ts:1:bug');
+
+      // Negative control: writer-open cased/padded disposition ("Fixed") beside owner-ruled CRITICAL stays UNVERIFIED
+      const casedFile = path.join(stateRoot, 'mixed-cased.jsonl');
+      const casedContent = [
+        JSON.stringify({ fingerprint: 'a.ts:1:bug', severity: 'Critical', disposition: 'Fixed' }),
+        JSON.stringify({ fingerprint: 'b.ts:2:bug', severity: 'Critical', action: 'open' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(casedFile, casedContent);
+      const casedRow: Record<string, any> = {
+        ...stoppedRow,
+        findings: undefined,
+        findings_from: undefined,
+        findings_unread: undefined,
+        unresolved: 2,
+        critical_gaps: 2,
+        findings_open: 2,
+        findings_resolved: 0,
+        findings_file: casedFile,
+        findings_sha256: sha256(casedContent),
+      };
+      withCollectedFindings([casedRow], { stateRoot, cwd: repoDir });
+      expect(reviewFreshness(casedRow, WTREE, ruled)?.status).toBe('UNVERIFIED');
+      expect(rulingGap(casedRow, ruled, new Set())).toContain('a.ts:1:bug');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

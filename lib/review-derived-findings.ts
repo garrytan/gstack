@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { deriveReviewStatus } from './headless-artifacts';
+import { deriveReviewStatus, isOpenFinding } from './headless-artifacts';
 import { resolveStateRoot } from './state-root';
 
 export const MAX_COLLECTED_FINDINGS_BYTES = 2 * 1024 * 1024;
@@ -61,17 +61,11 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
 }
 
 export function isDerivedBlockingResolved(f: Record<string, any>): boolean {
-  if (isGateTaggedFinding(f)) return false;
-  const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-  const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
-  const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
-  if (f.action !== undefined && !act) return false;
-  if (f.disposition !== undefined && !disp) return false;
-  if (f.status !== undefined && !st) return false;
-  if (act && act !== 'fixed' && act !== 'auto-fixed') return false;
-  if (disp && !DERIVED_CLOSED_DISPOSITIONS.has(disp)) return false;
-  if (st && !DERIVED_CLOSED_STATUSES.has(st)) return false;
-  return Boolean(act || disp || st);
+  if (isGateTaggedFinding(f) || isOpenFinding(f)) return false;
+  if (f.action !== undefined && f.action !== 'fixed' && f.action !== 'auto-fixed') return false;
+  if (f.disposition !== undefined && (typeof f.disposition !== 'string' || !DERIVED_CLOSED_DISPOSITIONS.has(f.disposition))) return false;
+  if (f.status !== undefined && (typeof f.status !== 'string' || !DERIVED_CLOSED_STATUSES.has(f.status))) return false;
+  return f.action !== undefined || f.disposition !== undefined || f.status !== undefined;
 }
 
 function isContainedFindingsPath(root: string, candidate: string): boolean {
