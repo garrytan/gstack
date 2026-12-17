@@ -307,6 +307,10 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       expect(ship.invokedBytes).toBe(ship.eagerBytes + expectedBytes);
       expect(review.fullRunBytes).toBe(review.invokedBytes);
 
+      const fakeHome = path.join(tmp, "ambient-home");
+      fs.mkdirSync(path.join(fakeHome, ".claude", "skills", "gstack", "references"), { recursive: true });
+      fs.writeFileSync(path.join(fakeHome, ".claude", "skills", "gstack", "references", "preamble.md"), "# gstack shared preamble ambient\n", "utf8");
+
       const escapeTree = path.join(tmp, "escape");
       fs.mkdirSync(path.join(escapeTree, "references"), { recursive: true });
       fs.writeFileSync(path.join(escapeTree, "README.md"), "# Secret outside references\n", "utf8");
@@ -316,8 +320,82 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
         "review",
         "## Shared preamble\n!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`\nBody.\n",
       );
-      const { files } = exactSendSetForMarkdown(escapeTree);
-      expect(files.map((f) => f.real)).not.toContain(fs.realpathSync(path.join(escapeTree, "README.md")));
+      const escapeSend = exactSendSetForMarkdown(escapeTree, { homeDir: fakeHome });
+      const escapeReadmeReal = fs.realpathSync(path.join(escapeTree, "README.md"));
+      expect(escapeSend.files.map((f) => f.real)).not.toContain(escapeReadmeReal);
+      expect(escapeSend.refused.map((f) => f.real)).toContain(escapeReadmeReal);
+      expect(escapeSend.refused.map((f) => f.real)).not.toContain(
+        fs.realpathSync(path.join(fakeHome, ".claude", "skills", "gstack", "references", "preamble.md")),
+      );
+
+      const missingTree = path.join(tmp, "missing-preamble");
+      writeSkill(
+        missingTree,
+        "review",
+        "## Shared preamble\n!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`\nBody.\n",
+      );
+      const missingSend = exactSendSetForMarkdown(missingTree, { homeDir: fakeHome });
+      expect(missingSend.refused).toEqual([]);
+
+      const evilOutside = path.join(tmp, "evil-outside");
+      fs.mkdirSync(path.join(evilOutside, "references"), { recursive: true });
+      fs.writeFileSync(path.join(evilOutside, "references", "preamble.md"), "# gstack shared preamble evil\n", "utf8");
+      fs.writeFileSync(path.join(evilOutside, "secret.md"), "# Secret\n", "utf8");
+      const evilState = path.join(tmp, "evil-state");
+      fs.mkdirSync(path.join(evilState, "render", "codex"), { recursive: true });
+      fs.symlinkSync(evilOutside, path.join(evilState, "render", "codex", ".agents"));
+      const containmentTree = path.join(tmp, "containment");
+      fs.mkdirSync(containmentTree, { recursive: true });
+      fs.symlinkSync(evilOutside, path.join(containmentTree, "gstack"));
+      writeSkill(
+        containmentTree,
+        "ship",
+        "## Shared preamble\nRead `../gstack/references/preamble.md` relative to this SKILL.md.\n",
+      );
+      const contSend = exactSendSet(containmentTree, evilState, fakeHome);
+      expect(contSend.files.map((f) => f.real)).not.toContain(fs.realpathSync(path.join(evilOutside, "references", "preamble.md")));
+      expect(contSend.refused.map((f) => f.real)).toContain(fs.realpathSync(path.join(evilOutside, "references", "preamble.md")));
+
+      const extCheckout = path.join(tmp, "ext-checkout");
+      fs.mkdirSync(path.join(extCheckout, ".git"), { recursive: true });
+      fs.mkdirSync(path.join(extCheckout, ".agents", "skills", "gstack", "references"), { recursive: true });
+      fs.mkdirSync(path.join(extCheckout, "references"), { recursive: true });
+      fs.writeFileSync(path.join(extCheckout, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(extCheckout, "setup"), "#!/usr/bin/env bash\n");
+      fs.writeFileSync(path.join(extCheckout, "SKILL.md"), "---\nname: gstack\ndescription: Router\n---\nRouter.\n");
+      const extPreamble = "# gstack shared preamble codex-123456\n" + "codex rule\n".repeat(15);
+      fs.writeFileSync(path.join(extCheckout, ".agents", "skills", "gstack", "references", "preamble.md"), extPreamble, "utf8");
+      fs.writeFileSync(path.join(extCheckout, "references", "preamble.md"), "# gstack shared preamble claude\n", "utf8");
+      writeSkill(
+        extCheckout,
+        "ship",
+        "## Shared preamble\n!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`\nShip.\n",
+      );
+      const singleSkillBill = buildBill(path.join(extCheckout, "ship"), { homeDir: fakeHome });
+      expect(singleSkillBill.skills[0].forcedPreamble?.missing).toBe(false);
+      expect(singleSkillBill.skills[0].forcedPreamble?.bytes).toBeGreaterThan(0);
+
+      const codexGlobal = path.join(tmp, "codex-global-skills");
+      fs.mkdirSync(path.join(codexGlobal, "gstack", "references"), { recursive: true });
+      fs.writeFileSync(path.join(codexGlobal, "gstack", ".source-path"), `${extCheckout}\n`, "utf8");
+      fs.symlinkSync(
+        path.join(extCheckout, ".agents", "skills", "gstack", "references", "preamble.md"),
+        path.join(codexGlobal, "gstack", "references", "preamble.md"),
+      );
+      writeSkill(
+        codexGlobal,
+        "gstack-ship",
+        "## Shared preamble\nRead `../gstack/references/preamble.md` relative to this SKILL.md.\nShip body.\n",
+      );
+      const extBill = buildBill(codexGlobal, { homeDir: fakeHome });
+      const extShip = extBill.skills.find((s) => s.name === "gstack-ship")!;
+      expect(extShip.forcedPreamble?.missing).toBe(false);
+      expect(extShip.forcedPreamble?.bytes).toBe(Buffer.byteLength(extPreamble, "utf8"));
+      const extSend = exactSendSet(codexGlobal, undefined, fakeHome);
+      expect(extSend.refused).toEqual([]);
+      expect(extSend.files.map((f) => f.real)).toContain(
+        fs.realpathSync(path.join(extCheckout, ".agents", "skills", "gstack", "references", "preamble.md")),
+      );
 
       // Customized render install: installed gstack-review/SKILL.md symlinks to a render tree
       // whose references/preamble.md differs from the checkout's lean default. Both offline

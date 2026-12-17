@@ -435,9 +435,24 @@ describe('gstack-doctor --check', () => {
     const missingInCanonical = row(f, ['--for', 'autoplan']);
     expect(missingInCanonical.rows.patch.status, missingInCanonical.out).toBe('FAIL');
 
+    write(
+      path.join(dest, 'gstack/references/preamble.md'),
+      '# gstack shared preamble (claude)\nRead ~/.claude/skills/gstack/references/preamble-full.md\n',
+    );
+    const claudePreambleOnCodex = row(f, ['--for', 'autoplan']);
+    expect(claudePreambleOnCodex.rows.patch.status, claudePreambleOnCodex.out).toBe('FAIL');
+
     fs.rmSync(path.join(dest, 'gstack-review/sections/preamble.md'));
     write(path.join(dest, 'gstack/references/preamble.md'), '# gstack shared preamble (codex)\n## Model-Specific Behavioral Patch (gpt-6-astra)\n');
     const presentInCanonical = row(f, ['--for', 'autoplan']);
     expect(presentInCanonical.rows.patch.status, presentInCanonical.out).toBe('PASS');
+
+    write(
+      path.join(dest, 'gstack-review/SKILL.md'),
+      '---\nname: gstack-review\n---\n# Review\nRead `sections/preamble.md` relative to this SKILL.md.\n',
+    );
+    write(path.join(dest, 'gstack-review/sections/preamble.md'), '# gstack shared preamble (codex)\n');
+    const staleCanonicalIgnored = row(f, ['--for', 'autoplan']);
+    expect(staleCanonicalIgnored.rows.patch.status, staleCanonicalIgnored.out).toBe('FAIL');
   });
 });

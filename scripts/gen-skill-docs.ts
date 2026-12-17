@@ -1305,12 +1305,28 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
   }
 
   function hasExternalRootSymlinkLoop(hostConfig: HostConfig, outputRoot: string): boolean {
+    const rootReal = (() => { try { return fs.realpathSync(ROOT); } catch { return path.resolve(ROOT); } })();
+    const outReal = (() => { try { return fs.realpathSync(outputRoot); } catch { return path.resolve(outputRoot); } })();
+    if (
+      outReal === rootReal
+      && path.basename(rootReal) === 'gstack'
+      && path.basename(path.dirname(rootReal)) === 'skills'
+      && path.basename(path.dirname(path.dirname(rootReal))) === hostConfig.hostSubdir
+    ) {
+      return true;
+    }
     const rootOut = path.join(outputRoot, hostConfig.hostSubdir, 'skills', 'gstack');
     try {
-      return fs.realpathSync(rootOut) === fs.realpathSync(ROOT);
+      if (fs.realpathSync(rootOut) === rootReal) return true;
     } catch {
-      return false;
+      // rootOut does not exist yet
     }
+    try {
+      if (fs.realpathSync(path.join(rootOut, 'SKILL.md')) === fs.realpathSync(path.join(ROOT, 'SKILL.md'))) return true;
+    } catch {
+      // rootOut/SKILL.md does not exist yet
+    }
+    return false;
   }
 
   for (const host of hosts) {
@@ -1318,6 +1334,7 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
       const hostConfig = getHostConfig(host);
       const perSkillSharedPreamble = host !== 'claude' && (
         Boolean(options.perSkillSharedPreamble)
+        || !includesSkill(hostConfig, '.')
         || Boolean(options.modules?.excluded.has('skill:gstack'))
         || hasExternalRootSymlinkLoop(hostConfig, options.outputRoot)
       );

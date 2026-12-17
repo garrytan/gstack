@@ -190,7 +190,7 @@ _dc_check_patch() {
   fi
   if [ -n "$model" ]; then
     _dc_row PASS patch "$model (${file#"$_dc_hs_dest"/})"
-  elif [ "$_dc_has_codex_pin" -eq 0 ] && [ -f "$_dc_preamble" ] && grep -Fq 'references/preamble-full.md' "$_dc_preamble" 2>/dev/null; then
+  elif [ "$_dc_has_codex_pin" -eq 0 ] && [ -f "$_dc_preamble" ] && grep -Fq 'references/preamble-full.md' "$_dc_preamble" 2>/dev/null && ! grep -Fq '~/.claude/skills/gstack' "$_dc_preamble" 2>/dev/null; then
     _dc_row PASS patch "lean default (${_dc_preamble#"$_dc_hs_dest"/})"
   else
     _dc_fail_or_skip patch "no 'Model-Specific Behavioral Patch' heading in $file (rendered without --model)" "$fix" COMPONENT_MISSING "not needed; no model patch in the Codex render"

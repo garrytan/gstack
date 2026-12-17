@@ -25,7 +25,7 @@ export interface RenameOptions {
   skillsDir?: string;
   log?: (line: string) => void;
   /** Tests render fixtures here; production invokes only gen-skill-docs. */
-  render?: (host: string, output: string) => void;
+  render?: (host: string, output: string, opts?: { perSkillPreamble?: boolean }) => void;
 }
 
 function exists(file: string): boolean { return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined; }
@@ -95,16 +95,13 @@ function copySkill(source: string, target: string, root: string, preserve = fals
     const src = path.join(source, rel);
     if (!fs.existsSync(src)) continue;
     const dest = path.join(target, rel);
-    // Never traverse a user-owned metadata directory link.
+    // Never traverse a user-owned metadata directory link or write through
+    // a gstack-owned symlink (which could overwrite tracked Claude references/).
     const parent = path.dirname(dest);
     if (fs.lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
       if (!linkIsOurs(parent, root)) throw new Error(`foreign metadata directory: ${parent}`);
-      if (preserve) {
-        // A copied host can carry legacy section links into another host's
-        // render. Replace our link before writing, never mutate that source.
-        fs.unlinkSync(parent);
-        fs.mkdirSync(parent, { recursive: true });
-      }
+      fs.unlinkSync(parent);
+      fs.mkdirSync(parent, { recursive: true });
     }
     if (preserve && fs.lstatSync(dest, { throwIfNoEntry: false })?.isFile() && !fs.readFileSync(src).equals(fs.readFileSync(dest))) {
       preserveCopy(dest);
@@ -156,8 +153,9 @@ export function migrateClaudeCodeSkills(opts: RenameOptions): { migrated: number
   const candidates = targets.filter(t => owned(path.join(t.dir, OLD), root));
   const oldSources = targets.map(t => path.join(root, t.subdir, 'skills', OLD, 'SKILL.md'));
   const result = { migrated: 0, pending: [] as string[] };
-  const render = opts.render ?? ((host: string, output: string) => {
+  const render = opts.render ?? ((host: string, output: string, renderOpts?: { perSkillPreamble?: boolean }) => {
     const args = [...bunIsolationArgs(), 'run', 'scripts/gen-skill-docs.ts', '--host', host, '--out-dir', output];
+    if (renderOpts?.perSkillPreamble) args.push('--per-skill-preamble');
     if (host === 'codex') {
       let model = env.GSTACK_CODEX_GENERATION_MODEL;
       if (!model) {
@@ -189,13 +187,12 @@ export function migrateClaudeCodeSkills(opts: RenameOptions): { migrated: number
         }
       }
       temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-claude-rename-'));
-      const runtimeIsRepoRoot = exists(runtime) && fs.realpathSync(runtime) === root;
-      if (runtimeIsRepoRoot) {
-        const tempGstack = path.join(temporary, target.subdir, 'skills', 'gstack');
-        fs.mkdirSync(path.dirname(tempGstack), { recursive: true });
-        try { fs.symlinkSync(root, tempGstack, 'dir'); } catch { /* Windows without symlink perms */ }
+      let runtimeReal: string | undefined;
+      if (exists(runtime)) {
+        try { runtimeReal = fs.realpathSync(runtime); } catch { runtimeReal = undefined; }
       }
-      render(target.host, temporary);
+      const runtimeIsRepoRoot = runtimeReal === root;
+      render(target.host, temporary, runtimeIsRepoRoot ? { perSkillPreamble: true } : undefined);
       const skill = path.join(temporary, target.subdir, 'skills', NEXT);
       const content = fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8');
       if (!generated(path.join(skill, 'SKILL.md')) || !/^name:\s*(?:gstack-)?claude-code\s*$/m.test(content)) {
@@ -239,9 +236,15 @@ export function migrateClaudeCodeSkills(opts: RenameOptions): { migrated: number
         if (name === 'gstack') {
           // Legacy whole-repository runtime links share the tracked source
           // SKILL.md. A host render must never replace that shared source file.
-          if (fs.realpathSync(installed) !== root) {
+          let installedReal: string | undefined;
+          try { installedReal = fs.realpathSync(installed); } catch { installedReal = undefined; }
+          if (installedReal !== root) {
             const liveRoot = path.join(root, target.subdir, 'skills', 'gstack');
-            if (!exists(liveRoot) || (!fs.lstatSync(liveRoot).isSymbolicLink() && fs.realpathSync(liveRoot) !== root)) {
+            let liveRootReal: string | undefined;
+            if (exists(liveRoot)) {
+              try { liveRootReal = fs.realpathSync(liveRoot); } catch { liveRootReal = undefined; }
+            }
+            if (!exists(liveRoot) || (!fs.lstatSync(liveRoot).isSymbolicLink() && owned(liveRoot, root) && liveRootReal !== root)) {
               copySkill(rendered, liveRoot, root);
             }
             copySkill(rendered, installed, root, true);
@@ -255,17 +258,21 @@ export function migrateClaudeCodeSkills(opts: RenameOptions): { migrated: number
         copySkill(rendered, live, root);
         if (!fs.lstatSync(installed).isSymbolicLink()) copySkill(rendered, installed, root, true);
       }
-      if (fs.realpathSync(runtime) !== root) {
+      let finalRuntimeReal: string | undefined;
+      if (exists(runtime)) {
+        try { finalRuntimeReal = fs.realpathSync(runtime); } catch { finalRuntimeReal = undefined; }
+      }
+      if (finalRuntimeReal !== root) {
         for (const [name, alias] of [['gstack-office-hours', 'office-hours'], ['gstack-upgrade', 'gstack-upgrade']]) {
           const rendered = path.join(renderedSkills, name);
           const installed = path.join(runtime, alias);
-          if (owned(installed, root) && generated(path.join(rendered, 'SKILL.md'))) {
-            copySkill(rendered, installed, root, true);
-            const aliasSkillMd = path.join(installed, 'SKILL.md');
-            const aliasText = fs.readFileSync(aliasSkillMd, 'utf8');
-            if (aliasText.includes('`../gstack/references/preamble.md`')) {
-              fs.writeFileSync(aliasSkillMd, aliasText.replaceAll('`../gstack/references/preamble.md`', '`../references/preamble.md`'));
+          const renderedSkillMd = path.join(rendered, 'SKILL.md');
+          if (owned(installed, root) && generated(renderedSkillMd)) {
+            const renderedText = fs.readFileSync(renderedSkillMd, 'utf8');
+            if (renderedText.includes('`../gstack/references/preamble.md`')) {
+              fs.writeFileSync(renderedSkillMd, renderedText.replaceAll('`../gstack/references/preamble.md`', '`../references/preamble.md`'));
             }
+            copySkill(rendered, installed, root, true);
           }
         }
       }

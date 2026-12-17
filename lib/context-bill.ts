@@ -311,11 +311,11 @@ function extractForcedRefPaths(text: string): string[] {
 const PREAMBLE_LOAD_CMD = /!`\s*[^\n`]*gstack-skill-load\s+preamble\s+([^\n`]*?(references|sections)\/preamble\.md)\s*`/;
 const PREAMBLE_READ_PROSE = /\bRead\s+(?:`([^`\n]*?(references|sections)\/preamble\.md)`|([^\s`]*?(references|sections)\/preamble\.md)\b)/;
 
-function expandExplicitPreambleRef(skillDir: string, rawRef?: string): string | undefined {
+function expandExplicitPreambleRef(skillDir: string, rawRef?: string, homeDir: string = os.homedir()): string | undefined {
   if (!rawRef) return undefined;
   const trimmed = rawRef.trim();
   if (!trimmed || trimmed.includes("$")) return undefined;
-  if (trimmed.startsWith("~/")) return path.join(os.homedir(), trimmed.slice(2));
+  if (trimmed.startsWith("~/")) return path.join(homeDir, trimmed.slice(2));
   return path.resolve(skillDir, trimmed);
 }
 
@@ -328,14 +328,12 @@ function allowedPreambleBases(
     sourceCtx?.rootReal ?? (billedRoot ? tryRealpath(path.resolve(billedRoot)) : undefined),
     sourceCtx?.checkout ?? checkout,
     sourceCtx?.render,
-    sourceCtx?.devRenderedDir,
-    ...(sourceCtx?.renderHostDirs ?? []),
   ].filter((d): d is string => Boolean(d));
   return [...new Set(bases)];
 }
 
 function isApprovedPreambleCandidate(candidate: string, allowedBases: readonly string[]): boolean {
-  if (allowedBases.length === 0) return true;
+  if (allowedBases.length === 0) return false;
   const real = tryRealpath(candidate);
   if (path.basename(real) !== "preamble.md") return false;
   const parentName = path.basename(path.dirname(real));
@@ -355,12 +353,14 @@ function resolveForcedPreamblePath(
 ): string {
   const bases = allowedPreambleBases(billedRoot, sourceCtx, checkout);
   if (rel === "references/preamble.md") {
-    const explicit = expandExplicitPreambleRef(skillDir, rawRef);
+    const trimmedRef = rawRef?.trim();
+    const isAmbientHomeRef = Boolean(trimmedRef && trimmedRef.startsWith("~/"));
+    const explicit = expandExplicitPreambleRef(skillDir, rawRef, sourceCtx?.homeDir);
     const servedRoot = skillMdReal && path.basename(skillMdReal) === "SKILL.md"
       ? (isRootRouter ? path.dirname(skillMdReal) : path.resolve(path.dirname(skillMdReal), ".."))
       : undefined;
-    const candidates = [
-      explicit,
+    const treeCandidates = [
+      !isAmbientHomeRef ? explicit : undefined,
       servedRoot ? path.join(servedRoot, "references", "preamble.md") : undefined,
       servedRoot ? path.join(servedRoot, "gstack", "references", "preamble.md") : undefined,
       billedRoot ? path.join(billedRoot, "references", "preamble.md") : undefined,
@@ -368,14 +368,15 @@ function resolveForcedPreamblePath(
       checkout ? path.join(checkout, "references", "preamble.md") : undefined,
       path.join(skillDir, "references", "preamble.md"),
     ].filter((p): p is string => p !== undefined);
-    for (const candidate of candidates) {
+    const allCandidates = isAmbientHomeRef && explicit ? [explicit, ...treeCandidates] : treeCandidates;
+    for (const candidate of allCandidates) {
       if (bytesOf(candidate) == null) continue;
       if (isApprovedPreambleCandidate(candidate, bases)) return candidate;
     }
-    for (const candidate of candidates) {
+    for (const candidate of treeCandidates) {
       if (bytesOf(candidate) != null) return candidate;
     }
-    return candidates[0] ?? path.join(skillDir, rel);
+    return treeCandidates[0] ?? path.join(skillDir, rel);
   }
   return path.join(skillDir, rel);
 }
@@ -731,6 +732,7 @@ interface SkillSourceContext {
   render?: string;
   devRenderedDir?: string;
   renderHostDirs: string[];
+  homeDir: string;
 }
 
 function isSafeSkillDirName(n: string): boolean {
@@ -752,11 +754,73 @@ function readDirEntriesSafe(dir: string): fs.Dirent[] {
   }
 }
 
-function buildSkillSourceContext(root: string, stateRoot: string = resolveStateRoot()): SkillSourceContext {
+function realChildDirPath(base: string, ...segments: string[]): string | undefined {
+  let cur = base;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    const checked = realDirectory(cur);
+    if (!checked) return undefined;
+    cur = checked;
+  }
+  return cur;
+}
+
+function checkoutFromExternalRuntimeRoot(resolved: string): string | undefined {
+  const gstackDir = realDirectory(path.join(resolved, "gstack"));
+  if (!gstackDir) return undefined;
+  const sourcePathFile = path.join(gstackDir, ".source-path");
+  try {
+    const st = fs.lstatSync(sourcePathFile);
+    if (st.isFile()) {
+      const candidate = fs.readFileSync(sourcePathFile, "utf8").split(/\r?\n/, 1)[0]?.trim();
+      if (candidate && isGstackCheckout(candidate)) return tryRealpath(candidate);
+    }
+  } catch {
+    // .source-path absent or unreadable
+  }
+  const refsDir = realDirectory(path.join(gstackDir, "references"));
+  if (refsDir) {
+    const preambleFile = path.join(refsDir, "preamble.md");
+    try {
+      if (fs.lstatSync(preambleFile).isSymbolicLink()) {
+        const real = fs.realpathSync(preambleFile);
+        if (path.basename(real) === "preamble.md" && path.basename(path.dirname(real)) === "references") {
+          // <checkout>/.<host>/skills/gstack/references/preamble.md -> climb to <checkout>
+          const cand = path.resolve(real, "..", "..", "..", "..", "..");
+          if (isGstackCheckout(cand)) {
+            const candReal = tryRealpath(cand);
+            if (encloses(candReal, real)) return candReal;
+          }
+        }
+      }
+    } catch {
+      // ignore dangling or unreadable preamble link
+    }
+  }
+  return undefined;
+}
+
+function buildSkillSourceContext(
+  root: string,
+  stateRoot: string = resolveStateRoot(),
+  homeDir: string = os.homedir(),
+): SkillSourceContext {
   const resolved = path.resolve(root);
   const rootReal = tryRealpath(resolved);
   const gstackEntry = path.join(resolved, "gstack");
-  const checkout = isGstackCheckout(gstackEntry) ? tryRealpath(gstackEntry) : undefined;
+  let checkout: string | undefined;
+  if (isGstackCheckout(gstackEntry)) {
+    checkout = tryRealpath(gstackEntry);
+  } else if (isGstackCheckout(resolved)) {
+    checkout = rootReal;
+  } else {
+    const parentDir = path.dirname(rootReal);
+    if (parentDir !== rootReal && isGstackCheckout(parentDir)) {
+      const parentReal = tryRealpath(parentDir);
+      if (encloses(parentReal, rootReal)) checkout = parentReal;
+    }
+    if (!checkout) checkout = checkoutFromExternalRuntimeRoot(resolved);
+  }
   const render = realDirectory(path.join(stateRoot, "render"));
   const renderHostDirs: string[] = [];
   if (render) {
@@ -771,18 +835,18 @@ function buildSkillSourceContext(root: string, stateRoot: string = resolveStateR
           const instDir = realDirectory(path.join(hostDir, inst.name));
           if (!instDir) continue;
           renderHostDirs.push(instDir);
-          const codexSkills = realDirectory(path.join(instDir, ".agents", "skills"));
+          const codexSkills = realChildDirPath(instDir, ".agents", "skills");
           if (codexSkills) renderHostDirs.push(codexSkills);
         }
         continue;
       }
       renderHostDirs.push(hostDir);
-      const hostCodexSkills = realDirectory(path.join(hostDir, ".agents", "skills"));
+      const hostCodexSkills = realChildDirPath(hostDir, ".agents", "skills");
       if (hostCodexSkills) renderHostDirs.push(hostCodexSkills);
     }
   }
-  const devRenderedDir = checkout ? realDirectory(path.join(checkout, ".claude", "gstack-rendered")) : undefined;
-  return { rootReal, checkout, render, devRenderedDir, renderHostDirs };
+  const devRenderedDir = checkout ? realChildDirPath(checkout, ".claude", "gstack-rendered") : undefined;
+  return { rootReal, checkout, render, devRenderedDir, renderHostDirs, homeDir };
 }
 
 function skillAllowedRoots(
@@ -1219,18 +1283,19 @@ export interface Bill {
 
 export function buildBill(
   root: string,
-  { tokensOf = estimateTokensOf, tokenSource, calibration, missedKeys, stateRoot }: {
+  { tokensOf = estimateTokensOf, tokenSource, calibration, missedKeys, stateRoot, homeDir }: {
     tokensOf?: TokensOf;
     tokenSource?: string;
     calibration?: Calibration;
     /** Keys a measured tokensOf had to estimate; filled while the bill is priced. */
     missedKeys?: ReadonlySet<string>;
     stateRoot?: string;
+    homeDir?: string;
   } = {},
 ): Bill {
   const resolved = path.resolve(root);
   if (!fs.existsSync(resolved)) throw new Error(`No such tree: ${resolved}`);
-  const sourceCtx = buildSkillSourceContext(resolved, stateRoot);
+  const sourceCtx = buildSkillSourceContext(resolved, stateRoot, homeDir);
   const skillDirs = findSkillDirs(resolved);
   const hasMultipleSkills = skillDirs.length > 1;
   const skills = skillDirs.map((dir) => {
@@ -1581,34 +1646,25 @@ function isGstackCheckout(dir: string): boolean {
  * relative root here would produce keys that never match and every lookup
  * would fall back to the estimate.
  */
-export function exactSendSet(root: string, stateRoot: string = resolveStateRoot()): ExactSendSet {
+export function exactSendSet(
+  root: string,
+  stateRoot: string = resolveStateRoot(),
+  homeDir: string = os.homedir(),
+): ExactSendSet {
   const resolved = path.resolve(root);
   if (!fs.existsSync(resolved)) throw new Error(`No such tree: ${resolved}`);
   const files: WalkedFile[] = [];
   const refused: WalkedFile[] = [];
   const frontmatter = new Set<string>();
   const seen = new Set<string>();
-  const ctx = buildSkillSourceContext(resolved, stateRoot);
-  const { rootReal, checkout, render, devRenderedDir, renderHostDirs } = ctx;
-  const approved = [rootReal, checkout, render, devRenderedDir, ...renderHostDirs].filter((d): d is string => d !== undefined);
-  const preambleAllowedDirs = [
-    ...new Set(
-      [
-        realDirectory(path.join(rootReal, "sections")),
-        realDirectory(path.join(rootReal, "references")),
-        realDirectory(path.join(rootReal, "gstack", "references")),
-        checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
-        checkout ? realDirectory(path.join(checkout, "references")) : undefined,
-        devRenderedDir ? realDirectory(path.join(devRenderedDir, "references")) : undefined,
-        ...renderHostDirs.map((h) => realDirectory(path.join(h, "references"))),
-        ...renderHostDirs.map((h) => realDirectory(path.join(h, "gstack", "references"))),
-      ].filter((d): d is string => d !== undefined),
-    ),
-  ];
+  const ctx = buildSkillSourceContext(resolved, stateRoot, homeDir);
+  const { rootReal, checkout, render } = ctx;
+  const approved = [rootReal, checkout, render].filter((d): d is string => d !== undefined);
   for (const dir of findSkillDirs(resolved)) {
     const skillMdPath = path.join(dir, "SKILL.md");
     const skillMdReal = fs.realpathSync(skillMdPath);
-    frontmatter.add(skillMdReal);
+    const skillMdApproved = approved.some((d) => encloses(d, skillMdReal));
+    if (skillMdApproved) frontmatter.add(skillMdReal);
     for (const file of walkMdFiles(dir, { billedRoot: resolved, skipNestedSkills: true })) {
       if (seen.has(file.real)) continue;
       seen.add(file.real);
@@ -1618,6 +1674,7 @@ export function exactSendSet(root: string, stateRoot: string = resolveStateRoot(
       }
       files.push(file);
     }
+    if (!skillMdApproved) continue;
     let text = "";
     try { text = fs.readFileSync(skillMdReal, "utf8"); } catch { continue; }
     const relToRoot = path.relative(resolved, path.resolve(dir)).split(path.sep).join("/");
@@ -1643,10 +1700,11 @@ export function exactSendSet(root: string, stateRoot: string = resolveStateRoot(
         size: st.size,
         mtimeMs: st.mtimeMs,
       };
-      const allowed = path.basename(real) === "preamble.md" && (
-        preambleAllowedDirs.some((d) => encloses(d, real))
-        || (path.basename(path.dirname(real)) === "sections" && approved.some((d) => encloses(d, real)))
-      );
+      const parentName = path.basename(path.dirname(real));
+      const allowed =
+        path.basename(real) === "preamble.md"
+        && (parentName === "references" || parentName === "sections")
+        && approved.some((d) => encloses(d, real));
       if (!allowed) {
         refused.push(walked);
       } else {
@@ -1840,7 +1898,7 @@ function resolveMarkdownDirs(root: string, skillFilter?: string): MarkdownDirSel
  */
 export function exactSendSetForMarkdown(
   root: string,
-  { skill, stateRoot = resolveStateRoot() }: { skill?: string; stateRoot?: string } = {},
+  { skill, stateRoot = resolveStateRoot(), homeDir }: { skill?: string; stateRoot?: string; homeDir?: string } = {},
 ): ExactSendSet {
   const resolved = path.resolve(root);
   if (!fs.existsSync(resolved)) throw new Error(`No such tree: ${resolved}`);
@@ -1849,7 +1907,7 @@ export function exactSendSetForMarkdown(
   const frontmatter = new Set<string>();
   const approvedReal = new Set<string>();
   const refusedReal = new Set<string>();
-  const sourceCtx = buildSkillSourceContext(resolved, stateRoot);
+  const sourceCtx = buildSkillSourceContext(resolved, stateRoot, homeDir);
   const { rootReal, checkout, render, devRenderedDir, renderHostDirs } = sourceCtx;
   const globalApproved = [rootReal, checkout, render].filter((d): d is string => d !== undefined);
 
@@ -1953,24 +2011,19 @@ export function exactSendSetForMarkdown(
     if (preamble && preambleTarget && bytesOf(preambleTarget) != null) {
       const preambleSectionsRoots = [
         ...new Set(
-          [
-            ...uniqueSourceRoots.map((r) => realDirectory(path.join(r, "sections")) ?? path.join(r, "sections")),
-            ...uniqueSourceRoots.map((r) => realDirectory(path.join(r, "references")) ?? path.join(r, "references")),
-            realDirectory(path.join(rootReal, "sections")),
-            realDirectory(path.join(rootReal, "references")),
-            realDirectory(path.join(rootReal, "gstack", "references")),
-            checkout ? realDirectory(path.join(checkout, "sections")) : undefined,
-            checkout ? realDirectory(path.join(checkout, "references")) : undefined,
-            devRenderedDir ? realDirectory(path.join(devRenderedDir, "references")) : undefined,
-            ...renderHostDirs.map((h) => realDirectory(path.join(h, "references"))),
-            ...renderHostDirs.map((h) => realDirectory(path.join(h, "gstack", "references"))),
-          ].filter((d): d is string => d !== undefined),
+          uniqueSourceRoots.map((r) => realDirectory(path.join(r, "sections")) ?? path.join(r, "sections")),
         ),
       ];
       considerFile(
         preambleTarget,
         false,
-        (real) => path.basename(real) === "preamble.md" && preambleSectionsRoots.some((r) => encloses(r, real)),
+        (real) => {
+          if (path.basename(real) !== "preamble.md") return false;
+          const parentName = path.basename(path.dirname(real));
+          if (parentName === "references") return globalApproved.some((d) => encloses(d, real));
+          if (parentName === "sections") return preambleSectionsRoots.some((r) => encloses(r, real));
+          return false;
+        },
       );
     }
 
@@ -2028,6 +2081,7 @@ function buildMarkdownBill(
     calibration,
     missedKeys,
     stateRoot,
+    homeDir,
   }: {
     selectedDirs: string[];
     tokensOf?: TokensOf;
@@ -2035,10 +2089,11 @@ function buildMarkdownBill(
     calibration?: Calibration;
     missedKeys?: ReadonlySet<string>;
     stateRoot?: string;
+    homeDir?: string;
   },
 ): Bill {
   const resolved = path.resolve(root);
-  const sourceCtx = buildSkillSourceContext(resolved, stateRoot);
+  const sourceCtx = buildSkillSourceContext(resolved, stateRoot, homeDir);
   const skills = selectedDirs.map((dir) => {
     const rel = path.relative(resolved, dir).split(path.sep).join("/");
     const isRootRouter = rel === "" || rel === "_gstack-command";
@@ -2493,7 +2548,7 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
 
   // Exact mode is the only path that leaves the machine. Announce what is sent
   // before sending it, and degrade to the estimate rather than failing the run.
-  const sendSet = (tree: string) => (flags.exact ? exactSendSet(tree, options.stateRoot) : undefined);
+  const sendSet = (tree: string) => (flags.exact ? exactSendSet(tree, options.stateRoot, homeDir) : undefined);
   const exactFor = async (tree: string, set: ExactSendSet | undefined): Promise<{
     tokensOf?: TokensOf;
     tokenSource?: string;
@@ -2596,7 +2651,7 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
       const setB = sendSet(treeB);
       const optsA = await exactFor(treeA, setA);
       const optsB = await exactFor(treeB, setB);
-      const diff = diffBills(buildBill(treeA, { ...optsA, stateRoot: options.stateRoot }), buildBill(treeB, { ...optsB, stateRoot: options.stateRoot }));
+      const diff = diffBills(buildBill(treeA, { ...optsA, stateRoot: options.stateRoot, homeDir }), buildBill(treeB, { ...optsB, stateRoot: options.stateRoot, homeDir }));
       optsA.onDone?.();
       optsB.onDone?.();
       stdout.write(flags.json ? JSON.stringify(diff, null, 2) + "\n" : renderDiff(diff));
@@ -2642,10 +2697,10 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
         flags.measured ? path.resolve(cwd, flags.measured) : undefined,
       );
       const mdSendSet = flags.exact
-        ? exactSendSetForMarkdown(tree, { skill: flags.skill, stateRoot: options.stateRoot })
+        ? exactSendSetForMarkdown(tree, { skill: flags.skill, stateRoot: options.stateRoot, homeDir })
         : undefined;
       const exactOpts = await exactFor(tree, mdSendSet);
-      const bill = buildMarkdownBill(tree, { ...exactOpts, selectedDirs: selection.selectedDirs, stateRoot: options.stateRoot });
+      const bill = buildMarkdownBill(tree, { ...exactOpts, selectedDirs: selection.selectedDirs, stateRoot: options.stateRoot, homeDir });
       exactOpts.onDone?.();
       if (flags.exact && bill.tokenEstimateErrorPct !== 0 && (flags.write !== undefined || flags.check !== undefined)) {
         stderr.write(
@@ -2697,7 +2752,7 @@ export async function contextBillMain(argv: string[], options: MainOptions = {})
     }
 
     const exactOpts = await exactFor(tree, sendSet(tree));
-    const bill = buildBill(tree, { ...exactOpts, stateRoot: options.stateRoot });
+    const bill = buildBill(tree, { ...exactOpts, stateRoot: options.stateRoot, homeDir });
     exactOpts.onDone?.();
     if (bill.skills.length === 0) {
       stderr.write(`No SKILL.md files found under ${tree}.\n`);

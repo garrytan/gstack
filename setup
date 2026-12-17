@@ -167,7 +167,13 @@ _status_install_checks() {
     elif [ -f "$router" ]; then router="router is a real file"
     else router="router missing at $router. $fix"; fi
     checked=0 broken=0 first=""
-    for md in "$dest"/*/SKILL.md "$dest"/*/sections/*.md; do
+    _extra_nested=()
+    if [ -n "$root" ] && [ -d "$root" ] && [ "$(cd "$root" 2>/dev/null && pwd -P)" != "$(cd "$src" 2>/dev/null && pwd -P)" ]; then
+      for _ns in gstack-upgrade office-hours plan-design-review document-release browse; do
+        [ -f "$root/$_ns/SKILL.md" ] && _extra_nested+=("$root/$_ns/SKILL.md")
+      done
+    fi
+    for md in "$dest"/*/SKILL.md "$dest"/*/sections/*.md "${_extra_nested[@]}"; do
       [ -f "$md" ] || continue
       case "$md" in
         */sections/*.md) dir="${md%/sections/*.md}" ;;
@@ -1603,7 +1609,12 @@ _copy_runtime_skill_refs() {
     _copy_skill_md "$1/gstack-$s/SKILL.md" "$2/$s/SKILL.md"
     if grep -Fq '`../gstack/references/preamble.md`' "$2/$s/SKILL.md" 2>/dev/null; then
       _tmp="$2/$s/SKILL.md.tmp.$$"
-      sed 's|`\.\./gstack/references/preamble\.md`|`../references/preamble.md`|g' "$2/$s/SKILL.md" > "$_tmp" && mv -f "$_tmp" "$2/$s/SKILL.md"
+      if sed 's|`\.\./gstack/references/preamble\.md`|`../references/preamble.md`|g' "$2/$s/SKILL.md" > "$_tmp" && mv -f "$_tmp" "$2/$s/SKILL.md"; then
+        :
+      else
+        rm -f "$_tmp"
+        return 1
+      fi
     fi
   done
 }
@@ -1615,19 +1626,28 @@ _copy_runtime_skill_refs() {
 # nothing (GEVA-555, Codex 0.170). Codex skips a symlinked SKILL.md, so these are
 # links: each skill is listed once and the paths other skills read still resolve.
 _link_codex_skill_refs() {
-  local s _tmp
+  local s _src _stage_dir _stage_file _tmp
   for s in gstack-upgrade office-hours plan-design-review document-release browse; do
-    [ -f "$1/gstack-${s#gstack-}/SKILL.md" ] || continue
+    _src="$1/gstack-${s#gstack-}/SKILL.md"
+    [ -f "$_src" ] || continue
     # On Windows _link_or_copy writes a real copy that Codex discovers, which
     # would leak /browse on Core or duplicate it on --pack browser; /setup-browser-cookies
     # resolves browse/SKILL.md via .source-path there instead.
     if [ "$s" = "browse" ] && [ "$IS_WINDOWS" -eq 1 ]; then continue; fi
     mkdir -p "$2/$s"
-    _link_or_copy "$1/gstack-${s#gstack-}/SKILL.md" "$2/$s/SKILL.md"
-    if [ ! -L "$2/$s/SKILL.md" ] && grep -Fq '`../gstack/references/preamble.md`' "$2/$s/SKILL.md" 2>/dev/null; then
-      _tmp="$2/$s/SKILL.md.tmp.$$"
-      sed 's|`\.\./gstack/references/preamble\.md`|`../references/preamble.md`|g' "$2/$s/SKILL.md" > "$_tmp" && mv -f "$_tmp" "$2/$s/SKILL.md"
+    if grep -Fq '`../gstack/references/preamble.md`' "$_src" 2>/dev/null; then
+      _stage_dir="$(dirname "$1")/.runtime-refs/$s"
+      _stage_file="$_stage_dir/SKILL.md"
+      mkdir -p "$_stage_dir"
+      _tmp="$_stage_file.tmp.$$"
+      if sed 's|`\.\./gstack/references/preamble\.md`|`../references/preamble.md`|g' "$_src" > "$_tmp" && mv -f "$_tmp" "$_stage_file"; then
+        _src="$_stage_file"
+      else
+        rm -f "$_tmp"
+        return 1
+      fi
     fi
+    _link_or_copy "$_src" "$2/$s/SKILL.md"
   done
 }
 
@@ -3434,16 +3454,18 @@ _link_skill_runtime_assets() {
   done
   if [ ! -e "$src_dir/sections" ]; then
     if [ -L "$dst_dir/sections" ]; then
-      if [ ! -e "$dst_dir/sections" ] || { [ -d "$dst_dir/sections" ] && [ -f "$dst_dir/sections/preamble.md" ] && [ "$(find "$dst_dir/sections/" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" = "1" ] && grep -Fq '# gstack shared preamble ' "$dst_dir/sections/preamble.md" 2>/dev/null; }; then
-        rm -f "$dst_dir/sections"
+      if _gstack_target_is_ours "$(_gstack_link_target_abs "$dst_dir/sections")" "$SOURCE_GSTACK_DIR"; then
+        if [ ! -e "$dst_dir/sections" ] || { [ -d "$dst_dir/sections" ] && [ -f "$dst_dir/sections/preamble.md" ] && [ "$(find "$dst_dir/sections/" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" = "1" ] && grep -Fq '# gstack shared preamble ' "$dst_dir/sections/preamble.md" 2>/dev/null; }; then
+          rm -f "$dst_dir/sections"
+        fi
       fi
     elif [ "$replace_real" = "1" ] && [ -d "$dst_dir/sections" ] && [ ! -L "$dst_dir/sections" ]; then
-      if [ -L "$dst_dir/sections/preamble.md" ] && [ ! -e "$dst_dir/sections/preamble.md" ]; then
+      if [ -L "$dst_dir/sections/preamble.md" ]; then
         if _gstack_target_is_ours "$(_gstack_link_target_abs "$dst_dir/sections/preamble.md")" "$SOURCE_GSTACK_DIR"; then
           rm -f "$dst_dir/sections/preamble.md"
           rmdir "$dst_dir/sections" 2>/dev/null || true
         fi
-      elif [ -f "$dst_dir/sections/preamble.md" ] && grep -Fq '# gstack shared preamble ' "$dst_dir/sections/preamble.md" 2>/dev/null; then
+      elif [ -f "$dst_dir/sections/preamble.md" ] && _gstack_generated_header "$dst_dir/sections/preamble.md" && grep -Fq '# gstack shared preamble ' "$dst_dir/sections/preamble.md" 2>/dev/null; then
         rm -f "$dst_dir/sections/preamble.md"
         rmdir "$dst_dir/sections" 2>/dev/null || true
       fi
@@ -3915,16 +3937,25 @@ create_agents_sidecar() {
 
   _link_runtime_dists "$SOURCE_GSTACK_DIR" "$agents_gstack"
 
-  local s _tmp
+  local s _src _stage_dir _stage_file _tmp
   for s in gstack-upgrade office-hours plan-design-review document-release; do
-    [ -f "$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md" ] || continue
+    _src="$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md"
+    [ -f "$_src" ] || continue
     mkdir -p "$agents_gstack/$s"
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$agents_gstack/$s/SKILL.md" ] || [ ! -e "$agents_gstack/$s/SKILL.md" ]; then
-      _link_or_copy "$SOURCE_GSTACK_DIR/.agents/skills/gstack-${s#gstack-}/SKILL.md" "$agents_gstack/$s/SKILL.md"
-      if [ ! -L "$agents_gstack/$s/SKILL.md" ] && grep -Fq '`../gstack/references/preamble.md`' "$agents_gstack/$s/SKILL.md" 2>/dev/null; then
-        _tmp="$agents_gstack/$s/SKILL.md.tmp.$$"
-        sed 's|`\.\./gstack/references/preamble\.md`|`../references/preamble.md`|g' "$agents_gstack/$s/SKILL.md" > "$_tmp" && mv -f "$_tmp" "$agents_gstack/$s/SKILL.md"
+      if grep -Fq '`../gstack/references/preamble.md`' "$_src" 2>/dev/null; then
+        _stage_dir="$SOURCE_GSTACK_DIR/.agents/.runtime-refs/$s"
+        _stage_file="$_stage_dir/SKILL.md"
+        mkdir -p "$_stage_dir"
+        _tmp="$_stage_file.tmp.$$"
+        if sed 's|`\.\./gstack/references/preamble\.md`|`../references/preamble.md`|g' "$_src" > "$_tmp" && mv -f "$_tmp" "$_stage_file"; then
+          _src="$_stage_file"
+        else
+          rm -f "$_tmp"
+          return 1
+        fi
       fi
+      _link_or_copy "$_src" "$agents_gstack/$s/SKILL.md"
     fi
   done
 
@@ -4860,7 +4891,10 @@ if [ "$INSTALL_CODEX" -eq 1 ]; then
     # to Claude's preamble. Render per-skill Codex preambles in-place inside
     # the gitignored $SOURCE_GSTACK_DIR/.agents/skills/ tree so repo-local
     # links stay self-contained inside the checkout and resolve Codex's preamble.
-    ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --per-skill-preamble --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} >/dev/null 2>&1 ) || true
+    ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --per-skill-preamble --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ) || {
+      echo "gstack setup failed: repo-local in-place Codex --per-skill-preamble render failed" >&2
+      exit 1
+    }
   fi
   if [ "$CODEX_RUNTIME_IN_PLACE" -eq 0 ]; then
     if [ "$CODEX_REPO_LOCAL" -eq 1 ] && _sidecar_root_user_owned "$CODEX_GSTACK"; then
@@ -4995,8 +5029,13 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
           _link_or_copy "$section_file" "$section_dest"
         done
       fi
-      # Prune obsolete per-skill sections/preamble.md superseded by gstack/references/preamble.md
-      if [ ! -e "$skill_dir/sections/preamble.md" ] && { [ -L "$target_dir/sections/preamble.md" ] || [ -f "$target_dir/sections/preamble.md" ]; }; then
+      # Prune obsolete per-skill sections symlink or sections/preamble.md superseded by gstack/references/preamble.md
+      if [ ! -e "$skill_dir/sections" ] && [ -L "$target_dir/sections" ]; then
+        _kiro_st="$(_gstack_link_target_abs "$target_dir/sections")"
+        if _gstack_target_is_ours "$_kiro_st" "$SOURCE_GSTACK_DIR"; then
+          rm -f "$target_dir/sections"
+        fi
+      elif [ ! -e "$skill_dir/sections/preamble.md" ] && [ -d "$target_dir/sections" ] && [ ! -L "$target_dir/sections" ] && { [ -L "$target_dir/sections/preamble.md" ] || [ -f "$target_dir/sections/preamble.md" ]; }; then
         if [ -L "$target_dir/sections/preamble.md" ]; then
           _kiro_pt="$(_gstack_link_target_abs "$target_dir/sections/preamble.md")"
           if _gstack_target_is_ours "$_kiro_pt" "$SOURCE_GSTACK_DIR"; then
@@ -5046,13 +5085,22 @@ if [ "$INSTALL_KIRO" -eq 1 ]; then
   fi
 fi
 
+_ensure_host_render() {
+  local host="$1" subdir="$2"
+  if [ ! -d "$SOURCE_GSTACK_DIR/$subdir/skills" ]; then
+    echo "  Generating $subdir/ skill docs..."
+    ( cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host "$host" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} )
+  fi
+}
+
 # 6b. Install for Factory Droid
 if [ "$INSTALL_FACTORY" -eq 1 ]; then
   _setup_arm_begin factory global "$FACTORY_SKILLS"
   mkdir -p "$FACTORY_SKILLS"
-  link_factory_skill_dirs "$SOURCE_GSTACK_DIR" "$FACTORY_SKILLS"
+  _ensure_host_render factory .factory
   _activate_runtime_root create_factory_runtime_root "$SOURCE_GSTACK_DIR" "$FACTORY_GSTACK"
   _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.factory/skills" "$FACTORY_SKILLS"
+  link_factory_skill_dirs "$SOURCE_GSTACK_DIR" "$FACTORY_SKILLS"
   _setup_arm_publish factory global - "$FACTORY_SKILLS" "$FACTORY_GSTACK" -
   echo "gstack ready (factory)."
   echo "  browse: $BROWSE_BIN"
@@ -5064,9 +5112,10 @@ fi
 if [ "$INSTALL_OPENCODE" -eq 1 ]; then
   _setup_arm_begin opencode global "$OPENCODE_SKILLS"
   mkdir -p "$OPENCODE_SKILLS"
-  link_opencode_skill_dirs "$SOURCE_GSTACK_DIR" "$OPENCODE_SKILLS"
+  _ensure_host_render opencode .opencode
   _activate_runtime_root create_opencode_runtime_root "$SOURCE_GSTACK_DIR" "$OPENCODE_GSTACK"
   _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.opencode/skills" "$OPENCODE_SKILLS"
+  link_opencode_skill_dirs "$SOURCE_GSTACK_DIR" "$OPENCODE_SKILLS"
   write_opencode_commands "$SOURCE_GSTACK_DIR" "$HOME/.config/opencode/commands"
   _setup_arm_publish opencode global - "$OPENCODE_SKILLS" "$OPENCODE_GSTACK" -
   echo "gstack ready (opencode)."
@@ -5079,11 +5128,10 @@ fi
 if [ "$INSTALL_CURSOR" -eq 1 ]; then
   _setup_arm_begin cursor global "$CURSOR_SKILLS"
   mkdir -p "$CURSOR_SKILLS"
-  # Link before runtime root and sidecar so the gen fallback produces
-  # .cursor/skills/gstack/references/preamble.md first.
-  link_cursor_skill_dirs "$SOURCE_GSTACK_DIR" "$CURSOR_SKILLS"
+  _ensure_host_render cursor .cursor
   _activate_runtime_root create_cursor_runtime_root "$SOURCE_GSTACK_DIR" "$CURSOR_GSTACK"
   _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.cursor/skills" "$CURSOR_SKILLS"
+  link_cursor_skill_dirs "$SOURCE_GSTACK_DIR" "$CURSOR_SKILLS"
   # 1.31 left unprefixed <skill>/ folders here whose SKILL.md links into the
   # checkout, so Cursor loaded every skill twice (#3133). Cursor installs only
   # gstack-* names, so the Claude flat-name cleanup applies as is: it removes
@@ -5106,9 +5154,10 @@ if [ "$INSTALL_COPILOT" -eq 1 ]; then
   else
     _setup_arm_begin copilot global "$COPILOT_SKILLS"
     mkdir -p "$COPILOT_SKILLS"
+    _ensure_host_render copilot .copilot
+    _activate_runtime_root create_copilot_runtime_root "$SOURCE_GSTACK_DIR" "$COPILOT_GSTACK"
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.copilot/skills" "$COPILOT_SKILLS"
     link_copilot_skill_dirs "$SOURCE_GSTACK_DIR" "$COPILOT_SKILLS"
-    _activate_runtime_root create_copilot_runtime_root "$SOURCE_GSTACK_DIR" "$COPILOT_GSTACK"
     _setup_arm_publish copilot global - "$COPILOT_SKILLS" "$COPILOT_GSTACK" -
     echo "gstack ready (copilot)."
     echo "  browse: $BROWSE_BIN"
@@ -5125,9 +5174,10 @@ if [ "$INSTALL_AGY" -eq 1 ]; then
   else
     _setup_arm_begin agy global "$AGY_SKILLS"
     mkdir -p "$AGY_SKILLS"
+    _ensure_host_render agy .agy
+    _activate_runtime_root create_agy_runtime_root "$SOURCE_GSTACK_DIR" "$AGY_GSTACK"
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.agy/skills" "$AGY_SKILLS"
     link_agy_skill_dirs "$SOURCE_GSTACK_DIR" "$AGY_SKILLS"
-    _activate_runtime_root create_agy_runtime_root "$SOURCE_GSTACK_DIR" "$AGY_GSTACK"
     _setup_arm_publish agy global - "$AGY_SKILLS" "$AGY_GSTACK" -
     echo "gstack ready (agy)."
     echo "  browse: $BROWSE_BIN"
@@ -5144,9 +5194,10 @@ if [ "$INSTALL_GEMINI" -eq 1 ]; then
   else
     _setup_arm_begin gemini global "$GEMINI_SKILLS"
     mkdir -p "$GEMINI_SKILLS"
+    _ensure_host_render gemini .gemini-cli
+    _activate_runtime_root create_gemini_runtime_root "$SOURCE_GSTACK_DIR" "$GEMINI_GSTACK"
     _prune_stale_generated "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/.gemini-cli/skills" "$GEMINI_SKILLS"
     link_gemini_skill_dirs "$SOURCE_GSTACK_DIR" "$GEMINI_SKILLS"
-    _activate_runtime_root create_gemini_runtime_root "$SOURCE_GSTACK_DIR" "$GEMINI_GSTACK"
     _setup_arm_publish gemini global - "$GEMINI_SKILLS" "$GEMINI_GSTACK" -
     echo "gstack ready (gemini)."
     echo "  browse: $BROWSE_BIN"
