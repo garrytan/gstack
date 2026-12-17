@@ -1,12 +1,7 @@
 /**
- * approval-card — validated ELI10 Capy approval-card contract, overflow
- * fallback, wire-payload audit, and single-tap /autoplan p1 card projector.
- *
- * Acyclic module: imports only Node stdlib, lib/redact-engine.ts,
- * lib/gate-list.ts, and lib/owner-brief-choice.ts. Non-Capy interactive
- * preambles (generate-ask-user-format.ts) remain untouched; shared rubric
- * tokens and Capy-only deltas are exported here so unit tests pin cross-host
- * alignment without coupling Capy mobile rules to Claude Code or Codex prompts.
+ * approval-card — ELI10 Capy approval-card contract, overflow fallback,
+ * wire-payload audit, and single-tap /autoplan p1 card projector.
+ * Non-Capy preambles (generate-ask-user-format.ts) remain untouched.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -50,9 +45,10 @@ export interface ApprovalCardInput {
   net: string; supporting_detail?: string; recommended?: number; options: ApprovalCardOptionInput[];
 }
 export interface ApprovalCardWireOption { label: string; does: string; token?: string }
+export type ApprovalCardWireFile = string | { path?: string; file_id?: string; title?: string };
 export interface ApprovalCardWirePayload {
   title: string; context: string; options: ApprovalCardWireOption[];
-  recommended: number; files?: string[]; key?: string; surface?: ApprovalCardSurface;
+  recommended: number; files?: ApprovalCardWireFile[]; key?: string; surface?: ApprovalCardSurface;
 }
 export interface ApprovalCardOutput {
   schema_version: 1; card_id: string; surface: ApprovalCardSurface; key?: string; title: string;
@@ -60,7 +56,8 @@ export interface ApprovalCardOutput {
   warnings: string[]; overflowed: boolean; overflow_content?: string; needs_write?: boolean;
 }
 export interface RunShorthandScope { runId?: string; choiceId?: string; findingIds?: string[]; itemTokens?: string[]; shas?: string[] }
-export interface FormatCardOptions { write?: boolean; overflowDir?: string; materializeHint?: string; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined> }
+export interface ScanSecretOptions { highOnly?: boolean; pathFields?: ReadonlySet<string> }
+export interface FormatCardOptions { write?: boolean; overflowDir?: string; materializeHint?: string; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined>; secretHighOnly?: boolean }
 export interface ValidateWireOptions { surface?: ApprovalCardSurface; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined> }
 export type CardResult = { ok: true; card: ApprovalCardOutput } | { ok: false; code: CardErrorCode; message: string; issues: string[] };
 export type WireValidationResult = { ok: true; warnings: string[] } | { ok: false; code: 'APPROVAL_CARD_INVALID' | 'APPROVAL_CARD_SECRET'; message: string; issues: string[]; warnings: string[] };
@@ -97,31 +94,27 @@ export function makeCardId(title: string, seed: string): string {
   return `card:${alphaSlug(title)}-h${alphaHash8(seed)}`;
 }
 
-/** Strip Markdown syntax into plain text (bounded fixpoint) while preserving intraword snake_case_ids and arithmetic. */
+/** Strip Markdown syntax into plain text (bounded fixpoint, linear-time regexes) while preserving snake_case_ids and math. */
 export function stripMarkdownPlain(input: string): string {
   let out = input.replace(/\r\n/g, '\n');
   for (let pass = 0; pass < 6; pass++) {
-    const next = out
-      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/(`+)([\s\S]+?)\1/g, '$2')
-      .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/(?<!\w)__([^_]+)__(?!\w)/g, '$1')
-      .replace(/~~([^~]+)~~/g, '$1')
-      .replace(/(?<!\S)\*(\S(?:[^*]*?\S)?)\*(?!\S)/g, '$1')
-      .replace(/(?<!\w)_(\S(?:[^_]*?\S)?)_(?!\w)/g, '$1')
-      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
-      .replace(/^[ \t]*>[ \t]?/gm, '');
+    let next = out;
+    if (next.includes('](')) next = next.replace(/!\[([^\[\]\n]*)\]\([^()\n]+\)/g, '$1').replace(/\[([^\[\]\n]+)\]\([^()\n]+\)/g, '$1');
+    if (next.includes('`')) next = next.replace(/```([^`]+)```/g, '$1').replace(/``([^`]+)``/g, '$1').replace(/(?<!`)`([^`]+)`(?!`)/g, '$1');
+    next = next.replace(/\*\*\*([^*]+)\*\*\*/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/(?<!\w)__([^_]+)__(?!\w)/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1').replace(/(?<!\S)\*(\S(?:[^*]*?\S)?)\*(?!\S)/g, '$1').replace(/(?<!\w)_(\S(?:[^_]*?\S)?)_(?!\w)/g, '$1')
+      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '').replace(/^[ \t]*>[ \t]?/gm, '');
     if (next === out) break;
     out = next;
   }
-  return out.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' ').trim();
+  return out.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' ').replace(/^(?:#{1,6}\s+|>[ \t]+)+/, '').trim();
 }
 
-/** True when text contains Markdown formatting without flagging intraword underscores or math. */
+/** True when text contains Markdown formatting without flagging intraword underscores or math (linear-time). */
 export function hasMarkdownFormatting(input: string): boolean {
-  return /!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|`+[^`]+`+|\*\*[^*]+\*\*|~~[^~]+~~/.test(input)
+  if (input.includes('](') && (/!\[[^\[\]\n]*\]\([^()\n]+\)/.test(input) || /\[[^\[\]\n]+\]\([^()\n]+\)/.test(input))) return true;
+  if (input.includes('`') && /(?<!`)`([^`]+)`(?!`)|``[^`]+``/.test(input)) return true;
+  return /\*\*[^*]+\*\*|~~[^~]+~~/.test(input)
     || /(?<!\w)__[^_]+__(?!\w)|(?<!\S)\*\S(?:[^*]*?\S)?\*(?!\S)|(?<!\w)_\S(?:[^_]*?\S)?_(?!\w)/.test(input)
     || /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]+)/m.test(input);
 }
@@ -132,11 +125,11 @@ const SHORTHAND_ALLOW_RES: readonly RegExp[] = [
   /\bCVE-\d{4}-\d{4,}\b/g, /\bStep:\d+\b/gi, /\b\d{4}-\d{2}-\d{2}\b/g,
   /\b\d{1,2}:\d{2}\b/g, /\b(?:10|[1-9])\/10\b/g, /\$\d[\d,.]*(?:[kKmMbB]|\/[a-zA-Z]+)?/g,
 ];
-const MIXED_HEX_SHA_RE = /(?<![0-9a-fA-F])(?=[0-9a-fA-F]*[0-9])(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{7,40}(?![0-9a-fA-F])/g;
+const MIXED_HEX_SHA_RE = /(?<![A-Za-z0-9])(?=[0-9a-fA-F]*[0-9])(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{7,40}(?![A-Za-z0-9])/g;
 const PATH_FILE_LINE_RE = /(?:^|[\s(`'"])((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z]{1,6}:\d+|\b[A-Za-z0-9_-]+\.(?:ts|tsx|js|jsx|mjs|cjs|sh|py|rs|go|md|json|yaml|yml|tmpl):\d+)\b/g;
 const INTERNAL_CODE_RE = /\b(?:GSTA|GST|FOUN|CAPY|CARDS|GBRA|HARN|TRUT|ALPH|GEVA)-\d+\b/g;
 const FORBIDDEN_INTERNAL_RE = /\b(?:gate_rev|rec_hash)\b/gi;
-const escapeRe = (s: string) => s.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+const escapeRe = (s: string) => s.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&');
 const looksLikeInternalRunId = (id: string) => id.length >= 12 || /[-_\d]/.test(id);
 
 /** Detect run-internal jargon (hard errors) and generic code shorthand (warnings, with allowlist). */
@@ -179,16 +172,36 @@ export function detectInternalShorthand(text: string, scope?: RunShorthandScope)
 export function scanCardSecrets(
   fields: Array<[string, unknown]>,
   processEnv: Record<string, string | undefined> = process.env,
+  opts: ScanSecretOptions = {},
 ): { ok: true } | { ok: false; code: 'APPROVAL_CARD_SECRET'; message: string; issues: string[] } {
   const issues: string[] = [];
   for (const [name, value] of fields) {
     if (typeof value !== 'string' || !value) continue;
     const res = scan(value, { processEnv });
-    const hits = res.findings.filter((f: Finding) => f.severity === 'HIGH' || f.severity === 'MEDIUM');
+    const isPath = opts.pathFields?.has(name) === true;
+    const hits = res.findings.filter((f: Finding) => f.severity === 'HIGH'
+      || (!opts.highOnly && f.severity === 'MEDIUM' && !(isPath && (f.id === 'pii.phone.e164' || f.id === 'pii.cc'))));
     if (res.oversize) issues.push(`field ${name}: oversize input`);
     else if (hits.length) issues.push(`field ${name}: ${[...new Set(hits.map(f => f.id))].join(', ')}`);
   }
   return issues.length ? { ok: false, code: 'APPROVAL_CARD_SECRET', message: issues.join('; '), issues } : { ok: true };
+}
+
+function collectRawInputSecretFields(raw: unknown): Array<[string, unknown]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const c = raw as Record<string, unknown>;
+  const rec = c.recommendation && typeof c.recommendation === 'object' && !Array.isArray(c.recommendation) ? (c.recommendation as Record<string, unknown>) : undefined;
+  const fields: Array<[string, unknown]> = [
+    ['key', c.key], ['title', c.title], ['eli10', c.eli10], ['if_we_wait', c.if_we_wait],
+    ['recommendation.label', rec?.label], ['recommendation.why', rec?.why],
+    ['risk_reversibility', c.risk_reversibility], ['net', c.net], ['supporting_detail', c.supporting_detail],
+  ];
+  if (Array.isArray(c.options)) c.options.forEach((opt, i) => {
+    if (!opt || typeof opt !== 'object' || Array.isArray(opt)) return;
+    const o = opt as Record<string, unknown>;
+    for (const k of ['label', 'token', 'completeness_note', 'accomplishes', 'leaves_undone', 'pro', 'con', 'effort', 'cost', 'risk', 'reversible']) fields.push([`options[${i}].${k}`, o[k]]);
+  });
+  return fields;
 }
 
 function containedPath(root: string, target: string): boolean {
@@ -261,7 +274,7 @@ export function writeOverflowFile(overflowDir: string, filename: string, content
 
 const isNonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
-const collidesWithGateReply = (label: string) => !!label.trim() && parseReply(label.trim(), SENTINEL_GATE).valid;
+const collidesWithGateReply = (label: string) => { const t = label.trim(); return !!t && (/^[a-z]*[0-9]+[a-z]$/i.test(t) || parseReply(t, SENTINEL_GATE).valid); };
 
 function validateCardInput(raw: unknown): { issues: string[]; input?: ApprovalCardInput } {
   const issues: string[] = [];
@@ -285,7 +298,7 @@ function validateCardInput(raw: unknown): { issues: string[]; input?: ApprovalCa
   if (!Array.isArray(c.options) || c.options.length < CAPY_CARD_ADAPTER.minOptions || c.options.length > CAPY_CARD_ADAPTER.maxOptions) {
     issues.push(`options must contain ${CAPY_CARD_ADAPTER.minOptions} to ${CAPY_CARD_ADAPTER.maxOptions} entries`);
   } else {
-    const seen = new Set<string>();
+    const seen = new Map<string, number>();
     c.options.forEach((opt, i) => {
       const at = `options[${i}]`;
       if (!opt || typeof opt !== 'object') { issues.push(`${at} must be an object`); return; }
@@ -299,9 +312,10 @@ function validateCardInput(raw: unknown): { issues: string[]; input?: ApprovalCa
           if (lbl.length > CAPY_CARD_ADAPTER.maxLabelChars) issues.push(`${at}.label exceeds ${CAPY_CARD_ADAPTER.maxLabelChars} chars`);
           const wc = wordCount(lbl);
           if (wc < 1 || wc > CAPY_CARD_ADAPTER.maxLabelWords) issues.push(`${at}.label must be 1-${CAPY_CARD_ADAPTER.maxLabelWords} words (got ${wc})`);
-          if (seen.has(lbl.toLowerCase())) issues.push(`${at}.label duplicates another option: "${lbl}"`);
-          seen.add(lbl.toLowerCase());
-          if (collidesWithGateReply(lbl)) issues.push(`${at}.label "${lbl}" collides with a gate reply token`);
+          const k = lbl.toLowerCase();
+          if (seen.has(k)) issues.push(`${at}.label duplicates options[${seen.get(k)}].label`);
+          else seen.set(k, i);
+          if (collidesWithGateReply(lbl)) issues.push(`${at}.label collides with a gate reply token`);
         }
       }
       const validComp = opt.completeness === 'N/A' || (typeof opt.completeness === 'number' && Number.isInteger(opt.completeness) && opt.completeness >= 1 && opt.completeness <= 10);
@@ -333,7 +347,8 @@ function buildInlineFloor(input: ApprovalCardInput, recIdx: number): string {
     const recBadge = i === recIdx ? ' *(Recommended)*' : '';
     const conText = opt.con.trim();
     const conLine = conText === HARD_STOP_ESCAPE || conText.startsWith(CON_MARKER) ? conText : `${CON_MARKER} ${conText}`;
-    lines.push(`**${i + 1}. ${stripMarkdownPlain(opt.label)}** (${score} — ${opt.scope_tag})${recBadge}`);
+    const compNote = opt.completeness_note?.trim() ? `; ${opt.completeness_note.trim()}` : '';
+    lines.push(`**${i + 1}. ${stripMarkdownPlain(opt.label)}** (${score} — ${opt.scope_tag}${compNote})${recBadge}`);
     lines.push(`- Does: ${opt.accomplishes.trim()} | Leaves undone: ${opt.leaves_undone.trim()}`);
     lines.push(`- ${PRO_MARKER} ${opt.pro.trim()}`);
     lines.push(`- ${conLine}`);
@@ -394,32 +409,30 @@ function applyOverflow(input: ApprovalCardInput, inlineFloor: string, opts: Form
   };
 }
 
-/** Validate, secret-scan, format, and apply >4,000-char overflow offloading to a structured card input. */
+/** Validate, secret-scan (pre- and post-transform), format, and apply >4,000-char overflow offloading. */
 export function formatApprovalCard(raw: unknown, opts: FormatCardOptions = {}): CardResult {
+  const secOpts: ScanSecretOptions = { highOnly: opts.secretHighOnly };
+  const preSec = scanCardSecrets(collectRawInputSecretFields(raw), opts.processEnv, secOpts);
+  if (!preSec.ok) return preSec;
+
   const checked = validateCardInput(raw);
   if (!checked.input) return { ok: false, code: 'APPROVAL_CARD_INVALID', message: checked.issues.join('; '), issues: checked.issues };
   const input = checked.input;
   const recIdx = input.recommended ?? 0;
-
-  const secretFields: Array<[string, unknown]> = [
-    ['key', input.key], ['title', input.title], ['eli10', input.eli10], ['if_we_wait', input.if_we_wait],
-    ['recommendation.label', input.recommendation.label], ['recommendation.why', input.recommendation.why],
-    ['risk_reversibility', input.risk_reversibility], ['net', input.net], ['supporting_detail', input.supporting_detail],
-    ...input.options.flatMap((opt, i): Array<[string, unknown]> => [
-      [`options[${i}].label`, opt.label], [`options[${i}].token`, opt.token], [`options[${i}].completeness_note`, opt.completeness_note],
-      [`options[${i}].accomplishes`, opt.accomplishes], [`options[${i}].leaves_undone`, opt.leaves_undone],
-      [`options[${i}].pro`, opt.pro], [`options[${i}].con`, opt.con], [`options[${i}].effort`, opt.effort],
-      [`options[${i}].cost`, opt.cost], [`options[${i}].risk`, opt.risk], [`options[${i}].reversible`, opt.reversible],
-    ]),
-  ];
-  const secretRes = scanCardSecrets(secretFields, opts.processEnv);
-  if (!secretRes.ok) return secretRes;
 
   const cleanTitle = stripMarkdownPlain(input.title);
   const inlineFloor = buildInlineFloor(input, recIdx);
   const wireOptions: ApprovalCardWireOption[] = input.options.map(opt => ({
     label: stripMarkdownPlain(opt.label), does: buildOptionDoes(opt), ...(opt.token ? { token: opt.token } : {}),
   }));
+  const postFields: Array<[string, unknown]> = [
+    ['title', cleanTitle], ['context', inlineFloor],
+    ...(input.supporting_detail?.trim() ? [['supporting_detail', `# ${cleanTitle} — Supporting detail\n\n${input.supporting_detail.trim()}\n`] as [string, unknown]] : []),
+    ...wireOptions.flatMap((o, i): Array<[string, unknown]> => [[`options[${i}].label`, o.label], [`options[${i}].does`, o.does]]),
+  ];
+  const postSec = scanCardSecrets(postFields, opts.processEnv, secOpts);
+  if (!postSec.ok) return postSec;
+
   const shorthand = detectInternalShorthand(
     [cleanTitle, inlineFloor, input.supporting_detail ?? '', ...wireOptions.map(o => `${o.label} ${o.does}`)].join('\n'),
     opts.runScope,
@@ -450,6 +463,14 @@ export function formatApprovalCard(raw: unknown, opts: FormatCardOptions = {}): 
   };
 }
 
+function isValidWireFile(f: unknown): boolean {
+  if (typeof f === 'string') return f.trim().length > 0;
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
+  const o = f as Record<string, unknown>;
+  if (isNonEmpty(o.path) === isNonEmpty(o.file_id)) return false;
+  return (o.path === undefined || typeof o.path === 'string') && (o.file_id === undefined || typeof o.file_id === 'string') && (o.title === undefined || o.title === null || typeof o.title === 'string');
+}
+
 /** Validate an already-rendered Capy wire payload (read-only audit for fleet sweeps). */
 export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): WireValidationResult {
   const issues: string[] = [];
@@ -458,42 +479,54 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
     return { ok: false, code: 'APPROVAL_CARD_INVALID', message: 'wire payload must be a JSON object', issues: ['wire payload must be a JSON object'], warnings };
   }
   const p = raw as Partial<ApprovalCardWirePayload>;
+  const pathFields = new Set<string>();
+  const secretFields: Array<[string, unknown]> = [['key', p.key], ['title', p.title], ['context', p.context]];
+  if (Array.isArray(p.files)) p.files.forEach((f, i) => {
+    if (typeof f === 'string') { pathFields.add(`files[${i}]`); secretFields.push([`files[${i}]`, f]); }
+    else if (f && typeof f === 'object' && !Array.isArray(f)) {
+      const fo = f as Record<string, unknown>;
+      pathFields.add(`files[${i}].path`);
+      secretFields.push([`files[${i}].path`, fo.path], [`files[${i}].file_id`, fo.file_id], [`files[${i}].title`, fo.title]);
+    }
+  });
+  if (Array.isArray(p.options)) p.options.forEach((opt, i) => {
+    if (opt && typeof opt === 'object' && !Array.isArray(opt)) secretFields.push([`options[${i}].label`, opt.label], [`options[${i}].does`, opt.does], [`options[${i}].token`, opt.token]);
+  });
+  const secretRes = scanCardSecrets(secretFields, opts.processEnv, { pathFields });
+  if (!secretRes.ok) return { ...secretRes, warnings };
+
   const surface = opts.surface ?? p.surface;
+  if (surface !== undefined && surface !== 'captain' && surface !== 'crew') issues.push('surface must be "captain" or "crew"');
   if (surface === 'captain' && !isNonEmpty(p.key)) issues.push('key is required on captain surface');
   if (surface === 'crew' && p.key !== undefined) issues.push('key is forbidden on crew surface');
   if (!isNonEmpty(p.title)) issues.push('title is required');
   else {
-    if (p.title.trim().length > CAPY_CARD_ADAPTER.maxTitleChars) issues.push(`title exceeds ${CAPY_CARD_ADAPTER.maxTitleChars} chars`);
+    if (p.title.length > CAPY_CARD_ADAPTER.maxTitleChars) issues.push(`title exceeds ${CAPY_CARD_ADAPTER.maxTitleChars} chars`);
     if (hasMarkdownFormatting(p.title)) issues.push('title must be plain text without Markdown formatting');
   }
   if (!isNonEmpty(p.context)) issues.push('context is required');
   else if (p.context.length > CAPY_CARD_ADAPTER.maxContextChars) issues.push(`context exceeds ${CAPY_CARD_ADAPTER.maxContextChars} chars (${p.context.length})`);
-  if (p.files !== undefined && (!Array.isArray(p.files) || p.files.some(f => typeof f !== 'string') || p.files.length > CAPY_CARD_ADAPTER.maxFiles)) {
-    issues.push(`files must be an array of at most ${CAPY_CARD_ADAPTER.maxFiles} strings`);
+  if (p.files !== undefined && (!Array.isArray(p.files) || p.files.some(f => !isValidWireFile(f)) || p.files.length > CAPY_CARD_ADAPTER.maxFiles)) {
+    issues.push(`files must be an array of at most ${CAPY_CARD_ADAPTER.maxFiles} non-empty paths or attachment objects`);
   }
-
-  const secretFields: Array<[string, unknown]> = [
-    ['key', p.key], ['title', p.title], ['context', p.context],
-    ...(Array.isArray(p.files) ? p.files.map((f, i): [string, unknown] => [`files[${i}]`, f]) : []),
-  ];
   if (!Array.isArray(p.options) || p.options.length < CAPY_CARD_ADAPTER.minOptions || p.options.length > CAPY_CARD_ADAPTER.maxOptions) {
     issues.push(`options must contain ${CAPY_CARD_ADAPTER.minOptions} to ${CAPY_CARD_ADAPTER.maxOptions} entries`);
   } else {
-    const seen = new Set<string>();
+    const seen = new Map<string, number>();
     p.options.forEach((opt, i) => {
       if (!opt || typeof opt !== 'object') { issues.push(`options[${i}] must be an object`); return; }
       if (opt.token !== undefined && typeof opt.token !== 'string') issues.push(`options[${i}].token must be a string`);
-      secretFields.push([`options[${i}].label`, opt.label], [`options[${i}].does`, opt.does], [`options[${i}].token`, opt.token]);
       if (!isNonEmpty(opt.label)) issues.push(`options[${i}].label is required`);
       else {
         const lbl = opt.label.trim();
-        if (lbl.length > CAPY_CARD_ADAPTER.maxLabelChars) issues.push(`options[${i}].label exceeds ${CAPY_CARD_ADAPTER.maxLabelChars} chars`);
+        if (opt.label.length > CAPY_CARD_ADAPTER.maxLabelChars) issues.push(`options[${i}].label exceeds ${CAPY_CARD_ADAPTER.maxLabelChars} chars`);
         if (hasMarkdownFormatting(lbl)) issues.push(`options[${i}].label must be plain text without Markdown formatting`);
         const wc = wordCount(lbl);
         if (wc < 1 || wc > CAPY_CARD_ADAPTER.maxLabelWords) issues.push(`options[${i}].label must be 1-${CAPY_CARD_ADAPTER.maxLabelWords} words`);
-        if (seen.has(lbl.toLowerCase())) issues.push(`duplicate option label: "${lbl}"`);
-        seen.add(lbl.toLowerCase());
-        if (collidesWithGateReply(lbl)) issues.push(`options[${i}].label "${lbl}" collides with a gate reply token`);
+        const k = lbl.toLowerCase();
+        if (seen.has(k)) issues.push(`options[${i}].label duplicates options[${seen.get(k)}].label`);
+        else seen.set(k, i);
+        if (collidesWithGateReply(lbl)) issues.push(`options[${i}].label collides with a gate reply token`);
       }
       if (!isNonEmpty(opt.does)) issues.push(`options[${i}].does is required`);
       else {
@@ -505,8 +538,6 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
       issues.push(`recommended must be an integer 0..${p.options.length - 1}`);
     }
   }
-  const secretRes = scanCardSecrets(secretFields, opts.processEnv);
-  if (!secretRes.ok) return { ...secretRes, warnings };
 
   if (isNonEmpty(p.context)) {
     const ctx = p.context;
@@ -514,7 +545,7 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
     const sh = detectInternalShorthand(allText, opts.runScope);
     issues.push(...sh.errors);
     warnings.push(...sh.warnings);
-    const hasFiles = Array.isArray(p.files) && p.files.length > 0;
+    const hasFiles = Array.isArray(p.files) && p.files.some(isValidWireFile);
     if (/(?<![A-Za-z])Supporting detail attached\s*\(/i.test(ctx) && !hasFiles) issues.push('context references an attached supporting detail file, but files[] is empty');
     if (/(?<![A-Za-z])Supporting detail omitted in read-only preview/i.test(ctx)) issues.push('card has unmaterialized overflow; rerun with write enabled before sending');
     if (!/\brecommend/i.test(ctx)) issues.push('context missing recommendation');
@@ -529,14 +560,16 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
   return issues.length ? { ok: false, code: 'APPROVAL_CARD_INVALID', message: issues.join('; '), issues, warnings } : { ok: true, warnings };
 }
 
-function scrubGateText(text: string, runId?: string): string {
-  let out = text.replace(/\s*\[[^\]]*\]\s*$/g, '').replace(PATH_FILE_LINE_RE, ' ').replace(MIXED_HEX_SHA_RE, '').replace(INTERNAL_CODE_RE, '').replace(FORBIDDEN_INTERNAL_RE, 'review round');
+function scrubGateText(text: string, runId?: string, preserveNewlines = false): string {
+  const urls: string[] = [];
+  let out = text.replace(/https?:\/\/\S+/gi, u => `__URL_${urls.push(u) - 1}__`);
+  out = out.replace(/\s*\[[^\]]*\]\s*$/g, '').replace(PATH_FILE_LINE_RE, ' ').replace(MIXED_HEX_SHA_RE, '').replace(INTERNAL_CODE_RE, '').replace(FORBIDDEN_INTERNAL_RE, 'review round');
   if (runId && looksLikeInternalRunId(runId)) {
-    out = out
-      .replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(runId)}-[A-Za-z0-9_-]+(?![A-Za-z0-9_-])`, 'g'), '')
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(runId)}-[A-Za-z0-9_-]+(?![A-Za-z0-9_-])`, 'g'), '')
       .replace(new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(runId)}(?![A-Za-z0-9_-])`, 'g'), 'this run');
   }
-  return out.replace(/\s+/g, ' ').trim();
+  out = out.replace(/__URL_(\d+)__/g, (_, i) => urls[Number(i)] ?? '');
+  return preserveNewlines ? out.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim() : out.replace(/\s+/g, ' ').trim();
 }
 
 function clipWordBoundary(text: string, maxChars: number): { clipped: string; wasClipped: boolean } {
@@ -552,77 +585,71 @@ function summarizePlain(text: string | undefined, maxChars: number, fallback: st
 }
 
 function buildGateCardOptions(
-  p1: GateItem, p1RecKey: string, planChangesCount: number, recCostText: string, asIsCostText: string, runId?: string,
+  p1: GateItem, p1RecKey: string, planChangesCount: number, capGrantCount: number, recCostText: string, asIsCostText: string, runId?: string,
 ): ApprovalCardOptionInput[] {
   const hasKey = (k: string) => p1.options.some(o => o.key === k);
   const options: ApprovalCardOptionInput[] = [];
-  if (p1RecKey === 'b' && hasKey('b')) {
+  if (capGrantCount > 0) {
+    options.push({
+      label: 'Reopen + fix', completeness: 'N/A', scope_tag: 'balanced', token: 'rec',
+      accomplishes: `Grant ${capGrantCount} round-cap raise${capGrantCount === 1 ? '' : 's'} and reopen review for open blockers before build.`,
+      leaves_undone: 'Build waits until reopened review passes.', pro: 'Resolves open Critical/urgent blockers before building.',
+      con: 'Spends another review round and delays build.', effort: 'One tap; reopens review before build',
+      cost: recCostText, risk: 'Low — keeps blockers from shipping', reversible: 'Yes — reversible before merge',
+    });
+    if (hasKey('a')) options.push({
+      label: 'Approve as-is', completeness: 'N/A', scope_tag: 'direct', token: 'as-is',
+      accomplishes: 'Approve written plan and carry the open blocker into build as accepted risk.',
+      leaves_undone: `Skips reopening ${capGrantCount} capped blocker${capGrantCount === 1 ? '' : 's'}.`, pro: 'Starts building now without an extra review round.',
+      con: 'Carries unresolved blockers into build.', effort: 'One tap; immediate build',
+      cost: asIsCostText, risk: 'High — accepts unresolved review blocker', reversible: 'Yes — reversible before merge',
+    });
+  } else if (p1RecKey === 'b' && hasKey('b')) {
     options.push({
       label: 'Approve + fixes', completeness: 'N/A', scope_tag: 'balanced', token: 'rec',
-      accomplishes: `Approve the plan and apply all ${planChangesCount || 1} recommended review fixes, then build.`,
-      leaves_undone: 'Deferred follow-up items stay out of this PR.',
-      pro: 'Applies every reviewer fix and starts building in one tap.',
-      con: 'Adopts every recommended change at once unless you type an override.',
-      effort: 'One tap; build starts right after folding fixes', cost: recCostText,
-      risk: 'Low — branch-local work reviewed before merge', reversible: 'Yes — reversible before merge or by reverting the PR',
+      accomplishes: `Approve plan, apply all ${planChangesCount || 1} recommended fixes, and build.`,
+      leaves_undone: 'Deferred follow-ups stay out of this PR.', pro: 'Applies every reviewer fix and starts building in one tap.',
+      con: 'Adopts every recommended change unless overridden.', effort: 'One tap; folds fixes then builds',
+      cost: recCostText, risk: 'Low — branch-local, reviewed before merge', reversible: 'Yes — reversible before merge or by revert',
     });
-    if (hasKey('a')) {
-      options.push({
-        label: 'Approve as-is', completeness: 'N/A', scope_tag: 'direct', token: 'as-is',
-        accomplishes: 'Approve the written plan without adding the recommended review fixes.',
-        leaves_undone: `Skips ${planChangesCount || 1} recommended review fix${planChangesCount === 1 ? '' : 'es'}.`,
-        pro: 'Builds immediately without waiting for plan revisions.',
-        con: 'Leaves open review suggestions unaddressed in this pass.',
-        effort: 'One tap; immediate build', cost: asIsCostText,
-        risk: 'Medium — skips reviewer suggestions', reversible: 'Yes — can follow up in a later PR',
-      });
-    }
+    if (hasKey('a')) options.push({
+      label: 'Approve as-is', completeness: 'N/A', scope_tag: 'direct', token: 'as-is',
+      accomplishes: 'Approve the written plan without recommended review fixes.',
+      leaves_undone: `Skips ${planChangesCount || 1} recommended review fix${planChangesCount === 1 ? '' : 'es'}.`, pro: 'Builds immediately without waiting for revisions.',
+      con: 'Leaves reviewer suggestions unaddressed now.', effort: 'One tap; immediate build',
+      cost: asIsCostText, risk: 'Medium — skips reviewer suggestions', reversible: 'Yes — follow up in a later PR',
+    });
   } else {
     options.push({
       label: 'Approve plan', completeness: 'N/A', scope_tag: 'balanced', token: 'rec',
-      accomplishes: 'Approve the reviewed plan and start building with every recommendation.',
-      leaves_undone: 'Deferred follow-up items stay out of this PR.',
-      pro: 'Moves straight from approved plan into building in one tap.',
-      con: 'Locks in the current reviewed scope unless you reply with an override.',
-      effort: 'One tap; build starts immediately', cost: recCostText,
-      risk: 'Low — branch-local work reviewed before merge', reversible: 'Yes — reversible before merge or by reverting the PR',
+      accomplishes: 'Approve the reviewed plan and start building.', leaves_undone: 'Deferred follow-ups stay out of this PR.',
+      pro: 'Moves straight from approved plan to build in one tap.', con: 'Locks in reviewed scope unless overridden.',
+      effort: 'One tap; immediate build', cost: recCostText,
+      risk: 'Low — branch-local, reviewed before merge', reversible: 'Yes — reversible before merge or by revert',
     });
   }
-  if (hasKey('d') && options.length < 4) {
-    options.push({
-      label: 'Rerun review', completeness: 'N/A', scope_tag: 'hold', token: 'p1d',
-      accomplishes: 'Send the plan back for another review round before any code is written.',
-      leaves_undone: 'No code is built until the new review round finishes.',
-      pro: 'Catches deeper design issues before spending build effort.',
-      con: 'Adds another review round and delays starting implementation.',
-      effort: 'One extra review pass', cost: 'Additional review tokens; zero build spend yet',
-      risk: 'Low — delays delivery only', reversible: 'Yes — you can approve on the next gate',
-    });
-  }
-  if (hasKey('e') && options.length < 4) {
-    options.push({
-      label: 'Reject plan', completeness: 'N/A', scope_tag: 'hold', token: 'p1e',
-      accomplishes: 'Stop this plan now without writing code or opening a PR.',
-      leaves_undone: 'The problem stays unfixed until a new plan is proposed.',
-      pro: 'Avoids spending any build or review time on the wrong direction.',
-      con: 'Work pauses completely and must be replanned to move forward.',
-      effort: 'Zero build effort', cost: '$0 further spend',
-      risk: 'Low — nothing in the repo changes', reversible: 'Yes — can restart planning later',
-    });
-  }
+  if (hasKey('d') && options.length < 4) options.push({
+    label: 'Rerun review', completeness: 'N/A', scope_tag: 'hold', token: 'p1d',
+    accomplishes: 'Send the plan back for another review round before coding.', leaves_undone: 'No code built until the new review finishes.',
+    pro: 'Catches deeper design issues before build spend.', con: 'Adds a review round and delays build.',
+    effort: 'One extra review pass', cost: 'Extra review tokens; $0 build spend',
+    risk: 'Low — delays delivery only', reversible: 'Yes — approve on next gate',
+  });
+  if (hasKey('e') && options.length < 4) options.push({
+    label: 'Reject plan', completeness: 'N/A', scope_tag: 'hold', token: 'p1e',
+    accomplishes: 'Stop this plan without writing code or opening a PR.', leaves_undone: 'Problem stays unfixed until replanned.',
+    pro: 'Avoids build or review spend on the wrong direction.', con: 'Work pauses completely until replanned.',
+    effort: 'Zero build effort', cost: '$0 further spend',
+    risk: 'Low — nothing changes in repo', reversible: 'Yes — can restart planning later',
+  });
   if (options.length < 2) {
     const alt = p1.options.find(o => o.key !== p1RecKey) ?? p1.options[1];
-    if (alt) {
-      options.push({
-        label: 'Hold plan', completeness: 'N/A', scope_tag: 'hold', token: alt.key === 'd' || alt.key === 'e' ? `p1${alt.key}` : `as-is except p1${alt.key}`,
-        accomplishes: summarizePlain(alt.text, 120, 'Take the alternate plan option.', runId),
-        leaves_undone: 'Recommended plan changes are not applied yet.',
-        pro: 'Lets you pick the alternate path without approving the default.',
-        con: 'Delays building along the recommended path.',
-        effort: 'One tap', cost: '$0 build spend until decided',
-        risk: 'Low — delays delivery only', reversible: 'Yes — can approve later',
-      });
-    }
+    if (alt) options.push({
+      label: alt.key === 'c' ? 'Ask questions' : 'Alternate path', completeness: 'N/A', scope_tag: 'hold', token: `p1${alt.key}`,
+      accomplishes: summarizePlain(alt.text, 120, 'Take the alternate plan option.', runId), leaves_undone: 'Recommended plan changes are not applied yet.',
+      pro: 'Picks the alternate path without auto-committing other items.', con: 'Delays building along the recommended path.',
+      effort: 'One tap', cost: '$0 build spend until decided', risk: 'Low — delays delivery only', reversible: 'Yes — can approve later',
+    });
   }
   return options;
 }
@@ -638,71 +665,71 @@ export function projectGateToSingleCard(opts: ProjectGateCardOptions): CardResul
   const p1RecKey = recById.get('p1')?.chosen ?? p1.recommended;
   const lettered = letteredItems(gate, prior);
   const nonP1Lettered = lettered.filter(l => l.item.id !== 'p1');
-  const planChanges = nonP1Lettered.filter(l => {
-    const ch = recById.get(l.item.id)?.chosen ?? l.item.recommended;
-    return l.item.options.find(o => o.key === ch)?.changes_plan === true;
-  });
+  const planChanges = nonP1Lettered.filter(l => l.item.options.find(o => o.key === (recById.get(l.item.id)?.chosen ?? l.item.recommended))?.changes_plan === true);
+  const capGrants = nonP1Lettered.filter(l => l.item.cap && (recById.get(l.item.id)?.chosen ?? l.item.recommended) === 'b');
 
   const cleanPlanTitle = scrubGateText(opts.title, gate.run) || 'this plan';
   const { clipped: cardTitle, wasClipped } = clipWordBoundary(`Approve plan: ${cleanPlanTitle}`, CAPY_CARD_ADAPTER.maxTitleChars);
-  const recCostText = summarizePlain(opts.costSentence, 320, 'Standard build and review effort; no extra external spend.', gate.run);
+  const recCostText = summarizePlain(opts.costSentence, 260, 'Standard build and review effort; no extra external spend.', gate.run);
   const asIsCostText = opts.costSentence && /Taking every recommendation reopens/i.test(opts.costSentence)
-    ? summarizePlain(opts.costSentence.replace(/Taking every recommendation reopens.*?(?:\.(?=\s|$)|$)/i, 'Approving as-is adds no extra review reopen spend.'), 320, recCostText, gate.run)
-    : recCostText;
-  const changesSummary = planChanges.length
-    ? `Includes ${planChanges.length} recommended review fix${planChanges.length === 1 ? '' : 'es'} before build.`
+    ? 'Approving as-is adds no extra review reopen spend.'
+    : 'No extra review reopen spend beyond current plan budget.';
+  const changesSummary = capGrants.length
+    ? `Reopens ${capGrants.length} capped review blocker${capGrants.length === 1 ? '' : 's'} before build.`
+    : planChanges.length ? `Includes ${planChanges.length} recommended review fix${planChanges.length === 1 ? '' : 'es'} before build.`
     : 'Plan is already clean with no extra review changes needed.';
-  const options = buildGateCardOptions(p1, p1RecKey, planChanges.length, recCostText, asIsCostText, gate.run);
+  const options = buildGateCardOptions(p1, p1RecKey, planChanges.length, capGrants.length, recCostText, asIsCostText, gate.run);
   const surface: ApprovalCardSurface = opts.surface ?? 'captain';
-  const urgentInline = opts.urgent?.trim() ? summarizePlain(opts.urgent.replace(/^#+\s*URGENT[^\n]*\n*/i, ''), 220, '', gate.run) : '';
+  const urgentRaw = opts.urgent?.trim() ? opts.urgent.replace(/^#+\s*URGENT[^\n]*\n*/i, '') : '';
   const example = nonP1Lettered.find(l => l.options.length > 1) ?? lettered.find(l => l.options.length > 1);
-
-  const eli10Parts = [
-    urgentInline ? `**URGENT (outside this plan):** ${urgentInline}` : '',
-    wasClipped ? `Full title: ${clipWordBoundary(cleanPlanTitle, 180).clipped}.` : '',
-    summarizePlain(opts.eli5?.summary, 420, `Approve whether to build "${clipWordBoundary(cleanPlanTitle, 140).clipped}". ${changesSummary}`, gate.run),
-    nonP1Lettered.length
-      ? `Includes ${nonP1Lettered.length} gate item${nonP1Lettered.length === 1 ? '' : 's'}: ${nonP1Lettered.slice(0, 4).map(l => `${l.letter}) ${summarizePlain(l.item.title, 70, 'item', gate.run)}`).join('; ')}${nonP1Lettered.length > 4 ? ` (+${nonP1Lettered.length - 4} more in supporting detail)` : ''}.`
-      : '',
-    (p1.options.some(o => o.key === 'c') || nonP1Lettered.length > 0) && example
-      ? `To ask questions or override an item instead, type a custom answer (for example "${choiceId}: ${example.letter}2" or your question).`
-      : p1.options.some(o => o.key === 'c')
-        ? 'To ask questions instead, type your question as a custom answer.'
-        : '',
-  ].filter(Boolean);
 
   const gateItemLines = nonP1Lettered.map(l => {
     const ch = recById.get(l.item.id);
-    const firstOpt = l.options[0];
-    const choiceTag = ch?.prior
-      ? (l.item.carried?.chosen === firstOpt?.key ? 'carried forward from an earlier review round' : 'your answer at this gate')
-      : 'recommended';
-    const optsText = l.options.map((o, k) => `${k + 1}) ${scrubGateText(o.text, gate.run)}`).join('; ');
-    return `- ${l.letter}: ${scrubGateText(l.item.title, gate.run)} — Options: ${optsText} (${l.letter}1 = ${choiceTag}).`;
+    const choiceTag = ch?.prior ? (l.item.carried?.chosen === l.options[0]?.key ? 'carried forward from an earlier review round' : 'your answer at this gate') : 'recommended';
+    return `- ${l.letter}: ${scrubGateText(l.item.title, gate.run)} — Options: ${l.options.map((o, k) => `${k + 1}) ${scrubGateText(o.text, gate.run)}`).join('; ')} (${l.letter}1 = ${choiceTag}).`;
   });
-
   const detailBlocks = [
-    opts.urgent?.trim() ? `## URGENT (outside this plan)\n${scrubGateText(opts.urgent.replace(/^#+\s*URGENT[^\n]*\n*/i, ''), gate.run)}` : '',
+    urgentRaw ? `## URGENT (outside this plan)\n${scrubGateText(urgentRaw, gate.run, true)}` : '',
     wasClipped ? `## Full plan title\n${cleanPlanTitle}` : '',
-    opts.eli5?.before_after?.trim() ? `## Before -> after\n${scrubGateText(opts.eli5.before_after, gate.run)}` : '',
-    opts.eli5?.why?.trim() ? `## Why it matters\n${scrubGateText(opts.eli5.why, gate.run)}` : '',
-    opts.eli5?.decisions?.trim() ? `## Big decisions\n${scrubGateText(opts.eli5.decisions, gate.run)}` : '',
+    opts.costSentence?.trim() ? `## Spend & cost\n${scrubGateText(opts.costSentence, gate.run)}` : '',
+    opts.eli5?.before_after?.trim() ? `## Before -> after\n${scrubGateText(opts.eli5.before_after, gate.run, true)}` : '',
+    opts.eli5?.why?.trim() ? `## Why it matters\n${scrubGateText(opts.eli5.why, gate.run, true)}` : '',
+    opts.eli5?.decisions?.trim() ? `## Big decisions\n${scrubGateText(opts.eli5.decisions, gate.run, true)}` : '',
     gateItemLines.length ? `## Gate items (${gateItemLines.length})\n${gateItemLines.join('\n')}` : '',
   ].filter(Boolean);
 
-  const input: ApprovalCardInput = {
-    schema_version: 1, surface,
-    ...(surface === 'captain' ? { key: `plan-${alphaSlug(choiceId, 24)}-${alphaHash8(recHash(gate))}` } : {}),
-    title: cardTitle, eli10: eli10Parts.join(' '),
-    if_we_wait: 'Building stays paused until you approve; no repo changes ship yet.',
-    recommendation: { label: options[0]!.label, why: summarizePlain(p1.recommended_basis, 180, changesSummary, gate.run) },
-    risk_reversibility: 'Branch-local work reviewed before merge; reversible by reverting the PR or rejecting now.',
-    net: `One tap takes the recommended path (${options[0]!.label}) vs holding or changing scope before build.`,
-    ...(detailBlocks.length ? { supporting_detail: detailBlocks.join('\n\n') } : {}),
-    recommended: 0, options,
+  const buildInput = (eliCap: number, previewN: number, urgCap: number, whyCap: number): ApprovalCardInput => {
+    const urgentInline = urgentRaw ? summarizePlain(urgentRaw, urgCap, '', gate.run) : '';
+    const preview = previewN > 0 && nonP1Lettered.length
+      ? `Includes ${nonP1Lettered.length} gate item${nonP1Lettered.length === 1 ? '' : 's'}: ${nonP1Lettered.slice(0, previewN).map(l => `${l.letter}) ${summarizePlain(l.item.title, 60, 'item', gate.run)}`).join('; ')}${nonP1Lettered.length > previewN ? ` (+${nonP1Lettered.length - previewN} more in supporting detail)` : ''}.`
+      : nonP1Lettered.length ? `Covers ${nonP1Lettered.length} gate item${nonP1Lettered.length === 1 ? '' : 's'} (full list in supporting detail).` : '';
+    const customHint = (p1.options.some(o => o.key === 'c') || nonP1Lettered.length > 0) && example
+      ? `Or type a custom answer (e.g. "${choiceId}: ${example.letter}2" or your question).`
+      : p1.options.some(o => o.key === 'c') ? 'Or type your question as a custom answer.' : '';
+    const eli10 = [
+      urgentInline ? `**URGENT (outside this plan):** ${urgentInline}` : '',
+      wasClipped ? `Full title: ${clipWordBoundary(cleanPlanTitle, 140).clipped}.` : '',
+      summarizePlain(opts.eli5?.summary, eliCap, `Approve whether to build "${clipWordBoundary(cleanPlanTitle, 120).clipped}". ${changesSummary}`, gate.run),
+      preview, customHint,
+    ].filter(Boolean).join(' ');
+    return {
+      schema_version: 1, surface, ...(surface === 'captain' ? { key: `plan-${alphaSlug(choiceId, 24)}-${alphaHash8(recHash(gate))}` } : {}),
+      title: cardTitle, eli10, if_we_wait: 'Building stays paused until you approve; no repo changes ship yet.',
+      recommendation: { label: options[0]!.label, why: summarizePlain(p1.recommended_basis, whyCap, changesSummary, gate.run) },
+      risk_reversibility: 'Branch-local work reviewed before merge; reversible by reverting the PR or rejecting now.',
+      net: `One tap takes ${options[0]!.label} vs holding or changing scope before build.`,
+      ...(detailBlocks.length ? { supporting_detail: detailBlocks.join('\n\n') } : {}),
+      recommended: 0, options,
+    };
   };
+
+  let input = buildInput(340, 4, 180, 140);
+  for (const [eC, pN, uC, wC] of [[240, 2, 140, 120], [160, 0, 110, 90], [100, 0, 80, 70]] as const) {
+    if (buildInlineFloor(input, 0).length + 260 <= CAPY_CARD_ADAPTER.maxContextChars) break;
+    input = buildInput(eC, pN, uC, wC);
+  }
   return formatApprovalCard(input, {
     write: opts.write, overflowDir: opts.overflowDir, materializeHint: opts.materializeHint,
-    processEnv: opts.processEnv, runScope: { runId: gate.run, choiceId },
+    processEnv: opts.processEnv, runScope: { runId: gate.run, choiceId }, secretHighOnly: true,
   });
 }

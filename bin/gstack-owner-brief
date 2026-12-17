@@ -285,7 +285,7 @@ function main(argv: string[]): number {
     let cardRefused: string | undefined;
 
     if (!held) {
-      const briefSec = scanCardSecrets([['brief', brief.text]]);
+      const briefSec = scanCardSecrets([['brief', brief.text]], process.env, { highOnly: true });
       if (!briefSec.ok) {
         cardRefused = briefSec.code;
         process.stderr.write(resultLine('gstack-owner-brief render --captain', briefSec.code, briefSec.message) + '\n');
@@ -310,7 +310,18 @@ function main(argv: string[]): number {
     }
 
     const secretBlocked = cardRefused === 'APPROVAL_CARD_SECRET';
-    if (hasWrite && !held && !secretBlocked) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
+    if (hasWrite && !held && !cardRefused) {
+      const absOut = path.resolve(out);
+      const briefDest = path.join(absOut, 'captain-brief.md');
+      let sym = false;
+      try { if (fs.lstatSync(absOut).isSymbolicLink()) sym = true; } catch { /* ignore */ }
+      try { if (fs.lstatSync(briefDest).isSymbolicLink()) sym = true; } catch { /* ENOENT ok */ }
+      if (sym) {
+        cardRefused = 'APPROVAL_CARD_INVALID';
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', 'APPROVAL_CARD_INVALID', 'refusing to write captain-brief.md through a symlink') + '\n');
+        code = EXIT.fail;
+      } else fs.writeFileSync(briefDest, brief.text);
+    }
 
     if (json) {
       process.stdout.write(JSON.stringify({
@@ -319,7 +330,7 @@ function main(argv: string[]): number {
         rec_hash: brief.recHash,
         choice_id: brief.choiceId,
         pending: brief.pending,
-        missing: brief.missing,
+        missing: secretBlocked ? [] : brief.missing,
         will_reopen: brief.willReopen,
         ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : cardRefused ? { refused: cardRefused } : {}),
         brief: held || secretBlocked ? null : brief.text,
@@ -332,7 +343,7 @@ function main(argv: string[]): number {
       process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');
       if (held) code = EXIT.fail;
     }
-    if (brief.missing.length && brief.pending) {
+    if (brief.missing.length && brief.pending && !secretBlocked) {
       process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_INCOMPLETE', `missing: ${brief.missing.join(', ')}`) + '\n');
       if (!parsed.bools.has('--allow-incomplete')) code = EXIT.fail;
     }

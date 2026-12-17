@@ -76,7 +76,7 @@ export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' 
 
 /** The answers already recorded at this gate revision, keyed as parseReply's `prior` is (item id → option). */
 export function priorChoices(outDir: string, gateRev: number): Record<string, string> {
-  return Object.fromEntries(readDecisions(outDir).filter(r => r.gate_rev === gateRev && r.chosen != null && r.status !== 'pending' && r.label).map(r => [r.label!.toLowerCase(), r.chosen!]));
+  return Object.fromEntries(readDecisions(outDir).filter(r => r.gate_rev === gateRev && r.chosen != null && r.status !== 'pending' && r.label && !(r.label.toLowerCase() === 'p1' && r.chosen === 'c')).map(r => [r.label!.toLowerCase(), r.chosen!]));
 }
 
 export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { defaultPerVoiceUsd?: number } = {}): GateCost {

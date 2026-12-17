@@ -783,5 +783,140 @@ describe('projectGateToSingleCard (/autoplan single-tap p1 projection)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('post-review hardening: pre/post-transform secret scan, zero label echo, 4000-char gate budget, cap_blocker, escapeRe, wire objects, completeness_note, and p1c', () => {
+    const akia = ['AKIA', '2A3B4C5D6E7F8G9H'].join('');
+    // 1. Duplicate secret labels classify as APPROVAL_CARD_SECRET and never echo the secret
+    const dupSec = formatApprovalCard(sampleInput({ options: [sampleOption({ label: akia }), sampleOption({ label: akia })] }), { processEnv: {} });
+    expect(dupSec.ok).toBe(false);
+    if (!dupSec.ok) {
+      expect(dupSec.code).toBe('APPROVAL_CARD_SECRET');
+      expect(dupSec.message).not.toContain(akia);
+    }
+
+    // 2. 5-option wire payload carrying a secret still fails APPROVAL_CARD_SECRET
+    const fiveOptWire = validateWireCard({
+      title: 'Pick path', key: 'k1', context: 'Recommendation: Option 1 (8/10). ✅ Fast. ❌ Risky. Cost: $0. Reversible: yes. Wait: paused.',
+      recommended: 0,
+      options: [1, 2, 3, 4, 5].map(n => ({ label: n === 5 ? akia : `Opt ${n}`, does: 'Plain action.' })),
+    }, { surface: 'captain', processEnv: {} });
+    expect(fiveOptWire.ok).toBe(false);
+    if (!fiveOptWire.ok) expect(fiveOptWire.code).toBe('APPROVAL_CARD_SECRET');
+
+    // 3. Markdown-wrapped secret cannot bypass scanCardSecrets via stripMarkdownPlain
+    const wrappedTitle = ['Rotate **', 'AKIA', '**', '2A3B4C5D6E7F8G9H'].join('');
+    const mdSec = formatApprovalCard(sampleInput({ title: wrappedTitle }), { processEnv: {} });
+    expect(mdSec.ok).toBe(false);
+    if (!mdSec.ok) expect(mdSec.code).toBe('APPROVAL_CARD_SECRET');
+
+    // 4. Max-size /autoplan gate (urgent + >80-char title + 5 items + long ELI5 + full gateCostSentence) stays <= 4,000 chars
+    const maxGate: GateList = {
+      schema_version: 1, run: 'max-budget-abcdef-20261217010000', gate_rev: 1,
+      items: [
+        ...Array.from({ length: 5 }, (_, i) => ({
+          id: `uc${i + 1}`, title: `Decision item ${i + 1} with a descriptive title covering rollout behavior`,
+          kind: 'approval' as const, recommended: 'b',
+          options: [{ key: 'a', text: 'Keep current behavior', changes_plan: false }, { key: 'b', text: 'Apply recommended change', changes_plan: true }],
+        })),
+        {
+          id: 'p1', title: 'Approve plan', kind: 'approval', recommended: 'b',
+          recommended_basis: 'Resolves all five reviewer findings cleanly before writing production code.',
+          options: [
+            { key: 'a', text: 'Approve as-is', changes_plan: false },
+            { key: 'b', text: 'Approve with recommendations', changes_plan: true },
+            { key: 'c', text: 'Ask questions' },
+            { key: 'd', text: 'Rerun review' },
+            { key: 'e', text: 'Reject plan' },
+          ],
+        },
+      ],
+    };
+    const maxRes = projectGateToSingleCard({
+      gate: maxGate,
+      title: 'Overhaul multi-region payment webhook delivery pipeline with automatic idempotency keys and dead-letter replay',
+      choiceId: 'webhook-pipeline-a1b2',
+      urgent: '## URGENT (outside this plan)\n- Production webhook retries spiked 4x during maintenance windows and need an alert threshold check.',
+      costSentence: 'Cost so far: spent $1.42, worst case $2.80 (cap $10.00, headroom $7.20, 2 host attempt(s) unknown and counted at reservation; 4 reviewer attempt(s)). Taking every recommendation reopens up to ceo, eng: at most +$1.20 more.',
+      eli5: {
+        summary: 'Right now webhooks can fail silently during deploys. This plan adds idempotency keys, exponential retry backoff, and a dead-letter replay command so billing events never get dropped. All five review items refine the retry bounds and telemetry.',
+        before_after: 'Before: dropped webhooks. After: durable retries.',
+        why: 'Protects billing reliability.',
+        cause: 'Missing idempotency.',
+        decisions: 'Five bounded choices.',
+        plan_file_sha256: 'a'.repeat(64),
+      },
+      processEnv: {},
+    });
+    expect(maxRes.ok, maxRes.ok ? '' : maxRes.message).toBe(true);
+    if (maxRes.ok) {
+      expect(maxRes.card.context.length).toBeLessThanOrEqual(4000);
+      expect(maxRes.card.options.length).toBe(4);
+    }
+
+    // 5. cap_blocker gate with p1.recommended='a' accurately describes reopen/budget raise and offers Approve as-is
+    const capGate: GateList = {
+      schema_version: 1, run: 'cap-blocker-abcdef-20261217010000', gate_rev: 1,
+      items: [
+        {
+          id: 'c1', title: 'Eng round cap hit with open Critical SQL check', kind: 'approval', recommended: 'b',
+          cap: { kind: 'blocker', phase: 'eng', phases: ['eng'] },
+          options: [{ key: 'a', text: 'Accept risk as-is', changes_plan: false }, { key: 'b', text: 'Grant 1 extra round', changes_plan: false }],
+        },
+        {
+          id: 'p1', title: 'Approve plan', kind: 'approval', recommended: 'a',
+          options: [{ key: 'a', text: 'Approve as-is', changes_plan: false }, { key: 'c', text: 'Ask questions' }, { key: 'd', text: 'Rerun' }, { key: 'e', text: 'Reject' }],
+        },
+      ],
+    };
+    const capRes = projectGateToSingleCard({ gate: capGate, title: 'Add webhook', choiceId: 'add-webhook-c1d2', processEnv: {} });
+    expect(capRes.ok).toBe(true);
+    if (capRes.ok) {
+      expect(capRes.card.options[0]!.label).toBe('Reopen + fix');
+      expect(capRes.card.context).not.toContain('Plan is already clean');
+      expect(capRes.card.options.some(o => o.token === 'as-is')).toBe(true);
+    }
+
+    // 6. escapeRe handles '{2,1}', completeness_note renders, #\nHeading roundtrips, wire attachment objects + timestamped paths validate
+    expect(() => detectInternalShorthand('Safe text', { runId: 'run{2,1}-123456', findingIds: ['f{2,1}'] })).not.toThrow();
+    const noteCard = formatApprovalCard(sampleInput({
+      title: '#\nDeploy v2',
+      options: [sampleOption({ label: 'Ship lean', completeness_note: 'covers core flow' }), sampleOption({ label: 'Hold work' })],
+    }), { processEnv: {} });
+    expect(noteCard.ok).toBe(true);
+    if (noteCard.ok) {
+      expect(noteCard.card.title).toBe('Deploy v2');
+      expect(noteCard.card.context).toContain('covers core flow');
+      const sampleFilePath = ['', 'home', 'user', '.capy', 'work', ['run', '6959', '20261216', '143022'].join('-'), 'details.md'].join('/');
+      const wireObj = validateWireCard({
+        ...noteCard.card,
+        files: [{ path: sampleFilePath, title: 'Supporting detail' }],
+      }, { surface: 'captain', processEnv: {} });
+      expect(wireObj.ok, wireObj.ok ? '' : wireObj.message).toBe(true);
+    }
+
+    // 7. Standalone p1c short-circuit never settles auto items; non-standard fallback never emits 'as-is except p1...'
+    const p1cGate: GateList = {
+      schema_version: 1, run: 'p1c-test-abcdef-20261217010000', gate_rev: 1,
+      items: [
+        { id: 'd1', title: 'Critical finding', kind: 'auto', recommended: 'a', options: [{ key: 'a', text: 'Fix', changes_plan: true }, { key: 'b', text: 'Defer', changes_plan: false }] },
+        { id: 'uc1', title: 'Scope pick', kind: 'approval', recommended: 'b', options: [{ key: 'a', text: 'Keep', changes_plan: false }, { key: 'b', text: 'Expand', changes_plan: true }] },
+        { id: 'p1', title: 'Approve plan', kind: 'approval', recommended: 'b', options: [{ key: 'a', text: 'As-is', changes_plan: false }, { key: 'b', text: 'With fixes', changes_plan: true }, { key: 'c', text: 'Ask questions' }, { key: 'd', text: 'Rerun' }, { key: 'e', text: 'Reject' }] },
+      ],
+    };
+    const p1cParsed = parseReply('p1c', p1cGate, 1, {});
+    expect(p1cParsed.valid).toBe(true);
+    expect(p1cParsed.choices).toEqual([{ id: 'p1', chosen: 'c', kind: 'approval', how: 'override' }]);
+
+    const minGate: GateList = {
+      schema_version: 1, run: 'min-gate-abcdef-20261217010000', gate_rev: 1,
+      items: [{ id: 'p1', title: 'Approve', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'Approve', changes_plan: false }, { key: 'c', text: 'Ask questions' }] }],
+    };
+    const minRes = projectGateToSingleCard({ gate: minGate, title: 'Minimal plan', choiceId: 'min-plan-a1b2', processEnv: {} });
+    expect(minRes.ok).toBe(true);
+    if (minRes.ok) {
+      expect(minRes.card.options[1]!.token).toBe('p1c');
+      expect(minRes.card.options[1]!.label).toBe('Ask questions');
+    }
+  });
 });
 }

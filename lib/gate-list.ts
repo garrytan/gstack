@@ -245,7 +245,7 @@ export function parseReply(reply: string, list: GateList, gateRev?: number, prio
   const pending: string[] = [];
   const how = (item: GateItem, chosen: string) => (chosen === item.recommended ? 'recommended' : 'override') as GateChoice['how'];
   const p1Override = overrides.get('p1');
-  if (!rec && !asIs && overrides.size === 1 && (p1Override === 'd' || p1Override === 'e')) {
+  if (!rec && !asIs && overrides.size === 1 && (p1Override === 'c' || p1Override === 'd' || p1Override === 'e')) {
     const p1Item = list.items.find(i => i.id === 'p1')!;
     return { ...base, valid: true, choices: [{ id: 'p1', chosen: p1Override, kind: p1Item.kind, how: how(p1Item, p1Override) }], pending, mode: 'tokens' };
   }

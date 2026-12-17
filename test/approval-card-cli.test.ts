@@ -562,6 +562,72 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     expect(rejRows.find((r: any) => r.label === 'UC1')?.status).toBe('pending');
     expect(rejRows.find((r: any) => r.label === 'UC2')?.status).toBe('pending');
     expect(rejRows.find((r: any) => r.label === 'P1')?.chosen).toBe('e');
+
+    // Approve as-is persists P1 chosen='a' (state-matrix p1 × as-is)
+    const asIsCopy = path.join(base, 'asis-run');
+    fs.cpSync(out, asIsCopy, { recursive: true });
+    const asIsAns = runBun(AUTOPLAN, [
+      'answer', '--out', asIsCopy, '--gate-rev', '1', '--reply', 'as-is',
+      '--by', 'agent:fixture', '--owner-reply', 'Approve as-is',
+    ], { cwd: base, env });
+    expect(asIsAns.status, asIsAns.stderr).toBe(0);
+    const asIsRows = fs.readFileSync(path.join(asIsCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(asIsRows.find((r: any) => r.label === 'P1')?.chosen).toBe('a');
+    expect(asIsRows.find((r: any) => r.label === 'P1')?.status).toBe('overridden');
+
+    // Standalone p1c (interrogate) leaves D1 (auto) and UC1/UC2 (approval) pending, re-render keeps pending:true + card, and subsequent rec applies fixes
+    const p1cCopy = path.join(base, 'p1c-run');
+    fs.cpSync(out, p1cCopy, { recursive: true });
+    const askQ = runBun(AUTOPLAN, [
+      'answer', '--out', p1cCopy, '--gate-rev', '1', '--reply', 'p1c',
+      '--by', 'agent:fixture', '--owner-reply', 'Can you clarify the batch size?',
+    ], { cwd: base, env });
+    expect(askQ.status, askQ.stderr).toBe(0);
+    const p1cRows = fs.readFileSync(path.join(p1cCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(p1cRows.find((r: any) => r.label === 'D1')?.status).toBe('pending');
+    expect(p1cRows.find((r: any) => r.label === 'D1')?.chosen ?? null).toBeNull();
+    expect(p1cRows.find((r: any) => r.label === 'UC1')?.status).toBe('pending');
+    expect(p1cRows.find((r: any) => r.label === 'P1')?.chosen).toBe('c');
+
+    const rerender = runBun(OWNER_BRIEF, ['render', '--captain', '--out', p1cCopy, '--json'], { env });
+    expect(rerender.status, rerender.stderr).toBe(0);
+    const rerenderJson = JSON.parse(rerender.stdout);
+    expect(rerenderJson.pending).toBe(true);
+    expect(rerenderJson.cards).toHaveLength(1);
+    expect(rerenderJson.cards[0].options.some((o: any) => o.token === 'as-is')).toBe(true);
+
+    const thenRec = runBun(AUTOPLAN, [
+      'answer', '--out', p1cCopy, '--gate-rev', '1', '--reply', 'rec',
+      '--by', 'agent:fixture', '--owner-reply', 'Approve + fixes', '--rec-hash', rerenderJson.rec_hash,
+    ], { cwd: base, env });
+    expect(thenRec.status, thenRec.stderr).toBe(0);
+    const afterRecRows = fs.readFileSync(path.join(p1cCopy, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(afterRecRows.find((r: any) => r.label === 'D1')?.chosen).toBe('a');
+    expect(afterRecRows.find((r: any) => r.label === 'P1')?.chosen).toBe('b');
+
+    // Plain & --json render --captain succeed on plans mentioning an email address and timestamped --out directories (no false PII refusal)
+    const sampleSlug = ['run', '6959', '20261216', '143022'].join('-');
+    const sampleEmail = ['ops', 'acme-widgets.io'].join('@');
+    const sampleIp = ['1', '1', '1', '1'].join('.');
+    const piiDir = makeAutoplanGateDir(path.join(base, sampleSlug, 'autoplan'), {
+      planText: FULL_PLAN.replace('Every large account export currently fails and forces manual CSV pulls.', `Customer report from ${sampleEmail} shows large account exports fail at ${sampleIp}.`),
+    });
+    const piiPlain = runBun(OWNER_BRIEF, ['render', '--captain', '--out', piiDir], { env });
+    expect(piiPlain.status, piiPlain.stderr).toBe(0);
+    expect(piiPlain.stdout).toContain(sampleEmail);
+    const piiJson = runBun(OWNER_BRIEF, ['render', '--captain', '--out', piiDir, '--json', '--write'], { env });
+    expect(piiJson.status, piiJson.stderr).toBe(0);
+    expect(JSON.parse(piiJson.stdout).cards).toHaveLength(1);
+
+    // Secret inside brief.missing (unlettered dropped owner request) never leaks in JSON stdout or stderr on APPROVAL_CARD_SECRET
+    const leakKey = ['sk', 'live', '77AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSs'].join('_');
+    const missingSecPlan = `${FULL_PLAN}\n### Owner's words\n> Keep ${leakKey} support\n\n### Cut from scope\n- Dropped ${leakKey} support\n`;
+    const missingSecDir = makeAutoplanGateDir(path.join(base, 'missing-sec'), { planText: missingSecPlan });
+    const missingSecRes = runBun(OWNER_BRIEF, ['render', '--captain', '--out', missingSecDir, '--json'], { env });
+    expect(missingSecRes.status).toBe(1);
+    expect(missingSecRes.stdout).not.toContain(leakKey);
+    expect(missingSecRes.stderr).not.toContain(leakKey);
+    expect(JSON.parse(missingSecRes.stdout).missing).toEqual([]);
   });
 
   test('card CLI --wire rejects surface mismatch, prints text modes, and bounds >1 MiB FIFO input', () => {
