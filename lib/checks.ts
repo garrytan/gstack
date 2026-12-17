@@ -33,6 +33,7 @@ import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserC
 import { createScratch, scratchRunId } from './pregate/run-scratch';
 import { selectLanes } from './pregate/lane-selection';
 import { lanesCheck } from './pregate/checks/lanes';
+import { detectedRunnerInputs } from './pregate/ember';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
@@ -291,14 +292,7 @@ function packageScripts(root: string): Array<[string, string]> {
   try { return Object.entries(JSON.parse(read(path.join(root, 'package.json')) ?? '{}').scripts ?? {}).map(([k, v]) => [k, String(v)] as [string, string]).sort(([a], [b]) => a.localeCompare(b)); } catch { return []; }
 }
 
-/** With no declared runner pregate picks one from lockfiles, bunfig.toml and test dependencies, so those are what trust covers. */
-function detectedRunnerInputs(root: string): string[] {
-  let pkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = {};
-  try { pkg = JSON.parse(read(path.join(root, 'package.json')) ?? '{}'); } catch { /* none */ }
-  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(d => /^(vitest|jest|mocha|ava|@playwright\/test)$/.test(d)).sort();
-  const markers = ['bun.lock', 'bun.lockb', 'bunfig.toml', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json'].filter(f => fs.existsSync(path.join(root, f)));
-  return ['detected', ...markers, ...deps];
-}
+// detectedRunnerInputs is shared via ./pregate/ember in lockstep with detectRunner and isClassicEmberScope.
 
 const realRoot = (root: string) => { try { return fs.realpathSync(root); } catch { return path.resolve(root); } };
 export function trustStore(env: NodeJS.ProcessEnv = process.env): string { return path.join(resolveStateRoot(env), 'checks-trust'); }

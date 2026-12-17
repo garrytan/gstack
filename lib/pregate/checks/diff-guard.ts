@@ -30,6 +30,7 @@ import { baseInputs, sha256 } from '../context';
 import { lanesOnlyHeadPolicy } from '../head-policy';
 import { isTestFile } from '../import-graph';
 import type { CheckDef, CheckResult, PregateContext, TouchedFile } from '../types';
+import { buildQUnitBindings, diffQUnitBindings, EMPTY_QUNIT_BINDINGS, extractQUnitImportNames, type QUnitBindings } from './qunit-imports';
 import { hasJsTsShebang, isExtensionlessScriptCandidate, isSubprocessLoopExcludedPath, isSubprocessLoopScannableFile, scanSubprocessLoopsInFile, type SubprocessLoopKind } from './subprocess-loop';
 
 export const BUILTIN_GUARDRAIL_GLOBS = ['.gstack/**', 'AGENTS.md', 'CLAUDE.md', '.github/workflows/**', 'CODEOWNERS', '.github/CODEOWNERS'] as const;
@@ -57,14 +58,14 @@ const MAX_BLOB_BYTES = 1024 * 1024;
 const REGEX_AFTER_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 
-const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.(?:skip\.each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,)|(?:xit|xtest|xdescribe)\s*\()/;
-const JS_ONLY_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite)\s*\.only(?:\.each)?|(?:fit|fdescribe))\s*\(/;
+const JS_SKIP_RE = /(?<![.\w$])(?:(?:it|test|describe|context|suite|module)\s*\.\s*(?:skip\s*\.\s*each\s*\(|skip\s*\(\s*(?:\)|0\b|true\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b))|skipIf\s*\(\s*true\s*\)|if\s*\(\s*false\s*\)|todo(?:\s*\.\s*each\s*\(|\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,))|QUnit\s*\.\s*(?:(?:test\s*\.\s*)?(?:skip|todo)(?:\s*\.\s*each)?|module\s*\.\s*(?:skip|todo))\s*\(|(?:xit|xtest|xdescribe)\s*\()/;
+const JS_ONLY_RE = /(?<![.\w$])(?:(?:(?:it|test|describe|context|suite)\s*\.\s*only(?:\s*\.\s*each)?|QUnit\s*\.\s*(?:(?:test\s*\.\s*)?only(?:\s*\.\s*each)?|module\s*\.\s*only)|(?:fit|fdescribe))\s*\(|module\s*\.\s*only\s*\(\s*(?:\)|0\b|[^)]*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\b)))/;
 const PY_SKIP_RE = /@\s*pytest\.mark\.skip(?!if\b)(?:\s*\(|\s*$)|(?<![.\w])unittest\.skip(?!If\b|Unless\b)\s*\(/;
 const RUST_IGNORE_RE = /#\[\s*ignore(?:\s*=|\s*\])/;
 const RUST_ALLOW_RE = /#!?\[\s*allow\s*\([^)]*\b(warnings|dead_code)\b[^)]*\)\s*\]/;
 const INLINE_WAIVER_RE = /\bdiff-guard-ok:([^\n]*)$/;
 const TRIVIAL_TS_REASON = /^(?:todo|fixme|fix|hack|temp|wip|ignore|skip|broken|ts|type|error|lint)[\s.!?:;-]*$/i;
-const JS_TEST_HEAD_RE = /(?<![.\w$])(?:it|test)\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\s*\([^)]*\))\s*\{/;
+const JS_TEST_HEAD_RE = /(?<![.\w$])(?:QUnit\s*\.\s*test|it|test)\s*\(\s*(?:0|[A-Za-z_$][\w$.]*)\s*,\s*(?:(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:async\s+)?function\s*\([^)]*\))\s*\{/;
 const EMPTY_JS_TEST_RE = new RegExp(JS_TEST_HEAD_RE.source + /\s*\}\s*(?:,\s*[^)]*)?\)/.source);
 const OPEN_EMPTY_JS_TEST_RE = new RegExp(JS_TEST_HEAD_RE.source + /\s*$/.source);
 
@@ -392,7 +393,7 @@ function collectImportedAssertHelpers(rawText: string, file: string): Set<string
   return helpers;
 }
 
-function countTestCases(codeLines: string[], file: string): number {
+function countTestCases(codeLines: string[], file: string, qunit?: QUnitBindings): number {
   let count = 0;
   const re = PY_EXT.test(file) ? /^\s*(?:async\s+)?def\s+test_\w+\s*\(/
     : file.endsWith('.go') ? /^\s*func\s+(?:Test|Benchmark|Fuzz)\w+\s*\(/
@@ -401,11 +402,14 @@ function countTestCases(codeLines: string[], file: string): number {
     : /\.(?:java|kt|swift|php|cs)$/.test(file) ? /@Test\b|^\s*(?:public\s+)?(?:func|void|fun|function)\s+test\w+\s*\(/i
     : file.endsWith('.bats') ? /^\s*@test\b/ : null;
   if (re) { for (const l of codeLines) if (re.test(l)) count++; return count; }
-  for (const l of codeLines) for (const _ of l.matchAll(/(?<![.\w$])(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if|todo|only|skip))?\s*\(|(?<![.\w$])(?:xit|xtest|fit)\s*\(/g)) count++;
+  for (const l of codeLines) {
+    for (const _ of l.matchAll(/(?<![.\w$])(?:QUnit\s*\.\s*(?:test(?:\s*\.\s*(?:each|(?:skip|only|todo)(?:\s*\.\s*each)?))?|(?:skip|only|todo)(?:\s*\.\s*each)?)|(?:it|test)(?:\s*\.\s*(?:each|concurrent|serial|skipIf|if|todo|only|skip))?|xit|xtest|fit)\s*\(/g)) count++;
+    if (qunit?.testCall) for (const _ of l.matchAll(qunit.testCall)) count++;
+  }
   return count;
 }
 
-function extractTestNames(rawLines: string[], codeLines: string[], file: string): string[] {
+function extractTestNames(rawLines: string[], codeLines: string[], file: string, qunit?: QUnitBindings): string[] {
   const names: string[] = [];
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i]!, code = codeLines[i] ?? '';
@@ -414,8 +418,11 @@ function extractTestNames(rawLines: string[], codeLines: string[], file: string)
     else if (RUST_EXT.test(file) && /#\[(?:\w+::)*test\b/.test(code)) {
       const m = /\bfn\s+(\w+)\s*\(/.exec((codeLines[i + 1] ?? '') + ' ' + (codeLines[i + 2] ?? ''));
       if (m) names.push(m[1]!);
-    } else if (/(?<![.\w$])(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?\s*\(/.test(code)) {
-      const m = /(?<![.\w$])(?:it|test)(?:\.(?:each|concurrent|serial|skipIf|if))?\s*\(\s*(['"`])([^'"`\n]+)\1/.exec(raw);
+    } else if (/(?<![.\w$])(?:QUnit\s*\.\s*test(?:\s*\.\s*each)?|(?:it|test)(?:\s*\.\s*(?:each|concurrent|serial|skipIf|if))?)\s*\(/.test(code)) {
+      const m = /(?<![.\w$])(?:QUnit\s*\.\s*test(?:\s*\.\s*each)?|(?:it|test)(?:\s*\.\s*(?:each|concurrent|serial|skipIf|if))?)\s*\(\s*(['"`])([^'"`\n]+)\1/.exec(raw);
+      if (m) names.push(m[2]!.trim());
+    } else if (qunit?.testNameHead?.test(code)) {
+      const m = qunit.testNameExtract?.exec(raw);
       if (m) names.push(m[2]!.trim());
     }
   }
@@ -425,7 +432,7 @@ function extractTestNames(rawLines: string[], codeLines: string[], file: string)
 function testStem(file: string): { dir: string; stem: string } {
   const p = normPath(file), slash = p.lastIndexOf('/');
   const dir = slash < 0 ? '' : p.slice(0, slash), base = slash < 0 ? p : p.slice(slash + 1);
-  return { dir, stem: base.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/, '').replace(/_(?:test|spec)\.(?:py|go|rb|dart)$/, '').replace(/^test_/, '').replace(/\.[^.]+$/, '') };
+  return { dir, stem: base.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/, '').replace(/-test\.(?:[cm]?[jt]s|[jt]sx)$/, '').replace(/_(?:test|spec)\.(?:py|go|rb|dart)$/, '').replace(/^test_/, '').replace(/\.[^.]+$/, '') };
 }
 
 function isBareTsExpectError(commentLine: string): boolean {
@@ -465,21 +472,90 @@ function detectLintDisable(commentLine: string, codeLine: string, file: string):
   return null;
 }
 
-function detectSkipOrOnly(codeLine: string, file: string): { rule: 'test-skip' | 'test-only'; token: string } | null {
+function detectSkipOrOnly(codeLine: string, file: string, qunit?: QUnitBindings): { rule: 'test-skip' | 'test-only'; token: string; index: number } | null {
   if (JS_EXT.test(file)) {
-    const onlyM = JS_ONLY_RE.exec(codeLine); if (onlyM) return { rule: 'test-only', token: onlyM[0].trim() };
-    const skipM = JS_SKIP_RE.exec(codeLine); if (skipM) return { rule: 'test-skip', token: skipM[0].trim() };
+    const onlyM = JS_ONLY_RE.exec(codeLine); if (onlyM) return { rule: 'test-only', token: onlyM[0].trim(), index: onlyM.index };
+    const skipM = JS_SKIP_RE.exec(codeLine); if (skipM) return { rule: 'test-skip', token: skipM[0].trim(), index: skipM.index };
+    const qOnly = qunit?.only?.exec(codeLine); if (qOnly) return { rule: 'test-only', token: qOnly[0].trim(), index: qOnly.index };
+    const qSkip = qunit?.skip?.exec(codeLine); if (qSkip) return { rule: 'test-skip', token: qSkip[0].trim(), index: qSkip.index };
   }
-  if (PY_EXT.test(file)) { const skipM = PY_SKIP_RE.exec(codeLine); if (skipM) return { rule: 'test-skip', token: skipM[0].trim() }; }
-  if (RUST_EXT.test(file) && RUST_IGNORE_RE.test(codeLine)) return { rule: 'test-skip', token: '#[ignore]' };
+  if (PY_EXT.test(file)) { const skipM = PY_SKIP_RE.exec(codeLine); if (skipM) return { rule: 'test-skip', token: skipM[0].trim(), index: skipM.index }; }
+  if (RUST_EXT.test(file)) { const rm = RUST_IGNORE_RE.exec(codeLine); if (rm) return { rule: 'test-skip', token: '#[ignore]', index: rm.index }; }
   return null;
 }
 
-function isEmptyTestBodyAt(codeLines: string[], lineIdx: number, file: string): boolean {
+const MULTILINE_CALL_OPEN_RE = /\b(?:skip|only|todo|skipIf|if)\s*\([^)]*$/;
+const ARG_TRIGGER_RE = /\b(?:true|false|function)\b|=>|[),]/;
+
+/** Join bounded multiline member/call continuations (`.member`, `(`, or open skip/only/todo/skipIf/if arg lists) around `lineIdx`, skipping blank/comment-only lines. */
+function buildMultilineCallProbe(codeLines: string[], lineIdx: number): { probe: string; headLine: number } {
+  const raw = codeLines[lineIdx] ?? '';
+  if (!raw.trim()) return { probe: raw, headLine: lineIdx + 1 };
+  const prevNonEmpty = (from: number): number => {
+    for (let k = from - 1, steps = 0; k >= 0 && steps < 8; k--, steps++) if (codeLines[k]!.trim()) return k;
+    return -1;
+  };
+  const nextNonEmpty = (from: number): number => {
+    for (let k = from + 1, steps = 0; k < codeLines.length && steps < 8; k++, steps++) if (codeLines[k]!.trim()) return k;
+    return -1;
+  };
+  let start = lineIdx;
+  for (let hops = 0; hops < 6; hops++) {
+    const cur = codeLines[start]!.trim();
+    const p = prevNonEmpty(start);
+    if (p < 0) break;
+    const prev = codeLines[p]!.trim();
+    if (/^[.(]/.test(cur)) {
+      if (/[;{},]$/.test(prev)) break;
+      start = p;
+    } else if (/\.$/.test(prev)) {
+      start = p;
+    } else if (hops === 0 && MULTILINE_CALL_OPEN_RE.test(prev) && ARG_TRIGGER_RE.test(cur)) {
+      start = p;
+    } else {
+      break;
+    }
+  }
+  const joinParts = (segs: string[]): string => {
+    let out = '';
+    for (const seg of segs) {
+      if (!out) { out = seg; continue; }
+      out += (out.endsWith('.') || seg.startsWith('.')) ? seg : ' ' + seg;
+    }
+    return out;
+  };
+  const parts: string[] = [];
+  for (let k = start; k <= lineIdx; k++) {
+    const t = codeLines[k]!.trim();
+    if (t) parts.push(t);
+  }
+  let end = lineIdx;
+  for (let hops = 0; hops < 6; hops++) {
+    const cur = codeLines[end]!.trim();
+    if (/[;{}]$/.test(cur)) break;
+    const nx = nextNonEmpty(end);
+    if (nx < 0) break;
+    const next = codeLines[nx]!.trim();
+    const joined = joinParts(parts);
+    if (/^[.(]/.test(next) || /\.$/.test(cur)) {
+      end = nx;
+      parts.push(next);
+    } else if (MULTILINE_CALL_OPEN_RE.test(joined)) {
+      end = nx;
+      parts.push(next);
+      if (next.includes(')') || /=>|\bfunction\b/.test(next)) break;
+    } else {
+      break;
+    }
+  }
+  return { probe: joinParts(parts).replace(/\.\s+/g, '.'), headLine: start + 1 };
+}
+
+function isEmptyTestBodyAt(codeLines: string[], lineIdx: number, file: string, qunit?: QUnitBindings): boolean {
   const line = codeLines[lineIdx] ?? '';
   if (JS_EXT.test(file)) {
-    if (EMPTY_JS_TEST_RE.test(line)) return true;
-    if (OPEN_EMPTY_JS_TEST_RE.test(line)) {
+    if (EMPTY_JS_TEST_RE.test(line) || Boolean(qunit?.emptyTestRe?.test(line))) return true;
+    if (OPEN_EMPTY_JS_TEST_RE.test(line) || Boolean(qunit?.openEmptyTestRe?.test(line))) {
       for (let j = lineIdx + 1; j < codeLines.length && j <= lineIdx + 10; j++) {
         const t = codeLines[j]!.trim();
         if (!t) continue;
@@ -511,6 +587,7 @@ interface DiffWideIndex {
   addedTestNamesByDest: Map<string, Set<string>>;
   addedTestStats: Map<string, { tests: number; assertions: number; dir: string; stem: string; status: TouchedFile['status'] }>;
   splitCache: Map<string, { raw: string[]; code: string[]; comments: string[] }>;
+  qunitCache: Map<string, QUnitBindings>;
 }
 
 function getSplit(cache: DiffWideIndex['splitCache'], key: string, text: string, file: string) {
@@ -522,11 +599,21 @@ function getSplit(cache: DiffWideIndex['splitCache'], key: string, text: string,
   return val;
 }
 
+function getQUnitBindings(cache: DiffWideIndex['qunitCache'], key: string, text: string | undefined, file: string): QUnitBindings {
+  if (!text || !JS_EXT.test(file)) return EMPTY_QUNIT_BINDINGS;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const val = buildQUnitBindings(extractQUnitImportNames(text, file));
+  cache.set(key, val);
+  return val;
+}
+
 function buildDiffWideIndex(input: DiffGuardInput): DiffWideIndex {
   const addedHelpers = new Set<string>();
   const addedTestNamesByDest = new Map<string, Set<string>>();
   const addedTestStats: DiffWideIndex['addedTestStats'] = new Map();
   const splitCache: DiffWideIndex['splitCache'] = new Map();
+  const qunitCache: DiffWideIndex['qunitCache'] = new Map();
   for (const t of input.touched) {
     if (t.status === 'D') continue;
     const file = normPath(t.path), afterText = input.afterFiles.get(file);
@@ -534,6 +621,7 @@ function buildDiffWideIndex(input: DiffGuardInput): DiffWideIndex {
     const after = getSplit(splitCache, 'after:' + file, afterText, file);
     if (HELPER_FILE_RE.test(file) || isTestFileForGuard(file)) for (const h of collectLocalAssertHelpers(after.code, file)) addedHelpers.add(h);
     if (!isTestFileForGuard(file)) continue;
+    const afterQunit = getQUnitBindings(qunitCache, 'after:' + file, afterText, file);
     const diff = input.diffs.get(file);
     const addedNums = diff ? [...diff.addedLines.keys()] : (t.status === 'A' ? after.raw.map((_, i) => i + 1) : []);
     const addedRaw: string[] = [], addedCode: string[] = [];
@@ -544,17 +632,17 @@ function buildDiffWideIndex(input: DiffGuardInput): DiffWideIndex {
       addedRaw.push(r); addedCode.push(c);
       assertions += countAssertionsOnLine(c, cm, r, file, localHelpers);
     }
-    for (const name of extractTestNames(addedRaw, addedCode, file)) {
+    for (const name of extractTestNames(addedRaw, addedCode, file, afterQunit)) {
       if (!addedTestNamesByDest.has(name)) addedTestNamesByDest.set(name, new Set());
       addedTestNamesByDest.get(name)!.add(file);
     }
-    addedTestStats.set(file, { tests: countTestCases(addedCode, file), assertions, ...testStem(file), status: t.status });
+    addedTestStats.set(file, { tests: countTestCases(addedCode, file, afterQunit), assertions, ...testStem(file), status: t.status });
   }
-  return { addedHelpers, addedTestNamesByDest, addedTestStats, splitCache };
+  return { addedHelpers, addedTestNamesByDest, addedTestStats, splitCache, qunitCache };
 }
 
-function isRelocated(sourceFile: string, base: { raw: string[]; code: string[]; comments: string[] }, idx: DiffWideIndex): boolean {
-  const baseNames = extractTestNames(base.raw, base.code, sourceFile), baseTests = countTestCases(base.code, sourceFile);
+function isRelocated(sourceFile: string, base: { raw: string[]; code: string[]; comments: string[] }, idx: DiffWideIndex, baseQunit?: QUnitBindings): boolean {
+  const baseNames = extractTestNames(base.raw, base.code, sourceFile, baseQunit), baseTests = countTestCases(base.code, sourceFile, baseQunit);
   let baseAssertions = 0;
   for (let i = 0; i < base.code.length; i++) baseAssertions += countAssertionsOnLine(base.code[i]!, base.comments[i]!, base.raw[i]!, sourceFile);
   const matchedDests = new Set<string>();
@@ -590,8 +678,9 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
   if ((t.status === 'D' && !newAllowed) || droppedViaRename) {
     const target = t.status === 'D' ? file : oldFile, baseText = input.baseFiles.get(target);
     const base = baseText !== undefined ? getSplit(idx.splitCache, 'base:' + target, baseText, target) : null;
-    if (base && countTestCases(base.code, target) === 0) return;
-    if (base && isRelocated(target, base, idx)) { explain.push(`diff-guard: ${target} tests relocated to sibling test file(s)`); return; }
+    const baseQunit = getQUnitBindings(idx.qunitCache, 'base:' + target, baseText, target);
+    if (base && countTestCases(base.code, target, baseQunit) === 0) return;
+    if (base && isRelocated(target, base, idx, baseQunit)) { explain.push(`diff-guard: ${target} tests relocated to sibling test file(s)`); return; }
     waiveOrFail('deleted-test-file', target, t.status === 'R' ? `test file renamed to ${newAllowed ? 'allowlisted' : 'non-test'} path ${file} without Diff-Guard-Reason` : 'test file deleted without rename, relocation or Diff-Guard-Reason');
     return;
   }
@@ -600,9 +689,11 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
   if (baseText === undefined || afterText === undefined) return;
   const base = getSplit(idx.splitCache, 'base:' + oldFile, baseText, oldFile);
   const after = getSplit(idx.splitCache, 'after:' + file, afterText, file);
-  const baseTests = countTestCases(base.code, oldFile), afterTests = countTestCases(after.code, file);
+  const baseQunit = getQUnitBindings(idx.qunitCache, 'base:' + oldFile, baseText, oldFile);
+  const afterQunit = getQUnitBindings(idx.qunitCache, 'after:' + file, afterText, file);
+  const baseTests = countTestCases(base.code, oldFile, baseQunit), afterTests = countTestCases(after.code, file, afterQunit);
   if (baseTests > 0 && afterTests === 0) {
-    if (isRelocated(oldFile, base, idx)) { explain.push(`diff-guard: ${file} emptied but tests relocated to sibling test file(s)`); return; }
+    if (isRelocated(oldFile, base, idx, baseQunit)) { explain.push(`diff-guard: ${file} emptied but tests relocated to sibling test file(s)`); return; }
     waiveOrFail('emptied-test-file', file, `test file shrunk from ${baseTests} to 0 test cases without Diff-Guard-Reason`);
     return;
   }
@@ -622,15 +713,15 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
   const reportedEmpty = new Set<number>();
   for (const [n, raw] of diff.addedLines) {
     addedAssertions += countAssertionsOnLine(after.code[n - 1] ?? '', after.comments[n - 1] ?? '', after.raw[n - 1] ?? raw, file, helpers);
-    if (isEmptyTestBodyAt(after.code, n - 1, file)) {
+    if (isEmptyTestBodyAt(after.code, n - 1, file, afterQunit)) {
       emptiedBody = true; reportedEmpty.add(n);
       findings.push({ category: 'test-hollowing', rule: 'empty-test-body', severity: 'fail', file, line: n, detail: 'emptied test body with no assertions' });
     }
   }
   let baseEmptyCount = 0;
-  for (let i = 0; i < base.code.length; i++) if (isEmptyTestBodyAt(base.code, i, oldFile)) baseEmptyCount++;
+  for (let i = 0; i < base.code.length; i++) if (isEmptyTestBodyAt(base.code, i, oldFile, baseQunit)) baseEmptyCount++;
   const afterEmptyLines: number[] = [];
-  for (let i = 0; i < after.code.length; i++) if (isEmptyTestBodyAt(after.code, i, file)) afterEmptyLines.push(i + 1);
+  for (let i = 0; i < after.code.length; i++) if (isEmptyTestBodyAt(after.code, i, file, afterQunit)) afterEmptyLines.push(i + 1);
   if (afterEmptyLines.length > baseEmptyCount) {
     for (const line of afterEmptyLines) {
       if (reportedEmpty.has(line)) continue;
@@ -639,7 +730,7 @@ function checkTestFileHollowing(t: TouchedFile, input: DiffGuardInput, idx: Diff
     }
   }
   if (addedAssertions > 0 || emptiedBody) return;
-  const removedNames = extractTestNames(removedRaw, removedCode, oldFile);
+  const removedNames = extractTestNames(removedRaw, removedCode, oldFile, baseQunit);
   if (removedNames.length > 0 && removedNames.every(name => [...(idx.addedTestNamesByDest.get(name) ?? [])].some(d => d !== file && (idx.addedTestStats.get(d)?.assertions ?? 0) > 0))) {
     explain.push(`diff-guard: ${file} removed ${removedAssertions} assertion(s) relocated to sibling test file`);
     return;
@@ -657,21 +748,20 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
   const enteredScope = t.status === 'R' && !!oldFile && (matchesAny(input.config.allow, oldFile) || FIXTURE_DIR.test(oldFile) || (isTest && !isTestFileForGuard(oldFile)));
   const addedEntries: Array<[number, string]> = (enteredScope && split) ? split.raw.map((r, i): [number, string] => [i + 1, r])
     : diff ? [...diff.addedLines.entries()] : (t.status === 'A' && split ? split.raw.map((r, i): [number, string] => [i + 1, r]) : []);
-  if (!addedEntries.length) return;
+  const qunit = isTest ? getQUnitBindings(idx.qunitCache, 'after:' + file, afterText, file) : undefined;
+  const reportedSkipLines = new Set<number>();
   for (const [n, diffRaw] of addedEntries) {
     const fallback = split ? null : splitCodeAndComments(diffRaw, file);
     const codeLine = split ? (split.code[n - 1] ?? '') : (fallback!.code[0] ?? '');
     const commentLine = split ? (split.comments[n - 1] ?? '') : (fallback!.comments[0] ?? '');
     const rawLine = split ? (split.raw[n - 1] ?? diffRaw) : diffRaw;
     if (isTest || isRust) {
-      let probe = codeLine;
-      if (split && JS_EXT.test(file)) {
-        const nextAdded = diff ? diff.addedLines.has(n + 1) : true;
-        if (/^\s*(?:\.(?:skip|only|todo|skipIf|if)\b|\()/.test(codeLine)) probe = `${split.code[n - 2] ?? ''} ${codeLine}`;
-        else if (!nextAdded && /(?:\b(?:it|test|describe|context|suite)|\.(?:skip|only|todo|skipIf|if))\s*$/.test(codeLine)) probe = `${codeLine} ${split.code[n] ?? ''}`;
+      const { probe, headLine } = (split && JS_EXT.test(file)) ? buildMultilineCallProbe(split.code, n - 1) : { probe: codeLine, headLine: n };
+      const skipHit = detectSkipOrOnly(probe, file, qunit);
+      if (skipHit && (isTest || skipHit.token === '#[ignore]') && !reportedSkipLines.has(headLine)) {
+        reportedSkipLines.add(headLine);
+        findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: headLine, detail: `added unconditional ${skipHit.token}` });
       }
-      const skipHit = detectSkipOrOnly(probe, file);
-      if (skipHit && (isTest || skipHit.token === '#[ignore]')) findings.push({ category: 'test-hollowing', rule: skipHit.rule, severity: 'fail', file, line: n, detail: `added unconditional ${skipHit.token}` });
     }
     if (isTest && isTautologyLine(codeLine, commentLine, rawLine, file)) findings.push({ category: 'test-hollowing', rule: 'tautology-assertion', severity: 'fail', file, line: n, detail: 'added trivial tautology assertion' });
     const lintHit = detectLintDisable(commentLine, codeLine, file);
@@ -681,6 +771,38 @@ function checkAddedCodeLines(t: TouchedFile, input: DiffGuardInput, idx: DiffWid
         waived.push({ category: 'lint-disable', rule: 'lint-disable', severity: 'fail', file, line: n, detail: `added ${lintHit}`, waived: { marker: 'diff-guard-ok', reason: w.reason } });
         explain.push(`diff-guard: ${file}:${n} ${lintHit} waived: ${w.reason}`);
       } else findings.push({ category: 'lint-disable', rule: 'lint-disable', severity: 'fail', file, line: n, detail: `added ${lintHit}${w ? ' (diff-guard-ok needs a reason >=10 chars)' : ''}` });
+    }
+  }
+  if (isTest && split && qunit && (qunit.skip || qunit.only) && t.status !== 'A' && !enteredScope) {
+    const baseKey = oldFile || file;
+    const baseText = input.baseFiles.get(baseKey);
+    if (baseText !== undefined || addedEntries.some(([, raw]) => raw.includes('qunit'))) {
+      const baseQunit = getQUnitBindings(idx.qunitCache, 'base:' + baseKey, baseText, baseKey);
+      const newlyBound = diffQUnitBindings(qunit, baseQunit);
+      if (newlyBound.skipAll || newlyBound.onlyAll) {
+        for (let i = 0; i < split.code.length; i++) {
+          if (!split.code[i]!.trim()) continue;
+          const { probe, headLine } = buildMultilineCallProbe(split.code, i);
+          if (reportedSkipLines.has(headLine)) continue;
+          let foundHit: { rule: 'test-skip' | 'test-only'; token: string } | null = null;
+          for (const [rule, re] of [['test-only', newlyBound.onlyAll], ['test-skip', newlyBound.skipAll]] as const) {
+            if (!re) continue;
+            for (const m of probe.matchAll(re)) {
+              const callSlice = probe.slice(m.index ?? 0);
+              const baseHit = detectSkipOrOnly(callSlice, file, baseQunit);
+              if (!(baseHit && baseHit.index === 0 && baseHit.rule === rule)) {
+                foundHit = { rule, token: m[0].trim() };
+                break;
+              }
+            }
+            if (foundHit) break;
+          }
+          if (foundHit) {
+            reportedSkipLines.add(headLine);
+            findings.push({ category: 'test-hollowing', rule: foundHit.rule, severity: 'fail', file, line: headLine, detail: `added unconditional ${foundHit.token}` });
+          }
+        }
+      }
     }
   }
 }
