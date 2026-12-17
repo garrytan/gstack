@@ -141,6 +141,11 @@ describe.skipIf(process.platform === 'win32')(
           HOME: sandboxHome,
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_COUNT: '2',
+          GIT_CONFIG_KEY_0: 'gc.auto',
+          GIT_CONFIG_VALUE_0: '0',
+          GIT_CONFIG_KEY_1: 'maintenance.auto',
+          GIT_CONFIG_VALUE_1: 'false',
         },
       });
       if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
@@ -154,6 +159,11 @@ describe.skipIf(process.platform === 'win32')(
       }
       env.HOME = sandboxHome;
       env.GSTACK_DIR = installRoot;
+      env.GIT_CONFIG_COUNT = '2';
+      env.GIT_CONFIG_KEY_0 = 'gc.auto';
+      env.GIT_CONFIG_VALUE_0 = '0';
+      env.GIT_CONFIG_KEY_1 = 'maintenance.auto';
+      env.GIT_CONFIG_VALUE_1 = 'false';
       env.BUN_INSTALL = bunCacheDir;
       env.BUN_INSTALL_CACHE_DIR = bunCacheDir;
       env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = '0';
@@ -654,42 +664,111 @@ describe.skipIf(process.platform === 'win32')(
       expect(fs.readFileSync(targetSkill, 'utf-8')).toBe(beforeText + '\n# edited while sort broken\n');
     }, 30_000);
 
-    test('failing find under --force keeps personal files; hardlinked files survive; post-preview chmod 000 refuses; volatile browse log flush succeeds', async () => {
-      // (1) Failing find must fail closed under --force and preserve personal files in global non-git root.
+    test('failing find under --force --keep-state keeps personal files in global non-git root and host skill dirs', () => {
       const globalNotes = path.join(installRoot, 'MY-PERSONAL-NOTES.md');
       writeFile(globalNotes, '# must survive when find fails\n');
-      const findShimDir = path.join(outerTmp, 'find-shim');
+      const cursorPersonal = path.join(sandboxHome, '.cursor', 'skills', 'gstack-review', 'personal-secret.md');
+      writeFile(cursorPersonal, '# personal file inside host skill dir\n');
+
+      const findShimDir = path.join(outerTmp, 'find-shim-keep-state');
       fs.mkdirSync(findShimDir, { recursive: true });
       const findShim = path.join(findShimDir, 'find');
       fs.writeFileSync(findShim, '#!/usr/bin/env bash\nexit 1\n');
       fs.chmodSync(findShim, 0o755);
-      const rFind = runUninstall(['--force'], {
+
+      const r = runUninstall(['--force', '--keep-state'], {
         env: { PATH: findShimDir + ':' + (process.env.PATH ?? ''), GSTACK_DIR: installRoot },
       });
-      expect(rFind.status, rFind.stderr).toBe(0);
+      expect(r.status, r.stderr).toBe(0);
       expect(fs.existsSync(globalNotes)).toBe(true);
       expect(fs.readFileSync(globalNotes, 'utf-8')).toBe('# must survive when find fails\n');
-      fs.rmSync(globalNotes, { force: true });
+      expect(fs.existsSync(cursorPersonal)).toBe(true);
+      expect(fs.readFileSync(cursorPersonal, 'utf-8')).toBe('# personal file inside host skill dir\n');
+    }, 30_000);
 
-      // (2) Hardlinked file inside a copy-mode Claude skill dir must never match via -ef self-comparison.
+    test('failing find under --force fails closed across nested git, worktree, and .gstack repo safety gates', () => {
+      const findShimDir = path.join(outerTmp, 'find-shim-gates');
+      fs.mkdirSync(findShimDir, { recursive: true });
+      const findShim = path.join(findShimDir, 'find');
+      fs.writeFileSync(findShim, '#!/usr/bin/env bash\nexit 1\n');
+      fs.chmodSync(findShim, 0o755);
+      const env = { PATH: findShimDir + ':' + (process.env.PATH ?? ''), GSTACK_DIR: installRoot };
+
+      // 1. Dirty git-clone under ~/.claude/skills/gstack and nested repo inside ~/.gstack must refuse (exit 2).
+      const dirtyNote = path.join(installRoot, 'dirty-uncommitted.txt');
+      writeFile(dirtyNote, 'uncommitted work\n');
+      git(['init', '-q'], installRoot);
+      const nestedRepo = path.join(sandboxHome, '.gstack', 'user-repo');
+      writeFile(path.join(nestedRepo, 'work.txt'), 'unpushed\n');
+      git(['init', '-q'], nestedRepo);
+      git(['config', 'user.email', 'test@example.com'], nestedRepo);
+      git(['config', 'user.name', 'Test'], nestedRepo);
+      git(['add', 'work.txt'], nestedRepo);
+      git(['commit', '-q', '-m', 'local'], nestedRepo);
+
+      // 2. Dirty locked worktree under .gstack-worktrees/ must refuse (exit 2) before touching worktrees.
+      const wtDir = path.join(projRepo, '.gstack-worktrees', 'lane-important');
+      fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+      git(['worktree', 'add', '-q', '-b', 'lane-important', wtDir], projRepo);
+      git(['worktree', 'lock', wtDir], projRepo);
+      writeFile(path.join(wtDir, 'draft.txt'), 'unsaved draft\n');
+
+      const rRefuse = runUninstall(['--force'], { env });
+      expect(rRefuse.status, rRefuse.stderr).toBe(2);
+      expect(rRefuse.stderr).toContain('find could not scan');
+      expect(fs.existsSync(dirtyNote)).toBe(true);
+      expect(fs.existsSync(path.join(nestedRepo, 'work.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(wtDir, 'draft.txt'))).toBe(true);
+
+      // 3. _check_deletion_targets nested-git scan must also refuse independently when no worktree exists.
+      git(['worktree', 'unlock', wtDir], projRepo);
+      git(['worktree', 'remove', '--force', wtDir], projRepo);
+      fs.rmSync(path.join(projRepo, '.gstack-worktrees'), { recursive: true, force: true });
+      const rDelTarget = runUninstall(['--force'], { env });
+      expect(rDelTarget.status, rDelTarget.stderr).toBe(2);
+      expect(rDelTarget.stderr).toContain('find could not scan it for nested git repositories');
+      expect(fs.existsSync(dirtyNote)).toBe(true);
+      expect(fs.existsSync(path.join(nestedRepo, 'work.txt'))).toBe(true);
+
+      // 4. _remove_project_dir must keep an untracked standalone projRepo/.gstack/.git repo when find fails.
+      git(['rm', '-q', '--cached', '-r', '.gstack'], projRepo);
+      git(['commit', '-q', '-m', 'untrack .gstack'], projRepo);
+      const projGstackRepo = path.join(projRepo, '.gstack');
+      writeFile(path.join(projGstackRepo, 'precious.txt'), 'standalone repo\n');
+      git(['init', '-q'], projGstackRepo);
+      git(['config', 'user.email', 'test@example.com'], projGstackRepo);
+      git(['config', 'user.name', 'Test'], projGstackRepo);
+      git(['add', 'precious.txt'], projGstackRepo);
+      git(['commit', '-q', '-m', 'standalone'], projGstackRepo);
+      // Remove installRoot and ~/.gstack so only proj_state reaches _remove_project_dir.
+      fs.rmSync(installRoot, { recursive: true, force: true });
+      fs.rmSync(path.join(sandboxHome, '.gstack'), { recursive: true, force: true });
+      const rProjRm = runUninstall(['--force'], { env });
+      expect(rProjRm.status, rProjRm.stderr).toBe(0);
+      expect(rProjRm.stderr).toContain('find could not scan it for nested git repositories');
+      expect(fs.existsSync(path.join(projGstackRepo, 'precious.txt'))).toBe(true);
+    }, 30_000);
+
+    test('copy-mode Claude skill hardlink to installRoot survives via -ef guard without sibling personal files', () => {
       const copySkill = path.join(sandboxHome, '.claude', 'skills', 'qa');
+      fs.rmSync(copySkill, { recursive: true, force: true });
       const srcQa = path.join(installRoot, 'qa');
       const sharedNote = path.join(srcQa, 'shared-personal.md');
       writeFile(sharedNote, '# hardlinked personal note\n');
+      // Regular generated SKILL.md (not symlink) + hardlinked non-banner file -> exercises copy-mode -ef guard.
       writeFile(path.join(copySkill, 'SKILL.md'), genSkillMd('qa'));
       const linkedNote = path.join(copySkill, 'shared-personal.md');
-      if (fs.existsSync(linkedNote)) fs.rmSync(linkedNote, { force: true });
       fs.linkSync(sharedNote, linkedNote);
+      expect(fs.lstatSync(path.join(copySkill, 'SKILL.md')).isSymbolicLink()).toBe(false);
+
       const rLink = runUninstall(['--force']);
       expect(rLink.status, rLink.stderr).toBe(0);
       expect(fs.existsSync(linkedNote)).toBe(true);
       expect(fs.readFileSync(linkedNote, 'utf-8')).toBe('# hardlinked personal note\n');
-      fs.rmSync(sharedNote, { force: true });
-      fs.rmSync(linkedNote, { force: true });
+    }, 30_000);
 
-      // (3) Post-preview chmod 000 on a file inside ~/.gstack must fail closed (exit 2) in _reverify_plan_snapshots.
+    test('post-preview chmod 000 inside ~/.gstack fails closed with exit 2 and deletes nothing', async () => {
       const freshCursor = path.join(sandboxHome, '.cursor', 'skills', 'gstack-review', 'SKILL.md');
-      writeFile(freshCursor, genSkillMd('gstack-review'));
       const stateConfig = path.join(sandboxHome, '.gstack', 'config.json');
       writeFile(stateConfig, '{"telemetry":"off"}\n');
       const childChmod = spawn('bash', [UNINSTALL], {
@@ -714,8 +793,10 @@ describe.skipIf(process.platform === 'win32')(
       expect(stChmod, 'stderr=' + errChmod).toBe(2);
       expect(errChmod).toContain('could not verify target contents after the preview');
       expect(fs.existsSync(freshCursor)).toBe(true);
+    }, 30_000);
 
-      // (4) Volatile browse daemon log flush inside .gstack/ during interactive prompt must not cause false refusal.
+    test('volatile browse daemon log flush inside .gstack/ during interactive prompt succeeds', async () => {
+      const freshCursor = path.join(sandboxHome, '.cursor', 'skills', 'gstack-review', 'SKILL.md');
       const browseLog = path.join(projRepo, '.gstack', 'browse-console.log');
       writeFile(browseLog, 'boot\n');
       const childBrowse = spawn('bash', [UNINSTALL], {
@@ -738,6 +819,6 @@ describe.skipIf(process.platform === 'win32')(
       const stBrowse = await new Promise<number | null>(resolve => childBrowse.on('close', resolve));
       expect(stBrowse, 'stderr=' + errBrowse).toBe(0);
       expect(fs.existsSync(freshCursor)).toBe(false);
-    }, 45_000);
+    }, 30_000);
   },
 );

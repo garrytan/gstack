@@ -142,17 +142,94 @@ export function isFenceClose(line: string, openFence: string): boolean {
   return !!close && close[0] === openFence[0] && close.length >= openFence.length;
 }
 
-/** A fragment body cut at its `### ` subsection headings, never inside a fenced block: each part's heading ('' before the first) and its lines as written. */
+/** Return a copy of `line` with inline code spans blanked out so HTML tag scanning ignores code. */
+function stripInlineCodeSpans(line: string): string {
+  let out = '';
+  let openTicks = 0;
+  for (let i = 0; i < line.length; ) {
+    const step = stepCodeSpan(line, i, openTicks);
+    if (step) {
+      openTicks = step.openTicks;
+      out += ' '.repeat(step.next - i);
+      i = step.next;
+      continue;
+    }
+    out += openTicks === 0 ? line[i]! : ' ';
+    i++;
+  }
+  return out;
+}
+
+interface BlockState {
+  fence: string | null;
+  inHtmlComment: boolean;
+  detailsDepth: number;
+}
+
+/**
+ * Advance fenced-code, multiline HTML comment, and `<details>` block state for one line.
+ * Returns true when the line belongs to an excluded block (already inside one or opening one).
+ */
+function advanceBlockState(line: string, state: BlockState): boolean {
+  if (state.fence !== null) {
+    if (isFenceClose(line, state.fence)) state.fence = null;
+    return true;
+  }
+  if (state.inHtmlComment) {
+    const end = line.indexOf('-->');
+    if (end !== -1) {
+      state.inHtmlComment = false;
+      if (state.detailsDepth > 0) {
+        const tail = stripInlineCodeSpans(line.slice(end + 3)).replace(/<!--[\s\S]*?-->/g, '');
+        const commentStart = tail.indexOf('<!--');
+        if (commentStart !== -1) state.inHtmlComment = true;
+        const active = commentStart === -1 ? tail : tail.slice(0, commentStart);
+        state.detailsDepth += active.match(/<details(?:[ \t>]|$)/gi)?.length ?? 0;
+        state.detailsDepth = Math.max(0, state.detailsDepth - (active.match(/<\/details\s*>/gi)?.length ?? 0));
+      }
+    }
+    return true;
+  }
+  const openFence = matchFenceOpen(line);
+  if (openFence) {
+    state.fence = openFence;
+    return true;
+  }
+  if (state.detailsDepth > 0) {
+    const stripped = stripInlineCodeSpans(line).replace(/<!--[\s\S]*?-->/g, '');
+    const commentStart = stripped.indexOf('<!--');
+    if (commentStart !== -1) state.inHtmlComment = true;
+    const active = commentStart === -1 ? stripped : stripped.slice(0, commentStart);
+    state.detailsDepth += active.match(/<details(?:[ \t>]|$)/gi)?.length ?? 0;
+    state.detailsDepth = Math.max(0, state.detailsDepth - (active.match(/<\/details\s*>/gi)?.length ?? 0));
+    return true;
+  }
+  if (/^[ \t]{0,3}<!--/.test(line)) {
+    if (!line.includes('-->')) state.inHtmlComment = true;
+    return true;
+  }
+  if (/^[ \t]{0,3}<details(?:[ \t>]|$)/i.test(line)) {
+    const stripped = stripInlineCodeSpans(line).replace(/<!--[\s\S]*?-->/g, '');
+    const commentStart = stripped.indexOf('<!--');
+    if (commentStart !== -1) state.inHtmlComment = true;
+    const active = commentStart === -1 ? stripped : stripped.slice(0, commentStart);
+    const opened = active.match(/<details(?:[ \t>]|$)/gi)?.length ?? 1;
+    const closed = active.match(/<\/details\s*>/gi)?.length ?? 0;
+    state.detailsDepth = Math.max(0, opened - closed);
+    return true;
+  }
+  return false;
+}
+
+/** A fragment body cut at its `### ` subsection headings, never inside fenced code, multiline HTML comments, or `<details>` blocks. */
 function subsections(lines: readonly string[]): Array<{ name: string; run: string[] }> {
   const parts: Array<{ name: string; run: string[] }> = [{ name: '', run: [] }];
-  let fence: string | null = null;
+  const block: BlockState = { fence: null, inHtmlComment: false, detailsDepth: 0 };
   for (const line of lines) {
-    if (fence === null) {
-      const open = matchFenceOpen(line);
-      if (open) { fence = open; parts[parts.length - 1]!.run.push(line); continue; }
-      if (/^###\s+\S/.test(line)) { parts.push({ name: line.trim(), run: [] }); continue; }
-    } else if (isFenceClose(line, fence)) {
-      fence = null;
+    const excluded = advanceBlockState(line, block);
+    if (!excluded && /^###\s+\S/.test(line)) {
+      parts.push({ name: line.trim(), run: [] });
+      continue;
     }
     parts[parts.length - 1]!.run.push(line);
   }
@@ -218,43 +295,15 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
   let heading = '';
   let open: Extract<Token, { kind: 'bullet' | 'prose' }> | null = null;
   let blank = false;
-  let fence: string | null = null;
-  let inHtmlComment = false;
-  let detailsDepth = 0;
+  const block: BlockState = { fence: null, inHtmlComment: false, detailsDepth: 0 };
   for (const raw of lines) {
     const l = raw.trimEnd();
-    if (fence !== null) {
-      if (isFenceClose(l, fence)) fence = null;
-      continue;
-    }
-    if (inHtmlComment) {
-      if (l.includes('-->')) inHtmlComment = false;
-      continue;
-    }
-    if (detailsDepth > 0) {
-      detailsDepth += (l.match(/<details(?:[ \t>]|$)/gi)?.length ?? 0);
-      detailsDepth = Math.max(0, detailsDepth - (l.match(/<\/details\s*>/gi)?.length ?? 0));
-      continue;
-    }
-    const openFence = matchFenceOpen(l);
-    if (openFence) {
-      fence = openFence;
-      open = null;
-      tokens.push({ kind: 'block', heading });
-      continue;
-    }
-    if (/^[ \t]{0,3}<!--/.test(l)) {
-      if (!l.includes('-->')) inHtmlComment = true;
-      open = null;
-      tokens.push({ kind: 'block', heading });
-      continue;
-    }
-    if (/^[ \t]{0,3}<details(?:[ \t>]|$)/i.test(l)) {
-      const opened = l.match(/<details(?:[ \t>]|$)/gi)?.length ?? 1;
-      const closed = l.match(/<\/details\s*>/gi)?.length ?? 0;
-      detailsDepth = Math.max(0, opened - closed);
-      open = null;
-      tokens.push({ kind: 'block', heading });
+    const wasInBlock = block.fence !== null || block.inHtmlComment || block.detailsDepth > 0;
+    if (advanceBlockState(l, block)) {
+      if (!wasInBlock) {
+        open = null;
+        tokens.push({ kind: 'block', heading });
+      }
       continue;
     }
     const headingMatch = /^\s*(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*$/.exec(l);
@@ -308,8 +357,11 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
     }
     if (t.kind === 'bullet' && endsColon && next && next.heading === t.heading && next.kind === 'block') {
       const trimmed = t.text.trim();
-      if (!/^\*\*[^*]+:\*\*$/.test(trimmed)) {
-        out.push({ text: trimmed.replace(/:+$/, '').trim(), heading: t.heading });
+      const bold = leadingBoldSpan(trimmed);
+      const isBareBoldLabel = bold !== null && trimmed === `**${bold}**` && /:$/.test(bold.trim());
+      if (!isBareBoldLabel) {
+        const normalized = trimmed.replace(/:+$/, '').replace(/:+(\*\*)$/, '$1').replace(/:+$/, '').trim();
+        out.push({ text: normalized, heading: t.heading });
         continue;
       }
     }
@@ -413,9 +465,13 @@ function hasUnclosedCodeSpan(text: string): boolean {
   return openTicks !== 0;
 }
 
-/** Strip internal issue-tracker parentheticals while keeping CVE- and GHSA- advisories. */
+/** Strip internal issue-tracker parentheticals (plain or italic-wrapped) while keeping CVE- and GHSA- advisories. */
 export function stripInternalIssueCodes(text: string): string {
-  return text.replace(/\s*\((?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+(?:(?:,\s*|\s+and\s+)(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+)*\)/g, '');
+  const code = '(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\\d+';
+  const group = `\\(${code}(?:(?:,\\s*|\\s+and\\s+)${code})*\\)`;
+  return text
+    .replace(new RegExp(`\\s*\\*${group}\\*`, 'g'), '')
+    .replace(new RegExp(`\\s*${group}`, 'g'), '');
 }
 
 /** First sentence of prose, ignoring sentence punctuation inside inline code spans and open bold spans. */
@@ -461,7 +517,7 @@ export function releaseNoteLead(text: string): string {
   if (!collapsed) return '';
   const bold = leadingBoldSpan(collapsed);
   const lead = bold && /[.!?]["')`]*$/.test(bold.trim()) ? bold : firstReleaseSentence(collapsed);
-  return stripOuterBold(stripInternalIssueCodes(lead))
+  return stripInternalIssueCodes(stripOuterBold(lead))
     .replace(/\s+/g, ' ')
     .replace(/\s+([.,;:!?])/g, '$1')
     .trim()

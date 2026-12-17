@@ -1996,6 +1996,7 @@ describe('release-cut: notes', () => {
       ['colon-ending stub', '- **Scoped CI path filters:**'],
       ['punctuation-only bullet', '- :'],
       ['unclosed backtick', '- Fix `unclosed code span in helper.'],
+      ['bolded internal-code-only bullet', '- (**TRACK-1234**)'],
     ] as const) {
       const bad = releaseNotes({
         ...base,
@@ -2004,6 +2005,87 @@ describe('release-cut: notes', () => {
       });
       expect(bad.ok, label).toBe(false);
       if (!bad.ok) expect(bad.why, label).toContain('malformed release note bullet');
+    }
+
+    // Zero-entry folded fragment refuses in releaseNotes instead of silently misaligning e.changes.
+    const zeroFolded = releaseNotes({
+      ...base,
+      version: '2.3.0.0',
+      entries: changelogEntries('## [2.3.0.0] - 2026-12-16\n\n- Valid feature A.\n\n## [2.2.0.0] - 2026-12-15\n\n- Old.\n'),
+      sources: {
+        versions: {
+          '2.3.0.0': {
+            pr: null,
+            files: [],
+            fragments: [
+              { pr: 1, files: [], changes: [{ text: 'Valid feature A.', heading: '' }], file: 'changelog.d/a.md' },
+              { pr: 2, files: [], changes: [], file: 'changelog.d/b-empty.md' },
+            ],
+          },
+        },
+      },
+    });
+    expect(zeroFolded.ok).toBe(false);
+    if (!zeroFolded.ok) {
+      expect(zeroFolded.why).toContain('changelog.d/b-empty.md');
+      expect(zeroFolded.why).toContain('no release note entries');
+    }
+
+    // End-to-end changeSources + releaseNotes: an unparseable folded fragment (FragmentError) or a failed
+    // git show on a folded fragment must fail closed instead of dropping it and duplicating another fragment's bullet.
+    const f = fixture();
+    const prevSha = f.shas['1.0.3']!;
+    fs.mkdirSync(path.join(f.seed, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(f.seed, 'changelog.d/a-broken.md'), '---\nbump: patch\n---\n');
+    fs.writeFileSync(path.join(f.seed, 'changelog.d/b-good.md'), '---\nbump: patch\n---\n- Added feature B.\n');
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'add fragments (#5201)');
+    git(f.seed, 'rm', '-q', 'changelog.d/a-broken.md', 'changelog.d/b-good.md');
+    const prevLog = fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8');
+    fs.writeFileSync(
+      path.join(f.seed, 'CHANGELOG.md'),
+      prevLog.replace('## [1.0.3]', '## [1.0.4] - 2026-12-16\n\n- Added feature A.\n- Added feature B.\n\n## [1.0.3]'),
+    );
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'v1.0.4 release');
+    git(f.seed, 'push', '-q', 'origin', 'main');
+    f.refresh();
+
+    const brokenSources = changeSources(f.git, prevSha, 'origin/main');
+    const brokenNotes = releaseNotes({
+      repo: 'o/r',
+      version: '1.0.4',
+      date: '2026-12-16',
+      prevVersion: '1.0.3',
+      prevTag: 'v1.0.3',
+      entries: changelogEntries(fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8')),
+      hotfix: false,
+      sources: brokenSources,
+    });
+    expect(brokenNotes.ok).toBe(false);
+    if (!brokenNotes.ok) expect(brokenNotes.why).toContain('changelog.d/a-broken.md');
+
+    const failShowGit: Git = (args) => {
+      if (args[0] === 'show' && (args[1] ?? '').endsWith(':changelog.d/b-good.md')) {
+        return { ok: false, out: 'fatal: bad object' };
+      }
+      return f.git(args);
+    };
+    const showFailSources = changeSources(failShowGit, prevSha, 'origin/main');
+    const showFailNotes = releaseNotes({
+      repo: 'o/r',
+      version: '1.0.4',
+      date: '2026-12-16',
+      prevVersion: '1.0.3',
+      prevTag: 'v1.0.3',
+      entries: changelogEntries(fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8')),
+      hotfix: false,
+      sources: showFailSources,
+    });
+    expect(showFailNotes.ok).toBe(false);
+    if (!showFailNotes.ok) {
+      expect(showFailNotes.why).toContain('changelog.d/b-good.md');
+      expect(showFailNotes.why).toContain('git show');
     }
   });
 });

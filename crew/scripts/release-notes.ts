@@ -26,8 +26,8 @@ export const NOTES_CAP = 60_000;
 
 export interface Change { text: string; heading: string }
 export interface ChangelogEntry { version: string; date: string; changes: Change[] }
-/** A folded fragment: the pull request whose commit added its file (null when that commit names none), the files that commit touched, and its changes. */
-export interface FragmentSource { pr: number | null; files: string[]; changes: Change[] }
+/** A folded fragment: the pull request whose commit added its file (null when that commit names none), the files that commit touched, its changes, and any read/parse error. */
+export interface FragmentSource { pr: number | null; files: string[]; changes: Change[]; file?: string; error?: string }
 /** The commit that added a version's heading: its pull request (null for a release commit), its files, and the fragments it folded in path order. */
 export interface VersionSource { pr: number | null; files: string[]; fragments: FragmentSource[] }
 export interface NotesSources { versions: Record<string, VersionSource> }
@@ -150,14 +150,21 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
     const folded = status.filter(([kind, file]) => kind === 'D' && /^changelog\.d\/[^/]+\.md$/.test(file!) && file !== 'changelog.d/README.md').map(([, file]) => file!).sort();
     commits.set(sha!, { pr: prOf(subject), stamp: STAMP_SUBJECT.test(subject), files: status.map(s => s.at(-1)!), folded });
   }
-  const fragment = (fold: string, file: string): FragmentSource | null => {
+  const fragment = (fold: string, file: string): FragmentSource => {
     const added = git(['log', '-1', '--no-patch', '--first-parent', '--diff-merges=first-parent', '--diff-filter=A', '--format=%H%x09%s', fold + '^', '--', file]);
     const [sha, subject = ''] = added.ok ? added.out.split('\t') : [];
+    const pr = sha ? prOf(subject) : null;
+    const filesRes = sha ? git(['show', '--diff-merges=first-parent', '--no-renames', '--format=', '--name-only', sha]) : null;
+    const files = filesRes?.ok ? filesRes.out.split('\n').filter(Boolean) : [];
     const shown = git(['show', fold + '^:' + file]);
-    const parsed = shown.ok ? parseFragment(file, shown.out) : null;
-    if (!parsed || !('body' in parsed)) return null;
-    const files = sha ? git(['show', '--diff-merges=first-parent', '--no-renames', '--format=', '--name-only', sha]) : null;
-    return { pr: sha ? prOf(subject) : null, files: files?.ok ? files.out.split('\n').filter(Boolean) : [], changes: changesIn(parsed.body.split('\n')) };
+    if (!shown.ok) {
+      return { pr, files, changes: [], file, error: 'git show ' + fold + '^:' + file + ' failed' };
+    }
+    const parsed = parseFragment(file, shown.out);
+    if (!('body' in parsed)) {
+      return { pr, files, changes: [], file, error: parsed.message };
+    }
+    return { pr, files, changes: changesIn(parsed.body.split('\n')), file };
   };
   const headings = git(['log', '--format=%x00%H', '-p', '--unified=0', ...range, '--', 'CHANGELOG.md']);
   if (headings.ok) for (const block of headings.out.split('\0').filter(b => b.trim())) {
@@ -165,7 +172,7 @@ export function changeSources(git: Git, from: string | null, to: string): NotesS
     const c = commits.get(sha);
     if (!c) continue;
     for (const m of block.matchAll(/^\+## \[(\d+(?:\.\d+)+)\]/gm)) {
-      out.versions[m[1]!] = { pr: c.stamp ? null : c.pr, files: c.files, fragments: c.folded.map(file => fragment(sha, file)).filter((f): f is FragmentSource => f !== null) };
+      out.versions[m[1]!] = { pr: c.stamp ? null : c.pr, files: c.files, fragments: c.folded.map(file => fragment(sha, file)) };
     }
   }
   return out;
@@ -196,11 +203,17 @@ export function releaseNotes(n: NotesInput): Notes {
   for (const e of span) {
     const version = n.sources?.versions[e.version];
     const folded = version?.fragments ?? [];
+    let fragmentFailed = false;
     for (const f of folded) {
-      if (!f.changes.length) {
-        malformed.push('v' + e.version + ': folded changelog fragment produced no release note entries');
+      if (f.error) {
+        malformed.push('v' + e.version + ': ' + (f.file ? f.file + ': ' : '') + f.error);
+        fragmentFailed = true;
+      } else if (!f.changes.length) {
+        malformed.push('v' + e.version + ': ' + (f.file ? f.file + ': ' : '') + 'folded changelog fragment produced no release note entries');
+        fragmentFailed = true;
       }
     }
+    if (fragmentFailed) continue;
     const own = e.changes.slice(folded.reduce((count, f) => count + f.changes.length, 0));
     const items: Array<{ change: Change; from?: { pr: number | null; files: string[] } }> = [...folded.flatMap(f => f.changes.map(change => ({ change, from: f }))), ...own.map(change => ({ change, from: version }))];
     let lines = 0;

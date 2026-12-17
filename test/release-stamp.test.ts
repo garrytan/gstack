@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyRelease, openRelease, releaseNoteLines } from '../lib/release-stamp';
-import { releaseNoteLead, validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
+import { extractChangelogEntries, foldIntoUnreleased, parseFragment, releaseNoteLead, validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
 import { checkBodyShape, visibleOpening } from '../lib/pr-body-shape';
 import { DEFAULT_TERMS } from '../lib/plain-title';
 import { sectionText } from '../lib/squash-message';
@@ -379,6 +379,14 @@ describe('gstack-release-stamp open', () => {
         '-->',
         '<details>',
         '<summary>Raw logs</summary>',
+        '```html',
+        '<details>',
+        '```',
+        'Mentions `<details>` inline.',
+        '<!--',
+        '### Heading inside comment',
+        '-->',
+        '### Technical details inside details',
         'hidden detail line',
         '</details>',
         '- Renamed package scripts before removal:',
@@ -386,6 +394,15 @@ describe('gstack-release-stamp open', () => {
         '| Old | New |',
         '|---|---|',
         '| a | b |',
+        '',
+        '- Added support for **these options:**',
+        '',
+        '```sh',
+        'foo --bar',
+        '```',
+        '',
+        '- Fixed crash (**TRACK-1234**).',
+        '- Fixed leak *(TRACK-5678)*.',
         '',
       ].join('\n'),
     });
@@ -411,6 +428,9 @@ describe('gstack-release-stamp open', () => {
       '- Fixed bare heading handling.',
       '- Fix when <repo>/.gstack exists and <https://example.com> links work.',
       '- Renamed package scripts before removal',
+      '- Added support for these options',
+      '- Fixed crash.',
+      '- Fixed leak.',
     ]);
   }, 15_000);
 
@@ -423,6 +443,8 @@ describe('gstack-release-stamp open', () => {
       ['internal-code-stripped colon stub', '- **Fix crash:** (TRACK-123)\n'],
       ['mixed-char bullet not HR', '- **\n'],
       ['unclosed bold in bullet', '- **Unclosed bold title\n'],
+      ['bolded internal-code-only bullet', '- (**TRACK-1234**)\n'],
+      ['bare bold label with code-span asterisk', '- **Run `foo * bar`:**\n\n```sh\necho 1\n```\n'],
     ] as const) {
       const badRepo = landed({ 'bad.md': body });
       badRepo.git('config', 'diff.noprefix', 'true');
@@ -464,5 +486,29 @@ describe('gstack-release-stamp open', () => {
     const mixedLive = openRelease({ repoRoot: mixedRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
     expect(mixedLive.ok).toBe(false);
     if (!mixedLive.ok) expect(mixedLive.code).toBe('RELEASE_STAMP_INVALID');
+
+    // Folding a fragment with a '### ' heading inside <details> alongside another fragment keeps both entries intact.
+    const fragA = parseFragment('changelog.d/a-details.md', [
+      '- First real fix.',
+      '<details>',
+      '### Technical details',
+      'internal note',
+      '</details>',
+      '',
+    ].join('\n'));
+    const fragB = parseFragment('changelog.d/b-second.md', '- Second real fix.\n');
+    expect('body' in fragA && 'body' in fragB).toBe(true);
+    if ('body' in fragA && 'body' in fragB) {
+      const folded = foldIntoUnreleased('# Changelog\n\n## [1.0.0] - 2026-01-01\n\n- Old.\n', [fragA, fragB]);
+      const detailsEnd = folded.indexOf('</details>');
+      const secondAt = folded.indexOf('- Second real fix.');
+      expect(detailsEnd).toBeGreaterThan(-1);
+      expect(secondAt).toBeGreaterThan(detailsEnd);
+      const unreleased = folded.slice(folded.indexOf('## [Unreleased]'), folded.indexOf('## [1.0.0]'));
+      expect(extractChangelogEntries(unreleased.split('\n')).map(e => e.text)).toEqual([
+        'First real fix.',
+        'Second real fix.',
+      ]);
+    }
   }, 60_000);
 });

@@ -284,6 +284,10 @@ _worktree_refusals() {
     echo "gstack-uninstall: refusing to delete $_GIT_ROOT/.gstack-worktrees/: git cannot list this repository's worktrees"
     return 0
   fi
+  if [ -d "$_GIT_ROOT/.gstack-worktrees" ] && { ! command -v find >/dev/null 2>&1 || ! find "$_GIT_ROOT/.gstack-worktrees" -name .git -prune -print >/dev/null 2>&1; }; then
+    echo "gstack-uninstall: refusing to delete $_GIT_ROOT/.gstack-worktrees/: find could not scan worktrees"
+    return 0
+  fi
   _read_registered_worktrees
   _CHECKOUTS_ON_DISK=()
   while IFS= read -r -d '' _wt; do
@@ -632,6 +636,8 @@ _claude_entry_action() {
 _host_skill_dir_is_gstack_only() {
   local _dir="$1" _e _rel
   [ -d "$_dir" ] && [ ! -L "$_dir" ] && [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  command -v find >/dev/null 2>&1 || return 1
+  find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
   if [ -L "$_dir/SKILL.md" ]; then
     _symlink_points_to_gstack "$_dir/SKILL.md" 1 || return 1
   elif [ -f "$_dir/SKILL.md" ]; then
@@ -1057,10 +1063,18 @@ _check_project_keep() {
       exit 2
     fi
   fi
-  if [ -d "$_GIT_ROOT/.gstack" ] && [ ! -L "$_GIT_ROOT/.gstack" ] && [ -n "$(find "$_GIT_ROOT/.gstack" -name .git -print -quit 2>/dev/null)" ] && _git_root_in_install; then
-    echo "gstack-uninstall: refusing to uninstall: $_GIT_ROOT/.gstack/ holds its own git repository, and it sits inside the gstack install being removed" >&2
-    echo "fix: move $_GIT_ROOT/.gstack/ out of the install (or push its commits), then re-run gstack-uninstall" >&2
-    exit 2
+  if [ -d "$_GIT_ROOT/.gstack" ] && [ ! -L "$_GIT_ROOT/.gstack" ] && _git_root_in_install; then
+    local _gstack_git_hit=""
+    if ! command -v find >/dev/null 2>&1 || ! _gstack_git_hit="$(find "$_GIT_ROOT/.gstack" -name .git -prune -print 2>/dev/null)"; then
+      echo "gstack-uninstall: refusing to uninstall: find could not scan $_GIT_ROOT/.gstack/ for nested git repositories" >&2
+      echo "fix: move $_GIT_ROOT/.gstack/ out of the install (or fix permissions / restore find), then re-run gstack-uninstall" >&2
+      exit 2
+    fi
+    if [ -n "$_gstack_git_hit" ]; then
+      echo "gstack-uninstall: refusing to uninstall: $_GIT_ROOT/.gstack/ holds its own git repository, and it sits inside the gstack install being removed" >&2
+      echo "fix: move $_GIT_ROOT/.gstack/ out of the install (or push its commits), then re-run gstack-uninstall" >&2
+      exit 2
+    fi
   fi
 }
 
@@ -1462,15 +1476,20 @@ _check_deletion_targets() {
     esac
     # 1c. Nested git repositories inside non-project deletion targets.
     if [ -d "$_target" ] && [ ! -L "$_target" ]; then
-      while IFS= read -r -d '' _dotgit; do
-        _repo="${_dotgit%/.git}"
-        [ -n "$_lanes" ] && _is_at_or_above "$_lanes" "$(_real "$_repo")" && continue
-        _risk="$(_repo_risk "$_repo" "$_target")"
-        if [ -n "$_risk" ]; then
-          _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: $_repo $_risk"$'\n'
-          _has_other_refusal=1
-        fi
-      done < <(find "$_target" -name .git -prune -print0 2>/dev/null)
+      if ! command -v find >/dev/null 2>&1 || ! find "$_target" -name .git -prune -print >/dev/null 2>&1; then
+        _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: find could not scan it for nested git repositories"$'\n'
+        _has_other_refusal=1
+      else
+        while IFS= read -r -d '' _dotgit; do
+          _repo="${_dotgit%/.git}"
+          [ -n "$_lanes" ] && _is_at_or_above "$_lanes" "$(_real "$_repo")" && continue
+          _risk="$(_repo_risk "$_repo" "$_target")"
+          if [ -n "$_risk" ]; then
+            _refusals="$_refusals""gstack-uninstall: refusing to delete $_target: $_repo $_risk"$'\n'
+            _has_other_refusal=1
+          fi
+        done < <(find "$_target" -name .git -prune -print0 2>/dev/null)
+      fi
     fi
     # 2. Enclosing git repository strictly above $_target: refuse if tracked,
     # staged, or modified in the enclosing repo.
@@ -1726,7 +1745,12 @@ _remove_project_dir() {
     return 0
   fi
   if [ -z "$_tracked" ]; then
-    if [ -n "$(find "$_dir" -name .git -print -quit 2>/dev/null)" ]; then
+    local _nested_git=""
+    if ! command -v find >/dev/null 2>&1 || ! _nested_git="$(find "$_dir" -name .git -prune -print 2>/dev/null)"; then
+      echo "kept $_dir/: find could not scan it for nested git repositories" >&2
+      return 0
+    fi
+    if [ -n "$_nested_git" ]; then
       echo "kept $_dir/: it holds its own git repository, whose commits may exist nowhere else; check it, then remove it by hand" >&2
       return 0
     fi
