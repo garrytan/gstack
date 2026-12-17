@@ -649,6 +649,38 @@ export function settleReviewFinish(marker: string, token: string, env: NodeJS.Pr
   });
 }
 
+/**
+ * gstack-review-log --abort-start TOKEN: revert a zero-reader aborted start on
+ * an active capped run so the reservation slot can be reused or released without
+ * double-charging reserved tokens.
+ */
+export function abortReviewStart(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const active = activeLedger(marker);
+  const norm = token.trim().toLowerCase();
+  if (!active || !norm) return undefined;
+  const hasToken = (r: Reservation) =>
+    r.state === 'consumed'
+    && ((r.token?.trim().toLowerCase() === norm) || Boolean(r.starts?.some(s => s.token.trim().toLowerCase() === norm)));
+  if (!active.reservations.some(hasToken)) return undefined;
+  return mutateLedger(active.file, env, l => {
+    const r = l.reservations.find(hasToken);
+    if (!r) return undefined;
+    const starts = (r.starts ?? (r.token ? [{ token: r.token, at: r.started_at ?? '' }] : []))
+      .filter(s => s.token.trim().toLowerCase() !== norm);
+    if (starts.length === 0) {
+      r.state = 'open';
+      delete r.starts;
+      delete r.token;
+      delete r.started_at;
+    } else {
+      r.starts = starts;
+      r.token = starts[0]!.token;
+      r.started_at = starts[0]!.at;
+    }
+    return r.id;
+  });
+}
+
 /** Every review-log start a reservation of this run or of a handoff child below it admitted. */
 function treeStarts(l: Ledger, seen = new Set<string>()): Array<{ token: string; at: string }> {
   if (seen.has(l.file)) return [];

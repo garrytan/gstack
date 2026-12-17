@@ -12,6 +12,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
@@ -178,10 +179,21 @@ function resolveBranchName(cwd: string, explicitBranch?: string): string {
 function reviewWtree(cwd: string, env: Env, headTree: string): string {
   const clean = spawnSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd, encoding: 'utf8', timeout: 10_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   if (clean.status === 0 && !(clean.stdout ?? '').trim()) return headTree;
-  const r = runScriptSync(path.join(BIN_DIR, 'gstack-wtree'), ['--review'], { cwd, encoding: 'utf8', timeout: 30_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
-  const out = (r.stdout ?? '').trim().toLowerCase();
-  if (r.status === 0 && SHA40.test(out)) return out;
-  return spawnSync('git', ['diff', '--quiet', 'HEAD', '--'], { cwd, timeout: 10_000 }).status !== 0 ? 'dirty' : headTree;
+  let tmpObjDir: string;
+  try {
+    tmpObjDir = fs.mkdtempSync(path.join(env.TMPDIR || os.tmpdir(), 'gstack-wtree-objects-'));
+    fs.chmodSync(tmpObjDir, 0o700);
+  } catch {
+    return 'dirty';
+  }
+  try {
+    const wtreeEnv: Env = { ...env, GIT_OPTIONAL_LOCKS: '0', GSTACK_WTREE_OBJECT_DIR: tmpObjDir };
+    const r = runScriptSync(path.join(BIN_DIR, 'gstack-wtree'), ['--review'], { cwd, encoding: 'utf8', timeout: 30_000, env: wtreeEnv });
+    const out = (r.stdout ?? '').trim().toLowerCase();
+    return r.status === 0 && SHA40.test(out) ? out : 'dirty';
+  } finally {
+    fs.rmSync(tmpObjDir, { recursive: true, force: true });
+  }
 }
 
 export function readExactRevision(cwd: string, env: Env = process.env, explicitBranch?: string): ExactRevision | null {
@@ -2101,7 +2113,8 @@ export function branchPreflightLines(summary: BranchRoundSummary): string[] {
 }
 
 const ABORT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ABORTABLE_START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
+const ABORTABLE_START_SKILLS = new Set(['review']);
+const REVIEW_LOG_BLOCK_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
 const PRE_DISPATCH_LEDGER_EVENTS = new Set(['program', 'rendered', 'cancelled', 'blocked']);
 
 export interface AbortZeroReaderStartResult {
@@ -2109,6 +2122,8 @@ export interface AbortZeroReaderStartResult {
 }
 
 const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const uniqueResolvedPaths = (list: Array<string | undefined>): string[] =>
+  [...new Map(list.filter((p): p is string => Boolean(p && p.trim())).map(p => [path.resolve(p), p])).values()];
 
 function readRegularFileSafe(filePath: string): { ok: true; text: string } | { ok: false; missing?: true; reason: string } {
   let st: fs.Stats;
@@ -2120,6 +2135,30 @@ function readRegularFileSafe(filePath: string): { ok: true; text: string } | { o
   if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: `refusing non-regular or symlink file ${filePath}` };
   try { return { ok: true, text: fs.readFileSync(filePath, 'utf8') }; }
   catch (e: unknown) { return { ok: false, reason: `cannot read ${filePath}: ${(e as Error)?.message ?? String(e)}` }; }
+}
+
+function parseBranchRoundLedgerStrict(text: string): { ok: true; rounds: unknown[]; voiceSlots?: unknown[] } | { ok: false; reason: string } {
+  if (!text.trim()) return { ok: false, reason: 'branch round ledger is empty or truncated' };
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (e: unknown) { return { ok: false, reason: `branch round ledger is corrupt (${(e as Error)?.message ?? String(e)})` }; }
+  if (!isPlainRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.rounds) || !Array.isArray(parsed.stops)) {
+    return { ok: false, reason: 'branch round ledger has malformed schema' };
+  }
+  if (parsed.voice_slots !== undefined && !Array.isArray(parsed.voice_slots)) {
+    return { ok: false, reason: 'malformed voice_slots in branch round ledger' };
+  }
+  return { ok: true, rounds: parsed.rounds, voiceSlots: parsed.voice_slots as unknown[] | undefined };
+}
+
+function classifyRecordHeadMatch(h: unknown, t: unknown, rev: ExactRevision): 'match' | 'other' | 'corrupt' {
+  if (h !== undefined && h !== null && typeof h !== 'string') return 'corrupt';
+  if (t !== undefined && t !== null && typeof t !== 'string') return 'corrupt';
+  const hs = typeof h === 'string' ? h.trim().toLowerCase() : '';
+  const ts = typeof t === 'string' ? t.trim().toLowerCase() : '';
+  if (h !== undefined && h !== null && (!hs || !HEX_COMMIT.test(hs))) return 'corrupt';
+  if (!hs) return ts === rev.tree ? 'match' : (ts && !SHA40.test(ts) ? 'corrupt' : 'other');
+  if (hs === rev.head || (hs.length < rev.head.length && rev.head.startsWith(hs))) return 'match';
+  return 'other';
 }
 
 function manifestBindsToken(outDir: string | undefined, targetTokenLower: string): { bound: boolean; mfPath?: string } {
@@ -2156,6 +2195,7 @@ function inspectAttemptZeroReadersForAbort(
   if (mf.bound_head !== undefined && mf.bound_head !== null && (typeof mf.bound_head !== 'string' || !SHA40.test(mf.bound_head.trim()) || mf.bound_head.trim().toLowerCase() !== expectedRev.head)) return { ok: false, reason: `manifest ${mfPath} bound_head mismatch` };
   if (mf.bound_tree !== undefined && mf.bound_tree !== null && (typeof mf.bound_tree !== 'string' || !SHA40.test(mf.bound_tree.trim()) || mf.bound_tree.trim().toLowerCase() !== expectedRev.tree)) return { ok: false, reason: `manifest ${mfPath} bound_tree mismatch` };
   if ((mf.ledger !== undefined && mf.ledger !== null && typeof mf.ledger !== 'string') || (mf.merged !== undefined && mf.merged !== null && typeof mf.merged !== 'string')) return { ok: false, reason: `malformed ledger/merged path in ${mfPath}` };
+  if (Boolean(mf.before) || Boolean(mf.before_voices)) return { ok: false, reason: `manifest ${mfPath} already recorded pre-dispatch budget reading` };
   if (mf.log_starts !== undefined && mf.log_starts !== null) {
     if (!isPlainRecord(mf.log_starts)) return { ok: false, reason: `malformed log_starts in ${mfPath}` };
     for (const v of Object.values(mf.log_starts)) {
@@ -2173,25 +2213,31 @@ function inspectAttemptZeroReadersForAbort(
     }
   }
   let anyRendered = false;
+  const renderedNonAuditReaders: string[] = [];
   for (const x of mf.readers) {
     if (!isPlainRecord(x)) return { ok: false, reason: `malformed reader entry in ${mfPath}` };
-    if (Boolean(x.quarantined) || Boolean(x.superseded_by) || Boolean(x.path) || Boolean(x.output) || Boolean(x.error) || Boolean(x.findings_sha256) || Boolean(x.retry_of) || Boolean(x.resume_attempts)) {
+    if (Boolean(x.quarantined) || Boolean(x.superseded_by) || Boolean(x.path) || Boolean(x.output) || Boolean(x.error) || Boolean(x.findings_sha256) || Boolean(x.retry_of) || Boolean(x.resume_attempts) || Boolean(x.fetch_audit) || (typeof x.attempt === 'number' && x.attempt > 1)) {
       return { ok: false, reason: `manifest ${mfPath} has dispatched or output-bearing reader` };
     }
     if (x.state !== 'planned' && x.state !== 'rendered') return { ok: false, reason: `manifest ${mfPath} has reader in dispatched state (${String(x.state)})` };
-    if (x.state === 'rendered' || Boolean(x.file) || Boolean(x.sha256)) anyRendered = true;
+    if (x.state === 'rendered' || Boolean(x.file) || Boolean(x.sha256)) {
+      anyRendered = true;
+      if (!x.prompt_file && x.role !== 'audit') {
+        if (typeof x.reader !== 'string' || !x.reader.trim()) return { ok: false, reason: `manifest ${mfPath} has rendered reader without name` };
+        renderedNonAuditReaders.push(x.reader);
+      }
+    }
   }
-  const uniquePaths = (list: Array<string | undefined>) => [...new Map(list.filter((p): p is string => Boolean(p && p.trim())).map(p => [canonicalPath(p), p])).values()];
-  for (const mp of uniquePaths([explicitMergedPath, typeof mf.merged === 'string' ? mf.merged : undefined, path.join(outDir, 'merged.jsonl')])) {
+  for (const mp of uniqueResolvedPaths([explicitMergedPath, typeof mf.merged === 'string' ? mf.merged : undefined, path.join(outDir, 'merged.jsonl')])) {
     const mr = readRegularFileSafe(mp);
     if (!mr.ok) { if (mr.missing) continue; return { ok: false, reason: `unsafe or unreadable merged findings file (${mr.reason})` }; }
     if (mr.text.trim().length > 0) return { ok: false, reason: `non-empty merged findings exist at ${mp}` };
   }
-  let foundLedger = false;
-  for (const lp of uniquePaths([explicitLedgerPath, typeof mf.ledger === 'string' ? mf.ledger : undefined, path.join(outDir, 'review-ledger.jsonl')])) {
+  let parsedEvents = 0;
+  const renderedInLedger = new Set<string>();
+  for (const lp of uniqueResolvedPaths([explicitLedgerPath, typeof mf.ledger === 'string' ? mf.ledger : undefined, path.join(outDir, 'review-ledger.jsonl')])) {
     const lr = readRegularFileSafe(lp);
     if (!lr.ok) { if (lr.missing) continue; return { ok: false, reason: `unsafe or unreadable review ledger (${lr.reason})` }; }
-    foundLedger = true;
     for (const line of lr.text.split('\n')) {
       if (!line.trim()) continue;
       let ev: unknown;
@@ -2200,14 +2246,20 @@ function inspectAttemptZeroReadersForAbort(
       const evName = typeof ev.event === 'string' ? ev.event : '';
       if (!PRE_DISPATCH_LEDGER_EVENTS.has(evName)) return { ok: false, reason: `review-ledger.jsonl at ${lp} contains dispatched event (${evName || 'unknown'})` };
       if (evName === 'blocked' && ev.kind !== 'pre_dispatch_incompatible') return { ok: false, reason: `review-ledger.jsonl at ${lp} contains non-pre-dispatch blocked event` };
+      parsedEvents += 1;
+      if (evName === 'rendered' && typeof ev.reader === 'string') renderedInLedger.add(ev.reader);
     }
   }
-  return anyRendered && !foundLedger ? { ok: false, reason: `manifest ${mfPath} has rendered reader(s) without readable review-ledger.jsonl` } : { ok: true };
+  if (anyRendered && parsedEvents === 0) return { ok: false, reason: `manifest ${mfPath} has rendered reader(s) without non-empty review-ledger.jsonl` };
+  for (const name of renderedNonAuditReaders) {
+    if (!renderedInLedger.has(name)) return { ok: false, reason: `manifest ${mfPath} rendered reader ${name} missing rendered event in review-ledger.jsonl` };
+  }
+  return { ok: true };
 }
 
-function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: ExactRevision, cwd: string): { ok: true; alreadyAborted: boolean } | { ok: false; reason: string } {
+function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: ExactRevision, cwd: string): { ok: true; alreadyAborted: boolean; needsLeadingNewline: boolean } | { ok: false; reason: string } {
   const read = readRegularFileSafe(reviewLogPath);
-  if (!read.ok) return read.missing ? { ok: true, alreadyAborted: false } : { ok: false, reason: `cannot read review log (${read.reason})` };
+  if (!read.ok) return read.missing ? { ok: true, alreadyAborted: false, needsLeadingNewline: false } : { ok: false, reason: `cannot read review log (${read.reason})` };
   let alreadyAborted = false;
   for (const line of read.text.split('\n')) {
     if (!line.trim()) continue;
@@ -2221,7 +2273,7 @@ function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: E
     if (row.event === 'start') continue;
     const skill = typeof row.skill === 'string' ? row.skill.trim() : '';
     const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-    if (row.via !== 'ship' && !(ABORTABLE_START_SKILLS.has(skill) && status !== 'skipped' && status !== 'aborted')) continue;
+    if (row.via !== 'ship' && !(REVIEW_LOG_BLOCK_SKILLS.has(skill) && status !== 'skipped' && status !== 'aborted')) continue;
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full.toLowerCase() : (typeof row.commit === 'string' && HEX_COMMIT.test(row.commit) ? row.commit.toLowerCase() : '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
     const endWtree = isPlainRecord(row.review_binding) && typeof row.review_binding.end_wtree === 'string' && SHA40.test(row.review_binding.end_wtree) ? row.review_binding.end_wtree.toLowerCase() : '';
@@ -2231,7 +2283,51 @@ function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: E
       return { ok: false, reason: `review log already records an unpinned ${skill || 'review'} row on tree ${rev.tree.slice(0, 12)}` };
     }
   }
-  return { ok: true, alreadyAborted };
+  return { ok: true, alreadyAborted, needsLeadingNewline: read.text.length > 0 && !read.text.endsWith('\n') };
+}
+
+function verifyLedgerZeroReadersForAbort(
+  rounds: unknown[], voiceSlots: unknown[] | undefined, token: string, tokenLower: string, rev: ExactRevision,
+): { ok: true } | { ok: false; reason: string } {
+  for (const r of rounds) {
+    if (!isPlainRecord(r)) return { ok: false, reason: 'corrupt round entry in branch round ledger' };
+    const directBound = manifestBindsToken(typeof r.out === 'string' ? r.out : undefined, tokenLower);
+    if (directBound.bound) return { ok: false, reason: `start token ${token} is bound to manifest ${directBound.mfPath}` };
+    if (Array.isArray(r.superseded_attempts)) {
+      for (const sa of r.superseded_attempts) {
+        if (!isPlainRecord(sa)) continue;
+        const saBound = manifestBindsToken(typeof sa.out === 'string' ? sa.out : undefined, tokenLower);
+        if (saBound.bound) return { ok: false, reason: `start token ${token} is bound to superseded manifest ${saBound.mfPath}` };
+      }
+    }
+    const headMatch = classifyRecordHeadMatch(r.head, r.tree, rev);
+    if (headMatch === 'corrupt') return { ok: false, reason: `corrupt round record head/tree in branch round ledger` };
+    if (headMatch === 'other') continue;
+    if (typeof r.tree !== 'string' || r.tree.trim().toLowerCase() !== rev.tree) return { ok: false, reason: `corrupt round record tree mismatch on HEAD ${rev.head.slice(0, 12)}` };
+    if (r.source !== 'dispatch') return { ok: false, reason: `non-dispatch review round (${String(r.source)}) already exists on HEAD ${rev.head.slice(0, 12)}` };
+    if (r.status !== 'in_progress' || Boolean(r.completed_at)) return { ok: false, reason: `finalized review round (${String(r.status)}) already exists on HEAD ${rev.head.slice(0, 12)}` };
+    if (r.superseded_attempts !== undefined) {
+      if (!Array.isArray(r.superseded_attempts)) return { ok: false, reason: `malformed superseded_attempts on HEAD ${rev.head.slice(0, 12)}` };
+      for (const sa of r.superseded_attempts) {
+        if (!isPlainRecord(sa)) return { ok: false, reason: `malformed superseded attempt on HEAD ${rev.head.slice(0, 12)}` };
+        const saCheck = inspectAttemptZeroReadersForAbort(typeof sa.out === 'string' ? sa.out : undefined, undefined, undefined, tokenLower, rev);
+        if (!saCheck.ok) return { ok: false, reason: `superseded attempt on HEAD is not verified zero-reader (${saCheck.reason})` };
+      }
+    }
+    const rCheck = inspectAttemptZeroReadersForAbort(typeof r.out === 'string' ? r.out : undefined, typeof r.ledger === 'string' ? r.ledger : undefined, typeof r.merged === 'string' ? r.merged : undefined, tokenLower, rev);
+    if (!rCheck.ok) return { ok: false, reason: `dispatch on HEAD is not verified zero-reader (${rCheck.reason})` };
+  }
+  if (voiceSlots !== undefined) {
+    for (const v of voiceSlots) {
+      if (!isPlainRecord(v)) return { ok: false, reason: 'malformed voice_slot entry in branch round ledger' };
+      const vBound = manifestBindsToken(typeof v.out === 'string' ? v.out : undefined, tokenLower);
+      if (vBound.bound) return { ok: false, reason: `start token ${token} is bound to voice manifest ${vBound.mfPath}` };
+      const headMatch = classifyRecordHeadMatch(v.head, v.tree, rev);
+      if (headMatch === 'corrupt') return { ok: false, reason: 'corrupt voice_slot head/tree in branch round ledger' };
+      if (headMatch === 'match') return { ok: false, reason: `voice_slot already exists on HEAD ${rev.head.slice(0, 12)}` };
+    }
+  }
+  return { ok: true };
 }
 
 /** Fail-closed recovery for a strictly zero-reader dangling review start token on exact (head, tree). */
@@ -2272,86 +2368,62 @@ export function abortZeroReaderReviewStart(
       const startHead = typeof start.head === 'string' ? start.head.trim().toLowerCase() : '';
       const startTree = typeof start.tree === 'string' ? start.tree.trim().toLowerCase() : '';
       const startWtree = typeof start.wtree === 'string' ? start.wtree.trim().toLowerCase() : '';
-      if (!ABORTABLE_START_SKILLS.has(skill)) return fail(`start token ${token} has invalid skill ${JSON.stringify(skill)}`);
+      if (!ABORTABLE_START_SKILLS.has(skill)) return fail(`start token ${token} has unsupported skill ${JSON.stringify(skill)} (only zero-reader "review" starts are abortable)`);
       if (!startedAt) return fail(`start token ${token} is missing started_at`);
       if (!startRepo || canonicalPath(startRepo) !== canonicalPath(repoTop)) return fail(`start token ${token} belongs to another repository`);
-      const detachedBranchMatch = rev.branch === `detached-${rev.head.slice(0, 12)}` && startBranch.toLowerCase() === rev.head;
+      const isDetachedHead = !opts.branch && !git(repoTop, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+      const detachedBranchMatch = isDetachedHead && startBranch.toLowerCase() === rev.head;
       if (!startBranch || (startBranch !== rev.branch && !detachedBranchMatch)) return fail(`start token ${token} belongs to branch ${JSON.stringify(startBranch)}, not ${JSON.stringify(rev.branch)}`);
       if (!SHA40.test(startHead) || startHead !== rev.head) return fail(`start token ${token} head ${startHead ? startHead.slice(0, 12) : 'missing'} does not match HEAD ${rev.head.slice(0, 12)}`);
       if (!SHA40.test(startTree) || startTree !== rev.tree) return fail(`start token ${token} tree ${startTree ? startTree.slice(0, 12) : 'missing'} does not match HEAD tree ${rev.tree.slice(0, 12)}`);
       if (!SHA40.test(startWtree) || startWtree !== rev.wtree) return fail(`start token ${token} working tree ${startWtree ? startWtree.slice(0, 12) : 'missing'} does not match current working tree ${rev.wtree.slice(0, 12)}`);
 
       const ledgerRead = readRegularFileSafe(loc.file);
-      let ledger: BranchRoundLedger;
+      let rounds: unknown[] = [];
+      let voiceSlots: unknown[] | undefined;
       if (!ledgerRead.ok) {
         if (!ledgerRead.missing) return fail(`branch round ledger is unsafe or unreadable (${ledgerRead.reason})`);
-        ledger = { v: 1, branch: rev.branch, slug: rev.slug, updated_at: '', rounds: [], stops: [] };
       } else {
-        try { ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug); }
-        catch (e: unknown) { return fail(`branch round ledger is corrupt (${(e as Error)?.message ?? String(e)})`); }
+        const parsedLedger = parseBranchRoundLedgerStrict(ledgerRead.text);
+        if (!parsedLedger.ok) return fail(parsedLedger.reason);
+        rounds = parsedLedger.rounds;
+        voiceSlots = parsedLedger.voiceSlots;
       }
 
-      const matchesCurrentHead = (h: unknown, t: unknown): boolean => {
-        const hs = typeof h === 'string' ? h.trim().toLowerCase() : '', ts = typeof t === 'string' ? t.trim().toLowerCase() : '';
-        return !hs ? ts === rev.tree : hs === rev.head || (HEX_COMMIT.test(hs) && hs.length < rev.head.length && rev.head.startsWith(hs) && ts === rev.tree);
-      };
+      const ledgerCheck = verifyLedgerZeroReadersForAbort(rounds, voiceSlots, token, tokenLower, rev);
+      if (!ledgerCheck.ok) return fail(ledgerCheck.reason);
 
-      for (const r of ledger.rounds) {
-        if (!isPlainRecord(r)) return fail('corrupt round entry in branch round ledger');
-        const directBound = manifestBindsToken(typeof r.out === 'string' ? r.out : undefined, tokenLower);
-        if (directBound.bound) return fail(`start token ${token} is bound to manifest ${directBound.mfPath}`);
-        if (Array.isArray(r.superseded_attempts)) {
-          for (const sa of r.superseded_attempts) {
-            if (!isPlainRecord(sa)) continue;
-            const saBound = manifestBindsToken(typeof sa.out === 'string' ? sa.out : undefined, tokenLower);
-            if (saBound.bound) return fail(`start token ${token} is bound to superseded manifest ${saBound.mfPath}`);
-          }
-        }
-        if (!matchesCurrentHead(r.head, r.tree)) continue;
-        if (typeof r.tree !== 'string' || r.tree.trim().toLowerCase() !== rev.tree) return fail(`corrupt round record tree mismatch on HEAD ${rev.head.slice(0, 12)}`);
-        if (r.source !== 'dispatch') return fail(`non-dispatch review round (${String(r.source)}) already exists on HEAD ${rev.head.slice(0, 12)}`);
-        if (r.status !== 'in_progress' || Boolean(r.completed_at)) return fail(`finalized review round (${String(r.status)}) already exists on HEAD ${rev.head.slice(0, 12)}`);
-        if (r.superseded_attempts !== undefined) {
-          if (!Array.isArray(r.superseded_attempts)) return fail(`malformed superseded_attempts on HEAD ${rev.head.slice(0, 12)}`);
-          for (const sa of r.superseded_attempts) {
-            if (!isPlainRecord(sa)) return fail(`malformed superseded attempt on HEAD ${rev.head.slice(0, 12)}`);
-            const saCheck = inspectAttemptZeroReadersForAbort(typeof sa.out === 'string' ? sa.out : undefined, undefined, undefined, tokenLower, rev);
-            if (!saCheck.ok) return fail(`superseded attempt on HEAD is not verified zero-reader (${saCheck.reason})`);
-          }
-        }
-        const rCheck = inspectAttemptZeroReadersForAbort(typeof r.out === 'string' ? r.out : undefined, typeof r.ledger === 'string' ? r.ledger : undefined, typeof r.merged === 'string' ? r.merged : undefined, tokenLower, rev);
-        if (!rCheck.ok) return fail(`dispatch on HEAD is not verified zero-reader (${rCheck.reason})`);
-      }
-
-      if (ledger.voice_slots !== undefined) {
-        if (!Array.isArray(ledger.voice_slots)) return fail('malformed voice_slots in branch round ledger');
-        for (const v of ledger.voice_slots) {
-          if (!isPlainRecord(v)) return fail('malformed voice_slot entry in branch round ledger');
-          const vBound = manifestBindsToken(typeof v.out === 'string' ? v.out : undefined, tokenLower);
-          if (vBound.bound) return fail(`start token ${token} is bound to voice manifest ${vBound.mfPath}`);
-          if (!matchesCurrentHead(v.head, v.tree)) continue;
-          if (typeof v.tree !== 'string' || v.tree.trim().toLowerCase() !== rev.tree) return fail(`corrupt voice_slot tree mismatch on HEAD ${rev.head.slice(0, 12)}`);
-          const vCheck = inspectAttemptZeroReadersForAbort(typeof v.out === 'string' ? v.out : undefined, undefined, undefined, tokenLower, rev);
-          if (!vCheck.ok) return fail(`voice_slot on HEAD is not verified zero-reader (${vCheck.reason})`);
+      const detachedHeadReviewLog = isDetachedHead
+        ? path.join(stateRoot, 'projects', rev.slug, 'HEAD-reviews.jsonl')
+        : null;
+      const auditReviewLog = detachedHeadReviewLog ?? loc.reviewLog;
+      let alreadyAborted = false;
+      let auditNeedsLeadingNewline = false;
+      for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedHeadReviewLog ?? undefined])) {
+        const logScan = scanReviewLogForAbort(rlPath, tokenLower, rev, repoTop);
+        if (!logScan.ok) return fail(logScan.reason);
+        if (path.resolve(rlPath) === path.resolve(auditReviewLog)) {
+          alreadyAborted = logScan.alreadyAborted;
+          auditNeedsLeadingNewline = logScan.needsLeadingNewline;
         }
       }
 
-      const logScan = scanReviewLogForAbort(loc.reviewLog, tokenLower, rev, repoTop);
-      if (!logScan.ok) return fail(logScan.reason);
-
-      if (!logScan.alreadyAborted) {
+      if (!alreadyAborted) {
         const auditRow = {
           event: 'abort-start', skill: 'review-start-abort', aborted_skill: skill, timestamp: new Date().toISOString(),
           status: 'aborted', via: 'abort-start', completed: false, converged: false, aborted_token: token, aborted_started_at: startedAt,
           reason: cleanReason, readers_dispatched: 0, commit: rev.head.slice(0, 7), commit_full: rev.head, tree: rev.tree, wtree: rev.wtree,
         };
-        fs.mkdirSync(path.dirname(loc.reviewLog), { recursive: true, mode: 0o700 });
-        fs.appendFileSync(loc.reviewLog, JSON.stringify(auditRow) + '\n', { mode: 0o600 });
+        fs.mkdirSync(path.dirname(auditReviewLog), { recursive: true, mode: 0o700 });
+        fs.appendFileSync(auditReviewLog, (auditNeedsLeadingNewline ? '\n' : '') + JSON.stringify(auditRow) + '\n', { mode: 0o600 });
       }
-      fs.unlinkSync(startFile);
+      try { fs.unlinkSync(startFile); } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return fail(`start token ${token} was already consumed concurrently`);
+        throw e;
+      }
       return {
-        ok: true, token, skill, head: rev.head, tree: rev.tree, auditPath: loc.reviewLog, resumed: logScan.alreadyAborted,
-        line: `REVIEW_START_ABORTED: token=${token} skill=${skill} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0 resumed=${logScan.alreadyAborted} audit=${loc.reviewLog}`,
+        ok: true, token, skill, head: rev.head, tree: rev.tree, auditPath: auditReviewLog, resumed: alreadyAborted,
+        line: `REVIEW_START_ABORTED: token=${token} skill=${skill} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0 resumed=${alreadyAborted} audit=${auditReviewLog}`,
       };
     });
     return 'code' in held ? fail(`${held.code}: ${held.message}`) : held;

@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { abortZeroReaderReviewStart, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { bindReview } from '../lib/review-evidence';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -11,6 +12,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const BIN_DIR = path.join(ROOT, 'bin');
 const REVIEW_LOG = path.join(BIN_DIR, 'gstack-review-log');
 const REVIEW_READ = path.join(BIN_DIR, 'gstack-review-read');
+const SHIP_BUDGET = path.join(BIN_DIR, 'gstack-ship-budget');
 const REVIEW_DISPATCH = path.join(BIN_DIR, 'gstack-review-dispatch');
 const APPROVALS = path.join(BIN_DIR, 'gstack-approvals');
 const SLUG_BIN = path.join(BIN_DIR, 'gstack-slug');
@@ -376,7 +378,7 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
   test('7b. refuses on voice_slot with readers or missing manifest, finalized round on HEAD, or logged row on HEAD', () => {
     for (const hasMf of [true, false]) {
       const f = makeFixture('feat/voice-slot', 'two-clean');
-      const tok = f.startToken('edge-case-audit');
+      const tok = f.startToken('review');
       const voiceOut = makePassDir(
         f.root,
         'out-voice',
@@ -526,6 +528,10 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       const res = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'detached head zero-reader']);
       expect(res.code, res.err).toBe(0);
       expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
+      const headLog = path.join(f.projDir, 'HEAD-reviews.jsonl');
+      expect(fs.existsSync(headLog)).toBe(true);
+      expect(fs.readFileSync(headLog, 'utf8')).toContain(tok);
+      expect(f.runBin(REVIEW_READ, []).out).toContain(tok);
     }
   }, 30_000);
 
@@ -559,6 +565,289 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       expect(symRes.ok).toBe(false);
       expect(symRes.error).toContain('symlink');
       expect(fs.lstatSync(sf).isSymbolicLink()).toBe(true);
+    }
+  }, 30_000);
+
+  test('11. detached HEAD refuses abort when HEAD-reviews.jsonl records a finished review on HEAD', () => {
+    const f = makeFixture('feat/detached-finished', 'empty');
+    f.git(['checkout', '-q', '--detach', 'HEAD']);
+    const tok1 = f.startToken('review');
+    const fin = f.runBin(REVIEW_LOG, [
+      '--finish', tok1,
+      JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, commit: f.c3.head.slice(0, 7) }),
+    ]);
+    expect(fin.code, fin.err).toBe(0);
+    const tok2 = f.startToken('review');
+    const res = f.runBin(REVIEW_LOG, ['--abort-start', tok2, '--reason', 'should refuse']);
+    expect(res.code).toBe(1);
+    expect(res.err).toContain('ABORT_START_REFUSED');
+    expect(fs.existsSync(path.join(f.startsDir, `${tok2}.json`))).toBe(true);
+  }, 30_000);
+
+  test('12. refuses truncated 0-byte branch ledger, malformed voice_slots, non-hex round head, short-SHA tree mismatch, and any voice_slot on HEAD', () => {
+    const ledgerCases: Array<{ name: string; content: string }> = [
+      { name: '0-byte ledger', content: '' },
+      { name: 'whitespace ledger', content: '   \n  ' },
+      { name: 'non-array voice_slots', content: JSON.stringify({ v: 1, branch: 'feat/x', slug: 's', updated_at: '', rounds: [], stops: [], voice_slots: 'bad' }) },
+      { name: 'non-hex round head', content: JSON.stringify({ v: 1, branch: 'feat/x', slug: 's', updated_at: '', rounds: [{ id: 'r1', head: 'not-a-hex-sha', tree: 'a'.repeat(40), source: 'dispatch', status: 'in_progress' }], stops: [] }) },
+    ];
+    for (const tc of ledgerCases) {
+      const f = makeFixture(`feat/ledger-${tc.name.replace(/[^a-z0-9]/gi, '-')}`, 'empty');
+      const tok = f.startToken('review');
+      fs.writeFileSync(f.ledgerPath, tc.content);
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code, tc.name).toBe(1);
+      expect(res.err, tc.name).toContain('ABORT_START_REFUSED');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`)), tc.name).toBe(true);
+    }
+
+    {
+      const f = makeFixture('feat/short-sha-mismatch', 'empty');
+      const tok = f.startToken('review');
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '',
+        rounds: [{ id: 'r1', head: f.c3.head.slice(0, 7), tree: '0'.repeat(40), source: 'dispatch', status: 'in_progress' }],
+        stops: [],
+      });
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code).toBe(1);
+      expect(res.err).toContain('tree mismatch');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+
+    {
+      const f = makeFixture('feat/any-voice-slot', 'empty');
+      const tok = f.startToken('review');
+      const vOut = makePassDir(f.root, 'out-v-empty', { pass: 'p1', readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'planned' }] });
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '', rounds: [], stops: [],
+        voice_slots: [{ out: vOut, head: f.c3.head, tree: f.c3.tree, started_at: '2026-12-16T18:20:00Z' }],
+      });
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code).toBe(1);
+      expect(res.err).toContain('voice_slot');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+  }, 30_000);
+
+  test('13. refuses 0-byte/missing/rendered-less review-ledger.jsonl, bound_head/tree mismatch, returned_refusal blocked, manifest before/fetch_audit, and symlinked manifest/ledger', () => {
+    const cases: Array<{ name: string; build: (f: ReturnType<typeof makeFixture>) => string }> = [
+      {
+        name: '0-byte review-ledger.jsonl for rendered manifest',
+        build: f => makePassDir(f.root, 'out-empty-rl', { pass: 'p3', readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered' }] }, []),
+      },
+      {
+        name: 'missing review-ledger.jsonl for rendered manifest',
+        build: f => makePassDir(f.root, 'out-missing-rl', { pass: 'p3', readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered' }] }),
+      },
+      {
+        name: 'review-ledger.jsonl missing rendered event for rendered reader',
+        build: f => makePassDir(f.root, 'out-no-render-ev', { pass: 'p3', readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered' }] }, [{ event: 'program', v: 1 }]),
+      },
+      {
+        name: 'bound_head mismatch in manifest',
+        build: f => makePassDir(f.root, 'out-bh', { pass: 'p3', bound_head: f.c2.head, bound_tree: f.c3.tree, readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'planned' }] }),
+      },
+      {
+        name: 'bound_tree mismatch in manifest',
+        build: f => makePassDir(f.root, 'out-bt', { pass: 'p3', bound_head: f.c3.head, bound_tree: f.c2.tree, readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'planned' }] }),
+      },
+      {
+        name: 'returned_refusal blocked event in review-ledger.jsonl',
+        build: f => makePassDir(f.root, 'out-refusal', { pass: 'p3', readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered' }] }, [{ event: 'rendered', reader: 'specialist-batched' }, { event: 'blocked', kind: 'returned_refusal', reader: 'outside-voice' }]),
+      },
+      {
+        name: 'manifest before reading recorded',
+        build: f => makePassDir(f.root, 'out-before', { pass: 'p3', before: { tokens: 1000 }, readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'planned' }] }),
+      },
+      {
+        name: 'reader fetch_audit recorded',
+        build: f => makePassDir(f.root, 'out-fa', { pass: 'p3', readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'planned', fetch_audit: { verdict: 'clean' } }] }),
+      },
+    ];
+    for (const tc of cases) {
+      const f = makeFixture(`feat/mf-${tc.name.slice(0, 18).replace(/[^a-z0-9]/gi, '-')}`, 'empty');
+      const tok = f.startToken('review');
+      const outDir = tc.build(f);
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '',
+        rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p3', out: outDir, head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-16T18:20:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+        stops: [],
+      });
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code, tc.name).toBe(1);
+      expect(res.err, tc.name).toContain('ABORT_START_REFUSED');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`)), tc.name).toBe(true);
+    }
+
+    if (process.platform !== 'win32') {
+      const f = makeFixture('feat/symlink-mf-ledger', 'empty');
+      const tok = f.startToken('review');
+      const outDir = makePassDir(f.root, 'out-sym-mf', { pass: 'p3', readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'planned' }] });
+      const realMf = path.join(f.root, 'real-mf.json');
+      fs.renameSync(path.join(outDir, 'pass-manifest.json'), realMf);
+      fs.symlinkSync(realMf, path.join(outDir, 'pass-manifest.json'));
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '',
+        rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p3', out: outDir, head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-16T18:20:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+        stops: [],
+      });
+      const resMf = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(resMf.code).toBe(1);
+      expect(resMf.err).toContain('symlink');
+
+      fs.unlinkSync(path.join(outDir, 'pass-manifest.json'));
+      const realRl = path.join(outDir, 'review-ledger.jsonl');
+      fs.writeFileSync(realRl, JSON.stringify({ event: 'rendered', reader: 'specialist-batched' }) + '\n');
+      const symRl = path.join(f.root, 'sym-ledger.jsonl');
+      fs.symlinkSync(realRl, symRl);
+      fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+        pass: 'p3', ledger: symRl,
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered' }],
+      }));
+      const resRl = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(resRl.code).toBe(1);
+      expect(resRl.err).toContain('symlink');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+  }, 30_000);
+
+  test('14. refuses non-round skills, cross-repo tokens, corrupt reviews.jsonl, forged abort rows, and handles missing trailing newline', () => {
+    {
+      const f = makeFixture('feat/non-round-skills', 'empty');
+      for (const skill of ['review-fix-check', 'adversarial-review', 'edge-case-audit']) {
+        const tok = f.startToken(skill);
+        const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+        expect(res.code, skill).toBe(1);
+        expect(res.err, skill).toContain('unsupported skill');
+        expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`)), skill).toBe(true);
+      }
+    }
+
+    {
+      const f = makeFixture('feat/cross-repo', 'empty');
+      const tok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const parsed = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      parsed.repo = path.join(f.root, 'other-repo');
+      fs.writeFileSync(sf, JSON.stringify(parsed));
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code).toBe(1);
+      expect(res.err).toContain('another repository');
+      expect(fs.existsSync(sf)).toBe(true);
+    }
+
+    {
+      const f = makeFixture('feat/corrupt-rlog', 'empty');
+      const tok = f.startToken('review');
+      fs.writeFileSync(f.reviewLog, '{not valid json\n');
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code).toBe(1);
+      expect(res.err).toContain('corrupt review log');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+
+    expect(() => bindReview({ skill: 'review-start-abort', status: 'aborted' }, '')).toThrow(/abort-start/);
+    expect(() => bindReview({ skill: 'review', via: 'abort-start', status: 'clean' }, '')).toThrow(/abort-start/);
+
+    {
+      const f = makeFixture('feat/no-trailing-nl', 'empty');
+      const tok = f.startToken('review');
+      fs.writeFileSync(f.reviewLog, JSON.stringify({ skill: 'review', status: 'clean', commit_full: f.c1.head, tree: f.c1.tree }));
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'trailing nl test']);
+      expect(res.code, res.err).toBe(0);
+      const lines = fs.readFileSync(f.reviewLog, 'utf8').trim().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(() => lines.forEach(l => JSON.parse(l))).not.toThrow();
+    }
+  }, 30_000);
+
+  test('15. --abort-start reverts consumed capped ship-budget reservation to open so retry --start and release succeed', () => {
+    const f = makeFixture('feat/budget-revert', 'empty');
+    const rec = path.join(f.root, 'record.md');
+    fs.writeFileSync(rec, '## Checks\n## Decisions\n## Reviews\n## Release\n## Documentation\n## Next steps\n');
+    const started = f.runBin(SHIP_BUDGET, ['start', '--record', rec, '--mode', 'admit', '--token-cap', '50000000', '--reading', '100000']);
+    expect(started.code, started.err).toBe(0);
+    const runMatch = /BUDGET_RUN: id=(\S+) ledger=(\S+)/.exec(started.out);
+    expect(runMatch).toBeTruthy();
+    const runId = runMatch![1]!;
+    const ledgerFile = runMatch![2]!;
+
+    const checked = f.runBin(SHIP_BUDGET, ['check', '--run', runId, '--step', '9', '--next', 'dispatch:specialist', '--reading', '100000']);
+    expect(checked.code, checked.err).toBe(0);
+    const resMatch = /RESERVATION_ID: (\S+)/.exec(checked.out);
+    expect(resMatch).toBeTruthy();
+    const reservationId = resMatch![1]!;
+
+    const s1 = f.runBin(REVIEW_LOG, ['--start', 'review', '--reservation', reservationId]);
+    expect(s1.code, s1.err).toBe(0);
+    const tok1 = s1.out.trim().split('\n')[0]!;
+    expect(JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).reservations.find((r: any) => r.id === reservationId).state).toBe('consumed');
+
+    const ab = f.runBin(REVIEW_LOG, ['--abort-start', tok1, '--reason', '0-reader abort under cap']);
+    expect(ab.code, ab.err).toBe(0);
+    expect(ab.err).toContain(`reverted budget reservation ${reservationId}`);
+    const afterAbort = JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).reservations.find((r: any) => r.id === reservationId);
+    expect(afterAbort.state).toBe('open');
+    expect(afterAbort.starts).toBeUndefined();
+    expect(afterAbort.token).toBeUndefined();
+
+    const s2 = f.runBin(REVIEW_LOG, ['--start', 'review', '--reservation', reservationId]);
+    expect(s2.code, s2.err).toBe(0);
+    const tok2 = s2.out.trim().split('\n')[0]!;
+    const ab2 = f.runBin(REVIEW_LOG, ['--abort-start', tok2, '--reason', 'second abort']);
+    expect(ab2.code, ab2.err).toBe(0);
+
+    const rel = f.runBin(SHIP_BUDGET, ['release', '--run', runId, '--reservation', reservationId]);
+    expect(rel.code, rel.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).reservations.find((r: any) => r.id === reservationId).state).toBe('released');
+  }, 30_000);
+
+  test('16. working-tree fingerprint fails closed on untracked file even when gstack-wtree fails, and stays symmetric on read-only .git/objects', () => {
+    if (process.platform === 'win32') return;
+    const chmodTree = (dir: string, dirMode: number, fileMode: number) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          chmodTree(full, dirMode, fileMode);
+          fs.chmodSync(full, dirMode);
+        } else {
+          fs.chmodSync(full, fileMode);
+        }
+      }
+      fs.chmodSync(dir, dirMode);
+    };
+    {
+      const f = makeFixture('feat/ro-untracked', 'empty');
+      const tok = f.startToken('review');
+      fs.writeFileSync(path.join(f.repo, 'new-untracked.ts'), 'export const leak = 1;\n');
+      const roTmp = path.join(f.root, 'ro-tmp');
+      fs.mkdirSync(roTmp, { mode: 0o500 });
+      const gitObjs = path.join(f.repo, '.git', 'objects');
+      try {
+        chmodTree(gitObjs, 0o555, 0o444);
+        const res = abortZeroReaderReviewStart(f.repo, { ...f.env, TMPDIR: roTmp }, { token: tok });
+        expect(res.ok).toBe(false);
+        expect(res.error).toContain('ABORT_START_REFUSED');
+        expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+      } finally {
+        chmodTree(gitObjs, 0o755, 0o644);
+        fs.chmodSync(roTmp, 0o700);
+      }
+    }
+    {
+      const f = makeFixture('feat/ro-dirty-symmetric', 'empty');
+      fs.writeFileSync(path.join(f.repo, 'app.ts'), 'export const v = 99;\n');
+      const gitObjs = path.join(f.repo, '.git', 'objects');
+      try {
+        chmodTree(gitObjs, 0o555, 0o444);
+        const tok = f.startToken('review');
+        const res = f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'read-only git objects symmetric']);
+        expect(res.code, res.err).toBe(0);
+        expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
+      } finally {
+        chmodTree(gitObjs, 0o755, 0o644);
+      }
     }
   }, 30_000);
 });
