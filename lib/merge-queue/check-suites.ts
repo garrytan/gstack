@@ -1,3 +1,4 @@
+import { EVALS_WORKFLOW_PATH_RE } from '../ci-advisory';
 import type { Check } from './provider';
 
 export const CHECK_SUITES_SELECTION =
@@ -204,8 +205,15 @@ export function evaluateCheckSuites(
       }
       continue;
     }
-    if (conclusion === 'CANCELLED' && runCount > 0 && !suiteHasCancelled) {
-      return { kind: 'fallback', reason: 'cancelled_suite_unseen_in_rollup' };
+    if (conclusion === 'CANCELLED' && runCount > 0) {
+      if (!suiteHasCancelled) return { kind: 'fallback', reason: 'cancelled_suite_unseen_in_rollup' };
+      if (hasWorkflowRun) {
+        const wfPath = s.workflowRun?.file?.path ?? '';
+        const wfEv = normEvent(s);
+        if (!wfPath || wfEv === null || (EVALS_WORKFLOW_PATH_RE.test(wfPath) && wfEv === 'workflow_dispatch')) {
+          return { kind: 'fallback', reason: 'cancelled_evals_dispatch_needs_gate' };
+        }
+      }
     }
     if (!PASS_ONLY.has(conclusion) && conclusion !== 'CANCELLED') {
       return { kind: 'fallback', reason: 'check_suite_unknown_conclusion' };
@@ -223,8 +231,14 @@ const parseCheckTime = (s?: string | null) => (typeof s === 'string' && s ? Date
 function checkProvider(c: Check): string {
   if (typeof c.provider === 'string' && c.provider) return c.provider;
   if (c.state) return c.creator?.login ?? '';
-  const wf = c.checkSuite?.workflowRun?.workflow;
-  if (wf?.id || wf?.name) return `wf:${wf.id ?? wf.name}`;
+  const wfRun = c.checkSuite?.workflowRun;
+  const wf = wfRun?.workflow;
+  if (wf?.id || wf?.name) {
+    const isEvalsDispatch =
+      EVALS_WORKFLOW_PATH_RE.test(wfRun?.file?.path ?? '') &&
+      String(wfRun?.event ?? '').trim().toLowerCase() === 'workflow_dispatch';
+    return `wf:${isEvalsDispatch ? 'evals-dispatch:' : ''}${wf.id ?? wf.name}`;
+  }
   return c.checkSuite?.app?.id ?? c.checkSuite?.app?.slug ?? '';
 }
 type CheckStamp = { pending: boolean; time: number; secondary: number; dbId: number };

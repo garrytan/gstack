@@ -599,22 +599,42 @@ describe('ci-advisory classification', () => {
     expect(advisoryThenStartupFailure.green).toBe(false);
 
     const evalSuite = 501;
-    const prSummaryThenStartupFailure = ciAtHead(
+    const prSummaryFailThenJoblessFailure = ciAtHead(
       mockCtx({
         checkRuns: [mkRun(1, 'free-tests', 'completed', 'success', 100)],
         allCheckRuns: [
           mkRun(1, 'free-tests', 'completed', 'success', 100),
           mkRun(10, 'route', 'completed', 'success', evalSuite),
-          mkRun(11, 'screen-summary', 'completed', 'success', evalSuite),
+          mkRun(11, 'build-image', 'completed', 'success', evalSuite),
+          mkRun(12, 'screen-summary', 'completed', 'failure', evalSuite),
         ],
         workflowRuns: [
-          mkWorkflowRun(701, '.github/workflows/evals.yml', 'pull_request', evalSuite, 'completed', 'startup_failure', { workflowId: 99, createdAt: '2026-12-16T10:10:00Z' }),
+          mkWorkflowRun(701, '.github/workflows/evals.yml', 'pull_request', evalSuite, 'completed', 'failure', { workflowId: 99, createdAt: '2026-12-16T10:10:00Z' }),
         ],
       }),
       SHA,
     );
-    expect(prSummaryThenStartupFailure.green).toBe(false);
-    expect(prSummaryThenStartupFailure.checks.some(c => c.name.includes('run 701, no jobs') && c.conclusion === 'startup_failure')).toBe(true);
+    expect(prSummaryFailThenJoblessFailure.green).toBe(false);
+    expect(prSummaryFailThenJoblessFailure.advisory.some(a => a.name === 'screen-summary')).toBe(true);
+    expect(prSummaryFailThenJoblessFailure.checks.some(c => c.name.includes('run 701, no jobs') && c.conclusion === 'failure')).toBe(true);
+
+    const prSummaryPassThenStartupFailure = ciAtHead(
+      mockCtx({
+        checkRuns: [mkRun(1, 'free-tests', 'completed', 'success', 100)],
+        allCheckRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', evalSuite),
+          mkRun(11, 'build-image', 'completed', 'success', evalSuite),
+          mkRun(12, 'screen-summary', 'completed', 'success', evalSuite),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(702, '.github/workflows/evals.yml', 'pull_request', evalSuite, 'completed', 'startup_failure', { workflowId: 99, createdAt: '2026-12-16T10:10:00Z' }),
+        ],
+      }),
+      SHA,
+    );
+    expect(prSummaryPassThenStartupFailure.green).toBe(false);
+    expect(prSummaryPassThenStartupFailure.checks.some(c => c.name.includes('run 702, no jobs') && c.conclusion === 'startup_failure')).toBe(true);
   });
 
   // Value: protects=Tier-1 paid workflow_dispatch evals.yml and active paid pull_request evals.yml gates; fails_when=any paid or workflow_dispatch evals.yml failure or pending job is marked advisory; why_new=GEVA-898 CORR-02 precision invariant; seam=ciAtHead -> partitionAdvisoryChecks.
@@ -815,6 +835,107 @@ describe('ci-advisory classification', () => {
       [{ id: '11', name: 'build-image', isRequired: false, status: 'COMPLETED', conclusion: 'SUCCESS', link: 'https://example/11', completedAt: '2026-12-16T00:02:00Z', checkSuite: { id: 'CS_201' } }],
     );
     expect(csDispatchFollowedByEmpty).toEqual({ kind: 'fallback', reason: 'jobless_failed_suite_event_unknown' });
+
+    // Cross-endpoint read skew: in_progress check run under completed/success workflow run must stay pending
+    const skewObserver = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'Plain title', 'completed', 'success', 101),
+          mkRun(2, 'Trunk Dynamic CI (learning only)', 'in_progress', null, 100),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(401, '.github/workflows/plain-title.yml', 'pull_request_target', 101, 'completed', 'success', { workflowId: 41 }),
+          mkWorkflowRun(400, '.github/workflows/free-tests.yml', 'pull_request', 100, 'completed', 'success', { workflowId: 40 }),
+        ],
+      }),
+      SHA,
+    );
+    expect(skewObserver.green).toBe(false);
+    expect(skewObserver.line).toMatch(/^pending at /);
+    expect(skewObserver.advisory).toEqual([]);
+
+    const skewSummary = ciAtHead(
+      mockCtx({
+        checkRuns: [
+          mkRun(1, 'free-tests', 'completed', 'success', 100),
+          mkRun(10, 'route', 'completed', 'success', 200),
+          mkRun(11, 'build-image', 'completed', 'success', 200),
+          mkRun(12, 'screen-summary', 'in_progress', null, 200),
+        ],
+        workflowRuns: [
+          mkWorkflowRun(400, '.github/workflows/free-tests.yml', 'pull_request', 100, 'completed', 'success', { workflowId: 40 }),
+          mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', 'success', { workflowId: 99 }),
+        ],
+      }),
+      SHA,
+    );
+    expect(skewSummary.green).toBe(false);
+    expect(skewSummary.line).toMatch(/^pending at /);
+    expect(skewSummary.advisory.some(a => a.name === 'screen-summary')).toBe(false);
+
+    // Cross-endpoint read skew: workflow-level non-job-explainable conclusions (startup_failure, action_required, stale, null) stay red
+    for (const wfConc of ['startup_failure', 'action_required', 'stale', null] as const) {
+      for (const summaryConc of ['failure', 'success'] as const) {
+        const skewWf = ciAtHead(
+          mockCtx({
+            checkRuns: [
+              mkRun(1, 'free-tests', 'completed', 'success', 100),
+              mkRun(10, 'route', 'completed', 'success', 200),
+              mkRun(11, 'build-image', 'completed', 'success', 200),
+              mkRun(12, 'screen-summary', 'completed', summaryConc, 200),
+            ],
+            workflowRuns: [
+              mkWorkflowRun(400, '.github/workflows/free-tests.yml', 'pull_request', 100, 'completed', 'success', { workflowId: 40 }),
+              mkWorkflowRun(500, '.github/workflows/evals.yml', 'pull_request', 200, 'completed', wfConc, { workflowId: 99 }),
+            ],
+          }),
+          SHA,
+        );
+        expect(skewWf.green).toBe(false);
+      }
+    }
+
+    // Cancelled Tier-1 workflow_dispatch evals.yml parity in evaluateCheckSuites and latestChecks
+    const { latestChecks } = await import('../lib/merge-queue/check-suites');
+    const dispatchCancelledCheck = {
+      id: '10', name: 'plan-slices', isRequired: false, status: 'COMPLETED', conclusion: 'CANCELLED',
+      link: 'https://example/10', completedAt: '2026-12-16T00:02:00Z',
+      checkSuite: { id: 'CS_800', workflowRun: { event: 'workflow_dispatch', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } } },
+    };
+    const prSkippedCheck = {
+      id: '20', name: 'plan-slices', isRequired: false, status: 'COMPLETED', conclusion: 'SKIPPED',
+      link: 'https://example/20', completedAt: '2026-12-16T00:07:00Z',
+      checkSuite: { id: 'CS_900', workflowRun: { event: 'pull_request', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } } },
+    };
+    const latestMerged = latestChecks([dispatchCancelledCheck, prSkippedCheck]);
+    expect(latestMerged.some(c => c.id === '10' && c.conclusion === 'CANCELLED')).toBe(true);
+
+    const csCancelledDispatch = evaluateCheckSuites(
+      {
+        totalCount: 2,
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            id: 'CS_800',
+            status: 'COMPLETED',
+            conclusion: 'CANCELLED',
+            createdAt: '2026-12-16T00:00:00Z',
+            workflowRun: { databaseId: 800, runNumber: 1, runAttempt: 1, event: 'workflow_dispatch', createdAt: '2026-12-16T00:00:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 1 },
+          },
+          {
+            id: 'CS_900',
+            status: 'COMPLETED',
+            conclusion: 'SUCCESS',
+            createdAt: '2026-12-16T00:05:00Z',
+            workflowRun: { databaseId: 900, runNumber: 2, runAttempt: 1, event: 'pull_request', createdAt: '2026-12-16T00:05:00Z', file: { path: '.github/workflows/evals.yml' }, workflow: { id: 'W_999', name: 'E2E Evals' } },
+            checkRuns: { totalCount: 1 },
+          },
+        ],
+      },
+      [dispatchCancelledCheck, prSkippedCheck],
+    );
+    expect(csCancelledDispatch).toEqual({ kind: 'fallback', reason: 'cancelled_evals_dispatch_needs_gate' });
 
     const csSameEventOk = evaluateCheckSuites(
       {

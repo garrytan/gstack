@@ -26,9 +26,9 @@ export interface AdvisoryCheck {
 }
 
 const LEARNING_OBSERVER_RE = /^Trunk Dynamic CI \(learning only(?:, [^)]+)?\)$/i;
-const EVALS_WORKFLOW_PATH_RE = /(?:^|\/)\.github\/workflows\/evals\.yml$/;
+export const EVALS_WORKFLOW_PATH_RE = /(?:^|\/)\.github\/workflows\/evals\.yml$/;
 const PASSING_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
-const CONCRETE_FAILURE_CONCLUSIONS = new Set(['failure', 'timed_out', 'action_required', 'startup_failure']);
+const CONCRETE_FAILURE_CONCLUSIONS = new Set(['failure', 'timed_out']);
 
 const EVALS_PAID_GATE_JOBS = [
   'plan-slices',
@@ -97,6 +97,7 @@ export function partitionAdvisoryChecks(
   const evalsPrCompletedSuites = new Set<string>();
   const nonOrdinaryEvalsSuites = new Set<string>();
   const failedEvalsSuites = new Set<string>();
+  const unexplainedFailedEvalSuites = new Set<string>();
 
   for (const w of workflowRuns) {
     const suite = String(w.check_suite_id ?? '');
@@ -106,16 +107,15 @@ export function partitionAdvisoryChecks(
     if (completed && PASSING_CONCLUSIONS.has(conc)) passingCompletedSuites.add(suite);
     else nonPassingOrIncompleteSuites.add(suite);
 
-    const isCompletedNonCancelledPrEvals =
-      EVALS_WORKFLOW_PATH_RE.test(String(w.path ?? ''))
-      && normEvent(w) === 'pull_request'
-      && completed
-      && conc !== 'cancelled';
-    if (isCompletedNonCancelledPrEvals) {
+    const isPrEvals = EVALS_WORKFLOW_PATH_RE.test(String(w.path ?? '')) && normEvent(w) === 'pull_request';
+    if (isPrEvals && completed && PASSING_CONCLUSIONS.has(conc)) {
       evalsPrCompletedSuites.add(suite);
-      if (!PASSING_CONCLUSIONS.has(conc)) failedEvalsSuites.add(suite);
+    } else if (isPrEvals && completed && CONCRETE_FAILURE_CONCLUSIONS.has(conc)) {
+      evalsPrCompletedSuites.add(suite);
+      failedEvalsSuites.add(suite);
     } else {
       nonOrdinaryEvalsSuites.add(suite);
+      if (isPrEvals && completed && conc !== 'cancelled') unexplainedFailedEvalSuites.add(suite);
     }
   }
   for (const s of nonPassingOrIncompleteSuites) passingCompletedSuites.delete(s);
@@ -131,7 +131,6 @@ export function partitionAdvisoryChecks(
   }
 
   const ordinaryPrEvalSuites = new Set<string>();
-  const unexplainedFailedEvalSuites = new Set<string>();
   for (const [suite, runs] of bySuite) {
     const hasExplainingFailure = runs.some(
       r => !isLearningObserverCheck(String(r.name ?? ''))
@@ -142,6 +141,7 @@ export function partitionAdvisoryChecks(
       unexplainedFailedEvalSuites.add(suite);
       continue;
     }
+    if (runs.some(r => r.status !== 'completed')) continue;
     const hasNonSkippedPaidJob = runs.some(r => isPaidEvalGateJob(String(r.name ?? '')) && !isSkipped(r));
     if (hasNonSkippedPaidJob) continue;
     const hasPrSummary = runs.some(r => String(r.name ?? '') === 'screen-summary' && !isSkipped(r));
@@ -158,12 +158,12 @@ export function partitionAdvisoryChecks(
     const conclusion = r.conclusion === undefined || r.conclusion === null ? null : String(r.conclusion);
     const suite = suiteIdOf(r);
 
-    if (isLearningObserverCheck(name) && suite && (passingCompletedSuites.has(suite) || ordinaryPrEvalSuites.has(suite))) {
+    if (status === 'completed' && isLearningObserverCheck(name) && suite && (passingCompletedSuites.has(suite) || ordinaryPrEvalSuites.has(suite))) {
       advisory.push({ name, status, conclusion, reason: 'learning-only observer' });
       continue;
     }
 
-    if (suite && ordinaryPrEvalSuites.has(suite) && EVALS_PR_WRAPPER_JOBS.has(name)) {
+    if (status === 'completed' && suite && ordinaryPrEvalSuites.has(suite) && EVALS_PR_WRAPPER_JOBS.has(name)) {
       advisory.push({ name, status, conclusion, reason: 'ordinary-pr eval wrapper' });
       continue;
     }
