@@ -344,6 +344,7 @@ describe('parity with the measured prototype', () => {
     'lib/review-ledger-id.ts': 'lib/review-evidence.ts, lib/review-scope.ts, lib/ruled-notes.ts, lib/review-trailer-clearing.ts and bin/gstack-review-scope import it (pass-qualified ledger_id parser), so it reaches every consumer of gstack-review-log, gstack-review-read, gstack-review-scope and gstack-ship-receipt',
     'bin/gstack-slug': 'browse/src/project-slug.ts imports lib/bin-context.ts, which shares the v3 slug-cache and .repo-identity contract with bin/gstack-slug, so it reaches every consumer of browse project slugs',
     'bin/gstack-remote-identity.sh': 'bin/gstack-slug sources bin/gstack-remote-identity.sh for canonical remote identity and collision hashing, so it shares the same browse consumer closure',
+    'lib/approval-card.ts': 'bin/gstack-owner-brief and lib/captain-brief.ts import it (Capy ELI10 approval-card contract, overflow fallback, and single-tap p1 projection), so it reaches every consumer of gstack-owner-brief and gstack-autoplan',
   };
 
   test('the shipped map equals or is a reviewed superset of the prototype map on this checkout', () => {

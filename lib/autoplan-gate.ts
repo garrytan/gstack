@@ -485,7 +485,7 @@ export function answerGate(state: RunState, gateRev: number, reply: string, answ
   if (answeredBy?.startsWith('agent:') && o.ownerReply === undefined && !o.carry) throw new RunError('OWNER_REPLY_REQUIRED', `${answeredBy} relayed or decided this reply; pass the owner's words verbatim with --owner-reply "<text>" (or --owner-reply - / --owner-reply-file <path>)`, 3);
   const list = JSON.parse(fs.readFileSync(gateFile, 'utf8')) as GateList;
   const rows = readDecisions(state.out);
-  const prior = Object.fromEntries(rows.filter(r => r.gate_rev === list.gate_rev && r.chosen != null && r.status !== 'pending' && r.label).map(r => [r.label!.toLowerCase(), r.chosen!]));
+  const prior = Object.fromEntries(rows.filter(r => r.gate_rev === list.gate_rev && r.chosen != null && r.status !== 'pending' && r.label && !(r.label.toLowerCase() === 'p1' && r.chosen === 'c')).map(r => [r.label!.toLowerCase(), r.chosen!]));
   const expected = expectedChoiceId(state.out, list, prior);
   const resolved = (text: string) => { const r = resolveGateReply(text, list, prior, expected); if (!r.ok) throw new RunError('CHOICE_ID_MISMATCH', choiceMismatch(r), 3); return r; };
   const resolve = (text: string) => resolved(text).reply;

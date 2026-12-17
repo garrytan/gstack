@@ -93,9 +93,9 @@ describe('renderCaptainBrief', () => {
     expect(b.choiceId).toBe(gateChoiceId(b.gate));
     const order = ['### Before → after', '### Why it matters', '### What caused this work', '### Big decisions', '### What we need from you', '- A: ', '- B: ', '- C: ', '**do it** takes every recommendation in this list', `Reply: **${b.choiceId}: do it**, or name options such as **${b.choiceId}: A2**`].map(s => t.indexOf(s));
     expect(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1]!))).toBe(true);
-    expect(t).toContain('- A: Split the exporter into its own module. We could: 1) keep the plan as written (a reviewer suggested changing it); 2) make the reviewer\'s change. Recommendation: keep the plan as written (a reviewer suggested changing it). A1 to take recommendation.');
-    expect(t).toContain('- B: Cap memory at 256 MB. We could: 1) cap at 256 MB; 2) no cap. Recommendation: cap at 256 MB (changes the plan). B1 to take recommendation.');
-    expect(t).toContain('- C: Approve the plan "Widget export fix". We could: 1) approve, with the plan changes marked above; 2) approve the plan as reviewed;');
+    expect(t).toContain('- A: Split the exporter into its own module.\n  - Options: 1) keep the plan as written (a reviewer suggested changing it); 2) make the reviewer\'s change.\n  - Recommendation: keep the plan as written (a reviewer suggested changing it). A1 to take recommendation.');
+    expect(t).toContain('- B: Cap memory at 256 MB.\n  - Options: 1) cap at 256 MB; 2) no cap.\n  - Recommendation: cap at 256 MB (changes the plan). B1 to take recommendation.');
+    expect(t).toContain('- C: Approve the plan "Widget export fix".\n  - Options: 1) approve, with the plan changes marked above; 2) approve the plan as reviewed;');
     expect(t).toContain('A named option (for example "A2") takes that option instead.');
     expect(t).not.toMatch(/^GStack Minder$/m);
     expect(brief(run(FULL_PLAN), 'GStack Minder').text).toMatch(/^GStack Minder\n- A: /m);
@@ -212,9 +212,13 @@ describe('carried decisions at a cap gate (#3546)', () => {
     gate.items.filter(i => i.id !== 'p1').forEach((item, n) => {
       const text = item.options.find(o => o.key === gateRec[item.id])!.text;
       expect(gateText).toContain(`   ${item.id}${gateRec[item.id]}) ${text}`);
-      expect(briefText).toContain(`- ${String.fromCharCode(65 + n)}: ${item.title.replace(/\s*\[[^\]]*\]\s*$/, '')}. We could: 1) ${WORDS[text] ?? text};`);
+      expect(briefText).toContain(`- ${String.fromCharCode(65 + n)}: ${item.title.replace(/\s*\[[^\]]*\]\s*$/, '')}.`);
+      expect(briefText).toContain(`  - Options: 1) ${WORDS[text] ?? text};`);
     });
-    expect(briefText).toContain("- A: Use a queue table. We could: 1) make the reviewer's change; 2) keep the plan as written (a reviewer suggested changing it). Recommendation: make the reviewer's change (your answer at gate_rev 1, carried forward). A1 to take recommendation.");
+    expect(briefText).toContain("- A: Use a queue table.");
+    expect(briefText).toContain("  - Options: 1) make the reviewer's change; 2) keep the plan as written (a reviewer suggested changing it).");
+    expect(briefText).toContain("  - Recommendation: make the reviewer's change (your answer from an earlier review round, carried forward). A1 to take recommendation.");
+    expect(briefText.split('\n---\n')[0]).not.toContain('gate_rev');
     expect(briefText).toContain('do it keeps the 4 you already answered and takes the recommendation for the rest.');
     expect(briefText).toContain(`Reply **${gateChoiceId(gate)}: do it** to keep the answers you already gave and take every other recommendation (recommended)`);
   });
@@ -245,7 +249,9 @@ describe('carried decisions at a cap gate (#3546)', () => {
     const { briefText, gateRec, briefRec } = renders(copy);
     expect(briefRec).toEqual(gateRec);
     expect(gateRec).toEqual(Object.fromEntries(gate.items.map(i => [i.id, i.recommended])));
-    expect(briefText).toContain('- A: Use a queue table. We could: 1) keep the plan as written (a reviewer suggested changing it); 2) make the reviewer\'s change. Recommendation: keep the plan as written (a reviewer suggested changing it). A1 to take recommendation.');
+    expect(briefText).toContain('- A: Use a queue table.');
+    expect(briefText).toContain("  - Options: 1) keep the plan as written (a reviewer suggested changing it); 2) make the reviewer's change.");
+    expect(briefText).toContain('  - Recommendation: keep the plan as written (a reviewer suggested changing it). A1 to take recommendation.');
     expect(briefText).not.toContain('carried forward');
     expect(briefText).toContain('do it takes the recommendation for each.');
   });
@@ -269,12 +275,15 @@ describe('choice labels past Z (#4769)', () => {
   for (const n of [85, 703]) {
     test(`${n} choices get ${n} distinct printable labels, A to Z then AA, AB…, and each answer token maps back to one choice in any case`, () => {
       const { text } = brief(wide(n));
-      const asks = text.split('\n').filter(l => l.startsWith('- ') && l.endsWith('1 to take recommendation.'));
-      const labels = asks.map(l => l.slice(2, l.indexOf(':')));
+      const ownerLines = text.split('\n---\n')[0]!.split('\n');
+      const askHeaders = ownerLines.filter(l => /^- [A-Z]+: /.test(l));
+      const recLines = ownerLines.filter(l => l.startsWith('  - Recommendation:') && l.endsWith('1 to take recommendation.'));
+      const labels = askHeaders.map(l => l.slice(2, l.indexOf(':')));
       expect(labels.length).toBe(n);
+      expect(recLines.length).toBe(n);
       expect(labels.every(l => /^[A-Z]+$/.test(l))).toBe(true);
       expect(new Set(labels.map(l => l.toLowerCase())).size).toBe(n);
-      expect(asks.every((l, k) => l.endsWith(`. ${labels[k]}1 to take recommendation.`))).toBe(true);
+      expect(recLines.every((l, k) => l.endsWith(`. ${labels[k]}1 to take recommendation.`))).toBe(true);
       expect([labels[0], labels[25], labels[26], labels[27], labels[51], labels[52], labels[84]]).toEqual(['A', 'Z', 'AA', 'AB', 'AZ', 'BA', 'CG']);
       if (n === 703) expect([labels[701], labels[702]]).toEqual(['ZZ', 'AAA']);
       const map = /letters: ([^;]+);/.exec(text.split('\n---\n')[1]!)![1]!.split(' ').map(p => p.split('='));

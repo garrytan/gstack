@@ -1,0 +1,3 @@
+### Fixed
+
+- Restored gstack's ELI10 approval-card standard across Capy workflows via a shared validated card contract (`lib/approval-card.ts`), stateless `gstack-owner-brief card` formatter and read-only `--wire` payload auditor, deterministic `>4,000`-character overflow offloading that keeps every option's cost, risk, reversibility, and consequences inline above the buttons, single-tap ELI10 plan approval cards on `gstack-owner-brief render --captain --json`, scrubbed owner-facing `gate_rev` tokens in Captain briefs and choice pages, and consolidated Capy authoring docs — leaving Claude Code, Codex, and all non-Capy hosts untouched.

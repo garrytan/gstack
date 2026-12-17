@@ -244,7 +244,12 @@ export function parseReply(reply: string, list: GateList, gateRev?: number, prio
   const choices: GateChoice[] = [];
   const pending: string[] = [];
   const how = (item: GateItem, chosen: string) => (chosen === item.recommended ? 'recommended' : 'override') as GateChoice['how'];
-  const withChanges = overrides.get('p1') === 'b';
+  const p1Override = overrides.get('p1');
+  if (!asIs && overrides.size === 1 && (p1Override === 'c' || p1Override === 'd' || p1Override === 'e')) {
+    const p1Item = list.items.find(i => i.id === 'p1')!;
+    return { ...base, valid: true, choices: [{ id: 'p1', chosen: p1Override, kind: p1Item.kind, how: how(p1Item, p1Override) }], pending, mode: 'tokens' };
+  }
+  const withChanges = p1Override === 'b';
   for (const item of list.items) {
     const chosen = overrides.get(item.id);
     const earlier = prior[item.id] ?? item.carried?.chosen;
@@ -306,7 +311,7 @@ export const ANSWERED_BY_RE = /^(human|agent:[A-Za-z0-9_.:-]+)$/;
 export const agentWords = (r: { words_by?: string }): string | undefined => r.words_by || undefined;
 
 /** Who answered and in whose words: a new answer replaces all of it, so an earlier answerer's fields never survive under a later one. */
-const PROVENANCE = ['answered_by', 'owner_reply', 'owner_reply_parsed', 'answer_words', 'answer_words_parsed', 'words_by', 'carried_gate_from', 'carried_gate_rev', 'carry_reason', 'carried_answered_by'] as const;
+const PROVENANCE = ['answered_by', 'owner_reply', 'owner_reply_parsed', 'answer_words', 'answer_words_parsed', 'words_by', 'chosen_text', 'carried_gate_from', 'carried_gate_rev', 'carry_reason', 'carried_answered_by'] as const;
 
 export function applyReply(rows: DecisionRow[], parsed: ParsedReply, answeredAt: string, answeredBy?: string, extra: Partial<DecisionRow> = {}): DecisionRow[] {
   if (!parsed.valid) return rows;

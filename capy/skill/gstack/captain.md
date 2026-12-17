@@ -103,9 +103,9 @@ project can follow it:
 3. **What caused this work.** The trigger: an issue or PR link, a failed run, a user report, or the
    person's request, quoted.
 4. **Big decisions.** For each: the options considered, the pick and why, and what would flip it.
-5. **What we need from you.** The ask format (`crew/docs/captain.md`, The ask format): the Captain's name, then one
-   lettered line per decision, letters unique across the list: "A: <code> hit problem p, which happens when h.
-   We could fix it in these ways: 1) x; 2) y; 3) z. Recommendation: x because why. A1 to take recommendation."
+5. **What we need from you.** Default to a native ELI10 Capy decision card (see **ELI10 decision cards** below);
+   when relaying the Markdown brief or choice page, include the phone-readable ELI10 choice blocks (`crew/docs/captain.md`,
+   The ask format) with the Captain's name first and unique letters (`A..Z, AA..`).
    The recommendation is option 1. Never offer "the plan as first written" as the default.
    Never invent scope, data, or compliance restrictions the user did not ask for without naming a concrete harm
    (such as public data exposure, unauthorized third-party external send, credential/secret leak, auth/authz/injection/DoS,
@@ -122,22 +122,47 @@ project can follow it:
    When relaying a bulk approval (`"do it"`) across agents, quote the owner's exact words and what they were shown
    rather than hardening recommended options into mandated standing rules.
 
+### ELI10 decision cards
+
+Every Capy decision card or dialog (direct from a standalone thread or relayed by a Captain; crew lanes route through
+their Captain via `needs_you` asks and never double-prompt the person) follows gstack's ELI10 decision-brief standard
+so the owner can answer from a phone without opening tickets or transcripts:
+
+- **Plain English first (no jargon, no internal tokens).** Answer five questions cleanly above the buttons:
+  1. What we are deciding and why it matters (plain English a 10-year-old can follow; zero raw SHAs, `file:line`, `gate_rev`, `rec_hash`, or internal codes).
+  2. What you recommend and why (option 1 / `recommended: 0`).
+  3. What each option accomplishes and leaves undone, with honest per-option `✅` pros and `❌` cons (`✅ No cons — this is a hard-stop choice` for genuine one-way stops).
+  4. Completeness score `X/10` (`10 = complete`, `7 = happy path`, `3 = shortcut`) flagging any boil-the-ocean option while noting **10/10 can still be wrong when the last 30% costs 10x as much**; when options differ in kind rather than coverage, write `N/A` (`options differ in kind, not coverage — no completeness score`) instead of fabricating a score.
+  5. Effort/time, cost, risk, reversibility, and what happens if we wait or skip.
+- **Host limits & deterministic `>4,000`-char overflow.** Keep `title <= 80` chars, `context <= 4,000` chars (soft phone target `1,950`), `2-4` options, unique `1-3`-word labels (`<= 32` chars, not colliding with gate replies), plain-text `options[].does` (zero Markdown, soft target `280` chars), and `files <= 10`. When supporting detail pushes `context` over `4,000` chars, offload **only** `supporting_detail` to an attached `<slug>-<hash8>-details.md` file so **every option's cost, risk, reversibility, and consequences stay inline above the buttons**; if the mandatory inline decision floor alone exceeds `4,000` chars, shorten the copy instead of truncating tradeoffs (`APPROVAL_CARD_OVERFLOW_UNBOUNDED`).
+- **Format and audit with `gstack-owner-brief card`.** For freeform Captain, `/review`, `/gstack-ship`, or escalation cards (or post-hoc audits):
+
+```bash
+gstack-owner-brief card --in card.json --surface captain|crew [--overflow-dir <dir>] [--json]
+gstack-owner-brief card --in card.json --surface captain|crew --validate [--json]
+gstack-owner-brief card --in sent-wire.json --surface captain|crew --validate --wire [--json]
+```
+
+`--surface captain` requires `key`; `--surface crew` forbids `key` (crew asks route to the Captain). Refusals exit 1
+with `APPROVAL_CARD_INVALID`, `APPROVAL_CARD_SECRET`, or `APPROVAL_CARD_OVERFLOW_UNBOUNDED` (never writing secrets
+or silent `/tmp`/`cwd` files). Non-Capy hosts (Claude Code, Codex) keep their own interactive format unchanged.
+
 For an autoplan run, open the plan with `## ELI5` (5-10 plain sentences), then write parts 1 to 4 as
 `## Before → after`, `## Why it matters`, `## What caused this work` and `## Big decisions` sections. Then, at the gate:
 
 ```bash
-gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>"
+gstack-owner-brief render --captain --out <run dir> --captain-name "<Captain name>" --json
 ```
 
-It prints a header line ("Decision needed … Reply **do it** …"), the plan's `### Day one` table, what the owner asked for that
-the plan leaves out (each one also a lettered choice below; a gate missing one makes the brief not ready), `### What it won't do yet`
-and the owner's words it follows (each when the plan has it), the `### ELI5` summary (on a run whose gate
-carries `eli5`), the four plan sections (each capped, with a pointer to the plan for the rest), and "What we need from you", one lettered
-line per choice in the ask format, closed by "do it", then a `### Cost` section (spent so far, worst case, and the estimate for
-the phases `rec` can reopen). The last line, "For the relaying agent", carries the run, `gate_rev`, `rec_hash` and the exact
-`gstack-autoplan answer` command. Relay everything above that line. A gate printing `GATE_WILL_REOPEN_REVIEW: yes` refuses to
-render (`CAPTAIN_BRIEF_WILL_REOPEN`): fold the fixes into draft 2 and `gstack-autoplan revise` first; `--allow-reopen` only for a
-real product fork. When the reply comes back:
+With `--json`, `render --captain` stays read-only (writes overflow detail files only with `--write`) and returns both
+the Markdown brief and `cards[]`: **one single-tap ELI10 `p1` card** whose buttons emit whole-gate replies
+(`rec`, `as-is`, `p1d`, `p1e`) bound to `gate_rev`, `rec_hash`, and `choice_id` (typing a
+custom answer handles questions or per-item overrides like `<choice_id>: A2`). Without `--json`, it prints the
+phone-readable brief: header, `### Day one`, `### What it won't do yet`, `### ELI5`, the four plan sections,
+`### What we need from you` (multi-line ELI10 choice blocks closed by "do it"), `### Cost`, and the relaying-agent
+trailer line (`gate_rev`, `rec_hash`, and exact `gstack-autoplan answer` command — never sent to the owner). A gate
+printing `GATE_WILL_REOPEN_REVIEW: yes` refuses to render (`CAPTAIN_BRIEF_WILL_REOPEN` with `cards: []`): fold the
+fixes into draft 2 and `gstack-autoplan revise` first; `--allow-reopen` only for a real product fork. When the reply comes back:
 
 ```bash
 gstack-autoplan answer --out <run dir> --gate-rev <n> --reply rec --rec-hash <h> \

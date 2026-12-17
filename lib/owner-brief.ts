@@ -43,6 +43,9 @@ function rowFor(inputs: BriefInputs, id: string): DecisionRow | undefined {
   return inputs.decisions.filter(d => d.gate_rev === inputs.gate.gate_rev).find(d => (d.label ?? '').toLowerCase() === id || d.id === decisionId(inputs.gate.run, inputs.gate.gate_rev, id));
 }
 
+const isAnsweredRow = (id: string, row: DecisionRow | undefined): row is DecisionRow & { chosen: string } =>
+  Boolean(row && row.status !== 'pending' && row.chosen && !(id === 'p1' && row.chosen === 'c'));
+
 /** Plain words, counted from the artifacts; `summary` (a file the run or the parent wrote) replaces the generated sentence. */
 export function plainSummary(inputs: BriefInputs, summary?: string): string {
   if (summary?.trim()) return summary.trim().replace(/^#{1,6}[^\n]*\n+/, '').trim() || summary.trim();
@@ -52,7 +55,7 @@ export function plainSummary(inputs: BriefInputs, summary?: string): string {
   const accepted = f.filter(r => ['accepted', 'partially_accepted', 'fixed'].includes(String(r.resolution ?? r.disposition ?? ''))).length;
   const auto = inputs.gate.items.filter(i => i.kind === 'auto').length;
   const approval = inputs.gate.items.filter(i => i.kind === 'approval');
-  const pending = approval.filter(i => (rowFor(inputs, i.id)?.status ?? 'pending') === 'pending').length;
+  const pending = approval.filter(i => !isAnsweredRow(i.id, rowFor(inputs, i.id))).length;
   const cycle = inputs.timing?.total_s ?? inputs.timing?.cycle_s;
   return [
     `${closed.length ? `${closed.length} review phase${closed.length === 1 ? '' : 's'} closed (${closed.join(', ')})` : `${phases.length} review phases`}; ${f.length} finding${f.length === 1 ? '' : 's'}${f.length ? ` (${accepted} accepted into the plan)` : ''}.`,
@@ -70,7 +73,7 @@ export function renderDecisions(inputs: BriefInputs, page = 1): string {
     const item = inputs.gate.items.find(i => i.id === m[2]);
     const row = rowFor(inputs, m[2]!);
     if (!item) return line;
-    if (row && row.status !== 'pending' && row.chosen) return `${line} → decided ${item.id}${row.chosen}${row.answered_at ? ` on ${String(row.answered_at).slice(0, 10)}` : ''}`;
+    if (isAnsweredRow(item.id, row)) return `${line} → decided ${item.id}${row.chosen}${row.answered_at ? ` on ${String(row.answered_at).slice(0, 10)}` : ''}`;
     return item.kind === 'auto' ? `${line} → default ${item.id}${item.recommended} taken if unanswered` : `${line} → pending until you answer`;
   }).join('\n');
 }
@@ -147,7 +150,7 @@ export function closeDraftDirections(planText: string, inputs: BriefInputs, date
     if (!id) { rewrites.push({ line: i + 1, id: null, status: 'unknown_id', text: line }); return line; }
     const item = inputs.gate.items.find(x => x.id === id)!;
     const row = rowFor(inputs, id);
-    if (!row || row.status === 'pending' || !row.chosen) { rewrites.push({ line: i + 1, id, status: 'pending', text: line }); return line; }
+    if (!isAnsweredRow(id, row)) { rewrites.push({ line: i + 1, id, status: 'pending', text: line }); return line; }
     const option = item.options.find(o => o.key === row.chosen);
     const replacement = `decided ${id}${row.chosen} (${date}): ${option?.text ?? row.chosen}`;
     const re = new RegExp(DRAFT_DIRECTION_PHRASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');

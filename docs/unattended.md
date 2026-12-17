@@ -1113,6 +1113,20 @@ the relaying-agent trailer. The last line names `review-record.md`, where the fu
 `brief.md` in the run directory. `/autoplan` Phase 4 presents this output
 verbatim and writes the former long report to `review-record.md`.
 
+On Capy, `gstack-owner-brief render --captain --out <dir> --json` stays read-only
+(writing overflow files only with `--write`) and returns `cards[]` alongside the
+Markdown brief: one single-tap ELI10 `p1` card whose buttons emit whole-gate
+replies (`rec`, `as-is`, `p1d`, `p1e`) and whose
+`cards[]` array is empty on held, answered, or incomplete gates. For freeform
+Captain, `/review`, or `/gstack-ship` cards — and for read-only fleet sweeps of
+rendered wire payloads — run `gstack-owner-brief card --in <json|-> --surface captain|crew [--overflow-dir <dir>] [--validate] [--wire] [--json]`:
+it enforces the ELI10 decision rubric, scans every field for secrets
+(`APPROVAL_CARD_SECRET`), offloads only `supporting_detail` past Capy's 4,000-char
+cap while keeping every option's cost, risk, reversibility, and consequences inline
+above the buttons (`APPROVAL_CARD_OVERFLOW_UNBOUNDED` if the inline floor alone
+exceeds 4,000 chars), and exits 1 with `APPROVAL_CARD_INVALID` on schema, surface,
+or leaked-token failures.
+
 After the final gate, `gstack-owner-brief close --out <dir> --plan <file>`
 rewrites every `draft direction stands until the owner decides` line in the plan
 to the decided option and date (`DRAFT_DIRECTION: line <n> <id> rewritten`);

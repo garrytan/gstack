@@ -1,81 +1,276 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
- * gstack-owner-brief — the one-page owner brief at the autoplan gate (plan E3).
+ * gstack-owner-brief — the one-page owner brief at the autoplan gate (plan E3),
+ * plus stateless ELI10 Capy approval-card formatting and wire-payload auditing.
  *
+ *   gstack-owner-brief card   --in <json|-> --surface captain|crew [--overflow-dir <dir>] [--validate] [--wire] [--json]
  *   gstack-owner-brief render --out <dir> [--page N] [--summary <file>] [--write] [--json]
- *   gstack-owner-brief render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]
+ *   gstack-owner-brief render --captain --out <dir> [--captain-name <name>] [--surface captain|crew] [--allow-incomplete] [--allow-reopen] [--write] [--json]
  *   gstack-owner-brief render --html <file> --out <dir> [--captain-name <name>] [--allow-reopen]
  *   gstack-owner-brief close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
  *
- * `render` prints the plain-language summary (--summary <file>, else <dir>/summary.md
- * when present, else counted from the artifacts), the URGENT block and the numbered
- * decisions (gate list, seven per page, stable ids; auto items show the default
- * taken if unanswered, approval items stay pending) and points at review-record.md
- * for the full review; --write also saves brief.md in the run directory.
- * `render --captain` prints the plan ask in the shape Capy Captains relay (lib/captain-brief.ts): header with
- * the "do it" reply, Before → after, Why it matters, What caused this work, Big decisions, What we need from
- * you (the lettered ask lines of crew/docs/captain.md § The ask format, headed by --captain-name), and one
- * trailing line for the relaying agent; a plan missing a section exits 1
- * (CAPTAIN_BRIEF_INCOMPLETE) unless --allow-incomplete. A pending gate whose rec reopens phases that still
- * have a review round left exits 1 without printing the brief (CAPTAIN_BRIEF_WILL_REOPEN): revise the plan at
- * the gate so that round runs before the first ask, or pass --allow-reopen for a real product fork.
- * --write saves captain-brief.md.
- * `render --html <file>` writes the same lettered ask, its URGENT block and its cost as one self-contained page with a
- * sticky Copy choices bar, held like --captain when answering would reopen review (CAPTAIN_BRIEF_WILL_REOPEN)
- * (lib/choice-page.ts); the copied line starts with the gate's choice id (lib/owner-brief-choice.ts), which
- * `gstack-autoplan answer` checks. Every render takes --choice-id <id> to replace that id for this gate revision
- * (saved as choice-id.json in the run directory, so answer expects it).
- * `close` rewrites every `draft direction stands until the owner decides` line in
- * the plan to the decided option and date; pending lines stay and are reported
- * (DRAFT_DIRECTION_UNRESOLVED, exit 1). Logic: lib/owner-brief.ts.
+ * `card` validates, secret-scans, and renders one ELI10 Capy approval card from
+ * structured JSON (`--in <file|->`), offloading supporting detail past 4,000 chars
+ * into `--overflow-dir` while keeping every option's cost, risk, reversibility,
+ * and consequences inline above the buttons. `--validate` checks without writing
+ * disk; `--wire` audits an already-rendered Capy wire payload read-only.
+ * `render --captain --json` returns the Markdown brief plus read-only `cards[]`
+ * (a single-tap ELI10 p1 card emitting whole-gate replies; writes overflow files
+ * only under `--write`). Logic: lib/approval-card.ts, lib/captain-brief.ts,
+ * lib/owner-brief.ts.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
-import { captainChoiceSpec, renderCaptainBrief } from '../lib/captain-brief';
+import {
+  formatApprovalCard,
+  scanCardSecrets,
+  validateSafeWriteDir,
+  validateWireCard,
+  writeOverflowFile,
+  type ApprovalCardOutput,
+  type ApprovalCardSurface,
+} from '../lib/approval-card';
+import { captainChoiceSpec, projectCaptainBriefCard, renderCaptainBrief, reviewedPlan } from '../lib/captain-brief';
 import { renderChoicePage } from '../lib/choice-page';
 import { BRIEF_FILE, closeDraftDirectionsFile, loadBriefInputs, renderBrief } from '../lib/owner-brief';
 import { bindChoiceId } from '../lib/owner-brief-choice';
 import { priorChoices } from '../lib/autoplan-gate-cost';
 import { resultLine } from '../lib/result-codes';
 
-const HELP = `gstack-owner-brief — one page for the owner: summary, URGENT block, numbered decisions (docs/unattended.md#owner-brief)
+const MAX_INPUT_BYTES = 1024 * 1024; // 1 MiB cap for stdin/file card payloads
 
+const HELP = `gstack-owner-brief — one page for the owner and ELI10 Capy approval cards (docs/unattended.md#owner-brief)
+
+  card   --in <json|-> --surface captain|crew [--overflow-dir <dir>] [--validate] [--wire] [--json]   format/validate an ELI10 Capy approval card (--wire audits a rendered wire payload read-only)
   render --out <dir> [--page N] [--summary <file>] [--write] [--json]
-  render --captain --out <dir> [--captain-name <name>] [--allow-incomplete] [--allow-reopen] [--write] [--json]   the plan ask for a Capy Captain (capy/skill/gstack/captain.md); --captain-name heads the lettered ask
+  render --captain --out <dir> [--captain-name <name>] [--surface captain|crew] [--allow-incomplete] [--allow-reopen] [--write] [--json]   the plan ask for a Capy Captain (capy/skill/gstack/captain.md); --json includes single-tap ELI10 cards[] (read-only unless --write)
   render --html <file> --out <dir> [--captain-name <name>] [--allow-reopen]   the same ask (URGENT block and cost included) as one self-contained page with a Copy choices bar (docs/choice-pages.md#choice-pages)
   every render: --choice-id <id> replaces the gate's choice id (ui-craft-7f2a) for this gate revision; replies start with it
   close  --out <dir> --plan <file> [--date YYYY-MM-DD] [--json]
 
 ${exitTableHelp()}`;
 
-function flag(args: string[], name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
+interface ParsedArgs { values: Record<string, string>; bools: Set<string>; error?: string }
+
+function parseFlags(args: string[], valueFlags: readonly string[], boolFlags: readonly string[]): ParsedArgs {
+  const vSet = new Set(valueFlags);
+  const bSet = new Set(boolFlags);
+  const values: Record<string, string> = {};
+  const bools = new Set<string>();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (bSet.has(a)) { bools.add(a); continue; }
+    if (vSet.has(a)) {
+      const next = args[i + 1];
+      if (next === undefined) return { values, bools, error: `${a} requires a value` };
+      if (next.startsWith('-') && !(a === '--in' && next === '-')) {
+        return { values, bools, error: `${a} requires a value (got option-like "${next}")` };
+      }
+      values[a] = next;
+      i++;
+      continue;
+    }
+    return { values, bools, error: a.startsWith('-') ? `unknown flag ${a}` : `unexpected argument ${a}` };
+  }
+  return { values, bools };
+}
+
+const EAGAIN_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+function readFdBounded(fd: number, maxBytes: number, label: string): { ok: true; text: string } | { ok: false; message: string } {
+  const chunks: Buffer[] = [];
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  let total = 0;
+  let eagainRetries = 0;
+  for (;;) {
+    let n = 0;
+    try {
+      n = fs.readSync(fd, buf, 0, buf.length, null);
+      eagainRetries = 0;
+    } catch (e: any) {
+      if (e?.code === 'EAGAIN') {
+        if (++eagainRetries > 2000) return { ok: false, message: `timed out reading ${label}` };
+        Atomics.wait(EAGAIN_WAIT, 0, 0, 5);
+        continue;
+      }
+      if (e?.code === 'EOF') break;
+      return { ok: false, message: `failed to read ${label}: ${e?.code ?? e?.message}` };
+    }
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) return { ok: false, message: `${label} exceeds ${maxBytes} bytes limit` };
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return { ok: true, text: Buffer.concat(chunks, total).toString('utf8') };
+}
+
+function readCardInput(inPath: string): { ok: true; raw: unknown } | { ok: false; message: string } {
+  let text: string;
+  if (inPath === '-') {
+    const s = readFdBounded(0, MAX_INPUT_BYTES, 'stdin input');
+    if (!s.ok) return s;
+    text = s.text;
+  } else {
+    const resolved = path.resolve(inPath);
+    if (!fs.existsSync(resolved)) return { ok: false, message: `input file not found: ${inPath}` };
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(resolved, 'r');
+      const st = fs.fstatSync(fd);
+      if (st.isDirectory()) return { ok: false, message: `input path is a directory: ${inPath}` };
+      if (st.isFile() && st.size > MAX_INPUT_BYTES) return { ok: false, message: `input file exceeds ${MAX_INPUT_BYTES} bytes limit` };
+      const s = readFdBounded(fd, MAX_INPUT_BYTES, 'input file');
+      if (!s.ok) return s;
+      text = s.text;
+    } catch (e: any) {
+      return { ok: false, message: `failed to read input file: ${e?.code ?? e?.message}` };
+    } finally {
+      if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+  try {
+    return { ok: true, raw: JSON.parse(text) };
+  } catch {
+    return { ok: false, message: 'invalid JSON input' };
+  }
+}
+
+function renderCardText(card: ApprovalCardOutput): string {
+  const lines = [
+    `CARD_ID: ${card.card_id}`,
+    `SURFACE: ${card.surface}`,
+    ...(card.key ? [`KEY: ${card.key}`] : []),
+    `TITLE: ${card.title}`,
+    `RECOMMENDED: ${card.recommended}`,
+    '',
+    card.context,
+    '',
+    'OPTIONS:',
+    ...card.options.map((o, i) => `  ${i + 1}. ${o.label}${i === card.recommended ? ' (recommended)' : ''} — ${o.does}${o.token ? ` [token: ${o.token}]` : ''}`),
+    ...(card.files.length ? ['', `FILES: ${card.files.join(', ')}`] : []),
+    ...(card.warnings.length ? ['', ...card.warnings.map(w => `WARN: ${w}`)] : []),
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function runCard(rest: string[]): number {
+  const parsed = parseFlags(rest, ['--in', '--surface', '--overflow-dir'], ['--validate', '--wire', '--json']);
+  if (parsed.error) { process.stderr.write(`gstack-owner-brief card: ${parsed.error}\n`); return EXIT.usage; }
+  const inArg = parsed.values['--in'];
+  const surfaceArg = parsed.values['--surface'];
+  if (!inArg) { process.stderr.write(`gstack-owner-brief card: --in <json|-> is required\n`); return EXIT.usage; }
+  if (surfaceArg !== 'captain' && surfaceArg !== 'crew') {
+    process.stderr.write(`gstack-owner-brief card: --surface captain|crew is required\n`);
+    return EXIT.usage;
+  }
+  const surface: ApprovalCardSurface = surfaceArg;
+  const json = parsed.bools.has('--json');
+  const validateOnly = parsed.bools.has('--validate');
+  const wireMode = parsed.bools.has('--wire');
+  const loaded = readCardInput(inArg);
+  if (!loaded.ok) { process.stderr.write(`gstack-owner-brief card: ${loaded.message}\n`); return EXIT.usage; }
+
+  const checkSurfaceMatch = (rawSurface: unknown, modeLabel: 'wire' | 'input'): number | null => {
+    if (rawSurface === undefined || rawSurface === surface) return null;
+    const sec = scanCardSecrets([['surface', rawSurface]]);
+    if (!sec.ok) {
+      if (json) process.stdout.write(JSON.stringify({ ok: false, ...(modeLabel === 'wire' ? { mode: 'wire', warnings: [] } : {}), code: sec.code, message: sec.message, issues: sec.issues }) + '\n');
+      process.stderr.write(resultLine('gstack-owner-brief card', sec.code, sec.message) + '\n');
+      return EXIT.fail;
+    }
+    const safeVal = rawSurface === 'captain' || rawSurface === 'crew' ? rawSurface : '<invalid>';
+    const msg = `${modeLabel === 'wire' ? 'wire payload' : 'input'} surface "${safeVal}" does not match --surface "${surface}"`;
+    if (json) process.stdout.write(JSON.stringify({ ok: false, ...(modeLabel === 'wire' ? { mode: 'wire', warnings: [] } : {}), code: 'APPROVAL_CARD_INVALID', message: msg, issues: [msg] }) + '\n');
+    process.stderr.write(resultLine('gstack-owner-brief card', 'APPROVAL_CARD_INVALID', msg) + '\n');
+    return EXIT.fail;
+  };
+
+  if (wireMode) {
+    if (loaded.raw && typeof loaded.raw === 'object' && !Array.isArray(loaded.raw)) {
+      const surfErr = checkSurfaceMatch((loaded.raw as Record<string, unknown>).surface, 'wire');
+      if (surfErr !== null) return surfErr;
+    }
+    const res = validateWireCard(loaded.raw, { surface });
+    if (!res.ok) {
+      if (json) process.stdout.write(JSON.stringify({ ok: false, mode: 'wire', code: res.code, message: res.message, issues: res.issues, warnings: res.warnings }) + '\n');
+      process.stderr.write(resultLine('gstack-owner-brief card', res.code, res.message) + '\n');
+      return EXIT.fail;
+    }
+    if (json) process.stdout.write(JSON.stringify({ ok: true, mode: 'wire', surface, warnings: res.warnings }) + '\n');
+    else {
+      process.stdout.write(`CARD_VALID: mode=wire surface=${surface} warnings=${res.warnings.length}\n`);
+      for (const w of res.warnings) process.stdout.write(`WARN: ${w}\n`);
+    }
+    return EXIT.ok;
+  }
+
+  let input: unknown = loaded.raw;
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const obj = input as Record<string, unknown>;
+    const surfErr = checkSurfaceMatch(obj.surface, 'input');
+    if (surfErr !== null) return surfErr;
+    input = { ...obj, surface };
+  }
+
+  const res = formatApprovalCard(input, {
+    write: !validateOnly,
+    overflowDir: parsed.values['--overflow-dir'],
+    materializeHint: '--overflow-dir <dir> (without --validate)',
+  });
+  if (!res.ok) {
+    if (json) process.stdout.write(JSON.stringify({ ok: false, code: res.code, message: res.message, issues: res.issues }) + '\n');
+    process.stderr.write(resultLine('gstack-owner-brief card', res.code, res.message) + '\n');
+    return EXIT.fail;
+  }
+  if (json) process.stdout.write(JSON.stringify({ ok: true, ...res.card }) + '\n');
+  else if (validateOnly) {
+    process.stdout.write(`CARD_VALID: card_id=${res.card.card_id} surface=${res.card.surface} overflowed=${res.card.overflowed} warnings=${res.card.warnings.length}\n`);
+    for (const w of res.card.warnings) process.stdout.write(`WARN: ${w}\n`);
+  } else process.stdout.write(renderCardText(res.card));
+  return EXIT.ok;
 }
 
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
-  const out = flag(rest, '--out');
+  if (cmd === 'card') return runCard(rest);
+
+  if (cmd !== 'render' && cmd !== 'close') {
+    process.stderr.write(`gstack-owner-brief: unknown command ${cmd}\n${HELP}\n`);
+    return EXIT.usage;
+  }
+
+  const parsed = cmd === 'render'
+    ? parseFlags(rest, ['--out', '--page', '--summary', '--captain-name', '--html', '--choice-id', '--surface'], ['--captain', '--allow-incomplete', '--allow-reopen', '--write', '--json'])
+    : parseFlags(rest, ['--out', '--plan', '--date'], ['--json']);
+  if (parsed.error) { process.stderr.write(`gstack-owner-brief ${cmd}: ${parsed.error}\n`); return EXIT.usage; }
+
+  const out = parsed.values['--out'];
   if (!out) { process.stderr.write(`gstack-owner-brief: ${cmd} needs --out <dir>\n${HELP}\n`); return EXIT.usage; }
+  const surfaceArg = parsed.values['--surface'];
+  if (surfaceArg !== undefined && surfaceArg !== 'captain' && surfaceArg !== 'crew') {
+    process.stderr.write('gstack-owner-brief: --surface must be captain or crew\n');
+    return EXIT.usage;
+  }
   const loaded = loadBriefInputs(path.resolve(out));
   if ('error' in loaded) { process.stderr.write(resultLine(`gstack-owner-brief ${cmd}`, loaded.error.code, loaded.error.message) + '\n'); return loaded.error.code === 'BRIEF_INPUT_MISSING' ? EXIT.refused : EXIT.fail; }
-  const json = rest.includes('--json');
-  const choiceId = flag(rest, '--choice-id');
+  const json = parsed.bools.has('--json');
+  const choiceId = parsed.values['--choice-id'];
   if (cmd === 'render' && choiceId !== undefined) {
     try { bindChoiceId(path.resolve(out), loaded.inputs.gate, choiceId, priorChoices(path.resolve(out), loaded.inputs.gate.gate_rev)); } catch (e: any) { process.stderr.write(`gstack-owner-brief: ${e.message}\n`); return EXIT.usage; }
   }
 
-  const html = flag(rest, '--html');
+  const html = parsed.values['--html'];
   if (cmd === 'render' && html !== undefined) {
-    const o = { outDir: path.resolve(out), captainName: flag(rest, '--captain-name') };
+    const o = { outDir: path.resolve(out), captainName: parsed.values['--captain-name'] };
     const brief = renderCaptainBrief(loaded.inputs, o);
     if (!brief.pending || brief.missing.length) {
       process.stderr.write(resultLine('gstack-owner-brief render --html', 'CAPTAIN_BRIEF_INCOMPLETE', brief.pending ? `missing: ${brief.missing.join(', ')}` : 'this gate is answered; there is nothing to pick') + '\n');
       return EXIT.fail;
     }
-    if (brief.willReopen.length && !rest.includes('--allow-reopen')) {
+    if (brief.willReopen.length && !parsed.bools.has('--allow-reopen')) {
       process.stderr.write(resultLine('gstack-owner-brief render --html', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');
       return EXIT.fail;
     }
@@ -86,51 +281,131 @@ function main(argv: string[]): number {
     return EXIT.ok;
   }
 
-  if (cmd === 'render' && rest.includes('--captain')) {
-    const brief = renderCaptainBrief(loaded.inputs, { outDir: path.resolve(out), captainName: flag(rest, '--captain-name') });
+  if (cmd === 'render' && parsed.bools.has('--captain')) {
+    const hasWrite = parsed.bools.has('--write');
+    const brief = renderCaptainBrief(loaded.inputs, { outDir: path.resolve(out), captainName: parsed.values['--captain-name'] });
     const reopens = brief.pending && brief.willReopen.length > 0;
-    const held = reopens && !rest.includes('--allow-reopen');
-    if (rest.includes('--write') && !held) fs.writeFileSync(path.join(path.resolve(out), 'captain-brief.md'), brief.text);
-    if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, rec_hash: brief.recHash, choice_id: brief.choiceId, pending: brief.pending, missing: brief.missing, will_reopen: brief.willReopen, ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : {}), brief: held ? null : brief.text }) + '\n');
-    else if (!held) process.stdout.write(brief.text);
+    const held = reopens && !parsed.bools.has('--allow-reopen');
+
     let code: number = EXIT.ok;
+    let cards: ApprovalCardOutput[] = [];
+    let overflowFiles: string[] = [];
+    let cardRefused: string | undefined;
+
+    const absOut = path.resolve(out);
+    if (!held) {
+      const planFile = reviewedPlan(absOut, loaded.inputs.run).file;
+      let proseText = brief.text
+        .replaceAll(`--out ${absOut}`, '--out <outDir>')
+        .replaceAll(`--autoplan ${absOut}`, '--autoplan <outDir>')
+        .replaceAll(`run ${loaded.inputs.gate.run}, gate_rev=`, 'run <run>, gate_rev=');
+      if (planFile) {
+        proseText = proseText
+          .replaceAll(`plan ${planFile} (sha256 `, 'plan <planFile> (sha256 ')
+          .replaceAll(`full section in ${planFile}`, 'full section in <planFile>');
+      }
+      const briefFields: Array<[string, unknown]> = [
+        ['brief', proseText],
+        ['brief.outDir', absOut],
+        ...(planFile ? [['brief.planFile', planFile] as [string, unknown]] : []),
+        ['brief.run', loaded.inputs.gate.run],
+      ];
+      const briefSec = scanCardSecrets(briefFields, process.env, { pathFields: new Set(['brief.outDir', 'brief.planFile', 'brief.run']) });
+      if (!briefSec.ok) {
+        cardRefused = briefSec.code;
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', briefSec.code, briefSec.message) + '\n');
+        code = EXIT.fail;
+      }
+    }
+
+    if (hasWrite && !held && !cardRefused) {
+      const safeTarget = validateSafeWriteDir(absOut, 'captain-brief.md');
+      if (!safeTarget.ok) {
+        cardRefused = 'APPROVAL_CARD_INVALID';
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', 'APPROVAL_CARD_INVALID', safeTarget.message) + '\n');
+        code = EXIT.fail;
+      }
+    }
+
+    if (json && !cardRefused && brief.pending && brief.missing.length === 0 && !held) {
+      const cardRes = projectCaptainBriefCard(loaded.inputs, brief, {
+        outDir: absOut,
+        surface: (surfaceArg as ApprovalCardSurface | undefined) ?? 'captain',
+        write: hasWrite,
+      });
+      if (cardRes.ok) {
+        cards = [cardRes.card];
+        overflowFiles = cardRes.card.files;
+      } else {
+        cardRefused = cardRes.code;
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', cardRes.code, cardRes.message) + '\n');
+        code = EXIT.fail;
+      }
+    }
+
+    if (hasWrite && !held && !cardRefused) {
+      const wroteBrief = writeOverflowFile(absOut, 'captain-brief.md', brief.text);
+      if (!wroteBrief.ok) {
+        cardRefused = 'APPROVAL_CARD_INVALID';
+        cards = [];
+        overflowFiles = [];
+        process.stderr.write(resultLine('gstack-owner-brief render --captain', 'APPROVAL_CARD_INVALID', wroteBrief.message) + '\n');
+        code = EXIT.fail;
+      }
+    }
+
+    const secretBlocked = cardRefused === 'APPROVAL_CARD_SECRET';
+    if (json) {
+      process.stdout.write(JSON.stringify({
+        run: loaded.inputs.gate.run,
+        gate_rev: loaded.inputs.gate.gate_rev,
+        rec_hash: brief.recHash,
+        choice_id: brief.choiceId,
+        pending: brief.pending,
+        missing: secretBlocked ? [] : brief.missing,
+        will_reopen: brief.willReopen,
+        ...(held ? { refused: 'CAPTAIN_BRIEF_WILL_REOPEN' } : cardRefused ? { refused: cardRefused } : {}),
+        brief: held || cardRefused ? null : brief.text,
+        cards: held || cardRefused ? [] : cards,
+        overflow_files: held || cardRefused ? [] : overflowFiles,
+      }) + '\n');
+    } else if (!held && !cardRefused) process.stdout.write(brief.text);
+
     if (reopens) {
       process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_WILL_REOPEN', `${brief.willReopenWhy}; revise: gstack-autoplan revise --out ${out} --plan <draft 2>`) + '\n');
       if (held) code = EXIT.fail;
     }
-    if (brief.missing.length && brief.pending) {
+    if (brief.missing.length && brief.pending && !secretBlocked) {
       process.stderr.write(resultLine('gstack-owner-brief render --captain', 'CAPTAIN_BRIEF_INCOMPLETE', `missing: ${brief.missing.join(', ')}`) + '\n');
-      if (!rest.includes('--allow-incomplete')) code = EXIT.fail;
+      if (!parsed.bools.has('--allow-incomplete')) code = EXIT.fail;
     }
     return code;
   }
+
   if (cmd === 'render') {
-    const pageText = flag(rest, '--page');
+    const pageText = parsed.values['--page'];
     if (pageText !== undefined && !/^[0-9]+$/.test(pageText)) { process.stderr.write('gstack-owner-brief: --page needs a number\n'); return EXIT.usage; }
-    const summaryFile = flag(rest, '--summary') ?? (fs.existsSync(path.join(path.resolve(out), 'summary.md')) ? path.join(path.resolve(out), 'summary.md') : undefined);
+    const summaryFile = parsed.values['--summary'] ?? (fs.existsSync(path.join(path.resolve(out), 'summary.md')) ? path.join(path.resolve(out), 'summary.md') : undefined);
     const summary = summaryFile ? fs.readFileSync(summaryFile, 'utf8') : undefined;
     const brief = renderBrief(loaded.inputs, { page: pageText ? Number(pageText) : 1, summary, outDir: path.resolve(out) });
-    if (rest.includes('--write')) fs.writeFileSync(path.join(path.resolve(out), BRIEF_FILE), brief);
+    if (parsed.bools.has('--write')) fs.writeFileSync(path.join(path.resolve(out), BRIEF_FILE), brief);
     if (json) process.stdout.write(JSON.stringify({ run: loaded.inputs.gate.run, gate_rev: loaded.inputs.gate.gate_rev, items: loaded.inputs.gate.items.length, brief }) + '\n');
     else process.stdout.write(brief);
     return EXIT.ok;
   }
-  if (cmd === 'close') {
-    const plan = flag(rest, '--plan');
-    if (!plan || !fs.existsSync(plan)) { process.stderr.write(`gstack-owner-brief: close needs --plan <existing file>\n`); return EXIT.usage; }
-    const date = flag(rest, '--date');
-    if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) { process.stderr.write('gstack-owner-brief: --date needs YYYY-MM-DD\n'); return EXIT.usage; }
-    const result = closeDraftDirectionsFile(plan, loaded.inputs, date);
-    if (json) process.stdout.write(JSON.stringify({ plan, rewrites: result.rewrites, unresolved: result.unresolved.length }) + '\n');
-    else {
-      for (const r of result.rewrites) process.stdout.write(`DRAFT_DIRECTION: line ${r.line} ${r.id ?? '(no id)'} ${r.status}\n`);
-      process.stdout.write(`DRAFT_DIRECTIONS: rewritten=${result.rewrites.length - result.unresolved.length} unresolved=${result.unresolved.length} plan=${plan}\n`);
-    }
-    for (const r of result.unresolved) process.stderr.write(resultLine('gstack-owner-brief close', 'DRAFT_DIRECTION_UNRESOLVED', `line ${r.line}: ${r.status === 'unknown_id' ? 'no decision id on the line and no plan approval item' : `${r.id} pending`}`) + '\n');
-    return result.unresolved.length ? EXIT.fail : EXIT.ok;
+
+  const plan = parsed.values['--plan'];
+  if (!plan || !fs.existsSync(plan)) { process.stderr.write(`gstack-owner-brief: close needs --plan <existing file>\n`); return EXIT.usage; }
+  const date = parsed.values['--date'];
+  if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) { process.stderr.write('gstack-owner-brief: --date needs YYYY-MM-DD\n'); return EXIT.usage; }
+  const result = closeDraftDirectionsFile(plan, loaded.inputs, date);
+  if (json) process.stdout.write(JSON.stringify({ plan, rewrites: result.rewrites, unresolved: result.unresolved.length }) + '\n');
+  else {
+    for (const r of result.rewrites) process.stdout.write(`DRAFT_DIRECTION: line ${r.line} ${r.id ?? '(no id)'} ${r.status}\n`);
+    process.stdout.write(`DRAFT_DIRECTIONS: rewritten=${result.rewrites.length - result.unresolved.length} unresolved=${result.unresolved.length} plan=${plan}\n`);
   }
-  process.stderr.write(`gstack-owner-brief: unknown command ${cmd}\n${HELP}\n`);
-  return EXIT.usage;
+  for (const r of result.unresolved) process.stderr.write(resultLine('gstack-owner-brief close', 'DRAFT_DIRECTION_UNRESOLVED', `line ${r.line}: ${r.status === 'unknown_id' ? 'no decision id on the line and no plan approval item' : `${r.id} pending`}`) + '\n');
+  return result.unresolved.length ? EXIT.fail : EXIT.ok;
 }
 
 process.exitCode = main(process.argv.slice(2));
