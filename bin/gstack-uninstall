@@ -26,9 +26,10 @@
 # plugin data; chain in bin/gstack-state-root.sh) is left in place and the
 # exact removal command is printed. Uninstall refuses (exit 2) when ~/.gstack
 # resolves to /, $HOME or an ancestor, the gstack checkout, the current git
-# repository, or an ancestor of either, or when any planned deletion target
+# repository, or an ancestor of either, when any planned deletion target
 # (including the repository's .gstack/ or .gstack-worktrees/) contains a kept
-# state root.
+# state root, or when deleting a shared checkout or state root would break
+# another surviving registered install in installs.tsv.
 # Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
 #
 # What gets REMOVED (only provably gstack-managed entries; preview, preflight,
@@ -76,15 +77,23 @@ if [ -z "${HOME:-}" ]; then
   exit 1
 fi
 
-GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+_SELF_ABS="$_SELF_DIR/$(basename "$0")"
+GSTACK_DIR="${GSTACK_DIR:-$(cd "$_SELF_DIR/.." && pwd)}"
 # Only the default root is ever deleted; RESOLVED_ROOT (the full chain) is
 # used read-only (daemon discovery) and reported when it is elsewhere.
 STATE_DIR="$HOME/.gstack"
 _STATE_DOC="https://github.com/garrytan/gstack/blob/main/docs/state-root.md"
-. "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade ($_STATE_DOC)" >&2; exit 1; }
+. "$_SELF_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_SELF_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade ($_STATE_DOC)" >&2; exit 1; }
 # Skill names without a process per skill (#2120); an older copy lacking the helper keeps the pipeline.
-. "$(dirname "$0")/gstack-skill-name.sh" 2>/dev/null \
+. "$_SELF_DIR/gstack-skill-name.sh" 2>/dev/null \
   || gstack_skill_md_name() { GSTACK_SKILL_NAME=$(grep -m1 '^name:' "$1" 2>/dev/null | sed 's/^name:[[:space:]]*//' | tr -d '[:space:]' || true); }
+# Load install registry helpers before any deletion removes this checkout, so
+# surviving-profile preflight and post-uninstall reconciliation run from memory.
+_REGISTRY_LOADED=0
+if [ -r "$_SELF_DIR/gstack-install-registry.sh" ] && . "$_SELF_DIR/gstack-install-registry.sh" 2>/dev/null; then
+  _REGISTRY_LOADED=1
+fi
 gstack_state_root_select
 RESOLVED_ROOT="$_gstack_sr_root"
 RESOLVED_VAR="$_gstack_sr_var"
@@ -654,7 +663,9 @@ _host_runtime_root_is_gstack_only() {
   fi
   for _sp in "$_dir/.source-path" "$_dir/.gstack-owned"; do
     if [ -f "$_sp" ] && [ ! -L "$_sp" ]; then
-      IFS= read -r _cand < "$_sp" 2>/dev/null || _cand=""
+      _cand=""
+      IFS= read -r _cand < "$_sp" 2>/dev/null || [ -n "$_cand" ] || _cand=""
+      _cand="${_cand%$'\r'}"
       if [ -n "$_cand" ] && [ -d "$_cand" ] && [ -f "$_cand/VERSION" ] && [ -f "$_cand/setup" ] && [ -f "$_cand/bin/gstack-relink" ]; then
         _src_root="$_cand"
         break
@@ -1190,18 +1201,885 @@ _target_kept_hits() {
   [ "${#_KEPT_HIT_IDXS[@]}" -gt 0 ]
 }
 
+# Normalize an absolute path lexically (collapsing //, /./, /../) without
+# following symlinks or expanding glob metacharacters.
+_logical_norm() {
+  local _p="$1" _seg _last _ifs
+  local -a _segs=() _parts=()
+  case "$_p" in
+    /*) ;;
+    *) printf '%s' "$_p"; return 0 ;;
+  esac
+  IFS='/' read -r -a _segs <<< "$_p"
+  for _seg in ${_segs[@]+"${_segs[@]}"}; do
+    case "$_seg" in
+      ''|'.') continue ;;
+      '..')
+        if [ "${#_parts[@]}" -gt 0 ]; then
+          _last=$(( ${#_parts[@]} - 1 ))
+          unset "_parts[$_last]"
+        fi
+        ;;
+      *) _parts+=("$_seg") ;;
+    esac
+  done
+  if [ "${#_parts[@]}" -eq 0 ]; then
+    printf '/'
+  else
+    _ifs="$IFS"; IFS='/'
+    printf '/%s' "${_parts[*]}"
+    IFS="$_ifs"
+  fi
+}
+
+_INST_ROOT_REAL=""
+_INST_ROOT_LOGICAL=""
+_INST_SRCPATH_REAL=""
+_INST_SRCPATH_ID=""
+_INST_SRCPATH_RAW=""
+_INST_LINK_TARGETS=()
+_inst_add_link_target() {
+  local _t="$1"
+  [ -n "$_t" ] || return 0
+  _in_list "$_t" ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"} || _INST_LINK_TARGETS+=("$_t")
+}
+
+# Record _path_id of any symlink ancestor along raw path $1 (plus any component
+# traversed before a '..' segment), following readlink targets through a bounded
+# BFS without lexical '..' cancellation so chained symlinks and symlink/.. paths
+# (e.g., ~/active -> ~/.claude/skills/gstack/../real-checkout) are all caught.
+_collect_ancestor_links() {
+  local _start="$1" _cur _next _loc _ldir _lt _lt_joined _base _dotdot_depth _qidx=0 _hops=0
+  local -a _queue=() _visited=()
+  case "$_start" in /*) ;; *) return 0 ;; esac
+  _queue=("$_start")
+  while [ "$_qidx" -lt "${#_queue[@]}" ]; do
+    _cur="${_queue[$_qidx]}"
+    _qidx=$(( _qidx + 1 ))
+    _dotdot_depth=0
+    while [ -n "$_cur" ] && [ "$_cur" != "/" ]; do
+      while [ "$_cur" != "/" ]; do
+        if [ "${_cur%/}" != "$_cur" ]; then
+          _cur="${_cur%/}"
+        elif [ "${_cur%/.}" != "$_cur" ]; then
+          _cur="${_cur%/.}"
+          [ -n "$_cur" ] || _cur="/"
+        else
+          break
+        fi
+      done
+      [ "$_cur" = "/" ] && break
+      _base="${_cur##*/}"
+      if [ "$_base" = ".." ]; then
+        _dotdot_depth=$(( _dotdot_depth + 1 ))
+      else
+        _loc="$(_path_id "$_cur")"
+        if [ -n "$_loc" ]; then
+          if [ "$_dotdot_depth" -gt 0 ]; then
+            _inst_add_link_target "$_loc"
+            _dotdot_depth=$(( _dotdot_depth - 1 ))
+          fi
+          if ! _in_list "$_loc" ${_visited[@]+"${_visited[@]}"}; then
+            _visited+=("$_loc")
+            if [ -L "$_loc" ]; then
+              _inst_add_link_target "$_loc"
+              _inst_add_link_target "$_cur"
+              if [ "$_hops" -lt 40 ]; then
+                _lt="$(readlink "$_loc" 2>/dev/null || true)"
+                if [ -n "$_lt" ]; then
+                  case "$_lt" in
+                    /*) _lt_joined="$_lt" ;;
+                    *)
+                      _ldir="$(dirname -- "$_loc")"
+                      _lt_joined="${_ldir%/}/$_lt"
+                      ;;
+                  esac
+                  _inst_add_link_target "$(_path_id "$_lt_joined")"
+                  _queue+=("$_lt_joined")
+                  _hops=$(( _hops + 1 ))
+                fi
+              fi
+            fi
+          fi
+        fi
+      fi
+      _next="$(dirname -- "$_cur")"
+      [ "$_next" = "$_cur" ] && break
+      _cur="$_next"
+    done
+  done
+}
+
+_collect_symlink_chain() {
+  local _cur="$1" _hops=0 _cur_id _raw _raw_joined _abs _dreal _cdir _cdir_real
+  local -a _seen=()
+  while [ -L "$_cur" ] && [ "$_hops" -lt 20 ]; do
+    _cur_id="$(_path_id "$_cur")"
+    if [ -n "$_cur_id" ]; then
+      _in_list "$_cur_id" ${_seen[@]+"${_seen[@]}"} && break
+      _seen+=("$_cur_id")
+    fi
+    _raw="$(readlink "$_cur" 2>/dev/null || true)"
+    [ -n "$_raw" ] || break
+    case "$_raw" in
+      /*)
+        _inst_add_link_target "$(_path_id "$_raw")"
+        if [ ! -e "$_raw" ] && [ ! -L "$_raw" ]; then
+          _inst_add_link_target "$(_logical_norm "$_raw")"
+        fi
+        _collect_ancestor_links "$_raw"
+        ;;
+      *)
+        _cdir="$(dirname -- "$_cur")"
+        _raw_joined="${_cdir%/}/$_raw"
+        _inst_add_link_target "$(_path_id "$_raw_joined")"
+        if [ ! -e "$_raw_joined" ] && [ ! -L "$_raw_joined" ]; then
+          _inst_add_link_target "$(_logical_norm "$_raw_joined")"
+        fi
+        _collect_ancestor_links "$_raw_joined"
+        _cdir_real="$(_real "$_cdir")"
+        if [ -n "$_cdir_real" ] && [ "$_cdir_real" != "$_cdir" ]; then
+          _raw_joined="${_cdir_real%/}/$_raw"
+          _inst_add_link_target "$(_path_id "$_raw_joined")"
+          if [ ! -e "$_raw_joined" ] && [ ! -L "$_raw_joined" ]; then
+            _inst_add_link_target "$(_logical_norm "$_raw_joined")"
+          fi
+          _collect_ancestor_links "$_raw_joined"
+        fi
+        ;;
+    esac
+    _abs="$(_link_target_abs "$_cur" 2>/dev/null || true)"
+    [ -n "$_abs" ] || break
+    _inst_add_link_target "$_abs"
+    if [ -d "$_abs" ] && [ ! -L "$_abs" ]; then
+      _dreal="$(_real "$_abs")"
+      [ -n "$_dreal" ] && [ "$_dreal" != "$_abs" ] && _inst_add_link_target "$_dreal"
+      break
+    fi
+    _cur="$_abs"
+    _hops=$(( _hops + 1 ))
+  done
+}
+
+# Scan registered install (HOST, DEST, ROOT[, SKIP_PLANNED[, RENDER[, SCAN_ROOT]]])
+# once and cache its root, .source-path, render directory, and symlink targets in _INST_*.
+_INST_ACCESS_ERR=""
+_collect_install_dep_targets() {
+  local _host="$1" _dest="$2" _root="$3" _skip_planned="${4:-1}" _render="${5:-}" _scan_root="${6:-1}"
+  local _sp _l _entry _entry_dir _epid _root_pid _root_dir _root_real_skip="" _render_real _render_root _render_root_real _frc _rlt
+  local -a _entries=()
+  _INST_ROOT_REAL=""
+  _INST_ROOT_LOGICAL=""
+  _INST_SRCPATH_REAL=""
+  _INST_SRCPATH_ID=""
+  _INST_SRCPATH_RAW=""
+  _INST_LINK_TARGETS=()
+  _INST_ACCESS_ERR=""
+
+  if [ "$_scan_root" -eq 1 ]; then
+    _INST_ROOT_LOGICAL="$(_logical_norm "$_root")"
+    _collect_ancestor_links "$_root"
+    if [ -L "$_root" ]; then
+      _collect_symlink_chain "$_root"
+      if [ ! -e "$_root" ]; then
+        _rlt="$(_link_target_abs "$_root" 2>/dev/null || true)"
+        if [ -n "$_rlt" ] && ! _path_ancestors_searchable "$_rlt"; then
+          _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_root (permission denied)}"
+        fi
+      fi
+    fi
+    if [ -d "$_root" ]; then
+      _INST_ROOT_REAL="$(_real "$_root")"
+      _root_dir="${_INST_ROOT_REAL:-$_root}"
+      if [ ! -r "$_root_dir" ] || [ ! -x "$_root_dir" ]; then
+        _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_root (permission denied)}"
+      else
+        if [ -f "$_root_dir/.source-path" ] && [ ! -L "$_root_dir/.source-path" ]; then
+          if [ ! -r "$_root_dir/.source-path" ]; then
+            _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot read $_root_dir/.source-path (permission denied)}"
+          else
+            _sp=""
+            if ! IFS= read -r _sp < "$_root_dir/.source-path" 2>/dev/null && [ -z "$_sp" ] && [ -s "$_root_dir/.source-path" ]; then
+              _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot read $_root_dir/.source-path}"
+            fi
+            _sp="${_sp%$'\r'}"
+            if [ -n "$_sp" ]; then
+              command -v gstack_path_shell >/dev/null 2>&1 && _sp="$(gstack_path_shell "$_sp")"
+              _INST_SRCPATH_RAW="$(_logical_norm "$_sp")"
+              _INST_SRCPATH_REAL="$(_real "$_sp")"
+              _INST_SRCPATH_ID="$(_path_id "$_sp")"
+              _collect_ancestor_links "$_sp"
+            fi
+          fi
+        fi
+        while IFS= read -r -d '' _l; do
+          if [ ! -L "$_l" ]; then
+            case "$_l" in
+              __GSTACK_FINDRC__0) continue ;;
+              __GSTACK_FINDRC__*) _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot scan $_root_dir (permission denied)}"; continue ;;
+            esac
+          fi
+          _collect_symlink_chain "$_l"
+        done < <(_frc=0; find "$_root_dir" \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null || _frc=$?; printf '__GSTACK_FINDRC__%d\0' "$_frc")
+      fi
+    fi
+  fi
+
+  if [ -n "$_dest" ] && [ "$_dest" != "-" ] && [ -d "$_dest" ]; then
+    if [ ! -r "$_dest" ] || [ ! -x "$_dest" ]; then
+      _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_dest (permission denied)}"
+    else
+      _root_pid="$(_path_id "$_root")"
+      _root_real_skip="${_INST_ROOT_REAL:-$(_real "$_root")}"
+      _entries=("$_dest"/*)
+      for _entry in ${_entries[@]+"${_entries[@]}"}; do
+        [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+        _epid="$(_path_id "$_entry")"
+        [ "$_epid" = "$_root_pid" ] && continue
+        if [ "$_skip_planned" -eq 1 ] && _in_list "$_epid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then continue; fi
+        if [ -L "$_entry" ]; then
+          _collect_symlink_chain "$_entry"
+          if [ ! -e "$_entry" ]; then
+            _rlt="$(_link_target_abs "$_entry" 2>/dev/null || true)"
+            if [ -n "$_rlt" ] && ! _path_ancestors_searchable "$_rlt"; then
+              _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_entry (permission denied)}"
+            fi
+          fi
+        fi
+        if [ -d "$_entry" ]; then
+          _entry_dir="$(_real "$_entry")"
+          _entry_dir="${_entry_dir:-$_entry}"
+          if [ ! -r "$_entry_dir" ] || [ ! -x "$_entry_dir" ]; then
+            _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_entry (permission denied)}"
+          elif [ -z "$_root_real_skip" ] || [ "$_entry_dir" != "$_root_real_skip" ]; then
+            while IFS= read -r -d '' _l; do
+              if [ ! -L "$_l" ]; then
+                case "$_l" in
+                  __GSTACK_FINDRC__0) continue ;;
+                  __GSTACK_FINDRC__*) _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot scan $_entry_dir (permission denied)}"; continue ;;
+                esac
+              fi
+              _collect_symlink_chain "$_l"
+            done < <(_frc=0; find "$_entry_dir" -maxdepth 3 \( -name .git -o -name node_modules \) -prune -o -type l -print0 2>/dev/null || _frc=$?; printf '__GSTACK_FINDRC__%d\0' "$_frc")
+          fi
+        fi
+      done
+    fi
+  fi
+
+  if [ -n "$_render" ] && [ "$_render" != "-" ] && [ "$_render" != "committed" ]; then
+    command -v gstack_path_shell >/dev/null 2>&1 && _render="$(gstack_path_shell "$_render")"
+    if ! _path_ancestors_searchable "$_render"; then
+      _INST_ACCESS_ERR="${_INST_ACCESS_ERR:-cannot inspect $_render (permission denied)}"
+    fi
+    while [ "$_render" != "/" ]; do
+      if [ "${_render%/}" != "$_render" ]; then
+        _render="${_render%/}"
+      elif [ "${_render%/.}" != "$_render" ]; then
+        _render="${_render%/.}"
+        [ -n "$_render" ] || _render="/"
+      else
+        break
+      fi
+    done
+    if [ -e "$_render" ] || [ -L "$_render" ]; then
+      _inst_add_link_target "$(_path_id "$_render")"
+      _render_real="$(_real "$_render")"
+      [ -n "$_render_real" ] && _inst_add_link_target "$_render_real"
+      _collect_ancestor_links "$_render"
+      [ -L "$_render" ] && _collect_symlink_chain "$_render"
+    fi
+    _render_root="${_render}.root"
+    if [ -e "$_render_root" ] || [ -L "$_render_root" ]; then
+      _inst_add_link_target "$(_path_id "$_render_root")"
+      _render_root_real="$(_real "$_render_root")"
+      [ -n "$_render_root_real" ] && _inst_add_link_target "$_render_root_real"
+      _collect_ancestor_links "$_render_root"
+      [ -L "$_render_root" ] && _collect_symlink_chain "$_render_root"
+    fi
+  fi
+}
+
+# Shared in-memory dependency matcher: returns 0 and sets _DEP_REASON when an
+# install depends on TRAW (IS_LINK=1 means TRAW is only being unlinked, so only
+# lexical / path-id targets match and TRAW's link destination is not followed).
+_DEP_REASON=""
+_dep_matches() {
+  local _tkey="$1" _traw="$2" _is_link="$3" _rreal="$4" _rlog="$5" _sp_real="$6" _sp_id="$7" _sp_raw="$8"
+  shift 8
+  local _has_link=0 _has_srcpath=0 _inside=0 _tpid _tlog _k _lt
+  local -a _tkeys=()
+  _DEP_REASON=""
+  [ -n "$_tkey" ] && _tkeys+=("$_tkey")
+  _tpid="$(_path_id "$_traw")"
+  [ -n "$_tpid" ] && ! _in_list "$_tpid" ${_tkeys[@]+"${_tkeys[@]}"} && _tkeys+=("$_tpid")
+  _tlog="$(_logical_norm "$_traw")"
+  [ -n "$_tlog" ] && ! _in_list "$_tlog" ${_tkeys[@]+"${_tkeys[@]}"} && _tkeys+=("$_tlog")
+  [ "${#_tkeys[@]}" -gt 0 ] || return 1
+  for _k in "${_tkeys[@]}"; do
+    if [ "$_is_link" -eq 0 ]; then
+      _is_at_or_above "$_k" "$_rreal" && _inside=1
+      _is_at_or_above "$_k" "$_sp_real" && _has_srcpath=1
+    fi
+    _is_at_or_above "$_k" "$_rlog" && _inside=1
+    _is_at_or_above "$_k" "$_sp_id" && _has_srcpath=1
+    _is_at_or_above "$_k" "$_sp_raw" && _has_srcpath=1
+  done
+  if [ "$_inside" -eq 0 ]; then
+    for _lt in "$@"; do
+      for _k in "${_tkeys[@]}"; do
+        if _is_at_or_above "$_k" "$_lt"; then _has_link=1; break 2; fi
+      done
+    done
+  fi
+  if [ "$_inside" -eq 1 ]; then _DEP_REASON="it sits inside $_traw"; return 0
+  elif [ "$_has_link" -eq 1 ] && [ "$_has_srcpath" -eq 1 ]; then _DEP_REASON="symlinks and .source-path point into $_traw"; return 0
+  elif [ "$_has_link" -eq 1 ]; then _DEP_REASON="symlinks point into $_traw"; return 0
+  elif [ "$_has_srcpath" -eq 1 ]; then _DEP_REASON=".source-path points into $_traw"; return 0
+  fi
+  return 1
+}
+
+# State roots whose installs.tsv can hold rows affected by this uninstall.
+_REG_ROOTS=()
+_collect_registry_roots() {
+  local _res_pid _res_real _st_pid _st_real
+  _REG_ROOTS=("$RESOLVED_ROOT")
+  _res_pid="$(_path_id "$RESOLVED_ROOT")"
+  _res_real="$(_real "$RESOLVED_ROOT")"
+  _st_pid="$(_path_id "$STATE_DIR")"
+  _st_real="$(_real "$STATE_DIR")"
+  if [ "$_st_pid" != "$_res_pid" ] && { [ -z "$_res_real" ] || [ -z "$_st_real" ] || [ "$_st_real" != "$_res_real" ]; }; then
+    _REG_ROOTS+=("$STATE_DIR")
+  fi
+}
+
+_ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=(); _ALL_REG_RENDER=()
+_SURV_HOST=(); _SURV_SCOPE=(); _SURV_DEST=(); _SURV_ROOT=()
+_SURV_ROOT_REAL=(); _SURV_ROOT_LOGICAL=()
+_SURV_SRCPATH_REAL=(); _SURV_SRCPATH_ID=(); _SURV_SRCPATH_RAW=()
+_SURV_LINK_START=(); _SURV_LINK_END=(); _SURV_LINKS=()
+_REG_READ_ERRORS=""
+
+_state_dir_accessible() {
+  local _d="$1" _c _n
+  while [ "$_d" != "/" ] && [ "${_d%/}" != "$_d" ]; do _d="${_d%/}"; done
+  case "$_d" in
+    /*|[A-Za-z]:|[A-Za-z]:/*) ;;
+    .) _d="$(pwd -L 2>/dev/null)" || return 1 ;;
+    *) _n="$(pwd -L 2>/dev/null)" || return 1; _d="${_n%/}/$_d" ;;
+  esac
+  while [ "$_d" != "/" ] && [ "${_d%/}" != "$_d" ]; do _d="${_d%/}"; done
+  if [ -d "$_d" ]; then [ -r "$_d" ] && [ -x "$_d" ]; return; fi
+  if [ -L "$_d" ] || [ -e "$_d" ]; then return 1; fi
+  _c="$_d"
+  while :; do
+    case "$_c" in /|[A-Za-z]:|[A-Za-z]:/) break ;; esac
+    _n="$(dirname -- "$_c")"; [ "$_n" = "$_c" ] && break; _c="$_n"
+    if [ -d "$_c" ]; then [ -x "$_c" ]; return; fi
+    if [ -L "$_c" ] || [ -e "$_c" ]; then return 1; fi
+  done
+  return 0
+}
+
+_path_ancestors_searchable() {
+  local _p="$1" _depth="${2:-0}" _c _n _lt
+  [ "$_depth" -lt 8 ] || return 1
+  while [ "$_p" != "/" ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
+  case "$_p" in
+    /*|[A-Za-z]:|[A-Za-z]:/*) ;;
+    .) _p="$(pwd -L 2>/dev/null)" || return 1 ;;
+    *) _n="$(pwd -L 2>/dev/null)" || return 1; _p="${_n%/}/$_p" ;;
+  esac
+  while [ "$_p" != "/" ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
+  _c="$_p"
+  while :; do
+    case "$_c" in /|[A-Za-z]:|[A-Za-z]:/) break ;; esac
+    _n="$(dirname -- "$_c")"; [ "$_n" = "$_c" ] && break; _c="$_n"
+    if [ -d "$_c" ]; then [ -x "$_c" ]; return; fi
+    if [ -L "$_c" ]; then
+      _lt="$(_link_target_abs "$_c" 2>/dev/null || true)"
+      [ -n "$_lt" ] || return 1
+      _path_ancestors_searchable "$_lt" $(( _depth + 1 ))
+      return $?
+    fi
+    if [ -e "$_c" ]; then return 0; fi
+  done
+  return 0
+}
+
+_collect_registered_installs() {
+  local _reg_root _reg_file _rows _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts _rpid _rdpid _rrdir_pid _cl_global_pid _cl_local_pid _rrender_key _row_key _start _lt _st _slabel _dest_only
+  local -a _reg_seen=()
+  _ALL_REG_HOST=(); _ALL_REG_SCOPE=(); _ALL_REG_DEST=(); _ALL_REG_ROOT=(); _ALL_REG_RENDER=()
+  _SURV_HOST=(); _SURV_SCOPE=(); _SURV_DEST=(); _SURV_ROOT=()
+  _SURV_ROOT_REAL=(); _SURV_ROOT_LOGICAL=()
+  _SURV_SRCPATH_REAL=(); _SURV_SRCPATH_ID=(); _SURV_SRCPATH_RAW=()
+  _SURV_LINK_START=(); _SURV_LINK_END=(); _SURV_LINKS=()
+  _REG_READ_ERRORS=""
+  _cl_global_pid="$(_path_id "$CLAUDE_SKILLS")"
+  _cl_local_pid=""
+  if [ -n "$_GIT_ROOT" ] && [ "$_GIT_REAL" != "$_HOME_REAL" ]; then
+    _cl_local_pid="$(_path_id "$_GIT_ROOT/.claude/skills")"
+  fi
+  _collect_registry_roots
+  if [ "$_REGISTRY_LOADED" -eq 0 ]; then
+    for _reg_root in "${_REG_ROOTS[@]}"; do
+      if ! _state_dir_accessible "$_reg_root" || [ -e "$_reg_root/installs.tsv" ] || [ -L "$_reg_root/installs.tsv" ]; then
+        _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot load gstack-install-registry.sh to verify $_reg_root/installs.tsv"$'\n'
+      fi
+    done
+    return 0
+  fi
+  for _reg_root in "${_REG_ROOTS[@]}"; do
+    _reg_file="$_reg_root/installs.tsv"
+    _st=0
+    _gstack_registry_file_status "$_reg_file" 2>/dev/null || _st=$?
+    if [ "$_st" -eq 1 ]; then
+      continue
+    fi
+    if [ "$_st" -ne 0 ]; then
+      _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot read install registry $_reg_file"$'\n'
+      continue
+    fi
+    if ! _rows="$(GSTACK_STATE_ROOT="$_reg_root"; gstack_install_registry_rows 2>/dev/null)"; then
+      _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot read install registry $_reg_file"$'\n'
+      continue
+    fi
+    [ -n "$_rows" ] || continue
+    while IFS='	' read -r _rh _rs _rp _rd _rr _rsrc _rver _rpref _rrender _rts; do
+      [ -n "$_rh" ] && [ -n "$_rr" ] && [ "$_rr" != "-" ] || continue
+      _slabel="$_rd"
+      [ -n "$_slabel" ] && [ "$_slabel" != "-" ] || _slabel="$_rr"
+      if ! _path_ancestors_searchable "$_rr" \
+         || { [ -n "$_rd" ] && [ "$_rd" != "-" ] && ! _path_ancestors_searchable "$_rd"; }; then
+        _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot verify registered $_rh install at $_slabel (permission denied)"$'\n'
+        continue
+      fi
+      { [ -e "$_rr" ] || [ -L "$_rr" ]; } || continue
+      _rpid="$(_path_id "$_rr")"
+      _rrender_key="-"
+      if [ -n "${_rrender:-}" ] && [ "$_rrender" != "-" ] && [ "$_rrender" != "committed" ]; then
+        _rrender_key="$_rrender"
+        command -v gstack_path_shell >/dev/null 2>&1 && _rrender_key="$(gstack_path_shell "$_rrender_key")"
+        while [ "$_rrender_key" != "/" ]; do
+          if [ "${_rrender_key%/}" != "$_rrender_key" ]; then
+            _rrender_key="${_rrender_key%/}"
+          elif [ "${_rrender_key%/.}" != "$_rrender_key" ]; then
+            _rrender_key="${_rrender_key%/.}"
+            [ -n "$_rrender_key" ] || _rrender_key="/"
+          else
+            break
+          fi
+        done
+      elif [ "${_rrender:-}" = "committed" ]; then
+        _rrender_key="committed"
+      fi
+      _row_key="${_rh}	${_rs}	${_rd}	${_rpid}	${_rrender_key}"
+      _in_list "$_row_key" ${_reg_seen[@]+"${_reg_seen[@]}"} && continue
+      _reg_seen+=("$_row_key")
+      _ALL_REG_HOST+=("$_rh"); _ALL_REG_SCOPE+=("$_rs"); _ALL_REG_DEST+=("$_rd"); _ALL_REG_ROOT+=("$_rr"); _ALL_REG_RENDER+=("$_rrender")
+      if ! _in_list "$_rpid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"}; then
+        _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1 "$_rrender" 1
+        if [ -n "$_INST_ACCESS_ERR" ]; then
+          _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot verify registered $_rh install at $_slabel ($_INST_ACCESS_ERR)"$'\n'
+        fi
+        _start="${#_SURV_LINKS[@]}"
+        for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do _SURV_LINKS+=("$_lt"); done
+        _SURV_HOST+=("$_rh"); _SURV_SCOPE+=("$_rs"); _SURV_DEST+=("$_rd"); _SURV_ROOT+=("$_rr")
+        _SURV_ROOT_REAL+=("$_INST_ROOT_REAL"); _SURV_ROOT_LOGICAL+=("$_INST_ROOT_LOGICAL")
+        _SURV_SRCPATH_REAL+=("$_INST_SRCPATH_REAL"); _SURV_SRCPATH_ID+=("$_INST_SRCPATH_ID"); _SURV_SRCPATH_RAW+=("$_INST_SRCPATH_RAW")
+        _SURV_LINK_START+=("$_start"); _SURV_LINK_END+=("${#_SURV_LINKS[@]}")
+      else
+        _dest_only=0
+        case "$_rh" in openclaw|hermes) ;; *)
+          if [ -n "$_rd" ] && [ "$_rd" != "-" ] && [ -d "$_rd" ]; then
+            _rdpid="$(_path_id "$_rd")"
+            _rrdir_pid="$(_path_id "$(dirname -- "$_rr")")"
+            if [ "$_rdpid" != "$_rrdir_pid" ] && [ "$_rdpid" != "$_cl_global_pid" ] && { [ -z "$_cl_local_pid" ] || [ "$_rdpid" != "$_cl_local_pid" ]; }; then
+              _dest_only=1
+            fi
+          fi
+        ;; esac
+        if [ "$_dest_only" -eq 1 ]; then
+          _collect_install_dep_targets "$_rh" "$_rd" "$_rr" 1 "$_rrender" 0
+          if [ -n "$_INST_ACCESS_ERR" ]; then
+            _REG_READ_ERRORS="${_REG_READ_ERRORS}gstack-uninstall: refusing to continue: cannot verify registered $_rh install at $_slabel ($_INST_ACCESS_ERR)"$'\n'
+          fi
+          if [ "${#_INST_LINK_TARGETS[@]}" -gt 0 ]; then
+            _start="${#_SURV_LINKS[@]}"
+            for _lt in ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; do _SURV_LINKS+=("$_lt"); done
+            _SURV_HOST+=("$_rh"); _SURV_SCOPE+=("$_rs"); _SURV_DEST+=("$_rd"); _SURV_ROOT+=("$_rr")
+            _SURV_ROOT_REAL+=(""); _SURV_ROOT_LOGICAL+=("")
+            _SURV_SRCPATH_REAL+=(""); _SURV_SRCPATH_ID+=(""); _SURV_SRCPATH_RAW+=("")
+            _SURV_LINK_START+=("$_start"); _SURV_LINK_END+=("${#_SURV_LINKS[@]}")
+          fi
+        fi
+      fi
+    done <<EOF
+$_rows
+EOF
+  done
+}
+
+_uninstall_rerun_cmd() {
+  local _cmd
+  _cmd="$(printf '%q' "$_SELF_ABS")"
+  [ "$FORCE" -eq 1 ] && _cmd="$_cmd --force"
+  [ "$KEEP_STATE" -eq 1 ] && _cmd="$_cmd --keep-state"
+  [ "$FORCE_WORKTREES" -eq 1 ] && _cmd="$_cmd --force-worktrees"
+  printf '%s' "$_cmd"
+}
+
+_pick_move_dest() {
+  local _checkout_real="$1" _base_dir="$HOME" _cand _n=2
+  if [ -n "$_checkout_real" ] && _is_at_or_above "$_checkout_real" "$(_path_id "$HOME")"; then
+    _base_dir="$(dirname "$_checkout_real")"
+    [ "$_base_dir" = "$_checkout_real" ] && _base_dir="/tmp"
+  fi
+  for _cand in "$_base_dir/gstack" "$_base_dir/gstack-src"; do
+    if [ ! -e "$_cand" ] && [ ! -L "$_cand" ] && { [ -z "$_checkout_real" ] || ! _is_at_or_above "$_checkout_real" "$(_path_id "$_cand")"; }; then
+      printf '%s' "$_cand"; return 0
+    fi
+  done
+  while [ "$_n" -le 100 ]; do
+    _cand="$_base_dir/gstack-src-$_n"
+    if [ ! -e "$_cand" ] && [ ! -L "$_cand" ] && { [ -z "$_checkout_real" ] || ! _is_at_or_above "$_checkout_real" "$(_path_id "$_cand")"; }; then
+      printf '%s' "$_cand"; return 0
+    fi
+    _n=$(( _n + 1 ))
+  done
+  printf '%s/gstack-src' "$_base_dir"
+}
+
+# Build non-deadlocking recovery advice for surviving registered installs.
+_DEP_MIXED_PATHS=()
+_dep_root_is_mixed() {
+  local _host="$1" _scope="$2" _dest="$3" _root="$4" _rpid="$5" _mixed=0 _scan_dest="" _sib _spid _sib_is_gstack
+  _DEP_MIXED_PATHS=()
+  if _in_list "$_rpid" ${_PLAN_SKIPPED_SEEN[@]+"${_PLAN_SKIPPED_SEEN[@]}"}; then
+    _DEP_MIXED_PATHS+=("$_root")
+    _mixed=1
+  elif [ -L "$_root" ]; then
+    if ! _symlink_points_to_gstack "$_root" 1; then
+      _DEP_MIXED_PATHS+=("$_root")
+      _mixed=1
+    fi
+  elif [ -e "$_root" ]; then
+    if [ ! -d "$_root" ]; then
+      _DEP_MIXED_PATHS+=("$_root")
+      _mixed=1
+    else
+      case "$_host" in
+        claude|openclaw|hermes)
+          if ! _in_list "$_rpid" ${_PLAN_SEEN[@]+"${_PLAN_SEEN[@]}"} && ! _claude_root_is_gstack "$_root" "$_scope"; then
+            _DEP_MIXED_PATHS+=("$_root")
+            _mixed=1
+          fi
+          ;;
+        *)
+          if [ -e "$_root/.git" ] || [ -L "$_root/.git" ] \
+             || [ -n "$(find "$_root" -name .git -print -quit 2>/dev/null)" ] \
+             || ! _host_runtime_root_is_gstack_only "$_root"; then
+            _DEP_MIXED_PATHS+=("$_root")
+            _mixed=1
+          fi
+          ;;
+      esac
+    fi
+  fi
+  case "$_host" in
+    claude|openclaw|hermes)
+      [ "$_mixed" -eq 1 ] && return 0
+      return 1
+      ;;
+  esac
+  if [ -n "$_dest" ] && [ "$_dest" != "-" ]; then
+    _scan_dest="$_dest"
+  elif [ "$(basename -- "$_root")" = "gstack" ]; then
+    _scan_dest="$(dirname -- "$_root")"
+    _is_safe_root "$_scan_dest" || _scan_dest=""
+  fi
+  if [ -n "$_scan_dest" ] && [ -d "$_scan_dest" ]; then
+    if [ ! -r "$_scan_dest" ] || [ ! -x "$_scan_dest" ]; then
+      _DEP_MIXED_PATHS+=("$_scan_dest")
+      _mixed=1
+    else
+      for _sib in "$_scan_dest"/gstack-*; do
+        [ -e "$_sib" ] || [ -L "$_sib" ] || continue
+        [ -d "$_sib" ] && [ ! -L "$_sib" ] || continue
+        _spid="$(_path_id "$_sib")"
+        [ "$_spid" = "$_rpid" ] && continue
+        if [ ! -r "$_sib" ] || [ ! -x "$_sib" ]; then
+          _DEP_MIXED_PATHS+=("$_sib")
+          _mixed=1
+          continue
+        fi
+        _sib_is_gstack=0
+        if [ -f "$_sib/.gstack-owned" ] \
+           || { [ -L "$_sib/SKILL.md" ] && _symlink_points_to_gstack "$_sib/SKILL.md" 1; } \
+           || { [ -f "$_sib/SKILL.md" ] && grep -q '<!-- AUTO-GENERATED from' "$_sib/SKILL.md" 2>/dev/null; }; then
+          _sib_is_gstack=1
+        fi
+        [ "$_sib_is_gstack" -eq 1 ] || continue
+        if [ -e "$_sib/.git" ] || [ -L "$_sib/.git" ] \
+           || [ -n "$(find "$_sib" -name .git -print -quit 2>/dev/null)" ] \
+           || ! _host_skill_dir_is_gstack_only "$_sib"; then
+          _DEP_MIXED_PATHS+=("$_sib")
+          _mixed=1
+        fi
+      done
+    fi
+  fi
+  [ "$_mixed" -eq 1 ] && return 0
+  return 1
+}
+
+_shared_dep_fix_line() {
+  local _i=0 _only_state_dir=1 _has_state_dir=0 _checkout_target="" _checkout_real="" _checkout_is_link=0 _checkout_kind="" _multi_targets=0
+  local -a _unique_keys=() _u_hosts=() _u_scopes=() _u_dests=() _u_roots=()
+  local -a _c_keys=() _c_clean_hosts=() _c_clean_scopes=() _c_clean_dests=() _u_skipped_roots=()
+  local -a _dep_mixed_keys=() _dep_clean_keys=()
+  local _c_clean_all_rereg=1 _key _mkey _dpid _mp _is_mixed _clean_dest _clean_c_dest _codex_home="" _rerun _move_dest _move_cmd _setup_cmd _all_setup_cmds=""
+  local _other_codex_dep=0 _j _rhost _rscope _rdest _rroot _rrender _keep_flag="" _ui _t_is_link _t_key _rpid _sr _skipped_list="" _skipped_warn=""
+  while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
+    _key="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	${_DEP_REF_DEST[$_i]}	${_DEP_REF_ROOT[$_i]}"
+    _rpid="$(_path_id "${_DEP_REF_ROOT[$_i]}")"
+    _dpid=""
+    [ -n "${_DEP_REF_DEST[$_i]}" ] && [ "${_DEP_REF_DEST[$_i]}" != "-" ] && _dpid="$(_path_id "${_DEP_REF_DEST[$_i]}")"
+    _mkey="${_DEP_REF_HOST[$_i]}	${_DEP_REF_SCOPE[$_i]}	$_dpid	$_rpid"
+    if ! _in_list "$_key" ${_unique_keys[@]+"${_unique_keys[@]}"}; then
+      _unique_keys+=("$_key")
+      _u_hosts+=("${_DEP_REF_HOST[$_i]}"); _u_scopes+=("${_DEP_REF_SCOPE[$_i]}")
+      _u_dests+=("${_DEP_REF_DEST[$_i]}"); _u_roots+=("${_DEP_REF_ROOT[$_i]}")
+    fi
+    if _in_list "$_mkey" ${_dep_mixed_keys[@]+"${_dep_mixed_keys[@]}"}; then
+      _is_mixed=1
+    elif _in_list "$_mkey" ${_dep_clean_keys[@]+"${_dep_clean_keys[@]}"}; then
+      _is_mixed=0
+    elif _dep_root_is_mixed "${_DEP_REF_HOST[$_i]}" "${_DEP_REF_SCOPE[$_i]}" "${_DEP_REF_DEST[$_i]}" "${_DEP_REF_ROOT[$_i]}" "$_rpid"; then
+      _is_mixed=1
+      _dep_mixed_keys+=("$_mkey")
+      for _mp in ${_DEP_MIXED_PATHS[@]+"${_DEP_MIXED_PATHS[@]}"}; do
+        _in_list "$_mp" ${_u_skipped_roots[@]+"${_u_skipped_roots[@]}"} || _u_skipped_roots+=("$_mp")
+      done
+    else
+      _is_mixed=0
+      _dep_clean_keys+=("$_mkey")
+    fi
+    if [ "${_DEP_REF_KIND[$_i]}" = "state_dir" ]; then
+      _has_state_dir=1
+    else
+      _only_state_dir=0
+      if [ -z "$_checkout_target" ]; then
+        _checkout_target="${_DEP_REF_TARGET[$_i]}"
+        _checkout_kind="${_DEP_REF_KIND[$_i]}"
+        [ -L "$_checkout_target" ] && _checkout_is_link=1
+        _checkout_real="$(_real "$_checkout_target")"
+      elif [ "${_DEP_REF_TARGET[$_i]}" != "$_checkout_target" ]; then
+        _multi_targets=1
+      fi
+      if ! _in_list "$_key" ${_c_keys[@]+"${_c_keys[@]}"}; then
+        _c_keys+=("$_key")
+        if [ "$_is_mixed" -eq 0 ]; then
+          _c_clean_hosts+=("${_DEP_REF_HOST[$_i]}"); _c_clean_scopes+=("${_DEP_REF_SCOPE[$_i]}")
+          _c_clean_dests+=("${_DEP_REF_DEST[$_i]}")
+          [ "${_DEP_REF_SCOPE[$_i]}" = "global" ] || _c_clean_all_rereg=0
+          _clean_c_dest="${_DEP_REF_DEST[$_i]}"
+          while [ "$_clean_c_dest" != "/" ] && [ "${_clean_c_dest%/}" != "$_clean_c_dest" ]; do _clean_c_dest="${_clean_c_dest%/}"; done
+          case "${_DEP_REF_HOST[$_i]}" in
+            claude)   [ -z "$_clean_c_dest" ] || [ "$_clean_c_dest" = "-" ] || [ "$_clean_c_dest" = "${HOME%/}/.claude/skills" ] || _c_clean_all_rereg=0 ;;
+            openclaw) [ -z "$_clean_c_dest" ] || [ "$_clean_c_dest" = "-" ] || [ "$_clean_c_dest" = "${HOME%/}/.openclaw/skills" ] || _c_clean_all_rereg=0 ;;
+            hermes)   [ -z "$_clean_c_dest" ] || [ "$_clean_c_dest" = "-" ] || [ "$_clean_c_dest" = "${HOME%/}/.hermes/skills" ] || [ "$_clean_c_dest" = "${HOME%/}/.hermes/skills/gstack" ] || _c_clean_all_rereg=0 ;;
+          esac
+        fi
+      fi
+    fi
+    _i=$(( _i + 1 ))
+  done
+
+  for _sr in ${_u_skipped_roots[@]+"${_u_skipped_roots[@]}"}; do
+    _skipped_list="${_skipped_list:+$_skipped_list, }$_sr"
+  done
+  if [ -n "$_skipped_list" ]; then
+    _skipped_warn="move or remove non-gstack files in $_skipped_list first (left in place because they contain non-gstack files; do not run ./setup against them until those files are moved out)"
+  fi
+
+  _rerun="$(_uninstall_rerun_cmd)"
+  if [ "${#_unique_keys[@]}" -eq 1 ] && [ -z "$_skipped_list" ] && [ "${_u_hosts[0]}" = "codex" ] && [ "${_u_scopes[0]}" = "global" ] && [ -n "${_u_dests[0]}" ] && [ "${_u_dests[0]}" != "-" ]; then
+    _clean_dest="${_u_dests[0]}"
+    while [ "$_clean_dest" != "/" ] && [ "${_clean_dest%/}" != "$_clean_dest" ]; do _clean_dest="${_clean_dest%/}"; done
+    [ "$(basename -- "$_clean_dest")" = "skills" ] && _codex_home="$(dirname -- "$_clean_dest")"
+  fi
+  if [ -n "$_codex_home" ] && [ "$(_path_id "$_codex_home")" = "$(_path_id "$CODEX_ROOT")" ]; then
+    _codex_home=""
+  fi
+
+  # Avoid printing a CODEX_HOME switch when another registered global Codex profile also depends on the same target.
+  if [ -n "$_codex_home" ]; then
+    _j=0
+    while [ "$_j" -lt "${#_ALL_REG_ROOT[@]}" ]; do
+      _rhost="${_ALL_REG_HOST[$_j]}"; _rscope="${_ALL_REG_SCOPE[$_j]}"; _rdest="${_ALL_REG_DEST[$_j]}"; _rroot="${_ALL_REG_ROOT[$_j]}"; _rrender="${_ALL_REG_RENDER[$_j]}"
+      _j=$(( _j + 1 ))
+      [ "$_rhost" = "codex" ] && [ "$_rscope" = "global" ] || continue
+      [ "$(_path_id "$_rroot")" = "$(_path_id "${_u_roots[0]}")" ] && continue
+      _collect_install_dep_targets "$_rhost" "$_rdest" "$_rroot" 0 "$_rrender"
+      _i=0
+      while [ "$_i" -lt "${#_DEP_REF_TARGET[@]}" ]; do
+        if [ -L "${_DEP_REF_TARGET[$_i]}" ]; then _t_is_link=1; _t_key="$(_path_id "${_DEP_REF_TARGET[$_i]}")"; else _t_is_link=0; _t_key="$(_real "${_DEP_REF_TARGET[$_i]}")"; fi
+        if _dep_matches "$_t_key" "${_DEP_REF_TARGET[$_i]}" "$_t_is_link" "$_INST_ROOT_REAL" "$_INST_ROOT_LOGICAL" "$_INST_SRCPATH_REAL" "$_INST_SRCPATH_ID" "$_INST_SRCPATH_RAW" ${_INST_LINK_TARGETS[@]+"${_INST_LINK_TARGETS[@]}"}; then
+          _other_codex_dep=1; break
+        fi
+        _i=$(( _i + 1 ))
+      done
+      [ "$_other_codex_dep" -eq 1 ] && break
+    done
+  fi
+
+  if [ "$_only_state_dir" -eq 1 ]; then
+    if [ -n "$_skipped_warn" ]; then
+      printf '%s, then re-run gstack-uninstall, or re-run with --keep-state to keep surviving registered installs'"'"' rendered skills' "$_skipped_warn"
+    elif [ -n "$_codex_home" ] && [ "$_other_codex_dep" -eq 0 ]; then
+      printf 're-run with --keep-state to keep the surviving %s install, or uninstall that profile too: CODEX_HOME=%q %s' "${_u_hosts[0]}" "$_codex_home" "$_rerun"
+    else
+      printf 're-run with --keep-state to keep surviving registered installs'"'"' rendered skills, or remove those installs first'
+    fi
+    return 0
+  fi
+
+  if [ "$_has_state_dir" -eq 1 ] || [ "$KEEP_STATE" -eq 1 ]; then
+    _keep_flag=" --keep-state"
+  fi
+  if [ "$_multi_targets" -eq 1 ]; then
+    if [ -n "$_skipped_warn" ]; then
+      printf '%s; also move each shared checkout out and re-register any other surviving installs, or remove the surviving registered installs first, then re-run gstack-uninstall%s' "$_skipped_warn" "$_keep_flag"
+    else
+      printf 'move each shared checkout out first and re-register each surviving install, or remove the surviving registered installs first, then re-run gstack-uninstall%s' "$_keep_flag"
+    fi
+    return 0
+  fi
+  if [ "$_checkout_is_link" -eq 1 ]; then
+    if [ "${#_c_clean_hosts[@]}" -eq 0 ]; then
+      printf '%s, then re-run gstack-uninstall%s' "$_skipped_warn" "$_keep_flag"
+    elif [ "$_c_clean_all_rereg" -eq 1 ] && [ -n "$_checkout_real" ]; then
+      _ui=0
+      while [ "$_ui" -lt "${#_c_clean_hosts[@]}" ]; do
+        _setup_cmd="$(gstack_install_setup_command "$_checkout_real" "${_c_clean_hosts[$_ui]}" "${_c_clean_scopes[$_ui]}" "${_c_clean_dests[$_ui]}")"
+        _all_setup_cmds="${_all_setup_cmds:+$_all_setup_cmds && }$_setup_cmd"
+        _ui=$(( _ui + 1 ))
+      done
+      if [ -n "$_skipped_warn" ]; then
+        printf '%s; and re-register other surviving installs against the real checkout (%s) first, then re-run gstack-uninstall%s' "$_skipped_warn" "$_all_setup_cmds" "$_keep_flag"
+      else
+        printf 're-register surviving installs against the real checkout (%s) first, or remove them first, then re-run gstack-uninstall%s' "$_all_setup_cmds" "$_keep_flag"
+      fi
+    else
+      if [ -n "$_skipped_warn" ]; then
+        printf '%s; and re-register each other surviving install against the real checkout instead of the symlink %q, then re-run gstack-uninstall%s' "$_skipped_warn" "$_checkout_target" "$_keep_flag"
+      else
+        printf 're-register each surviving install against the real checkout instead of the symlink %q, or remove those installs first, then re-run gstack-uninstall%s' "$_checkout_target" "$_keep_flag"
+      fi
+    fi
+    return 0
+  fi
+  if [ "${#_c_clean_hosts[@]}" -eq 0 ]; then
+    printf '%s, then re-run gstack-uninstall%s' "$_skipped_warn" "$_keep_flag"
+    return 0
+  fi
+  _move_dest="$(_pick_move_dest "$_checkout_real")"
+  if [ -f "$_checkout_target/.git" ] && grep -q '/worktrees/' "$_checkout_target/.git" 2>/dev/null; then
+    if [ "$_checkout_kind" = "proj_worktrees" ] && [ -n "$_GIT_ROOT" ]; then
+      _move_cmd="$(printf 'git -C %q worktree move %q %q' "$_GIT_ROOT" "$_checkout_target" "$_move_dest")"
+    else
+      _move_cmd="$(printf 'git -C %q worktree move %q %q' "$_checkout_target" "$_checkout_target" "$_move_dest")"
+    fi
+  else
+    _move_cmd="$(printf 'mv %q %q' "$_checkout_target" "$_move_dest")"
+  fi
+  if [ "$_c_clean_all_rereg" -eq 1 ]; then
+    _ui=0
+    while [ "$_ui" -lt "${#_c_clean_hosts[@]}" ]; do
+      _setup_cmd="$(gstack_install_setup_command "$_move_dest" "${_c_clean_hosts[$_ui]}" "${_c_clean_scopes[$_ui]}" "${_c_clean_dests[$_ui]}")"
+      _all_setup_cmds="${_all_setup_cmds:+$_all_setup_cmds && }$_setup_cmd"
+      _ui=$(( _ui + 1 ))
+    done
+    if [ -n "$_skipped_warn" ]; then
+      printf '%s; and to keep other surviving installs, move the shared checkout out first (for example: %s && %s), then re-run gstack-uninstall%s' \
+        "$_skipped_warn" "$_move_cmd" "$_all_setup_cmds" "$_keep_flag"
+    elif [ -n "$_codex_home" ] && [ "$_other_codex_dep" -eq 0 ]; then
+      printf 'to uninstall that Codex profile too, run: CODEX_HOME=%q %s; or to keep it, move the shared checkout out first: %s && %s, then re-run gstack-uninstall%s' \
+        "$_codex_home" "$_rerun" "$_move_cmd" "$_all_setup_cmds" "$_keep_flag"
+    else
+      printf 'move the shared checkout out first (for example: %s && %s), or remove the surviving registered installs first, then re-run gstack-uninstall%s' \
+        "$_move_cmd" "$_all_setup_cmds" "$_keep_flag"
+    fi
+  else
+    if [ -n "$_skipped_warn" ]; then
+      printf '%s; and move the shared checkout out of %q first and re-register each other surviving install, then re-run gstack-uninstall%s' \
+        "$_skipped_warn" "$_checkout_target" "$_keep_flag"
+    else
+      printf 'move the shared checkout out of %q first and re-register each surviving install, or remove the surviving registered installs first, then re-run gstack-uninstall%s' \
+        "$_checkout_target" "$_keep_flag"
+    fi
+  fi
+}
+
+_check_target_against_survivors() {
+  local _ckind="$1" _ctarget="$2" _cis_link="${3:-0}" _skip_from="${4:--1}" _ckey=""
+  local _si=0 _idx _lstart _lcount _slabel _dep_dedup _matched
+  [ "$_REGISTRY_LOADED" -eq 1 ] && [ "${#_SURV_ROOT[@]}" -gt 0 ] || return 0
+  if [ "$_cis_link" -eq 1 ]; then _ckey="$(_path_id "$_ctarget")"; else _ckey="$(_real "$_ctarget")"; fi
+  while [ "$_si" -lt "${#_SURV_ROOT[@]}" ]; do
+    _idx="$_si"
+    _si=$(( _si + 1 ))
+    if [ "$_skip_from" -ge 0 ] && [ "${#_DEP_REF_ROOT[@]}" -gt "$_skip_from" ] && _in_list "${_SURV_ROOT[$_idx]}" "${_DEP_REF_ROOT[@]:_skip_from}"; then continue; fi
+    _lstart="${_SURV_LINK_START[$_idx]}"
+    _lcount=$(( ${_SURV_LINK_END[$_idx]} - _lstart ))
+    _matched=0
+    if [ "$_lcount" -gt 0 ]; then
+      _dep_matches "$_ckey" "$_ctarget" "$_cis_link" \
+        "${_SURV_ROOT_REAL[$_idx]}" "${_SURV_ROOT_LOGICAL[$_idx]}" \
+        "${_SURV_SRCPATH_REAL[$_idx]}" "${_SURV_SRCPATH_ID[$_idx]}" "${_SURV_SRCPATH_RAW[$_idx]}" \
+        "${_SURV_LINKS[@]:_lstart:_lcount}" && _matched=1
+    else
+      _dep_matches "$_ckey" "$_ctarget" "$_cis_link" \
+        "${_SURV_ROOT_REAL[$_idx]}" "${_SURV_ROOT_LOGICAL[$_idx]}" \
+        "${_SURV_SRCPATH_REAL[$_idx]}" "${_SURV_SRCPATH_ID[$_idx]}" "${_SURV_SRCPATH_RAW[$_idx]}" && _matched=1
+    fi
+    [ "$_matched" -eq 1 ] || continue
+    _dep_dedup="${_ctarget}	${_SURV_DEST[$_idx]}	${_SURV_ROOT[$_idx]}"
+    _in_list "$_dep_dedup" ${_DEP_REF_SEEN[@]+"${_DEP_REF_SEEN[@]}"} && continue
+    _DEP_REF_SEEN+=("$_dep_dedup")
+    _DEP_REF_KIND+=("$_ckind"); _DEP_REF_TARGET+=("$_ctarget")
+    _DEP_REF_HOST+=("${_SURV_HOST[$_idx]}"); _DEP_REF_SCOPE+=("${_SURV_SCOPE[$_idx]}")
+    _DEP_REF_DEST+=("${_SURV_DEST[$_idx]}"); _DEP_REF_ROOT+=("${_SURV_ROOT[$_idx]}")
+    _slabel="${_SURV_DEST[$_idx]}"
+    [ -n "$_slabel" ] && [ "$_slabel" != "-" ] || _slabel="${_SURV_ROOT[$_idx]}"
+    _refusals="$_refusals""gstack-uninstall: refusing to delete $_ctarget: registered ${_SURV_HOST[$_idx]} install at $_slabel still depends on it ($_DEP_REASON)"$'\n'
+    _has_dep_refusal=1
+  done
+}
+
 # Exits 2, before anything is removed, when any planned deletion target holds
-# state this run keeps (--keep-state, or a state root left in place), contains
-# a git checkout whose work would be lost, or has tracked/staged/uncommitted
-# files inside an enclosing git repository. Checkouts under this repository's
-# .gstack-worktrees/ are left to _check_project_keep, which honors
-# --force-worktrees. $1, when set, is printed before the fix line.
+# state this run keeps (--keep-state, or a state root left in place), is a
+# shared checkout, worktree, symlink, or state root that a surviving registered
+# install still depends on, contains a git checkout whose work would be lost,
+# or has tracked/staged/uncommitted files inside an enclosing git repository.
+# Checkouts under this repository's .gstack-worktrees/ are left to
+# _check_project_keep for git status/branch checks, which honors --force-worktrees.
+# $1, when set, is printed before the fix line.
 _check_deletion_targets() {
-  local _i=0 _kind _target _treal _kept _kidx _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals=""
+  local _i=0 _kind _target _treal _kept _kidx _skip _skip_loc _dotgit _repo _lanes="" _risk _refusals="" _wt _wt_start
   local _parent _parent_real _enc_repo _enc_real _target_in_enc _rel _enc_status _enc_tracked
   local _last_parent="" _last_enc_repo="" _last_enc_real=""
-  local _has_kept_refusal=0 _has_other_refusal=0
+  local _has_kept_refusal=0 _has_dep_refusal=0 _has_reg_err=0 _has_other_refusal=0
+  local -a _DEP_REF_SEEN=() _DEP_REF_KIND=() _DEP_REF_TARGET=() _DEP_REF_HOST=() _DEP_REF_SCOPE=() _DEP_REF_DEST=() _DEP_REF_ROOT=()
   _collect_kept_roots
+  _collect_registered_installs
+  if [ -n "$_REG_READ_ERRORS" ]; then
+    _refusals="$_refusals$_REG_READ_ERRORS"
+    _has_reg_err=1
+  fi
   if [ -n "$_GIT_ROOT" ] && [ "$KEEP_STATE" -eq 0 ] && [ -d "$_GIT_ROOT/.gstack-worktrees" ] && [ ! -L "$_GIT_ROOT/.gstack-worktrees" ]; then
     _lanes="$(_real "$_GIT_ROOT/.gstack-worktrees")"
   fi
@@ -1237,10 +2115,31 @@ _check_deletion_targets() {
         _has_kept_refusal=1
       done
     fi
+    # 1c. Surviving registered installs depending on any planned deletion target.
+    case "$_kind" in
+      claude_root|rmdir_tree|state_dir|proj_state)
+        if [ -L "$_target" ]; then _check_target_against_survivors "$_kind" "$_target" 1
+        elif [ -d "$_target" ]; then _check_target_against_survivors "$_kind" "$_target" 0; fi
+        ;;
+      unlink)
+        [ -L "$_target" ] && _check_target_against_survivors "$_kind" "$_target" 1
+        ;;
+      proj_worktrees)
+        if [ -L "$_target" ]; then
+          _check_target_against_survivors "$_kind" "$_target" 1
+        elif [ -d "$_target" ]; then
+          _wt_start="${#_DEP_REF_ROOT[@]}"
+          while IFS= read -r -d '' _wt; do
+            [ -n "$_wt" ] && _check_target_against_survivors "$_kind" "$_wt" 0
+          done < <(_project_worktrees)
+          _check_target_against_survivors "$_kind" "$_target" 0 "$_wt_start"
+        fi
+        ;;
+    esac
     case "$_kind" in
       proj_state|proj_worktrees) continue ;;
     esac
-    # 1c. Nested git repositories inside non-project deletion targets.
+    # 1d. Nested git repositories inside non-project deletion targets.
     if [ -d "$_target" ] && [ ! -L "$_target" ]; then
       while IFS= read -r -d '' _dotgit; do
         _repo="${_dotgit%/.git}"
@@ -1289,14 +2188,73 @@ _check_deletion_targets() {
   [ -n "$_refusals" ] || return 0
   printf '%s' "$_refusals" >&2
   [ -z "${1:-}" ] || echo "$1" >&2
-  if [ "$_has_kept_refusal" -eq 1 ] && [ "$_has_other_refusal" -eq 0 ]; then
-    echo "fix: re-run with --keep-state, or relocate the state root outside the folder being deleted and re-run gstack-uninstall (docs: $_STATE_DOC)" >&2
-  elif [ "$_has_kept_refusal" -eq 1 ]; then
-    echo "fix: re-run with --keep-state or relocate the state root outside the folder being deleted; also commit and push unsaved work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall (docs: $_STATE_DOC)" >&2
-  else
-    echo "fix: commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall" >&2
-  fi
+  local -a _fix_parts=()
+  local _fp _combined="" _reg_keep=""
+  [ "$KEEP_STATE" -eq 1 ] && _reg_keep=" --keep-state"
+  [ "$_has_reg_err" -eq 1 ] && _fix_parts+=("fix permissions or symlink targets for installs.tsv and registered install paths so gstack-uninstall can verify surviving registered installs, then re-run gstack-uninstall$_reg_keep")
+  [ "$_has_dep_refusal" -eq 1 ] && _fix_parts+=("$(_shared_dep_fix_line)")
+  [ "$_has_kept_refusal" -eq 1 ] && _fix_parts+=("re-run with --keep-state, or relocate the state root outside the folder being deleted and re-run gstack-uninstall (docs: $_STATE_DOC)")
+  [ "$_has_other_refusal" -eq 1 ] && _fix_parts+=("commit and push that work or move it out of the folder being deleted, untrack cleanly tracked files with git rm --cached <path> (or remove them by hand), unlock a locked worktree with git worktree unlock <path>, or run gstack-uninstall from outside an install it deletes; then re-run gstack-uninstall")
+  for _fp in ${_fix_parts[@]+"${_fix_parts[@]}"}; do
+    _combined="${_combined:+$_combined; also }$_fp"
+  done
+  [ -n "$_combined" ] && echo "fix: $_combined" >&2
   exit 2
+}
+
+# Serialize final preflight check, removal, and reconciliation against concurrent
+# setup registry upserts across all applicable state roots. Unexported held-lock
+# state lets harness unregister and reconcile reuse the lock without self-blocking.
+_LOCKED_REG_PATHS=()
+_GSTACK_REGISTRY_HELD_PID=""
+_GSTACK_REGISTRY_HELD_LOCKS=""
+_release_registry_locks() {
+  local _lp _owner
+  for _lp in ${_LOCKED_REG_PATHS[@]+"${_LOCKED_REG_PATHS[@]}"}; do
+    _owner="$(cat "$_lp/pid" 2>/dev/null || true)"
+    [ "$_owner" = "$$" ] && rm -rf "$_lp" 2>/dev/null || true
+  done
+  _LOCKED_REG_PATHS=()
+  _GSTACK_REGISTRY_HELD_PID=""
+  _GSTACK_REGISTRY_HELD_LOCKS=""
+}
+_acquire_registry_locks() {
+  local _r _rreal _lp _saved_sr="${GSTACK_STATE_ROOT-}" _had_sr=0 _lrc=0
+  local -a _sorted=()
+  [ "${GSTACK_STATE_ROOT+x}" = "x" ] && _had_sr=1
+  [ "$_REGISTRY_LOADED" -eq 1 ] || return 0
+  _collect_registry_roots
+  while IFS= read -r _r; do
+    [ -n "$_r" ] && _sorted+=("$_r")
+  done < <(printf '%s\n' "${_REG_ROOTS[@]}" | LC_ALL=C sort -u)
+  local _lock_keep=""
+  [ "$KEEP_STATE" -eq 1 ] && _lock_keep=" --keep-state"
+  for _r in ${_sorted[@]+"${_sorted[@]}"}; do
+    if ! _gstack_registry_dir_accessible "$_r/installs.tsv" 2>/dev/null; then
+      _release_registry_locks
+      echo "gstack-uninstall: refusing to continue: cannot access state root $_r" >&2
+      echo "fix: fix permissions or symlink target for $_r so gstack-uninstall can verify surviving registered installs, then re-run gstack-uninstall$_lock_keep" >&2
+      exit 2
+    fi
+    [ -d "$_r" ] || continue
+    [ -f "$_r/installs.tsv" ] || [ -L "$_r/installs.tsv" ] || [ -e "$_r/installs.tsv" ] || [ -w "$_r" ] || continue
+    _rreal="$(_real "$_r")"
+    _lp="${_rreal:-$_r}/installs.tsv.lock"
+    _in_list "$_lp" ${_LOCKED_REG_PATHS[@]+"${_LOCKED_REG_PATHS[@]}"} && continue
+    GSTACK_STATE_ROOT="$_r"
+    _lrc=0
+    _gstack_registry_lock || _lrc=$?
+    if [ "$_had_sr" -eq 1 ]; then GSTACK_STATE_ROOT="$_saved_sr"; else unset GSTACK_STATE_ROOT; fi
+    if [ "$_lrc" -ne 0 ]; then
+      _release_registry_locks
+      echo "gstack-uninstall: refusing to continue: could not lock install registry under $_r" >&2
+      echo "fix: wait for the concurrent ./setup to finish (or fix permissions on $_r), then re-run gstack-uninstall$_lock_keep" >&2
+      exit 2
+    fi
+    _LOCKED_REG_PATHS+=("$_lp")
+    _GSTACK_REGISTRY_HELD_PID="$$"
+    _GSTACK_REGISTRY_HELD_LOCKS="${_GSTACK_REGISTRY_HELD_LOCKS:-|}$_r/installs.tsv.lock|$_lp|"
+  done
 }
 
 _build_plan
@@ -1340,9 +2298,20 @@ if [ "$FORCE" -eq 0 ]; then
     y|Y|yes|YES) ;;
     *) echo "Aborted."; exit 0 ;;
   esac
+fi
+
+trap _release_registry_locks EXIT
+trap '_release_registry_locks; exit 130' INT
+trap '_release_registry_locks; exit 143' TERM
+_acquire_registry_locks
+if [ "$FORCE" -eq 0 ]; then
   _check_project_keep "nothing was removed: a checkout changed while the prompt waited"
   _reverify_plan_ownership "nothing was removed: a planned entry changed while the prompt waited"
-  _check_deletion_targets "nothing was removed: a checkout or kept state root changed while the prompt waited"
+  _check_deletion_targets "nothing was removed: a checkout, kept state root, or registered install changed while the prompt waited"
+else
+  _check_project_keep "nothing was removed: a checkout changed before removal started"
+  _reverify_plan_ownership "nothing was removed: a planned entry changed before removal started"
+  _check_deletion_targets "nothing was removed: a checkout, kept state root, or registered install changed before removal started"
 fi
 
 REMOVED=()
@@ -1392,9 +2361,9 @@ done
 # MUST run BEFORE any install-root deletion: SETTINGS_HOOK resolves inside the
 # install being removed — in a real global uninstall, running this after
 # `rm -rf ~/.claude/skills/gstack` silently no-ops and orphans every hook.
-SETTINGS_HOOK="$(dirname "$0")/gstack-settings-hook"
-SESSION_UPDATE="$(dirname "$0")/gstack-session-update"
-GSTACK_CONFIG="$(dirname "$0")/gstack-config"
+SETTINGS_HOOK="$_SELF_DIR/gstack-settings-hook"
+SESSION_UPDATE="$_SELF_DIR/gstack-session-update"
+GSTACK_CONFIG="$_SELF_DIR/gstack-config"
 if [ -x "$SETTINGS_HOOK" ]; then
   "$SETTINGS_HOOK" remove "$SESSION_UPDATE" && REMOVED+=("SessionStart hook") || true
   # Cathedral T8 cleanup: also remove plan-tune PreToolUse + PostToolUse hooks.
@@ -1463,12 +2432,29 @@ fi
 # Each ledger names exactly the files gstack-harness wrote into a harness's own
 # skills folder; read before the checkout and the state root go. A QM org pack
 # is left alone: `gstack-harness unregister qm --remote` archives it.
-if [ -d "$RESOLVED_ROOT/harness" ] && [ -f "$(dirname "$0")/gstack-harness-ledger.sh" ]; then
-  while IFS= read -r _HARNESS_LINE; do
-    case "$_HARNESS_LINE" in harness:*) REMOVED+=("$_HARNESS_LINE") ;; ?*) echo "$_HARNESS_LINE" ;; esac
-  done <<EOF
-$(GSTACK_STATE_ROOT="$RESOLVED_ROOT"; . "$(dirname "$0")/gstack-harness-ledger.sh" && gstack_harness_unregister_all)
+if [ -f "$_SELF_DIR/gstack-harness-ledger.sh" ]; then
+  _collect_registry_roots
+  for _HARNESS_ROOT in "${_REG_ROOTS[@]}"; do
+    [ -d "$_HARNESS_ROOT/harness" ] || continue
+    while IFS= read -r _HARNESS_LINE; do
+      case "$_HARNESS_LINE" in harness:*) REMOVED+=("$_HARNESS_LINE") ;; ?*) echo "$_HARNESS_LINE" ;; esac
+    done <<EOF
+$(GSTACK_STATE_ROOT="$_HARNESS_ROOT"; . "$_SELF_DIR/gstack-harness-ledger.sh" && gstack_harness_unregister_all)
 EOF
+  done
+fi
+
+# Snapshot physical registry roots before deletion so unlinking a symlinked
+# ~/.gstack still reconciles the surviving physical target's installs.tsv.
+_RECONCILE_ROOTS=()
+if [ "$_REGISTRY_LOADED" -eq 1 ]; then
+  _collect_registry_roots
+  for _RR_CAND in "${_REG_ROOTS[@]}"; do
+    [ -d "$_RR_CAND" ] || continue
+    _RR_REAL="$(_real "$_RR_CAND")"
+    _RR_TARGET="${_RR_REAL:-$_RR_CAND}"
+    _in_list "$_RR_TARGET" ${_RECONCILE_ROOTS[@]+"${_RECONCILE_ROOTS[@]}"} || _RECONCILE_ROOTS+=("$_RR_TARGET")
+  done
 fi
 
 # ─── Execute unified deletion plan ──────────────────────────
@@ -1592,16 +2578,22 @@ for _PRUNE_DIR in ${_PLAN_PRUNE_PARENTS[@]+"${_PLAN_PRUNE_PARENTS[@]}"}; do
 done
 
 # ─── Reconcile the install registry ─────────────────────────
-# A registry that survives (--keep-state, or a state root selected by an env
+# Every registry that survives (--keep-state, or a state root selected by an env
 # var and left in place) must forget the installs removed above, or the next
 # upgrade would refresh — resurrect — them (docs/ADDING_A_HOST.md).
-if [ -f "$RESOLVED_ROOT/installs.tsv" ] && [ -f "$(dirname "$0")/gstack-install-registry.sh" ]; then
-  if ( GSTACK_STATE_ROOT="$RESOLVED_ROOT"; . "$(dirname "$0")/gstack-install-registry.sh" && gstack_install_registry_reconcile >/dev/null ); then
-    REMOVED+=("registry rows for removed installs")
-  else
-    echo "warning: could not update $RESOLVED_ROOT/installs.tsv; remove the rows for uninstalled hosts by hand (or delete the file)" >&2
-  fi
+if [ "$_REGISTRY_LOADED" -eq 1 ]; then
+  _REC_ANY=0
+  for _REC_ROOT in ${_RECONCILE_ROOTS[@]+"${_RECONCILE_ROOTS[@]}"}; do
+    [ -f "$_REC_ROOT/installs.tsv" ] || continue
+    if _REC_OUT="$(GSTACK_STATE_ROOT="$_REC_ROOT"; gstack_install_registry_reconcile)"; then
+      [ -n "$_REC_OUT" ] && _REC_ANY=1
+    else
+      echo "warning: could not update $_REC_ROOT/installs.tsv; remove the rows for uninstalled hosts by hand (or delete the file)" >&2
+    fi
+  done
+  [ "$_REC_ANY" -eq 1 ] && REMOVED+=("registry rows for removed installs")
 fi
+_release_registry_locks
 
 _report_left_root
 
