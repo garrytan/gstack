@@ -252,9 +252,10 @@ function cmdSummary(rest: string[], json: boolean): number {
       runStages,
       reviewedTree,
     })
-    : { clearedFileIndices: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
+    : { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), runDirReal: resolveEffectiveRunDir(run, files) };
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
     clearedFileIndices: exactHeadClearing.clearedFileIndices,
+    clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
     runDirReal: exactHeadClearing.runDirReal,
   });
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };

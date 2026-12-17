@@ -543,6 +543,65 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(hasRealCodeChangeSincePriorPass(realFixHistory, t2, priorRow, new Set([t1]), [], undefined)).toBe(true);
   });
 
+  test('summarizeReviewLoop clears pathless derived judged.jsonl findings via clearedFindingFiles and fails closed on uncleared or reopened rows', () => {
+    const dir = mkTmp('exact-head-pathless-');
+    const p1Judged = path.join(dir, 'p1-judged.jsonl');
+    const p2Judged = path.join(dir, 'p2-judged.jsonl');
+    fs.writeFileSync(p1Judged, JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', reason: 'defect' }) + '\n');
+    fs.writeFileSync(p2Judged, JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', reason: 'still open' }) + '\n');
+    const p1Real = fs.realpathSync(p1Judged);
+
+    const p1Row = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+      commit_full: 'a'.repeat(40), tree: '1'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z' },
+      findings: [{ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', reason: 'defect' }],
+    };
+    const p3Clean = {
+      skill: 'review', via: 'ship', pass: 3, review_scope: 'all', completed: true, converged: true,
+      status: 'clean', issues_found: 0, critical: 0, critical_gaps: 0, unresolved: 0, findings_open: 0,
+      commit_full: 'c'.repeat(40), tree: '3'.repeat(40), wtree: '3'.repeat(40),
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:03:00Z', start_wtree: '3'.repeat(40), end_wtree: '3'.repeat(40) },
+      findings: [],
+    };
+    const p1Ledger = [{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: null }];
+    const p3Ledger: never[] = [];
+    const ledgerPasses = [
+      { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/specialist-batched#1'] },
+      { name: 'p3', started: Date.parse('2026-12-17T00:03:00Z'), fixCheck: false, ids: [] },
+    ];
+
+    // Without clearedFindingFiles, the pathless derived finding leaves unrecorded=1 and does NOT inject spurious summary.open
+    const withoutClear = summarizeReviewLoop([p1Row, p3Clean], SINCE, [p1Ledger, p3Ledger], ledgerPasses, [], {
+      clearedFileIndices: new Set([0]),
+    });
+    expect(withoutClear.unrecorded).toBe(1);
+    expect(withoutClear.open).toBeUndefined();
+
+    // With clearedFindingFiles holding p1Real, unrecorded drops to 0 and open stays absent
+    const withClear = summarizeReviewLoop([p1Row, p3Clean], SINCE, [p1Ledger, p3Ledger], ledgerPasses, [], {
+      clearedFileIndices: new Set([0]),
+      clearedFindingFiles: new Set([p1Real]),
+    });
+    expect(withClear.unrecorded).toBeUndefined();
+    expect(withClear.open).toBeUndefined();
+
+    // Negative control: a second non-cleared hydrated pass with a pathless CRITICAL keeps unrecorded=1
+    const p2Unclean = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', status_source: 'derived', findings_file: p2Judged, findings_from: p2Judged,
+      commit_full: 'b'.repeat(40), tree: '2'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:02:00Z' },
+      findings: [{ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', reason: 'still open' }],
+    };
+    const unclearedLater = summarizeReviewLoop([p1Row, p2Unclean, p3Clean], SINCE, [p1Ledger, p3Ledger], ledgerPasses, [], {
+      clearedFileIndices: new Set([0]),
+      clearedFindingFiles: new Set([p1Real]),
+    });
+    expect(unclearedLater.unrecorded).toBe(1);
+  });
+
   if (process.platform !== 'win32') {
     test('isRealInside permits symlinked run root while rejecting symlinked intermediate directory or file below root', () => {
       const base = mkTmp('exact-head-sym-');

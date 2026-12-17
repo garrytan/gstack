@@ -526,19 +526,20 @@ interface VerifiedPriorPassContext {
   ledgerPasses: readonly { started: number }[];
 }
 
-function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry[], ctx: VerifiedPriorPassContext): boolean {
-  if (!priorEntries.every(e => Number.isFinite(ctx.ledgerPasses[e.idx]?.started) && ctx.ledgerPasses[e.idx]!.started < ctx.latestPassStarted)) return false;
+function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry[], ctx: VerifiedPriorPassContext): string[] | null {
+  if (!priorEntries.every(e => Number.isFinite(ctx.ledgerPasses[e.idx]?.started) && ctx.ledgerPasses[e.idx]!.started < ctx.latestPassStarted)) return null;
   const priorRows = ctx.dedupedPassRows.filter(r => r.pass === passNum);
-  if (priorRows.length !== 1) return false;
+  if (priorRows.length !== 1) return null;
   const priorRow = priorRows[0]!;
-  if (!validScope(priorRow.review_scope) || priorRow.review_scope !== ctx.latestRow.review_scope) return false;
-  if (Array.isArray(priorRow.findings) && priorRow.findings.some(f => isReopenedFinding(f) || isGateFinding(f))) return false;
+  if (!validScope(priorRow.review_scope) || priorRow.review_scope !== ctx.latestRow.review_scope) return null;
+  if (Array.isArray(priorRow.findings) && priorRow.findings.some(f => isReopenedFinding(f) || isGateFinding(f))) return null;
+  let resolvedPriorDerived: string | null = null;
   if (priorRow.status_source === 'derived') {
-    if (typeof priorRow.findings_file !== 'string' || typeof priorRow.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(priorRow.findings_sha256)) return false;
-    const resolvedPrior = resolveSafeFile(priorRow.findings_file, ctx.runDirReal);
-    if (!resolvedPrior) return false;
-    try { if (sha256Bytes(resolvedPrior) !== priorRow.findings_sha256.toLowerCase()) return false; } catch { return false; }
-    if (fileHasReopenedOrGate(resolvedPrior)) return false;
+    if (typeof priorRow.findings_file !== 'string' || typeof priorRow.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(priorRow.findings_sha256)) return null;
+    resolvedPriorDerived = resolveSafeFile(priorRow.findings_file, ctx.runDirReal);
+    if (!resolvedPriorDerived) return null;
+    try { if (sha256Bytes(resolvedPriorDerived) !== priorRow.findings_sha256.toLowerCase()) return null; } catch { return null; }
+    if (fileHasReopenedOrGate(resolvedPriorDerived)) return null;
   }
 
   const priorTrees = new Set<string>();
@@ -546,35 +547,40 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
   if (rowStartTree) priorTrees.add(rowStartTree);
   const priorManifests = new Map<number, Manifest>();
   const priorEvents = new Map<number, LedgerEvent[]>();
+  const priorJudgedFiles = new Set<string>();
 
   for (const pe of priorEntries) {
     const ledgerReal = isRealInside(pe.file, ctx.runDirReal, true);
-    if (!ledgerReal) return false;
+    if (!ledgerReal) return null;
     const folder = path.dirname(ledgerReal);
     const mPath = isRealInside(path.join(folder, 'pass-manifest.json'), ctx.runDirReal, true);
-    if (!mPath) return false;
+    if (!mPath) return null;
     let m: Manifest;
     let evs: LedgerEvent[];
     try {
       m = JSON.parse(fs.readFileSync(mPath, 'utf8')) as Manifest;
       evs = readLedger(ledgerReal);
     } catch {
-      return false;
+      return null;
     }
-    if (typeof m.pass !== 'string' || (m.pass !== `p${passNum}` && m.pass !== pe.dirName)) return false;
-    if (typeof m.ledger !== 'string' || isRealInside(m.ledger, ctx.runDirReal, true) !== ledgerReal) return false;
-    if (typeof m.out !== 'string' || isRealInside(m.out, ctx.runDirReal, false) !== folder) return false;
+    if (typeof m.pass !== 'string' || (m.pass !== `p${passNum}` && m.pass !== pe.dirName)) return null;
+    if (typeof m.ledger !== 'string' || isRealInside(m.ledger, ctx.runDirReal, true) !== ledgerReal) return null;
+    if (typeof m.out !== 'string' || isRealInside(m.out, ctx.runDirReal, false) !== folder) return null;
 
     const exRec = renderedExcludeDigest(evs);
-    if (!exRec.ok) return false;
+    if (!exRec.ok) return null;
     const priorEx = manifestExclusionInfo(m, exRec.digest);
     const latestEx = ctx.latestExclusions.get(pe.isVoices) ?? ctx.latestExclusions.get(false);
-    if (!latestEx || !exclusionsCompatible(priorEx, latestEx)) return false;
+    if (!latestEx || !exclusionsCompatible(priorEx, latestEx)) return null;
 
     const judged = latestJudgeEventsByPath(evs, folder);
     const qIds = quarantinedIds(evs);
     if (!judged.ok || judged.judgedFiles.some(jf => fileHasReopenedOrGate(jf)) || judged.mergedFiles.some(mf => mergedFileHasReopenedOrGate(mf, qIds))) {
-      return false;
+      return null;
+    }
+    for (const jf of judged.judgedFiles) {
+      const rp = safeRealpath(jf);
+      if (rp) priorJudgedFiles.add(rp);
     }
 
     for (const e of evs) {
@@ -586,18 +592,19 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
     priorManifests.set(pe.idx, m);
     priorEvents.set(pe.idx, evs);
   }
-  if (priorTrees.size === 0 || priorTrees.has(ctx.expectedTree)) return false;
+  if (priorTrees.size === 0 || priorTrees.has(ctx.expectedTree)) return null;
+  if (resolvedPriorDerived && !priorJudgedFiles.has(resolvedPriorDerived)) return null;
 
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
-  if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return false;
+  if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return null;
 
   const priorBlockers = priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []);
   if (!hasRealCodeChangeSincePriorPass(ctx.history, ctx.expectedTree, priorRow, priorTrees, priorBlockers, ctx.primaryLatestManifest)) {
-    return false;
+    return null;
   }
 
   const priorCoverage = collectPassCoverage(priorEntries, priorManifests, priorEvents, true);
-  return latestCoversPriorCoverage(priorCoverage, ctx.latestCoverage);
+  return latestCoversPriorCoverage(priorCoverage, ctx.latestCoverage) ? [...priorJudgedFiles] : null;
 }
 
 function collectPassEntries(files: readonly string[], ledgerPasses: readonly { fixCheck?: boolean }[]): PassFileEntry[] | null {
@@ -638,8 +645,8 @@ export interface ExactHeadClearingInput {
  * have their unrecorded blockers verified-cleared by a strictly later, complete,
  * identical-scope, whole-PR, exact-head clean full review pass on disk.
  */
-export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): { clearedFileIndices: Set<number>; runDirReal?: string } {
-  const empty = { clearedFileIndices: new Set<number>() };
+export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): { clearedFileIndices: Set<number>; clearedFindingFiles: Set<string>; runDirReal?: string } {
+  const empty = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>() };
   const { workdir, head, base, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree } = input;
   if (files.length < 2 || !SHA.test(head)) return empty;
   if (!runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length > 0 || runStages.stale.length > 0 || runStages.carried !== undefined || !runStages.bound.length) {
@@ -648,55 +655,56 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): { 
 
   const runDirReal = resolveEffectiveRunDir(run, files);
   if (!runDirReal) return empty;
+  const none = () => ({ clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), runDirReal });
 
   const sinceMs = Date.parse(since);
   const inRunRows = rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && Number.isFinite(rowTimeMs(r)) && (!Number.isFinite(sinceMs) || rowTimeMs(r) >= sinceMs));
   const dedupedPassRows = dedupeVerifiedCleanPassRows(inRunRows, { runDirReal, keyByChannel: true });
 
   const entries = collectPassEntries(files, ledgerPasses);
-  if (!entries || entries.length < 2) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (!entries || entries.length < 2) return none();
 
   const latestPassNum = Math.max(...entries.map(e => e.passNum));
   const latestEntries = entries.filter(e => e.passNum === latestPassNum);
   const primaryLatest = latestEntries.find(e => !e.isVoices);
-  if (!primaryLatest || latestEntries.some(e => (ledgers[e.idx]?.length ?? 0) > 0)) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (!primaryLatest || latestEntries.some(e => (ledgers[e.idx]?.length ?? 0) > 0)) return none();
 
   const latestRows = dedupedPassRows.filter(r => r.pass === latestPassNum);
-  if (latestRows.length !== 1) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (latestRows.length !== 1) return none();
   const latestRow = latestRows[0]!;
-  if (!isVerifiedCleanPassRow(latestRow, runDirReal)) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (!isVerifiedCleanPassRow(latestRow, runDirReal)) return none();
 
   let expectedHead = head.toLowerCase();
   let expectedTree = '';
   if (reviewedTree) {
-    if (!SHA.test(reviewedTree)) return { clearedFileIndices: new Set<number>(), runDirReal };
+    if (!SHA.test(reviewedTree)) return none();
     const rowHead = typeof latestRow.commit_full === 'string' && SHA.test(latestRow.commit_full) ? latestRow.commit_full.toLowerCase() : '';
     if (!rowHead || spawnSync('git', ['merge-base', '--is-ancestor', rowHead, head], { cwd: workdir, timeout: 30_000 }).status !== 0) {
-      return { clearedFileIndices: new Set<number>(), runDirReal };
+      return none();
     }
     if (gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${rowHead}^{tree}`]).toLowerCase() !== reviewedTree.toLowerCase()) {
-      return { clearedFileIndices: new Set<number>(), runDirReal };
+      return none();
     }
     expectedHead = rowHead;
     expectedTree = reviewedTree.toLowerCase();
   } else {
-    if (!isWorkdirClean(workdir)) return { clearedFileIndices: new Set<number>(), runDirReal };
+    if (!isWorkdirClean(workdir)) return none();
     expectedTree = gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]).toLowerCase();
-    if (!SHA.test(expectedTree)) return { clearedFileIndices: new Set<number>(), runDirReal };
+    if (!SHA.test(expectedTree)) return none();
   }
 
-  if (parseTreeSha(runStages.tree) !== expectedTree || latestRow.commit_full.toLowerCase() !== expectedHead) return { clearedFileIndices: new Set<number>(), runDirReal };
-  if (parseTreeSha(latestRow.tree) !== expectedTree || parseTreeSha(latestRow.wtree) !== expectedTree) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (parseTreeSha(runStages.tree) !== expectedTree || latestRow.commit_full.toLowerCase() !== expectedHead) return none();
+  if (parseTreeSha(latestRow.tree) !== expectedTree || parseTreeSha(latestRow.wtree) !== expectedTree) return none();
   if (parseTreeSha(latestRow.review_binding?.start_wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.end_wtree) !== expectedTree) {
-    return { clearedFileIndices: new Set<number>(), runDirReal };
+    return none();
   }
 
   const baseName = base.replace(/^origin\//, '');
   const mergeBase = uniqueMergeBase(workdir, baseName, expectedHead);
-  if (!mergeBase || !coversWholePrRow(latestRow, workdir, mergeBase)) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (!mergeBase || !coversWholePrRow(latestRow, workdir, mergeBase)) return none();
   const latestRowTime = rowTimeMs(latestRow);
   if (hasOpenSiblingRowAtOrAfter(inRunRows, Number.isFinite(latestRowTime) ? latestRowTime : Infinity, expectedHead, expectedTree, runDirReal)) {
-    return { clearedFileIndices: new Set<number>(), runDirReal };
+    return none();
   }
 
   const boundReaders = new Set(runStages.bound.map(s => s.reader));
@@ -705,18 +713,19 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): { 
   const latestExclusions = new Map<boolean, PassExclusionInfo>();
   for (const entry of latestEntries) {
     const verified = verifyLatestPassFile(entry, runDirReal, workdir, baseName, mergeBase, expectedHead, expectedTree, boundReaders);
-    if (!verified.ok) return { clearedFileIndices: new Set<number>(), runDirReal };
+    if (!verified.ok) return none();
     latestManifests.set(entry.idx, verified.manifest);
     latestEvents.set(entry.idx, verified.events);
     latestExclusions.set(entry.isVoices, verified.exclusionInfo);
   }
   const latestCoverage = collectPassCoverage(latestEntries, latestManifests, latestEvents, false);
   const latestStarts = latestEntries.map(e => ledgerPasses[e.idx]?.started ?? NaN).filter(Number.isFinite);
-  if (latestStarts.length !== latestEntries.length) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (latestStarts.length !== latestEntries.length) return none();
   const latestPassStarted = Math.min(...latestStarts);
 
   const history = loadBranchHistory(workdir, mergeBase, expectedHead);
   const clearedFileIndices = new Set<number>();
+  const clearedFindingFiles = new Set<string>();
   const priorCtx: VerifiedPriorPassContext = {
     history, expectedTree, runDirReal, latestRow, latestPassStarted,
     latestCoverage, latestExclusions, primaryLatestManifest: latestManifests.get(primaryLatest.idx),
@@ -724,9 +733,11 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): { 
   };
   for (const k of new Set(entries.filter(e => e.passNum < latestPassNum).map(e => e.passNum))) {
     const priorEntries = entries.filter(e => e.passNum === k);
-    if (canClearPriorPass(k, priorEntries, priorCtx)) {
+    const clearedJudged = canClearPriorPass(k, priorEntries, priorCtx);
+    if (clearedJudged) {
       for (const pe of priorEntries) clearedFileIndices.add(pe.idx);
+      for (const jf of clearedJudged) clearedFindingFiles.add(jf);
     }
   }
-  return { clearedFileIndices, runDirReal };
+  return { clearedFileIndices, clearedFindingFiles, runDirReal };
 }
