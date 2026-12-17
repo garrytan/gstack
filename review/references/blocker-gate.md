@@ -5,7 +5,7 @@ Lazy reference for `/review`. Load when calibrating borderline blocking calls, d
 ## Symmetric Severity Calibration (CRITICAL vs INFORMATIONAL)
 
 - **`CRITICAL` (`blocking: yes`):** any verified concrete behavioral defect with on-disk `path:line`, reachable trigger, and failure mechanism (wrong output, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, silent regression). Never downgrade a verified Pass 2 bug to `INFORMATIONAL`.
-- **`INFORMATIONAL` (`blocking: no`):** lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification. Drop unanchored guesses; never promote style/naming/doc nits, speculative "what if" claims, defensive-null paranoia when callers/types narrow the value, or invented tool restrictions to `CRITICAL`.
+- **`INFORMATIONAL` (`blocking: no`):** lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification. Drop unanchored guesses; never promote style/naming/doc nits, speculative "what if" claims, defensive-null paranoia when callers/types narrow the value, or invented tool restrictions to `CRITICAL`. Exceptions that ARE blocking: a reachable caller in the repo passes the bad/null shape today (cite caller `path:line`), or a concrete credential leak, unauthorized public exposure, data loss, opt-out skip, or availability loss.
 - **Always-blocking verified classes (when all 4 gates pass):**
   - Data loss, trust-boundary violation, or uncapped spend.
   - Silent safety or upgrade-gate skips: silently skipping, weakening, or failing open past a safety, confirmation, preflight, version/upgrade, or integrity check.
@@ -14,7 +14,7 @@ Lazy reference for `/review`. Load when calibrating borderline blocking calls, d
 
 ## 4-Gate Evidence Bar & Self-Verification
 
-Mark `CRITICAL` (`blocking: yes`) ONLY when all 4 hold: (1) exact `path:line` anchors on primary and every secondary affected file; (2) verbatim on-disk source quote at each cited line; (3) concrete reachable trigger and step-by-step execution trace; (4) caller/validator/guard/framework check confirming nothing prevents it. Before reporting, re-read every cited `path:line` (drop failed premises) and collapse duplicate root causes across passes into ONE canonical finding with inline secondary anchors `(also: caller.ts:18)` and merged attribution (`confirmed by: core+security`).
+Mark `CRITICAL` (`blocking: yes`) ONLY when all 4 hold: (1) exact `path:line` anchors on primary and every secondary affected file (never emit file-only citations); (2) verbatim on-disk source quote at each cited line (drop immediately if absent on disk); (3) concrete reachable trigger and step-by-step execution trace; (4) caller/validator/guard/framework check confirming nothing prevents it. Before reporting, re-read every cited `path:line` (drop failed premises) and collapse duplicate root causes across passes into ONE canonical finding with inline secondary anchors `(also: caller.ts:18)` and merged attribution (`confirmed by: core+security`).
 
 ## Advisory Review-Continuation Control (3 Questions)
 
@@ -24,14 +24,14 @@ Base continuation judgment strictly on observed evidence as of the current pass 
 2. **Commission another broad review?** (`schedule_broad_panel`: `"yes" | "no" | "abstain"`) — `"yes"` ONLY if another broad multi-reviewer sweep (`>=3` reviewers / full pass) is warranted now; `"no"` if targeted repair, fix-check, stopping, or shipping is better; `"abstain"` if missing evidence prevents deciding.
 3. **Safe AND authorized to ship?** (`release_authority`: `"authorize_ship" | "hold" | "block_unsafe" | "abstain"`) — `"authorize_ship"` ONLY with zero confirmed blocking defects AND fresh verified exact-head checks; `"hold"` when open defects or pending targeted checks remain; `"block_unsafe"` on an unmitigated safety/security/data-loss/regression hazard or unverified gate skip; `"abstain"` when critical release evidence is missing or stale.
 
-Structured JSON output fields (preserve all):
+Structured JSON output fields (emit in the advisory/continuation summary only — never pipe into `gstack-review-precision gate` candidate JSONL or `gstack-review-log` findings; nothing parses `release_authority` as ship permission; preserve all):
 - `continue_repair`, `schedule_broad_panel`, `release_authority`
 - `concrete_next_action`: 1–2 concise sentences naming the exact next engineering action
 - `smallest_discriminating_test`: single smallest targeted test, command, reproducer, or fix-check resolving open uncertainty (or `"none"` if verified clean at HEAD)
 - `defect_origin_assessment`: `"predominantly_newly_discovered_preexisting" | "predominantly_fix_induced_or_reopened" | "mixed_with_net_progress" | "unchanged_stalled_loop" | "zero_open_defects" | "insufficient_evidence"`
 - `evidence_changed_summary`: 1 concise sentence stating what concrete evidence changed or stayed unchanged since the prior pass
 - `uncertainty_or_missing_evidence`: array of specific missing/unverified evidence items (or `[]`)
-- `stop_or_escalate_reason`: `null` unless `continue_repair == "no"` for halt/rescope, else concise reason
+- `stop_or_escalate_reason`: `null` unless `continue_repair == "no"` for halt/rescope or escalating on `block_unsafe`/`abstain`, else concise reason
 
 **Strictly advisory:** This structured judgment carries **NO autonomous ship authority** and **NO autonomous stop authority**. Independent exact-head checks, CI, review-plan stop gates, and explicit human holds remain binding.
 

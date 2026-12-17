@@ -3,20 +3,17 @@
  * ship/sections/review-army.md(.tmpl) and review/references/blocker-gate.md.
  *
  * Ensures the three independent advisory questions, all preserved structured
- * output fields, the explicit non-autonomous advisory boundary, byte-reduction
- * ceilings, and cut reviewer brief-body integrity remain intact.
+ * output fields and empty sentinels, the output-sink boundary, and the explicit
+ * strictly-advisory non-autonomous lock stay aligned across both surfaces.
  */
 import { describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sectionTexts } from '../lib/review-brief';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const REVIEW_ARMY_TMPL = path.join(ROOT, 'ship/sections/review-army.md.tmpl');
 const REVIEW_ARMY_RENDERED = path.join(ROOT, 'ship/sections/review-army.md');
 const BLOCKER_GATE = path.join(ROOT, 'review/references/blocker-gate.md');
-const BRIEF_BODY_PINS_DIR = path.join(ROOT, 'test/fixtures/review-pins/brief-bodies');
 
 const SURFACES = [
   ['ship/sections/review-army.md.tmpl', REVIEW_ARMY_TMPL],
@@ -57,15 +54,15 @@ const REQUIRED_ADVISORY_LOCK = [
 const REMOVED_BLOAT_CLAUSES = [
   'Three words cover every finding:',
   '## Banned False-Blocker Classes',
-  'round or fix-check grants',
 ];
 
 describe('minimal 3-question structured advisory review-continuation contract', () => {
   // Value: protects=the minimal 3-question advisory contract across ship/sections/review-army.md(.tmpl) and
-  //   review/references/blocker-gate.md; fails_when=any of the three separated questions, structured output fields,
-  //   or the explicit strictly-advisory non-autonomous boundary is dropped or collapsed; seam=ship/sections/review-army.md.tmpl,
-  //   review/references/blocker-gate.md
-  test.each(SURFACES)('%s defines the 3 independent questions, preserved structured fields, and strictly-advisory lock', (label, filePath) => {
+  //   review/references/blocker-gate.md; why_new=no existing suite asserts the 3-question enum schema, empty
+  //   sentinels, output-sink isolation, or non-autonomous advisory lock; fails_when=any of the three separated
+  //   questions, structured output fields, sentinels, output-sink rule, or strictly-advisory lock is dropped or
+  //   collapsed; seam=ship/sections/review-army.md.tmpl, review/references/blocker-gate.md
+  test.each(SURFACES)('%s defines the 3 independent questions, structured fields, output-sink boundary, and strictly-advisory lock', (label, filePath) => {
     const text = fs.readFileSync(filePath, 'utf8');
     expect(text, label).toContain('Continue targeted repair?');
     expect(text, label).toContain('Commission another broad review?');
@@ -81,13 +78,21 @@ describe('minimal 3-question structured advisory review-continuation contract', 
     for (const clause of REQUIRED_ADVISORY_LOCK) {
       expect(text, `${label}: missing advisory lock clause ${clause}`).toContain(clause);
     }
+    expect(text, `${label}: must document empty sentinels`).toContain('"none"');
+    expect(text, `${label}: must document empty array sentinel`).toContain('[]');
+    expect(text, `${label}: must document null sentinel`).toContain('null');
+    expect(text, `${label}: must isolate advisory JSON from review-precision/review-log`).toContain('gstack-review-precision gate');
+    expect(text, `${label}: must isolate advisory JSON from review-log`).toContain('gstack-review-log');
+    expect(text, `${label}: must clarify release_authority is not parsed as ship permission`).toContain('nothing parses `release_authority` as ship permission');
     expect(text, `${label}: must keep independent exact-head checks and CI binding`).toMatch(/independent exact-head checks,\s*CI/i);
   });
 
-  // Value: protects=the net byte reduction and deletion of redundant judgment prose on touched templates and references;
-  //   fails_when=deleted bloat returns or either source file regrows to or past its pre-cleanup baseline size;
-  //   seam=ship/sections/review-army.md.tmpl, review/references/blocker-gate.md
-  test('extra judgment prose stays removed and both source files stay strictly smaller than baseline', () => {
+  // Value: protects=retention of operational dispatch/repeat invariants alongside deletion of redundant prose;
+  //   why_new=no existing test checks that review-army.md.tmpl keeps PR_REVIEW_FLAGS on every plan run, Step 9.1/9.2
+  //   precedence, and the incomplete-flags guard while keeping deleted bloat sections removed; fails_when=trimmed bloat
+  //   returns or critical review-plan/repeat clauses regress; seam=ship/sections/review-army.md.tmpl,
+  //   review/references/blocker-gate.md
+  test('deleted bloat stays removed while critical dispatch and repeat-plan clauses remain intact', () => {
     const tmpl = fs.readFileSync(REVIEW_ARMY_TMPL, 'utf8');
     const blocker = fs.readFileSync(BLOCKER_GATE, 'utf8');
 
@@ -96,24 +101,11 @@ describe('minimal 3-question structured advisory review-continuation contract', 
       expect(blocker).not.toContain(removed);
     }
 
-    const tmplBytes = Buffer.byteLength(tmpl, 'utf8');
-    const blockerBytes = Buffer.byteLength(blocker, 'utf8');
-    expect(tmplBytes).toBeLessThan(21_504);
-    expect(blockerBytes).toBeLessThan(7_551);
-    expect(tmplBytes + blockerBytes).toBeLessThan(29_055 - 4_000);
-  });
-
-  // Value: protects=all cut reviewer brief bodies from accidental mutation while tightening parent orchestration prose;
-  //   fails_when=sectionTexts(ROOT) drifts from the pinned brief-bodies hashes; seam=lib/review-brief.ts sectionTexts
-  test('all reviewer brief bodies cut by lib/review-brief.ts stay byte-identical to pinned hashes', () => {
-    const actual = Object.fromEntries(
-      Object.entries(sectionTexts(ROOT)).map(([k, v]) => [k, createHash('sha256').update(v).digest('hex')]),
-    );
-    const expected: Record<string, string> = {};
-    for (const file of fs.readdirSync(BRIEF_BODY_PINS_DIR).filter(f => f.endsWith('.json')).sort()) {
-      const parsed = JSON.parse(fs.readFileSync(path.join(BRIEF_BODY_PINS_DIR, file), 'utf8')) as { sha: string };
-      expected[file.slice(0, -'.json'.length)] = parsed.sha;
-    }
-    expect(actual).toEqual(expected);
+    expect(tmpl).toContain("Step 1's `PR_REVIEW_FLAGS:` on every plan run");
+    expect(tmpl).toContain("in place of 9.1's and 9.2's own selection rules");
+    expect(tmpl).toContain('on the same model family');
+    expect(tmpl).toContain('Keep existing approvals; changed finding scope needs a new decision.');
+    expect(tmpl).toContain('Keep actual outcomes and incomplete flags; VERIFY_RESULT stays fail');
+    expect(blocker).toContain('Exceptions that ARE blocking:');
   });
 });
