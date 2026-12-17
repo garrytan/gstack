@@ -13,7 +13,7 @@ import {
   writeReportOutput,
 } from '../ci-audit/report';
 import { CiAuditError } from '../ci-audit/types';
-import { redactFindingSpans, redactJsonFindingSpans } from '../redact-engine';
+import { redactFindingSpans } from '../redact-engine';
 import { resultLineWithDocs } from '../result-codes';
 import { analyzeEvidence } from './analyze';
 import {
@@ -325,6 +325,52 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
   return lines.join('\n') + '\n';
 }
 
+const HOME_ROOT_PREFIX_RE = /^(\/(?:Users|home)\/[a-z][a-z0-9_-]+\/)(.*)$/;
+
+function redactLeafFailClosed(val: string, repoVisibility: 'public' | 'private', allowLocalHomePrefix: boolean): string {
+  if (allowLocalHomePrefix) {
+    const m = HOME_ROOT_PREFIX_RE.exec(val);
+    if (m) {
+      const probe = '/__ck_home__/' + m[2];
+      const scanned = redactFindingSpans(probe, { repoVisibility });
+      if (scanned === null) {
+        throw new ComplexityKillerError(
+          'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
+          'Report matched an unredactable secret pattern; payload withheld fail-closed.',
+        );
+      }
+      if (scanned === probe) return val;
+      return m[1] + scanned.replace(/^\/__ck_home__\//, '').replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
+    }
+  }
+  const redacted = redactFindingSpans(val, { repoVisibility });
+  if (redacted === null) {
+    throw new ComplexityKillerError(
+      'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
+      'Report matched an unredactable secret pattern; payload withheld fail-closed.',
+    );
+  }
+  return redacted.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
+}
+
+function redactValueLeavesFailClosed<T>(value: T, publicSafe: boolean, keyName?: string): T {
+  const repoVisibility: 'public' | 'private' = publicSafe ? 'public' : 'private';
+  if (typeof value === 'string') {
+    return redactLeafFailClosed(value, repoVisibility, !publicSafe && keyName === 'repo_root') as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValueLeavesFailClosed(item, publicSafe)) as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactValueLeavesFailClosed(v, publicSafe, k);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /** Always-on fail-closed secret redaction across text, markdown, and json payloads. */
 export function applyFailClosedRedaction(
   payload: string,
@@ -333,23 +379,16 @@ export function applyFailClosedRedaction(
 ): string {
   const repoVisibility = publicSafe ? 'public' : 'private';
   if (format === 'json') {
-    const res = redactJsonFindingSpans(payload, { repoVisibility });
-    if (res === null) {
-      throw new ComplexityKillerError(
-        'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
-        'JSON report matched an unredactable secret pattern; payload withheld fail-closed.',
-      );
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return redactLeafFailClosed(payload, repoVisibility, false);
     }
-    return res.body;
+    const redacted = redactValueLeavesFailClosed(parsed, publicSafe);
+    return JSON.stringify(redacted, null, 2) + (payload.endsWith('\n') ? '\n' : '');
   }
-  const redacted = redactFindingSpans(payload, { repoVisibility });
-  if (redacted === null) {
-    throw new ComplexityKillerError(
-      'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
-      'Text report matched an unredactable secret pattern; payload withheld fail-closed.',
-    );
-  }
-  return redacted.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
+  return redactLeafFailClosed(payload, repoVisibility, false);
 }
 
 function recordCrashWithEnv(
@@ -436,11 +475,11 @@ export async function complexityKillerMain(
     const evidence = await collectEvidence(opts, io);
     repoRoot = evidence.repoRoot;
     const rawReport = analyzeEvidence(evidence, opts);
-    const report = opts.publicSafe ? sanitizeReportForPublic(rawReport) : rawReport;
-    const rawPayload = opts.format === 'json'
+    const redactedReport = redactValueLeavesFailClosed(rawReport, opts.publicSafe);
+    const report = opts.publicSafe ? sanitizeReportForPublic(redactedReport) : redactedReport;
+    const safePayload = opts.format === 'json'
       ? JSON.stringify(report, null, 2) + '\n'
-      : renderFormattedReport(report, opts.format === 'markdown');
-    const safePayload = applyFailClosedRedaction(rawPayload, opts.format, opts.publicSafe);
+      : applyFailClosedRedaction(renderFormattedReport(report, opts.format === 'markdown'), opts.format, opts.publicSafe);
 
     if (opts.out) {
       try {

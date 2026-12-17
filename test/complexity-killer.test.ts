@@ -1507,6 +1507,114 @@ describe('Pass 3 safety-lock, YAML-parser, shell, backstop & public-safe regress
   });
 });
 
+describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM fail-closed, and static CI live cost attribution', () => {
+  test('--json redacts leaf strings cleanly on /Users/*, /home/* repo_root and trailing localhost URLs without failing closed', () => {
+    const sample = JSON.stringify({
+      repo_root: '/Users/alice/src/gstack',
+      home_linux: '/home/runner/work/my-app/my-app',
+      summary: 'check http://localhost:3000/health',
+    });
+    const out = applyFailClosedRedaction(sample, 'json', false);
+    const parsed = JSON.parse(out);
+    expect(parsed.repo_root).toBe('/Users/alice/src/gstack');
+    expect(parsed.home_linux).toContain('[REDACTED-internal.user_path]');
+    expect(parsed.summary).toContain('[REDACTED-internal.url_private]');
+  });
+
+  test('--public-safe withholds report fail-closed (exit 2) when raw report contains PEM marker + adjacent base64 key body', async () => {
+    const repo = makeTempDir('ck-pubsafe-pem-');
+    const pemMarker = ['-----BEGIN RSA', 'PRIVATE KEY-----'].join(' ');
+    const fakeBody = 'MIIEpAIBAAKCAQEA1234567890abcdefghijklmnopqrstuvwxyz';
+    writeFile(repo, '.github/workflows/lint.yml', [
+      'name: ' + pemMarker,
+      'on: [pull_request]',
+      'jobs:',
+      '  lint:',
+      '    name: ' + fakeBody,
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: ./scripts/custom.sh',
+    ].join('\n'));
+    const r = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--public-safe', '--json', '--today', '2026-12-16'], r.io)).toBe(2);
+    expect(r.out()).toBe('');
+    expect(r.err()).toContain('COMPLEXITY_KILLER_REDACTION_FAILED');
+    expect(r.err()).not.toContain(fakeBody);
+  });
+
+  test('live static CI-10 finding does not stamp total workflow USD as measured finding cost or outrank duplicate REMOVE', async () => {
+    const repo = makeTempDir('ck-static-usd-');
+    const dupLint = [
+      'name: Dup Lint', 'on: [pull_request]', 'jobs:', '  lint:',
+      '    runs-on: ubuntu-latest', '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:', '          fetch-depth: 0',
+      '      - run: eslint .',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/lint-a.yml', dupLint);
+    writeFile(repo, '.github/workflows/lint-b.yml', dupLint);
+    initGitRepo(repo, { origin: 'https://github.com/acme/cost-demo.git', commitDate: '2026-12-15T00:00:00Z' });
+    const transport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/cost-demo') return { status: 200, data: { private: true, visibility: 'private', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/cost-demo/actions/workflows?')) {
+          return {
+            status: 200,
+            data: {
+              workflows: [
+                { id: 1, name: 'Dup Lint', path: '.github/workflows/lint-a.yml', state: 'active' },
+                { id: 2, name: 'Dup Lint', path: '.github/workflows/lint-b.yml', state: 'active' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/cost-demo/actions/workflows/2/runs')) {
+          return {
+            status: 200,
+            data: {
+              total_count: 1,
+              workflow_runs: [{
+                id: 901, workflow_id: 2, name: 'Dup Lint', path: '.github/workflows/lint-b.yml',
+                event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                head_sha: 'aaaa1111bbbb2222', head_branch: 'feat/x',
+                created_at: '2026-12-15T10:00:00Z', run_started_at: '2026-12-15T10:00:00Z', updated_at: '2026-12-15T10:20:00Z',
+              }],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/cost-demo/actions/runs/901/jobs')) {
+          return {
+            status: 200,
+            data: {
+              jobs: [{
+                id: 9901, name: 'lint', status: 'completed', conclusion: 'success',
+                started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:20:00Z',
+                labels: ['ubuntu-latest-8-cores'], steps: [],
+              }],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/cost-demo/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const r = makeIo(repo, { transport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/cost-demo', '--json', '--no-cache', '--today', '2026-12-16'], r.io)).toBe(0);
+    const rep = JSON.parse(r.out());
+    const ci10 = rep.buckets.safe_to_simplify.find((c: any) => c.id.includes('CI-10:') && c.action.target.includes('lint-b.yml'));
+    expect(ci10).toBeDefined();
+    expect(ci10.cost.estimated_usd).toBeNull();
+    expect(ci10.cost.provenance).toBe('structural_zero_harm');
+    expect(ci10.cost.summary).toContain('workflow context:');
+    // Full duplicate REMOVE (with measured workflow USD) MUST outrank static CI-10 in headline!
+    expect(rep.headline?.id).toBe('workflow:.github/workflows/lint-b.yml');
+    expect(rep.headline?.action.disposition).toBe('remove');
+  });
+});
+
 describe('analyzeEvidence empty-state contract', () => {
   test('empty repo produces headline=null and zero safe_to_simplify', () => {
     const rep = analyzeEvidence({

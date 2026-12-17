@@ -495,15 +495,15 @@ function buildStaticCiCandidates(ev: CollectedEvidence): Candidate[] {
     const isProvenTier2 = wfHarm?.tier === 'tier2_reversible' && !(f.id === 'CI-10' && f.severity === 'info');
     const live = ev.liveCi.workflowStats[f.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[f.file] ?? 0) : null;
-    const estUsd = f.estimated_delta_usd ?? f.savings_usd ?? (live ? live.estimatedUsd : null);
-    const estMin = f.estimated_delta_runner_min ?? f.savings_minutes ?? (live ? live.avoidableWasteMinutes : null);
+    const estUsd = f.estimated_delta_usd ?? f.savings_usd ?? null;
+    const estMin = f.estimated_delta_runner_min ?? f.savings_minutes ?? (f.id === 'CI-06' && live && live.avoidableWasteMinutes > 0 ? Math.round(live.avoidableWasteMinutes * 10) / 10 : null);
     const billing = live ? (live.isPaidOnRepo ? 'paid_runner' : live.isStandardFreeOnPublic ? 'public_free' : 'unknown') : 'unknown (run --live for runner billing)';
     const disp: Disposition = f.id === 'CI-04' ? 'move_off_critical_path' : 'narrow';
     const savingsKind: SavingsKind = !isProvenTier2 ? 'none' : CACHE_EFFECT_CI_IDS.has(f.id) ? 'cache_effect' : 'mixed';
     const costBits: string[] = [];
     if (estUsd !== null) costBits.push('$' + estUsd.toFixed(2) + ' (' + billing + ')');
     if (estMin !== null && estMin > 0) costBits.push(estMin.toFixed(1) + ' runner min');
-    if (costBits.length === 0) costBits.push('structural CI overhead (' + f.id + '; exact minutes/USD unknown offline)');
+    if (costBits.length === 0) costBits.push(live ? 'structural CI overhead (' + f.id + '; workflow context: $' + live.estimatedUsd.toFixed(2) + ' ' + billing + ', ' + live.totalMinutes.toFixed(1) + ' total min)' : 'structural CI overhead (' + f.id + '; exact minutes/USD unknown offline)');
     if (churn !== null && churn > 0) costBits.push(churn + ' git edits in window');
     const freq = live ? (live.totalRuns + ' runs, ' + live.suspectedCatches + ' suspected catches, ' + live.sameShaFlakes + ' same-SHA flakes') : undefined;
 
@@ -512,7 +512,7 @@ function buildStaticCiCandidates(ev: CollectedEvidence): Candidate[] {
       bucket: isTier1 ? 'protected' : isProvenTier2 ? 'safe_to_simplify' : 'needs_evidence',
       evidence_kind: isProvenTier2 ? 'structural_zero_harm' : 'unknown',
       cost: {
-        provenance: live ? 'measured' : isProvenTier2 ? 'structural_zero_harm' : 'estimated', savings_kind: savingsKind,
+        provenance: (estUsd !== null || estMin !== null) ? 'measured' : isProvenTier2 ? 'structural_zero_harm' : 'estimated', savings_kind: savingsKind,
         estimated_usd: estUsd, billing_basis: billing, machine_minutes: estMin, human_delay_minutes: null, always_on_tokens: null, churn_commits: churn,
         summary: costBits.join('; '),
       },
