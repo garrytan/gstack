@@ -22,14 +22,16 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
-
+  earliestRecordStartMs,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
   type ConvergenceDecision,
+  type DecisionPointInput,
   type ResolvedCapMode,
   type ShadowBranchLedger,
   type ShadowBranchStop,
+  type ShadowBranchRound,
   type ShadowBranchSummary,
 } from "./review-convergence-types";
 import { receiptRuns } from "./ship-receipt";
@@ -277,6 +279,8 @@ export function evaluateLiveConvergenceGate(
     prNumber?: number | null;
     hostedError?: string;
     isSupersededStop?: (s: ShadowBranchStop) => boolean;
+    postConvergenceNewHead?: boolean;
+    requireNewCommitForOpenBlockers?: boolean;
     nowMs?: number;
   },
 ): LiveConvergenceGateResult {
@@ -353,6 +357,24 @@ export function evaluateLiveConvergenceGate(
 
   const decision = evaluateConvergence(derived.input);
   if (isConvergenceContinuationDecision(decision)) {
+    const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
+      && decision.dedup_summary.previous_deduped_open_count === 0
+      && decision.dedup_summary.deduped_open_substantive_count > 0
+      && (
+        summary.revision.head === derived.input.current_head_sha
+        || (Boolean(derived.input.current_tree_sha) && summary.revision.tree === derived.input.current_tree_sha)
+      );
+    if (sameUnfixedReviewedHead) {
+      return {
+        allowed: false,
+        optedOut: false,
+        capMode,
+        decision,
+        stopReasons: ["unfixed_blockers_on_reviewed_head"],
+        reason: "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
+        lines: [],
+      };
+    }
     const roundNum = decision.next_allowed_round!;
     return {
       allowed: true,
@@ -368,6 +390,19 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
+  if (args.postConvergenceNewHead === true) {
+    const admitted = evaluatePostConvergenceNewHeadAdmission(
+      env,
+      summary,
+      capMode,
+      decision,
+      derived.input.rounds.at(-1),
+      persisted.state,
+      args.nowMs ?? Date.now(),
+    );
+    if (admitted) return admitted;
+  }
+
   const stopCodes = decision.stop_reasons.length > 0 ? decision.stop_reasons.join(",") : decision.decision;
   return {
     allowed: false,
@@ -380,12 +415,77 @@ export function evaluateLiveConvergenceGate(
   };
 }
 
+function evaluatePostConvergenceNewHeadAdmission(
+  env: Env,
+  summary: ShadowBranchSummary,
+  capMode: ReviewCapModeResolution,
+  decision: ConvergenceDecision,
+  latestRound: DecisionPointInput["rounds"][number] | undefined,
+  persistedState: Record<string, unknown> | null,
+  nowMs: number,
+): LiveConvergenceGateResult | null {
+  if (
+    (decision.decision !== "converged_zero_blockers" && decision.decision !== "advisory_only_no_extra_pass")
+    || decision.dedup_summary.deduped_open_substantive_count !== 0
+  ) {
+    return null;
+  }
+  const failStop = (stopReasons: string[], reason: string): LiveConvergenceGateResult => ({
+    allowed: false,
+    optedOut: false,
+    capMode,
+    decision,
+    stopReasons,
+    reason,
+    lines: [],
+  });
+  const nextRound = Math.max(summary.rounds + 1, LEGACY_FIXED_ROUND_CAP + 1);
+  const ceilingErr = checkActiveConvergenceCeilings(env, summary, persistedState, nextRound, nowMs);
+  if (ceilingErr) {
+    return failStop(
+      [ceilingErr.includes("stop_retroactive_unlock_forbidden") ? "stop_retroactive_unlock_forbidden" : "active_convergence_ceiling_reached"],
+      `convergence fail-closed: ${ceilingErr}`,
+    );
+  }
+  if (!decision.gate_results.within_cost_ceiling) {
+    return failStop(["objective_cost_ceiling_reached"], "convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)");
+  }
+  if (!decision.gate_results.within_elapsed_ceiling) {
+    return failStop(["objective_elapsed_time_ceiling_reached"], "convergence stopped (stop_objective_elapsed_ceiling: objective_elapsed_time_ceiling_reached)");
+  }
+  if (!decision.gate_results.zero_unresolved_critical) {
+    return failStop(["unresolved_critical_defect"], "convergence stopped (stop_critical_defect: unresolved_critical_defect)");
+  }
+  if (!decision.gate_results.zero_serious_regressions) {
+    return failStop(["serious_regression_detected"], "convergence stopped (stop_severe_regression: serious_regression_detected)");
+  }
+  if (!decision.gate_results.zero_scope_drift || latestRound?.scope_drift_detected === true) {
+    return failStop(["material_scope_drift"], "convergence stopped (stop_scope_drift: material_scope_drift)");
+  }
+  if (latestRound?.risk_escalation_detected === true) {
+    return failStop(["risk_escalation_detected"], "convergence stopped (stop_risk_escalation: risk_escalation_detected)");
+  }
+  return {
+    allowed: true,
+    optedOut: false,
+    capMode,
+    convergenceRound: nextRound,
+    decision,
+    stopReasons: [],
+    reason: `post-convergence new-HEAD fix pass admitted (round=${nextRound}; prior pass clean blocking=0)`,
+    lines: [
+      `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${nextRound} decision=post_convergence_new_head head=${summary.revision.head.slice(0, 12)}`,
+    ],
+  };
+}
+
 function checkActiveConvergenceCeilings(
   env: Env,
   summary: ShadowBranchSummary,
   persistedState: Record<string, unknown> | null,
   effectiveRound: number,
   nowMs: number,
+  extraRecords?: readonly ShadowBranchRound[],
 ): string | null {
   const val = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (val && !val.ok) return `invalid persisted convergence state (${val.reason}); halting active convergence round`;
@@ -416,11 +516,9 @@ function checkActiveConvergenceCeilings(
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
   }
   const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
-  const earliestRec = summary.records.reduce((min, r) => {
-    const ms = Date.parse(r.started_at);
-    return Number.isFinite(ms) && ms < min ? ms : min;
-  }, nowMs);
-  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(summary.records, nowMs);
+  const allRecords = extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records;
+  const earliestRec = earliestRecordStartMs(allRecords, nowMs);
+  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
   const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
@@ -440,6 +538,7 @@ export function checkActiveConvergenceGuard(
     cleanUnchangedTree: boolean;
     externalStopLocked?: boolean;
     hostedError?: string;
+    extraRecords?: readonly ShadowBranchRound[];
     nowMs?: number;
   },
 ): ActiveConvergenceGuardResult {
@@ -479,7 +578,7 @@ export function checkActiveConvergenceGuard(
     };
   }
 
-  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.effectiveRound, args.nowMs ?? Date.now());
+  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.effectiveRound, args.nowMs ?? Date.now(), args.extraRecords);
   if (ceilingErr) {
     return { allowed: false, reason: ceilingErr };
   }

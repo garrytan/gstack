@@ -144,6 +144,29 @@ behind this rule ([prereg](evals/pr-round-count-prereg.md)), a diff-only re-chec
 caught 22 of 24 planted faults but none of 8 real faults that full rounds had
 caught on another crew's PRs.
 
+<a id="review-cap-mode-switches"></a>
+#### Restoring the two-round cap: switches and precedence
+
+Every live CLI entrypoint (`gstack-review-plan`, `gstack-review-dispatch`,
+`gstack-ship-receipt`, and `gstack-breaker`) resolves the active review cap mode
+through `resolveReviewCapMode()` in `lib/review-convergence-bridge.ts` in strict
+top-to-bottom precedence. The first matching rule wins:
+
+| Precedence | Switch | Values restoring `fixed2` (`fix_round=0/2`) | Notes |
+|---|---|---|---|
+| 1 | `GSTACK_REVIEW_CONVERGENCE_ROLLBACK` | `1`, `true`, `yes` (case-insensitive, trimmed) | Highest priority (`env:rollback`, `rollbackActive=true`). Overrides every lower switch, including `GSTACK_REVIEW_CAP_MODE=convergence` and `config.yaml`. |
+| 2 | `GSTACK_CONVERGENCE_DISABLED` | `1`, `true`, `yes` (case-insensitive, trimmed) | Overrides `GSTACK_REVIEW_CONVERGENCE_PILOT`, `GSTACK_REVIEW_CAP_MODE`, and `config.yaml` (`env:disabled`). |
+| 3 | `GSTACK_REVIEW_CONVERGENCE_PILOT` | `0`, `false`, `off`, `no` (case-insensitive, trimmed) | Overrides `GSTACK_REVIEW_CAP_MODE` and `config.yaml` (`env:pilot_off`). Truthy values (`1`, `true`) do not override lower `fixed2` settings. |
+| 4 | `GSTACK_REVIEW_CAP_MODE` | `fixed2`, or any non-empty value other than `convergence` | Overrides `config.yaml`. `convergence` selects `env:convergence` (`fix_round=0/unbounded`) even when `config.yaml` holds `fixed2`; unrecognized non-empty values fail closed to `fixed2` (`env:invalid_fail_closed`). |
+| 5 | `<state root>/config.yaml` `review_cap_mode` | `fixed2`, or unreadable/symlink/>1 MiB/unrecognized value | Managed via `bin/gstack-config set review_cap_mode fixed2\|convergence` (which rejects other values). Hand-edited invalid or unreadable files fail closed to `fixed2` (`config:invalid_fail_closed`). |
+| 6 | Default (all unset/absent) | — | Resolves to `convergence` (`default_on`, `fix_round=0/unbounded`). |
+
+Two narrower scopes also enforce a finite cap without changing global config:
+- **Per-run circuit breaker flag:** `gstack-breaker init --max-fix-rounds 2` sets `fix_round=0/2` for that breaker run even under `convergence`. When any `fixed2` or rollback switch above is active, `effectiveMaxFixRounds()` in `lib/breaker.ts` clamps to `min(--max-fix-rounds, 2)` so a higher flag cannot exceed two rounds.
+- **Per-branch persisted convergence state:** `<state root>/projects/<slug>/review-convergence/<branchKey>.json` (`pilot_config.rollback_state.active=true`, `pilot_config.review_cap_mode="fixed2"`, `pilot_config.pilot_enabled=false`, finite `pilot_config.max_rounds`, or corrupt/symlink/oversize state) is evaluated fail-closed by branch convergence gates after `resolveReviewCapMode()` and halts continuation on that branch without altering `gstack-breaker` defaults.
+
+Pure evaluator helpers in `lib/review-convergence.ts` inspect only environment variables: `isConvergencePilotEnabled()` inspects `GSTACK_CONVERGENCE_DISABLED`, `GSTACK_REVIEW_CONVERGENCE_PILOT`, and `GSTACK_REVIEW_CAP_MODE`, `isRollbackEnvActive()` inspects `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, and `buildPilotPolicyConfig()` combines all four; CLI tools always resolve through `resolveReviewCapMode()` so `config.yaml` and fail-closed validation apply uniformly.
+
 1. **Count.** `gstack-ship-receipt history --pr <n>` adds up the rounds the PR
    body records (full and scoped passes; a fix-check is no round and shows as
    `fix_checks=`; a run listed twice counts once) while `lib/branch-review-rounds.ts`
@@ -786,8 +809,8 @@ whether a check passes, code that decides who gets in, and code that handles
 secrets. When a diff touches one of these, `gstack-review-plan` dispatches one
 more reader, `targeted`, at every depth, light included. It reads the whole
 diff, fixtures and tests included, with the blocks of
-`review/specialists/targeted.md` for the classes that hit, and it runs in Step
-11 beside the native adversarial pass and the outside voice (GST-257).
+`review/specialists/targeted.md` for the classes that hit, and it runs in the pass's `specialists` stage alongside specialist readers on the merge base (and in Step
+11's `voices` stage on `NEXT: targeted` or `NEXT: voices`, GST-257).
 
 `lib/review-targeted.ts` decides the classes from added and deleted lines, so
 removing a cap, a check or a redaction counts. Docs and tests paths never count,
@@ -844,9 +867,9 @@ the version file, manifests, lockfiles and the CHANGELOG re-heading or fragment 
 the tree receipt uses) is left out of that change (GST-1689). A docs-only change after the read
 (TODOS.md included) carries the record only
 when it changes no binary file, adds or modifies no numeric claim (unchanged pre-existing numeric claims kept in exact order per claim-bearing sentence within the same diff change block—line-by-line or across a single reflowed prose paragraph, preserving qualifying context across semicolons and whole-line checks on data files and tables while ignoring edits to unrelated non-claim sibling sentences—do not count as new claims; currency-bearing lines still count as claims), touches no results, prereg or eval path,
-and names no money, security, secret or auth topic (GST-1195). Every verify
+and names no money, security, secret or auth topic (GST-1195). Every `verify --targeted-out`
 removes `--targeted-out` before it writes a record, so an earlier run's record never reaches
-Step 19. `write` and `carry` (which rescans the gate at the new head) also
+Step 19 (omit `--targeted-out` only on a separate Step 11 voices-only verify or a Pass 2+ verify where the plan printed `SKIP: targeted (already read this product patch)`). `write` and `carry` (which rescans the gate at the new head) also
 refuse a receipt whose head needs a class no `done` record covers (`RECEIPT_INVALID`,
 `RECEIPT_CARRY_REFUSED`). The queue refuses the same receipts at `ready` (#3859).
 `gstack-ship-queue ready`, `train build` and `land` print

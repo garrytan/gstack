@@ -1,0 +1,401 @@
+/**
+ * review-stop-policy — unified stop-reason sanitization, stop-permanence
+ * classification, and active review elapsed-time accounting shared across
+ * branch dispatch, convergence evaluation, receipt stop recording, and
+ * legacy cap reconciliation.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+export const DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS = 24;
+export const MAX_UNKNOWN_ORPHAN_SECONDS = 3600;
+const MAX_ACTIVITY_FILE_BYTES = 4 * 1024 * 1024;
+
+const STOP_REASON_HOME_PATH_RE =
+  /(?<![\w.~-])(?:\/(?:home|Users)\/|\/root\/|[A-Za-z]:[\\/]+Users[\\/]+)[^\s"'\)\]]*/gi;
+
+export const sanitizeStopReason = (reason: string): string =>
+  reason
+    .replace(/\bbranch=\S+/gi, "branch=<redacted>")
+    .replace(/\bbranch\s+\S+/gi, "branch <redacted>")
+    .replace(/\bmanifest\s+\S+/gi, "manifest <redacted>")
+    .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
+
+const DIRECT_PERMANENT_CONVERGENCE_STOP_RE =
+  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+
+const PERMANENT_CONVERGENCE_STOP_RE =
+  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|stop_retroactive_unlock_forbidden|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+
+const NON_CAP_TRANSIENT_REFUSAL_RE =
+  /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|--blocking-open/i;
+
+export const REVERSIBLE_TWO_ROUND_CAP_RE =
+  /(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
+
+export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE =
+  /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
+
+const ATTEMPT_SCOPED_CONVERGENCE_STOP_RE =
+  /(?:stop_risk_escalation|risk_escalation_detected|stop_lineage_violation|lineage_violation|counter_reset_detected|missing_supersedes_ref|missing_supersedes_lineage|cost_reset_detected|elapsed_reset_detected|missing_material_redesign|missing_inherited_reproducers|invalid_lineage_metrics|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|future_round_timestamp|invalid_objective_started_at|hard_stop_after_r4|hard_stop_after_r4_no_r5_loop|r5_loop_prohibited|exceeds persisted max_rounds|stop_stale_revision|stop_evidence_incomplete|stop_hard_two_round_cap|stop_rollback_active|invalid_fail_closed|invalid GSTACK_OBJECTIVE_|invalid_cost_env|invalid_elapsed_hours_env|convergence fail-closed:|converged_zero_blockers|advisory_only_no_extra_pass)/i;
+
+const MACHINE_STOP_REASON_RE =
+  /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|--blocking-open(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b)/i;
+
+const FAIL_CLOSED_OR_PERSISTED_FIXED2_RE =
+  /invalid_fail_closed|persisted_rollback_active|persisted\s+pilot_config\.|pilot_config\.review_cap_mode=fixed2/i;
+
+export interface PermanentStopLike {
+  source?: string;
+  mark?: string;
+  reason?: string;
+  reversible_opt_out?: true;
+  transient_refusal?: true;
+  soft_stop_refusal?: true;
+  explicit_human_stop?: true;
+  rounds?: number;
+  unresolved_blockers?: readonly string[];
+  review_loop?: { passes?: number; rounds?: number; blocking_found?: number };
+}
+
+export interface ActiveRoundLike {
+  id?: string;
+  round_kind?: "full" | "scoped";
+  head: string;
+  tree: string;
+  started_at: string;
+  completed_at?: string;
+  status: "in_progress" | "clean" | "issues_found" | "stopped";
+  blocking_open?: readonly string[];
+  unlocated_blocking?: true;
+  read_only?: true;
+  convergence_mode?: true;
+  convergence_round?: number;
+  out?: string;
+  ledger?: string;
+  last_activity_at?: string;
+  superseded?: true;
+  superseded_attempts?: ReadonlyArray<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
+}
+
+export function isMachineStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  return MACHINE_STOP_REASON_RE.test(reason.trim());
+}
+
+export function isReversibleTwoRoundCapReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) {
+    return false;
+  }
+  return REVERSIBLE_TWO_ROUND_CAP_RE.test(sanitized);
+}
+
+export function isTransientRefusalReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) {
+    return false;
+  }
+  return NON_CAP_TRANSIENT_REFUSAL_RE.test(sanitized);
+}
+
+export function isTransientOrReversibleStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  if (FAIL_CLOSED_OR_PERSISTED_FIXED2_RE.test(sanitized) || PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) {
+    return false;
+  }
+  return TRANSIENT_OR_REVERSIBLE_REFUSAL_RE.test(sanitized);
+}
+
+export function isTransientOrReversibleStop(stop: {
+  source?: string;
+  reason?: string;
+  reversible_opt_out?: true;
+  transient_refusal?: true;
+  explicit_human_stop?: true;
+}): boolean {
+  if (stop.explicit_human_stop === true) return false;
+  return stop.reversible_opt_out === true || stop.transient_refusal === true || isTransientOrReversibleStopReason(stop.reason);
+}
+
+export function isAttemptScopedStopReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  return !PERMANENT_CONVERGENCE_STOP_RE.test(sanitized) && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized);
+}
+
+export function isDerivedRetroactiveUnlockRefusal(reason: string | undefined): boolean {
+  if (!reason) return false;
+  const sanitized = sanitizeStopReason(reason);
+  return (
+    /stop_retroactive_unlock_forbidden/i.test(sanitized)
+    && !/prior_r171_stop_locked/i.test(sanitized)
+    && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)
+  );
+}
+
+export function isPermanentStopLock(stop: PermanentStopLike): boolean {
+  if (stop.mark !== undefined && stop.mark !== "stop") return false;
+  if (stop.explicit_human_stop === true) return true;
+  if (isTransientOrReversibleStop(stop)) return false;
+  const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
+  const sanitized = raw ? sanitizeStopReason(raw) : "";
+  if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
+  if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;
+  if (stop.source === "stop" || stop.mark === "stop") {
+    if (sanitized && !/^PR_ROUND_CAP(?::|\s|$)/i.test(sanitized)) return true;
+    const loop = stop.review_loop;
+    if (loop) return (loop.passes ?? 0) >= 2 || (loop.rounds ?? 0) >= 2 || (loop.blocking_found ?? 0) > 0;
+    return typeof stop.rounds === "number" && stop.rounds >= 2;
+  }
+  return false;
+}
+
+export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {
+  if (!isPermanentStopLock(stop)) return false;
+  if (stop.soft_stop_refusal === true) return false;
+  const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
+  return stop.explicit_human_stop === true || (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw));
+}
+
+export const isPermanentConvergenceStop = (stop: PermanentStopLike): boolean => isPermanentStopLock(stop);
+
+export const isPermanentReceiptStop = (r: {
+  mark?: string;
+  reason?: string;
+  explicit_human_stop?: true;
+  review_loop?: { passes?: number; rounds?: number; blocking_found?: number };
+}): boolean =>
+  r.mark === "stop"
+  && isPermanentStopLock({
+    source: "stop",
+    mark: r.mark,
+    reason: r.reason,
+    explicit_human_stop: r.explicit_human_stop,
+    review_loop: r.review_loop,
+  });
+
+export function mergeActiveIntervalsMs(intervals: Array<[number, number]>): number {
+  const sorted = intervals
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a)
+    .sort((x, y) => x[0] - y[0]);
+  if (sorted.length === 0) return 0;
+  let total = 0;
+  let [curStart, curEnd] = sorted[0]!;
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [nextStart, nextEnd] = sorted[i]!;
+    if (nextStart <= curEnd) {
+      if (nextEnd > curEnd) curEnd = nextEnd;
+    } else {
+      total += curEnd - curStart;
+      curStart = nextStart;
+      curEnd = nextEnd;
+    }
+  }
+  return Math.max(0, Math.round(total + (curEnd - curStart)));
+}
+
+function readSafeRegularText(filePath: string): string | null {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_ACTIVITY_FILE_BYTES) return null;
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function isContainedPath(dir: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(dir), path.resolve(candidate));
+  return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export function resolveRoundLastActivityMs(
+  round: Pick<ActiveRoundLike, "out" | "ledger" | "last_activity_at">,
+  startMs: number,
+  upperBoundMs: number,
+  maxObservedMs: number = upperBoundMs,
+): number | null {
+  const maxValidMs = Math.max(upperBoundMs, maxObservedMs);
+  let best: number | null = null;
+  const consider = (raw: unknown): void => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms) || ms < startMs || ms > maxValidMs) return;
+    const clamped = Math.min(ms, upperBoundMs);
+    if (best === null || clamped > best) best = clamped;
+  };
+  consider(round.last_activity_at);
+  if (best !== null) return best;
+
+  const ledgerPaths = new Set<string>();
+  if (typeof round.ledger === "string" && round.ledger.trim()) ledgerPaths.add(round.ledger);
+  if (typeof round.out === "string" && round.out.trim()) ledgerPaths.add(path.join(round.out, "review-ledger.jsonl"));
+
+  if (typeof round.out === "string" && round.out.trim()) {
+    const manifestText = readSafeRegularText(path.join(round.out, "pass-manifest.json"));
+    if (manifestText) {
+      try {
+        const mf = JSON.parse(manifestText) as {
+          ledger?: unknown;
+          readers?: Array<{ state_at?: unknown; quarantined?: { at?: unknown } }>;
+          sweeps?: Record<string, { start?: { at?: unknown }; end?: { at?: unknown }; history?: Array<{ at?: unknown; start?: { at?: unknown }; end?: { at?: unknown } }> }>;
+        };
+        if (mf && typeof mf === "object" && !Array.isArray(mf)) {
+          if (typeof mf.ledger === "string" && mf.ledger.trim() && isContainedPath(round.out, mf.ledger)) {
+            ledgerPaths.add(path.resolve(mf.ledger));
+          }
+          if (Array.isArray(mf.readers)) {
+            for (const reader of mf.readers) {
+              if (!reader || typeof reader !== "object") continue;
+              consider(reader.state_at);
+              consider(reader.quarantined?.at);
+            }
+          }
+          if (mf.sweeps && typeof mf.sweeps === "object" && !Array.isArray(mf.sweeps)) {
+            for (const sw of Object.values(mf.sweeps)) {
+              if (!sw || typeof sw !== "object") continue;
+              consider(sw.start?.at);
+              consider(sw.end?.at);
+              if (Array.isArray(sw.history)) {
+                for (const h of sw.history) {
+                  if (!h || typeof h !== "object") continue;
+                  consider(h.at);
+                  consider(h.start?.at);
+                  consider(h.end?.at);
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed manifest JSON.
+      }
+    }
+  }
+
+  for (const ledgerFile of ledgerPaths) {
+    const text = readSafeRegularText(ledgerFile);
+    if (!text) continue;
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line) as { at?: unknown };
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) consider(parsed.at);
+      } catch {
+        // Ignore malformed trailing ledger lines.
+      }
+    }
+  }
+  return best;
+}
+
+export function earliestRecordStartMs(records: readonly ActiveRoundLike[], fallbackMs: number): number {
+  let min = fallbackMs;
+  for (const r of records) {
+    const ms = Date.parse(r.started_at);
+    if (Number.isFinite(ms) && ms < min) min = ms;
+    if (Array.isArray(r.superseded_attempts)) {
+      for (const att of r.superseded_attempts) {
+        const aMs = att.started_at ? Date.parse(att.started_at) : NaN;
+        if (Number.isFinite(aMs) && aMs < min) min = aMs;
+      }
+    }
+  }
+  return min;
+}
+
+export function computeActiveReviewSeconds(
+  records: readonly ActiveRoundLike[],
+  nowMs: number,
+  resolveLastActivityMs: (
+    round: Pick<ActiveRoundLike, "out" | "ledger" | "last_activity_at">,
+    startMs: number,
+    upperBoundMs: number,
+    maxObservedMs?: number,
+  ) => number | null = resolveRoundLastActivityMs,
+): number {
+  const intervals: Array<[number, number]> = [];
+  const ordered: Array<{ r: ActiveRoundLike; sMs: number; idx: number }> = [];
+  for (let i = 0; i < records.length; i += 1) {
+    const r = records[i]!;
+    if (Array.isArray(r.superseded_attempts)) {
+      for (const att of r.superseded_attempts) {
+        const attStartMs = att.started_at ? Date.parse(att.started_at) : NaN;
+        const attAtMs = Date.parse(att.at);
+        if (!Number.isFinite(attStartMs) || !Number.isFinite(attAtMs)) continue;
+        const boundMs = Math.min(attAtMs, nowMs);
+        if (attStartMs > boundMs) continue;
+        const lastAct = resolveLastActivityMs({ out: att.out, ledger: att.ledger }, attStartMs, boundMs, nowMs);
+        const endMs =
+          lastAct !== null && Number.isFinite(lastAct) && lastAct >= attStartMs && lastAct <= boundMs
+            ? lastAct
+            : Math.min(boundMs, attStartMs + MAX_UNKNOWN_ORPHAN_SECONDS * 1000);
+        intervals.push([attStartMs, Math.max(attStartMs, endMs)]);
+      }
+    }
+    const sMs = Date.parse(r.started_at);
+    if (!Number.isFinite(sMs)) continue;
+    ordered.push({ r, sMs, idx: i });
+  }
+  ordered.sort((a, b) => a.sMs - b.sMs || a.idx - b.idx);
+  for (let k = 0; k < ordered.length; k += 1) {
+    const { r, sMs } = ordered[k]!;
+    const cMs = r.completed_at ? Date.parse(r.completed_at) : NaN;
+    if (Number.isFinite(cMs)) {
+      intervals.push([sMs, Math.max(sMs, cMs)]);
+      continue;
+    }
+    if (r.status !== "in_progress" && r.status !== "clean" && r.superseded !== true) continue;
+    let nextStartMs: number | null = null;
+    for (let j = k + 1; j < ordered.length; j += 1) {
+      const later = ordered[j]!;
+      if (later.sMs > sMs || later.r.head !== r.head || later.r.tree !== r.tree) {
+        nextStartMs = later.sMs;
+        break;
+      }
+    }
+    if (nextStartMs === null && r.superseded !== true) {
+      intervals.push([sMs, Math.max(sMs, nowMs)]);
+      continue;
+    }
+    const boundMs = nextStartMs !== null ? Math.min(nextStartMs, nowMs) : nowMs;
+    if (sMs > boundMs) {
+      intervals.push([sMs, sMs]);
+      continue;
+    }
+    const lastAct = resolveLastActivityMs(r, sMs, boundMs, nowMs);
+    const endMs =
+      lastAct !== null && Number.isFinite(lastAct) && lastAct >= sMs && lastAct <= boundMs
+        ? lastAct
+        : Math.min(boundMs, sMs + MAX_UNKNOWN_ORPHAN_SECONDS * 1000);
+    intervals.push([sMs, Math.max(sMs, endMs)]);
+  }
+  return Math.max(0, Math.round(mergeActiveIntervalsMs(intervals) / 1000));
+}
+
+export function resolveElapsedCapPolicy(
+  env: NodeJS.ProcessEnv,
+  persistedMaxHours: number | null,
+): { ok: true; maxHours: number; enforceRawWallClock: boolean } | { ok: false; reason: string } {
+  const rawEnv =
+    typeof env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS === "string" && env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS.trim() !== ""
+      ? Number(env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS.trim())
+      : null;
+  if (rawEnv !== null && (!Number.isFinite(rawEnv) || rawEnv <= 0)) {
+    return { ok: false, reason: "invalid_elapsed_hours_env" };
+  }
+  const baseMax =
+    persistedMaxHours !== null
+      ? Math.min(DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, persistedMaxHours)
+      : DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
+  return {
+    ok: true,
+    maxHours: rawEnv !== null ? Math.min(baseMax, rawEnv) : baseMax,
+    enforceRawWallClock:
+      rawEnv !== null || env.GSTACK_OBJECTIVE_ENFORCE_WALL_CLOCK === "1" || persistedMaxHours !== null,
+  };
+}
