@@ -23,6 +23,7 @@ import { baseOverlapLine } from '../../lib/pr-wait';
 import { versionAtRef, versionFiles } from '../../lib/restamp';
 import type { LoadedPolicy, ShipPolicy, TrainPolicy } from '../../lib/ship-policy';
 import { loadBasePolicy, type QueueContext } from '../../lib/ship-queue';
+import { isLabSession } from '../../lib/lab-provenance';
 import { mergeManifest } from '../../lib/ship-queue-land';
 import { git, sha256, withIndex, type QueueFailure } from './ship-queue-gate';
 import { recordVerdict, screenVerdict, verdictLines } from './ship-queue-screen';
@@ -49,6 +50,7 @@ const Q = 'gstack-ship-queue';
 
 /** The policy gate: the base revision's ship policy must declare a `train` block. */
 export function trainEnv(ctx: QueueContext): TrainEnv | QueueFailure {
+  if (isLabSession(process.env)) return { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing merge-queue train operation from an experimental lab session; roll back to stable gstack first' };
   const policy = loadBasePolicy(ctx);
   if ('message' in policy) return policy;
   if (!policy.policy.train) return { code: 'QUEUE_TRAIN_OFF', message: `${policy.source.label} declares no train block; the per-PR queue applies` };

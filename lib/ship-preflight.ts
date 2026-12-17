@@ -20,6 +20,7 @@ import { audit } from './ship-audit';
 import { branchPreflightLines, readBranchRoundSummary, recordExternalPrHistory } from './branch-review-rounds';
 import { parsePlanHistoryArgs } from './branch-review-starts';
 import { changeRunRecord, openRun, readRunRecord, thisRunOwner } from './ship-run-record';
+import { isLabSession } from './lab-provenance';
 import { bindPreflightLedger, endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
 import { bin, binAsync, carryNoneLines, firstLine, flagReader, gh, git, hostedOrigin, laneConcurrency, laneLine, lanes, mappedLanes, pregateStepTimeoutArgs, pregateTimeLimit, recordCiTimeout, releasePaths, Report, runLanes, shipPolicy, short, STEP_TIMEOUT_USAGE, stepBudget, stepTimeoutValid, type StepBudget } from './ship-bin-common';
@@ -72,12 +73,31 @@ const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
  * is ended first (endClosedRun, GST-4109); one whose ledger is still open keeps blocking.
  */
 function shipRunClear(cwd: string, base: string, run: string | undefined, r: Report): boolean {
-  const ended = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(process.env));
+  const ended = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(process.env), process.env);
   if (ended) r.add(ended);
-  const read = readRunRecord(cwd);
+  const read = readRunRecord(cwd, undefined, process.env);
   const open = openRun(read);
   if (open && (open.state !== 'stopped' || !run)) {
     r.stop(`/ship run ${open.run} is open on this checkout and past its preflight (${read.file}; ${open.detail}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
+    return false;
+  }
+  // Keep run-record writes channel-isolated, but never merge origin/<base> under an active run from the opposite channel.
+  const otherChannel = isLabSession(process.env) ? 'stable' : 'lab';
+  const otherEnv: NodeJS.ProcessEnv = otherChannel === 'lab'
+    ? { ...process.env, GSTACK_LAB_ACTIVE: 'lab' }
+    : { ...process.env, GSTACK_LAB_ACTIVE: '' };
+  // Stable may auto-close an already-closed lab run; lab sessions keep stable run records strictly read-only.
+  if (otherChannel === 'lab') {
+    const otherEnded = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(otherEnv), otherEnv);
+    if (otherEnded) r.add(otherEnded);
+  }
+  const otherRead = readRunRecord(cwd, undefined, otherEnv);
+  const otherOpen = openRun(otherRead);
+  if (otherOpen && otherOpen.state !== 'stopped') {
+    const channelHint = otherChannel === 'lab'
+      ? otherOpen.detail.replace(/gstack-ship-run abandon /, 'gstack-ship-run abandon --channel lab ')
+      : 'switch back to stable (unset GSTACK_LAB_ACTIVE) to finish or abandon the stable /ship run';
+    r.stop(`/ship run ${otherOpen.run} is open on this checkout in the ${otherChannel} channel (${otherRead.file}; ${channelHint}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
     return false;
   }
   if (run && read.kind === 'record' && read.record.run === run) {

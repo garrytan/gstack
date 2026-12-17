@@ -62,6 +62,9 @@ case "$_be_self" in
   */*) _BE_BIN_REL="${_be_self%/*}"; [ -n "$_BE_BIN_REL" ] || _BE_BIN_REL="/" ;;
   *)   _BE_BIN_REL="." ;;
 esac
+if [ -r "$_BE_BIN_REL/gstack-lab-env.sh" ]; then
+  . "$_BE_BIN_REL/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && exit 0
+fi
 . "$_BE_BIN_REL/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $_BE_BIN_REL/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"

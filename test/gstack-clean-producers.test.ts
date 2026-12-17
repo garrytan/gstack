@@ -32,6 +32,8 @@ const KEPT: Record<string, string> = {
   'gate-ahead*': 'gate-ahead record and worktree (lib/restamp.ts)',
   'pregate.json': 'pregate result (lib/pregate/index.ts)',
   'pregate-guards.json': 'gstack-pregate --stage guards result, the pre-push housekeeping run (lib/pregate/index.ts PREGATE_GUARDS_OUT_REL)',
+  'pregate.lab.json': 'experimental lab pregate result (bin/gstack-pregate PREGATE_LAB_OUT_REL)',
+  'pregate-guards.lab.json': 'experimental lab gstack-pregate --stage guards result (bin/gstack-pregate PREGATE_LAB_GUARDS_OUT_REL)',
   'ship-queue': 'ship-queue state (crew/lib/ship-queue-gate.ts)',
   'ship-receipt.md': '/ship handoff receipt',
   'ship-gate.json': '/ship handoff gate record',

@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from '../spawn-sync';
 import * as path from 'node:path';
 import { locate, readRecord } from '../approval-record';
+import { isAuthoritativeForChannel } from '../lab-provenance';
 import type { PregateException, PregateFile } from '../headless-artifacts';
 import { parseRunRef, verifyRun, type ApiJob, type ApiRun, type RunArtifactDeps, type RunDeps, type RunEvidence, type RunProfile } from '../run-evidence';
 import { wtreeFingerprint } from '../script-invocation';
@@ -67,7 +68,7 @@ export function exceptionBinding(e: ExceptionSubject): string {
 export function approvalGrants(repoRoot: string, env: NodeJS.ProcessEnv = process.env): (id: string) => GrantRow | null {
   return id => {
     const loc = locate({ cwd: repoRoot, env });
-    return 'code' in loc ? null : readRecord(loc).rows.find(r => r.id === id) ?? null;
+    return 'code' in loc ? null : readRecord(loc).rows.find(r => r.id === id && isAuthoritativeForChannel(r, env)) ?? null;
   };
 }
 

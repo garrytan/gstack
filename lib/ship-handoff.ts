@@ -20,6 +20,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 import { spawn } from 'node:child_process';
 import { spawnSync } from './spawn-sync';
 import { resolveClaudeCommand } from './claude-bin';
@@ -204,6 +205,9 @@ export function cmdVerifyHandoff(argv: string[], ctx: Ctx): Outcome {
   const block = handoffBlock(text);
   if (!block?.parent_ledger) throw budgetError('BUDGET_LEDGER_INVALID', `${file}: no gstack-handoff block`);
   const parent = readLedger(block.parent_ledger);
+  if (isLabOriginatedRecord(parent) !== isLabSession(ctx.env)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel verify-handoff against parent ledger ${parent.file} (parent channel=${isLabOriginatedRecord(parent) ? 'lab' : 'stable'}, session channel=${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+  }
   const sha = sha256(text);
   const h = parent.handoffs.find(x => x.sha === sha);
   const moved: string[] = [];
@@ -231,6 +235,7 @@ export function cmdVerifyHandoff(argv: string[], ctx: Ctx): Outcome {
     epochs: [], carried_used: 0, estimate_used: 0, unknown: 0, next_id: 1, reservations: [], handoffs: [], cap_raises: [],
     marker: parent.marker, review_log: parent.review_log, calibration: parent.calibration,
     ...(parentMetered ? { parent_metered: true } : {}), ...(parent.meter_scope ? { meter_scope: parent.meter_scope } : {}),
+    ...stampToolProvenance(ctx.env),
   };
   if (parent.meter.contract.meter === 'claude' && !str(o, 'session')) throw usageError('verify-handoff on meter=claude needs --session <this child session id>');
   readMeter(child, o, !parentMetered);

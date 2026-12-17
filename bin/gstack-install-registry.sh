@@ -171,8 +171,8 @@ EOF
 # docs/ADDING_A_HOST.md): keyed by the root's realpath, so two installs never
 # share or overwrite a render.
 gstack_install_render_dir() {
-  local real
-  real="$(cd "$2" 2>/dev/null && pwd -P)" || real="$2"
+  local real parent
+  parent="$(cd "$(dirname "$2")" 2>/dev/null && pwd -P)" && real="${parent%/}/$(basename "$2")" || real="$2"
   printf '%s/render/installs/%s-%s\n' "${GSTACK_STATE_ROOT:?gstack-install-registry: GSTACK_STATE_ROOT is not set}" "$1" "$(printf '%s' "$real" | cksum | awk '{print $1}')"
 }
 

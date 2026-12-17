@@ -18,6 +18,7 @@ import { matchesAny, resolveBaseBranch } from './ship-policy';
 import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, gateEditedPaths, isTestCode, PACKET_SECTION_CAP, readScopedReview, touchedPaths, type BoundedKind, type PatchSides } from './ship-patch';
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
+import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
 import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
@@ -286,7 +287,7 @@ function patchBase(cwd: string, baseRef: string, commit: string, parent: string 
 /** The owner's rulings and gate dispositions finish prints with stage 2's route (GST-1537, GST-2491). */
 function printRulings(cwd: string, r: Report, notes: readonly RuledNote[]): void {
   const reviewRows: Record<string, any>[] = bin(cwd, 'gstack-review-read', [], 60_000).stdout.split('\n---CONFIG---')[0].split('\n')
-    .flatMap(l => { try { const v = JSON.parse(l); return v?.skill === 'review' || v?.skill === 'review-fix-check' ? [v] : []; } catch { return []; } });
+    .flatMap(l => { try { const v = JSON.parse(l); return (v?.skill === 'review' || v?.skill === 'review-fix-check') && isAuthoritativeForChannel(v) ? [v] : []; } catch { return []; } });
   for (const n of notes) if (!n.finding.startsWith('edit:')) r.add(`RULED_NOTE: ${ruledNoteText(n)}`);
   for (const d of readGateDispositions(cwd)) r.add(`GATE_DISPOSITION: ${gateDispositionText(d)}${reviewRows.some(v => dispositionedOn(cwd, v, [d]).length) ? '' : ' (no open gate finding at this fingerprint on a review row whose range holds this head; not applied)'}`);
 }
@@ -724,6 +725,7 @@ export async function push(argv: readonly string[], cwd: string): Promise<Report
 async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promise<string> {
   const { flag, has } = flagReader(argv);
   const refuse = (what: string, code: PushFailure = 'PUSH_REFUSED') => { r.stop(what); return pushFailedLine(code); };
+  if (isLabSession(process.env)) return refuse('LAB_PR_MUTATION_REFUSED: refusing git push from an experimental lab session; roll back to stable gstack before pushing to origin');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not the branch Step 1 saved (${flag('--branch')}): check out the saved branch, then rerun push`);

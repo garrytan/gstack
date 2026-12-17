@@ -56,7 +56,7 @@ VENDOR_OWN_RE='[Mm]emorable.*hook\s+user-prompt'
 # Canonical install root — the hook command MUST point at the stable install,
 # never at the tree this CLI happens to run from (setup's phantom-hooks rule).
 # Setup registers through the same helper, so both write one path.
-CANONICAL_GSTACK_ROOT="$(gstack_canonical_claude_root)"
+CANONICAL_GSTACK_ROOT="$(gstack_canonical_claude_root)" || exit 1
 HOOK_CMD_PATH="$CANONICAL_GSTACK_ROOT/$HOOK_REL"
 # Mutations go through the CANONICAL hook manager so the code that registers
 # is the code that will run. Every verb falls back to this tree's copy when the
@@ -89,6 +89,175 @@ USAGE
 }
 
 _err() { printf 'gstack-memorable: %s\n' "$*" >&2; }
+
+_mem_canon_path() {
+  local p="$1" tail="" base cur parent full seg _hops=0 _link=""
+  case "$p" in
+    /*) ;;
+    "") p="$PWD" ;;
+    *) p="$PWD/$p" ;;
+  esac
+  while :; do
+    case "$p" in
+      *//*) p="${p//\/\//\/}" ;;
+      *) break ;;
+    esac
+  done
+  while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p="${p%/}"; done
+  while :; do
+    case "$p" in
+      */.) p="${p%/.}"; [ -n "$p" ] || p="/" ;;
+      *) break ;;
+    esac
+  done
+  cur="$p"
+  while :; do
+    while [ -n "$cur" ] && [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+      base="${cur##*/}"
+      parent="${cur%/*}"
+      [ "$parent" = "$cur" ] && break
+      [ -n "$parent" ] || parent="/"
+      if [ "$base" != "." ] && [ -n "$base" ]; then
+        tail="/$base$tail"
+      fi
+      cur="$parent"
+    done
+    if [ -L "$cur" ] && [ "$_hops" -lt 40 ]; then
+      _link="$(readlink "$cur" 2>/dev/null || true)"
+      [ -n "$_link" ] || break
+      case "$_link" in
+        /*) cur="$_link" ;;
+        *)  cur="$(dirname "$cur")/$_link" ;;
+      esac
+      _hops=$((_hops + 1))
+      continue
+    fi
+    break
+  done
+  if [ -d "$cur" ]; then
+    cur="$(cd -P "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  elif [ -e "$cur" ] || [ -L "$cur" ]; then
+    parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    cur="${parent%/}/${cur##*/}"
+  fi
+  cur="${cur%/}"
+  full="${cur}${tail}"
+  [ -n "$full" ] || full="/"
+  case "/$full/" in
+    */../*|*/./*|*//*)
+      local _norm="" _rest="${full#/}"
+      while [ -n "$_rest" ]; do
+        case "$_rest" in
+          */*) seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+          *)   seg="$_rest"; _rest="" ;;
+        esac
+        case "$seg" in
+          ''|'.') continue ;;
+          '..') _norm="${_norm%/*}" ;;
+          *) _norm="${_norm}/${seg}" ;;
+        esac
+      done
+      full="${_norm:-/}" ;;
+  esac
+  printf '%s\n' "$full"
+}
+
+_mem_is_broad_dir() {
+  local c
+  c="$(_mem_canon_path "$1")"
+  [ "$c" = "/" ] && return 0
+  [ "$c" = "$(_mem_canon_path "$HOME")" ] && return 0
+  [ "$c" = "$(_mem_canon_path "$HOME/.claude")" ] && return 0
+  [ "$c" = "$(_mem_canon_path "/tmp")" ] && return 0
+  [ "$c" = "$(_mem_canon_path "/var/tmp")" ] && return 0
+  if [ -n "${TMPDIR:-}" ] && [ "$c" = "$(_mem_canon_path "$TMPDIR")" ]; then return 0; fi
+  return 1
+}
+
+_mem_lab_active() {
+  if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+    . "$SCRIPT_DIR/gstack-lab-env.sh"
+    gstack_lab_active
+    return $?
+  fi
+  local raw="${GSTACK_LAB_ACTIVE:-}" trimmed lower
+  [ -n "$raw" ] || return 1
+  case "$raw" in *$'\n'*|*$'\r'*) return 0 ;; esac
+  printf '%s' "$raw" | LC_ALL=C grep -q '[[:cntrl:]]' && return 0
+  trimmed="$raw"
+  while [ "${trimmed# }" != "$trimmed" ]; do trimmed="${trimmed# }"; done
+  while [ "${trimmed% }" != "$trimmed" ]; do trimmed="${trimmed% }"; done
+  lower="$(printf '%s' "$trimmed" | LC_ALL=C tr 'A-Z' 'a-z')"
+  case "$lower" in ""|0|false|off|no) return 1 ;; *) return 0 ;; esac
+}
+
+_guard_isolated_install_settings() {
+  if [ -z "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && ! _mem_lab_active; then
+    return 0
+  fi
+  case "/$SETTINGS_FILE/" in
+    */../*)
+      _err "refusing to modify settings file containing '..' segments in isolated/lab mode: $SETTINGS_FILE"
+      return 1 ;;
+  esac
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    case "/$CLAUDE_CONFIG_DIR/" in
+      */../*)
+        _err "refusing to modify settings under CLAUDE_CONFIG_DIR containing '..' segments in isolated/lab mode: $CLAUDE_CONFIG_DIR"
+        return 1 ;;
+    esac
+  fi
+  local eff_canon home_settings home_claude sr_canon norm_root root_parent isolated=0
+  eff_canon="$(_mem_canon_path "$SETTINGS_FILE")"
+  home_settings="$(_mem_canon_path "$HOME/.claude/settings.json")"
+  home_claude="$(_mem_canon_path "$HOME/.claude")"
+  local _guard_why="GSTACK_LAB_ACTIVE"
+  [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && _guard_why="GSTACK_CLAUDE_INSTALL_ROOT=$GSTACK_CLAUDE_INSTALL_ROOT"
+  _mem_paths_overlap() {
+    local a b
+    a="$(_mem_canon_path "$1")"
+    b="$(_mem_canon_path "$2")"
+    [ -n "$a" ] && [ -n "$b" ] || return 1
+    if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
+    case "$a" in "$b"/*) return 0 ;; esac
+    case "$b" in "$a"/*) return 0 ;; esac
+    return 1
+  }
+  case "/$STATE_DIR/" in
+    */../*)
+      _err "refusing GSTACK_STATE_ROOT containing '..' segments in isolated/lab mode ($_guard_why): $STATE_DIR"
+      return 1 ;;
+  esac
+  sr_canon="$(_mem_canon_path "$STATE_DIR")"
+  if _mem_paths_overlap "$STATE_DIR" "$HOME/.gstack" || _mem_is_broad_dir "$sr_canon"; then
+    _err "refusing to modify shared $HOME/.gstack/config.yaml in isolated/lab mode ($_guard_why). Set GSTACK_STATE_ROOT to an isolated directory."
+    return 1
+  fi
+  if [ "$eff_canon" = "$home_settings" ] || _mem_paths_overlap "$SETTINGS_FILE" "$HOME/.claude"; then
+    _err "refusing to modify default $HOME/.claude/settings.json in isolated/lab mode ($_guard_why). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install or state root."
+    return 1
+  fi
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+    norm_root="$(dirname -- "$CANONICAL_GSTACK_ROOT")"
+    if [ "$(basename -- "$norm_root")" = "skills" ]; then
+      root_parent="$(_mem_canon_path "$(dirname -- "$norm_root")")"
+      if ! _mem_is_broad_dir "$root_parent" && [ "$eff_canon" = "$root_parent/settings.json" ]; then
+        isolated=1
+      fi
+    fi
+  fi
+  if [ "$isolated" -eq 0 ]; then
+    case "$eff_canon" in
+      "$sr_canon"/*) isolated=1 ;;
+    esac
+  fi
+  if [ "$isolated" -ne 1 ]; then
+    _err "refusing to modify non-isolated settings file $SETTINGS_FILE in isolated/lab mode ($_guard_why). Point CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install config dir or isolated GSTACK_STATE_ROOT."
+    return 1
+  fi
+  SETTINGS_FILE="$eff_canon"
+  export GSTACK_SETTINGS_FILE="$eff_canon"
+}
 
 # ─── lock: one lifecycle transition at a time ────────────────────────────
 LOCK_DIR="$STATE_DIR/locks/memorable-bridge.lock"
@@ -230,6 +399,7 @@ compat_check() {
 # ─── enable ──────────────────────────────────────────────────────────────
 enable_bridge() {
   local vendor prior_gate ensure_out ensure_rc verb
+  _guard_isolated_install_settings || return 1
   _lock_acquire || return $?
   [ -x "$SETTINGS_HOOK" ] || { _err "missing hook manager: $SETTINGS_HOOK"; return 1; }
   [ -x "$GSTACK_CONFIG" ] || { _err "missing $GSTACK_CONFIG"; return 1; }
@@ -304,6 +474,7 @@ DONE
 # ─── disable ─────────────────────────────────────────────────────────────
 disable_bridge() {
   local gate_rc=0 remove_rc=0 remove_out="" gate_after
+  _guard_isolated_install_settings || return 1
   _lock_acquire || return $?
   # Gate first: the hook reads it on every prompt, so consent is revoked
   # immediately even if the registration removal below fails. A missing

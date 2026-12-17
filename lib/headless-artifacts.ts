@@ -99,6 +99,9 @@ export interface PregateFile {
   scratch?: string;
   /** Obligations cleared from runs with failures under an owner's grant (`clear --flaky-exception`). */
   exceptions?: PregateException[];
+  tool_channel?: 'stable' | 'lab';
+  lab_name?: string;
+  tool_sha?: string;
 }
 export interface ShipReceipt {
   schema_version: 1; head: string; base: string; pr?: number; version?: string; gated_tree?: string;
@@ -131,6 +134,7 @@ export interface ShipReceipt {
   /** The gstack release that wrote the receipt (its VERSION file, never the newer policy-key version it reads policies as), and the review depth the reviewed head needs, recomputed at write (lib/ship-receipt-depth.ts receiptDepthAtHead). */
   gstack_version?: string;
   review_depth?: { depth: 'platform' | 'light' | 'standard' | 'full'; class: 'docs' | 'tests' | 'code' | 'gate'; runtime_lines: number; rules: string; base: string; registry: string | null; gate_scan: { tagged: number | null; head: string }; reasons: string[]; risk?: string[]; mode?: 'lean' | 'panel' | 'platform'; platform_review?: { id: string; head: string; reviewer: string }; declared?: string[]; detected?: string[] };
+  tool_channel?: 'stable' | 'lab'; lab_name?: string; tool_sha?: string;
   /** The open blockers a Review-Finding trailer's fix closed because a later full round read it clean (clearByTrailer, #4597). */
   cleared_by_trailer?: Array<{ id: string; commit: string; review: string }>;
   /** The open blockers a fix with no Review-Finding trailer closed: it changed the finding's file after the finding was raised, and a later full round read it clean (clearByReview, GSKI-1 #4). */
@@ -272,6 +276,7 @@ export const ARTIFACT_SCHEMAS = {
       requires_remote: { type: 'array', items: { type: 'object', required: ['lane', 'platform', 'tests', 'receipt'], properties: { lane: str, platform: str, workflow: str, job: str, tests: strList, receipt: nullableStr, cleared_by: str, command: str,
         substitution: { type: 'object', required: ['gated_tree', 'accepted_for', 'policy', 'files'], properties: { gated_tree: str, accepted_for: str, policy: str, files: { type: 'array', items: { type: 'object', required: ['path', 'rule'], properties: { path: str, rule: str } } } } } } } },
       exceptions: { type: 'array', items: { type: 'object', required: ['lane', 'repo', 'pr', 'head', 'tree', 'runs', 'cases', 'grant', 'by', 'words', 'binding'], properties: { lane: str, repo: str, pr: { type: 'integer' }, head: str, tree: str, runs: strList, cases: strList, grant: str, by: str, words: str, binding: str } } },
+      tool_channel: { enum: ['stable', 'lab'] }, lab_name: str, tool_sha: str,
     },
   },
   'ship-receipt': {
@@ -298,6 +303,7 @@ export const ARTIFACT_SCHEMAS = {
       review_exclude_fallback: { type: 'object', required: ['source', 'errors'], properties: { source: str, errors: strList } },
       docs_audit_read: { type: 'object', required: ['paths', 'reviewer', 'packet_sha256'], properties: { paths: strList, reviewer: str, packet_sha256: str } },
       outside_voice: { type: 'object', required: ['status', 'provider', 'model', 'family'], properties: { status: { enum: ['completed', 'unavailable', 'skipped'] }, provider: str, model: str, family: str, native_family: str, reason: str } },
+      tool_channel: { enum: ['stable', 'lab'] }, lab_name: str, tool_sha: str,
       // Legacy (GST-3562 part 4): receipts written before fix-check and round grants were removed may carry these; nothing reads them.
       review_loop_exception: { type: 'object' }, review_round_grants: { type: 'array' }, cleared_by_grant: { type: 'object' },
       cleared_by_trailer: { type: 'array', items: { type: 'object', required: ['id', 'commit', 'review'], properties: { id: str, commit: str, review: str } } },

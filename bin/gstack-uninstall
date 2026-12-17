@@ -75,6 +75,29 @@ if [ -z "${HOME:-}" ]; then
   echo "ERROR: \$HOME is not set" >&2
   exit 1
 fi
+case "${1:-}" in -h|--help) ;; *)
+  _lab_early_active=0
+if [ -r "$(dirname "$0")/gstack-lab-env.sh" ]; then
+  . "$(dirname "$0")/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _lab_early_active=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_early_active=1 ;; esac
+  if [ "$_lab_early_active" -eq 0 ]; then
+    if printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+      _lab_early_active=1
+    else
+      _le_t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_le_t# }" != "$_le_t" ]; do _le_t="${_le_t# }"; done
+      while [ "${_le_t% }" != "$_le_t" ]; do _le_t="${_le_t% }"; done
+      case "$(printf '%s' "$_le_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_early_active=1 ;; esac
+    fi
+  fi
+fi
+  if [ "$_lab_early_active" -eq 1 ]; then
+    echo "gstack-uninstall: LAB_UNINSTALL_REFUSED: refusing to uninstall shared gstack installs/state while GSTACK_LAB_ACTIVE is set; roll back to stable gstack first" >&2
+    exit 3
+  fi
+  ;;
+esac
 
 GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 # Only the default root is ever deleted; RESOLVED_ROOT (the full chain) is

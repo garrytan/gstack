@@ -27,6 +27,7 @@
 # Docs: https://github.com/garrytan/gstack/blob/main/docs/state-root.md
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
+bun_cmd() { bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$@"; }
 
 [ -r "$(dirname "$0")/gstack-state-root.sh" ] && . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
@@ -595,6 +596,7 @@ CONFIG_LOCK="$STATE_DIR/.config-yaml.lock"
 _config_locked=""
 
 config_lock() {
+  _gstack_config_guard_lab_state_write "$(cd "$(dirname "$0")" && pwd)"
   mkdir -p "$STATE_DIR"
   . "$(dirname "$0")/gstack-lock.sh" 2>/dev/null || { echo "Error: $(dirname "$0")/gstack-lock.sh is missing. Existing value left unchanged. fix: reinstall with ./setup or /gstack-upgrade" >&2; exit 1; }
   local waited=0 held pid ts stale
@@ -878,6 +880,171 @@ _gstack_config_apply_command() {
   printf '%s && ./setup --host %q' "$(_gstack_config_cd_prefix "$src")" "$host"
 }
 
+_gstack_config_canon_path() {
+  local p="${1:-}" cur="" tail="" _hops=0 _link="" parent="" _base=""
+  [ -n "$p" ] || { printf '%s\n' ""; return 0; }
+  cur="$p"
+  while [ "$cur" != "/" ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+  while [ "$_hops" -lt 16 ]; do
+    while [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+      while [ "$cur" != "/" ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+      parent="$(dirname "$cur")"
+      [ "$parent" = "$cur" ] && break
+      _base="${cur##*/}"
+      if [ -n "$_base" ] && [ "$_base" != "." ]; then tail="/${_base}${tail}"; fi
+      cur="$parent"
+    done
+    if [ -L "$cur" ]; then
+      _link="$(readlink "$cur" 2>/dev/null || true)"
+      [ -n "$_link" ] || break
+      case "$_link" in
+        /*) cur="$_link" ;;
+        *)  parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"; cur="${parent%/}/$_link" ;;
+      esac
+      while [ "$cur" != "/" ] && [ "${cur%/}" != "$cur" ]; do cur="${cur%/}"; done
+      _hops=$((_hops + 1))
+      continue
+    fi
+    break
+  done
+  if [ -d "$cur" ]; then
+    cur="$(cd -P "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  elif [ -e "$cur" ] || [ -L "$cur" ]; then
+    parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    cur="${parent%/}/${cur##*/}"
+  fi
+  cur="${cur%/}"
+  local full="${cur}${tail}"
+  [ -n "$full" ] || full="/"
+  case "$full" in
+    /*)
+      local _norm="" _rest="${full#/}" _seg
+      while [ -n "$_rest" ]; do
+        case "$_rest" in
+          */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+          *)   _seg="$_rest"; _rest="" ;;
+        esac
+        case "$_seg" in
+          ''|'.') continue ;;
+          '..') _norm="${_norm%/*}" ;;
+          *) _norm="${_norm}/${_seg}" ;;
+        esac
+      done
+      full="${_norm:-/}" ;;
+  esac
+  printf '%s\n' "$full"
+}
+
+_gstack_config_paths_overlap() {
+  local a b
+  a="$(_gstack_config_canon_path "$1")"
+  b="$(_gstack_config_canon_path "$2")"
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
+  case "$a" in "$b"/*) return 0 ;; esac
+  case "$b" in "$a"/*) return 0 ;; esac
+  return 1
+}
+
+_gstack_config_lab_active() {
+  local sdir="$1" _lab_on=0
+  if [ -r "$sdir/gstack-lab-env.sh" ]; then
+    . "$sdir/gstack-lab-env.sh"
+    gstack_lab_active && _lab_on=1
+  elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+    case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _lab_on=1 ;; esac
+    if [ "$_lab_on" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then _lab_on=1
+    else
+      local _t="${GSTACK_LAB_ACTIVE:-}"
+      while [ "${_t# }" != "$_t" ]; do _t="${_t# }"; done
+      while [ "${_t% }" != "$_t" ]; do _t="${_t% }"; done
+      case "$(printf '%s' "$_t" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _lab_on=1 ;; esac
+    fi
+  fi
+  [ "$_lab_on" -eq 1 ]
+}
+
+_gstack_config_guard_lab_state_write() {
+  local sdir="$1"
+  _gstack_config_lab_active "$sdir" || return 0
+  case "/$STATE_DIR/" in
+    */../*)
+      echo "gstack-config: refusing write to GSTACK_STATE_ROOT containing '..' while GSTACK_LAB_ACTIVE is set: $STATE_DIR" >&2
+      exit 1 ;;
+  esac
+  if _gstack_config_paths_overlap "$STATE_DIR" "$HOME/.gstack"; then
+    echo "gstack-config: refusing config write to shared $HOME/.gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_STATE_ROOT to an isolated directory)." >&2
+    exit 1
+  fi
+}
+
+_gstack_config_plain_install_root() {
+  local inst="$1" rnd="$2"
+  _GBRAIN_INSTALL_ROOT_ARG=""
+  [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] || return 0
+  if printf '%s' "$inst" | grep -Eq '^/[A-Za-z0-9_.@+/-]*$'; then
+    _GBRAIN_INSTALL_ROOT_ARG="$inst"
+    return 0
+  fi
+  local alias_path="$rnd.root"
+  if printf '%s' "$alias_path" | grep -Eq '^/[A-Za-z0-9_.@+/-]*$'; then
+    mkdir -p "$(dirname "$alias_path")" && ln -snf "$inst" "$alias_path" || return 1
+    _GBRAIN_INSTALL_ROOT_ARG="$alias_path"
+    return 0
+  fi
+  echo "Warning: install root ($inst) is not a plain path and no plain alias is available under $rnd; skipping per-install render." >&2
+  return 1
+}
+
+# Resolve gbrain-refresh install/render targets and enforce lab isolation BEFORE writing detection or render files.
+_gstack_config_gbrain_resolve() {
+  local sdir="$1"
+  _GBRAIN_INSTALL_DIR="$HOME/.claude/skills/gstack"
+  _GBRAIN_RENDER_DIR="${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}"
+  _GBRAIN_PER_INSTALL=0
+  local _lab_on=0
+  _gstack_config_lab_active "$sdir" && _lab_on=1
+  if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+    if [ ! -r "$sdir/gstack-claude-root.sh" ]; then
+      echo "$0: cannot validate GSTACK_CLAUDE_INSTALL_ROOT (gstack-claude-root.sh missing)." >&2
+      exit 1
+    fi
+    . "$sdir/gstack-claude-root.sh"
+    _GBRAIN_INSTALL_DIR="$(gstack_canonical_claude_root)" || exit 1
+    if ! _gstack_config_paths_overlap "$_GBRAIN_INSTALL_DIR" "$HOME/.claude/skills/gstack"; then
+      _GBRAIN_PER_INSTALL=1
+    fi
+    if [ "$_GBRAIN_PER_INSTALL" -eq 1 ] && [ -z "${GSTACK_USER_RENDER_DIR:-}" ] && [ -r "$sdir/gstack-install-registry.sh" ]; then
+      . "$sdir/gstack-install-registry.sh"
+      _GBRAIN_RENDER_DIR="$(GSTACK_STATE_ROOT="$STATE_DIR" gstack_install_render_dir claude "$_GBRAIN_INSTALL_DIR")"
+    fi
+  fi
+  if [ "$_lab_on" -eq 1 ]; then
+    case "/$STATE_DIR/" in
+      */../*)
+        echo "Skip: refusing gbrain-refresh with '..' in GSTACK_STATE_ROOT while GSTACK_LAB_ACTIVE is set: $STATE_DIR" >&2
+        exit 0 ;;
+    esac
+    case "/$_GBRAIN_RENDER_DIR/" in
+      */../*)
+        echo "Skip: refusing gbrain-refresh with '..' in render dir while GSTACK_LAB_ACTIVE is set: $_GBRAIN_RENDER_DIR" >&2
+        exit 0 ;;
+    esac
+    if _gstack_config_paths_overlap "$_GBRAIN_INSTALL_DIR" "$HOME/.claude/skills"; then
+      echo "Skip: refusing gbrain-refresh against default $HOME/.claude/skills/gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_CLAUDE_INSTALL_ROOT and GSTACK_STATE_ROOT to isolated directories)." >&2
+      exit 0
+    fi
+    if _gstack_config_paths_overlap "$STATE_DIR" "$HOME/.gstack"; then
+      echo "Skip: refusing gbrain-refresh against shared $HOME/.gstack while GSTACK_LAB_ACTIVE is set (set GSTACK_STATE_ROOT to an isolated directory)." >&2
+      exit 0
+    fi
+    if _gstack_config_paths_overlap "$_GBRAIN_RENDER_DIR" "$HOME/.gstack"; then
+      echo "Skip: refusing gbrain-refresh targeting render dir inside shared $HOME/.gstack while GSTACK_LAB_ACTIVE is set." >&2
+      exit 0
+    fi
+  fi
+}
+
 case "${1:-}" in
   get)
     if [ "${2:-}" = "--stored" ]; then
@@ -969,6 +1136,7 @@ $_gstack_legacy_root"
     grep -qE "^${KEY}:" "$CONFIG_FILE" 2>/dev/null
     ;;
   set)
+    _gstack_config_guard_lab_state_write "$(cd "$(dirname "$0")" && pwd)"
     KEY="${2:?Usage: gstack-config set <key> <value>}"
     if [ "$#" -lt 3 ]; then
       echo "Usage: gstack-config set <key> <value>" >&2
@@ -1417,6 +1585,7 @@ $_gstack_legacy_root"
     fi
     ;;
   unset)
+    _gstack_config_guard_lab_state_write "$(cd "$(dirname "$0")" && pwd)"
     KEY="${2:?Usage: gstack-config unset <key>}"
     if ! printf '%s' "$KEY" | LC_ALL=C grep -qE '^[a-zA-Z0-9_]+(@[a-zA-Z0-9]+)?$'; then
       echo "Error: key must contain only alphanumeric characters, underscores, and an optional @<endpoint-id> suffix" >&2
@@ -1496,6 +1665,7 @@ $_gstack_legacy_root"
     # Run this after installing or uninstalling gbrain so your locally
     # generated SKILL.md files match your installation state.
     SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    _gstack_config_gbrain_resolve "$SCRIPT_DIR"
     . "$SCRIPT_DIR/gstack-render-claude.sh" 2>/dev/null || { echo "$0: $SCRIPT_DIR/gstack-render-claude.sh is missing. fix: reinstall with ./setup or /gstack-upgrade" >&2; exit 1; }
     _PLAN_MODE_ARG=""
     [ "$("$0" get plan_mode_preamble 2>/dev/null || true)" != off ] || _PLAN_MODE_ARG="--plan-mode=off"
@@ -1557,8 +1727,8 @@ $_gstack_legacy_root"
         # exist, not be a symlink (a symlinked install points at a dev
         # worktree — bin/dev-setup owns that flow), and look like a real
         # gstack clone.
-        INSTALL_DIR="$HOME/.claude/skills/gstack"
-        RENDER_DIR="${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}"
+        INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
+        RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if [ ! -d "$INSTALL_DIR" ]; then
           echo "No global install at $INSTALL_DIR — nothing to render. (Dev workspaces get blocks via bin/dev-setup.)"
         elif [ -L "$INSTALL_DIR" ]; then
@@ -1576,26 +1746,29 @@ $_gstack_legacy_root"
           # Claude Code until a successful re-render. A failed render now
           # leaves the previous render fully intact.
           gstack_claude_overlay "$INSTALL_DIR" "$0"
+          _GBRAIN_SETTLE_DEFAULT=1
+          [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] && _GBRAIN_SETTLE_DEFAULT=0
           RENDER_TMP="$RENDER_DIR.tmp.$$"
           rm -rf "$RENDER_TMP"
           _skill_prefix="$("$0" get skill_prefix 2>/dev/null || echo false)"
-          if ( cd "$INSTALL_DIR" && bun run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
+          if _gstack_config_plain_install_root "$INSTALL_DIR" "$RENDER_DIR" \
+            && ( cd "$INSTALL_DIR" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" run gen:skill-docs:user --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" ${_GBRAIN_INSTALL_ROOT_ARG:+"--install-root" "$_GBRAIN_INSTALL_ROOT_ARG"} --model "$_GSTACK_OVERLAY" ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} >/dev/null 2>&1 \
             && "$INSTALL_DIR/bin/gstack-patch-names" "$RENDER_TMP" "$_skill_prefix" >/dev/null ); then
             gstack_render_lock "$RENDER_DIR"
             _swap_in_render "$RENDER_DIR" "$RENDER_TMP"
             gstack_render_unlock "$RENDER_DIR"
-            gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" ok rendered
+            gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" ok rendered "$_GBRAIN_SETTLE_DEFAULT"
             # Repoint installed skills at the render — gstack-relink prefers
             # the render dir when present.
-            "$INSTALL_DIR/bin/gstack-relink" >/dev/null 2>&1 || true
+            GSTACK_INSTALL_DIR="$INSTALL_DIR" GSTACK_SKILLS_DIR="$(dirname "$INSTALL_DIR")" GSTACK_USER_RENDER_DIR="$RENDER_DIR" GSTACK_USER_RENDER_PER_INSTALL="$_GBRAIN_PER_INSTALL" "$INSTALL_DIR/bin/gstack-relink" >/dev/null 2>&1 || true
             echo "Rendered brain-aware blocks into $RENDER_DIR — now live across all your projects' Claude sessions."
             echo "The install checkout stays clean: upgrades no longer stash generated render dirt (#2569)."
           else
             rm -rf "$RENDER_TMP"
             echo "Warning: render failed — previous render (if any) left in place, links stay valid."
             echo "Run 'cd $INSTALL_DIR && bun run gen:skill-docs:user --host claude --out-dir $RENDER_DIR' manually to see the error."
-            gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" ok failed
-            "$INSTALL_DIR/bin/gstack-relink" >/dev/null 2>&1 || true
+            gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" ok failed "$_GBRAIN_SETTLE_DEFAULT"
+            GSTACK_INSTALL_DIR="$INSTALL_DIR" GSTACK_SKILLS_DIR="$(dirname "$INSTALL_DIR")" GSTACK_USER_RENDER_DIR="$RENDER_DIR" GSTACK_USER_RENDER_PER_INSTALL="$_GBRAIN_PER_INSTALL" "$INSTALL_DIR/bin/gstack-relink" >/dev/null 2>&1 || true
           fi
         fi
         ;;
@@ -1608,35 +1781,43 @@ $_gstack_legacy_root"
         fi
         # Drop a brain-aware render, or re-render a pinned overlay without
         # brain blocks, so removing gbrain keeps the chosen overlay.
-        INSTALL_DIR="$HOME/.claude/skills/gstack"
-        RENDER_DIR="${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}"
+        INSTALL_DIR="${_GBRAIN_INSTALL_DIR:-$HOME/.claude/skills/gstack}"
+        RENDER_DIR="${_GBRAIN_RENDER_DIR:-${GSTACK_USER_RENDER_DIR:-$STATE_DIR/render/claude}}"
         if { [ -d "$RENDER_DIR" ] || "$0" has claude_overlay_model || [ -n "$_PLAN_MODE_ARG" ] || [ -n "$_OP_LEARN_ARG" ] || [ -n "$_LOADOUT_ARG" ]; } \
           && [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/VERSION" ] && [ -f "$INSTALL_DIR/package.json" ]; then
           if ! command -v bun >/dev/null 2>&1; then
             echo "Skip: bun not on PATH — the Claude render at $RENDER_DIR was not refreshed. Install bun, then re-run 'gstack-config gbrain-refresh'."
           else
             gstack_claude_overlay "$INSTALL_DIR" "$0"
+            _GBRAIN_SETTLE_DEFAULT=1
+            [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] && _GBRAIN_SETTLE_DEFAULT=0
             if [ "$_GBRAIN_PROBE" = unknown ] && [ -d "$RENDER_DIR" ]; then
               _GSTACK_RENDER_ACTION=keep
             else
               gstack_claude_render_action "$RENDER_DIR" "$_GBRAIN_PROBE"
             fi
+            # Per-install renders (--claude-install-root / --lab-mode) must never be deleted back to
+            # committed ~/.claude/skills/gstack files: re-render plain with --install-root instead.
+            if [ "${_GBRAIN_PER_INSTALL:-0}" -eq 1 ] && [ "$_GSTACK_RENDER_ACTION" = remove ]; then
+              _GSTACK_RENDER_ACTION=plain
+            fi
             if [ "$_GSTACK_RENDER_ACTION" = keep ]; then
               :
             elif [ "$_GSTACK_RENDER_ACTION" = plain ]; then
-              if gstack_claude_render_plain "$INSTALL_DIR" "$RENDER_DIR"; then
-                gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" rendered
+              if _gstack_config_plain_install_root "$INSTALL_DIR" "$RENDER_DIR" \
+                && gstack_claude_render_plain "$INSTALL_DIR" "$RENDER_DIR" "${_GBRAIN_INSTALL_ROOT_ARG:-}"; then
+                gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" rendered "$_GBRAIN_SETTLE_DEFAULT"
               else
-                gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" failed
+                gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" failed "$_GBRAIN_SETTLE_DEFAULT"
               fi
             else
               if [ -d "$RENDER_DIR" ]; then
                 rm -rf "$RENDER_DIR"
                 echo "Removed the brain-aware render at $RENDER_DIR; Claude skills serve the committed files."
               fi
-              gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" removed
+              gstack_claude_render_settle "$INSTALL_DIR" "$RENDER_DIR" "$_GBRAIN_PROBE" removed "$_GBRAIN_SETTLE_DEFAULT"
             fi
-            "$INSTALL_DIR/bin/gstack-relink" >/dev/null 2>&1 || true
+            GSTACK_INSTALL_DIR="$INSTALL_DIR" GSTACK_SKILLS_DIR="$(dirname "$INSTALL_DIR")" GSTACK_USER_RENDER_DIR="$RENDER_DIR" GSTACK_USER_RENDER_PER_INSTALL="$_GBRAIN_PER_INSTALL" "$INSTALL_DIR/bin/gstack-relink" >/dev/null 2>&1 || true
           fi
         fi
         ;;

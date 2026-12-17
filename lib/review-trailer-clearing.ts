@@ -9,6 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
 import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
@@ -476,7 +477,7 @@ function hasOpenRowAtOrAfterReview(
   };
   const t = rowTime(review);
   return rows.some((other, idx) => {
-    if (!other || other === review || other.via !== 'ship') return false;
+    if (!other || other === review || other.via !== 'ship' || !isAuthoritativeForChannel(other)) return false;
     const skill = String(other.skill ?? '');
     const isVoiceOrLateDefer = VOICE_SKILLS.has(skill) || skill === LATE_DEFER_SKILL;
     const isReviewOrFixCheck = skill === 'review' || skill === 'review-fix-check';
@@ -621,7 +622,7 @@ function cleanReviewOf(
     return r.range_base == null ? checkBound(mb) : checkBound(resolveRef(r.range_base));
   };
   return rows.find((r, idx) => {
-    if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || !hasAllowedRowScopes(r)) return false;
+    if (!r || !isAuthoritativeForChannel(r) || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || !hasAllowedRowScopes(r)) return false;
     if (!(rowTime(r) > after)) return false;
     const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
     const openCount = r.findings_open !== undefined && r.findings_open !== null ? r.findings_open : r.issues_found;
@@ -646,7 +647,7 @@ function cleanReviewOf(
 /** The rows that hold blocker `b` open, each with its finding. */
 const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
   const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-  return rows.flatMap(r => findingsOf(r).filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
+  return rows.filter(r => isAuthoritativeForChannel(r)).flatMap(r => findingsOf(r).filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
 };
 
 /**
@@ -683,7 +684,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     const bareOf = (v: unknown) => (typeof v === 'string' ? parsePassQualifiedLedgerId(v)?.bareId ?? v : undefined);
     const bareAlone = !!bare && raised.some(x => x.f.ledger_id === bare)
       && o.open.filter(c => { const n = nameOf(c); return bareOf(n) === bare || n.endsWith(':' + bare); }).length === 1
-      && !o.rows.some(r => findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
+      && !o.rows.some(r => isAuthoritativeForChannel(r) && findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
     const matching = trailers.filter(x => x.finding === id || (alone && x.finding === fp) || (bareAlone && x.finding === bare));
     const postRaise = matching.filter(t => SHA.test(t.commit) && at.every(a => strictlyNotAncestor(repoRoot, t.commit, a)) && ancestor(repoRoot, newest, t.commit));
     if (!postRaise.length || postRaise.some(t => isSecurityFinding(t.finding) || isSecurityLedgerId(t.finding) || isSecurityRaiser(t.reader))) return [];

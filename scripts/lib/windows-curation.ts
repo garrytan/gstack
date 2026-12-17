@@ -282,6 +282,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     file: 'test/setup-codex-scope-runtime-links.test.ts',
     reason: 'every case runs the real ./setup under describe.skipIf(win32); its bin/ spawns live in test/helpers/install-fixture.ts and test/helpers/setup-codex-scope-cyclic.ts, so the source scan misses them',
   },
+  {
+    file: 'test/lab-isolation-provenance.test.ts',
+    reason: 'setup isolation cases run real ./setup under describe.skipIf(win32) through test/helpers/install-fixture.ts, whose POSIX bash/bin spawns are hidden from the static source scan',
+  },
   // C-stamp (ship policy, restamp, tree receipt, evidence bundle, ship receipt):
   // every case spawns bin/ shebang scripts and a #!/bin/sh `gh` shim through
   // test/helpers/restamp-fixture.ts, so the source scan misses them.

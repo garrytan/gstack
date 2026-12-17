@@ -26,6 +26,7 @@
  *   gate-ahead  crew/lib/ship-queue-gate.ts.
  */
 import * as fs from 'node:fs';
+import { isLabSession } from './lab-provenance';
 import * as path from 'node:path';
 import type { PregateFile } from './headless-artifacts';
 import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
@@ -354,6 +355,9 @@ export function trialMergeLines(ctx: QueueContext, pr: string, head: string, cha
 }
 
 export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gateExit?: number; gateLog?: string }): StepOutput {
+  if (isLabSession(process.env)) {
+    return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue ready from an experimental lab session (would write shared remote READY receipts); roll back to stable gstack first' }, [], 'none');
+  }
   const run = PREGATE_OUT_REL;
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
@@ -522,6 +526,9 @@ function stampCommit(ctx: QueueContext, o: StampOptions, j: StampJournal): Queue
  * unfinished stage or return the stored outcome. Never pushes.
  */
 export function stamp(ctx: QueueContext, o: StampOptions): StepOutput {
+  if (isLabSession(process.env)) {
+    return fail({ code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue stamp from an experimental lab session; roll back to stable gstack first' }, [], 'none');
+  }
   const run = stampJournalRel(o.pr);
   const file = path.join(ctx.repoRoot, run);
   ensureTmpExcluded(ctx.repoRoot);

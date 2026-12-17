@@ -10,6 +10,7 @@
  * lane that needs the exception cannot write it for itself.
  */
 import { locate, readRecord, type ApprovalRow, type Env } from './approval-record';
+import { isAuthoritativeForChannel } from './lab-provenance';
 import { isGstackActor } from './ruled-notes';
 
 export interface TestLaneException { head: string; files: string[]; by: string; reason: string; at: string; approval: string }
@@ -39,7 +40,7 @@ export function testLaneExceptions(rows: readonly ApprovalRow[]): TestLaneExcept
 /** The grants in the checked-out branch's approval record (and its mirror). */
 export function readTestLaneExceptions(cwd: string, env: Env = process.env): TestLaneException[] {
   const loc = locate({ cwd, env });
-  return 'code' in loc ? [] : testLaneExceptions(readRecord(loc).rows);
+  return 'code' in loc ? [] : testLaneExceptions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, env)));
 }
 
 /** The `Test-lane exception: …` lines a receipt's ci_carried entries require in the PR body, one per grant. */

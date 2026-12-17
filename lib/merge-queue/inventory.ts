@@ -1,5 +1,6 @@
 import { activeFreeze, listTrains, noteName, repoIdentity, type FreezeRecord, type ReadyReceipt, type TrainRecord } from '../../crew/lib/ship-queue-train-record';
 import { locate, readRecord } from '../approval-record';
+import { isAuthoritativeForChannel } from '../lab-provenance';
 import { gateAcceptance, gateDispositions, type GateDisposition } from '../gate-dispositions';
 import type { ShipReceipt } from '../headless-artifacts';
 import { bindReceipt } from '../ship-receipt';
@@ -287,7 +288,7 @@ function verifyUnfetchedReady(
       const loc = locate({ cwd: process.cwd(), env: process.env, branch });
       if ('code' in loc) storeUnreadable = true;
       else {
-        const all = gateDispositions(readRecord(loc).rows, loc.branch);
+        const all = gateDispositions(readRecord(loc).rows.filter(r => isAuthoritativeForChannel(r, process.env)), loc.branch);
         localDispositions = all.filter(d => !d.head || d.head === row.head);
         hasOtherHeadDispositions = all.some(d => Boolean(d.head) && d.head !== row.head);
       }

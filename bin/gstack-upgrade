@@ -58,6 +58,13 @@ case "${1:-}" in
   -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "gstack-upgrade: unknown argument '$1'" >&2; exit 2 ;;
 esac
+if [ "$CHECK" -eq 0 ] && [ -r "$ROOT/bin/gstack-lab-env.sh" ]; then
+  . "$ROOT/bin/gstack-lab-env.sh"
+  if gstack_lab_active; then
+    echo "UPGRADE_REFUSED: refusing to fast-forward or reinstall gstack while GSTACK_LAB_ACTIVE is set; roll back to stable (unset GSTACK_LAB_ACTIVE) first" >&2
+    exit 3
+  fi
+fi
 
 # upg_tel <upgrade_error> [from_version] — one upgrade_completed telemetry event
 # (docs/privacy.md), sent only when the user's telemetry setting allows it and
