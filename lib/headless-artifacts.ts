@@ -618,26 +618,59 @@ export interface DerivedReviewStatus {
 const hasGateField = (row: Record<string, unknown>): boolean =>
   (row.gate !== undefined && row.gate !== null && row.gate !== '' && row.gate !== false) ||
   (row.gate_id !== undefined && row.gate_id !== null && row.gate_id !== '' && row.gate_id !== false);
+const normSevToken = (v: unknown): string =>
+  typeof v === 'string' ? v.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
 const isCriticalToken = (v: unknown): boolean => {
-  if (typeof v !== 'string') return false;
-  const s = v.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const s = normSevToken(v);
   return s === 'critical' || s === 'p0';
 };
+const KNOWN_SEV_TOKENS = new Set([
+  'critical', 'p0', 'high', 'p1', 'medium', 'p2', 'low', 'p3',
+  'informational', 'advisory', 'info', 'nit', 'minor', 'non_blocking', 'non-blocking',
+  'fixable', 'investigate',
+]);
+const hasInvalidSeverity = (v: unknown, required: boolean): boolean => {
+  if (v === undefined || v === null) return required;
+  return !KNOWN_SEV_TOKENS.has(normSevToken(v));
+};
+const normStateToken = (v: unknown): string | null => {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase();
+  return s.length > 0 ? s : null;
+};
+const CLOSED_STATUSES = new Set(['resolved', 'fixed', 'closed', 'verified_closed']);
+const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);
+const OPEN_STATE_TOKENS = new Set(['open', 'reopened', 'new_regression', 'unresolved']);
 export function isOpenFinding(row: Record<string, unknown>): boolean {
-  if (row.action === 'open') return true;
-  if (hasGateField(row) && (typeof row.gate !== 'string' || row.gate.trim().length === 0)) return true;
-  if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
-  if (row.disposition !== undefined && row.disposition !== null) return true;
-  if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
-  if (row.status !== undefined && row.status !== null) return true;
+  if (row.reopened === true || row.is_regression === true) return true;
+  if (row.blocking !== undefined && row.blocking !== null && typeof row.blocking !== 'boolean') return true;
+  if (hasGateField(row)) return true;
+  if (hasInvalidSeverity(row.severity_tier, false)) return true;
+  const act = normStateToken(row.action);
+  const disp = normStateToken(row.disposition);
+  const st = normStateToken(row.status);
+  if (act === null || disp === null || st === null) return true;
+  if (OPEN_STATE_TOKENS.has(act) || OPEN_STATE_TOKENS.has(disp) || OPEN_STATE_TOKENS.has(st)) return true;
+  if (st && !CLOSED_STATUSES.has(st)) return true;
+  if (CLOSED_ACTIONS.has(act) && disp && !CLOSED_STATUSES.has(disp)) return true;
+  if (disp) return !RESOLVED.includes(disp);
+  if (st) return false;
   return isOpenByAction(row);
 }
 /** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
 export function isOpenByAction(row: Record<string, unknown>): boolean {
+  if (row.reopened === true || row.is_regression === true) return true;
   if (hasGateField(row)) return true;
   if (row.blocking !== undefined && row.blocking !== null && typeof row.blocking !== 'boolean') return true;
-  if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
-  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
+  if (hasInvalidSeverity(row.severity_tier, false)) return true;
+  const act = normStateToken(row.action);
+  if (!act) return true;
+  if (CLOSED_ACTIONS.has(act)) return false;
+  if (act === 'deferred' || act === 'noted') {
+    if (row.severity !== undefined && row.severity !== null && hasInvalidSeverity(row.severity, false)) return true;
+    return row.blocking !== false || isCriticalFinding(row);
+  }
   return true;
 }
 export function isCriticalFinding(row: Record<string, unknown>): boolean {

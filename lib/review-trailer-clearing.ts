@@ -234,6 +234,7 @@ const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-bl
 const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
 
 const isNonBlockingInformationalNote = (f: Row): boolean => {
+  if (f.reopened === true || f.is_regression === true) return false;
   if (typeof f.severity !== 'string') return false;
   const sev = f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase();
   if (!NON_BLOCKING_MINOR_SEVERITIES.has(sev)) return false;
@@ -273,6 +274,7 @@ function isOpenFindingItem(
   derived = false,
   ruledFps?: ReadonlySet<string>,
 ): boolean {
+  if (f.reopened === true || f.is_regression === true) return true;
   const act = parseFindingToken(f.action);
   const disp = parseFindingToken(f.disposition);
   const st = parseFindingToken(f.status);

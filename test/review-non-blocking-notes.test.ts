@@ -8,7 +8,8 @@ import { ruledOn } from '../lib/gate-dispositions';
 import { classifyFindingOpenState, mapSeverity, resolveFindingBlockingAndSeverity } from '../lib/review-convergence-approvals';
 import { deriveAuthoritativeConvergenceInput, resolveAuthoritativeRowFindings } from '../lib/review-convergence-log';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
-import { bindReview, captureReviewStart, deriveFromFindings, holdsOpen, reviewFreshness, rulingGap, unresolvedFinding } from '../lib/review-evidence';
+import { deriveReviewStatus, isOpenFinding } from '../lib/headless-artifacts';
+import { bindReview, captureReviewStart, deriveFromFindings, holdsOpen, reviewFreshness, rulingGap, stampGateFindings, unresolvedFinding } from '../lib/review-evidence';
 import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -455,6 +456,30 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       expect(cliRows[4].review_freshness?.status).toBe('UNVERIFIED');
       expect(cliRows[5].review_freshness?.status).toBe('UNVERIFIED');
       expect(cliRows[5].findings[0].disposition).toBeUndefined();
+      expect(cliRows[5].findings[0].action).toBe('open');
+
+      // Derived rows through bin/gstack-review-read preserve contradictory dispositions for reviewFreshness while stripping disposition on output
+      const derivedOutsideRejected = {
+        ...bound,
+        status: 'issues_open',
+        status_source: 'derived',
+        issues_found: 2,
+        critical: 1,
+        findings_open: 2,
+        findings_total: 2,
+        converged: false,
+        review_binding: { state: 'incomplete', start_wtree: fx.tree(), end_wtree: fx.tree() },
+        findings: [
+          { fingerprint: 'src/untouched.ts:1:out-rej', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/untouched.ts', disposition: 'rejected' },
+          { fingerprint: 'src/app.ts:1:fixed-only-disp', severity: 'CRITICAL', blocking: true, disposition: 'fixed' },
+        ],
+      };
+      fs.writeFileSync(cliLogPath, JSON.stringify(derivedOutsideRejected) + '\n');
+      const readDerived = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(readDerived.status, readDerived.stderr).toBe(0);
+      const derivedCliRow = JSON.parse(readDerived.stdout.split('---CONFIG---')[0]!.trim());
+      expect(derivedCliRow.review_freshness?.status).toBe('UNVERIFIED');
+      expect(derivedCliRow.findings.every((f: Record<string, unknown>) => f.disposition === undefined)).toBe(true);
     }
 
     // Derived row with ruled P1 + unruled minor note clears via withoutRuledNotes and omits minor note from rulingGap
@@ -578,6 +603,64 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       fx.stateRoot,
       fx.repo,
     ).ok).toBe(false);
+
+    // Explicitly open/malformed low/minor findings & unknown/blank severity_tier with blocking:false fail closed in convergence, headless-artifacts, and review-evidence
+    expect(resolveFindingBlockingAndSeverity({ severity: 'low', action: 'open' }).isBlocking).toBe(true);
+    expect(resolveFindingBlockingAndSeverity({ severity: 'minor', disposition: 123 }).isBlocking).toBe(true);
+    expect(resolveFindingBlockingAndSeverity({ severity: 'high', severity_tier: '', blocking: false, action: 'noted' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ severity: 'mystery', blocking: false, action: 'noted' })).toEqual({ isBlocking: true, severity: null });
+    expect(unresolvedFinding({ severity: 'CRITICAL', action: 'fixed', disposition: 'rejected' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'CRITICAL', action: 'fixed', status: 'reopened' })).toBe(true);
+    expect(unresolvedFinding({ severity: 'minor', action: 'noted', reopened: true })).toBe(true);
+    expect(unresolvedFinding({ severity: 'minor', action: 'noted', is_regression: true })).toBe(true);
+    expect(unresolvedFinding({ severity: 'minor', severity_tier: '', blocking: false, action: 'noted' })).toBe(true);
+    expect(holdsOpen({ severity: 'low', action: 'noted', blocking: 'yes' })).toBe(true);
+    expect(holdsOpen({ severity: 'low', action: 'noted', gate_id: 'G-1' })).toBe(true);
+    expect(reviewFreshness(mkRow({ findings: [{ fingerprint: 'src/a.ts:1:reop', severity: 'minor', action: 'noted', reopened: true }] }), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(mkRow({ findings: [{ fingerprint: 'src/a.ts:1:reg', severity: 'minor', action: 'noted', is_regression: true }] }), w)?.status).toBe('UNVERIFIED');
+
+    // Interactive stampGateFindings forces action:'open' for gate:true, blank gate, and gate_id-only; rulingGap prints gate label for hasGateTag
+    const interactiveGates = [
+      { fingerprint: 'src/a.ts:1:gt', gate: true, action: 'kept', reason: 'r' },
+      { fingerprint: 'src/a.ts:2:gb', gate: '   ', gate_id: 'G-2', action: 'kept', reason: 'r' },
+      { fingerprint: 'src/a.ts:3:gid', gate_id: 'G-3', action: 'kept', reason: 'r' },
+    ];
+    stampGateFindings(interactiveGates, 'interactive');
+    expect(interactiveGates.map(g => g.action)).toEqual(['open', 'open', 'open']);
+    expect(rulingGap({
+      skill: 'review', via: 'ship', status: 'issues_found', issues_found: 1, critical: 0, completed: true, converged: false, wtree: w,
+      review_binding: { state: 'incomplete', start_wtree: w, end_wtree: w },
+      findings: [{ fingerprint: 'src/a.ts:1:gid', severity: 'minor', gate_id: 'G-9', action: 'open' }],
+    }, new Set(), new Set())).toContain('gate G-9');
+
+    // isOpenFinding / deriveReviewStatus fail-closed precedence on contradictory fields & interactive kept gate
+    for (const [label, item] of [
+      ['disposition:fixed + status:open', { severity: 'critical', disposition: 'fixed', status: 'open' }],
+      ['disposition:fixed + blocking:yes', { severity: 'critical', disposition: 'fixed', blocking: 'yes' }],
+      ['action:OPEN + disposition:fixed', { severity: 'critical', action: 'OPEN', disposition: 'fixed' }],
+      ['action:fixed + disposition:rejected', { severity: 'critical', action: 'fixed', disposition: 'rejected' }],
+      ['interactive kept gate + disposition:fixed', { gate: 'g1', gate_id: 'id1', action: 'kept', disposition: 'fixed' }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      expect(isOpenFinding(item), label).toBe(true);
+      const drv = deriveReviewStatus([item]);
+      expect(drv.status, label).toBe('issues_open');
+      expect(drv.findings_open, label).toBe(1);
+    }
+
+    // bindReview refuses auto-clean promotion on contradictory/blank-tier findings
+    for (const [label, badFinding] of [
+      ['CRITICAL fixed + disposition:rejected', { fingerprint: 'src/app.ts:1:fx-rej', severity: 'CRITICAL', action: 'fixed', disposition: 'rejected' }],
+      ['CRITICAL fixed + status:reopened', { fingerprint: 'src/app.ts:1:fx-reo', severity: 'CRITICAL', action: 'fixed', status: 'reopened' }],
+      ['minor + blank severity_tier + blocking:false', { fingerprint: 'src/app.ts:1:blank-t', severity: 'minor', severity_tier: '', blocking: false, action: 'noted' }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const tok = captureReviewStart('review', bindEnv);
+      const rowRes = bindReview(
+        { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_found', issues_found: 1, critical: 0, completed: true, converged: false, findings: [badFinding] },
+        tok,
+        bindEnv,
+      );
+      expect(rowRes.status, label).toBe('issues_found');
+    }
   }, 30_000);
 
   test('clearByReview and clearByTrailer allow clean review and sibling rows carrying safe minor/low/non_blocking notes', () => {
@@ -615,6 +698,7 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       ['minor with status:advisory only (no action)', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:so2', severity: 'minor', status: 'advisory' }] }],
       ['blocking:false with severity_tier:critical', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:btc', severity: 'minor', severity_tier: 'critical', blocking: false, action: 'noted' }] }],
       ['blocking:false with non-string severity_tier', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:bt123', severity: 'minor', severity_tier: 123, blocking: false, action: 'noted' }] }],
+      ['reopened fixed finding on pass 2', { ...pass2WithMinorNotes, issues_found: 1, findings: [{ fingerprint: 'src/app.ts:1:reop', severity: 'high', action: 'fixed', reopened: true }] }],
       ['pass 2 stamped UNVERIFIED', { ...pass2WithMinorNotes, review_freshness: { status: 'UNVERIFIED', reason: 'test' } }],
     ];
     for (const [label, badPass2] of blockedPass2Cases) {
@@ -641,6 +725,57 @@ describe('non-blocking minor/low/advisory review note classification', () => {
       expect(pipedRows[1].review_freshness?.status).toBe('UNVERIFIED');
       expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedRows, open })).toEqual([]);
       expect(clearByTrailer(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedRows, open })).toEqual([]);
+
+      // Claimed high + disposition:'fixed' (no action) and sibling interactive restored gate + disposition:'open' stay blocked through bin/gstack-review-read
+      const unactionedHighFixed = {
+        ...pass2WithMinorNotes,
+        issues_found: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:hi-disp', severity: 'high', disposition: 'fixed' }],
+      };
+      const siblingGateOpenDisp = {
+        skill: 'adversarial-review',
+        via: 'ship',
+        status: 'clean',
+        issues_found: 0,
+        critical: 0,
+        completed: true,
+        commit_full: fixHead,
+        tree: pass2WithMinorNotes.tree,
+        timestamp: new Date(Date.now() + 2000).toISOString(),
+        findings: [{ fingerprint: 'src/app.ts:1:g-open', severity: 'CRITICAL', gate: 'RH1', actor: 'interactive', action: 'restored', disposition: 'open' }],
+      };
+      fs.writeFileSync(cliLogPath, [raisedRow, unactionedHighFixed].map(r => JSON.stringify(r)).join('\n') + '\n');
+      const pipedHi = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedHi, open })).toEqual([]);
+      expect(clearByTrailer(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedHi, open })).toEqual([]);
+
+      fs.writeFileSync(cliLogPath, [raisedRow, pass2WithMinorNotes, siblingGateOpenDisp].map(r => JSON.stringify(r)).join('\n') + '\n');
+      const pipedGate = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(pipedGate[2].findings[0].action).toBe('open');
+      expect(pipedGate[2].findings[0].disposition).toBeUndefined();
+      expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedGate, open })).toEqual([]);
+      expect(clearByTrailer(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedGate, open })).toEqual([]);
+
+      // Claimed high + action:'noted' + disposition:'fixed' strips closing disposition and stays blocked; action-less minor + disposition:'noted' preserves note disposition
+      const hiActionNotedDispFixed = {
+        ...pass2WithMinorNotes,
+        issues_found: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:hi-nf', severity: 'high', action: 'noted', disposition: 'fixed' }],
+      };
+      fs.writeFileSync(cliLogPath, [raisedRow, hiActionNotedDispFixed].map(r => JSON.stringify(r)).join('\n') + '\n');
+      const pipedHiNf = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(pipedHiNf[1].findings[0].disposition).toBeUndefined();
+      expect(clearByReview(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedHiNf, open })).toEqual([]);
+      expect(clearByTrailer(fx.repo, { head: fixHead, baseRef: 'origin/main', rows: pipedHiNf, open })).toEqual([]);
+
+      const minorDispOnly = {
+        ...pass2WithMinorNotes,
+        issues_found: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:m-dn', severity: 'minor', disposition: 'noted' }],
+      };
+      fs.writeFileSync(cliLogPath, [raisedRow, minorDispOnly].map(r => JSON.stringify(r)).join('\n') + '\n');
+      const pipedMinorDn = spawnSync('bash', [REVIEW_READ_BIN], { cwd: fx.repo, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(pipedMinorDn[1].findings[0].disposition).toBe('noted');
     }
   }, 30_000);
 

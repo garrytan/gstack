@@ -439,13 +439,23 @@ const parseOptionalNoteToken = (v: unknown): string | null => {
   return trimmed.length > 0 ? trimmed : null;
 };
 
+const KNOWN_REVIEW_SEVERITIES = new Set([
+  'critical', 'p0', 'high', 'p1', 'medium', 'p2', 'low', 'p3',
+  'informational', 'advisory', 'info', 'nit', 'minor', 'non_blocking', 'non-blocking',
+  'fixable', 'investigate',
+]);
+const OPEN_OR_REJECTED_TOKENS = new Set(['open', 'reopened', 'new_regression', 'unresolved', 'rejected']);
+const CLOSED_FINDING_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
+
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
   if (!record(f)) return false;
+  if (f.reopened === true || f.is_regression === true) return true;
   const act = parseOptionalNoteToken(f.action);
   const disp = parseOptionalNoteToken(f.disposition);
   const st = parseOptionalNoteToken(f.status);
   if (act === null || disp === null || st === null) return true;
-  if (act === 'open' || disp === 'open' || st === 'open') return true;
+  if (OPEN_OR_REJECTED_TOKENS.has(act) || OPEN_OR_REJECTED_TOKENS.has(disp) || OPEN_OR_REJECTED_TOKENS.has(st)) return true;
+  if (f.severity_tier !== undefined && f.severity_tier !== null && !KNOWN_REVIEW_SEVERITIES.has(normSeverityToken(f.severity_tier))) return true;
   if (isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
   const crit = isCriticalOrTier(f);
   const gated = hasGateTag(f);
@@ -453,8 +463,12 @@ export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) =>
   const interactiveClosedGate =
     typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (act === 'kept' || act === 'restored');
   if (gated && !interactiveClosedGate) return true;
-  if (act === 'fixed' || act === 'auto-fixed') return false;
+  if (act === 'fixed' || act === 'auto-fixed') {
+    if ((disp && !CLOSED_FINDING_TOKENS.has(disp)) || (st && !CLOSED_FINDING_TOKENS.has(st))) return true;
+    return false;
+  }
   if ((blocks || crit) && !interactiveClosedGate) return true;
+  if ((act === 'deferred' || act === 'noted') && f.severity !== undefined && f.severity !== null && !KNOWN_REVIEW_SEVERITIES.has(normSeverityToken(f.severity))) return true;
   if (!gated && crit && isOpenByAction(f)) return true;
   return false;
 };
@@ -482,6 +496,7 @@ const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f
     : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
 const isNonBlockingInformationalNote = (f: Record<string, any>): boolean => {
+  if (f.reopened === true || f.is_regression === true) return false;
   if (typeof f.severity !== 'string') return false;
   if (!NON_BLOCKING_MINOR_SEVERITIES.has(normSeverityToken(f.severity))) return false;
   if (f.severity_tier !== undefined && f.severity_tier !== null) {

@@ -480,9 +480,10 @@ export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>)
   if (isExplicitP0) return { isBlocking: true, severity: "critical" };
   const mapped = mapSeverity(item.severity, item.severity_tier);
   if (mapped === "critical") return { isBlocking: true, severity: "critical" };
-  const isRawCrit = rawLow === "critical";
-  const hasGate = hasGateField(item);
-  const explicitBlocking = item.blocking === true || (item.blocking !== undefined && item.blocking !== null && typeof item.blocking !== "boolean") || hasGate || isRawCrit;
+  const isRawCrit = rawLow === "critical", hasGate = hasGateField(item);
+  const bad = (v: unknown) => v !== undefined && v !== null && (typeof v !== "string" || !v.trim()), openT = (v: unknown) => typeof v === "string" && ["open", "reopened", "new_regression", "unresolved", "rejected"].includes(v.trim().toLowerCase());
+  const openOrBad = item.reopened === true || item.is_regression === true || bad(item.action) || bad(item.status) || bad(item.disposition) || openT(item.action) || openT(item.status) || openT(item.disposition);
+  const explicitBlocking = mapped === null || item.blocking === true || (item.blocking !== undefined && item.blocking !== null && typeof item.blocking !== "boolean") || hasGate || isRawCrit || openOrBad;
   const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory" && mapped !== "low");
   const severity: Severity | null = isRawCrit && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
   return { isBlocking, severity };
