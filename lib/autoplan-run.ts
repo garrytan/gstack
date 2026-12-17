@@ -561,8 +561,9 @@ export function closeSeatUnavailable(state: RunState, phase: Phase, seat: Voice,
   if (open) {
     open.state = 'cancelled'; open.terminal_at = now();
     const spendFile = path.join(state.out, FILES.spend);
-    if (open.sent_at || (resolvedReason !== 'roster_capped' && resolvedReason !== 'offline')) settle(spendFile, open.attempt, 'unknown');
-    else release(spendFile, open.attempt);
+    const preSendRelease = !open.sent_at && Boolean(resolvedReason && ['roster_capped', 'offline', 'consent_missing', 'runner_unavailable', 'cli_missing', 'model_unselected'].includes(resolvedReason));
+    if (preSendRelease) release(spendFile, open.attempt);
+    else settle(spendFile, open.attempt, 'unknown');
   }
   Object.assign(v, { status, detail, ...(resolvedReason ? { reason: resolvedReason } : {}) });
   syncSeatProjection(ps);

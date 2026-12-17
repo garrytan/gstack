@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -275,16 +275,22 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         allCh.forEach(m => challenged.add(m.id));
         const chIds = allCh.map(m => m.id).join('+'), title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
         if (reran && allCh.every(m => !m.changes)) { push(agentDecision(`d${++d}`, title, phase, 'both voices recommend changing your stated direction'), chIds); continue; }
-        const clus = clusterById.get(n.id) ?? clusterById.get(o.id);
-        const verWin = clus?.resolution_basis === 'verified_evidence' && allCh.some(m => m.id === clus.winner.id) ? clus.winner : undefined;
-        const def = verWin?.resolution ? { recommended: 'b' as const, basis: `verified evidence (${verWin.evidence?.ref ?? verWin.file ?? verWin.voice})`, text: `accept the change (${verWin.resolution})` } : challengeDefault(row, n, o);
+        const { verifiedChallenger, verifiedDefender } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
+        const defended = Boolean(verifiedDefender && !verifiedChallenger);
+        if (defended && verifiedDefender) challenged.add(verifiedDefender.row.id);
+        const def = defended
+          ? { recommended: 'a' as const, basis: `verified evidence defends plan (${verifiedDefender!.ref})`, text: challengeDefault(row, n, o).text }
+          : verifiedChallenger?.row.resolution
+          ? { recommended: 'b' as const, basis: `verified evidence (${verifiedChallenger.ref})`, text: `accept the change (${verifiedChallenger.row.resolution})` }
+          : challengeDefault(row, n, o);
         if (!quoted && def.recommended === 'a') { kept.push(`uc${uc + 1}`); keptIds.push(...allCh.map(m => m.id)); }
+        const keepOpt = KEEP(defended ? `keep your direction (verified by ${verifiedDefender!.row.voice}: ${verifiedDefender!.row.title})` : 'keep your direction (the plan as reviewed)');
         push({ id: `uc${++uc}`, title, kind: 'approval', recommended: def.recommended, recommended_basis: def.basis, phase, item_class: 'challenge2', ...(heaviestChanges(allCh) ? { changes: heaviestChanges(allCh) } : {}),
-          why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}`,
-          options: [KEEP('keep your direction (the plan as reviewed)'), { key: 'b', text: def.text, changes_plan: true }] }, chIds);
+          why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}${defended ? `; verified defense (${verifiedDefender!.row.voice}): ${verifiedDefender!.row.title}` : ''}`,
+          options: [keepOpt, { key: 'b', text: def.text, changes_plan: true }] }, chIds);
         continue;
       }
-      if (row.disposition === 'disagree' && n && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
+      if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
         challenged.add(o.id); challenged.add(n.id);
         const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged });
         push(dis.item, dis.ids);

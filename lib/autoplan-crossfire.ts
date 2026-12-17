@@ -171,7 +171,13 @@ const OWNER_WORDS_HEADING_RE = /^owner['’]?s?\s+words$/i;
 const normHeading = (s: string) => s.replace(/^[*_`]+|[*_`:]+$/g, '').trim();
 const isOwnerWordsTitle = (t: string) => OWNER_WORDS_HEADING_RE.test(normHeading(t));
 const parseHeading = (line: string): { level: number; title: string } | null => { const m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line.trim()); return m ? { level: m[1]!.length, title: m[2]!.trim() } : null; };
-const nextFence = (line: string, cur: string | null): string | null => { const m = /^\s*(`{3,}|~{3,})/.exec(line); if (!m) return cur; const f = m[1]!; return cur ? (f[0] === cur[0] && f.length >= cur.length && line.trim().slice(f.length).trim() === '' ? null : cur) : f; };
+export const nextFence = (line: string, cur: string | null): string | null => {
+  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return cur;
+  const f = m[1]!, rest = m[2]!;
+  if (cur) return f[0] === cur[0] && f.length >= cur.length && rest.trim() === '' ? null : cur;
+  return f[0] === '`' && rest.includes('`') ? null : f;
+};
 const capLines = (text: string, max = 1200): string => {
   const out: string[] = []; let len = 0;
   for (const line of text.split('\n')) { if (len + line.length + (out.length ? 1 : 0) > max) break; out.push(line); len += line.length + (out.length > 1 ? 1 : 0); }

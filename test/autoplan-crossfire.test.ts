@@ -1899,5 +1899,65 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(disRb.item.recommended).toBe('b');
     expect(disRb.item.options.find(o => o.key === 'b')!.changes_plan).toBe(false);
     expect(disRb.item.cost).toBe('no phase reopens');
+
+    // 21. emitClusterChallenges & resolveChallengeEvidence: verified non-challenger defends plan (recommended:'a') over unverified challengers; disagree cluster never auto-recommends 'b'
+    const { emitClusterChallenges, resolveChallengeEvidence } = await import('../lib/autoplan-gate-crossfire');
+    const chA: any = { id: 'ca1', voice: 'outside', severity: 'High', title: 'Rewrite auth', user_challenge: true, changes: 'direction', resolution: 'replace OAuth' };
+    const chB: any = { id: 'cb1', voice: 'seat-2', severity: 'High', title: 'Rewrite auth', user_challenge: true, changes: 'direction', resolution: 'replace OAuth' };
+    const defN: any = { id: 'dn1', voice: 'native', severity: 'Low', title: 'OAuth already matches spec', resolution: 'keep OAuth', evidence: { kind: 'file_line', ref: 'src/auth.ts:12', verified: true } };
+    const clDef: any = { cluster_id: 'cf-def', members: [defN, chA, chB], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: defN, verified_count: 1, summary: 'verified defense' };
+    const defPushed: any[] = [];
+    const defCh = new Set<string>();
+    emitClusterChallenges([clDef], {
+      phase: 'eng', reran: false, quoted: false,
+      byId: new Map([['ca1', chA], ['cb1', chB], ['dn1', defN]]),
+      challenged: defCh, kept: [], keptIds: [],
+      directionIsOwners: () => true, heaviestChanges: () => 'direction',
+      nextD: () => 'd99', nextUc: () => 'uc99',
+      agentDecision: () => ({} as any), push: (it) => defPushed.push(it),
+    });
+    expect(defPushed.length).toBe(1);
+    expect(defPushed[0].recommended).toBe('a');
+    expect(defPushed[0].recommended_basis).toContain('verified evidence defends plan');
+    expect(defCh.has('dn1')).toBe(true);
+    // Cross-cluster verified evidence check (n and o in separate clusters)
+    const chO: any = { id: 'co1', voice: 'outside', severity: 'High', title: 'Drop table', user_challenge: true, changes: 'direction', resolution: 'keep table', evidence: { kind: 'file_line', ref: 'src/db.ts:8', verified: true } };
+    const clSepN: any = { cluster_id: 'c-n', members: [chA], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'single_seat', winner: chA, verified_count: 0, summary: '' };
+    const clSepO: any = { cluster_id: 'c-o', members: [chO], seats: ['outside'], families: ['openai'], disposition: 'single_seat', resolution_basis: 'verified_evidence', winner: chO, verified_count: 1, summary: '' };
+    const sepRes = resolveChallengeEvidence([clSepN, clSepO], [chA, chO], new Map([['ca1', chA], ['co1', chO]]));
+    expect(sepRes.verifiedChallenger?.row.id).toBe('co1');
+    // Disagree cluster with unverified challengers keeps 'a'
+    const disChPushed: any[] = [];
+    const chD1: any = { id: 'cd1', voice: 'outside', severity: 'Critical', title: 'Swap queue', user_challenge: true, changes: 'direction', resolution: 'use SQS' };
+    const chD2: any = { id: 'cd2', voice: 'seat-2', severity: 'Low', title: 'Swap queue', user_challenge: true, changes: 'direction', resolution: 'use SQS' };
+    emitClusterChallenges([{ cluster_id: 'cf-dc', members: [chD1, chD2], seats: ['outside', 'seat-2'], families: ['openai', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: chD1, verified_count: 0, summary: 'spread' }], {
+      phase: 'eng', reran: false, quoted: false,
+      byId: new Map([['cd1', chD1], ['cd2', chD2]]),
+      challenged: new Set(), kept: [], keptIds: [],
+      directionIsOwners: () => true, heaviestChanges: () => 'direction',
+      nextD: () => 'd98', nextUc: () => 'uc98',
+      agentDecision: () => ({} as any), push: (it) => disChPushed.push(it),
+    });
+    expect(disChPushed[0].recommended).toBe('a');
+
+    // 22. Inline triple-backtick code span (```gstack-findings```) does NOT latch fence mode and leak ### Owner's words
+    const inlineFencePlan = "# Plan\n\n```gstack-findings``` is the block tag.\n\n### Owner's words\nTOP_SECRET_VERBATIM_OWNER_TEXT\n\n## Goal\nBuild the safe widget.\n";
+    const goalClean = extractOriginalGoal(inlineFencePlan);
+    expect(goalClean).toContain('Build the safe widget.');
+    expect(goalClean).not.toContain('TOP_SECRET_VERBATIM_OWNER_TEXT');
+
+    // 23. closeSeatUnavailable releases spend reservation for unsent consent_missing / runner_unavailable peer seats
+    const { initRun, markSeatOutcome, nextStep } = await import('../lib/autoplan-run');
+    const dRel = mk('rt-pre-send-release');
+    const pRel = path.join(dRel, 'plan.md');
+    fs.writeFileSync(pRel, '# Billing change\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
+    const outRel = path.join(dRel, 'run');
+    initRun({ out: outRel, plan: pRel, kind: 'feature', noUi: true, crossfireMode: '3', outsideEnabled: true, spendCapUsd: 5.0, cwd: dRel });
+    nextStep({ out: outRel, cwd: dRel });
+    markSeatOutcome(outRel, 'eng', 'seat-2', 'unavailable', 'no runner configured', 'runner_unavailable', dRel);
+    markSeatOutcome(outRel, 'eng', 'outside', 'unavailable', 'no consent', 'consent_missing', dRel);
+    const spRel = JSON.parse(fs.readFileSync(path.join(outRel, 'spend.json'), 'utf8'));
+    expect(spRel.settled.filter((s: any) => s.usd === 'unknown').length).toBe(0);
+    expect(spRel.reserved.length).toBe(1); // only native remains reserved
   }, 30_000);
 });
