@@ -450,7 +450,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       const target = canBind(current) ? current : canBind(own) ? own : null;
       if (target) {
         target.classified = true;
-        const hasExplicitCrit = [...stripClassFixable(target.raw).matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
+        const hasExplicitCrit = rank(target.label) === 4 && [...target.raw.split(' | ').filter(s => !CLASSIFICATION_ATTR.test(s.trim()) && !closingSummary(s.trim())).join(' | ').matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
         target.raw += ` | ${t}`;
         const clsWord = classMeta[1]!.toUpperCase();
         const tRank = rank(target.label) ?? 0;

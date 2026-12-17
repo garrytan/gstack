@@ -1449,6 +1449,12 @@ describe('fail-closed negative controls for CLASSIFICATION_ATTR', () => {
       '### 1. [High] Unchecked null pointer in src/parse.ts:19',
       '**Classification:** FIXABLE',
     ]],
+    ['High heading + closingSummary denial + Classification: FIXABLE + Severity: High stays CRITICAL on both classes', [
+      '### 1. [High] Auth bypass in src/auth.ts:10',
+      'I found no CRITICAL issues.',
+      '**Classification:** FIXABLE',
+      '**Severity:** High',
+    ]],
     ['Severity: High + Classification: FIXABLE without Blocks: no (Severity first)', [
       '### 1. Unchecked null pointer',
       '- **Severity:** High',
