@@ -617,7 +617,37 @@ describe('isolated /autoplan render --captain --json and full answer/approval ro
     expect(piiPlain.stdout).toContain(sampleEmail);
     const piiJson = runBun(OWNER_BRIEF, ['render', '--captain', '--out', piiDir, '--json', '--write'], { env });
     expect(piiJson.status, piiJson.stderr).toBe(0);
-    expect(JSON.parse(piiJson.stdout).cards).toHaveLength(1);
+    const piiCards = JSON.parse(piiJson.stdout).cards;
+    expect(piiCards).toHaveLength(1);
+    expect(validateWireCard(piiCards[0], { surface: 'captain', processEnv: {} }).ok).toBe(true);
+
+    // MEDIUM credentials (auth.bearer) and sensitive PII (pii.cc) are still blocked on plain render, --json --write, and card --wire
+    const bearerTok = ['Bearer', ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'].join('.')].join(' ');
+    const bearerHeader = ['Authorization', bearerTok].join(': ');
+    const bearerDir = makeAutoplanGateDir(path.join(base, 'bearer-med'), {
+      planText: FULL_PLAN.replace('Every large account export currently fails and forces manual CSV pulls.', `Exports call upstream with ${bearerHeader} directly.`),
+    });
+    const bearerPlain = runBun(OWNER_BRIEF, ['render', '--captain', '--out', bearerDir, '--write'], { env });
+    expect(bearerPlain.status).toBe(1);
+    expect(bearerPlain.stderr).toContain('APPROVAL_CARD_SECRET');
+    expect(bearerPlain.stdout + bearerPlain.stderr).not.toContain(bearerTok);
+    expect(fs.existsSync(path.join(bearerDir, 'captain-brief.md'))).toBe(false);
+    const bearerJson = runBun(OWNER_BRIEF, ['render', '--captain', '--out', bearerDir, '--json', '--write'], { env });
+    expect(bearerJson.status).toBe(1);
+    expect(JSON.parse(bearerJson.stdout).refused).toBe('APPROVAL_CARD_SECRET');
+    expect(bearerJson.stdout + bearerJson.stderr).not.toContain(bearerTok);
+
+    const testCardNum = ['4532', '0151', '1283', '0366'].join('-');
+    const ccDir = makeAutoplanGateDir(path.join(base, 'cc-med'), {
+      planText: FULL_PLAN.replace('Every large account export currently fails and forces manual CSV pulls.', `Billing test account uses card ${testCardNum} in export notes.`),
+    });
+    const ccJson = runBun(OWNER_BRIEF, ['render', '--captain', '--out', ccDir, '--json'], { env });
+    expect(ccJson.status).toBe(1);
+    expect(JSON.parse(ccJson.stdout).refused).toBe('APPROVAL_CARD_SECRET');
+    expect(ccJson.stdout + ccJson.stderr).not.toContain(testCardNum);
+    const ccWire = validateWireCard({ ...piiCards[0], context: `${piiCards[0].context} Card ${testCardNum}.` }, { surface: 'captain', processEnv: {} });
+    expect(ccWire.ok).toBe(false);
+    if (!ccWire.ok) expect(ccWire.code).toBe('APPROVAL_CARD_SECRET');
 
     // Secret inside brief.missing (unlettered dropped owner request) never leaks in JSON stdout or stderr on APPROVAL_CARD_SECRET
     const leakKey = ['sk', 'live', '77AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSs'].join('_');

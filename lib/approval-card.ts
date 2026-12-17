@@ -56,9 +56,11 @@ export interface ApprovalCardOutput {
   warnings: string[]; overflowed: boolean; overflow_content?: string; needs_write?: boolean;
 }
 export interface RunShorthandScope { runId?: string; choiceId?: string; findingIds?: string[]; itemTokens?: string[]; shas?: string[] }
-export interface ScanSecretOptions { highOnly?: boolean; pathFields?: ReadonlySet<string> }
-export interface FormatCardOptions { write?: boolean; overflowDir?: string; materializeHint?: string; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined>; secretHighOnly?: boolean }
-export interface ValidateWireOptions { surface?: ApprovalCardSurface; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined> }
+/** Benign prose/path MEDIUM pattern IDs allowed in Captain briefs/cards; credentials, pii.cc, pii.ssn, and all HIGH rules still block. */
+export const PROSE_PII_ALLOW_IDS: ReadonlySet<string> = new Set(['pii.email', 'pii.ip_public', 'pii.phone.e164']);
+export interface ScanSecretOptions { allowIds?: ReadonlySet<string>; pathFields?: ReadonlySet<string> }
+export interface FormatCardOptions { write?: boolean; overflowDir?: string; materializeHint?: string; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined>; secretAllowIds?: ReadonlySet<string> }
+export interface ValidateWireOptions { surface?: ApprovalCardSurface; runScope?: RunShorthandScope; processEnv?: Record<string, string | undefined>; secretAllowIds?: ReadonlySet<string> }
 export type CardResult = { ok: true; card: ApprovalCardOutput } | { ok: false; code: CardErrorCode; message: string; issues: string[] };
 export type WireValidationResult = { ok: true; warnings: string[] } | { ok: false; code: 'APPROVAL_CARD_INVALID' | 'APPROVAL_CARD_SECRET'; message: string; issues: string[]; warnings: string[] };
 export interface ProjectGateCardOptions {
@@ -180,7 +182,7 @@ export function scanCardSecrets(
     const res = scan(value, { processEnv });
     const isPath = opts.pathFields?.has(name) === true;
     const hits = res.findings.filter((f: Finding) => f.severity === 'HIGH'
-      || (!opts.highOnly && f.severity === 'MEDIUM' && !(isPath && (f.id === 'pii.phone.e164' || f.id === 'pii.cc'))));
+      || (f.severity === 'MEDIUM' && !opts.allowIds?.has(f.id) && !(isPath && (f.id === 'pii.phone.e164' || f.id === 'pii.cc'))));
     if (res.oversize) issues.push(`field ${name}: oversize input`);
     else if (hits.length) issues.push(`field ${name}: ${[...new Set(hits.map(f => f.id))].join(', ')}`);
   }
@@ -411,7 +413,7 @@ function applyOverflow(input: ApprovalCardInput, inlineFloor: string, opts: Form
 
 /** Validate, secret-scan (pre- and post-transform), format, and apply >4,000-char overflow offloading. */
 export function formatApprovalCard(raw: unknown, opts: FormatCardOptions = {}): CardResult {
-  const secOpts: ScanSecretOptions = { highOnly: opts.secretHighOnly };
+  const secOpts: ScanSecretOptions = { allowIds: opts.secretAllowIds };
   const preSec = scanCardSecrets(collectRawInputSecretFields(raw), opts.processEnv, secOpts);
   if (!preSec.ok) return preSec;
 
@@ -492,7 +494,7 @@ export function validateWireCard(raw: unknown, opts: ValidateWireOptions = {}): 
   if (Array.isArray(p.options)) p.options.forEach((opt, i) => {
     if (opt && typeof opt === 'object' && !Array.isArray(opt)) secretFields.push([`options[${i}].label`, opt.label], [`options[${i}].does`, opt.does], [`options[${i}].token`, opt.token]);
   });
-  const secretRes = scanCardSecrets(secretFields, opts.processEnv, { pathFields });
+  const secretRes = scanCardSecrets(secretFields, opts.processEnv, { pathFields, allowIds: opts.secretAllowIds ?? PROSE_PII_ALLOW_IDS });
   if (!secretRes.ok) return { ...secretRes, warnings };
 
   const surface = opts.surface ?? p.surface;
@@ -730,6 +732,6 @@ export function projectGateToSingleCard(opts: ProjectGateCardOptions): CardResul
   }
   return formatApprovalCard(input, {
     write: opts.write, overflowDir: opts.overflowDir, materializeHint: opts.materializeHint,
-    processEnv: opts.processEnv, runScope: { runId: gate.run, choiceId }, secretHighOnly: true,
+    processEnv: opts.processEnv, runScope: { runId: gate.run, choiceId }, secretAllowIds: PROSE_PII_ALLOW_IDS,
   });
 }
