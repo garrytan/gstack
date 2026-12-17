@@ -183,8 +183,8 @@ locked.
 
 ## Separate-context runs (dispatch mode)
 
-When the host has a sub-agent mechanism (the Agent tool on Claude Code; the
-sub-agent tool on OpenCode; your host's equivalent), each task's two hats run
+When the host can spawn fresh sub-agent sessions — each host's own mechanism,
+whatever it is called — each task's two hats run
 in **fresh contexts** instead of one pruned session, and the orchestrator
 (this session) never writes code or tests itself. The two-hat separation
 stops being gate-enforced and becomes structural: the SPEC child's context
