@@ -754,8 +754,9 @@ export function readUnconsumedStarts(
   try { files = fs.readdirSync(startsDir).sort(); } catch { return []; }
   const out: UnconsumedReviewStart[] = [];
   for (const name of files) {
-    if (!name.endsWith('.json')) continue;
-    const token = name.slice(0, -5);
+    const suffix = name.endsWith('.aborting.json') ? '.aborting.json' : name.endsWith('.json') ? '.json' : '';
+    if (!suffix) continue;
+    const token = name.slice(0, -suffix.length);
     if (!START_UUID.test(token) || boundTokens.has(token)) continue;
     const full = path.join(startsDir, name);
     try {

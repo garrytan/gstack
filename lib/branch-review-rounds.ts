@@ -180,32 +180,45 @@ function reviewWtree(cwd: string, env: Env, headTree: string): string {
   const clean = spawnSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd, encoding: 'utf8', timeout: 10_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   if (clean.status === 0 && !(clean.stdout ?? '').trim()) return headTree;
   let tmpObjDir: string;
+  let usedWin32Fallback = false;
   const primaryTmp = env.TMPDIR || os.tmpdir();
   try {
     tmpObjDir = fs.mkdtempSync(path.join(primaryTmp, 'gstack-wtree-objects-'));
   } catch {
     if (process.platform !== 'win32' || primaryTmp === os.tmpdir()) return 'dirty';
-    try { tmpObjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-wtree-objects-')); }
-    catch { return 'dirty'; }
+    try {
+      tmpObjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-wtree-objects-'));
+      usedWin32Fallback = true;
+    } catch { return 'dirty'; }
   }
   try {
-    if (process.platform !== 'win32') fs.chmodSync(tmpObjDir, 0o700);
-    const wtreeEnv: Env = { ...env, GIT_OPTIONAL_LOCKS: '0', GSTACK_WTREE_OBJECT_DIR: tmpObjDir };
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(tmpObjDir, 0o700); } catch { return 'dirty'; }
+    }
+    const wtreeEnv: Env = {
+      ...env,
+      GIT_OPTIONAL_LOCKS: '0',
+      GSTACK_WTREE_OBJECT_DIR: tmpObjDir,
+      ...(usedWin32Fallback ? { TMPDIR: os.tmpdir() } : {}),
+    };
     const r = runScriptSync(path.join(BIN_DIR, 'gstack-wtree'), ['--review'], { cwd, encoding: 'utf8', timeout: 30_000, env: wtreeEnv });
     const out = (r.stdout ?? '').trim().toLowerCase();
     return r.status === 0 && SHA40.test(out) ? out : 'dirty';
   } finally {
     if (process.platform === 'win32') {
       const unlock = (dir: string): void => {
-        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e: unknown) { console.error(`reviewWtree: cleanup readdir warning: ${(e as Error)?.message ?? String(e)}`); return; }
+        for (const ent of entries) {
           const full = path.join(dir, ent.name);
           if (ent.isDirectory()) unlock(full);
-          else fs.chmodSync(full, 0o666);
+          else { try { fs.chmodSync(full, 0o666); } catch (e: unknown) { console.error(`reviewWtree: cleanup chmod warning: ${(e as Error)?.message ?? String(e)}`); } }
         }
       };
       unlock(tmpObjDir);
     }
-    fs.rmSync(tmpObjDir, { recursive: true, force: true, maxRetries: 3 });
+    try { fs.rmSync(tmpObjDir, { recursive: true, force: true, maxRetries: 3 }); }
+    catch (e: unknown) { console.error(`reviewWtree: cleanup rm warning: ${(e as Error)?.message ?? String(e)}`); }
   }
 }
 
@@ -2386,9 +2399,22 @@ export function abortZeroReaderReviewStart(
       try { startsDirSt = fs.lstatSync(startsDir); } catch { return fail(`start token ${token} not found`); }
       if (startsDirSt.isSymbolicLink() || !startsDirSt.isDirectory()) return fail(`unsafe .review-starts directory ${startsDir}`);
       const startFile = path.join(startsDir, `${token}.json`);
+      const claimFile = path.join(startsDir, `${token}.aborting.json`);
       if (canonicalPath(path.dirname(startFile)) !== canonicalPath(startsDir)) return fail('start token path escaped .review-starts');
-      const startRead = readRegularFileSafe(startFile);
-      if (!startRead.ok) return fail(startRead.missing ? `start token ${token} not found` : startRead.reason);
+      let alreadyClaimed = false;
+      let startRead = readRegularFileSafe(startFile);
+      if (!startRead.ok) {
+        if (!startRead.missing) return fail(startRead.reason);
+        startRead = readRegularFileSafe(claimFile);
+        if (!startRead.ok) return fail(startRead.missing ? `start token ${token} not found` : startRead.reason);
+        alreadyClaimed = true;
+      } else {
+        let claimExists = false;
+        try { fs.lstatSync(claimFile); claimExists = true; } catch (e: unknown) {
+          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') return fail(`cannot inspect claim file ${claimFile}: ${(e as Error)?.message ?? String(e)}`);
+        }
+        if (claimExists) return fail(`unexpected claim file already exists at ${claimFile}`);
+      }
       let start: unknown;
       try { start = JSON.parse(startRead.text); } catch { return fail(`start token ${token} is corrupt or unreadable`); }
       if (!isPlainRecord(start)) return fail(`start token ${token} is corrupt or unreadable`);
@@ -2440,6 +2466,21 @@ export function abortZeroReaderReviewStart(
         }
       }
 
+      if (!alreadyClaimed) {
+        try { fs.renameSync(startFile, claimFile); } catch (e: unknown) {
+          if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return fail(`start token ${token} was already consumed concurrently`);
+          throw e;
+        }
+      }
+      if (opts.beforeUnlink) {
+        try { opts.beforeUnlink(token); } catch (e: unknown) {
+          if (!alreadyClaimed) {
+            try { fs.renameSync(claimFile, startFile); }
+            catch (re: unknown) { console.error(`abort-start: failed to restore start file after pre-unlink error: ${(re as Error)?.message ?? String(re)}`); }
+          }
+          throw e;
+        }
+      }
       if (!alreadyAborted) {
         const auditRow = {
           event: 'abort-start', skill: 'review-start-abort', aborted_skill: skill, timestamp: new Date().toISOString(),
@@ -2449,14 +2490,11 @@ export function abortZeroReaderReviewStart(
         fs.mkdirSync(path.dirname(auditReviewLog), { recursive: true, mode: 0o700 });
         fs.appendFileSync(auditReviewLog, (auditNeedsLeadingNewline ? '\n' : '') + JSON.stringify(auditRow) + '\n', { mode: 0o600 });
       }
-      if (opts.beforeUnlink) opts.beforeUnlink(token);
-      try { fs.unlinkSync(startFile); } catch (e: unknown) {
-        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return fail(`start token ${token} was already consumed concurrently`);
-        throw e;
-      }
+      fs.unlinkSync(claimFile);
+      const resumed = alreadyAborted || alreadyClaimed;
       return {
-        ok: true, token, skill, head: rev.head, tree: rev.tree, auditPath: auditReviewLog, resumed: alreadyAborted,
-        line: `REVIEW_START_ABORTED: token=${token} skill=${skill} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0 resumed=${alreadyAborted} audit=${auditReviewLog}`,
+        ok: true, token, skill, head: rev.head, tree: rev.tree, auditPath: auditReviewLog, resumed,
+        line: `REVIEW_START_ABORTED: token=${token} skill=${skill} head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} readers=0 resumed=${resumed} audit=${auditReviewLog}`,
       };
     });
     return 'code' in held ? fail(`${held.code}: ${held.message}`) : held;

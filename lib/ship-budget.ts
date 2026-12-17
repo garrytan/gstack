@@ -662,7 +662,8 @@ export function abortReviewStart(marker: string, token: string, env: NodeJS.Proc
     r.state === 'consumed'
     && ((r.token?.trim().toLowerCase() === norm) || Boolean(r.starts?.some(s => s.token.trim().toLowerCase() === norm)));
   if (!active.reservations.some(hasToken)) return undefined;
-  return mutateLedger(active.file, env, l => {
+  return withFileLock(active.file, () => {
+    const l = readLedger(active.file);
     const r = l.reservations.find(hasToken);
     if (!r) return undefined;
     const starts = (r.starts ?? (r.token ? [{ token: r.token, at: r.started_at ?? '' }] : []))
@@ -677,6 +678,13 @@ export function abortReviewStart(marker: string, token: string, env: NodeJS.Proc
       r.token = starts[0]!.token;
       r.started_at = starts[0]!.at;
     }
+    writePrivate(l.file, JSON.stringify(l, null, 2) + '\n');
+    if (l.record && !l.superseded_by) {
+      try { writeRecordBlock(l.record, l); }
+      catch (e: unknown) { console.error(`ship-budget: record update warning after abort revert: ${(e as Error)?.message ?? String(e)}`); }
+    }
+    try { mirrorRun(l, env); }
+    catch (e: unknown) { console.error(`ship-budget: checkpoint mirror warning after abort revert: ${(e as Error)?.message ?? String(e)}`); }
     return r.id;
   });
 }
