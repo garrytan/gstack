@@ -25,9 +25,9 @@ import {
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_SCHEMA_VERSION,
   CONVERGENCE_TOGGLE_ENV,
-  DEFAULT_MAX_CUMULATIVE_COST_USD,
-  DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   evaluateConvergence,
+  resolveExplicitCostCap,
+  resolveExplicitElapsedCap,
   hasForbiddenHindsightKey,
   isRollbackEnvActive,
   isFiniteNonNegative,
@@ -319,10 +319,12 @@ function bindShadowDecisionInput(
   const boundTree = rawSpecifiesTree
     ? (opts.boundTreeSha ? opts.boundTreeSha.trim().toLowerCase() : (boundHead === liveHead ? summary.revision.tree.trim().toLowerCase() : null))
     : null;
+  const costCap = resolveExplicitCostCap(env, rawCfg.max_cumulative_cost_usd ?? null);
+  const elapsedCap = resolveExplicitElapsedCap(env, rawCfg.max_cumulative_elapsed_hours ?? null);
   const costParseErrors: string[] = [];
   const costs = clampLiveCosts(raw, env, costParseErrors);
   const costEnvClamped = costParseErrors.length > 0;
-  const effectiveReviewUsd = costEnvClamped ? Math.max(costs.reviewUsd, DEFAULT_MAX_CUMULATIVE_COST_USD) : costs.reviewUsd;
+  const effectiveReviewUsd = costEnvClamped && costCap.ok && costCap.maxCostUsd !== null ? Math.max(costs.reviewUsd, costCap.maxCostUsd) : costs.reviewUsd;
   const boundCaptainAuth = raw.captain_authorization
     ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
     : null;
@@ -346,8 +348,8 @@ function bindShadowDecisionInput(
         ...rawCfg,
         pilot_enabled: true,
         max_rounds: null,
-        max_cumulative_cost_usd: Math.min(rawCfg.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD, DEFAULT_MAX_CUMULATIVE_COST_USD),
-        max_cumulative_elapsed_hours: Math.min(rawCfg.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS),
+        max_cumulative_cost_usd: costCap.ok ? costCap.maxCostUsd : 0,
+        max_cumulative_elapsed_hours: elapsedCap.ok ? elapsedCap.maxHours : 0,
         rollback_state: {
           active: rollbackActive,
           triggered_at_utc: rawCfg.rollback_state?.triggered_at_utc ?? (envRollback ? new Date(opts.nowMs).toISOString() : null),

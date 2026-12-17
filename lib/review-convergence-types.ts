@@ -14,10 +14,11 @@ export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as 
 export * from "./review-stop-policy";
 
 export const FUTURE_CLOCK_SKEW_MS = 5_000;
-export const DEFAULT_MAX_ROUNDS = 4 as const;
-export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;
-export const DEFAULT_MAX_COST_RATIO_WITHOUT_COMPLETION_GAIN = 1.25;
-export const DEFAULT_MAX_LATENCY_RATIO_WITHOUT_COMPLETION_GAIN = 1.2;
+export const DEFAULT_MAX_ROUNDS: number | null = null;
+export const DEFAULT_MAX_CUMULATIVE_COST_USD: number | null = null;
+/** Non-stopping advisory audit threshold on cumulative list USD (never a spend stop or ceiling). */
+export const DEFAULT_ASYNC_AUDIT_THRESHOLD_LIST_USD = 1000;
+export const OBJECTIVE_MAX_COST_ENV = "GSTACK_OBJECTIVE_MAX_COST_USD" as const;
 
 export type TrajectoryClass = "converging" | "churning" | "architecturally_blocked";
 export type StopDisposition = "implementation_rejected" | "temporarily_blocked" | "objective_invalidated";
@@ -28,13 +29,25 @@ export type FindingStatus = "open" | "verified_closed" | "reopened" | "new_regre
 export type ReproducerType = "failing_regression_test" | "deterministic_command" | "trace_or_diff_proof" | "none";
 
 export type DecisionAction =
-  | "allow_normal_r2" | "allow_autonomous_r3" | "allow_converging_continue" | "allow_captain_r4"
+  | "allow_normal_r2" | "allow_autonomous_r3" | "allow_converging_continue"
   | "converged_zero_blockers" | "advisory_only_no_extra_pass"
   | "stop_hard_two_round_cap" | "stop_rollback_active" | "stop_retroactive_unlock_forbidden"
   | "stop_anti_hindsight_violation" | "stop_lineage_violation" | "stop_stale_revision"
   | "stop_evidence_incomplete" | "stop_objective_cost_ceiling" | "stop_objective_elapsed_ceiling"
-  | "stop_critical_defect" | "stop_severe_regression" | "stop_risk_escalation"
-  | "stop_captain_rescope" | "hard_stop_after_r4";
+  | "stop_critical_defect" | "stop_captain_rescope";
+
+export interface AsyncAuditSignal {
+  triggered: boolean;
+  non_stopping: true;
+  kind: "list_usd_async_audit";
+  threshold_list_usd: number;
+  observed_list_usd: number;
+  objective_id: string;
+  round_number: number;
+  already_emitted?: boolean;
+}
+
+export type AsyncAuditHook = (signal: AsyncAuditSignal) => void | Promise<void>;
 
 export interface Evidence {
   revision_sha: string;
@@ -144,8 +157,9 @@ export interface PilotPolicyConfig {
   review_cap_mode?: "convergence" | "fixed2";
   pilot_activated_at_utc?: string | null;
   max_rounds?: number | null;
-  max_cumulative_cost_usd: number;
-  max_cumulative_elapsed_hours: number;
+  max_cumulative_cost_usd?: number | null;
+  max_cumulative_elapsed_hours?: number | null;
+  async_audit_threshold_list_usd?: number | null;
   rollback_state: RollbackState;
 }
 
@@ -210,6 +224,8 @@ export interface ConvergenceDecision {
   allow_continue: boolean;
   can_ship: boolean;
   stop_reasons: string[];
+  advisory_signals: string[];
+  async_audit_signal: AsyncAuditSignal | null;
   requires_captain_rationale: boolean;
   rollback_triggered: boolean;
   next_allowed_round: number | null;
@@ -518,8 +534,9 @@ export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInpu
   const cfg = raw.pilot_config;
   if (!isPlainObj(cfg) || typeof cfg.pilot_enabled !== "boolean") return false;
   if (cfg.max_rounds !== undefined && cfg.max_rounds !== null && (typeof cfg.max_rounds !== "number" || !Number.isInteger(cfg.max_rounds) || cfg.max_rounds < 1)) return false;
-  if (cfg.max_cumulative_cost_usd !== undefined && !isFinitePositive(cfg.max_cumulative_cost_usd)) return false;
-  if (cfg.max_cumulative_elapsed_hours !== undefined && !isFinitePositive(cfg.max_cumulative_elapsed_hours)) return false;
+  if (cfg.max_cumulative_cost_usd !== undefined && cfg.max_cumulative_cost_usd !== null && !isFinitePositive(cfg.max_cumulative_cost_usd)) return false;
+  if (cfg.max_cumulative_elapsed_hours !== undefined && cfg.max_cumulative_elapsed_hours !== null && !isFinitePositive(cfg.max_cumulative_elapsed_hours)) return false;
+  if (cfg.async_audit_threshold_list_usd !== undefined && cfg.async_audit_threshold_list_usd !== null && !isFinitePositive(cfg.async_audit_threshold_list_usd)) return false;
   if (cfg.rollback_state !== undefined && cfg.rollback_state !== null) {
     if (!isPlainObj(cfg.rollback_state) || typeof cfg.rollback_state.active !== "boolean") return false;
     if (cfg.rollback_state.triggered_reasons !== undefined && !isStrArray(cfg.rollback_state.triggered_reasons)) return false;
@@ -531,6 +548,63 @@ export function isStructurallyValidInput(raw: unknown): raw is DecisionPointInpu
     if (typeof auth.within_existing_authority !== "boolean" || typeof auth.authorized_at_utc !== "string" || typeof auth.target_head_sha !== "string") return false;
   }
   return true;
+}
+
+export function resolveExplicitCostCap(
+  env: Record<string, string | undefined>,
+  persistedMaxCost: number | null,
+): { ok: true; maxCostUsd: number | null } | { ok: false; reason: string } {
+  const raw = env[OBJECTIVE_MAX_COST_ENV];
+  const envVal = typeof raw === "string" && raw.trim() !== "" ? Number(raw.trim()) : null;
+  if (envVal !== null && !isFinitePositive(envVal)) return { ok: false, reason: "invalid_max_cost_env" };
+  if (persistedMaxCost !== null && !isFinitePositive(persistedMaxCost)) return { ok: false, reason: "invalid_persisted_policy" };
+  const cap = envVal !== null && persistedMaxCost !== null ? Math.min(envVal, persistedMaxCost) : (envVal ?? persistedMaxCost);
+  return { ok: true, maxCostUsd: cap };
+}
+
+export function resolveExplicitElapsedCap(
+  env: Record<string, string | undefined>,
+  persistedMaxHours: number | null,
+): { ok: true; maxHours: number | null; enforceRawWallClock: boolean } | { ok: false; reason: string } {
+  const raw = env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS;
+  const envVal = typeof raw === "string" && raw.trim() !== "" ? Number(raw.trim()) : null;
+  if (envVal !== null && !isFinitePositive(envVal)) return { ok: false, reason: "invalid_elapsed_hours_env" };
+  if (persistedMaxHours !== null && !isFinitePositive(persistedMaxHours)) return { ok: false, reason: "invalid_persisted_policy" };
+  const maxHours = envVal !== null && persistedMaxHours !== null ? Math.min(envVal, persistedMaxHours) : (envVal ?? persistedMaxHours);
+  return { ok: true, maxHours, enforceRawWallClock: envVal !== null || persistedMaxHours !== null || env.GSTACK_OBJECTIVE_ENFORCE_WALL_CLOCK === "1" };
+}
+
+export function evaluateAsyncAuditSignal(args: {
+  objectiveId: string;
+  roundNumber: number;
+  listUsd: number | null;
+  thresholdListUsd?: number | null;
+  auditLatch?: Set<string>;
+  onAsyncAudit?: AsyncAuditHook;
+}): AsyncAuditSignal | null {
+  const threshold = args.thresholdListUsd === undefined ? DEFAULT_ASYNC_AUDIT_THRESHOLD_LIST_USD : args.thresholdListUsd;
+  if (threshold === null || !isFinitePositive(threshold) || args.listUsd === null || !isFiniteNonNegative(args.listUsd) || args.listUsd < threshold) {
+    return null;
+  }
+  const alreadyEmitted = Boolean(args.auditLatch?.has(args.objectiveId));
+  const signal: AsyncAuditSignal = {
+    triggered: !alreadyEmitted,
+    non_stopping: true,
+    kind: "list_usd_async_audit",
+    threshold_list_usd: threshold,
+    observed_list_usd: round6(args.listUsd),
+    objective_id: args.objectiveId,
+    round_number: args.roundNumber,
+    ...(alreadyEmitted ? { already_emitted: true } : {}),
+  };
+  if (!alreadyEmitted) {
+    args.auditLatch?.add(args.objectiveId);
+    if (args.onAsyncAudit) {
+      const hook = args.onAsyncAudit;
+      queueMicrotask(() => { try { Promise.resolve(hook(signal)).catch(() => {}); } catch { /* Non-stopping advisory hook never throws. */ } });
+    }
+  }
+  return signal;
 }
 
 export function parseEnvUsdStrict(env: Record<string, string | undefined>, key: string, parseErrors: string[]): number | null {

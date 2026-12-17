@@ -3,10 +3,11 @@
  * the deterministic convergence evaluator.
  *
  * Default mode is `convergence` (autonomously admits productive continuation rounds
- * without any numeric round-count cap or round-count approval while authoritative immutable
- * logs prove strict root-cause convergence, falling severity, zero regressions/reopenings/drift,
- * and remaining cumulative cost/elapsed budget). Reversible opt-out restores the hard 2-round cap
- * via GSTACK_REVIEW_CAP_MODE=fixed2, GSTACK_REVIEW_CONVERGENCE_PILOT=0,
+ * without default round-count, cost, or elapsed ceilings while authoritative immutable
+ * logs prove net root-cause closures, zero unresolved criticals, and zero scope drift;
+ * explicit caller-supplied spending/elapsed caps remain honored, and crossing $1,000
+ * list USD emits a non-stopping async audit advisory). Reversible opt-out restores the
+ * hard 2-round cap via GSTACK_REVIEW_CAP_MODE=fixed2, GSTACK_REVIEW_CONVERGENCE_PILOT=0,
  * GSTACK_REVIEW_CONVERGENCE_ROLLBACK=1, or `gstack-config set review_cap_mode fixed2`.
  */
 import * as fs from "node:fs";
@@ -20,13 +21,16 @@ import {
   CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_TOGGLE_ENV,
-  DEFAULT_MAX_CUMULATIVE_COST_USD,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
   earliestRecordStartMs,
+  evaluateAsyncAuditSignal,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
-  resolveElapsedCapPolicy,
+  resolveExplicitCostCap,
+  resolveExplicitElapsedCap,
+  type AsyncAuditHook,
+  type AsyncAuditSignal,
   type ConvergenceDecision,
   type DecisionPointInput,
   type ResolvedCapMode,
@@ -70,6 +74,8 @@ export interface StatelessContinuationDecision {
   step: "full" | "stop";
   reason: string;
   policy: ConvergencePolicyAuthority;
+  advisorySignals?: string[];
+  asyncAuditSignal?: AsyncAuditSignal | null;
 }
 
 let cachedGstackVersion: string | null = null;
@@ -116,6 +122,8 @@ export interface LiveConvergenceGateResult {
   approvalId?: string;
   decision?: ConvergenceDecision;
   stopReasons: string[];
+  advisorySignals?: string[];
+  asyncAuditSignal?: AsyncAuditSignal | null;
   reason: string;
   lines: string[];
 }
@@ -220,7 +228,7 @@ export function isActiveConvergenceRoundRecord(rec: { convergence_mode?: boolean
 
 export function evaluateStatelessContinuationPolicy(
   env: Env,
-  args: { nextPass: number; blockingOpen?: boolean },
+  args: { nextPass: number; blockingOpen?: boolean; objectiveId?: string; onAsyncAudit?: AsyncAuditHook; auditLatch?: Set<string> },
 ): StatelessContinuationDecision {
   const policy = resolveConvergencePolicy(env);
   if (!policy.allowsEvidenceGatedContinuation) {
@@ -229,26 +237,41 @@ export function evaluateStatelessContinuationPolicy(
       : `review_cap_mode=fixed2 (${policy.capMode.source}); enforcing hard 2-round review cap`;
     return { allowed: false, step: "stop", reason: why, policy };
   }
-  let envCost = 0;
+  const costCap = resolveExplicitCostCap(env, null);
+  if (!costCap.ok) {
+    return { allowed: false, step: "stop", reason: `invalid GSTACK_OBJECTIVE_MAX_COST_USD; halting convergence continuation (${costCap.reason})`, policy };
+  }
+  let envCost: number | null = null;
+  let listUsd: number | null = null;
   for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
     const raw = env[k];
     if (raw === undefined || raw.trim() === "") continue;
     const n = Number(raw.trim());
     if (!Number.isFinite(n) || n < 0) return { allowed: false, step: "stop", reason: `invalid ${k}; halting convergence continuation`, policy };
-    if (n > envCost) envCost = n;
+    envCost = envCost === null ? n : Math.max(envCost, n);
+    if (k !== "GSTACK_OBJECTIVE_CHARGED_COST_USD") listUsd = listUsd === null ? n : Math.max(listUsd, n);
   }
-  if (envCost >= DEFAULT_MAX_CUMULATIVE_COST_USD) {
-    return { allowed: false, step: "stop", reason: `cumulative objective cost ($${envCost.toFixed(2)}) reached ceiling ($${DEFAULT_MAX_CUMULATIVE_COST_USD.toFixed(2)})`, policy };
+  if (costCap.maxCostUsd !== null && envCost !== null && envCost >= costCap.maxCostUsd) {
+    return { allowed: false, step: "stop", reason: `cumulative objective cost ($${envCost.toFixed(2)}) reached ceiling ($${costCap.maxCostUsd.toFixed(2)})`, policy };
   }
-  const elapsedPolicy = resolveElapsedCapPolicy(env, null);
+  const elapsedPolicy = resolveExplicitElapsedCap(env, null);
   if (!elapsedPolicy.ok) {
     return { allowed: false, step: "stop", reason: `invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting convergence continuation (${elapsedPolicy.reason})`, policy };
   }
+  const asyncAuditSignal = evaluateAsyncAuditSignal({
+    objectiveId: args.objectiveId ?? "stateless",
+    roundNumber: args.nextPass,
+    listUsd,
+    auditLatch: args.auditLatch,
+    onAsyncAudit: args.onAsyncAudit,
+  });
   return {
     allowed: true,
     step: "full",
     reason: `convergence mode active (round ${args.nextPass}): evidence-gated continuation permitted pending immutable review-log verification at dispatch`,
     policy,
+    advisorySignals: asyncAuditSignal ? ["async_audit_list_usd_threshold_crossed"] : [],
+    asyncAuditSignal,
   };
 }
 
@@ -285,6 +308,8 @@ export function evaluateLiveConvergenceGate(
     postConvergenceNewHead?: boolean;
     requireNewCommitForOpenBlockers?: boolean;
     nowMs?: number;
+    onAsyncAudit?: AsyncAuditHook;
+    auditLatch?: Set<string>;
   },
 ): LiveConvergenceGateResult {
   const capMode = resolveReviewCapMode(env);
@@ -302,63 +327,31 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
+  const failClosed = (stopReason: string, reason: string): LiveConvergenceGateResult => ({
+    allowed: false, optedOut: false, capMode, stopReasons: [stopReason], reason, lines: [],
+  });
   const { summary, ledger } = args;
   const persisted = isPersistedRollbackActive(env, summary.slug, summary.branch, args.nowMs);
   if (persisted.active) {
-    return {
-      allowed: false,
-      optedOut: false,
-      capMode,
-      stopReasons: [persisted.reason ?? "persisted_rollback_active"],
-      reason: `convergence fail-closed: ${persisted.reason ?? "persisted_rollback_active"}`,
-      lines: [],
-    };
+    const r = persisted.reason ?? "persisted_rollback_active";
+    return failClosed(r, `convergence fail-closed: ${r}`);
   }
-
   if (args.hostedError) {
-    return {
-      allowed: false,
-      optedOut: false,
-      capMode,
-      stopReasons: ["hosted_pr_history_unavailable"],
-      reason: `convergence fail-closed: hosted PR history unavailable (${args.hostedError})`,
-      lines: [],
-    };
+    return failClosed("hosted_pr_history_unavailable", `convergence fail-closed: hosted PR history unavailable (${args.hostedError})`);
   }
-
-  const priorStopLocked = hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env);
-  if (priorStopLocked) {
-    return {
-      allowed: false,
-      optedOut: false,
-      capMode,
-      stopReasons: ["stop_retroactive_unlock_forbidden"],
-      reason: "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)",
-      lines: [],
-    };
+  if (hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env)) {
+    return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
   }
-
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
-    summary,
-    ledger,
-    base: args.base,
-    persistedState: persisted.state,
-    priorStopLocked: false,
-    prNumber: args.prNumber,
-    nowMs: args.nowMs,
+    summary, ledger, base: args.base, persistedState: persisted.state, priorStopLocked: false, prNumber: args.prNumber, nowMs: args.nowMs,
   });
   if (!derived.ok || !derived.input) {
-    return {
-      allowed: false,
-      optedOut: false,
-      capMode,
-      stopReasons: [derived.reason ?? "evidence_incomplete"],
-      reason: `convergence fail-closed: ${derived.reason ?? "evidence_incomplete"}`,
-      lines: [],
-    };
+    const r = derived.reason ?? "evidence_incomplete";
+    return failClosed(r, `convergence fail-closed: ${r}`);
   }
 
-  const decision = evaluateConvergence(derived.input);
+  const decision = evaluateConvergence(derived.input, { onAsyncAudit: args.onAsyncAudit, auditLatch: args.auditLatch });
+  const auditLines = formatAuditAdvisoryLines(decision);
   if (isConvergenceContinuationDecision(decision)) {
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
       && decision.dedup_summary.previous_deduped_open_count === 0
@@ -374,8 +367,10 @@ export function evaluateLiveConvergenceGate(
         capMode,
         decision,
         stopReasons: ["unfixed_blockers_on_reviewed_head"],
+        advisorySignals: decision.advisory_signals,
+        asyncAuditSignal: decision.async_audit_signal,
         reason: "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
-        lines: [],
+        lines: auditLines,
       };
     }
     const roundNum = decision.next_allowed_round!;
@@ -386,9 +381,12 @@ export function evaluateLiveConvergenceGate(
       convergenceRound: roundNum,
       decision,
       stopReasons: [],
+      advisorySignals: decision.advisory_signals,
+      asyncAuditSignal: decision.async_audit_signal,
       reason: `convergence continuation admitted: round=${roundNum} decision=${decision.decision}`,
       lines: [
         `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}`,
+        ...auditLines,
       ],
     };
   }
@@ -413,9 +411,18 @@ export function evaluateLiveConvergenceGate(
     capMode,
     decision,
     stopReasons: decision.stop_reasons,
+    advisorySignals: decision.advisory_signals,
+    asyncAuditSignal: decision.async_audit_signal,
     reason: `convergence stopped (${decision.decision}: ${stopCodes})`,
-    lines: [],
+    lines: auditLines,
   };
+}
+
+function formatAuditAdvisoryLines(decision: ConvergenceDecision): string[] {
+  const sig = decision.async_audit_signal;
+  return sig?.triggered
+    ? [`CONVERGENCE_AUDIT_ADVISORY: objective=${sig.objective_id} round=${sig.round_number} list_usd=${sig.observed_list_usd.toFixed(2)} threshold=${sig.threshold_list_usd.toFixed(2)} non_stopping=true`]
+    : [];
 }
 
 function evaluatePostConvergenceNewHeadAdmission(
@@ -433,14 +440,17 @@ function evaluatePostConvergenceNewHeadAdmission(
   ) {
     return null;
   }
+  const auditLines = formatAuditAdvisoryLines(decision);
   const failStop = (stopReasons: string[], reason: string): LiveConvergenceGateResult => ({
     allowed: false,
     optedOut: false,
     capMode,
     decision,
     stopReasons,
+    advisorySignals: decision.advisory_signals,
+    asyncAuditSignal: decision.async_audit_signal,
     reason,
-    lines: [],
+    lines: auditLines,
   });
   const nextRound = Math.max(summary.rounds + 1, LEGACY_FIXED_ROUND_CAP + 1);
   const ceilingErr = checkActiveConvergenceCeilings(env, summary, persistedState, nextRound, nowMs);
@@ -459,14 +469,8 @@ function evaluatePostConvergenceNewHeadAdmission(
   if (!decision.gate_results.zero_unresolved_critical) {
     return failStop(["unresolved_critical_defect"], "convergence stopped (stop_critical_defect: unresolved_critical_defect)");
   }
-  if (!decision.gate_results.zero_serious_regressions) {
-    return failStop(["serious_regression_detected"], "convergence stopped (stop_severe_regression: serious_regression_detected)");
-  }
   if (!decision.gate_results.zero_scope_drift || latestRound?.scope_drift_detected === true) {
     return failStop(["material_scope_drift"], "convergence stopped (stop_scope_drift: material_scope_drift)");
-  }
-  if (latestRound?.risk_escalation_detected === true) {
-    return failStop(["risk_escalation_detected"], "convergence stopped (stop_risk_escalation: risk_escalation_detected)");
   }
   return {
     allowed: true,
@@ -475,9 +479,12 @@ function evaluatePostConvergenceNewHeadAdmission(
     convergenceRound: nextRound,
     decision,
     stopReasons: [],
+    advisorySignals: decision.advisory_signals,
+    asyncAuditSignal: decision.async_audit_signal,
     reason: `post-convergence new-HEAD fix pass admitted (round=${nextRound}; prior pass clean blocking=0)`,
     lines: [
       `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${nextRound} decision=post_convergence_new_head head=${summary.revision.head.slice(0, 12)}`,
+      ...auditLines,
     ],
   };
 }
@@ -498,12 +505,11 @@ function checkActiveConvergenceCeilings(
     if (d.capMode === "fixed2") return "persisted pilot_config.review_cap_mode=fixed2; halting active convergence round";
     if (!d.pilotEnabled) return "persisted pilot_config.pilot_enabled=false; halting active convergence round";
     if (d.priorStopLocked) return "persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
-    if (d.maxRounds !== null && effectiveRound > d.maxRounds) return `active convergence round ${effectiveRound} exceeds persisted max_rounds=${d.maxRounds}; halting active convergence round`;
   }
-  const maxCost = d?.maxCost !== null && d?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, d.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD;
-  const elapsedPolicy = resolveElapsedCapPolicy(env, d?.maxHours ?? null);
+  const costPolicy = resolveExplicitCostCap(env, d?.maxCost ?? null);
+  if (!costPolicy.ok) return "invalid GSTACK_OBJECTIVE_MAX_COST_USD; halting active convergence round";
+  const elapsedPolicy = resolveExplicitElapsedCap(env, d?.maxHours ?? null);
   if (!elapsedPolicy.ok) return "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
-  const maxHours = elapsedPolicy.maxHours;
   let envCost = 0;
   for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
     const raw = env[k];
@@ -512,19 +518,23 @@ function checkActiveConvergenceCeilings(
     if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
     if (n > envCost) envCost = n;
   }
-  const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
-  const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
-  const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
-  if (totalCost >= maxCost) {
-    return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
+  if (costPolicy.maxCostUsd !== null) {
+    const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
+    const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
+    const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
+    if (totalCost >= costPolicy.maxCostUsd) {
+      return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${costPolicy.maxCostUsd.toFixed(2)}); halting active convergence round`;
+    }
   }
-  const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
-  const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
-  const earliestRec = earliestRecordStartMs(allRecords, nowMs);
-  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
-  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
-  if (totalWall >= maxHours * 3600) {
-    return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
+  if (elapsedPolicy.maxHours !== null) {
+    const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
+    const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
+    const earliestRec = earliestRecordStartMs(allRecords, nowMs);
+    const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
+    const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
+    if (totalWall >= elapsedPolicy.maxHours * 3600) {
+      return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${elapsedPolicy.maxHours}h); halting active convergence round`;
+    }
   }
   return null;
 }

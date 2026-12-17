@@ -9,7 +9,7 @@ import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
-import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, DEFAULT_MAX_CUMULATIVE_COST_USD, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveElapsedCapPolicy, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
+import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveExplicitCostCap, resolveExplicitElapsedCap, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
 import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
@@ -547,7 +547,7 @@ function mergeMonotonicLineage(
 
   const rawStartMs = pData?.startedMs ?? null;
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
-  const elapsedPolicy = resolveElapsedCapPolicy(env, pData?.maxHours ?? null);
+  const elapsedPolicy = resolveExplicitElapsedCap(env, pData?.maxHours ?? null);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const activeRoundsSec = computeActiveReviewSeconds(summary.records.filter((r) => isAuthoritativeForChannel(r, env)), nowMs);
   const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
@@ -762,14 +762,16 @@ export function deriveAuthoritativeConvergenceInput(
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   const pCfg = persistedCheck ? persistedCheck.data : null;
-  const elapsedPolicy = resolveElapsedCapPolicy(env, pCfg?.maxHours ?? null);
+  const costPolicy = resolveExplicitCostCap(env, pCfg?.maxCost ?? null);
+  if (!costPolicy.ok) return { ok: false, reason: costPolicy.reason };
+  const elapsedPolicy = resolveExplicitElapsedCap(env, pCfg?.maxHours ?? null);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const mergedPilotConfig: PilotPolicyConfig = {
     pilot_enabled: pCfg ? pCfg.pilotEnabled : true,
     toggle_env_var: CONVERGENCE_TOGGLE_ENV,
     review_cap_mode: pCfg ? pCfg.capMode : "convergence",
-    max_rounds: pCfg ? pCfg.maxRounds : null,
-    max_cumulative_cost_usd: pCfg?.maxCost !== null && pCfg?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, pCfg.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD,
+    max_rounds: null,
+    max_cumulative_cost_usd: costPolicy.maxCostUsd,
     max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
     rollback_state: { active: pCfg ? pCfg.rollbackActive : false, triggered_reasons: [] },
   };
