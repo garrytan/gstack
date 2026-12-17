@@ -2094,13 +2094,27 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     expect(shadows[1]!.shadow_only).toBe(false);
     expect(shadows[1]!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
 
-    // Once a prior stop already exists in ledger.stops BEFORE the decision point, shadow records prior_stop_locked=true
+    // Bare --blocking-open PR_ROUND_CAP refusal does NOT create a permanent PR lock under the unified narrow permanence policy;
+    // once a genuine permanent stop exists in ledger.stops BEFORE the decision point, shadow records prior_stop_locked=true
+    const rAfterBareCap = runCapPass("out-after-bare-cap", fx.env);
+    expect(rAfterBareCap.status).toBe(3);
+    const shadowsAfterBareCap = readShadowRecords(fx.env, fx.slug, fx.branch);
+    expect(shadowsAfterBareCap.length).toBe(3);
+    expect(shadowsAfterBareCap[2]!.lineage.prior_stop_locked).toBe(false);
+
+    const permLed = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
+    permLed.stops.push({
+      at: new Date().toISOString(), head: fx.head, tree: fx.tree, rounds: 2, cap: 2,
+      reason: "PR_ROUND_CAP: convergence stopped (stop_captain_rescope: closures_not_greater_than_new)",
+      unresolved_blockers: ["b1"], evidence_paths: [], source: "cap-refusal",
+    });
+    fs.writeFileSync(ledgerFile, JSON.stringify(permLed, null, 2) + "\n");
     const rAfterStop = runCapPass("out-after-stop", fx.env);
     expect(rAfterStop.status).toBe(3);
     const shadowsAfterStop = readShadowRecords(fx.env, fx.slug, fx.branch);
-    expect(shadowsAfterStop.length).toBe(3);
-    expect(shadowsAfterStop[2]!.lineage.prior_stop_locked).toBe(true);
-    expect(shadowsAfterStop[2]!.shadow_evaluation.would_decision).toBe("stop_retroactive_unlock_forbidden");
+    expect(shadowsAfterStop.length).toBe(4);
+    expect(shadowsAfterStop[3]!.lineage.prior_stop_locked).toBe(true);
+    expect(shadowsAfterStop[3]!.shadow_evaluation.would_decision).toBe("stop_retroactive_unlock_forbidden");
   }, 60_000);
 
   test("symlinked or unwritable shadow telemetry paths fail open with byte-identical dispatch outcomes", () => {
