@@ -1863,6 +1863,253 @@ describe('release-cut: notes', () => {
     expect(changeLine('**Receipts now pin each file (SHA-256 of its bytes, not its name).** More.')).toBe('Receipts now pin each file (SHA-256 of its bytes, not its name).');
     expect(changeLine('**Reports lead with failures (GST-1455, GST-2349).** More.')).toBe('Reports lead with failures.');
   });
+
+  test('skips colon-ended intro paragraphs before sub-bullets and rejects empty or half-formed bullets fail-closed', () => {
+    const base = { repo: 'o/r', date: '2026-12-16', prevVersion: '2.0.0.0', prevTag: 'v2.0.0.0', hotfix: false };
+
+    // A colon-ended lead-in paragraph immediately followed by sub-bullets is a grouping intro, not a dangling bullet.
+    const grouped = releaseNotes({
+      ...base,
+      version: '2.1.0.0',
+      entries: changelogEntries([
+        '## [2.1.0.0] - 2026-12-16', '',
+        'Fix two reliability issues across CLI and inline review:', '',
+        '- **Shell compatibility:** Remove process substitutions from preludes.',
+        '- **Checklist routing:** Route inline mode through Step 2.', '',
+        '## [2.0.0.0] - 2026-12-01', '', '- Old.',
+      ].join('\n')),
+    });
+    expect(grouped.ok).toBe(true);
+    if (grouped.ok) {
+      expect(grouped.body).not.toContain('inline review:');
+      expect(grouped.body).toContain('- Shell compatibility: Remove process substitutions from preludes.');
+      expect(grouped.body).toContain('- Checklist routing: Route inline mode through Step 2.');
+    }
+
+    // Valid escaped literal backticks and double-backtick code spans containing a literal backtick must pass.
+    const literalTicks = releaseNotes({
+      ...base,
+      version: '2.1.0.0',
+      entries: changelogEntries([
+        '## [2.1.0.0] - 2026-12-16', '',
+        '- Fix rendering of \\` in docs. More detail.',
+        '- Preserve `` ` `` inside double-backtick code spans. More detail.', '',
+        '## [2.0.0.0] - 2026-12-01', '', '- Old.',
+      ].join('\n')),
+    });
+    expect(literalTicks.ok, JSON.stringify(literalTicks)).toBe(true);
+    if (literalTicks.ok) {
+      expect(literalTicks.body).toContain('- Fix rendering of \\` in docs.');
+      expect(literalTicks.body).toContain('- Preserve `` ` `` inside double-backtick code spans.');
+    }
+
+    // Inline code spans with ** globs, tables/fences/ordered lists/horizontal rules/bare headings,
+    // and bold colon-ended intro paragraphs.
+    const rich = releaseNotes({
+      ...base,
+      version: '2.2.0.0',
+      entries: changelogEntries([
+        '## [2.2.0.0] - 2026-12-16', '',
+        '### Fixed', '',
+        '- Support `**` globs in `src/**/*.ts`. More detail.',
+        '',
+        'Measured before and after:',
+        '',
+        '| A | B |',
+        '|---|---|',
+        '| 1 | 2 |',
+        '',
+        '---',
+        '',
+        '1. **Artifact order.** Fixed sort.',
+        '10. Fixed timeout during retry.',
+        '',
+        '```foo``` now parses cleanly.',
+        '',
+        '~~~~md',
+        '```sh',
+        'echo broken:',
+        '```',
+        '~~~~',
+        '',
+        '###',
+        '- Fixed bare heading handling.',
+        '',
+        '**For contributors:**',
+        '- Added contributor check.',
+        '- **Support `foo.**` glob.** More detail.',
+        '- Fix when',
+        '  <repo>/.gstack exists and <https://example.com> links work.',
+        '<!--',
+        'internal maintainer comment',
+        '-->',
+        '<details>',
+        '<summary>Raw output</summary>',
+        'hidden line',
+        '</details>',
+        '- Renamed package scripts before removal:',
+        '',
+        '| Old | New |',
+        '|---|---|',
+        '| a | b |',
+        '',
+        '## [2.1.0.0] - 2026-12-15', '', '- Old.',
+      ].join('\n')),
+    });
+    expect(rich.ok, JSON.stringify(rich)).toBe(true);
+    if (rich.ok) {
+      expect(rich.body).toContain('- Support `**` globs in `src/**/*.ts`.');
+      expect(rich.body).toContain('- Artifact order.');
+      expect(rich.body).toContain('- Fixed timeout during retry.');
+      expect(rich.body).toContain('- ```foo``` now parses cleanly.');
+      expect(rich.body).toContain('- Fixed bare heading handling.');
+      expect(rich.body).toContain('- Added contributor check.');
+      expect(rich.body).toContain('- Support `foo.**` glob.');
+      expect(rich.body).toContain('- Fix when <repo>/.gstack exists and <https://example.com> links work.');
+      expect(rich.body).toContain('- Renamed package scripts before removal');
+      expect(rich.body).not.toContain('internal maintainer comment');
+      expect(rich.body).not.toContain('hidden line');
+      expect(rich.body).not.toContain('Measured before and after:');
+      expect(rich.body).not.toContain('echo broken:');
+      expect(rich.body).not.toContain('For contributors:');
+    }
+
+    // Parity with openRelease: cross-heading colon intro and internal-code-stripped colon stub fail closed identically.
+    for (const [label, lines] of [
+      ['cross-heading colon intro', ['Highlights:', '', '### Fixed', '- Fix crash.']],
+      ['internal-code-stripped colon stub', ['- **Fix crash:** (TRACK-123)']],
+      ['mixed-char bullet not HR', ['- **']],
+      ['unclosed bold bullet', ['- **Unclosed bold title']],
+    ] as const) {
+      const badParity = releaseNotes({
+        ...base,
+        version: '2.3.0.0',
+        entries: changelogEntries(['## [2.3.0.0] - 2026-12-16', '', ...lines, '', '## [2.2.0.0] - 2026-12-15', '', '- Old.'].join('\n')),
+      });
+      expect(badParity.ok, label).toBe(false);
+    }
+
+    // Empty bullets, bare dashes, colon-ending stubs, and unbalanced backticks fail closed.
+    for (const [label, section] of [
+      ['empty bullet', '-   \n- Valid follow-up change.'],
+      ['bare dash', '-\n- Valid follow-up change.'],
+      ['colon-ending stub', '- **Scoped CI path filters:**'],
+      ['punctuation-only bullet', '- :'],
+      ['unclosed backtick', '- Fix `unclosed code span in helper.'],
+      ['bolded internal-code-only bullet', '- (**TRACK-1234**)'],
+    ] as const) {
+      const bad = releaseNotes({
+        ...base,
+        version: '2.1.0.0',
+        entries: changelogEntries(`## [2.1.0.0] - 2026-12-16\n\n${section}\n\n## [2.0.0.0] - 2026-12-01\n\n- Old.\n`),
+      });
+      expect(bad.ok, label).toBe(false);
+      if (!bad.ok) expect(bad.why, label).toContain('malformed release note bullet');
+    }
+
+    // Zero-entry folded fragment refuses in releaseNotes instead of silently misaligning e.changes.
+    const zeroFolded = releaseNotes({
+      ...base,
+      version: '2.3.0.0',
+      entries: changelogEntries('## [2.3.0.0] - 2026-12-16\n\n- Valid feature A.\n\n## [2.2.0.0] - 2026-12-15\n\n- Old.\n'),
+      sources: {
+        versions: {
+          '2.3.0.0': {
+            pr: null,
+            files: [],
+            fragments: [
+              { pr: 1, files: [], changes: [{ text: 'Valid feature A.', heading: '' }], file: 'changelog.d/a.md' },
+              { pr: 2, files: [], changes: [], file: 'changelog.d/b-empty.md' },
+            ],
+          },
+        },
+      },
+    });
+    expect(zeroFolded.ok).toBe(false);
+    if (!zeroFolded.ok) {
+      expect(zeroFolded.why).toContain('changelog.d/b-empty.md');
+      expect(zeroFolded.why).toContain('no release note entries');
+    }
+
+    // End-to-end changeSources + releaseNotes: an unparseable folded fragment (FragmentError) or a failed
+    // git show on a folded fragment must fail closed instead of dropping it and duplicating another fragment's bullet.
+    const f = fixture();
+    const prevSha = f.shas['1.0.3']!;
+    fs.mkdirSync(path.join(f.seed, 'changelog.d'), { recursive: true });
+    fs.writeFileSync(path.join(f.seed, 'changelog.d/a-broken.md'), '---\nbump: patch\n---\n');
+    fs.writeFileSync(path.join(f.seed, 'changelog.d/b-good.md'), '---\nbump: patch\n---\n- Added feature B.\n');
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'add fragments (#5201)');
+    git(f.seed, 'rm', '-q', 'changelog.d/a-broken.md', 'changelog.d/b-good.md');
+    const prevLog = fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8');
+    fs.writeFileSync(
+      path.join(f.seed, 'CHANGELOG.md'),
+      prevLog.replace('## [1.0.3]', '## [1.0.4] - 2026-12-16\n\n- Added feature A.\n- Added feature B.\n\n## [1.0.3]'),
+    );
+    git(f.seed, 'add', '-A');
+    git(f.seed, 'commit', '-q', '-m', 'v1.0.4 release');
+    git(f.seed, 'push', '-q', 'origin', 'main');
+    f.refresh();
+
+    const brokenSources = changeSources(f.git, prevSha, 'origin/main');
+    const brokenNotes = releaseNotes({
+      repo: 'o/r',
+      version: '1.0.4',
+      date: '2026-12-16',
+      prevVersion: '1.0.3',
+      prevTag: 'v1.0.3',
+      entries: changelogEntries(fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8')),
+      hotfix: false,
+      sources: brokenSources,
+    });
+    expect(brokenNotes.ok).toBe(false);
+    if (!brokenNotes.ok) expect(brokenNotes.why).toContain('changelog.d/a-broken.md');
+
+    const failShowGit: Git = (args) => {
+      if (args[0] === 'show' && (args[1] ?? '').endsWith(':changelog.d/b-good.md')) {
+        return { ok: false, out: 'fatal: bad object' };
+      }
+      return f.git(args);
+    };
+    const showFailSources = changeSources(failShowGit, prevSha, 'origin/main');
+    const showFailNotes = releaseNotes({
+      repo: 'o/r',
+      version: '1.0.4',
+      date: '2026-12-16',
+      prevVersion: '1.0.3',
+      prevTag: 'v1.0.3',
+      entries: changelogEntries(fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8')),
+      hotfix: false,
+      sources: showFailSources,
+    });
+    expect(showFailNotes.ok).toBe(false);
+    if (!showFailNotes.ok) {
+      expect(showFailNotes.why).toContain('changelog.d/b-good.md');
+      expect(showFailNotes.why).toContain('git show');
+    }
+
+    // Enclosing changeSources git log / headings / diff-filter=A / show --name-only failures must fail closed.
+    for (const [label, brokenGit, expectedNeedle] of [
+      ['git log --name-status failure', ((args: string[]) => (args[0] === 'log' && args.includes('--name-status') ? { ok: false, out: 'fatal: missing object' } : f.git(args))) as Git, 'git log --name-status failed'],
+      ['git log -p CHANGELOG.md failure', ((args: string[]) => (args[0] === 'log' && args.includes('CHANGELOG.md') ? { ok: false, out: 'fatal: promisor failed' } : f.git(args))) as Git, 'git log -p CHANGELOG.md failed'],
+      ['git log --diff-filter=A failure', ((args: string[]) => (args[0] === 'log' && args.includes('--diff-filter=A') ? { ok: false, out: 'fatal: shallow' } : f.git(args))) as Git, 'diff-filter=A'],
+      ['git show --name-only failure', ((args: string[]) => (args[0] === 'show' && args.includes('--name-only') ? { ok: false, out: 'fatal: bad tree' } : f.git(args))) as Git, '--name-only'],
+    ] as const) {
+      const s = changeSources(brokenGit, prevSha, 'origin/main');
+      const r = releaseNotes({
+        repo: 'o/r',
+        version: '1.0.4',
+        date: '2026-12-16',
+        prevVersion: '1.0.3',
+        prevTag: 'v1.0.3',
+        entries: changelogEntries(fs.readFileSync(path.join(f.seed, 'CHANGELOG.md'), 'utf-8')),
+        hotfix: false,
+        sources: s,
+      });
+      expect(r.ok, label).toBe(false);
+      if (!r.ok) expect(r.why, label).toContain(expectedNeedle);
+    }
+  });
 });
 
 describe('release-cut: fail-closed unstamped candidates, stale handling, and rollback preservation', () => {

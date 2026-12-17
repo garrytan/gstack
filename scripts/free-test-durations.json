@@ -561,6 +561,7 @@
     "test/codex-web-search-flag.test.ts": 270,
     "test/codex-windows-hook-launch.test.ts": 3374,
     "test/compare-pr-version.test.ts": 6650,
+    "test/complexity-killer.test.ts": 600,
     "test/conductor-env-shim.test.ts": 12,
     "test/conflict-markers.test.ts": 355,
     "test/context-bill-doc.test.ts": 441,

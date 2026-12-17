@@ -157,6 +157,7 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
 - User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
 - User asks why CI is slow, or to audit GitHub Actions speed, runner spend, cache, or concurrency → invoke `/ci-audit`
+- User asks what checks, workflows, hooks, rules, or instructions can be safely simplified or removed (ranked by cost, unique harm prevented, and rollback) → invoke `/complexity-killer`
 - User asks to set up, install, or connect gbrain → invoke `/setup-gbrain`
 - User asks to sync, refresh, or reindex the repo into gbrain → invoke `/sync-gbrain`
 - User asks for code quality dashboard, "health check" → invoke `/health`

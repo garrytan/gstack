@@ -64,6 +64,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/retro` | operational + memory |
 | `/health` | operational + memory |
 | `/ci-audit` | operational + memory |
+| `/complexity-killer` | operational + memory |
 | `/captain` | operational + memory |
 | `/benchmark` | operational + memory |
 | `/ubicloud` | operational + memory |
