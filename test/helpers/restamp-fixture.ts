@@ -160,7 +160,7 @@ export function mergeMain(repo: FixtureRepo): string {
 }
 
 export function cleanup(repo: FixtureRepo): void {
-  fs.rmSync(repo.root, { recursive: true, force: true });
+  fs.rmSync(repo.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 /**

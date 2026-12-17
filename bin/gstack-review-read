@@ -20,11 +20,19 @@
 set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
+case "${OSTYPE:-$(uname -s)}" in
+  msys*|cygwin*|MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")" ;;
 esac
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null)"
-SLUG=$("$SCRIPT_DIR/gstack-slug" --get REPO_SLUG 2>/dev/null || true)
+_slug_out=$("$SCRIPT_DIR/gstack-slug" --repo 2>/dev/null) || {
+  echo "$0: failed to resolve repository slug via gstack-slug --repo" >&2
+  exit 1
+}
+SLUG=""; BRANCH=""
+eval "$_slug_out"
+if [ -z "$SLUG" ] || [ -z "$BRANCH" ]; then
+  echo "$0: gstack-slug --repo did not set SLUG and BRANCH" >&2
+  exit 1
+fi
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"

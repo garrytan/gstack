@@ -205,8 +205,16 @@ esac
 export GIT_OPTIONAL_LOCKS=0
 export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.fsmonitor=false' 'core.untrackedCache=false'"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-eval "$("$SCRIPT_DIR/gstack-slug" 2>/dev/null)"
-SLUG=$("$SCRIPT_DIR/gstack-slug" --get REPO_SLUG 2>/dev/null || true)
+_slug_out=$("$SCRIPT_DIR/gstack-slug" --repo 2>/dev/null) || {
+  echo "$0: failed to resolve repository slug via gstack-slug --repo" >&2
+  exit 1
+}
+SLUG=""; BRANCH=""
+eval "$_slug_out"
+if [ -z "$SLUG" ] || [ -z "$BRANCH" ]; then
+  echo "$0: gstack-slug --repo did not set SLUG and BRANCH" >&2
+  exit 1
+fi
 . "$(dirname "$0")/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $(dirname "$0")/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select
 GSTACK_HOME="$_gstack_sr_root"
@@ -218,13 +226,15 @@ export GSTACK_REVIEW_REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 export GSTACK_REVIEW_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null || true)"
 export GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts"
 export GSTACK_SHIP_BUDGET_LIB="$SCRIPT_DIR/../lib/ship-budget.ts"
-case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*)
+case "${OSTYPE:-$(uname -s)}" in
+  msys*|cygwin*|MINGW*|MSYS*|CYGWIN*)
     if command -v cygpath >/dev/null 2>&1; then
-      GSTACK_REVIEW_LIB="$(cygpath -m "$GSTACK_REVIEW_LIB")"
-      GSTACK_SHIP_BUDGET_LIB="$(cygpath -m "$GSTACK_SHIP_BUDGET_LIB")"
-      GSTACK_REVIEW_DIR="$(cygpath -m "$GSTACK_REVIEW_DIR")"
-      GSTACK_REVIEW_STATE_ROOT="$(cygpath -m "$GSTACK_REVIEW_STATE_ROOT")"
+      if { IFS= read -r _p1 && IFS= read -r _p2 && IFS= read -r _p3 && IFS= read -r _p4; } < <(cygpath -m "$GSTACK_REVIEW_LIB" "$GSTACK_SHIP_BUDGET_LIB" "$GSTACK_REVIEW_DIR" "$GSTACK_REVIEW_STATE_ROOT"); then
+        GSTACK_REVIEW_LIB="$_p1"
+        GSTACK_SHIP_BUDGET_LIB="$_p2"
+        GSTACK_REVIEW_DIR="$_p3"
+        GSTACK_REVIEW_STATE_ROOT="$_p4"
+      fi
     fi
     ;;
 esac

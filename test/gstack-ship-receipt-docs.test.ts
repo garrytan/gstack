@@ -5,7 +5,7 @@
  * floor, named patch-id refusal and branch-touched walk; the digit-bounded
  * stamp replacement.
  */
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -13,11 +13,20 @@ import { EXIT } from '../lib/headless-artifacts';
 import { CARRY_NAMED_PATHS, extractReceipt, planCarry, stampOnlyText } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { DOCS_CAPS_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
-import { BASE_POLICY, cleanup, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import type { GitFixtureTemplate } from './helpers/git-fixture-template';
+import { BASE_POLICY, cleanup, cloneFixture, fixtureTemplate, makeFixtureRepo, makePr, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { gitArgvIn } from './helpers/scratch-repo';
 
 const repos: FixtureRepo[] = [];
-const fixture = (opts: Parameters<typeof makeFixtureRepo>[0] = {}) => { const r = makeFixtureRepo({ prefix: 'ship-receipt-2-', ...opts }); repos.push(r); return r; };
+const templates = new Map<string, GitFixtureTemplate<null>>();
+afterAll(() => { for (const t of templates.values()) t.dispose(); });
+const fixture = (opts: Parameters<typeof makeFixtureRepo>[0] = {}) => {
+  const key = JSON.stringify({ policy: opts.policy, version: opts.version });
+  if (!templates.has(key)) templates.set(key, fixtureTemplate({ prefix: 'ship-receipt-2-', policy: opts.policy, version: opts.version }));
+  const r = cloneFixture(templates.get(key)!, opts.prefix ?? 'ship-receipt-2-');
+  repos.push(r);
+  return r;
+};
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 setDefaultTimeout(30_000);
 

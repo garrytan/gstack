@@ -10,7 +10,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { resolveBase } from '../lib/gate-diff/git';
-import { createScopeAccumulator, formatScopeOutput } from '../lib/diff-scope';
+import { createScopeAccumulator, formatScopeOutput, runDiffScope } from '../lib/diff-scope';
 
 const SCRIPT = join(import.meta.dir, '..', 'bin', 'gstack-diff-scope');
 
@@ -804,4 +804,48 @@ describe('gstack-diff-scope template UI (GST-1718)', () => {
       expect(out).toContain('SCOPE_FRONTEND=true');
     }
   }, 15_000);
+
+  test('path-list capture overflow (ENOBUFS) returns exit 2 SCOPE_ERROR=diff_failed instead of an empty scope', () => {
+    const dir = createRepo([
+      'apps/web/components/DashboardHeader.tsx',
+      'apps/web/components/SettingsModal.tsx',
+      'apps/api/routes/users.ts',
+    ]);
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', timeout: 5000 }).stdout.trim();
+    const resHead = runDiffScope(['main', '--head', head], { cwd: dir, maxPathBufferBytes: 16 });
+    expect(resHead.exitCode).toBe(2);
+    expect(resHead.stdout).toContain('SCOPE_ERROR=diff_failed');
+    expect(resHead.stdout).toContain('ENOBUFS');
+
+    const resWorktree = runDiffScope(['main'], { cwd: dir, maxPathBufferBytes: 16 });
+    expect(resWorktree.exitCode).toBe(2);
+    expect(resWorktree.stdout).toContain('SCOPE_ERROR=diff_failed');
+    expect(resWorktree.stdout).toContain('ENOBUFS');
+  });
+
+  test('runDiffScope matches bin/gstack-diff-scope on orphan branches (unborn HEAD) and forwards opts.env to detectTemplateFrontend', () => {
+    const dir = createRepo(['app.ts']);
+    const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    expect(git('checkout', '-q', '--orphan', 'wip-orphan').status).toBe(0);
+    expect(git('rm', '-rf', '-q', '.').status).toBe(0);
+    writeFileSync(join(dir, 'service.ts'), 'export const x = 1;\n');
+    const orphanRes = runDiffScope(['main'], { cwd: dir });
+    expect(orphanRes.exitCode, orphanRes.stdout).toBe(0);
+    expect(orphanRes.stdout).toContain('SCOPE_BACKEND=true');
+    expect(orphanRes.stdout).not.toContain('SCOPE_ERROR=');
+
+    // Custom env with GIT_DIR / GIT_WORK_TREE pointing to a repo with template-literal UI changes exercises detectTemplateFrontend env forwarding.
+    const tplDir = createRepo([]);
+    const g2 = (...args: string[]) => spawnSync('git', args, { cwd: tplDir, encoding: 'utf8', timeout: 5000 });
+    writeFileSync(join(tplDir, 'view.ts'), 'export const render = () => html`<div>hi</div>`;\n');
+    expect(g2('add', 'view.ts').status).toBe(0);
+    expect(g2('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'add ui').status).toBe(0);
+    const headSha = g2('rev-parse', 'HEAD').stdout.trim();
+    const envRes = runDiffScope(['main', '--head', headSha], {
+      cwd: tplDir,
+      env: { ...process.env, GIT_DIR: join(tplDir, '.git'), GIT_WORK_TREE: tplDir },
+    });
+    expect(envRes.exitCode, envRes.stdout).toBe(0);
+    expect(envRes.stdout).toContain('SCOPE_FRONTEND=true');
+  });
 });
