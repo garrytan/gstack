@@ -1964,13 +1964,23 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pRel = path.join(dRel, 'plan.md');
     fs.writeFileSync(pRel, '# Billing change\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
     const outRel = path.join(dRel, 'run');
-    initRun({ out: outRel, plan: pRel, cwd: dRel, kind: 'feature', scope: { ui: false }, crossfire: '3', crossfireExplicit: true, outsideEnabled: true, spendCap: 20.0 });
-    nextStep({ out: outRel, cwd: dRel });
-    markSeatOutcome(outRel, 'eng', 'seat-2', 'unavailable', 'no runner configured', 'runner_unavailable', dRel);
-    markSeatOutcome(outRel, 'eng', 'outside', 'unavailable', 'no consent', 'consent_missing', dRel);
-    const spRel = JSON.parse(fs.readFileSync(path.join(outRel, 'spend.json'), 'utf8'));
-    expect(spRel.settled.filter((s: any) => s.usd === 'unknown').length).toBe(0);
-    expect(spRel.reserved.length).toBe(1); // only native remains reserved
+    const savedEnv = { GSTACK_OFFLINE: process.env.GSTACK_OFFLINE, GSTACK_HOME: process.env.GSTACK_HOME, GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT };
+    delete process.env.GSTACK_OFFLINE;
+    process.env.GSTACK_HOME = ISO_GSTACK_HOME;
+    process.env.GSTACK_STATE_ROOT = ISO_GSTACK_HOME;
+    try {
+      initRun({ out: outRel, plan: pRel, cwd: dRel, kind: 'feature', scope: { ui: false }, crossfire: '3', crossfireExplicit: true, outsideEnabled: true, spendCap: 20.0 });
+      nextStep({ out: outRel, cwd: dRel });
+      const spBefore = JSON.parse(fs.readFileSync(path.join(outRel, 'spend.json'), 'utf8'));
+      expect(spBefore.reserved.length).toBe(3);
+      markSeatOutcome(outRel, 'eng', 'seat-2', 'unavailable', 'no runner configured', 'runner_unavailable', dRel);
+      markSeatOutcome(outRel, 'eng', 'outside', 'unavailable', 'no consent', 'consent_missing', dRel);
+      const spRel = JSON.parse(fs.readFileSync(path.join(outRel, 'spend.json'), 'utf8'));
+      expect(spRel.settled.filter((s: any) => s.usd === 'unknown').length).toBe(0);
+      expect(spRel.reserved.length).toBe(1); // only native remains reserved
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
 
     // 24. Corroborating Critical/High non-challenger peer in resolveChallengeEvidence boosts chHits (never flips to defend) and suppresses duplicate findings
     const chCorrA: any = { id: 'cc1', voice: 'native', severity: 'High', title: 'Drop FK', user_challenge: true, changes: 'direction', resolution: 'keep FK' };
@@ -2571,5 +2581,59 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(autoplan(['submit', '--out', oNarr, '--phase', 'eng', '--seat', 'seat-2', '--result', rsNr, '--model', 'google/gemini-4-neon', '--attempt', readRun(oNarr).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dNarr, env: isoEnv() }).status).toBe(0);
     const gNarr = JSON.parse(fs.readFileSync(path.join(oNarr, 'gate.json'), 'utf8'));
     expect(gNarr.items.some((i: any) => i.item_class === 'owner_choice' && i.kind === 'approval')).toBe(true);
+
+    // 13. Quoted-plan disagree proposal (changes:'scope', both user_challenge:false and true) promotes to uc* approval and covers all 4 state-machine cells
+    const mkQuotedDis = (tag: string, userCh: boolean) => {
+      const dq = mk(tag);
+      fs.mkdirSync(path.join(dq, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dq, 'src', 'app.ts'), 'export function run() { return 1; }\n');
+      const pq = path.join(dq, 'plan.md');
+      fs.writeFileSync(pq, `# Feature\n\n### Owner's words\n- "Keep rollout strictly reversible" (Owner, 2026-12-16) -> does it\n\n## Implementation plan\nUpdate worker queue in src/app.ts.\n\n## Review record\n`);
+      const oq = path.join(dq, 'run');
+      expect(autoplan(['next', '--out', oq, '--plan', pq, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: dq, env: isoEnv() }).status).toBe(0);
+      const pnQ = path.join(oq, 'eng-native-prompt.md'), poQ = path.join(oq, 'eng-outside-prompt.md');
+      const rnQ = resultOf(oq, 'eng', 'native'), roQ = resultOf(oq, 'eng', 'outside');
+      fs.writeFileSync(rnQ, makeReviewMd(promptInputSha(pnQ), [{ id: 'N1', severity: 'High', title: 'Add background scheduler subsystem', file: 'src/app.ts', line: 1, fix: 'expand scope to add scheduler', changes: 'scope', ...(userCh ? { user_challenge: true } : {}) }], promptDraftSha(pnQ)));
+      fs.writeFileSync(roQ, makeReviewMd(promptInputSha(poQ), [{ id: 'O1', severity: 'Low', title: 'Add background scheduler subsystem', file: 'src/app.ts', line: 1, fix: 'keep current worker queue' }], promptDraftSha(poQ)));
+      expect(autoplan(['submit', '--out', oq, '--phase', 'eng', '--seat', 'native', '--result', rnQ, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oq).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dq, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', oq, '--phase', 'eng', '--seat', 'outside', '--result', roQ, '--model', 'openai/gpt-5.4', '--attempt', readRun(oq).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dq, env: isoEnv() }).status).toBe(0);
+      const gq = JSON.parse(fs.readFileSync(path.join(oq, 'gate.json'), 'utf8'));
+      return { dq, oq, dis: gq.items.find((i: any) => i.item_class === 'disagree') };
+    };
+    const qAcc = mkQuotedDis('s3-qdis-acc', false);
+    expect(qAcc.dis.id).toMatch(/^uc/);
+    expect(qAcc.dis.kind).toBe('approval');
+    expect(qAcc.dis.changes).toBe('scope');
+    expect(qAcc.dis.options.find((o: any) => o.key === 'a')?.changes_plan).toBe(true);
+    expect(qAcc.dis.options.find((o: any) => o.key === qAcc.dis.recommended)?.changes_plan).toBe(false);
+    // 13a. disagree_quoted_proposal x partial_pending
+    const qPart = autoplan(['answer', '--out', qAcc.oq, '--gate-rev', '1', '--by', 'human', '--reply', 'p1a'], { cwd: qAcc.dq, env: isoEnv() });
+    expect(qPart.status).toBe(0);
+    expect(qPart.stdout).toContain('GATE_PENDING');
+    expect(readRun(qAcc.oq).status).toBe('gate_pending');
+    expect(readJsonl(path.join(qAcc.oq, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === qAcc.dis.id)?.status).toBe('pending');
+    // 13b. disagree_quoted_proposal x agent_words_refused
+    const qBefore = fs.readFileSync(path.join(qAcc.oq, 'decisions.jsonl'), 'utf8');
+    const qRef = autoplan(['answer', '--out', qAcc.oq, '--gate-rev', '1', '--by', 'agent:sub', '--words-by', 'agent:sub', '--owner-reply', 'accept', '--reply', `${qAcc.dis.id}a p1b`], { cwd: qAcc.dq, env: isoEnv() });
+    expect(qRef.status).toBe(3);
+    expect(qRef.stderr).toContain('OWNER_REPLY_REQUIRED');
+    expect(fs.readFileSync(path.join(qAcc.oq, 'decisions.jsonl'), 'utf8')).toBe(qBefore);
+    expect(readRun(qAcc.oq).status).toBe('gate_pending');
+    // 13c. disagree_quoted_proposal x accept_change
+    const qDo = autoplan(['answer', '--out', qAcc.oq, '--gate-rev', '1', '--by', 'human', '--reply', `${qAcc.dis.id}a p1b`], { cwd: qAcc.dq, env: isoEnv() });
+    expect(qDo.status, qDo.stderr).toBe(0);
+    expect(readRun(qAcc.oq).status).toBe('amend_pending');
+    expect(readRun(qAcc.oq).amendments?.some((a: any) => a.item === qAcc.dis.id && a.changes === 'scope' && a.status === 'pending')).toBe(true);
+    expect(readJsonl(path.join(qAcc.oq, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === qAcc.dis.id)).toMatchObject({ chosen: 'a' });
+    // 13d. disagree_quoted_proposal x keep_plan (also exercising user_challenge:true)
+    const qKeep = mkQuotedDis('s3-qdis-keep', true);
+    expect(qKeep.dis.id).toMatch(/^uc/);
+    expect(qKeep.dis.kind).toBe('approval');
+    const keepKey = qKeep.dis.options.find((o: any) => o.changes_plan === false)!.key;
+    const qKRes = autoplan(['answer', '--out', qKeep.oq, '--gate-rev', '1', '--by', 'human', '--reply', `${qKeep.dis.id}${keepKey} p1a`], { cwd: qKeep.dq, env: isoEnv() });
+    expect(qKRes.status, qKRes.stderr).toBe(0);
+    expect(readRun(qKeep.oq).status).toBe('complete');
+    expect(readRun(qKeep.oq).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(qKeep.oq, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === qKeep.dis.id)).toMatchObject({ chosen: keepKey });
   }, 30_000);
 });

@@ -263,6 +263,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       const ch = cl.members.map(m => byId.get(m.id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.user_challenge && !m.settled_by && !challenged.has(m.id) && !narrowedQuoteOf(owner, m)));
       return ch.length >= 2 && new Set(ch.map(m => m.voice)).size >= 2;
     };
+    const needsOwnerDis = (r: FindingRow, cr = r as ChallengeRow) => Boolean((cr.user_challenge && directionIsOwners(owner, [cr])) || (quoted && (cr.changes || cr.user_challenge) && !ownerQuoteOf(owner, cr) && !(approved && !!cr.changes && SETTLEABLE_CHANGES.includes(cr.changes))));
     for (const row of consensus.rows) {
       const o = byId.get(row.outside_id)! as FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string };
       if (o.settled_by) continue;
@@ -291,14 +292,12 @@ export function buildGate(state: RunState, gateRev: number): GateList {
           options: [keepOpt, { key: 'b', text: def.text, changes_plan: true }] }, chIds);
         continue;
       }
-      const needsOwner = (r: FindingRow) => Boolean((r as ChallengeRow).user_challenge && directionIsOwners(owner, [r as ChallengeRow]));
       if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !narrowedQuoteOf(owner, n) && !narrowedQuoteOf(owner, o) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
         challenged.add(o.id); challenged.add(n.id);
-        const dis = buildDisagreeItem({ nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), needsOwnerApproval: needsOwner, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), phase, row, n, o, clusterById, challenged, byId });
+        const dis = buildDisagreeItem({ nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), needsOwnerApproval: needsOwnerDis, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), phase, row, n, o, clusterById, challenged, byId });
         push(dis.item, dis.ids);
       }
     }
-    const needsOwnerDis = (r: FindingRow) => Boolean((r as ChallengeRow).user_challenge && directionIsOwners(owner, [r as ChallengeRow]));
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), skipPeer: (r, base) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, base as ChallengeRow[]))), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
     emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), needsOwnerApproval: needsOwnerDis, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, push });
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
