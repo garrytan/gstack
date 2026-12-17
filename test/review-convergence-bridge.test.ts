@@ -534,6 +534,34 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const nativeAfter = mfAfter.readers.find(r => r.role === 'adversarial-native')!;
     expect(nativeAfter.state).toBe('failed');
     expect(nativeAfter.error).toContain('stopped by cap refusal');
+
+    // Stage transient PR_HISTORY_UNAVAILABLE leaves running sibling subagent alive
+    const mfTrans = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+    mfTrans.readers.find(r => r.role === 'adversarial-native')!.state = 'created';
+    mfTrans.readers.find(r => r.role === 'adversarial-native')!.path = '1';
+    mfTrans.readers.find(r => r.role === 'outside-voice')!.state = 'planned';
+    fs.writeFileSync(mfPath, JSON.stringify(mfTrans));
+    fs.writeFileSync(
+      path.join(shimDir, 'gstack-review-dispatch'),
+      '#!/usr/bin/env bash\n'
+      + 'if [ "$1" = "stage" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
+      + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+      { mode: 0o755 },
+    );
+    const hStageTrans = host(repoDir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
+    await hStageTrans.tools.subagent.create({ tasks: [{ title: String(native.title), prompt: 'running native' }], start: { machine: 'shared' } });
+    const resTrans = await runPass(hStageTrans, {
+      base: 'main',
+      out,
+      pass: 'p1',
+      stage: 'voices',
+      laneModel: 'google/gemini-4-neon',
+      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      planFlags: ['--gate-tagged', '0'],
+    });
+    expect(resTrans).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
+    expect(resTrans).toContain('existing active subagent(s) 1 left running');
+    expect(hStageTrans.stops).toEqual([]);
   }, 180_000);
 
   test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at $155', async () => {

@@ -685,6 +685,62 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rUnres).toContain('STOP: PR_ROUND_CAP:');
       expect(rUnres).toContain('unresolved intent reader(s) specialist-batched');
       expect(rUnres).not.toContain('zero prompts or subagents dispatched');
+
+      // Standalone PR_HISTORY_UNAVAILABLE (rounds < cap) preserves subagents without claiming zero dispatched
+      sp7.state = 'created';
+      sp7.path = '1';
+      fs.writeFileSync(mfPath7, JSON.stringify(mf7));
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (hosted check failed)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rStandalone = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rStandalone).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
+      expect(rStandalone).toContain('existing active subagent(s) 1 left running');
+      expect(hShim.stops).toEqual([]);
+
+      // Informational REVIEW_EVIDENCE on non-cap error (e.g. REVIEW_DIFF_TOO_LARGE) preserves real stderr, never AMBIGUOUS_REVIEW_START
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "REVIEW_EVIDENCE: none head=abc tree=def"; echo "REVIEW_DIFF_TOO_LARGE: diff exceeds 2MB" >&2; exit 2; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rNonCap = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rNonCap).toContain('REVIEW_DIFF_TOO_LARGE');
+      expect(rNonCap).not.toContain('AMBIGUOUS_REVIEW_START');
+      expect(hShim.stops).toEqual([]);
+
+      // Mismatched ledger path (and failing canonPath on non-existent/mismatched dir) fails closed in manifestOwned; symlinked ledger matches
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=fix/(PR_HISTORY_PERSIST_FAILED) rounds=2/2 dirty=false (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rBadLedger = await runPass(hShim, { base: 'main', out, ledger: path.join(dir, '.state/other/review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rBadLedger).toContain('STOP: PR_ROUND_CAP:');
+      expect(rBadLedger).toContain('zero prompts or subagents dispatched');
+      expect(hShim.stops).toEqual([]);
+
+      // Stage transient PR_HISTORY_UNAVAILABLE preserves running sibling subagent
+      const mfStage = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      mfStage.readers.find(x => x.stage === 'specialists')!.state = 'created';
+      mfStage.readers.find(x => x.stage === 'specialists')!.path = '1';
+      mfStage.readers.find(x => x.stage === 'red-team')!.state = 'planned';
+      fs.writeFileSync(mfPath7, JSON.stringify(mfStage));
+      const symOut = path.join(dir, '.state/run/p1-link');
+      fs.symlinkSync(out, symOut);
+      await hShim.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: 'running' }], start: { machine: 'shared' } });
+      const rSymMatch = await runPass(hShim, { base: 'main', out, ledger: path.join(symOut, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rSymMatch).toContain('STOP: PR_ROUND_CAP:');
+      expect(rSymMatch).toContain('stopped active subagent(s) 1');
+      expect(hShim.stops).toEqual(['1']);
     }
 
     // 8. Partial subagent.stop failure marks stopped reader failed, preserves unstopped reader, and reports both in STOP
