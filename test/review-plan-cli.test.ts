@@ -600,13 +600,13 @@ describe('gstack-review-plan: --pass is the finished pass count', () => {
     fs.writeFileSync(path.join(rCap.dir, 'src/c.ts'), 'export const c = 2;\n');
     gitCap('add', '.'); gitCap('commit', '-qm', 'fix: cap pass 1');
     const capEnv = { ...process.env, GSTACK_STATE_ROOT: rCap.state, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
-    const capPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1', '--json'], {
+    const capPlan = JSON.parse(spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1', '--json'], {
       cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
     }).stdout);
     expect(capPlan.branch_round_cap?.rounds).toBe(2);
     expect(capPlan.branch_round_cap?.blocked).toBe(true);
     const capDispDir = path.join(rCap.dir, '.gstack', 'tmp', 'cap-blocked');
-    const capDisp = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p2', '--out', capDispDir, '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1'], {
+    const capDisp = spawnSync(dispatchBin, ['pass', '--base', 'main', '--pass', 'p2', '--out', capDispDir, '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1'], {
       cwd: rCap.dir, encoding: 'utf8', timeout: 60_000, env: capEnv,
     });
     expect(capDisp.status).toBe(3);

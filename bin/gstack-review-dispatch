@@ -705,9 +705,6 @@ function pass(): number {
   const planLines = [...text.stdout.trimEnd().split('\n'), ...fixChecks.map(d => `FIX_CHECK: planned effort=${d.effort} (Step 3.5 runs it on its own; not in this manifest)`)];
   const root = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
   const planHistory = parsePlanHistoryArgs(effectivePlanArgs);
-  const effectivePlanHistory = typeof p.pass === 'number' && p.pass > 0 && planHistory.pass === 0 && planHistory.last === 'none'
-    ? { ...planHistory, pass: p.pass, last: 'full' as const }
-    : planHistory;
   if (p.branch_round_cap?.blocked) {
     const planValidEvidence = Boolean(
       p.review_evidence?.valid
@@ -718,7 +715,7 @@ function pass(): number {
     );
     let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, ...effectivePlanHistory });
+      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, ...planHistory });
     }
     const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap, hosted: hydratedPass.hosted });
@@ -732,13 +729,13 @@ function pass(): number {
   const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
   // Evaluate gate read-only BEFORE building/slicing manifest, and persist the round ONLY after all pre-dispatch checks succeed.
   const preGate = evaluateDispatchGate(root, process.env, {
-    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, base, ...effectivePlanHistory,
+    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
     hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
   });
   if (preGate && !preGate.allowed) {
     let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, ...effectivePlanHistory });
+      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, ...planHistory });
     }
     const preSnap = preRefused ? snapshotShadowSafe(preRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(preGate.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap, hosted: hydratedPass.hosted });
@@ -799,7 +796,7 @@ function pass(): number {
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...effectivePlanHistory,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
     });
     if (!admitted.ok) {
