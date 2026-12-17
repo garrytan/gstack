@@ -1465,7 +1465,7 @@ PYEOF
       return 1
     }
   else
-    git --literal-pathspecs -C "$GSTACK_HOME" rm -q --cached --ignore-unmatch --pathspec-from-file=- --pathspec-file-nul < "$paths_file.unstage_emb" >/dev/null 2>&1 || {
+    git --literal-pathspecs -C "$GSTACK_HOME" rm -q -f --cached --ignore-unmatch --pathspec-from-file=- --pathspec-file-nul < "$paths_file.unstage_emb" >/dev/null 2>&1 || {
       write_status "error" "git could not unstage excluded embedded-git artifacts; queue kept, the next sync retries"
       return 1
     }
@@ -2034,11 +2034,11 @@ subcmd_once() {
     write_status "error" "classification failed; queue preserved (next run retries)"
     exit 0
   fi
-  if [ -s "$paths_file" ] && ! hold_case_collisions "$paths_file"; then
-    write_status "error" "could not check queued paths for letter-case collisions; queue preserved (next run retries)"
+  if ! reconcile_staged_embedded_git_drops "$groups_file.emb" "$paths_file"; then
     exit 0
   fi
-  if ! reconcile_staged_embedded_git_drops "$groups_file.emb" "$paths_file"; then
+  if [ -s "$paths_file" ] && ! hold_case_collisions "$paths_file"; then
+    write_status "error" "could not check queued paths for letter-case collisions; queue preserved (next run retries)"
     exit 0
   fi
   if [ ! -s "$paths_file" ]; then

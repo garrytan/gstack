@@ -52,10 +52,10 @@ _PATH_SECRET_PATTERNS = (
     re.compile(r'AKIA[0-9A-Z]{16}'),
     re.compile(r'(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'),
     re.compile(r'(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}'),
-    re.compile(r'(?<![A-Za-z0-9])(?:sk|rk)_live_[A-Za-z0-9]{24,}\b'),
-    re.compile(r'(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}\b'),
-    re.compile(r'(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}\b'),
-    re.compile(r'(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b'),
+    re.compile(r'(?<![A-Za-z0-9])(?:sk|rk)_live_[A-Za-z0-9]{24,}(?![A-Za-z0-9])'),
+    re.compile(r'(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])'),
+    re.compile(r'(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])'),
+    re.compile(r'(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])'),
 )
 _UNSAFE_CHARS = frozenset('\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
 

@@ -141,16 +141,23 @@ describe('config', () => {
     test('logs warning to browse-server.log when info/exclude cannot be written', () => {
       if (!canRevokeWrites()) return; // chmod is advisory here (win32, root, DAC-override containers)
       const { tmpDir, exclude } = trackedGstackRepo('browse-exclude-ro-');
-      fs.writeFileSync(exclude, '# local\n');
-      fs.chmodSync(exclude, 0o444);
-      const config = resolveConfig({ BROWSE_STATE_FILE: path.join(tmpDir, '.gstack', 'browse.json') });
-      ensureStateDir(config); // should not throw
-      const logContent = fs.readFileSync(path.join(config.stateDir, 'browse-server.log'), 'utf-8');
-      expect(logContent).toContain(`Warning: could not update ${exclude}`);
-      expect(fs.readFileSync(exclude, 'utf-8')).toBe('# local\n');
-      expect(fs.readFileSync(path.join(tmpDir, '.gitignore'), 'utf-8')).toBe('node_modules/\n.gstack/tmp/\n');
-      fs.chmodSync(exclude, 0o644);
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      let origMode: number | undefined;
+      try {
+        fs.writeFileSync(exclude, '# local\n');
+        origMode = fs.statSync(exclude).mode & 0o777;
+        fs.chmodSync(exclude, 0o444);
+        const config = resolveConfig({ BROWSE_STATE_FILE: path.join(tmpDir, '.gstack', 'browse.json') });
+        ensureStateDir(config); // should not throw
+        const logContent = fs.readFileSync(path.join(config.stateDir, 'browse-server.log'), 'utf-8');
+        expect(logContent).toContain(`Warning: could not update ${exclude}`);
+        expect(fs.readFileSync(exclude, 'utf-8')).toBe('# local\n');
+        expect(fs.readFileSync(path.join(tmpDir, '.gitignore'), 'utf-8')).toBe('node_modules/\n.gstack/tmp/\n');
+      } finally {
+        if (origMode !== undefined && fs.existsSync(exclude)) {
+          try { fs.chmodSync(exclude, origMode); } catch {}
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
 
     test('outside a git repository nothing is written beyond the state dir', () => {
