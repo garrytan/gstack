@@ -7,7 +7,7 @@ Set CYCLES to 0 on first entry only, with PASS set to 1,
 policy line (Step 3) kept. Every entry saves `PASS_HEAD=$(git rev-parse HEAD)`; from pass 2 on,
 `RANGE_BASE` is the previous pass's PASS_HEAD. Every entry also runs
 `mkdir -p .gstack/tmp && { rm .gstack/tmp/targeted.json 2>/dev/null || true; rm .gstack/tmp/outside-voice.json 2>/dev/null || true; } && _EX=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$_EX")" && { grep -qxF '/.gstack/tmp/' "$_EX" 2>/dev/null || printf '\n/.gstack/tmp/\n' >> "$_EX"; }`
-(on Pass 2+ when `gstack-review-plan` prints `SKIP: targeted (already read this product patch)`, omit `rm .gstack/tmp/targeted.json` and omit `--targeted-out` on that pass's `verify` so the prior pass's valid file stays intact; on Pass 1, `TARGETED: classes=none`, or `DISPATCH: targeted`, clear it and pass `--targeted-out .gstack/tmp/targeted.json` on `verify`, and `.gstack/tmp/` never reads as an uncommitted edit). Keep existing approvals; changed
+(when the plan run that picked this pass printed `SKIP: targeted (already read this product patch)`, drop `rm .gstack/tmp/targeted.json`; `.gstack/tmp/` never reads as an uncommitted edit). Keep existing approvals; changed
 finding scope needs a new decision. Order: checklist/design, specialists (9.1),
 Red Team (9.2), QA (9.2.1), dedup (9.3), scope, fixes and logging (9.4).
 Gated/unsupported specialists skip only their dispatch, never QA or Step 11.
@@ -24,7 +24,7 @@ class the plan's `REVIEW_DEPTH:` misses (spend it reserves or binds: `money`), a
 receipt write the same flag; a repeat uses the plan run that picked it.
 Round 2 is always a `full` pass on the range, never a scoped one: every reader it plans is in the pass's manifest.
 Save its `REVIEW_PLAN:` line and fingerprint, `REVIEW_DEPTH:` (depth,
-`runtime_lines`, `rules`) and `GATE_SCAN:`. On `DISPATCH: targeted`, dispatch the targeted reader in the pass's `specialists` stage on the merge base (never RANGE_BASE) via `gstack-review-dispatch pass --base <base> --out <dir> --pass <id>` (or `gstack-review-dispatch render --role targeted --classes <TARGETED classes> --base <base> --diff-base <merge base> --out <dir> --ledger <ledger>` when `review_exclude_paths` is inactive) and run `gstack-review-dispatch verify --targeted-out .gstack/tmp/targeted.json` on that pass's ledger (on `TARGETED: classes=none`, clear stale `.gstack/tmp/targeted.json` via `rm` or `verify --targeted-out .gstack/tmp/targeted.json`; omit `--targeted-out` only on a separate Step 11 voices-only verify or a pass whose plan printed `SKIP: targeted (already read this product patch)`). Dispatch exactly its `DISPATCH:` lines
+`runtime_lines`, `rules`), `TARGETED:` (`targeted_patch_id`) and `GATE_SCAN:`. On `DISPATCH: targeted`, run targeted in `specialists` on the merge base (never RANGE_BASE) via `gstack-review-dispatch pass --base <base> --out <dir> --pass <id>` (or `render --role targeted --classes <TARGETED classes> --diff-base <merge base>` when `review_exclude_paths` is inactive) and `verify --targeted-out .gstack/tmp/targeted.json` (also on `TARGETED: classes=none`; omit only on `SKIP: targeted` or a voices-only verify that did not dispatch `targeted`). Dispatch exactly its `DISPATCH:` lines
 (specialists, Red Team, Step 11's voices), each at its `effort=` on the same model
 family (`full` is the lane's reasoning, `medium` reasoning medium, `light` low; a
 host that cannot set it runs its default) and reading its `DIFF_CMD:`, in place of 9.1's and 9.2's own selection rules;
@@ -717,7 +717,7 @@ but missing dispatched output still blocks continuation, even with a QA exceptio
 0. **Scope the findings.** Write the unmatched or reopened findings from Step 9.3
    (all sources, queued Steps 10–11 included) as a JSON array to
    `.gstack/tmp/review-findings-p$PASS.json` with your file-write tool, each with
-   `raised_by` (`core`, `qa`, a specialist, `red-team`, `adversarial-native`,
+   `raised_by` (`core`, `qa`, a specialist, `targeted`, `red-team`, `adversarial-native`,
    `outside-voice` or `fix-check`) and, for a dispatched reader's finding, `ledger_id`
    (`<pass dir>/<its merged.jsonl id>`, e.g. `p2/adversarial-native#3`), then:
    `~/.claude/skills/gstack/bin/gstack-review-scope classify --base <base> --pass $PASS --range-base $RANGE_BASE --findings .gstack/tmp/review-findings-p$PASS.json --json > .gstack/tmp/review-classified-p$PASS.json`

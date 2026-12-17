@@ -9,6 +9,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
+import { branchRoundsPath } from '../lib/branch-review-rounds';
 import { buildManifest, type Manifest } from '../lib/review-pass';
 import { parseHunks, scopeFindings } from '../lib/review-scope';
 import { evaluateReviewStages, laneOfReader } from '../lib/review-stages';
@@ -324,6 +325,8 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
     expect(reviewArmyFlat).toContain('--targeted-ran <targeted_patch_id>');
     expect(reviewArmyFlat).toContain('SKIP: targeted (already read this product patch)');
     expect(reviewArmyFlat).toContain('TARGETED: classes=none');
+    expect(reviewArmyFlat).toContain('`TARGETED:` (`targeted_patch_id`)');
+    expect(reviewArmyFlat).toContain('a specialist, `targeted`, `red-team`');
     expect(reviewArmyFlat).not.toContain('PASS:-1');
 
     expect(adversarial).toContain('`specialists` stage');
@@ -377,5 +380,45 @@ describe('Pass-1 targeted security ordering (zero-loss replay)', () => {
     expect(mf.next).toBe('targeted');
     expect(Boolean(mf.voices_only)).toBe(false);
     expect(mf.readers.map(r => [r.role, r.stage])).toEqual([['targeted', 'voices']]);
+
+    // Resuming the existing NEXT: targeted manifest with --voices must also fail with EXIT.usage (below cap).
+    const resumedBelowCap = bin(dir, env, [
+      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t', '--voices',
+    ]);
+    expect(resumedBelowCap.status).toBe(2);
+    expect(resumedBelowCap.stderr).toContain('NEXT: targeted cannot run with --voices');
+
+    // Resuming the existing NEXT: targeted manifest with --voices at/above cap (fixed2, 2 prior full rounds)
+    // must fail with EXIT.usage BEFORE evaluateDispatchGate so no cap-refusal stop is written and a subsequent
+    // corrected resume without --voices still succeeds.
+    const capEnv: NodeJS.ProcessEnv = { ...env, GSTACK_CONVERGENCE_MODE: 'fixed2' };
+    const { file: rrFile, branch: rrBranch, slug: rrSlug } = branchRoundsPath(dir, capEnv);
+    fs.mkdirSync(path.dirname(rrFile), { recursive: true });
+    const h1Tree = sh(dir, env, `git rev-parse ${h1}^{tree}`).trim();
+    const seedRound = (idx: number) => ({
+      id: `dispatch:${h1.slice(0, 12)}:${h1Tree.slice(0, 12)}:${idx}:seed${idx}`,
+      round_kind: 'full', source: 'dispatch', run: 'seed', pass_id: `p${idx}`,
+      out: path.join(dir, `.state/run/seed-${idx}`),
+      ledger: path.join(dir, `.state/run/seed-${idx}/review-ledger.jsonl`),
+      merged: path.join(dir, `.state/run/seed-${idx}/merged.jsonl`),
+      head: h1, tree: h1Tree, wtree: h1Tree, base: 'main',
+      started_at: new Date().toISOString(), status: 'done', blocking_open: [], evidence_paths: [],
+    });
+    fs.writeFileSync(rrFile, JSON.stringify({
+      v: 1, branch: rrBranch, slug: rrSlug, updated_at: new Date().toISOString(),
+      rounds: [seedRound(1), seedRound(2)], stops: [],
+    }, null, 2) + '\n');
+    const resumedAtCap = bin(dir, capEnv, [
+      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t', '--voices',
+    ]);
+    expect(resumedAtCap.status).toBe(2);
+    expect(resumedAtCap.stderr).toContain('NEXT: targeted cannot run with --voices');
+    const afterRr = JSON.parse(fs.readFileSync(rrFile, 'utf8')) as { stops?: unknown[] };
+    expect(afterRr.stops ?? []).toHaveLength(0);
+    const resumedOk = bin(dir, capEnv, [
+      'pass', '--base', 'main', '--out', outOk, '--pass', 'p2-t',
+    ]);
+    expect(resumedOk.status, resumedOk.stdout + resumedOk.stderr).toBe(0);
+    expect(resumedOk.stdout).toContain('resumed');
   }, 120_000);
 });
