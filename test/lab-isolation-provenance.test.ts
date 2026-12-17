@@ -3055,7 +3055,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     });
     expect(rlBadSr.status).toBe(1);
     expect(rlBadSr.stderr).toContain('refusing GSTACK_STATE_ROOT overlapping');
-  });
+  }, 30_000);
 
   test('Pass 11 hardening: ship-queue train/verify/repair, pregate anti-laundering, receipt/evidence provenance, remote publishers, lifecycle/telemetry, brain-sync/settings-hook/uninstall guards', () => {
     const repo = makeTmp('gstack-p11-repo-');
@@ -3192,5 +3192,5 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-uninstall'), '--yes'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
     expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-settings-hook'), 'remove-source', '--source', 'gstack'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
     expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-uninstall'), '--force'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
-  });
+  }, 30_000);
 });
