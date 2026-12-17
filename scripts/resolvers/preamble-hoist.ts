@@ -112,12 +112,11 @@ function variantSubsections(own: string, shared: string): string | null {
 
 const claudeSharedPath = (ctx: TemplateContext) => `${ctx.paths.skillRoot}/${SHARED_PREAMBLE_PATH}`;
 
-/** Where the installed SKILL.md finds the host's shared preamble file. */
+/** Where the installed SKILL.md finds its copy of the shared file. */
 function sharedPath(ctx: TemplateContext): string {
   if (ctx.host === 'claude') return `\`${claudeSharedPath(ctx)}\``;
-  return ctx.perSkillSharedPreamble
-    ? `\`sections/${SHARED_PREAMBLE_FILE}\` relative to this SKILL.md`
-    : `\`../gstack/${SHARED_PREAMBLE_PATH}\` relative to this SKILL.md`;
+  const installed = ctx.skillName.startsWith('gstack-') ? ctx.skillName : `gstack-${ctx.skillName}`;
+  return `\`sections/${SHARED_PREAMBLE_FILE}\` relative to the installed \`${installed}\` SKILL.md directory`;
 }
 
 function sharedPointer(ctx: TemplateContext, id: string, summary: string): string {
@@ -200,7 +199,7 @@ export function generateFullPreambleReference(ctx: TemplateContext): string {
     '',
     "This document holds gstack's full preamble guidance (AskUserQuestion decision-brief format, plan-mode rules, voice, writing style, lake-completeness, context recovery, artifacts sync, question tuning, repo mode, and search-before-building).",
     '',
-    'It is **not** loaded on every skill invocation. Every tier 2+ skill shares one lean <= 350-token hot-path preamble stub at `references/preamble.md` by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.',
+    'It is **not** loaded on every skill invocation. Every tier 2+ Claude skill shares one lean <= 350-token hot-path preamble stub at `references/preamble.md` (external hosts carry per-skill `sections/preamble.md`) by default. Read this file on demand when you need the complete AskUserQuestion template or coaching details, or opt in globally with `./setup --loadout full`.',
     '',
     sections.join('\n\n'),
     '',

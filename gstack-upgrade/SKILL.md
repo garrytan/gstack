@@ -197,8 +197,8 @@ those commits. Gate it:
 ```bash
 cd -- "${INSTALL_DIR:?INSTALL_DIR is not set: re-run Step 2 and substitute the printed path}" || exit 1
 { [ -f VERSION ] && [ -f setup ] && [ -f bin/gstack-config ] && _p=$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$_p" ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; } || { echo "ERROR: $INSTALL_DIR is not a gstack checkout; nothing was changed. Re-run Step 2." >&2; exit 1; }
-# Regenerable render-footprint dirt (setup re-renders it) never goes into the stash.
-git checkout -- 'SKILL.md' '*/SKILL.md' '*/sections/*.md' 2>/dev/null || true
+# Drop regenerable render-footprint dirt before stashing.
+git checkout -- 'SKILL.md' '*/SKILL.md' '*/sections/*.md' 'references/preamble*.md' 2>/dev/null || true
 STASH_OUTPUT=$(git stash 2>&1)
 git reset --hard "${UPSTREAM_REF:?UPSTREAM_REF is not set: substitute the value Step 4 printed}"
 ./setup --refresh-registered

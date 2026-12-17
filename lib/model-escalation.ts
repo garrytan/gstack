@@ -158,7 +158,7 @@ const BROKEN_TAGS = new Set([
 
 const DOC_ONLY_PATH = /^(?:docs\/|reports\/|handoffs\/|changelog\.d\/|\.context\/|\.gstack\/(?:tmp|plans|runs|logs|cache|work)\/|readme(?:\.[^/]+)?$|changelog(?:\.[^/]+)?$|contributing(?:\.[^/]+)?$|license(?:\.[^/]+)?$|\.gitignore$|\.editorconfig$)/i;
 const DOC_OR_ASSET_EXT = /\.(?:md|mdx|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|pdf|lock)$/i;
-const AGENT_LOADED_MARKDOWN_PATH = /(?:^|\/)(?:SKILL|DRIVER|AGENTS|CLAUDE|CREW|SOUL)\.md$|^(?:captain\/templates|capy\/skill)\/.*\.md$|(?:^|\/)(?:prompts|sections)\/.*\.mdx?$/i;
+const AGENT_LOADED_MARKDOWN_PATH = /(?:^|\/)(?:SKILL|DRIVER|AGENTS|CLAUDE|CREW|SOUL)\.md$|^(?:captain\/templates|capy\/skill)\/.*\.md$|(?:^|\/)(?:prompts|sections|references)\/.*\.mdx?$/i;
 const LOCKFILE_NAME = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|poetry\.lock|gemfile\.lock)$/i;
 const TEST_OR_FIXTURE_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|fixtures|mocks|e2e)\/|\.(?:test|spec)\.[^/]+$/i;
 

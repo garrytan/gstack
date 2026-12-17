@@ -30,8 +30,7 @@ function fixture() {
     put(path.join(out, subdir, 'skills', 'gstack-review', 'SKILL.md'), skill('gstack-review', `${host} native outside provider`));
     put(path.join(out, subdir, 'skills', 'gstack-review', 'sections', 'gate.md'), `${banner}\n${host} native gate`);
     put(path.join(out, subdir, 'skills', 'gstack', 'SKILL.md'), skill('gstack', host));
-    put(path.join(out, subdir, 'skills', 'gstack', 'references', 'preamble.md'), `${banner}\n# gstack shared preamble (${host})\n`);
-    put(path.join(out, subdir, 'skills', 'gstack-office-hours', 'SKILL.md'), skill('gstack-office-hours', host + ' native consultation\nRead `../gstack/references/preamble.md` relative to this SKILL.md.'));
+    put(path.join(out, subdir, 'skills', 'gstack-office-hours', 'SKILL.md'), skill('gstack-office-hours', `${host} native consultation`));
     put(path.join(out, subdir, 'skills', 'gstack-upgrade', 'SKILL.md'), skill('gstack-upgrade', `./setup --host ${host}`));
   };
   const run = (overrides: Partial<Parameters<typeof migrateClaudeCodeSkills>[0]> = {}) => migrateClaudeCodeSkills({
@@ -222,54 +221,5 @@ describe('Claude wrapper installed-name migration', () => {
     const version = path.join(ROOT, 'gstack-upgrade/migrations/v1.86.0.0.sh');
     expect(fs.statSync(version).mode & 0o111).not.toBe(0);
     expect(fs.readFileSync(version, 'utf8')).toContain('gstack-migrate-claude-code');
-  });
-
-  // Value: protects=migration installs host references/preamble.md without overwriting tracked Claude references via symlink, passes explicit perSkillPreamble when runtime === root, and rewrites alias SKILL.md cleanly without spurious backups; fails_when=copySkill writes through liveRoot/references symlink or alias rewrite creates .before-claude-code; why_new=hardens migration boundaries found in review; seam=none
-  test('migration installs host references/preamble.md, protects tracked Claude references symlink, passes perSkillPreamble for in-place root, and avoids spurious alias backups', () => {
-    const f = fixture();
-    try {
-      const claudePreamble = path.join(f.root, 'references', 'preamble.md');
-      put(claudePreamble, '# gstack shared preamble (claude-tracked)\n');
-      const liveRoot = path.join(f.root, '.agents', 'skills', 'gstack');
-      put(path.join(liveRoot, 'SKILL.md'), skill('gstack', 'codex'));
-      if (process.platform !== 'win32') {
-        fs.symlinkSync(path.join(f.root, 'references'), path.join(liveRoot, 'references'));
-      }
-      put(path.join(f.codex, 'gstack-claude', 'SKILL.md'), skill('gstack-claude'));
-      put(
-        path.join(f.codex, 'gstack', 'office-hours', 'SKILL.md'),
-        skill('gstack-office-hours', 'codex native consultation\nRead `../references/preamble.md` relative to this SKILL.md.'),
-      );
-      expect(f.run({ copy: true })).toEqual({ migrated: 1, pending: [] });
-      expect(fs.readFileSync(claudePreamble, 'utf8')).toBe('# gstack shared preamble (claude-tracked)\n');
-      const migratedPreamble = path.join(f.codex, 'gstack', 'references', 'preamble.md');
-      expect(fs.existsSync(migratedPreamble)).toBe(true);
-      expect(fs.readFileSync(migratedPreamble, 'utf8')).toContain('# gstack shared preamble (codex)');
-      const runtimeAlias = path.join(f.codex, 'gstack', 'office-hours', 'SKILL.md');
-      expect(fs.readFileSync(runtimeAlias, 'utf8')).toContain('Read `../references/preamble.md`');
-      expect(fs.readFileSync(runtimeAlias, 'utf8')).not.toContain('../gstack/references/preamble.md');
-      expect(fs.existsSync(path.join(f.codex, 'gstack', 'office-hours', 'SKILL.md.before-claude-code'))).toBe(false);
-    } finally {
-      fs.rmSync(f.dir, { recursive: true, force: true });
-    }
-
-    const f2 = fixture();
-    try {
-      const receivedOpts: Array<{ perSkillPreamble?: boolean } | undefined> = [];
-      if (process.platform !== 'win32') {
-        fs.symlinkSync(f2.root, path.join(f2.codex, 'gstack'));
-        put(path.join(f2.codex, 'gstack-claude', 'SKILL.md'), skill('gstack-claude'));
-        expect(f2.run({
-          copy: true,
-          render: (host, out, opts) => {
-            receivedOpts.push(opts);
-            f2.render(host, out);
-          },
-        })).toEqual({ migrated: 1, pending: [] });
-        expect(receivedOpts).toEqual([{ perSkillPreamble: true }]);
-      }
-    } finally {
-      fs.rmSync(f2.dir, { recursive: true, force: true });
-    }
   });
 });

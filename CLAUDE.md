@@ -117,7 +117,7 @@ SKILL.md files are **generated** from `.tmpl` templates. To update docs:
 1. Edit the `.tmpl` file (e.g. `SKILL.md.tmpl` or `browse/SKILL.md.tmpl`)
 2. Run `bun run gen:skill-docs` (or `bun run build` which does it automatically)
 3. Commit both the `.tmpl` and generated `.md` files, including the canonical
-   `references/preamble.md` shared by all tier 2+ skills (rendered by
+   `references/preamble.md` shared by all tier 2+ Claude skills (rendered by
    `scripts/resolvers/preamble-hoist.ts`; change the preamble resolvers, never that file)
 
 The same `gen:skill-docs` run also writes generated files from `lib/`, including

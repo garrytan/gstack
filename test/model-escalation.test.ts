@@ -767,7 +767,7 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
 
     const crossSystemSkills = classifyEscalation({
       paths: [
-        'autoplan/SKILL.md', 'autoplan/DRIVER.md', 'autoplan/sections/preamble.md',
+        'autoplan/SKILL.md', 'autoplan/DRIVER.md', 'references/preamble.md',
         'ship/SKILL.md', 'ship/DRIVER.md', 'ship/sections/review.md',
         'capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'capy/skill/gstack/factory.md',
         'prompts/system.md', 'AGENTS.md',

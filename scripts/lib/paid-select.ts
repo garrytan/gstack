@@ -265,7 +265,7 @@ export function existingPromptSourceAliases(files: readonly string[], rootDir = 
   for (const file of files) {
     if (!file.endsWith('.md')) continue;
     const template = file === 'references/preamble.md'
-      ? 'scripts/resolvers/preamble-hoist.ts'
+      ? 'scripts/resolvers/preamble.ts'
       : /^[^/]+\/sections\/preamble\.md$/.test(file)
         ? file.replace(/sections\/preamble\.md$/, 'SKILL.md.tmpl')
         : `${file}.tmpl`;

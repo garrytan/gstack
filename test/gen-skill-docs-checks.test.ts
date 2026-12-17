@@ -81,27 +81,23 @@ describe('generator artifact and dry-run contract', () => {
   //   fails_when=a post-hash host rewrite or skill-dependent render gives two skills different shared files under one id, or a pointer or file is orphaned;
   //   why_new=the all-host validation above checks commands only; goldens pin ship's SKILL.md, never the shared files across skills;
   //   seam=none; no_claim=that installs copy the file (host-conformance checks installed pointers resolve)
-  test('each host renders one canonical shared references/preamble.md named by every tier 2+ pointer id', () => {
+  test('Claude renders one canonical references/preamble.md and external hosts render one shared preamble per skill, each matching every pointer id', () => {
     const pointerId = /^## Shared preamble \(load first\)\n\nThis skill follows gstack shared preamble `([0-9a-f]{12})`/m;
     const preambles = generated.artifacts.filter(a => a.kind === 'preamble');
     const skills = generated.artifacts.filter(a => a.kind === 'skill' && pointerId.test(fs.readFileSync(path.join(render, a.relativePath), 'utf-8')));
     expect(skills.length).toBeGreaterThan(40 * ALL_HOST_NAMES.length);
-    const expectedPreambles = ALL_HOST_NAMES.map(host => (
-      host === 'claude'
-        ? 'claude:references/preamble.md'
-        : `${host}:${getHostConfig(host).hostSubdir}/skills/gstack/references/preamble.md`
-    )).sort();
-    expect(preambles.map(a => `${a.host}:${a.relativePath}`).sort()).toEqual(expectedPreambles);
-    expect(generated.artifacts.some(a => a.relativePath.endsWith('/sections/preamble.md'))).toBe(false);
+    const claudePreambles = preambles.filter(a => a.host === 'claude');
+    expect(claudePreambles.map(a => a.relativePath)).toEqual(['references/preamble.md']);
+    const externalPreambles = preambles.filter(a => a.host !== 'claude');
+    const externalSkills = skills.filter(a => a.host !== 'claude');
+    expect(externalPreambles.map(a => `${a.host}:${path.dirname(path.dirname(a.relativePath))}`).sort())
+      .toEqual([...new Set(externalSkills.map(a => `${a.host}:${path.dirname(a.relativePath)}`))].sort());
     for (const host of ALL_HOST_NAMES) {
-      const hostPreambles = preambles.filter(a => a.host === host);
-      expect(hostPreambles.length, host).toBe(1);
-      const body = fs.readFileSync(path.join(render, hostPreambles[0]!.relativePath), 'utf-8');
-      const id = /^# gstack shared preamble ([0-9a-f]{12})$/m.exec(body)?.[1];
+      const bodies = new Set(preambles.filter(a => a.host === host).map(a => fs.readFileSync(path.join(render, a.relativePath), 'utf-8')));
+      expect(bodies.size, host).toBe(1);
+      const id = /^# gstack shared preamble ([0-9a-f]{12})$/m.exec([...bodies][0])?.[1];
       expect(id, host).toBeDefined();
-      const hostSkills = skills.filter(a => a.host === host);
-      expect(hostSkills.length, host).toBeGreaterThan(40);
-      for (const skill of hostSkills) {
+      for (const skill of skills.filter(a => a.host === host)) {
         expect(pointerId.exec(fs.readFileSync(path.join(render, skill.relativePath), 'utf-8'))?.[1], skill.relativePath).toBe(id);
       }
     }
@@ -233,33 +229,18 @@ describe('generator artifact and dry-run contract', () => {
     }
   }
 
-  test.skipIf(process.platform === 'win32')('repo-root sidecar symlink skips skill and metadata without touching source, and falls back to per-skill host preamble', async () => {
+  test.skipIf(process.platform === 'win32')('repo-root sidecar symlink skips skill and metadata without touching source', async () => {
     const outputRoot = fs.mkdtempSync(path.join(base, 'sidecar-'));
     const skills = path.join(outputRoot, '.agents/skills');
     fs.mkdirSync(skills, { recursive: true });
     fs.symlinkSync(ROOT, path.join(skills, 'gstack'), 'dir');
     const source = path.join(ROOT, 'SKILL.md');
-    const sourcePreamble = path.join(ROOT, 'references/preamble.md');
     const before = fs.statSync(source).mtimeMs;
-    const beforePreamble = fs.statSync(sourcePreamble).mtimeMs;
-    const result = await runGeneration({ host: 'codex', outputRoot, model: 'gpt' });
+    const result = await runGeneration({ host: 'codex', outputRoot });
     expect(result.exitCode).toBe(0);
     expect(result.diagnostics.some(d => d.kind === 'skipped' && d.relativePath === '.agents/skills/gstack/SKILL.md')).toBe(true);
     expect(result.artifacts.some(a => a.relativePath.startsWith('.agents/skills/gstack/'))).toBe(false);
     expect(fs.statSync(source).mtimeMs).toBe(before);
-    expect(fs.statSync(sourcePreamble).mtimeMs).toBe(beforePreamble);
-    // Dependent Codex skills must not dangle into the skipped Claude repo-root symlink
-    const reviewSkill = fs.readFileSync(path.join(skills, 'gstack-review/SKILL.md'), 'utf-8');
-    expect(reviewSkill).toContain('`sections/preamble.md` relative to this SKILL.md');
-    expect(reviewSkill).not.toContain('../gstack/references/preamble.md');
-    const reviewPreamblePath = path.join(skills, 'gstack-review/sections/preamble.md');
-    expect(fs.existsSync(reviewPreamblePath)).toBe(true);
-    const reviewPreamble = fs.readFileSync(reviewPreamblePath, 'utf-8');
-    const pointerId = reviewSkill.match(/gstack shared preamble `([0-9a-f]{12})`/)?.[1];
-    expect(pointerId).toBeTruthy();
-    expect(reviewPreamble).toContain(`# gstack shared preamble ${pointerId}`);
-    expect(reviewPreamble).toContain('## Model-Specific Behavioral Patch (gpt)');
-    expect(reviewPreamble).not.toContain('.claude/skills/gstack');
   });
 
   test('explicit content link root preserves literal dollar signs', async () => {
@@ -440,37 +421,4 @@ describe('shared content validators', () => {
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0].message).toContain('Unknown snapshot flag');
   });
-
-  test('per-skill-preamble emits sections/preamble.md and default mode safely prunes only generated regular files', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preamble-mode-'));
-    try {
-      const perSkill = await runGeneration({ host: 'codex', outputRoot: path.join(tmp, 'per-skill'), contentLinkRoot: null, perSkillSharedPreamble: true });
-      expect(perSkill.exitCode, JSON.stringify(perSkill.diagnostics)).toBe(0);
-      const perSkillReview = path.join(tmp, 'per-skill', '.agents/skills/gstack-review/SKILL.md');
-      const perSkillPreamble = path.join(tmp, 'per-skill', '.agents/skills/gstack-review/sections/preamble.md');
-      expect(fs.readFileSync(perSkillReview, 'utf8')).toContain('Read `sections/preamble.md`');
-      expect(fs.existsSync(perSkillPreamble)).toBe(true);
-
-      const cleanDir = path.join(tmp, 'clean');
-      const staleFile = path.join(cleanDir, '.agents/skills/gstack-review/sections/preamble.md');
-      fs.mkdirSync(path.dirname(staleFile), { recursive: true });
-      fs.writeFileSync(staleFile, '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble (codex)\n');
-
-      const outside = path.join(tmp, 'outside');
-      fs.mkdirSync(outside, { recursive: true });
-      const outsidePreamble = path.join(outside, 'preamble.md');
-      fs.writeFileSync(outsidePreamble, '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble (codex)\n');
-      const symSections = path.join(cleanDir, '.agents/skills/gstack-qa/sections');
-      fs.mkdirSync(path.dirname(symSections), { recursive: true });
-      if (process.platform !== 'win32') fs.symlinkSync(outside, symSections);
-
-      const canon = await runGeneration({ host: 'codex', outputRoot: cleanDir, contentLinkRoot: null });
-      expect(canon.exitCode, JSON.stringify(canon.diagnostics)).toBe(0);
-      expect(fs.existsSync(staleFile)).toBe(false);
-      expect(fs.existsSync(path.join(cleanDir, '.agents/skills/gstack/references/preamble.md'))).toBe(true);
-      expect(fs.existsSync(outsidePreamble)).toBe(true);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 120_000);
 });

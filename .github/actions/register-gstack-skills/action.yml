@@ -52,7 +52,9 @@ runs:
           rm -rf "${SKILLS_DIR:?}/$s"
           mkdir -p "$SKILLS_DIR/$s"
           cp "$REPO/$s/SKILL.md" "$SKILLS_DIR/$s/SKILL.md"
-          cp -R "$REPO/$s/sections" "$SKILLS_DIR/$s/sections"
+          if [ -d "$REPO/$s/sections" ]; then
+            cp -R "$REPO/$s/sections" "$SKILLS_DIR/$s/sections"
+          fi
         done
         PROJ_SKILLS="$REPO/.claude/skills"
         mkdir -p "$PROJ_SKILLS"
@@ -60,7 +62,9 @@ runs:
           rm -rf "${PROJ_SKILLS:?}/$s"
           mkdir -p "$PROJ_SKILLS/$s"
           cp "$REPO/$s/SKILL.md" "$PROJ_SKILLS/$s/SKILL.md"
-          cp -R "$REPO/$s/sections" "$PROJ_SKILLS/$s/sections"
+          if [ -d "$REPO/$s/sections" ]; then
+            cp -R "$REPO/$s/sections" "$PROJ_SKILLS/$s/sections"
+          fi
         done
         # Pre-seed every ONE-TIME preamble marker so no PTY child ever takes a
         # first-run branch mid-test.
@@ -80,6 +84,7 @@ runs:
         # PTY session wedged to its wall timeout.
         for f in \
           "$SKILLS_DIR/gstack/bin/gstack-update-check" \
+          "$SKILLS_DIR/gstack/references/preamble.md" \
           "$SKILLS_DIR/gstack/scripts/gen-skill-docs.ts"; do
           if [ ! -e "$f" ]; then
             echo "ERROR: gstack root symlink dangles or target moved: $f" >&2
@@ -93,13 +98,15 @@ runs:
           fi
           grep -m1 "^name: $s\$" "$SKILLS_DIR/$s/SKILL.md" >/dev/null \
             || { echo "ERROR: $s SKILL.md missing 'name: $s' frontmatter" >&2; exit 1; }
-          # Sections must exist BOTH as the copied real files (TUI reads) and
-          # through the gstack root symlink (the preamble's runtime paths).
-          for d in "$SKILLS_DIR/$s/sections" "$SKILLS_DIR/gstack/$s/sections"; do
-            if [ ! -d "$d" ] || [ -z "$(ls -A "$d")" ]; then
-              echo "ERROR: skill sections missing or empty: $d" >&2
-              exit 1
-            fi
-          done
+          # Carved skills' sections must exist BOTH as the copied real files (TUI reads)
+          # and through the gstack root symlink (the preamble's runtime paths).
+          if [ -d "$REPO/$s/sections" ]; then
+            for d in "$SKILLS_DIR/$s/sections" "$SKILLS_DIR/gstack/$s/sections"; do
+              if [ ! -d "$d" ] || [ -z "$(ls -A "$d")" ]; then
+                echo "ERROR: skill sections missing or empty: $d" >&2
+                exit 1
+              fi
+            done
+          fi
         done
         echo "skill registry OK"

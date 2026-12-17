@@ -117,14 +117,17 @@ describe('PR profile paid-runner integration', () => {
     expect(result.coverage?.needsFullValidation).toBe(false);
   });
 
-  test('a generated shared preamble inherits its template or hoist resolver identity', () => {
+  test('a generated shared preamble inherits full-gate or skill template identity without dropping paid coverage', () => {
     const aliases = existingPromptSourceAliases(['references/preamble.md', 'ios-clean/sections/preamble.md', 'no-such-skill/sections/preamble.md']);
-    expect(aliases['references/preamble.md']).toBe('scripts/resolvers/preamble-hoist.ts');
+    expect(aliases['references/preamble.md']).toBe('scripts/resolvers/preamble.ts');
     expect(aliases['ios-clean/sections/preamble.md']).toBe('ios-clean/SKILL.md.tmpl');
     expect(aliases['no-such-skill/sections/preamble.md']).toBeUndefined();
-    const result = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['ios-clean/SKILL.md', 'references/preamble.md'] });
-    expect(result.coverage?.deferredPromptFiles).toContain('ios-clean/SKILL.md');
-    expect(result.coverage?.needsFullValidation).toBe(false);
+    const prRes = computePaidCaseSelection({ profile: 'pr', env: {}, changedFiles: ['references/preamble.md'] });
+    expect(prRes.coverage?.mode).toBe('full-fallback');
+    expect(prRes.selection.e2e?.length ?? 0).toBeGreaterThan(20);
+    const fullRes = computePaidCaseSelection({ profile: 'full', env: {}, changedFiles: ['references/preamble.md'] });
+    expect(fullRes.selection.e2e?.length ?? 0).toBeGreaterThan(200);
+    expect(fullRes.selection.judges).toBeArray();
   });
 
   test('F8 selects no judge and defers its two periodic readiness actors', () => {

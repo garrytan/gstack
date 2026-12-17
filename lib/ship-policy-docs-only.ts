@@ -24,7 +24,7 @@ export const DOCS_ONLY_DENY: readonly [RegExp, string][] = [
   [/(?:^|\/)(?:skill|agents|claude|gemini|ethos|crew|captain|factory|driver|checklist|unattended|pregate|lane-card|notes|digest|soul)\.md$/i, 'agent instructions'],
   [/-policy\.md$/i, 'policy doc'],
   [/(?:^|\/)preferences[^/]*$/i, 'preferences'],
-  [/(?:^|\/)(?:sections|templates|specialists|skills|prompts?)\//i, 'agent instructions'],
+  [/(?:^|\/)(?:sections|references|templates|specialists|skills|prompts?)\//i, 'agent instructions'],
   [/(?:^|\/|[-_.])prompts?\.md$/i, 'prompt file'],
   [/\.tmpl$/i, 'template'],
   [/(?:^|\/)\.[^/]+\//, 'tool configuration directory'],
@@ -34,7 +34,7 @@ export const DOCS_ONLY_DENY: readonly [RegExp, string][] = [
 ];
 
 /** Directory names that hold code, tests or agent instructions; neither an allow pattern nor a path it admits may pass through one. */
-export const CODE_DIRS = new Set(['skills', 'templates', 'sections', 'specialists', 'prompts', 'prompt', 'test', 'tests', 'spec', '__tests__', 'fixtures', 'lib', 'bin', 'scripts', 'src', 'node_modules', 'vendor', 'dist', 'build']);
+export const CODE_DIRS = new Set(['skills', 'templates', 'sections', 'references', 'specialists', 'prompts', 'prompt', 'test', 'tests', 'spec', '__tests__', 'fixtures', 'lib', 'bin', 'scripts', 'src', 'node_modules', 'vendor', 'dist', 'build']);
 const NARROW = 'allow takes narrow Markdown globs under one literal directory, such as "wiki/board/**.md"';
 
 function allowError(p: string): string | null {

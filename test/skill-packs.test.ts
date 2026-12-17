@@ -188,38 +188,47 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
   });
 
-  test('every canonical references/preamble.md stays within its emitted byte cap with zero duplicate per-skill preamble copies', () => {
-    const hostEntries: Array<{ base: string; preambleFile: string; cap: number }> = [
-      { base: ROOT, preambleFile: path.join(ROOT, 'references', 'preamble.md'), cap: HOT_PATH_PREAMBLE_MAX_BYTES },
-      ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => ({
+  test('Claude canonical references/preamble.md and every external host sections/preamble.md stay within their emitted byte caps', () => {
+    const claudePreamble = path.join(ROOT, 'references', 'preamble.md');
+    expect(fs.existsSync(claudePreamble), claudePreamble).toBe(true);
+    const claudeContent = fs.readFileSync(claudePreamble, 'utf-8');
+    expect(Buffer.byteLength(claudeContent, 'utf-8'), claudePreamble).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    expect(claudeContent, claudePreamble).toContain(FULL_PREAMBLE_REFERENCE_PATH);
+    for (const entry of fs.readdirSync(ROOT, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === 'test') continue;
+      const legacy = path.join(ROOT, entry.name, 'sections', 'preamble.md');
+      expect(fs.existsSync(legacy), `duplicate Claude legacy ${legacy}`).toBe(false);
+    }
+    const hostEntries: Array<{ base: string; cap: number }> = ALL_HOST_CONFIGS
+      .filter(h => h.name !== 'claude')
+      .map(h => ({
         base: path.join(ROOT, h.hostSubdir, 'skills'),
-        preambleFile: path.join(ROOT, h.hostSubdir, 'skills', 'gstack', 'references', 'preamble.md'),
         cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0) + (h.name === 'gemini' ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0),
-      })),
-    ];
-    let checked = 0;
-    for (const { base, preambleFile, cap } of hostEntries) {
+      }));
+    let checked = 1;
+    for (const { base, cap } of hostEntries) {
       if (!fs.existsSync(base)) continue;
-      if (fs.existsSync(preambleFile)) {
+      let hostChecked = 0;
+      for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const preambleFile = path.join(base, entry.name, 'sections', 'preamble.md');
+        if (!fs.existsSync(preambleFile)) continue;
         const content = fs.readFileSync(preambleFile, 'utf-8');
         expect(Buffer.byteLength(content, 'utf-8'), preambleFile).toBeLessThanOrEqual(cap);
         expect(content, preambleFile).toContain(FULL_PREAMBLE_REFERENCE_PATH);
         checked++;
+        hostChecked++;
       }
-      for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name === 'test') continue;
-        const legacy = path.join(base, entry.name, 'sections', 'preamble.md');
-        expect(fs.existsSync(legacy), `duplicate legacy ${legacy}`).toBe(false);
-      }
+      expect(hostChecked, `rendered host ${base} must contain per-skill sections/preamble.md`).toBeGreaterThan(0);
     }
-    expect(checked).toBeGreaterThanOrEqual(1);
+    expect(checked).toBeGreaterThanOrEqual(40);
   });
 
-  test('env-var host references/preamble.md completion command runs self-contained in a fresh shell (env -i, set -u)', () => {
+  test('env-var host sections/preamble.md completion command runs self-contained in a fresh shell (env -i, set -u)', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-preamble-fresh-'));
     try {
       for (const host of ALL_HOST_CONFIGS.filter(h => h.usesEnvVars)) {
-        const preambleFile = path.join(ROOT, host.hostSubdir, 'skills', 'gstack', 'references', 'preamble.md');
+        const preambleFile = path.join(ROOT, host.hostSubdir, 'skills', 'gstack-review', 'sections', 'preamble.md');
         if (!fs.existsSync(preambleFile)) continue;
         const content = fs.readFileSync(preambleFile, 'utf-8');
         const m = content.match(/```bash\n([\s\S]*?)\n```/);
@@ -286,7 +295,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     expect(reviewPreamble).toContain('--used-browse yes|no');
     expect(reviewPreamble).toContain('~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT');
     expect(reviewPreamble).not.toContain('`bin/gstack-paths');
-    const codexPreamble = fs.readFileSync(path.join(ROOT, '.agents', 'skills', 'gstack', 'references', 'preamble.md'), 'utf8');
+    const codexPreamble = fs.readFileSync(path.join(ROOT, '.agents', 'skills', 'gstack-review', 'sections', 'preamble.md'), 'utf8');
     expect(codexPreamble).toContain('$GSTACK_BIN/gstack-paths --get GSTACK_STATE_ROOT');
     expect(reviewPreamble).not.toContain('--outcome <status>');
     expect(reviewPreamble).toContain('CONDUCTOR_SESSION: true');
@@ -304,9 +313,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
     const siblingDesign = path.join(ROOT, '.agents', 'skills', 'gstack-autoplan', 'plan-design-review.md');
     if (fs.existsSync(siblingDesign)) {
-      const siblingText = fs.readFileSync(siblingDesign, 'utf8');
-      expect(siblingText).toContain('../gstack/references/preamble.md');
-      expect(siblingText).not.toContain('installed `gstack-plan-design-review` SKILL.md directory');
+      expect(fs.readFileSync(siblingDesign, 'utf8')).toContain('installed `gstack-autoplan` SKILL.md directory');
     }
   });
 

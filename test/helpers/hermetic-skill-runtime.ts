@@ -148,6 +148,9 @@ export function refreshHermeticSkillRuntime(sourceRoot: string, privateDir: stri
       }
     }
   }
+  for (const refRel of ['references/preamble.md', 'references/preamble-full.md']) {
+    if (fs.existsSync(path.join(sourceRoot, refRel))) docs.add(refRel);
+  }
   for (const doc of docs) {
     let parent = path.dirname(doc);
     while (parent !== '.') {

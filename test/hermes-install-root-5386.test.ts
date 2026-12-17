@@ -90,8 +90,7 @@ describe('#5386: Hermes and external host renders under a .claude/skills/gstack 
     expect(reviewSkill).toContain(`"${POSIX_ROOT}/bin/gstack-skill-start"`);
     expect(reviewSkill).not.toContain('/home/user/.hermes/skills/gstack');
 
-    expect(reviewSkill).toContain('../gstack/references/preamble.md');
-    const reviewPreamble = fs.readFileSync(path.join(hermesBase, 'gstack', 'references', 'preamble.md'), 'utf8');
+    const reviewPreamble = fs.readFileSync(path.join(hermesBase, 'gstack-review', 'sections', 'preamble.md'), 'utf8');
     expect(reviewPreamble).toContain(`GSTACK_ROOT="${POSIX_ROOT}"`);
     expect(reviewPreamble).not.toContain('/home/user/.hermes/skills/gstack');
 

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { classifyDiff, classifyPath, dataCandidate, PREREG_PATH, depthFor, gateScanNeeded, depthOfCommitInput, diffCommand, isGatePath, nextStep, planReview, reviewPlanLine, scanNumbers, DEPTH_RULES, ROLE_EFFORT, FULL_PASS_CAP, SCOPED_RANGE_LINES, type DepthError, type PlanInput } from '../lib/review-depth';
+import { classifyDiff, classifyPath, dataCandidate, PREREG_PATH, depthFor, gateScanNeeded, depthOfCommitInput, diffCommand, isAgentProse, isGatePath, nextStep, planReview, reviewPlanLine, scanNumbers, DEPTH_RULES, ROLE_EFFORT, FULL_PASS_CAP, SCOPED_RANGE_LINES, type DepthError, type PlanInput } from '../lib/review-depth';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { sectionTexts } from '../lib/review-brief';
 import { createHash } from 'node:crypto';
@@ -1263,6 +1263,13 @@ describe('lean ensemble: one batched specialist at standard and full depth (GSTA
     expect(roles(p)).toContain('red-team:red-team:full');
     expect(batch(planReview(base({ floor: 'standard', force: ['performance', 'simplification'] })))).toEqual(['testing', 'security', 'performance', 'simplification']);
     expect(specialists(planReview(base({ floor: 'standard', tiers: false })))[0]!.effort).toBe('host');
+  });
+  test('canonical references/preamble.md stays code/AGENT_PROSE and triggers gateScanNeeded', () => {
+    for (const p of ['references/preamble.md', 'references/preamble-full.md']) {
+      expect(classifyPath(p, ROOT), p).toBe('code');
+      expect(isAgentProse(p), p).toBe(true);
+      expect(gateScanNeeded([p], ROOT), p).toBe(true);
+    }
   });
 });
 

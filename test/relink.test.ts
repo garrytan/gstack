@@ -1392,4 +1392,50 @@ describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () =
     expect(fs.lstatSync(path.join(skillsDir, 'ship', 'sections')).isSymbolicLink()).toBe(true);
     expect(fs.lstatSync(path.join(foreignDir, 'preamble.md')).isSymbolicLink()).toBe(true);
   });
+
+  test('setup _link_skill_runtime_assets prunes obsolete gstack-owned Claude sections/preamble.md and preserves foreign links', () => {
+    if (process.platform === 'win32') return;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-setup-prune-'));
+    try {
+      const sourceDir = path.join(tmpDir, 'source');
+      const dstOwned = path.join(tmpDir, 'dst-owned');
+      const dstForeign = path.join(tmpDir, 'dst-foreign');
+      const foreignDir = path.join(tmpDir, 'foreign-sections');
+      fs.mkdirSync(path.join(sourceDir, 'retro'), { recursive: true });
+      fs.mkdirSync(path.join(dstOwned, 'sections'), { recursive: true });
+      fs.mkdirSync(dstForeign, { recursive: true });
+      fs.mkdirSync(foreignDir, { recursive: true });
+      fs.writeFileSync(path.join(dstOwned, 'sections', 'preamble.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble abcdef012345\n');
+      fs.writeFileSync(path.join(foreignDir, 'preamble.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble abcdef012345\n');
+      fs.symlinkSync(foreignDir, path.join(dstForeign, 'sections'));
+
+      const setupText = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
+      const helperScript = path.join(tmpDir, 'run-helper.sh');
+      const fnBody = setupText.slice(
+        setupText.indexOf('_link_skill_runtime_assets() {'),
+        setupText.indexOf('# ─── Helper: link Claude skill subdirectories'),
+      );
+      fs.writeFileSync(helperScript, [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'IS_WINDOWS=0',
+        'SOURCE_GSTACK_DIR="' + sourceDir + '"',
+        '_gstack_link_target_abs() { readlink -f "$1" 2>/dev/null || true; }',
+        '_gstack_target_is_ours() { case "$1" in "$2"|"$2"/*) return 0 ;; esac; return 1; }',
+        '_gstack_generated_header() { head -n 5 "$1" 2>/dev/null | grep -Fq "AUTO-GENERATED"; }',
+        '_link_or_copy() { ln -snf "$1" "$2"; }',
+        fnBody,
+        '_link_skill_runtime_assets "$1" "$2" 1 ""',
+      ].join('\n'), { mode: 0o755 });
+
+      run('bash "' + helperScript + '" "' + path.join(sourceDir, 'retro') + '" "' + dstOwned + '"', {});
+      expect(fs.existsSync(path.join(dstOwned, 'sections', 'preamble.md'))).toBe(false);
+
+      run('bash "' + helperScript + '" "' + path.join(sourceDir, 'retro') + '" "' + dstForeign + '"', {});
+      expect(fs.lstatSync(path.join(dstForeign, 'sections')).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(foreignDir, 'preamble.md'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
