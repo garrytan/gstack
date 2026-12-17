@@ -222,7 +222,23 @@ export function writePregateFile(repoRoot: string, rel: string, file: PregateFil
   checkSchema(plain, ARTIFACT_SCHEMAS.pregate, '', errors, rel);
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
-  fs.writeFileSync(abs, json);
+  const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, json);
+    try {
+      fs.renameSync(tmp, abs);
+    } catch (e: any) {
+      if (process.platform === 'win32' && (e?.code === 'EPERM' || e?.code === 'EBUSY')) {
+        fs.writeFileSync(abs, json);
+        try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+      } else {
+        throw e;
+      }
+    }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* best effort */ }
+    throw e;
+  }
   if (opts?.mirror !== false) {
     mirrorPregateFile(file.tree, json);
   }
