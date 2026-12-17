@@ -1954,7 +1954,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const pRel = path.join(dRel, 'plan.md');
     fs.writeFileSync(pRel, '# Billing change\n\n## Implementation plan\nUpdate Stripe billing in src/billing.ts.\n\n## Review record\n');
     const outRel = path.join(dRel, 'run');
-    initRun({ out: outRel, plan: pRel, kind: 'feature', noUi: true, crossfireMode: '3', outsideEnabled: true, spendCapUsd: 5.0, cwd: dRel });
+    initRun({ out: outRel, plan: pRel, cwd: dRel, kind: 'feature', scope: { ui: false }, crossfire: '3', crossfireExplicit: true, outsideEnabled: true, spendCap: 20.0 });
     nextStep({ out: outRel, cwd: dRel });
     markSeatOutcome(outRel, 'eng', 'seat-2', 'unavailable', 'no runner configured', 'runner_unavailable', dRel);
     markSeatOutcome(outRel, 'eng', 'outside', 'unavailable', 'no consent', 'consent_missing', dRel);
