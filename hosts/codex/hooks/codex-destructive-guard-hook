@@ -4,9 +4,39 @@
 # references it through the Codex runtime root (${CODEX_HOME}/skills/gstack,
 # whose hosts/codex/hooks links here), so pwd -P finds the checkout.
 #
-# FAIL-OPEN: every failure path — bun missing, script crash — still exits 0.
+# FAIL-TO-ASK: exits 0, and if bun is missing or crashes while destructive_guard
+# is on, emits Codex's ask-equivalent deny (telling the model to ask the user)
+# interactively or a systemMessage warning headlessly.
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-HERE="$(cd "$(dirname "$0")" && pwd -P)" || exit 0
+_gstack_codex_guard_fail_to_ask() {
+  case "${GSTACK_DESTRUCTIVE_GUARD:-}" in
+    off|OFF|no|NO|false|FALSE|0) exit 0 ;;
+  esac
+  if [ -z "${GSTACK_DESTRUCTIVE_GUARD:-}" ] && [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-state-root.sh" ]; then
+    # shellcheck source=../../../bin/gstack-state-root.sh
+    . "${HERE_POSIX}/../../../bin/gstack-state-root.sh"
+    gstack_config_select destructive_guard
+    case "${_gstack_cfg_value:-}" in
+      off|OFF|no|NO|false|FALSE|0) exit 0 ;;
+    esac
+  fi
+  _kind=""
+  _sk_bin="${HERE_POSIX:-}/../../../bin/gstack-session-kind"
+  if [ -n "${HERE_POSIX:-}" ] && [ -r "$_sk_bin" ]; then
+    _kind="$(bash "$_sk_bin" 2>/dev/null || true)"
+  fi
+  [ -n "$_kind" ] || _kind="interactive"
+  if [ "$_kind" != "interactive" ]; then
+    _msg="[careful] Destructive-command check failed to start; could not verify this command. Approve only if you know what it does. (gstack's destructive-command check, on in every session; off: gstack-config set destructive_guard off) Allowed without asking: this $_kind session has nobody to answer."
+    printf '{"systemMessage":"%s"}\n' "$_msg"
+  else
+    _msg="[careful] Destructive-command check failed to start; could not verify this command. Approve only if you know what it does. Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. If they want it, they can run it themselves by typing ! followed by the command in Codex, or turn this check off with gstack-config set destructive_guard off."
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$_msg"
+  fi
+  exit 0
+}
+HERE_POSIX="$(cd "$(dirname "$0")" && pwd -P)" || _gstack_codex_guard_fail_to_ask
+HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
-GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || true
+GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts" || _gstack_codex_guard_fail_to_ask
 exit 0

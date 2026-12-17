@@ -11,12 +11,23 @@
  *           in any other session (codex exec, CI, unattended), a systemMessage warning and no decision, the same
  *           as Claude Code with nobody to answer.
  *
+ * Fail-to-ask on classifier or hook errors: when destructive_guard is on and input reading, classification, or
+ * session-kind detection throws or fails unexpectedly, the hook maps the failure through the same ask path (deny
+ * with CODEX_ASK_NOTE interactively; systemMessage warning headlessly) instead of silently allowing the command.
+ *
  * Every ask category check-careful.sh has, or adds later, takes the same path: nothing here names one.
  * Codex starts hooks without CODEX_THREAD_ID, which gstack-session-kind needs to find a `codex exec` parent, so the
  * payload's session_id stands in for it. Always exits 0; with the switch off it prints nothing.
  * Docs: docs/skill-routing-and-contracts.md#codex.
  */
-import { ASK_NOTE, carefulDecision, type CarefulResult } from '../../claude/hooks/destructive-guard-hook.ts';
+import {
+  ASK_NOTE,
+  carefulDecision,
+  failToAskDecision,
+  isDestructiveGuardOff,
+  resolveCodexSessionKind,
+  type CarefulResult,
+} from '../../claude/hooks/destructive-guard-hook.ts';
 
 export const CODEX_ASK_NOTE = 'Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. '
   + 'If they want it, they can run it themselves by typing ! followed by the command in Codex, '
@@ -38,30 +49,58 @@ export function codexDecision(careful: CarefulResult, kind: string): CodexOutput
   return deny(`${reason} ${CODEX_ASK_NOTE}`.trim());
 }
 
+function writeStdout(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
+}
+
+async function emitCodexFailToAsk(detail: string): Promise<void> {
+  const ask = failToAskDecision(detail);
+  try {
+    const kind = await resolveCodexSessionKind();
+    const out = codexDecision(ask, kind);
+    if (out) await writeStdout(JSON.stringify(out) + '\n');
+  } catch {
+    const fallback = codexDecision(ask, 'interactive');
+    if (fallback) await writeStdout(JSON.stringify(fallback) + '\n');
+  }
+}
+
 async function main(): Promise<void> {
   process.env.GSTACK_HOOK_HOST = 'codex';
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  const bytes = Buffer.concat(chunks);
+  if (isDestructiveGuardOff()) return;
+  let bytes: Buffer;
+  try {
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+    bytes = Buffer.concat(chunks);
+  } catch {
+    await emitCodexFailToAsk('could not read hook input');
+    return;
+  }
   const input = bytes.toString('utf8');
   const careful = await carefulDecision(bytes);
-  if (!careful || 'raw' in careful) return;
-  if (careful.decision.hookSpecificOutput?.permissionDecision === 'ask' && !process.env.CODEX_THREAD_ID) {
+  if (!careful) return;
+  const resolved = 'raw' in careful ? failToAskDecision('classifier returned malformed output') : careful;
+  if (resolved.decision.hookSpecificOutput?.permissionDecision === 'ask' && !process.env.CODEX_THREAD_ID) {
     try {
       const id = JSON.parse(input).session_id;
       if (typeof id === 'string' && id) process.env.CODEX_THREAD_ID = id;
     } catch { /* check-careful.sh already read the payload; no id means no exec signal */ }
   }
-  const kind = careful.decision.hookSpecificOutput?.permissionDecision === 'ask' ? (await import('../../claude/hooks/spawn-bin')).sessionKind(2000) : '';
-  const out = codexDecision(careful, kind);
-  if (out) await new Promise<void>((resolve) => { process.stdout.write(JSON.stringify(out) + '\n', () => resolve()); });
+  const kind = resolved.decision.hookSpecificOutput?.permissionDecision === 'ask' ? await resolveCodexSessionKind() : '';
+  const out = codexDecision(resolved, kind);
+  if (out) await writeStdout(JSON.stringify(out) + '\n');
 }
 
 if (import.meta.main) {
   try {
     await main();
   } catch {
-    // fail open
+    if (!isDestructiveGuardOff()) {
+      await emitCodexFailToAsk('unexpected hook error');
+    }
   } finally {
     process.exit(0);
   }

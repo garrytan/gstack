@@ -12,9 +12,12 @@
  * not start python3 to read the JSON again; a payload this hook cannot read the same way goes to it untouched.
  *
  * CONTRACT
- *   - The decision is check-careful.sh's: "ask" for the destructive families, "deny" for the two catastrophic shapes,
+ *   - The decision is check-careful.sh's: "ask" for the destructive families, "deny" for the catastrophic shapes,
  *     nothing for the rest. An "ask" reason, which the person reads, also names this hook and its off switch; a
  *     "deny" reason, which the model reads, does not.
+ *   - Fail-to-ask on classifier or hook errors: if check-careful.sh fails to start, times out, exits non-zero, prints
+ *     empty/malformed output, or the hook throws unexpectedly while destructive_guard is on, the hook degrades to an
+ *     "ask" decision rather than silently allowing the command.
  *   - With nobody to answer an ask, an "ask" becomes a warning (systemMessage) and no decision, so the command runs as
  *     it would with no guard loaded. A "deny" stays a deny. Nobody answers in claude -p (CLAUDE_CODE_ENTRYPOINT=sdk-cli),
  *     in an Agent SDK session (sdk-py, sdk-ts), where an ask with no permission callback is denied outright (checked
@@ -31,21 +34,105 @@ import { readSkillSwitch } from '../../../lib/skill-route';
 import { resolveStateRoot } from '../../../lib/state-root';
 
 export const ASK_NOTE = "(gstack's destructive-command check, on in every session; off: gstack-config set destructive_guard off)";
+export const FAIL_TO_ASK_REASON = '[careful] Destructive-command check failed to verify this command. Approve only if you know what it does.';
 const GSTACK_ROOT = path.join(import.meta.dir, '..', '..', '..');
 const CHECK = path.join(GSTACK_ROOT, 'careful', 'bin', 'check-careful.sh');
 /** The parsed fields ride in one environment variable set for the script alone; a longer command is left for it to read from the JSON. */
 const MAX_FIELDS_BYTES = 32768;
 
-export type CarefulDecision = { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
+export type CarefulDecision = {
+  hookSpecificOutput?: {
+    hookEventName?: string;
+    permissionDecision?: string;
+    permissionDecisionReason?: string;
+  };
+};
 export type CarefulResult = { decision: CarefulDecision } | { raw: string } | null;
 
+export function failToAskDecision(detail?: string): { decision: CarefulDecision } {
+  const reason = detail
+    ? `[careful] Destructive-command check failed (${detail}); could not verify this command. Approve only if you know what it does.`
+    : FAIL_TO_ASK_REASON;
+  return {
+    decision: {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'ask',
+        permissionDecisionReason: reason,
+      },
+    },
+  };
+}
+
+export function isDestructiveGuardOff(env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    return !readSkillSwitch('destructive_guard', env).on;
+  } catch {
+    return false;
+  }
+}
+
+export function fallbackSessionKindFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.GSTACK_SESSION_KIND ?? '';
+  if (explicit === 'spawned' || explicit === 'unattended') return explicit;
+  if (env.OPENCLAW_SESSION) return 'spawned';
+  if (env.GSTACK_HEADLESS) return 'headless';
+  if (explicit === 'interactive' || env.CONDUCTOR_WORKSPACE_PATH || env.CONDUCTOR_PORT || env.CLAUDE_CODE_ENTRYPOINT === 'cli') {
+    return 'interactive';
+  }
+  if (env.CI || env.GITHUB_ACTIONS) return 'headless';
+  return 'interactive';
+}
+
+export async function resolveClaudeSessionKind(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const ep = env.CLAUDE_CODE_ENTRYPOINT ?? '';
+  const saysInteractive = env.GSTACK_SESSION_KIND === 'interactive';
+  const sdkHostAnswers = !!(env.CONDUCTOR_WORKSPACE_PATH || env.CONDUCTOR_PORT) || saysInteractive;
+  if (ep === 'sdk-cli' || (ep.startsWith('sdk-') && !sdkHostAnswers)) return 'headless';
+  if (saysInteractive) return 'interactive';
+  try {
+    return (await import('./spawn-bin')).sessionKind(2000) || fallbackSessionKindFromEnv(env);
+  } catch {
+    return fallbackSessionKindFromEnv(env);
+  }
+}
+
+export async function resolveCodexSessionKind(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  if (env.GSTACK_SESSION_KIND === 'interactive') return 'interactive';
+  try {
+    return (await import('./spawn-bin')).sessionKind(2000) || fallbackSessionKindFromEnv(env);
+  } catch {
+    return fallbackSessionKindFromEnv(env);
+  }
+}
+
+export function formatClaudeDecision(decision: CarefulDecision, kind: string): Record<string, unknown> {
+  const o = decision.hookSpecificOutput;
+  if (o?.permissionDecision === 'ask') {
+    const reason = `${o.permissionDecisionReason ?? ''} ${ASK_NOTE}`.trim();
+    if (kind && kind !== 'interactive') {
+      return { systemMessage: `${reason} Allowed without asking: this ${kind} session has nobody to answer.` };
+    }
+    return {
+      ...decision,
+      hookSpecificOutput: {
+        hookEventName: o.hookEventName ?? 'PreToolUse',
+        ...o,
+        permissionDecisionReason: reason,
+      },
+    };
+  }
+  return decision;
+}
+
 /**
- * check-careful.sh's answer to the hook payload (input, else this process's stdin): its JSON, its raw text when that is
- * not JSON, or null when the switch is off or it printed nothing. Shared with the Codex wrapper (hosts/codex/hooks).
- * The script and the session-kind helper load only when they are needed, so a passed command starts neither.
+ * check-careful.sh's answer to the hook payload (input, else this process's stdin): its JSON, a fail-to-ask decision
+ * if the classifier fails or returns invalid output, or null when the switch is off. Shared with the Codex wrapper
+ * (hosts/codex/hooks). The script and the session-kind helper load only when they are needed, so a passed command
+ * starts neither.
  */
 export async function carefulDecision(input?: string | Uint8Array): Promise<CarefulResult> {
-  if (!readSkillSwitch('destructive_guard').on) return null;
+  if (isDestructiveGuardOff()) return null;
   let args: string[] = [];
   let env: NodeJS.ProcessEnv | undefined;
   try {
@@ -62,13 +149,33 @@ export async function carefulDecision(input?: string | Uint8Array): Promise<Care
     args = [];
     env = undefined;
   }
-  const { resolveWindowsBashCached, runScriptSync } = await import('../../../lib/script-invocation');
-  const r = runScriptSync(CHECK, args, { stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'], input, encoding: 'utf8', timeout: 8000, ...(env ? { env } : {}) }, {
-    resolve: () => resolveWindowsBashCached(path.join(resolveStateRoot(), 'cache', 'windows-bash.json')),
-  });
+  let r: { stdout?: string | null; status: number | null; signal?: NodeJS.Signals | null; error?: Error };
+  try {
+    const { resolveWindowsBashCached, runScriptSync } = await import('../../../lib/script-invocation');
+    r = runScriptSync(CHECK, args, { stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'], input, encoding: 'utf8', timeout: 8000, ...(env ? { env } : {}) }, {
+      resolve: () => resolveWindowsBashCached(path.join(resolveStateRoot(), 'cache', 'windows-bash.json')),
+    });
+  } catch {
+    return failToAskDecision('classifier could not run');
+  }
+  if (r.error) {
+    const code = (r.error as NodeJS.ErrnoException).code;
+    return failToAskDecision(code === 'ETIMEDOUT' ? 'classifier timed out' : 'classifier could not run');
+  }
+  if (r.signal || r.status !== 0) {
+    return failToAskDecision(r.signal ? 'classifier terminated' : 'classifier exited with error');
+  }
   const out = (r.stdout ?? '').trim();
-  if (!out) return null;
-  try { return { decision: JSON.parse(out) }; } catch { return { raw: out }; }
+  if (!out) return failToAskDecision('classifier produced empty output');
+  try {
+    const parsed = JSON.parse(out);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return failToAskDecision('classifier returned invalid decision');
+    }
+    return { decision: parsed as CarefulDecision };
+  } catch {
+    return failToAskDecision('classifier returned malformed output');
+  }
 }
 
 function writeStdout(text: string): Promise<void> {
@@ -77,38 +184,45 @@ function writeStdout(text: string): Promise<void> {
   });
 }
 
+async function emitClaudeFailToAsk(detail: string): Promise<void> {
+  try {
+    const kind = await resolveClaudeSessionKind();
+    await writeStdout(JSON.stringify(formatClaudeDecision(failToAskDecision(detail).decision, kind)) + '\n');
+  } catch {
+    const fallback = {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'ask',
+        permissionDecisionReason: `${failToAskDecision(detail).decision.hookSpecificOutput!.permissionDecisionReason} ${ASK_NOTE}`,
+      },
+    };
+    await writeStdout(JSON.stringify(fallback) + '\n');
+  }
+}
+
 async function main(): Promise<void> {
-  let bytes: Uint8Array | undefined;
+  if (isDestructiveGuardOff()) return;
+  let bytes: Uint8Array;
   try {
     bytes = await Bun.stdin.bytes();
   } catch {
-    bytes = undefined;
+    await emitClaudeFailToAsk('could not read hook input');
+    return;
   }
   const careful = await carefulDecision(bytes);
   if (!careful) return;
-  if ('raw' in careful) { await writeStdout(careful.raw + '\n'); return; }
-  const decision = careful.decision;
-  const o = decision.hookSpecificOutput;
-  if (o?.permissionDecision === 'ask') {
-    const reason = `${o.permissionDecisionReason ?? ''} ${ASK_NOTE}`.trim();
-    const ep = process.env.CLAUDE_CODE_ENTRYPOINT ?? '';
-    const saysInteractive = process.env.GSTACK_SESSION_KIND === 'interactive';
-    const sdkHostAnswers = !!(process.env.CONDUCTOR_WORKSPACE_PATH || process.env.CONDUCTOR_PORT) || saysInteractive;
-    const kind = ep === 'sdk-cli' || (ep.startsWith('sdk-') && !sdkHostAnswers) ? 'headless' : saysInteractive ? 'interactive' : (await import('./spawn-bin')).sessionKind(2000);
-    if (kind && kind !== 'interactive') {
-      await writeStdout(JSON.stringify({ systemMessage: `${reason} Allowed without asking: this ${kind} session has nobody to answer.` }) + '\n');
-      return;
-    }
-    o.permissionDecisionReason = reason;
-  }
-  await writeStdout(JSON.stringify(decision) + '\n');
+  const decision = 'raw' in careful ? failToAskDecision('classifier returned malformed output').decision : careful.decision;
+  const kind = decision.hookSpecificOutput?.permissionDecision === 'ask' ? await resolveClaudeSessionKind() : '';
+  await writeStdout(JSON.stringify(formatClaudeDecision(decision, kind)) + '\n');
 }
 
 if (import.meta.main) {
   try {
     await main();
   } catch {
-    // fail open
+    if (!isDestructiveGuardOff()) {
+      await emitClaudeFailToAsk('unexpected hook error');
+    }
   } finally {
     process.exit(0);
   }
