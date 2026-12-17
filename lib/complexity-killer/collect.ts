@@ -292,7 +292,7 @@ export function translateCiAuditError(err: CiAuditError): ComplexityKillerError 
 }
 
 function runGit(repoRoot: string, args: string[], trim = true): { ok: boolean; stdout: string; stderr: string } {
-  const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-c', 'core.quotePath=false', '-C', repoRoot, ...args], {
+  const res = spawnSync('git', [...OFFLINE_GIT_FLAGS, '-c', 'core.quotePath=false', '-c', 'diff.relative=false', '-C', repoRoot, ...args], {
     encoding: 'utf8',
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 8 * 1024 * 1024,
@@ -329,7 +329,7 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
     .toISOString()
     .slice(0, 10);
   const log = runGit(repoRoot, [
-    'log', '--since=' + sinceIso, '--until=' + today + 'T23:59:59Z',
+    'log', '--no-relative', '--since=' + sinceIso, '--until=' + today + 'T23:59:59Z',
     '--max-count=300', '--name-only', '--format=__COMMIT__%H%x09%s',
     ...(prefix ? ['--', '.'] : []),
   ], false);

@@ -119,13 +119,17 @@ function jobInspectionBlob(wf: ParsedWorkflow, job: WorkflowJob, topPerms: strin
   if (jobEnv != null) parts.push('env:' + safeStr(jobEnv));
   const rawEnv = job.raw?.environment ?? job.environment;
   if (rawEnv != null) parts.push('environment:' + safeStr(rawEnv));
+  if (job.raw?.container != null) parts.push('container:' + safeStr(job.raw.container));
+  if (job.raw?.services != null) parts.push('services:' + safeStr(job.raw.services));
   parts.push(...formatPermissions(job.raw?.permissions));
   for (const step of job.steps) {
     if (step.name) parts.push(step.name);
     if (step.uses) parts.push('uses:' + step.uses);
-    const stepEnv = rawStepOf(job, step.index).env ?? step.env;
+    const rawStep = rawStepOf(job, step.index);
+    const stepEnv = rawStep['env'] ?? step.env;
     if (stepEnv != null) parts.push('env:' + safeStr(stepEnv));
-    if (step.with != null) parts.push('with:' + safeStr(step.with).replace(/"restore-keys":/g, '"cache-fallback-keys":'));
+    const stepWith = rawStep['with'] ?? step.with;
+    if (stepWith != null) parts.push('with:' + safeStr(stepWith).replace(/"restore-keys":/g, '"cache-fallback-keys":'));
     if (step.run) parts.push(step.run);
   }
   return parts.join('\n');
@@ -150,6 +154,7 @@ export function isPureLintWorkflow(wf: ParsedWorkflow): boolean {
     for (const step of job.steps) {
       const rawStep = rawStepOf(job, step.index);
       if (hasNonEmptyEnv(rawStep['env'] ?? step.env)) return false;
+      if (rawStep['with'] != null && (typeof rawStep['with'] !== 'object' || Array.isArray(rawStep['with']))) return false;
       if ((rawStep['continue-on-error'] !== undefined && rawStep['continue-on-error'] !== false) || isFalsyLiteralIf(rawStep['if'])) return false;
       if (step.uses) {
         if (!SAFE_LINT_SETUP_ACTION_RE.test(step.uses.trim()) || step.run) return false;
@@ -225,8 +230,8 @@ function extractStepSignature(job: WorkflowJob, step: WorkflowStep): string {
     ? step.run.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd()
     : null;
   return stableJson({
-    id: step.id ?? null, uses: step.uses ? step.uses.trim().toLowerCase() : null, with: step.with ?? null,
-    run: normRun, if: normalizeRawIf(rawStep['if']), env: step.env ?? null,
+    id: step.id ?? null, uses: step.uses ? step.uses.trim().toLowerCase() : null, with: rawStep['with'] ?? step.with ?? null,
+    run: normRun, if: normalizeRawIf(rawStep['if']), env: rawStep['env'] ?? step.env ?? null,
     timeoutMinutes: rawStep['timeout-minutes'] ?? null, continueOnError: rawStep['continue-on-error'] ?? null,
     workingDirectory: rawStep['working-directory'] ?? null, shell: rawStep['shell'] ?? null,
   });
@@ -254,7 +259,7 @@ function computeJobSignature(wf: ParsedWorkflow, job: WorkflowJob, visiting: Set
     runsOn: job.runsOnRaw ?? null, strategy: job.strategyRaw ?? null,
     if: normalizeRawIf(job.raw?.if), continueOnError: job.continueOnError ?? null,
     concurrency: job.raw?.concurrency ?? null, timeoutMinutes: job.raw?.['timeout-minutes'] ?? null,
-    environment: job.raw?.environment ?? job.environment ?? null, env: job.env ?? null,
+    environment: job.raw?.environment ?? job.environment ?? null, env: job.raw?.env ?? job.env ?? null,
     defaults: job.raw?.defaults ?? null, container: job.raw?.container ?? null,
     services: job.raw?.services ?? null, permissions: job.raw?.permissions ?? null,
     outputs: job.raw?.outputs ?? null, with: job.raw?.with ?? null, secrets: job.raw?.secrets ?? null,
