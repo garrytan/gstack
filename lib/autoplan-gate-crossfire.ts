@@ -82,28 +82,38 @@ export function buildDisagreeItem(args: {
   };
 }
 
-/** Resolve severity, primary finding, fix remedies, and evidence basis for a grouped finding, letting verified evidence win. */
-export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireCluster): {
+function uniqueClusters(rows: FindingRow[], clusterById: Map<string, CrossfireCluster>): CrossfireCluster[] {
+  const seen = new Set<string>();
+  const out: CrossfireCluster[] = [];
+  for (const r of rows) {
+    const cl = clusterById.get(r.id);
+    if (cl && !seen.has(cl.cluster_id)) { seen.add(cl.cluster_id); out.push(cl); }
+  }
+  return out;
+}
+
+/** Resolve severity, primary finding, fix remedies, and evidence basis for a grouped finding across all merged member clusters. */
+export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireCluster, allClusters?: CrossfireCluster[]): {
   primary: FindingRow;
   severity: 'Critical' | 'High' | null;
   fixes: string[];
   evBasis?: string;
   dissentNote: string;
 } {
-  const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
+  const clusters = allClusters?.length ? allClusters : (cluster ? [cluster] : []);
+  const dissentSrc = clusters.find(c => c.strongest_dissent)?.strongest_dissent;
+  const dissentNote = dissentSrc ? `; strongest dissent (${dissentSrc.seat}): ${dissentSrc.position}` : '';
   const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
-  if (cluster?.resolution_basis === 'verified_evidence') {
-    const groupIds = new Set(group.map(g => g.id));
-    const survVerified = groupIds.has(cluster.winner.id)
-      ? cluster.winner
-      : cluster.members.filter(m => groupIds.has(m.id) && m.evidence?.verified)
-          .sort((a, b) => (CH_RANK[a.severity] ?? 9) - (CH_RANK[b.severity] ?? 9))[0];
-    const w = survVerified ?? group[0]!;
-    const winnerInGroup = Boolean(survVerified);
+  const groupIds = new Set(group.map(g => g.id));
+  const verifiedMembers = clusters.flatMap(c => c.members)
+    .filter(m => groupIds.has(m.id) && m.evidence?.verified)
+    .sort((a, b) => (CH_RANK[a.severity] ?? 9) - (CH_RANK[b.severity] ?? 9));
+  const verWinner = clusters.find(c => c.resolution_basis === 'verified_evidence' && groupIds.has(c.winner.id))?.winner ?? verifiedMembers[0];
+  if (verWinner) {
     return {
-      primary: w, severity,
-      fixes: winnerInGroup ? (w.resolution ? [w.resolution] : []) : [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))],
-      ...(winnerInGroup ? { evBasis: `verified evidence (${survVerified!.evidence?.ref ?? survVerified!.file ?? survVerified!.voice})` } : {}),
+      primary: verWinner, severity,
+      fixes: verWinner.resolution ? [verWinner.resolution] : [],
+      evBasis: `verified evidence (${verWinner.evidence?.ref ?? verWinner.file ?? verWinner.voice})`,
       dissentNote,
     };
   }
@@ -171,12 +181,49 @@ export interface ClusterChallengeCtx {
   kept: string[];
   keptIds: string[];
   directionIsOwners: (rows: FindingRow[]) => boolean;
+  skipPeer?: (row: FindingRow) => boolean;
   heaviestChanges: (rows: Array<FindingRow & { changes?: string }>) => string | undefined;
   nextD: () => string;
   nextUc: () => string;
   agentDecision: (id: string, title: string, phase: string, why: string) => GateItem;
   push: (item: GateItem, ids: string) => void;
   propose?: (rows: FindingRow[], verifiedDefense?: { seat: string; title: string; ref: string }) => void;
+}
+
+/** Resolve a multi-seat challenge cluster: exclude narrows_quote/owner_quote peers via skipPeer, merge corroborating peers into rows, and mark handled peers challenged. */
+export function resolveChallengeCluster<T extends FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }>(
+  clusters: Array<CrossfireCluster | undefined>,
+  baseChallengers: T[],
+  byId: Map<string, FindingRow>,
+  challenged: Set<string>,
+  skipPeer?: (row: FindingRow) => boolean,
+): { rows: T[]; verifiedChallenger?: { row: FindingRow & { user_challenge?: boolean; changes?: string }; ref: string }; verifiedDefender?: { row: FindingRow; ref: string }; opposingNote?: string } {
+  const baseIds = new Set(baseChallengers.map(r => r.id));
+  const allowedIds = new Set<string>(baseIds);
+  for (const c of clusters) {
+    if (!c) continue;
+    for (const m of c.members) {
+      if (baseIds.has(m.id) || challenged.has(m.id)) continue;
+      const live = byId.get(m.id) as T | undefined;
+      if (!live || live.settled_by || skipPeer?.(live)) continue;
+      allowedIds.add(live.id);
+    }
+  }
+  const ev = resolveChallengeEvidence(clusters, baseChallengers, byId, allowedIds);
+  const rows: T[] = [...baseChallengers];
+  const seen = new Set(baseIds);
+  for (const id of ev.corroboratingIds) {
+    if (seen.has(id) || challenged.has(id)) continue;
+    const row = byId.get(id) as T | undefined;
+    if (row && !row.settled_by) { seen.add(id); rows.push(row); }
+  }
+  ev.clusterMemberIds.forEach(id => { if (allowedIds.has(id)) challenged.add(id); });
+  return {
+    rows,
+    ...(ev.verifiedChallenger ? { verifiedChallenger: ev.verifiedChallenger } : {}),
+    ...(ev.verifiedDefender ? { verifiedDefender: ev.verifiedDefender } : {}),
+    ...(ev.opposingNote ? { opposingNote: ev.opposingNote } : {}),
+  };
 }
 
 const CH_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
@@ -194,7 +241,7 @@ export function prepareSingleProposal<T extends FindingRow & { user_challenge?: 
     || Boolean(p.resolution && f.resolution && contradictory(p.resolution, f.resolution));
   const propRows: T[] = [f, ...eligiblePeers.filter(p => !opposesF(p))];
   const eligibleIds = new Set([f.id, ...eligiblePeers.map(p => p.id)]);
-  const { verifiedChallenger, verifiedDefender, clusterMemberIds } = resolveChallengeEvidence([clusterById.get(f.id)], propRows, byId, eligibleIds);
+  const { verifiedChallenger, verifiedDefender, clusterMemberIds } = resolveChallengeEvidence(uniqueClusters([f, ...eligiblePeers], clusterById), propRows, byId, eligibleIds);
   clusterMemberIds.forEach(id => { if (eligibleIds.has(id)) challenged.add(id); });
   const defended = Boolean(verifiedDefender && !verifiedChallenger);
   return {
@@ -211,7 +258,7 @@ export function resolveChallenge1Context<T extends FindingRow & { user_challenge
   byId: Map<string, FindingRow>,
   challenged: Set<string>,
 ): { rows: T[]; recommended: 'a' | 'b'; whyLead: string; whyTail: string; basis?: string; acceptText: string } {
-  const ev = resolveChallengeEvidence([clusterById.get(f.id)], [f], byId);
+  const ev = resolveChallengeEvidence(uniqueClusters([f, ...peers], clusterById), [f], byId);
   const corrSet = new Set(ev.corroboratingIds);
   const corrRows: T[] = [];
   const seen = new Set<string>([f.id]);
@@ -368,15 +415,14 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
       .filter((x): x is { row: FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }; ev: typeof x.ev } => Boolean(x.row && !x.row.settled_by && !ctx.challenged.has(x.row.id)));
     const challengers = live.filter(x => x.row.user_challenge);
     if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2) continue;
-    const rows = challengers.map(x => x.row);
-    const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([c], rows, ctx.byId);
+    const baseRows = challengers.map(x => x.row);
+    const { rows, verifiedChallenger, verifiedDefender, opposingNote } = resolveChallengeCluster([c], baseRows, ctx.byId, ctx.challenged, ctx.skipPeer);
     const defended = Boolean(verifiedDefender && !verifiedChallenger);
-    clusterMemberIds.forEach(id => ctx.challenged.add(id));
     if (!ctx.directionIsOwners(rows)) {
       ctx.propose?.(rows, defended ? { seat: verifiedDefender!.row.voice, title: verifiedDefender!.row.title, ref: verifiedDefender!.ref } : undefined);
       continue;
     }
-    challengers.forEach(x => ctx.challenged.add(x.row.id));
+    rows.forEach(r => ctx.challenged.add(r.id));
     const primary = verifiedChallenger?.row ?? rows[0]!;
     const ids = rows.map(m => m.id).join('+');
     const title = `${primary.title} [${rows.map(m => m.id).join(' + ')}]`;
@@ -498,10 +544,26 @@ export function attachCrossfireConsensus(
   ps.crossfire_coverage = cov;
 }
 
+function effectivePhaseCoverage(state: RunState, phase: string, raw?: CrossfireCoverage): CrossfireCoverage | undefined {
+  if (!raw) return undefined;
+  if (state.crossfire?.size_risk === 'high_risk_irreversible' && raw.distinct_families.length < 3) {
+    const fams = raw.distinct_families.length;
+    return {
+      ...raw,
+      planned_seats: Math.max(raw.planned_seats, 3),
+      expected_families: 3,
+      high_risk_degraded: true,
+      status: fams >= 2 ? 'degraded' : 'single_family',
+      warning: raw.warning ?? `High-risk irreversible change requires 3 distinct families; ${phase} completed with ${fams}/3 (${raw.distinct_families.join(', ') || 'none'}).`,
+    };
+  }
+  return raw;
+}
+
 export function crossfireCoverageItems(state: RunState, nextUc: () => string): GateItem[] {
   if (!state.crossfire) return [];
   const degraded = state.phase_order
-    .map(p => state.phases[p]?.crossfire_coverage)
+    .map(p => effectivePhaseCoverage(state, p, state.phases[p]?.crossfire_coverage))
     .filter((c): c is CrossfireCoverage => Boolean(c?.high_risk_degraded));
   if (!degraded.length) return [];
   const expected = (c: CrossfireCoverage) => c.expected_families ?? c.planned_seats;
@@ -544,7 +606,8 @@ export function buildGateWhatChanged(state: RunState): WhatChangedSummary | unde
     if (!fs.existsSync(file)) continue;
     try {
       const c = JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord;
-      if (c.crossfire_coverage) coverage.push(c.crossfire_coverage);
+      const eff = effectivePhaseCoverage(state, phase, c.crossfire_coverage ?? state.phases[phase]?.crossfire_coverage);
+      if (eff) coverage.push(eff);
       if (c.clusters) clusters.push(...c.clusters);
     } catch { /* ignore unreadable consensus */ }
   }
@@ -567,10 +630,10 @@ export function groupPhaseFindings(
   byId: Map<string, FindingRow>,
   twins: Map<string, string>,
   clusterById: Map<string, CrossfireCluster>,
-): Array<{ rows: FindingRow[]; earlier: boolean; cluster?: CrossfireCluster }> {
+): Array<{ rows: FindingRow[]; earlier: boolean; cluster?: CrossfireCluster; clusters?: CrossfireCluster[] }> {
   const pairedOutside = new Set(twins.values());
   const seen = new Set<string>();
-  const groups: Array<{ rows: FindingRow[]; earlier: boolean; cluster?: CrossfireCluster }> = [];
+  const groups: Array<{ rows: FindingRow[]; earlier: boolean; cluster?: CrossfireCluster; clusters?: CrossfireCluster[] }> = [];
   for (const f of allRows) {
     if (seen.has(f.id) || (f.voice === 'outside' && pairedOutside.has(f.id))) continue;
     const cluster = clusterById.get(f.id);
@@ -584,7 +647,7 @@ export function groupPhaseFindings(
     if (twins.has(f.id)) { const t = byId.get(twins.get(f.id)!); if (t && !seen.has(t.id)) members.set(t.id, t); }
     const listRows = [...members.values()];
     listRows.forEach(r => seen.add(r.id));
-    groups.push({ rows: listRows, earlier: false, cluster });
+    groups.push({ rows: listRows, earlier: false, cluster, clusters: uniqueClusters(listRows, clusterById) });
   }
   return groups;
 }

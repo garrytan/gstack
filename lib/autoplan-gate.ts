@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, prepareSingleProposal, resolveChallenge1Context, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, prepareSingleProposal, resolveChallenge1Context, resolveChallengeCluster, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -268,13 +268,12 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       if (o.settled_by) continue;
       const n = ((row.native_id ? byId.get(row.native_id) : undefined) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined);
       if (n?.settled_by) continue;
-      if (o.user_challenge && n?.user_challenge && row.disposition !== 'new' && row.basis !== 'file') {
+      const skipQuotePeer = (r: FindingRow) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, [n ?? o])));
+      if (o.user_challenge && n?.user_challenge && !challenged.has(n.id) && !challenged.has(o.id) && row.disposition !== 'new' && row.basis !== 'file') {
         const extraIds = new Set([...(clusterById.get(n.id)?.members ?? []), ...(clusterById.get(o.id)?.members ?? [])].map(m => m.id));
-        const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by));
-        const allCh: ChallengeRow[] = [n, o, ...extras];
-        const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
+        const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by && !challenged.has(m.id)));
+        const { rows: allCh, verifiedChallenger, verifiedDefender, opposingNote } = resolveChallengeCluster([clusterById.get(n.id), clusterById.get(o.id)], [n, o, ...extras], byId, challenged, skipQuotePeer);
         const defended = Boolean(verifiedDefender && !verifiedChallenger);
-        clusterMemberIds.forEach(id => challenged.add(id));
         if (!directionIsOwners(owner, allCh)) { propose(allCh, false, defended ? { seat: verifiedDefender!.row.voice, title: verifiedDefender!.row.title, ref: verifiedDefender!.ref } : undefined); continue; }
         allCh.forEach(m => challenged.add(m.id));
         const chIds = allCh.map(m => m.id).join('+'), title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
@@ -298,7 +297,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         push(dis.item, dis.ids);
       }
     }
-    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
+    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), skipPeer: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow))), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
     emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
@@ -339,10 +338,10 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       d++;
       push(carriedDis.item, carriedDis.ids);
     }
-    for (const { rows, earlier, cluster } of groups) {
+    for (const { rows, earlier, cluster, clusters } of groups) {
       const open = (rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>).filter(g => !challenged.has(g.id) && !(g.user_challenge && directionIsOwners(owner, [g])) && !g.settled_by);
       if (!open.length) continue;
-      const { primary: f, severity, fixes, evBasis, dissentNote } = resolveFindingGroup(open, cluster);
+      const { primary: f, severity, fixes, evBasis, dissentNote } = resolveFindingGroup(open, cluster, clusters);
       if (!severity) continue;
       const ids = open.map(g => g.id);
       push({ id: `d${++d}`, title: `${severity}: ${f.title} [${ids.join(' + ')}]`, kind: 'auto', recommended: 'a', ...(evBasis ? { recommended_basis: evBasis } : {}), phase, item_class: 'finding', finding: ids,

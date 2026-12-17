@@ -751,11 +751,16 @@ export function buildWhatChanged(opts: {
   const strongestDissents = opts.clusters.map(c => c.strongest_dissent).filter((d): d is DissentSummary => Boolean(d)).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]).slice(0, 3);
   const distinctFamilies = [...new Set(opts.coverage.flatMap(c => c.distinct_families))];
   const maxCompleted = opts.coverage.length ? Math.max(...opts.coverage.map(c => c.completed_seats)) : 0;
-  const highRiskDegraded = opts.coverage.some(c => c.high_risk_degraded);
-  const warnings = opts.coverage.map(c => c.warning).filter((w): w is string => Boolean(w));
+  const expectedSeats = opts.plan.size_risk === 'high_risk_irreversible' ? Math.max(opts.plan.planned_seats, 3) : opts.plan.planned_seats;
+  const highRiskDegraded = opts.coverage.some(c => c.high_risk_degraded) || (opts.plan.size_risk === 'high_risk_irreversible' && distinctFamilies.length < 3);
+  const warnings = [...new Set([
+    ...opts.coverage.map(c => c.warning).filter((w): w is string => Boolean(w)),
+    ...(highRiskDegraded && !opts.coverage.some(c => c.warning) ? [`High-risk irreversible change requires 3 distinct families; completed with ${distinctFamilies.length}/3 (${distinctFamilies.join(', ') || 'none'}).`] : []),
+  ])];
   const coverageNote = warnings.length ? warnings.join(' ')
-    : opts.plan.planned_seats === 1 ? `Single-seat fast review (${opts.plan.size_risk}, ambition=${opts.plan.ambition}${opts.plan.disabled_reason ? `, ${opts.plan.disabled_reason}` : ''}).`
-    : `Full ${distinctFamilies.length}/${opts.plan.planned_seats} distinct-family Crossfire panel (${distinctFamilies.join(', ') || 'pending'}; ${opts.plan.size_risk}, ambition=${opts.plan.ambition}).`;
+    : expectedSeats === 1 ? `Single-seat fast review (${opts.plan.size_risk}, ambition=${opts.plan.ambition}${opts.plan.disabled_reason ? `, ${opts.plan.disabled_reason}` : ''}).`
+    : distinctFamilies.length < expectedSeats ? `Partial ${distinctFamilies.length}/${expectedSeats} distinct-family Crossfire panel (${distinctFamilies.join(', ') || 'none'}; ${opts.plan.size_risk}, ambition=${opts.plan.ambition}).`
+    : `Full ${distinctFamilies.length}/${expectedSeats} distinct-family Crossfire panel (${distinctFamilies.join(', ') || 'pending'}; ${opts.plan.size_risk}, ambition=${opts.plan.ambition}).`;
   return {
     plan_delta: { added: stat.added, removed: stat.removed, changed_sections: [...changedSections], highlights, unchanged: stat.added === 0 && stat.removed === 0 },
     key_changes: keyChanges, strongest_dissents: strongestDissents, coverage_note: coverageNote, high_risk_degraded: highRiskDegraded,

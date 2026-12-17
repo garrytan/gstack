@@ -2148,5 +2148,36 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const fgRes = resolveFindingGroup([survOut, survS2], { cluster_id: 'cf-fg', members: [winSettled, survOut, survS2], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: winSettled, verified_count: 2, summary: '' });
     expect(fgRes.primary.id).toBe('ss1');
     expect(fgRes.evBasis).toContain('verified evidence');
+
+    // 42. resolveChallengeCluster merges corroborating High peer into rows while preserving skipped narrows_quote peer
+    const { resolveChallengeCluster, crossfireCoverageItems } = await import('../lib/autoplan-gate-crossfire');
+    const rcA: any = { id: 'rca', voice: 'native', severity: 'Medium', title: 'Reorg', user_challenge: true, changes: 'packaging', resolution: 'split' };
+    const rcB: any = { id: 'rcb', voice: 'outside', severity: 'Medium', title: 'Reorg', user_challenge: true, changes: 'packaging', resolution: 'split' };
+    const rcCorr: any = { id: 'rcc', voice: 'seat-2', severity: 'High', title: 'Reorg', resolution: 'split', evidence: { kind: 'file_line', ref: 'src/a.ts:2', verified: true } };
+    const rcNarr: any = { id: 'rcn', voice: 'seat-2', severity: 'High', title: 'Reorg', narrows_quote: 1 };
+    const clRc: any = { cluster_id: 'cf-rc', members: [rcA, rcB, rcCorr, rcNarr], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: rcCorr, verified_count: 1, summary: '' };
+    const chRc = new Set<string>();
+    const rcRes = resolveChallengeCluster([clRc], [rcA, rcB], new Map([['rca', rcA], ['rcb', rcB], ['rcc', rcCorr], ['rcn', rcNarr]]), chRc, r => Boolean((r as any).narrows_quote));
+    expect(rcRes.rows.map(r => r.id)).toEqual(['rca', 'rcb', 'rcc']);
+    expect(chRc.has('rcn')).toBe(false);
+
+    // 43. buildWhatChanged never renders 'Full 1/3' on escalated high_risk_irreversible; crossfireCoverageItems re-evaluates stale pre-escalation coverage
+    const escPlan = planCrossfire({ planText: 'DROP TABLE legacy_users;', mode: 'auto', outsideEnabled: true });
+    const staleCov: any = { phase: 'eng', planned_seats: 1, expected_families: 1, completed_seats: 1, distinct_families: ['anthropic'], status: 'single_family', can_confirm: false, high_risk_degraded: false, seats: [] };
+    const wcEsc = buildWhatChanged({ sourcePlan: 'a', activePlan: 'a', plan: escPlan, coverage: [staleCov], clusters: [], dispatches: 1 });
+    expect(wcEsc.high_risk_degraded).toBe(true);
+    expect(wcEsc.coverage_note).not.toContain('Full ');
+    const covItemsEsc = crossfireCoverageItems({ phase_order: ['eng'], phases: { eng: { crossfire_coverage: staleCov, closed_at: '2026-12-17T00:00:00Z', snapshot: 'abc' } }, crossfire: escPlan } as any, () => 'uc50');
+    expect(covItemsEsc.length).toBe(1);
+    expect(covItemsEsc[0]!.item_class).toBe('coverage');
+
+    // 44. resolveFindingGroup preserves verified evidence on a twin peer in a separate Crossfire cluster
+    const twN: any = { id: 'twn', voice: 'native', severity: 'High', title: 'Leak', resolution: 'close fd' };
+    const twO: any = { id: 'two', voice: 'outside', severity: 'High', title: 'Handle', resolution: 'use finally block', evidence: { kind: 'file_line', ref: 'src/io.ts:9', verified: true } };
+    const clTwN: any = { cluster_id: 'c-twn', members: [twN], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'single_seat', winner: twN, verified_count: 0, summary: '' };
+    const clTwO: any = { cluster_id: 'c-two', members: [twO], seats: ['outside'], families: ['openai'], disposition: 'single_seat', resolution_basis: 'verified_evidence', winner: twO, verified_count: 1, summary: '' };
+    const fgTw = resolveFindingGroup([twN, twO], clTwN, [clTwN, clTwO]);
+    expect(fgTw.primary.id).toBe('two');
+    expect(fgTw.evBasis).toContain('src/io.ts:9');
   }, 30_000);
 });
