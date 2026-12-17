@@ -10,6 +10,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { types as utilTypes } from 'node:util';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
@@ -180,30 +181,46 @@ function runSyncLockCallback<T>(fn: () => T, label: string): T {
   return result;
 }
 
-export function withLedgerFileLock<T>(
+function withResolvedLedgerLock<T>(
   file: string,
-  fn: () => T,
+  fn: (resolvedFile: string) => T,
+  label: string,
   lockOpts?: LedgerLockOptions,
 ): T {
   if (!file || !file.trim()) {
     throw new Error('branch review round ledger path must be non-empty');
   }
-  validateLockOptions(lockOpts);
-  const abs = path.resolve(file);
-  const dir = path.dirname(abs);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lockKey = path.join(canonicalPath(dir), path.basename(abs));
-  if (heldLedgerLocks.has(lockKey)) {
-    return runSyncLockCallback(fn, 'withLedgerFileLock');
+  const base = path.basename(file);
+  if (!base || base === '.' || base === '..') {
+    throw new Error(`invalid branch review round ledger path: ${file}`);
   }
-  return withFileLock(lockKey, () => {
-    heldLedgerLocks.add(lockKey);
+  validateLockOptions(lockOpts);
+  const rawDir = path.dirname(file);
+  fs.mkdirSync(rawDir, { recursive: true, mode: 0o700 });
+  const target = path.join(fs.realpathSync.native(rawDir), base);
+  const mapKey = process.platform === 'win32' ? target.toLowerCase() : target;
+  if (heldLedgerLocks.has(mapKey)) {
+    return runSyncLockCallback(() => fn(target), label);
+  }
+  return withFileLock(target, () => {
+    heldLedgerLocks.add(mapKey);
     try {
-      return runSyncLockCallback(fn, 'withLedgerFileLock');
+      return runSyncLockCallback(() => fn(target), label);
     } finally {
-      heldLedgerLocks.delete(lockKey);
+      heldLedgerLocks.delete(mapKey);
     }
   }, lockOpts);
+}
+
+export function withLedgerFileLock<T>(
+  file: string,
+  fn: () => T,
+  lockOpts?: LedgerLockOptions,
+): T {
+  if (utilTypes.isAsyncFunction(fn)) {
+    throw new TypeError('withLedgerFileLock callback must be synchronous');
+  }
+  return withResolvedLedgerLock(file, () => fn(), 'withLedgerFileLock', lockOpts);
 }
 
 export function readLedgerFileJson<T extends BranchLedgerFileBase>(
@@ -216,7 +233,7 @@ export function readLedgerFileJson<T extends BranchLedgerFileBase>(
   try {
     raw = fs.readFileSync(file, 'utf8').trim();
   } catch (err: any) {
-    if (err?.code === 'ENOENT') return empty();
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return empty();
     throw err;
   }
   if (!raw) return empty();
@@ -264,9 +281,9 @@ export function writeLedgerFileJson<
   if (ledger.v !== 1) {
     guardBranchLedgerWrite(file, ledger, env);
   }
-  withLedgerFileLock(file, () => {
-    writeLedgerFileJsonUnlocked(file, ledger, env);
-  }, lockOpts);
+  withResolvedLedgerLock(file, (target) => {
+    writeLedgerFileJsonUnlocked(target, ledger, env);
+  }, 'writeLedgerFileJson', lockOpts);
 }
 
 export function updateLedgerFileJson<T extends BranchLedgerFileBase>(
@@ -277,14 +294,17 @@ export function updateLedgerFileJson<T extends BranchLedgerFileBase>(
   env: Env = process.env,
   lockOpts?: LedgerLockOptions,
 ): T {
-  return withLedgerFileLock(file, () => {
-    const ledger = readLedgerFileJson<T>(file, branch, slug);
+  if (utilTypes.isAsyncFunction(mutate)) {
+    throw new TypeError('updateLedgerFileJson callback must be synchronous');
+  }
+  return withResolvedLedgerLock(file, (target) => {
+    const ledger = readLedgerFileJson<T>(target, branch, slug);
     const shouldWrite = runSyncLockCallback(() => mutate(ledger), 'updateLedgerFileJson');
     if (shouldWrite !== false) {
-      writeLedgerFileJsonUnlocked(file, ledger, env);
+      writeLedgerFileJsonUnlocked(target, ledger, env);
     }
     return ledger;
-  }, lockOpts);
+  }, 'updateLedgerFileJson', lockOpts);
 }
 
 export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: number; priorFull: number; pass: number; last: 'none' | 'full'; blockingOpen: boolean } {
