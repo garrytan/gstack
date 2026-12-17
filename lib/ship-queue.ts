@@ -32,7 +32,7 @@ import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_O
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import type { ResultCodeName } from './result-codes';
-import { partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
+import { findEvalsDispatchSuites, partitionAdvisoryChecks, type AdvisoryCheck } from './ci-advisory';
 import { extractReceipt, readyTailLines } from './ship-receipt';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
@@ -140,18 +140,20 @@ function readAllPages(ctx: QueueContext, endpoint: string, key: 'check_runs' | '
 type CheckRun = { name?: unknown; id?: unknown; status?: unknown; completed_at?: unknown; app?: unknown };
 const runRank = (r: CheckRun) => (r.status !== 'completed' ? Infinity : typeof r.completed_at === 'string' ? Date.parse(r.completed_at) : NaN);
 /** One app's check name, or null for a run that is never collapsed (no name, or completed with no readable completed_at). */
-function checkKey(r: CheckRun): string | null {
+function checkKey(r: CheckRun & { check_suite?: unknown }, evalsDispatchSuites?: Set<string>): string | null {
   if (typeof r.name !== 'string' || !r.name || Number.isNaN(runRank(r))) return null;
   const app = (r.app as { id?: unknown } | null | undefined)?.id;
-  return `${typeof app === 'number' || typeof app === 'string' ? app : ''}\0${r.name}`;
+  const suite = evalsDispatchSuites?.size ? String((r.check_suite as { id?: unknown } | null | undefined)?.id ?? '') : '';
+  const ns = suite && evalsDispatchSuites?.has(suite) ? 'evals-dispatch\0' : '';
+  return `${ns}${typeof app === 'number' || typeof app === 'string' ? app : ''}\0${r.name}`;
 }
 
-export function latestRunPerName<T extends CheckRun>(runs: T[]): T[] {
+export function latestRunPerName<T extends CheckRun>(runs: T[], evalsDispatchSuites?: Set<string>): T[] {
   const latest = new Map<string, T>();
   const standalone: T[] = [];
   const id = (r: T) => (typeof r.id === 'number' ? r.id : Number(r.id) || 0);
   for (const r of runs) {
-    const key = checkKey(r);
+    const key = checkKey(r, evalsDispatchSuites);
     if (key === null) { standalone.push(r); continue; }
     const have = latest.get(key);
     if (!have || runRank(r) > runRank(have) || (runRank(r) === runRank(have) && id(r) > id(have))) latest.set(key, r);
@@ -182,10 +184,10 @@ export function replacedCancels<T extends CheckRun & { conclusion?: unknown }>(r
  * branch-only dispatch that replaced a red pull_request run, which tested the merge with the base (reports/GSTA-461.md
  * item 7). It only warns: the verdict is latestRunPerName's. A rerun in the same suite prints nothing.
  */
-function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Record<string, unknown>>): string[] {
-  const winners = new Map(judged.map(r => [checkKey(r), r] as const).filter(([k]) => k !== null));
+function supersededLines(runs: Array<Record<string, unknown>>, judged: Array<Record<string, unknown>>, evalsDispatchSuites?: Set<string>): string[] {
+  const winners = new Map(judged.map(r => [checkKey(r, evalsDispatchSuites), r] as const).filter(([k]) => k !== null));
   return runs.flatMap(r => {
-    const key = checkKey(r);
+    const key = checkKey(r, evalsDispatchSuites);
     const by = key === null ? undefined : winners.get(key);
     if (!by || by === r || r.status !== 'completed' || PASSING.includes(String(r.conclusion))) return [];
     if (by.status !== 'completed' || !PASSING.includes(String(by.conclusion)) || suiteOf(r) === suiteOf(by)) return [];
@@ -241,32 +243,16 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   if ('error' in statuses) return { line: `unknown at ${at} (${statuses.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
   const workflowRuns = readAllPages(ctx, `repos/{owner}/{repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
   if ('error' in workflowRuns) return { line: `unknown at ${at} (${workflowRuns.error})`, green: false, none: false, checks: [], advisory: [], contexts: [], superseded: [] };
-  const latestRawSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
-  const latestPart = partitionAdvisoryChecks(latest.items, workflowRuns.items, latestRawSuites);
-  const latestSuites = new Set([...latestPart.gating.map(suiteOf).filter(Boolean), ...latestPart.ordinaryPrEvalSuites]);
+  const evalsDispatchSuites = findEvalsDispatchSuites(workflowRuns.items);
+  const latestSuites = new Set(latest.items.map(suiteOf).filter(Boolean));
   const latestIds = new Set(latest.items.map(r => String(r.id ?? '')).filter(Boolean));
-  const candidates = [...latest.items, ...all.items.filter(r => !(r.id && latestIds.has(String(r.id))) && (suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id))];
-  const { gating: gatingCandidates, advisory: advisoryEntries, unexplainedFailedEvalSuites } = partitionAdvisoryChecks(candidates, workflowRuns.items, latestSuites);
-  const gating = latestRunPerName(gatingCandidates);
-  const latestAdvisoryRuns = new Set(latestRunPerName(advisoryEntries.map(e => e.run)));
-  const advisory = advisoryEntries.filter(e => latestAdvisoryRuns.has(e.run)).map(e => e.check);
-  const gatingActiveSuites = new Set(gating.filter(r => r.status !== 'completed' || !PASSING.includes(String(r.conclusion))).map(suiteOf).filter(Boolean));
-  const inFlightQuietSuites = new Set(workflowRuns.items.filter(w => w.status !== 'completed' && !gatingActiveSuites.has(String(w.check_suite_id ?? ''))).map(w => String(w.check_suite_id ?? '')).filter(Boolean));
-  const joblessSuites = new Set([...latestSuites].filter(s => !unexplainedFailedEvalSuites.has(s) && !inFlightQuietSuites.has(s)));
-  const inProgressAdvisoryChecks = workflowRuns.items
-    .filter(w => {
-      const s = String(w.check_suite_id ?? '');
-      return w.status !== 'completed' && !!s && latestRawSuites.has(s) && !latestSuites.has(s);
-    })
-    .map(w => ({
-      name: `${String(w.name ?? w.path ?? 'workflow')} (run ${String(w.id ?? '?')}, in progress)`,
-      status: String(w.status ?? 'in_progress'),
-      conclusion: null as string | null,
-    }));
+  const candidates = [...latest.items, ...all.items.filter(r => suiteOf(r) ? !latestSuites.has(suiteOf(r)) : !!r.id && !latestIds.has(String(r.id)))];
+  const judged = latestRunPerName(candidates, evalsDispatchSuites);
+  const { gating, advisory, unexplainedFailedEvalSuites } = partitionAdvisoryChecks(judged, candidates, workflowRuns.items);
+  const joblessSuites = new Set([...latestSuites].filter(s => !unexplainedFailedEvalSuites.has(s)));
   const checks = [
     ...gating.map(c => ({ name: String(c.name ?? ''), status: String(c.status ?? ''), conclusion: c.conclusion === undefined || c.conclusion === null ? null : String(c.conclusion) })),
     ...joblessRuns(joblessSuites, gating, workflowRuns.items),
-    ...inProgressAdvisoryChecks,
   ];
   const verdicts = [
     ...checks.map(c => c.status !== 'completed' ? 'pending' : c.conclusion === 'success' ? 'passed' : c.conclusion === 'skipped' || c.conclusion === 'neutral' ? 'skipped' : 'failed'),
@@ -276,7 +262,7 @@ export function ciAtHead(ctx: QueueContext, sha: string): { line: string; green:
   const [passed, failed, pending, skipped] = [count('passed'), count('failed'), count('pending'), count('skipped')];
   const green = verdicts.length > 0 && pending === 0 && failed === 0;
   const advSuffix = advisory.length ? ` advisory=${advisory.length}` : '';
-  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${advSuffix})`, green, none: verdicts.length === 0, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(gatingCandidates, gating) };
+  return { line: `${green ? 'green' : pending ? 'pending' : verdicts.length ? 'red' : 'none'} at ${at} (passed=${passed} failed=${failed} pending=${pending} skipped=${skipped}${advSuffix})`, green, none: verdicts.length === 0, checks, advisory, contexts: statuses.items.map(s => ({ name: String(s.context ?? ''), state: String(s.state ?? '') })), superseded: supersededLines(candidates, gating, evalsDispatchSuites) };
 }
 
 /**
