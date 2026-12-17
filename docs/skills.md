@@ -670,7 +670,7 @@ After a plan is approved — the canonical path is `/office-hours` → `/plan-en
 
 ### Evidence
 
-Dogfooded through five end-to-end rounds — each round's real failures became mechanical contract fixes (a silently skipped golden fixture produced the criterion-fidelity check; a red/green topology divergence produced the receipt's ls-tree validation). Then proven at production scale on a real trading-platform codebase: 13 tasks over a dependency graph, 13/13 receipts validated, 4,000+ tests green across four suites, mid-run decomposition repair, and a proof-discipline catch of a genuine pre-existing production defect. The formal eval plan is preregistered in [`docs/evals/implement-prereg.md`](../evals/implement-prereg.md).
+Dogfooded through five end-to-end rounds — each round's real failures became mechanical contract fixes (a silently skipped golden fixture produced the criterion-fidelity check; a red/green topology divergence produced the receipt's ls-tree validation). Then proven at production scale on a real trading-platform codebase: 13 tasks over a dependency graph, 13/13 receipts validated, 4,000+ tests green across four suites, mid-run decomposition repair, and a proof-discipline catch of a genuine pre-existing production defect. The formal eval plan is preregistered in [`docs/evals/implement-prereg.md`](evals/implement-prereg.md).
 
 ## `/review`
 

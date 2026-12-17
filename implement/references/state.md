@@ -77,7 +77,7 @@ is written **and validates**.
   "gates": {
     "typecheck": { "command": "the resolved typecheck command, or n/a with the reason", "result": "pass" },
     "tests": { "command": "the task's test command", "result": "pass" },
-    "slop_lint": { "command": "bun run slop:diff <files>, the project's linter, or n/a with the reason", "result": "pass" }
+    "slop_lint": { "command": "slop-scan of the task's working-tree files (staged, unstaged, untracked), the project's linter, or n/a with the reason", "result": "pass" }
   },
   "negative_control": {
     "recipe": "the mutation the spec hat authored, in plain terms",

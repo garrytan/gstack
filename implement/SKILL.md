@@ -10,6 +10,7 @@ allowed-tools:
   - Edit
   - Grep
   - Glob
+  - Agent
   - AskUserQuestion
   - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)
 triggers:
@@ -211,9 +212,13 @@ parallel lanes):
    child freezes the tests, watches RED, commits the RED commit, and returns
    its report; save the report verbatim to `<run>/reports/<id>-spec.md`.
 2. **Validate the RED commit before dispatching IMPL** — the tests are in
-   it, the implementation is not (receipt validation check 4: the shas and
-   `git ls-tree`). A missing report, or one that fails validation,
-   re-dispatches SPEC once, then halts.
+   it, the implementation is not (receipt validation check 4: the shas,
+   `git ls-tree`, and the tests must fail there). A missing report, or one
+   that fails validation, re-dispatches SPEC once, then halts. A re-dispatch
+   never starts from zero: a child that crashed after committing the RED
+   commit leaves it in git, so the new SPEC adopts it — verifies the frozen
+   tests fail there, re-observes RED, re-issues the report from that state —
+   and never commits a second RED commit for the same task.
 3. **Render the IMPL brief** — it fails closed until the saved SPEC report
    binds the frozen tests and the negative-control recipe. Dispatch the
    child; it implements to green, runs the gates and the control, commits
@@ -241,13 +246,18 @@ recorded `n/a` with the reason in every receipt, never passed silently:
   `tsc --noEmit`, `mypy`, `pyright`, `cargo check`, `go vet`, …). Zero errors.
 - **tests** — the task's test command: the one the plan or task names, else the
   project's runner (`bun run test:quick`, `pytest`, `cargo test`, `go test`, …).
-  Green, including the task's frozen test.
-- **slop/lint** — in a gstack checkout, `bun run slop:diff` scoped to the task's
-  files — **first verify `slop-scan` is present and returns valid JSON.**
-  `scripts/slop-diff.ts` exits 0 with a "not available" notice when the tool is
-  missing, and exits 0 on invalid JSON, so treat a missing or invalid scan as a
-  FAIL, not a pass; zero findings on changed files. Elsewhere, the project's
-  linter if it has one; otherwise `n/a` with the reason.
+  The gate also runs the task's frozen test files explicitly by path — a
+  selection-based quick runner can exit green without running a newly frozen
+  test — and is green only when every frozen test passes.
+- **slop/lint** — in a gstack checkout, slop-scan the task's changed files in
+  the working tree — staged, unstaged and untracked, `git status --porcelain`
+  lists them — **first verify `slop-scan` is present and returns valid JSON.**
+  `bun run slop:diff` alone is not enough: its file list comes from the
+  committed range and skips the uncommitted implementation this gate exists to
+  scan. A missing or invalid scan is a FAIL, not a pass; zero findings on the
+  scanned files — a finding that predates the task is a deviation to escalate,
+  never a silent pass. Elsewhere, the project's linter if it has one;
+  otherwise `n/a` with the reason.
 
 ## State and receipts
 
@@ -330,5 +340,6 @@ A receipt that does not re-verify is a finding — surface it, do not bury it.
 
 - The validation contract — scenario grammar, the decomposition-gate validator
   script, receipt validation → `sections/validation.md`.
+- The run-state schema — tasks.json, receipts, run-log → `references/state.md`.
 - The plan-lint testability checklist and gate-resolution details →
-  `references/preflight.md` (repo-side extended doc).
+  `references/preflight.md`.

@@ -48,7 +48,9 @@ interface TaskRecord {
 
 interface RunDoc {
   plan_source?: string;
-  gates?: Record<string, GateRecord>;
+  /** tasks.json carries both shapes: the plain string state.md documents
+   *  (the string IS the command) and the receipt's GateRecord object. */
+  gates?: Record<string, GateRecord | string>;
   tasks?: TaskRecord[];
 }
 
@@ -68,10 +70,21 @@ function readRun(runDir: string, taskId: string): { doc: RunDoc; task: TaskRecor
 
 function gateCmd(doc: RunDoc, role: string): string {
   const g = doc.gates?.[role];
-  if (!g) return `(no ${role} gate resolved)`;
-  if (g.command) return g.command;
-  if (g.result === 'n/a') return `n/a${g.reason ? ` — ${g.reason}` : ''}`;
-  return `(no ${role} gate resolved)`;
+  if (g === undefined) fail(`no ${role} gate in tasks.json — resolve it at preflight (references/preflight.md), never render a placeholder`);
+  // state.md's tasks.json documents gates as plain strings (the command itself,
+  // or "n/a — <reason>"); receipts use the object shape. Accept both, and fail
+  // closed on a record that resolves to neither — a gate that cannot run is a
+  // preflight defect, not a brief placeholder the child must guess past.
+  if (typeof g === 'string') {
+    const s = g.trim();
+    if (!s) fail(`${role} gate is empty — resolve it at preflight or record 'n/a — <reason>'`);
+    return s;
+  }
+  if (typeof g === 'object' && g !== null) {
+    if (typeof g.command === 'string' && g.command.trim()) return g.command.trim();
+    if (g.result === 'n/a') return `n/a${g.reason ? ` — ${g.reason}` : ''}`;
+  }
+  fail(`${role} gate is unresolvable (${JSON.stringify(g)}) — give it a command or an explicit 'n/a — <reason>'`);
 }
 
 function bullet(lines: string[] | undefined, fallback: string): string {
@@ -208,9 +221,19 @@ ${HALT}
 ${RETURN_IMPL}`;
 }
 
+const RETURN_LINE_KEYS = /^(TESTS|RED|RED_COMMIT|RECIPE|FIDELITY|DEVIATION|GREEN|GREEN_COMMIT|GATES|CONTROL):/;
+
 function reportField(report: string, field: string): string {
-  const m = report.match(new RegExp('^' + field + ':\\s*(.+)$', 'm'));
-  return m ? m[1].trim() : '';
+  // Same-line capture only: `\s` would cross a newline, so an empty `RECIPE:`
+  // line would swallow the NEXT line as its value and bind garbage where the
+  // contract says halt. `[ \t]*` keeps the capture on the field's own line.
+  const m = report.match(new RegExp('^' + field + ':[ \\t]*(.*)$', 'm'));
+  const value = m ? m[1].trim() : '';
+  // Defense in depth: a captured value that is itself a return-format line key
+  // means the field was empty and the capture grabbed the following line —
+  // treat it as absent so the caller fails closed.
+  if (RETURN_LINE_KEYS.test(value)) return '';
+  return value;
 }
 
 function main(): void {
@@ -224,6 +247,12 @@ function main(): void {
   if (!taskId) fail('--task is required');
 
   const { doc, task } = readRun(runDir, taskId);
+  // task.id becomes a path component (reports/<id>-spec.md, briefs/<id>-<hat>.md)
+  // and tasks.json can derive from foreign plan artifacts, so reject an id that
+  // is not a safe single path segment before it reaches any filesystem call.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(task.id)) {
+    fail(`task id ${JSON.stringify(task.id)} is not a safe path component (letters, digits, dot, underscore, hyphen; must start alphanumeric)`);
+  }
   let body: string;
   if (hat === 'spec') {
     body = specBody(doc, task);
@@ -233,6 +262,12 @@ function main(): void {
       fail(`SPEC report missing (${reportPath}): dispatch and save the SPEC child's report before the IMPL brief`);
     }
     const report = fs.readFileSync(reportPath, 'utf8');
+    // A SPEC report that records a deviation is a halted child, not a binding:
+    // the run escalates the deviation before any IMPL brief exists.
+    const deviation = reportField(report, 'DEVIATION');
+    if (deviation && !/^none\b/i.test(deviation)) {
+      fail(`SPEC report records a deviation (${deviation}) — resolve the halt-and-escalate before rendering the IMPL brief`);
+    }
     const tests = reportField(report, 'TESTS');
     const recipe = reportField(report, 'RECIPE');
     if (!tests) fail(`SPEC report has no TESTS: line — the RED commit is not bound; re-dispatch SPEC`);
@@ -242,6 +277,13 @@ function main(): void {
 
   const briefDir = path.join(runDir, 'briefs');
   fs.mkdirSync(briefDir, { recursive: true });
+  // Containment: briefs/ must resolve inside the run directory — a symlink
+  // planted there must not redirect the brief write (or truncate its target).
+  const realRun = fs.realpathSync(runDir);
+  const realBriefs = fs.realpathSync(briefDir);
+  if (realBriefs !== realRun && !realBriefs.startsWith(realRun + path.sep)) {
+    fail(`briefs/ resolves outside the run directory (${realBriefs} is not under ${realRun}) — refusing to write`);
+  }
   const out = path.join(briefDir, `${task.id}-${hat}.md`);
   fs.writeFileSync(out, body);
   const sha = createHash('sha256').update(body).digest('hex');

@@ -27,7 +27,8 @@ plan-lint judgment checklist and the mechanical check below alike.
 Fails closed on: a missing or empty `plan_source`; a task with no
 `acceptance_criteria` or no `files` scope; a criterion with no observable
 outcome (no WHEN…THEN pair and no observable verb); a dep naming no task in
-the list; duplicate task ids.
+the list; duplicate task ids; a task id that is not a safe path component
+(brief and report files are named from it).
 
 Materialize and run (Python 3 is the most portable host; a `bun -e`/`jq`
 equivalent must check the same fields):
@@ -36,13 +37,14 @@ equivalent must check the same fields):
 python3 - "<run-state>/tasks.json" <<'PY'
 import json, re, sys
 doc = json.load(open(sys.argv[1]))
-OBS = re.compile(r"\bWHEN\b.*\bTHEN\b|\b(returns?|exits?|prints?|writes?|raises?|throws?|renders?|errors?|emits?)\b", re.I)
+OBS = re.compile(r"\bWHEN\b.*\bTHEN\b|\b(returns?|exits?|prints?|writes?|raises?|throws?|renders?|errors?\s+(?:with|out|on|when|if)|emits?)\b", re.I)
 errs = []
 if not str(doc.get("plan_source") or "").strip(): errs.append("plan_source missing")
 ids = [t.get("id") for t in doc.get("tasks", [])]
 if len(ids) != len(set(ids)): errs.append("duplicate task ids")
 for t in doc.get("tasks", []):
     tid = t.get("id", "?")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", str(tid)): errs.append(f"{tid}: task id is not a safe path component (letters/digits/._-, start alphanumeric)")
     if not str(t.get("description") or "").strip(): errs.append(f"{tid}: no description")
     ac = t.get("acceptance_criteria") or []
     if not ac: errs.append(f"{tid}: no acceptance criteria")
@@ -76,12 +78,14 @@ does not validate blocks the run like a red gate (hard rule 4).
    per acceptance criterion: the criterion, the test that enforces it, and
    how that test fails if the criterion is broken.
 3. **The shas exist** — `git cat-file -e <sha>` for each recorded commit.
-4. **The red commit carries the tests** — `git ls-tree <red_commit> -- <test
-   file>` lists the frozen test file(s), and the implementation is not in it
-   (`git diff --stat <red_commit> <green_commit>` shows implementation, not
-   tests, changing). A red sha whose tree lacks the tests — the combined
-   single-commit pattern — fails validation: the red phase must be
-   checkout-able and failing on its own.
+4. **The red commit carries the tests and fails on its own** —
+   `git ls-tree <red_commit> -- <test file>` lists the frozen test file(s),
+   and the implementation is not in it (`git diff --stat <red_commit>
+   <green_commit>` shows implementation, not tests, changing). Then prove the
+   failure mechanically: with a clean tree, record HEAD, `git checkout
+   <red_commit>`, run the task's test command — the frozen tests must FAIL —
+   and check the recorded HEAD back out. A red sha whose tests pass, or that
+   were never run, fails validation: a test that never fails freezes nothing.
 5. **Fidelity covers every criterion, quantifiers enforced completely** —
    a criterion with no `criterion_fidelity` entry fails validation. A
    criterion containing "each", "all", or "every" must cite a completeness

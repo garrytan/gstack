@@ -1363,6 +1363,21 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
             }
           }
         }
+        // /implement's run-state schema and preflight checklist are runtime reads
+        // (the skill names them in its prose); like qa/review, emit them into the
+        // generated trees so fresh non-claude installs carry them.
+        if (skillDir === 'implement' && host !== 'claude') {
+          const refsDir = path.join(ROOT, 'implement', 'references');
+          if (fs.existsSync(refsDir)) {
+            for (const name of fs.readdirSync(refsDir).sort()) {
+              if (!name.endsWith('.md')) continue;
+              const body = fs.readFileSync(path.join(refsDir, name), 'utf-8').replace(/\r\n/g, '\n');
+              const renderedRef = rewriteInstallRoot(applyHostRewrites(body, hostConfig, options.installRoot), hostConfig, options.installRoot);
+              emit(path.join(path.dirname(result.outputPath), 'references', name),
+                GENERATED_HEADER.replace('{{SOURCE}}', `implement/references/${name}`) + renderedRef, 'asset', host);
+            }
+          }
+        }
         const assetsDir = path.join(ROOT, skillDir, 'assets');
         if (host !== 'claude' && fs.existsSync(assetsDir)) {
           for (const name of fs.readdirSync(assetsDir).sort()) {
