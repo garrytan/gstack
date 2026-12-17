@@ -15,7 +15,6 @@
  * Pure functions here; bin/gstack-review-scope runs git.
  */
 import * as path from 'node:path';
-import { isOpenFinding } from './headless-artifacts';
 import { SPECIALISTS } from './review-depth';
 import {
   hasNonZeroDerivedCount,
@@ -645,7 +644,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
       const derivedContradictory = fromVerifiedDerived && !isGateTaggedFinding(f) &&
-        (isOpenFinding(f) || ((f.action === 'fixed' || f.action === 'auto-fixed') && !isDerivedBlockingResolved(f)));
+        (f.action === 'fixed' || f.action === 'auto-fixed') && !isDerivedBlockingResolved(f);
       const derivedFixed = fromVerifiedDerived && !derivedContradictory && isDerivedBlockingResolved(f);
       const actionDisposed = !derivedContradictory && DISPOSITIONS.includes(f.action);
       seen.set(id, {

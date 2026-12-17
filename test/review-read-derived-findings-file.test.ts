@@ -872,6 +872,35 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
       expect(contraSummary.fixed).toBe(0);
       expect(contraSummary.unrecorded).toBe(1);
 
+      // 2b. Non-contradictory derived action:'noted' CRITICAL and action:'deferred' blocker stay disposed in summarizeReviewLoop/evaluateReviewRun so owner rulings can clear them
+      const notedCritFile = path.join(stateRoot, 'noted-crit.jsonl');
+      const notedCritContent = [
+        JSON.stringify({ fingerprint: 'src/n.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'noted' }),
+        JSON.stringify({ fingerprint: 'src/d.ts:2:bug', severity: 'High', blocking: true, action: 'deferred' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(notedCritFile, notedCritContent);
+      const notedCritRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 2, unresolved: 2, critical_gaps: 1, findings_total: 2, findings_open: 2, findings_resolved: 0,
+        critical: 1, completed: true, converged: false, findings_file: notedCritFile, findings_sha256: sha256(notedCritContent),
+        timestamp: '2026-12-16T00:01:00Z',
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([notedCritRow], { stateRoot, cwd: repoDir });
+      const notedSummary = summarizeReviewLoop([notedCritRow], '2026-12-16T00:00:00Z', [], [], [], { stateRoot, cwd: repoDir });
+      expect(notedSummary.unrecorded ?? 0).toBe(0);
+      expect(notedSummary.noted).toBe(1);
+      expect(notedSummary.deferred).toBe(1);
+      expect(notedSummary.fixed).toBe(0);
+      const notedEval = evaluateReviewRun({
+        summary: notedSummary, rows: [notedCritRow], files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+      });
+      expect(notedEval.refusal).toBeUndefined();
+      const ruledBoth = new Set(['src/n.ts:1:bug', 'src/d.ts:2:bug']);
+      expect(rulingGap(notedCritRow, ruledBoth, new Set())).toBeUndefined();
+      expect(reviewFreshness(notedCritRow, WTREE, ruledBoth, new Set())?.status).toBe('CURRENT');
+
       // 3. summarizeReviewLoop & evaluateReviewRun reject hybrid/tampered derived edge-case-audit rows
       const passRow: Record<string, any> = {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', completed: true, converged: true,
