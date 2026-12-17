@@ -1599,7 +1599,10 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
 
     const verMedWinner: any = { ...nRow, severity: 'Medium', resolution: 'verified minor fix', evidence: { kind: 'file_line', ref: 'src/a.ts:1', verified: true } };
     const resMed = resolveFindingGroup([oRow, verMedWinner], { cluster_id: 'cf-4', members: [verMedWinner, oRow], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: verMedWinner, verified_count: 1, summary: '' });
-    expect(resMed.severity).toBeNull();
+    expect(resMed.severity).toBe('High');
+    expect(resMed.primary.id).toBe(verMedWinner.id);
+    expect(resMed.fixes).toEqual(['verified minor fix']);
+    expect(resMed.evBasis).toContain('verified evidence');
     const resHigh = resolveFindingGroup([nRow, oRow], { cluster_id: 'cf-5', members: [oRow, nRow], seats: ['outside', 'native'], families: ['openai', 'anthropic'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: oRow, verified_count: 1, summary: '' });
     expect(resHigh.severity).toBe('High');
     expect(resHigh.fixes).toEqual(['acquire in order']);
@@ -1674,5 +1677,78 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.ssh/id_ed25519_sk:1', quote: 'dummy-ssh-key-body-line-12345678' } }, dSec)).toBe(false);
     expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.aws/credentials:1', quote: 'dummy_profile = local-test-value' } }, dSec)).toBe(false);
     expect(verifyFindingEvidence({ ...secRow, evidence: { kind: 'file_line', ref: '.git/config:1', quote: 'url = https://example.com/org/repo.git' } }, dSec)).toBe(false);
+  }, 30_000);
+
+  test('Red Team regressions: no transitive cross-file clustering, per-finding unsettled gate filter, normalized unchanged What Changed, non-lean --base diff escalation, lean high-risk recReopens bound, Google modelVersion normalization, and strict CLI flags', async () => {
+    // 1. reconcileCrossfire refuses transitive distinct-file / distinct-CAP4 merges through a file-less peer
+    const cfTrans = reconcileCrossfire([
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'f1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Critical', title: 'Missing retry backoff guard on handler', file: 'src/a.ts', line: 10, disposition: 'open' },
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'f2', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'Missing retry backoff guard on handler', disposition: 'open' },
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'f3', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Critical', title: 'Missing retry backoff guard on handler', file: 'src/b.ts', line: 20, disposition: 'open' },
+    ], { canConfirm: true });
+    expect(cfTrans.some(c => c.members.some(m => m.file === 'src/a.ts') && c.members.some(m => m.file === 'src/b.ts'))).toBe(false);
+    const cfCap = reconcileCrossfire([
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'c1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'High', title: 'CAP4:src/a.ts: missing retry guard', disposition: 'open' },
+      { schema_version: 1, run: 'r1', phase: 'eng', id: 'c2', voice: 'outside', model: 'openai/gpt-5.4', severity: 'High', title: 'CAP4:src/b.ts: missing retry guard', disposition: 'open' },
+    ], { canConfirm: true });
+    expect(cfCap.length).toBe(2);
+
+    // 2. Unchanged real run reports unchanged=true (+0 / -0 lines) in gate.json what_changed
+    const dUnch = mk('rt-unch');
+    const pUnch = path.join(dUnch, 'plan.md');
+    fs.writeFileSync(pUnch, '# Small helper\n\nUpdate label copy in src/copy.ts.\n');
+    const outUnch = path.join(dUnch, 'run');
+    expect(autoplan(['next', '--out', outUnch, '--plan', pUnch, '--no-ui', '--kind', 'feature'], { cwd: dUnch, env: isoEnv() }).status).toBe(0);
+    const pN = path.join(outUnch, 'eng-native-prompt.md');
+    const rN = resultOf(outUnch, 'eng', 'native');
+    fs.writeFileSync(rN, makeReviewMd(promptInputSha(pN), [], promptDraftSha(pN)));
+    expect(autoplan(['submit', '--out', outUnch, '--phase', 'eng', '--seat', 'native', '--result', rN, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(outUnch).phases.eng.native.attempt, '--runner', 'host-subagent'], { env: isoEnv() }).status).toBe(0);
+    const gUnch = JSON.parse(fs.readFileSync(path.join(outUnch, 'gate.json'), 'utf8'));
+    expect(gUnch.what_changed.plan_delta.unchanged).toBe(true);
+    expect(gUnch.what_changed.plan_delta.added).toBe(0);
+    expect(gUnch.what_changed.plan_delta.removed).toBe(0);
+
+    // 3. Non-lean --full --base main honors git diff risk escalation (matches classify --base main)
+    const repoBase = initGitFixture('rt-full-base', { 'src/a.ts': 'export const v = 1;\n' }, { 'src/a.ts': 'export const sql = "DROP TABLE legacy_users";\n' });
+    const pBase = path.join(repoBase, 'plan.md');
+    fs.writeFileSync(pBase, '# Small cleanup\n\n## Implementation plan\nClean up src/a.ts.\n\n## Review record\n');
+    const outBase = path.join(mk('rt-full-base-out'), 'run');
+    const nBase = autoplan(['next', '--out', outBase, '--plan', pBase, '--no-ui', '--full', '--base', 'main'], { cwd: repoBase, env: isoEnv() });
+    expect(nBase.status, nBase.stderr).toBe(0);
+    expect(readRun(outBase).crossfire.size_risk).toBe('high_risk_irreversible');
+    expect(readRun(outBase).crossfire.planned_seats).toBe(3);
+
+    // 4. Lean high_risk_irreversible bounds recReopens to phase_order (['eng']) and does not report lean: true / no-rereview
+    const { recReopens, gateCost } = await import('../lib/autoplan-gate-cost');
+    const dCost = mk('rt-cost');
+    fs.writeFileSync(path.join(dCost, 'spend.json'), JSON.stringify({ schema_version: 1, cap_usd: 10, reserved: [], settled: [{ attempt: 'a1', label: 'eng/native', reserved_usd: 0.5, usd: 0.5 }] }));
+    const fakeGate: any = { gate_rev: 1, items: [{ id: 'd1', recommended: 'a', options: [{ key: 'a', text: 'apply', changes_plan: true }] }, { id: 'p1', recommended: 'b', options: [{ key: 'b', text: 'approve', changes_plan: false }] }] };
+    const leanHighRun: any = { phase_order: ['eng'], scope_flags: {}, lean: { kind: 'feature', source: 'flag', base: 'main' }, outside_enabled: true, spend_cap_usd: 10, max_rounds: 2, history: [], crossfire: { size_risk: 'high_risk_irreversible', planned_seats: 3 } };
+    expect(recReopens(fakeGate, leanHighRun)).toEqual(['eng']);
+    const gc = gateCost(dCost, fakeGate, leanHighRun);
+    expect(gc.reopens).toEqual(['eng']);
+    expect(gc.voices).toBe(3);
+    expect(gc.lean).toBeUndefined();
+    expect(gc.will_reopen_why).not.toContain('without re-review');
+
+    // 5. CLI rejects boolean --flag=value and bare trailing --crossfire / --ambition
+    const pFlag = path.join(dUnch, 'flag-plan.md');
+    fs.writeFileSync(pFlag, SMALL_PLAN);
+    expect(autoplan(['classify', '--plan', pFlag, '--no-outside=false'], { env: isoEnv() }).status).toBe(2);
+    expect(autoplan(['classify', '--plan', pFlag, '--crossfire'], { env: isoEnv() }).status).toBe(2);
+    expect(autoplan(['classify', '--plan', pFlag, '--ambition'], { env: isoEnv() }).status).toBe(2);
+
+    // 6. Google callModel normalizes models/ prefix and empty modelVersion
+    const gSrv = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ modelVersion: 'models/gemini-2.5-pro', candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 } }));
+    });
+    await new Promise<void>(resolve => gSrv.listen(0, '127.0.0.1', () => resolve()));
+    const gUrl = `http://127.0.0.1:${(gSrv.address() as any).port}`;
+    try {
+      const { callModel } = await import('../lib/outside-voice-api');
+      const gRes = await callModel({ model: 'google/gemini-2.5-pro', prompt: 'hi', timeoutMs: 10_000, env: { GEMINI_API_KEY: 'fake-gem', GEMINI_BASE_URL: gUrl } });
+      expect(gRes.model).toBe('gemini-2.5-pro');
+    } finally { gSrv.close(); }
   }, 30_000);
 });

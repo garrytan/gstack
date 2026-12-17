@@ -647,48 +647,46 @@ export function verifyFindingEvidence(row: FindingRow & { evidence?: FindingEvid
   return content.includes(quote);
 }
 
+const capTarget = (s: string) => /^\s*CAP[46]\s*:\s*([^:\s]+)\s*:/i.exec(s)?.[1]?.toLowerCase() ?? null;
 const normTokens = (s: string) => new Set(s.replace(/^\s*CAP[46]\s*:[^:]*:\s*/i, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(t => t.length > 2));
 function overlap(a: string, b: string): number {
   const ta = normTokens(a), tb = normTokens(b);
   if (!ta.size || !tb.size) return 0;
-  let inter = 0;
-  for (const t of ta) if (tb.has(t)) inter++;
+  let inter = 0; for (const t of ta) if (tb.has(t)) inter++;
   return inter / (ta.size + tb.size - inter);
 }
-
-function sameFindingCluster(a: FindingRow, b: FindingRow): boolean {
+const compatiblePair = (a: FindingRow, b: FindingRow): boolean => {
   if (a.voice === b.voice) return false;
   if (a.file && b.file && a.file !== b.file) return false;
+  const ca = capTarget(a.title), cb = capTarget(b.title);
+  return !(ca && cb && ca !== cb);
+};
+function sameFindingCluster(a: FindingRow, b: FindingRow): boolean {
+  if (!compatiblePair(a, b)) return false;
   const sameLine = a.file && b.file && a.file === b.file && a.line !== undefined && b.line !== undefined && Math.abs(a.line - b.line) <= 2;
   const score = overlap(a.title, b.title);
-  if (sameLine && score >= 0.3) return true;
-  return score >= 0.5;
+  return (sameLine && score >= 0.3) || score >= 0.5;
 }
-
 /** Union-find N-seat reconciliation with verified-evidence veto and strongest-dissent surfacing. */
-export function reconcileCrossfire(
-  rows: Array<FindingRow & { evidence?: FindingEvidence }>,
-  opts: { cwd?: string; canConfirm: boolean },
-): CrossfireCluster[] {
+export function reconcileCrossfire(rows: Array<FindingRow & { evidence?: FindingEvidence }>, opts: { cwd?: string; canConfirm: boolean }): CrossfireCluster[] {
   const enriched = rows.map(r => {
     const verified = opts.cwd ? verifyFindingEvidence(r, opts.cwd) : Boolean(r.evidence?.verified);
     const fallbackRef = r.file ? `${r.file}${r.line ? `:${r.line}` : ''}` : undefined;
     const evidence = r.evidence ? { ...r.evidence, verified } : (verified ? { kind: 'file_line' as const, ref: fallbackRef, verified: true } : undefined);
     return { ...r, ...(evidence ? { evidence } : {}) };
   });
-
-  const parent = enriched.map((_, i) => i);
+  const parent = enriched.map((_, i) => i), membersOf = enriched.map((_, i) => [i]);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
-  const union = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
-  for (let i = 0; i < enriched.length; i++) {
-    for (let j = i + 1; j < enriched.length; j++) if (sameFindingCluster(enriched[i]!, enriched[j]!)) union(i, j);
-  }
-
+  const union = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra === rb) return;
+    for (const i of membersOf[ra]!) for (const j of membersOf[rb]!) if (!compatiblePair(enriched[i]!, enriched[j]!)) return;
+    parent[rb] = ra; membersOf[ra]!.push(...membersOf[rb]!); membersOf[rb] = [];
+  };
+  for (let i = 0; i < enriched.length; i++) for (let j = i + 1; j < enriched.length; j++) if (sameFindingCluster(enriched[i]!, enriched[j]!)) union(i, j);
   const groups = new Map<number, typeof enriched>();
   enriched.forEach((row, i) => { const r = find(i); const list = groups.get(r) ?? []; list.push(row); groups.set(r, list); });
-
-  const clusters: CrossfireCluster[] = [];
-  let idx = 0;
+  const clusters: CrossfireCluster[] = []; let idx = 0;
   for (const members of groups.values()) clusters.push(buildCluster(++idx, members, opts.canConfirm));
   return clusters;
 }

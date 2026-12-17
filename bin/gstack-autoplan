@@ -177,9 +177,9 @@ function normalizeArgs(raw: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i]!;
-    if (a.startsWith('--') && a.includes('=')) {
-      const idx = a.indexOf('=');
-      out.push(a.slice(0, idx), a.slice(idx + 1));
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    if (eq > 0 && VALUE_FLAGS.has(a.slice(0, eq))) {
+      out.push(a.slice(0, eq), a.slice(eq + 1));
     } else {
       out.push(a);
       if (VALUE_FLAGS.has(a) && i + 1 < raw.length) out.push(raw[++i]!);
@@ -304,10 +304,14 @@ function emit(json: boolean, lines: string[], payload: Record<string, unknown>):
 }
 
 function parseCrossfireArgs(rest: string[]): { ambition?: ReturnType<typeof parseAmbitionLevel> & string; crossfire?: ReturnType<typeof parseCrossfireMode> & string; crossfireExplicit: boolean; error?: string } {
+  const hasAmb = rest.includes('--ambition');
   const rawAmb = flag(rest, '--ambition');
+  if (hasAmb && (rawAmb === undefined || rawAmb.startsWith('--'))) return { crossfireExplicit: false, error: '--ambition needs narrow|standard|ambitious' };
   const ambition = rawAmb !== undefined ? parseAmbitionLevel(rawAmb) : undefined;
   if (rawAmb !== undefined && !ambition) return { crossfireExplicit: false, error: `--ambition must be narrow|standard|ambitious (got ${JSON.stringify(rawAmb)})` };
+  const hasCf = rest.includes('--crossfire');
   const rawCf = flag(rest, '--crossfire');
+  if (hasCf && (rawCf === undefined || rawCf.startsWith('--'))) return { crossfireExplicit: false, error: '--crossfire needs auto|1|2|3|off' };
   const crossfire = rawCf !== undefined ? parseCrossfireMode(rawCf) : undefined;
   if (rawCf !== undefined && !crossfire) return { crossfireExplicit: false, error: `--crossfire must be auto|1|2|3|off (got ${JSON.stringify(rawCf)})` };
   return { ...(ambition ? { ambition } : {}), ...(crossfire ? { crossfire } : {}), crossfireExplicit: rawCf !== undefined };
@@ -632,7 +636,10 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) return usage(`unknown flag ${badFlag} for ${cmd}`);
-  if (cmd === 'classify' || (cmd === 'next' && (rest.includes('--classify-only') || rest.includes('--dry-run')))) return doClassify(rest, json);
+  if (cmd === 'classify' || (cmd === 'next' && (rest.includes('--classify-only') || rest.includes('--dry-run')))) {
+    try { return doClassify(rest, json); }
+    catch (e: any) { if (!(e instanceof RunError)) throw e; process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, e.code, e.detail) + '\n'); return e.exit; }
+  }
   if (cmd === 'checkpoints') {
     const from = flag(rest, '--from');
     if (!from) return usage('checkpoints needs --from <checkpoint dir>');

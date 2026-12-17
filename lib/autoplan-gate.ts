@@ -268,7 +268,10 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         const chIds = allCh.map(m => m.id).join('+');
         const title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
         if (reran && allCh.every(m => !m.changes)) { push(agentDecision(`d${++d}`, title, phase, 'both voices recommend changing your stated direction'), chIds); continue; }
-        const def = challengeDefault(row, n, o);
+        const clus = clusterById.get(n.id) ?? clusterById.get(o.id);
+        const verWin = clus?.resolution_basis === 'verified_evidence' && allCh.some(m => m.id === clus.winner.id) ? clus.winner : undefined;
+        const baseDef = challengeDefault(row, n, o);
+        const def = verWin?.resolution ? { recommended: 'b' as const, basis: `verified evidence (${verWin.evidence?.ref ?? verWin.file ?? verWin.voice})`, text: `accept the change (${verWin.resolution})` } : baseDef;
         if (!quoted && def.recommended === 'a') { kept.push(`uc${uc + 1}`); keptIds.push(...allCh.map(m => m.id)); }
         push({ id: `uc${++uc}`, title, kind: 'approval', recommended: def.recommended, recommended_basis: def.basis, phase, item_class: 'challenge2', ...(heaviestChanges(allCh) ? { changes: heaviestChanges(allCh) } : {}),
           why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}`,
@@ -281,7 +284,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         push(dis.item, dis.ids);
       }
     }
-    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push });
+    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: rs => propose(rs as ChallengeRow[]) });
     const twinOf = (id: string) => twins.get(id) ?? [...twins].find(([, out]) => out === id)?.[0];
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
@@ -322,13 +325,13 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `outside position (${o.severity})`, changes_plan: true }] }, `${n.id}+${o.id}`);
     }
     for (const { rows, earlier, cluster } of groups) {
-      const group = rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>;
-      if (group.some(g => challenged.has(g.id) || (g.user_challenge && directionIsOwners(owner, [g])) || g.settled_by)) continue;
-      const { primary: f, severity, fixes, evBasis, dissentNote } = resolveFindingGroup(group, cluster);
+      const open = (rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>).filter(g => !challenged.has(g.id) && !(g.user_challenge && directionIsOwners(owner, [g])) && !g.settled_by);
+      if (!open.length) continue;
+      const { primary: f, severity, fixes, evBasis, dissentNote } = resolveFindingGroup(open, cluster);
       if (!severity) continue;
-      const ids = group.map(g => g.id);
+      const ids = open.map(g => g.id);
       push({ id: `d${++d}`, title: `${severity}: ${f.title} [${ids.join(' + ')}]`, kind: 'auto', recommended: 'a', ...(evBasis ? { recommended_basis: evBasis } : {}), phase, item_class: 'finding', finding: ids,
-        why: `an open ${severity} finding (${group.map(g => g.voice).join(' + ')}); rec applies its fix to the plan${dissentNote}${earlier ? stillOpen : ''}`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
+        why: `an open ${severity} finding (${open.map(g => g.voice).join(' + ')}); rec applies its fix to the plan${dissentNote}${earlier ? stillOpen : ''}`, cost: `a reopens ${phase}${phase === 'eng' ? '' : ' and eng'} once the plan is revised`,
         options: [{ key: 'a', text: `apply the fix to the plan: ${fixes.length ? fixes.join('; ') : `resolve "${f.title}"`}`, changes_plan: true }, { key: 'b', text: 'carry it into the build as a blocking task (no plan change)', changes_plan: false }] }, ids.join('+'), FINDING_ORIGIN);
     }
   }

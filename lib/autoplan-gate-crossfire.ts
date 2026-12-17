@@ -76,17 +76,17 @@ export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireClus
   dissentNote: string;
 } {
   const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
+  const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
   if (cluster?.resolution_basis === 'verified_evidence') {
-    const w = cluster.winner;
-    const sev = w.severity === 'Critical' || w.severity === 'High' ? w.severity : null;
+    const w = group.find(g => g.id === cluster.winner.id) ? cluster.winner : group[0]!;
+    const winnerInGroup = w.id === cluster.winner.id;
     return {
-      primary: w, severity: sev,
-      fixes: w.resolution ? [w.resolution] : [],
-      evBasis: `verified evidence (${w.evidence?.ref ?? w.file ?? w.voice})`,
+      primary: w, severity,
+      fixes: winnerInGroup ? (w.resolution ? [w.resolution] : []) : [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))],
+      ...(winnerInGroup ? { evBasis: `verified evidence (${w.evidence?.ref ?? w.file ?? w.voice})` } : {}),
       dissentNote,
     };
   }
-  const severity = group.some(g => g.severity === 'Critical') ? 'Critical' : group.some(g => g.severity === 'High') ? 'High' : null;
   const fixes = [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))];
   return { primary: group[0]!, severity, fixes, dissentNote };
 }
@@ -105,6 +105,7 @@ export interface ClusterChallengeCtx {
   nextUc: () => string;
   agentDecision: (id: string, title: string, phase: string, why: string) => GateItem;
   push: (item: GateItem, ids: string) => void;
+  propose?: (rows: FindingRow[]) => void;
 }
 
 export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, ctx: ClusterChallengeCtx): void {
@@ -114,7 +115,8 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
       .map(m => ({ row: ctx.byId.get(m.id) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined, ev: m.evidence }))
       .filter((x): x is { row: FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }; ev: typeof x.ev } => Boolean(x.row && !x.row.settled_by && !ctx.challenged.has(x.row.id)));
     const challengers = live.filter(x => x.row.user_challenge);
-    if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2 || !ctx.directionIsOwners(challengers.map(x => x.row))) continue;
+    if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2) continue;
+    if (!ctx.directionIsOwners(challengers.map(x => x.row))) { ctx.propose?.(challengers.map(x => x.row)); continue; }
     challengers.forEach(x => ctx.challenged.add(x.row.id));
     const verifiedChallenger = challengers.find(x => x.ev?.verified);
     const primaryEntry = verifiedChallenger ?? challengers[0]!;
@@ -247,11 +249,27 @@ export function crossfireCoverageItems(state: RunState, nextUc: () => string): G
   }];
 }
 
+/** Strip the autoplan restore-point header and wrapper boilerplate so unchanged plans diff to +0 / -0. */
+function normalizePlanForDiff(raw: string): string {
+  const noComment = raw.replace(/^<!--\s*\/autoplan restore point:[^>]*-->\r?\n?/, '');
+  const implMatch = /^## Implementation plan\r?\n/m.exec(noComment);
+  const recMatch = /^## Review record\b/m.exec(noComment);
+  if (implMatch && recMatch && recMatch.index > implMatch.index) {
+    const pre = noComment.slice(0, implMatch.index).trim();
+    const implBody = noComment.slice(implMatch.index + implMatch[0].length, recMatch.index).trim();
+    return pre ? `${pre}\n\n${implBody}\n` : `${implBody}\n`;
+  }
+  if (recMatch) return `${noComment.slice(0, recMatch.index).trim()}\n`;
+  return `${noComment.trim()}\n`;
+}
+
 export function buildGateWhatChanged(state: RunState): WhatChangedSummary | undefined {
   if (!state.crossfire) return undefined;
-  const source = fs.existsSync(state.restore) ? fs.readFileSync(state.restore, 'utf8')
+  const rawSource = fs.existsSync(state.restore) ? fs.readFileSync(state.restore, 'utf8')
     : fs.existsSync(state.plan_source) ? fs.readFileSync(state.plan_source, 'utf8') : '';
-  const active = fs.existsSync(state.active_plan) ? fs.readFileSync(state.active_plan, 'utf8') : source;
+  const rawActive = fs.existsSync(state.active_plan) ? fs.readFileSync(state.active_plan, 'utf8') : rawSource;
+  const source = normalizePlanForDiff(rawSource);
+  const active = normalizePlanForDiff(rawActive);
   const coverage: CrossfireCoverage[] = [];
   const clusters: CrossfireCluster[] = [];
   for (const phase of state.phase_order) {

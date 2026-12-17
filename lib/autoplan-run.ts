@@ -130,9 +130,20 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   // Check consent whenever outside reviews could run (including Adaptive Crossfire escalation on lean runs).
   const consent = (o.outsideEnabled ?? true) && cfMode !== 'off' && cfMode !== '1' ? outsideConsent({ userInvoked: false }) : undefined;
   const consentMissing = consent && !consent.allowed ? consent.lines[0] : undefined;
+  let initDiffText: string | undefined;
+  let initChangedFiles: string[] | undefined;
+  if (!lean && o.base) {
+    const tmpDiffDir = fs.mkdtempSync(path.join(out, '.base-diff-'));
+    try {
+      const baseDraft = captureDraft(o.cwd, tmpDiffDir, out, o.base);
+      if (baseDraft.sha256) { initDiffText = fs.readFileSync(path.join(tmpDiffDir, 'draft.diff'), 'utf8'); initChangedFiles = baseDraft.files; }
+    } finally { fs.rmSync(tmpDiffDir, { recursive: true, force: true }); }
+  }
   let crossfire: CrossfirePlan = planCrossfire({
     planText,
     goalText: extractOriginalGoal(sourceText),
+    diffText: initDiffText,
+    changedFiles: initChangedFiles,
     mode: cfMode,
     ambitionFlag: o.ambition,
     ambitionMarker: markerFlags.ambition,

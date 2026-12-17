@@ -57,7 +57,7 @@ const usd = (n: number) => n.toFixed(2);
 export function recReopens(list: GateList, run: Pick<GateCostRun, 'phase_order' | 'scope_flags' | 'lean' | 'crossfire'>, prior: Record<string, string> = {}): string[] {
   const flags = run.scope_flags ?? {};
   const leanNoRereview = Boolean(run.lean && run.crossfire?.size_risk !== 'high_risk_irreversible');
-  const bound = leanNoRereview ? [] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
+  const bound = leanNoRereview ? [] : run.lean ? [...run.phase_order] : PHASES.filter(p => run.phase_order.includes(p) || (p === 'design' ? flags.ui !== false : p === 'dx' ? flags.dx !== false : true));
   // The effective choice is parseReply's: an answer recorded at this gate, else the carried choice, else the recommendation.
   const choiceOf = (item: GateList['items'][number]) => prior[item.id] ?? item.carried?.chosen ?? item.recommended;
   const plan = list.items.find(i => i.id === 'p1');
@@ -97,13 +97,14 @@ export function gateCost(outDir: string, list: GateList, run: GateCostRun, o: { 
   const round_usd = Math.round(left.length * seatsPerPhase * per_voice_usd * 100) / 100;
   const unfunded = left.length > 0 && summary.headroom_usd !== null && summary.headroom_usd < round_usd;
   const will_reopen = unfunded ? [] : left;
+  const leanNoRereview = Boolean(run.lean && run.crossfire?.size_risk !== 'high_risk_irreversible');
   const will_reopen_why = unfunded ? `not enough spend headroom for another round (${usd(summary.headroom_usd!)} < ${usd(round_usd)}): relay now, or raise the cap with gstack-autoplan budget and revise first`
     : will_reopen.length ? `rec reopens ${will_reopen.join(',')} with review rounds left: ${will_reopen.map(p => `${p}=${roundOf(rounds, p)}/${roundCap(rounds, p)}`).join(' ')}`
-    : run.lean ? 'lean run: accepted changes apply without re-review'
+    : leanNoRereview ? 'lean run: accepted changes apply without re-review'
     : !reopens.length ? 'rec reopens nothing'
     : rounds.max_rounds == null ? 'uncapped run: no round cap to finish first'
     : 'every phase rec reopens is at its round cap';
-  return { summary, attempts: settled.length + reserved.length, shadow_usd, reopens, voices, per_voice_usd, rec_more_usd: Math.round(voices * per_voice_usd * 100) / 100, ...(run.lean ? { lean: true } : {}), will_reopen, will_reopen_why };
+  return { summary, attempts: settled.length + reserved.length, shadow_usd, reopens, voices, per_voice_usd, rec_more_usd: Math.round(voices * per_voice_usd * 100) / 100, ...(leanNoRereview ? { lean: true } : {}), will_reopen, will_reopen_why };
 }
 
 /** The line under GATE: whether relaying this gate now means a second owner ask after the next review round, and the pre-owner revise that avoids it. */

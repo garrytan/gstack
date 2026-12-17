@@ -90,7 +90,9 @@ export async function callModel(req: ApiCallRequest): Promise<ApiCallResult> {
     const candTok = typeof u?.candidatesTokenCount === 'number' ? u.candidatesTokenCount : undefined;
     const thoughtTok = typeof u?.thoughtsTokenCount === 'number' ? u.thoughtsTokenCount : 0;
     const outTok = candTok !== undefined ? candTok + thoughtTok : (thoughtTok > 0 ? thoughtTok : undefined);
-    return { text, model: typeof json?.modelVersion === 'string' ? json.modelVersion : model, usage: { input_tokens: typeof u?.promptTokenCount === 'number' ? u.promptTokenCount : undefined, output_tokens: outTok }, provider: 'google', status, truncated: finish === 'MAX_TOKENS', ...(finish ? { stop_reason: finish } : {}) };
+    const rawVer = typeof json?.modelVersion === 'string' ? json.modelVersion.trim().replace(/^models\//i, '') : '';
+    const resolvedModel = rawVer && modelFamily(rawVer) !== 'unknown' ? rawVer : model;
+    return { text, model: resolvedModel, usage: { input_tokens: typeof u?.promptTokenCount === 'number' ? u.promptTokenCount : undefined, output_tokens: outTok }, provider: 'google', status, truncated: finish === 'MAX_TOKENS', ...(finish ? { stop_reason: finish } : {}) };
   }
   if (auth.provider === 'anthropic') {
     const base = (env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/$/, '');
