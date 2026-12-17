@@ -9,21 +9,10 @@ import { compareAscii } from '../ci-audit/sources';
 import type { ParsedWorkflow, WorkflowJob, WorkflowStep } from '../ci-audit/yaml';
 import {
   COMPLEXITY_KILLER_SCHEMA_VERSION,
-  type Candidate,
-  type CandidateBucket,
-  type CandidateReversal,
-  type CatchSignal,
-  type CollectedEvidence,
-  type ComplexityKillerOptions,
-  type ComplexityKillerReport,
-  type Disposition,
-  type FailureClass,
-  type FenceAxes,
-  type FenceDisposition,
-  type HarmTier,
-  type LiveWorkflowCatchStats,
-  type Provenance,
-  type SavingsKind,
+  type Candidate, type CandidateBucket, type CandidateReversal, type CatchSignal,
+  type CollectedEvidence, type ComplexityKillerOptions, type ComplexityKillerReport,
+  type Disposition, type FailureClass, type FenceAxes, type FenceDisposition,
+  type HarmTier, type LiveWorkflowCatchStats, type Provenance, type SavingsKind,
 } from './collect';
 
 export const RANKING_KEYS = [
@@ -55,8 +44,10 @@ const STANDARD_SHELL_RE = /^(?:bash|sh)$/i;
 const POSIX_RUNNER_RE = /^(?:ubuntu-|macos-|linux)/i;
 const SHELL_UNSAFE_RE = /(?:[;&|<>()`#\\^$\r]|[\x00-\x08\x0b-\x1f\x7f])/;
 const FALSY_IF_STRING_RE = /^(?:false|0|\$\{\{\s*(?:false|0)\s*\}\})$/i;
-const PURE_LINT_LINE_RE = /^(?:(?:bun|npm|pnpm|yarn|npx|uv)\s+(?:run\s+)?)?(?:eslint|biome|prettier|ruff|flake8|shellcheck|actionlint|yamllint|markdownlint|tsc\s+--noEmit|typecheck)(?:\s|$)/i;
-const EXACT_TRIGGER_EVENTS = new Set(['schedule', 'workflow_run', 'workflow_call', 'workflow_dispatch']);
+const PURE_LINT_LINE_RE = /^(?:(?:\.\/)?node_modules\/\.bin\/)?(?:eslint|biome|prettier|ruff|flake8|shellcheck|actionlint|yamllint|markdownlint|tsc\s+--noEmit)(?:\s|$)/i;
+const FILE_ADDRESSED_TRIGGER_EVENTS = new Set(['workflow_call', 'workflow_dispatch']);
+const EXACT_TRIGGER_EVENTS = new Set(['schedule', 'workflow_run']);
+const TIER1_TRIGGER_EVENTS = new Set(['release', 'deployment', 'deployment_status', 'registry_package']);
 const HANDLED_TRIGGER_KEYS = new Set([
   'paths', 'branches', 'paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'workflows', 'inputs', 'secrets',
 ]);
@@ -66,7 +57,7 @@ const TIER1_PATTERNS: ReadonlyArray<{ re: RegExp; failureClass: FailureClass; la
   { re: /\b(?:codeql|dependency-review|scorecard|trivy|snyk|cosign|slsa|sbom|osv-scanner|npm\s+audit|bun\s+audit|pip-audit|cargo-audit|security-events)\b/i, failureClass: 'supply_chain', label: 'security or supply-chain verification' },
   { re: /\b(?:backup|restore|pg_dump|mysqldump|snapshot|disaster[-_ ]?recovery|dr[-_ ]?drill|db[-_ ]?migrat|migration[-_ ]?check|data[-_ ]?retention|erasure)\b/i, failureClass: 'data_durability', label: 'data durability, backup, or migration guard' },
   { re: /\b(?:branch[-_ ]?protect|ruleset|human[-_ ]?approv|manual[-_ ]?approv|require[-_ ]?approv|careful|freeze|guard|force[-_ ]?push|destructive|write-all)\b/i, failureClass: 'gate_integrity', label: 'destructive-op or human-approval protection' },
-  { re: /\b(?:deploy|release|publish|rollback|canary|production|prod[-_ ]?smoke)\b|(?:["']?id-token["']?\s*:\s*["']?write["']?)|(?:["']?deployments["']?\s*:\s*["']?write["']?)/i, failureClass: 'prod_reliability', label: 'production deploy, release, OIDC, or rollback control' },
+  { re: /\b(?:deploy|release|publish|rollback|canary|production|prod[-_ ]?smoke)\b|(?:["']?(?:id-token|deployments|contents|packages|attestations)["']?\s*:\s*["']?write["']?)/i, failureClass: 'prod_reliability', label: 'production deploy, release, OIDC, write-permission, or rollback control' },
 ];
 
 export interface HarmClassification {
@@ -118,12 +109,15 @@ function isAllowedEffectiveShell(shell: unknown, runsOn: WorkflowJob['runsOn']):
 function jobInspectionBlob(wf: ParsedWorkflow, job: WorkflowJob, topPerms: string[]): string {
   const parts: string[] = [wf.file, wf.name ?? '', job.id, job.name ?? '', ...topPerms];
   if (job.uses) parts.push('uses:' + job.uses);
+  if (job.raw?.with !== undefined && job.raw?.with !== null) parts.push('with:' + safeStr(job.raw.with));
+  if (job.raw?.secrets !== undefined && job.raw?.secrets !== null) parts.push('secrets:' + safeStr(job.raw.secrets));
   const rawEnv = job.raw?.environment ?? job.environment;
   if (rawEnv !== undefined && rawEnv !== null) parts.push('environment:' + safeStr(rawEnv));
   parts.push(...formatPermissions(job.raw?.permissions));
   for (const step of job.steps) {
     if (step.name) parts.push(step.name);
     if (step.uses) parts.push('uses:' + step.uses);
+    if (step.with !== undefined && step.with !== null) parts.push('with:' + safeStr(step.with).replace(/"restore-keys":/g, '"cache-fallback-keys":'));
     if (step.run) parts.push(step.run);
   }
   return parts.join('\n');
@@ -183,7 +177,21 @@ export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
   let firstClass: FailureClass = 'unproven_or_unknown';
   const topPerms = formatPermissions(wf.permissions);
   const jobList = Object.values(wf.jobs);
-
+  for (const evName of wf.triggerNames) {
+    if (TIER1_TRIGGER_EVENTS.has(evName)) {
+      reasons.push('workflow triggers on "' + evName + '"');
+      if (firstClass === 'unproven_or_unknown') firstClass = 'prod_reliability';
+    }
+  }
+  if (jobList.length === 0 && topPerms.length > 0) {
+    const topBlob = topPerms.join('\n');
+    for (const pat of TIER1_PATTERNS) {
+      if (pat.re.test(topBlob)) {
+        reasons.push('workflow permissions contain ' + pat.label);
+        if (firstClass === 'unproven_or_unknown') firstClass = pat.failureClass;
+      }
+    }
+  }
   for (const job of jobList) {
     const rawEnv = job.raw?.environment ?? job.environment;
     if (rawEnv !== undefined && rawEnv !== null) {
@@ -199,21 +207,9 @@ export function classifyWorkflowHarm(wf: ParsedWorkflow): HarmClassification {
     }
   }
   if (reasons.length > 0) return { tier: 'tier1_irreversible', failureClass: firstClass, reasons };
-  if (isPureLintWorkflow(wf)) {
-    return {
-      tier: 'tier2_reversible',
-      failureClass: 'flow_efficiency',
-      reasons: ['positively verified pure lint/typecheck/formatting workflow (no opaque scripts or Tier-1 guards)'],
-    };
-  }
+  if (isPureLintWorkflow(wf)) return { tier: 'tier2_reversible', failureClass: 'flow_efficiency', reasons: ['positively verified pure lint/typecheck/formatting workflow (no opaque scripts or Tier-1 guards)'] };
   const hasReusable = jobList.some((j) => Boolean(j.uses));
-  return {
-    tier: 'unknown',
-    failureClass: 'unproven_or_unknown',
-    reasons: [hasReusable
-      ? 'calls reusable workflow(s) whose internal protections are opaque; defaults to unknown'
-      : 'executable workflow without verified harm classification; defaults to unknown (unknown != harmless)'],
-  };
+  return { tier: 'unknown', failureClass: 'unproven_or_unknown', reasons: [hasReusable ? 'calls reusable workflow(s) whose internal protections are opaque; defaults to unknown' : 'executable workflow without verified harm classification; defaults to unknown (unknown != harmless)'] };
 }
 
 function stableJson(val: unknown): string {
@@ -237,25 +233,14 @@ function extractStepSignature(job: WorkflowJob, step: WorkflowStep): string {
     ? step.run.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd()
     : null;
   return stableJson({
-    id: step.id ?? null,
-    uses: step.uses ? step.uses.trim().toLowerCase() : null,
-    with: step.with ?? null,
-    run: normRun,
-    if: normalizeRawIf(rawStep['if']),
-    env: step.env ?? null,
-    timeoutMinutes: rawStep['timeout-minutes'] ?? null,
-    continueOnError: rawStep['continue-on-error'] ?? null,
-    workingDirectory: rawStep['working-directory'] ?? null,
-    shell: rawStep['shell'] ?? null,
+    id: step.id ?? null, uses: step.uses ? step.uses.trim().toLowerCase() : null, with: step.with ?? null,
+    run: normRun, if: normalizeRawIf(rawStep['if']), env: step.env ?? null,
+    timeoutMinutes: rawStep['timeout-minutes'] ?? null, continueOnError: rawStep['continue-on-error'] ?? null,
+    workingDirectory: rawStep['working-directory'] ?? null, shell: rawStep['shell'] ?? null,
   });
 }
 
-function computeJobSignature(
-  wf: ParsedWorkflow,
-  job: WorkflowJob,
-  visiting: Set<string>,
-  memo: Map<string, string>,
-): { sig: string; sawCycle: boolean } {
+function computeJobSignature(wf: ParsedWorkflow, job: WorkflowJob, visiting: Set<string>, memo: Map<string, string>): { sig: string; sawCycle: boolean } {
   const cached = memo.get(job.id);
   if (cached !== undefined && !visiting.has(job.id)) return { sig: cached, sawCycle: false };
   const nextVisiting = new Set(visiting);
@@ -273,27 +258,16 @@ function computeJobSignature(
     return { id: depId, sig: child.sig };
   });
   const payload = stableJson({
-    uses: job.uses ? job.uses.trim().toLowerCase() : null,
-    needs: resolvedNeeds,
-    runsOn: job.runsOnRaw ?? null,
-    strategy: job.strategyRaw ?? null,
-    if: normalizeRawIf(job.raw?.if),
-    continueOnError: job.continueOnError ?? null,
-    concurrency: job.raw?.concurrency ?? null,
-    timeoutMinutes: job.raw?.['timeout-minutes'] ?? null,
-    environment: job.raw?.environment ?? job.environment ?? null,
-    env: job.env ?? null,
-    defaults: job.raw?.defaults ?? null,
-    container: job.raw?.container ?? null,
-    services: job.raw?.services ?? null,
-    permissions: job.raw?.permissions ?? null,
-    outputs: job.raw?.outputs ?? null,
-    with: job.raw?.with ?? null,
-    secrets: job.raw?.secrets ?? null,
-    wfConcurrency: wf.concurrencyRaw ?? wf.concurrency ?? null,
-    wfEnv: wf.env ?? null,
-    wfDefaults: wf.defaults ?? null,
-    wfPerms: wf.permissions ?? null,
+    uses: job.uses ? job.uses.trim().toLowerCase() : null, needs: resolvedNeeds,
+    runsOn: job.runsOnRaw ?? null, strategy: job.strategyRaw ?? null,
+    if: normalizeRawIf(job.raw?.if), continueOnError: job.continueOnError ?? null,
+    concurrency: job.raw?.concurrency ?? null, timeoutMinutes: job.raw?.['timeout-minutes'] ?? null,
+    environment: job.raw?.environment ?? job.environment ?? null, env: job.env ?? null,
+    defaults: job.raw?.defaults ?? null, container: job.raw?.container ?? null,
+    services: job.raw?.services ?? null, permissions: job.raw?.permissions ?? null,
+    outputs: job.raw?.outputs ?? null, with: job.raw?.with ?? null, secrets: job.raw?.secrets ?? null,
+    wfConcurrency: wf.concurrencyRaw ?? wf.concurrency ?? null, wfEnv: wf.env ?? null,
+    wfDefaults: wf.defaults ?? null, wfPerms: wf.permissions ?? null,
     steps: job.steps.map((s) => extractStepSignature(job, s)),
   });
   const sig = crypto.createHash('sha256').update(payload).digest('hex');
@@ -301,12 +275,7 @@ function computeJobSignature(
   return { sig, sawCycle };
 }
 
-function extractJobSignature(
-  wf: ParsedWorkflow,
-  job: WorkflowJob,
-  visiting: Set<string> = new Set(),
-  memo: Map<string, string> = new Map(),
-): string {
+function extractJobSignature(wf: ParsedWorkflow, job: WorkflowJob, visiting: Set<string> = new Set(), memo: Map<string, string> = new Map()): string {
   return computeJobSignature(wf, job, visiting, memo).sig;
 }
 
@@ -331,6 +300,7 @@ function listCovers(other: string[] | null, target: string[] | null): boolean {
 }
 
 function triggerConfigCovers(ev: string, otherRaw: unknown, targetRaw: unknown): boolean {
+  if (FILE_ADDRESSED_TRIGGER_EVENTS.has(ev)) return false;
   const otherIsObj = otherRaw !== null && typeof otherRaw === 'object' && !Array.isArray(otherRaw);
   const targetIsObj = targetRaw !== null && typeof targetRaw === 'object' && !Array.isArray(targetRaw);
   if (
@@ -391,8 +361,29 @@ function workflowCoversTarget(other: ParsedWorkflow, target: ParsedWorkflow): bo
   return targetJobs.every((tj) => otherSigs.has(extractJobSignature(target, tj, new Set(), targetMemo)));
 }
 
+function collectReferencedWorkflowKeys(allWorkflows: ParsedWorkflow[]): Set<string> {
+  const refs = new Set<string>();
+  for (const wf of allWorkflows) {
+    for (const job of Object.values(wf.jobs)) {
+      if (job.uses && /^\.\/\.github\/workflows\//.test(job.uses.trim())) {
+        refs.add(job.uses.trim().replace(/^\.\//, '').replace(/@.*$/, ''));
+      }
+    }
+    const wfRun = wf.triggers?.workflow_run;
+    if (wfRun && typeof wfRun === 'object' && !Array.isArray(wfRun)) {
+      for (const n of normStringList((wfRun as Record<string, unknown>).workflows) ?? []) refs.add('name:' + n.trim().toLowerCase());
+    }
+  }
+  return refs;
+}
+
+function isWorkflowReferenced(wf: ParsedWorkflow, refs: Set<string>): boolean {
+  return refs.has(wf.file) || refs.has('name:' + wf.file.toLowerCase()) || Boolean(wf.name && refs.has('name:' + wf.name.trim().toLowerCase()));
+}
+
 /** Deterministic backstop rule: another active workflow covering EVERY trigger, filter, job, action, and step of target. */
 export function detectWorkflowBackstops(target: ParsedWorkflow, allWorkflows: ParsedWorkflow[]): string[] {
+  if (isWorkflowReferenced(target, collectReferencedWorkflowKeys(allWorkflows))) return [];
   const backstops: string[] = [];
   for (const other of allWorkflows) {
     if (workflowCoversTarget(other, target)) {
@@ -459,24 +450,15 @@ export function enforceSafetyLocks(candidate: Candidate, ev: CollectedEvidence |
           },
         };
   }
-  const freq = observedFreq ?? (locked.cost.churn_commits !== null && locked.cost.churn_commits > 0
-    ? locked.cost.churn_commits + ' git edits in window; catch rate unknown'
-    : 'unknown (no measured incident/catch rate in window)');
-  return {
-    ...locked,
-    fence_disposition: deriveFenceDisposition(locked),
-    original_failure_context: locked.original_failure_context ?? lookupHistoryContext(ev, locked.action.target),
-    fence_axes: buildFenceAxes(locked, freq),
-  };
+  const freq = observedFreq ?? (locked.cost.churn_commits !== null && locked.cost.churn_commits > 0 ? locked.cost.churn_commits + ' git edits in window; catch rate unknown' : 'unknown (no measured incident/catch rate in window)');
+  return { ...locked, fence_disposition: deriveFenceDisposition(locked), original_failure_context: locked.original_failure_context ?? lookupHistoryContext(ev, locked.action.target), fence_axes: buildFenceAxes(locked, freq) };
 }
 
 function buildReversal(
   targetPath: string, auditedSha: string | null, focusedCheck: string,
   checkProvenance: 'verified_command' | 'suggested_check', isWorkflow: boolean,
 ): CandidateReversal {
-  const preCommit = auditedSha
-    ? 'git restore --source=' + auditedSha.slice(0, 12) + ' -- ' + shellQuote(targetPath)
-    : 'Restore the backed-up copy of ' + shellQuote(targetPath) + ' before committing';
+  const preCommit = auditedSha ? 'git restore --source=' + auditedSha.slice(0, 12) + ' -- ' + shellQuote(targetPath) : 'Restore the backed-up copy of ' + shellQuote(targetPath) + ' before committing';
   return {
     focused_check: focusedCheck, check_provenance: checkProvenance,
     pre_commit_rollback: preCommit, post_commit_rollback: 'Commit the change alone, then run git revert COMMIT_SHA',
@@ -490,9 +472,10 @@ function buildStaticCiCandidates(ev: CollectedEvidence): Candidate[] {
     if (f.status !== 'open' || !STRUCTURAL_ZERO_HARM_CI_IDS.has(f.id)) continue;
     const wf = ev.worktree.workflows.find((w) => w.file === f.file);
     const wfHarm = wf ? classifyWorkflowHarm(wf) : null;
-    // Fail closed: ONLY positively proven tier2_reversible workflows (and non-info CI-10) qualify for safe NARROW cuts.
+    // Fail closed: ONLY positively proven tier2_reversible workflows (non-info CI-10, non-workflow_call CI-06) qualify for safe NARROW cuts.
     const isTier1 = wfHarm?.tier === 'tier1_irreversible';
-    const isProvenTier2 = wfHarm?.tier === 'tier2_reversible' && !(f.id === 'CI-10' && f.severity === 'info');
+    const isCallableWf = Boolean(wf?.triggerNames.includes('workflow_call'));
+    const isProvenTier2 = wfHarm?.tier === 'tier2_reversible' && !(f.id === 'CI-10' && f.severity === 'info') && !(f.id === 'CI-06' && isCallableWf);
     const live = ev.liveCi.workflowStats[f.file];
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[f.file] ?? 0) : null;
     const estUsd = f.estimated_delta_usd ?? f.savings_usd ?? null;
@@ -572,9 +555,10 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
   const sortedWorkflows = [...ev.worktree.workflows].sort((a, b) => compareAscii(a.file, b.file));
   const activeWorkflows = selectActiveBackstopWorkflows(ev, sortedWorkflows);
   const harmByFile = new Map(sortedWorkflows.map((w) => [w.file, classifyWorkflowHarm(w)]));
+  const referencedKeys = collectReferencedWorkflowKeys(sortedWorkflows);
   const coverMap = new Map<string, Set<string>>();
   for (const wf of sortedWorkflows) {
-    coverMap.set(wf.file, new Set(activeWorkflows.filter((o) => workflowCoversTarget(o, wf)).map((o) => o.file)));
+    coverMap.set(wf.file, isWorkflowReferenced(wf, referencedKeys) ? new Set() : new Set(activeWorkflows.filter((o) => workflowCoversTarget(o, wf)).map((o) => o.file)));
   }
   const retainedActive = new Set<string>();
   for (const wf of activeWorkflows) {
@@ -659,29 +643,41 @@ function buildWorkflowAuditCandidates(ev: CollectedEvidence): Candidate[] {
 function buildProseCandidates(ev: CollectedEvidence): Candidate[] {
   if (!ev.prose) return [];
   const out: Candidate[] = [];
+  const tierByFile = new Map(ev.prose.files.map((pf) => [pf.path, pf.tier]));
   for (let i = 0; i < ev.prose.findings.length; i++) {
     const f = ev.prose.findings[i]!;
-    const isStructural = STRUCTURAL_ZERO_HARM_PROSE_CODES.has(f.code);
-    const isNeedsEvidence = f.code === 'PROSE_ONLY_INVARIANT' || f.code === 'DUPLICATE_HOST_PROSE';
-    if (!isStructural && !isNeedsEvidence) continue;
+    const isCrossFileDup = f.code === 'DUPLICATE_BLOCK' && Boolean(f.relatedFile && f.relatedFile !== f.file);
+    const isSafetyProse = f.code === 'DUPLICATE_BLOCK' || f.code === 'DUPLICATE_HOST_PROSE' || f.code === 'PROSE_ONLY_INVARIANT';
+    const tier1Match = isSafetyProse ? TIER1_PATTERNS.find((p) => p.re.test(f.message + '\n' + (f.excerpt ?? ''))) : undefined;
+    const isTier1 = Boolean(tier1Match);
+    const isStructural = !isTier1 && !isCrossFileDup && STRUCTURAL_ZERO_HARM_PROSE_CODES.has(f.code);
+    const isNeedsEvidence = !isTier1 && (isCrossFileDup || f.code === 'PROSE_ONLY_INVARIANT' || f.code === 'DUPLICATE_HOST_PROSE');
+    if (!isTier1 && !isStructural && !isNeedsEvidence) continue;
     const churn = ev.git.provenance === 'measured' ? (ev.git.churnByPath[f.file] ?? 0) : null;
     const tokens = f.wastedTokens ?? null;
+    const isAlwaysOn = tierByFile.get(f.file) === 'always-on';
     const targetPath = f.sourceFile ?? f.file;
+    const idSuffix = f.stalePath ?? f.relatedFile ?? String(i);
+    const harmSummary = isTier1 ? f.message + ' Matches Tier-1 ' + tier1Match!.label + '; KEEP protected.'
+      : isCrossFileDup ? f.message + ' Cross-file duplicates across separate host or scoped instruction files may not auto-load each other and may carry Tier-1 safety rules; hold UNKNOWN until verified.'
+        : f.code === 'DUPLICATE_HOST_PROSE' ? f.message + ' Heuristic overlap may omit host-unique rules; hold UNKNOWN until verified.' : f.message;
     out.push(enforceSafetyLocks({
-      id: 'prose:' + f.code + ':' + f.file + ':' + (f.line ?? i), title: f.code + ' in ' + f.file + (f.line ? ':' + f.line : ''), surface: 'agent_prose',
-      bucket: isStructural ? 'safe_to_simplify' : 'needs_evidence', evidence_kind: isStructural ? 'structural_zero_harm' : 'unknown',
+      id: 'prose:' + f.code + ':' + f.file + ':' + (f.line ?? 0) + ':' + idSuffix, title: f.code + ' in ' + f.file + (f.line ? ':' + f.line : ''), surface: 'agent_prose',
+      bucket: isTier1 ? 'protected' : isStructural ? 'safe_to_simplify' : 'needs_evidence', evidence_kind: isStructural ? 'structural_zero_harm' : 'unknown',
       cost: {
-        provenance: tokens !== null ? 'measured' : isStructural ? 'structural_zero_harm' : 'estimated', savings_kind: isStructural ? 'deletion_only' : 'none',
+        provenance: isStructural ? 'structural_zero_harm' : 'estimated', savings_kind: isStructural ? 'deletion_only' : 'none',
         estimated_usd: null, billing_basis: 'agent_context_tokens (TOKEN_DIVISOR=' + ev.prose.tokenDivisor + ')',
-        machine_minutes: null, human_delay_minutes: null, always_on_tokens: tokens, churn_commits: churn,
-        summary: (tokens !== null ? '~' + tokens + ' always-on tokens/turn' : 'always-on prose overhead') + (churn ? '; ' + churn + ' edits in window' : ''),
+        machine_minutes: null, human_delay_minutes: null, always_on_tokens: isAlwaysOn ? tokens : null, churn_commits: churn,
+        summary: (tokens !== null ? '~' + tokens + (isAlwaysOn ? ' always-on tokens/turn' : ' scoped/reference tokens') : 'prose overhead') + (churn ? '; ' + churn + ' edits in window' : ''),
       },
       harm: {
-        tier: isStructural ? 'tier2_reversible' : 'unknown', failure_class: isStructural ? 'flow_efficiency' : 'unproven_or_unknown', catch_signal: isStructural ? 'structural_zero_harm' : 'unknown',
+        tier: isTier1 ? 'tier1_irreversible' : isStructural ? 'tier2_reversible' : 'unknown',
+        failure_class: isTier1 ? tier1Match!.failureClass : isStructural ? 'flow_efficiency' : 'unproven_or_unknown',
+        catch_signal: isStructural ? 'structural_zero_harm' : 'unknown',
         backstops: isStructural ? [f.relatedFile ? 'canonical copy in ' + f.relatedFile : 'deterministic prose-bill check (' + f.code + ')'] : [],
-        summary: f.code === 'DUPLICATE_HOST_PROSE' ? f.message + ' Heuristic overlap may omit host-unique rules; hold UNKNOWN until verified.' : f.message,
+        summary: harmSummary,
       },
-      action: { disposition: isStructural ? (f.code === 'DUPLICATE_BLOCK' ? 'merge' : 'narrow') : 'keep_unknown', target: targetPath + (f.sourceLine ? ':' + f.sourceLine : f.line ? ':' + f.line : ''), recipe: f.suggestion },
+      action: { disposition: isTier1 ? 'keep_protected' : isStructural ? (f.code === 'DUPLICATE_BLOCK' ? 'merge' : 'narrow') : 'keep_unknown', target: targetPath + (f.sourceLine ? ':' + f.sourceLine : f.line ? ':' + f.line : ''), recipe: isTier1 ? 'KEEP protected.' : f.suggestion },
       reversal: buildReversal(targetPath, ev.git.auditedSha, 'gstack-prose-bill --repo .', 'suggested_check', false),
     }, ev));
   }

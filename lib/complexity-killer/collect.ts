@@ -463,8 +463,10 @@ function collectLocalReviewLogs(
       let maxPass = 0;
       for (const line of read.data.toString('utf8').split('\n')) {
         if (!line.trim()) continue;
-        let rec: Record<string, unknown>;
-        try { rec = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+        let parsed: unknown;
+        try { parsed = JSON.parse(line); } catch { continue; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        const rec = parsed as Record<string, unknown>;
         const tsRaw = rec.timestamp;
         if (typeof tsRaw === 'string' || typeof tsRaw === 'number') {
           const tsMs = typeof tsRaw === 'number' ? tsRaw : Date.parse(tsRaw);

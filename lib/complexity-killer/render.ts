@@ -5,6 +5,7 @@
  * exit-70 redacted crash handler.
  */
 import * as os from 'node:os';
+import * as path from 'node:path';
 import {
   escapePublicMarkdown,
   neutralizeMarkdownLinks,
@@ -13,6 +14,7 @@ import {
   writeReportOutput,
 } from '../ci-audit/report';
 import { CiAuditError } from '../ci-audit/types';
+import { redactHttpCredentials } from '../github-actions-normalize';
 import { redactFindingSpans, redactJsonFindingSpans } from '../redact-engine';
 import { resultLineWithDocs } from '../result-codes';
 import { analyzeEvidence } from './analyze';
@@ -104,7 +106,7 @@ export function parseArgs(argv: string[], cwd: string): { help: boolean; opts: C
     today, verbose: false,
   };
   let sawJson = false;
-  let sawFormat = false;
+  let explicitFormat: 'text' | 'markdown' | 'json' | null = null;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -120,22 +122,22 @@ export function parseArgs(argv: string[], cwd: string): { help: boolean; opts: C
 
     const next = argv[i + 1];
     if (arg === '--root') {
-      if (!next) throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--root requires a directory path.');
+      if (!next || next.startsWith('-')) throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--root requires a directory path.');
       opts.root = next; i++; continue;
     }
     if (arg === '--repo') {
-      if (!next) throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--repo requires owner/name.');
+      if (!next || next.startsWith('-')) throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--repo requires owner/name.');
       opts.repo = next; i++; continue;
     }
     if (arg === '--out') {
-      if (!next) throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--out requires a file path.');
+      if (!next || next.startsWith('-')) throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--out requires a file path.');
       opts.out = next; i++; continue;
     }
     if (arg === '--format') {
       if (next !== 'text' && next !== 'markdown' && next !== 'json') {
         throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--format must be text, markdown, or json.');
       }
-      sawFormat = true; opts.format = next; i++; continue;
+      explicitFormat = next; opts.format = next; i++; continue;
     }
     if (arg === '--today') {
       if (!next || !isValidCalendarDate(next)) {
@@ -156,8 +158,8 @@ export function parseArgs(argv: string[], cwd: string): { help: boolean; opts: C
   if ((opts.live || Boolean(opts.repo)) && opts.offline) {
     throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--live/--repo and --offline are mutually exclusive.');
   }
-  if (sawJson && sawFormat && opts.format !== 'json') {
-    throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--json conflicts with --format ' + opts.format + '.');
+  if (sawJson && explicitFormat !== null && explicitFormat !== 'json') {
+    throw new ComplexityKillerError('COMPLEXITY_KILLER_USAGE', 2, '--json conflicts with --format ' + explicitFormat + '.');
   }
   return { help: false, opts };
 }
@@ -332,25 +334,24 @@ function redactLeafFailClosed(val: string, repoVisibility: 'public' | 'private',
     const m = HOME_ROOT_PREFIX_RE.exec(val);
     if (m) {
       const probe = '/__ck_home__/' + m[2];
-      const scanned = redactFindingSpans(probe, { repoVisibility });
-      if (scanned === null) {
+      if (redactFindingSpans(probe, { repoVisibility }) === null) {
         throw new ComplexityKillerError(
           'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
           'Report matched an unredactable secret pattern; payload withheld fail-closed.',
         );
       }
+      const scanned = redactHttpCredentials(probe).replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
       if (scanned === probe) return val;
-      return m[1] + scanned.replace(/^\/__ck_home__\//, '').replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
+      return m[1] + scanned.replace(/^\/__ck_home__\//, '');
     }
   }
-  const redacted = redactFindingSpans(val, { repoVisibility });
-  if (redacted === null) {
+  if (redactFindingSpans(val, { repoVisibility }) === null) {
     throw new ComplexityKillerError(
       'COMPLEXITY_KILLER_REDACTION_FAILED', 2,
       'Report matched an unredactable secret pattern; payload withheld fail-closed.',
     );
   }
-  return redacted.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
+  return redactHttpCredentials(val).replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
 }
 
 function redactValueLeavesFailClosed<T>(value: T, publicSafe: boolean, depth = 0, keyName?: string): T {
@@ -474,7 +475,7 @@ function emitError(
       message: scrubbedMsg,
       ...(err.causeCode ? { cause_code: err.causeCode } : {}),
       ...(scrubbedFix ? { fix: scrubbedFix } : {}),
-      ...(extra?.incidentId ? { incident_id: extra.incidentId, trace_path: extra.tracePath ?? null } : {}),
+      ...(extra?.incidentId ? { incident_id: extra.incidentId, trace_path: extra.tracePath ? scrub(extra.tracePath) : null } : {}),
       ...(extra?.verboseStack ? { verbose_stack: scrub(extra.verboseStack) } : {}),
       side_effects: 'none',
     }) + '\n');
@@ -519,8 +520,9 @@ export async function complexityKillerMain(
       : applyFailClosedRedaction(renderFormattedReport(report, opts.format === 'markdown'), opts.format, opts.publicSafe);
 
     if (opts.out) {
+      const outPath = path.isAbsolute(opts.out) ? opts.out : path.resolve(io.cwd(), opts.out);
       try {
-        writeReportOutput(opts.out, safePayload, { publicSafe: opts.publicSafe });
+        writeReportOutput(outPath, safePayload, { publicSafe: opts.publicSafe });
       } catch (err) {
         if (err instanceof CiAuditError) throw translateCiAuditError(err);
         throw new ComplexityKillerError('COMPLEXITY_KILLER_UNSAFE_OUTPUT_PATH', 2, (err as Error).message);

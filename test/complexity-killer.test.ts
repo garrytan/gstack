@@ -587,7 +587,7 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
       '    steps:',
       '      - uses: actions/checkout@v4',
       '        with:', '          fetch-depth: 0',
-      '      - run: bun run typecheck',
+      '      - run: tsc --noEmit',
     ].join('\n'));
     const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
     return complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io).then((code) => {
@@ -611,12 +611,12 @@ describe('safety locks, duplicate tie-breaking, remote isolation, and redaction 
       'name: Lint', 'on: [pull_request]', 'jobs:', '  lint:',
       '    runs-on: ubuntu-latest', '    steps:',
       '      - uses: actions/checkout@v4',
-      '      - run: bun run typecheck',
+      '      - run: tsc --noEmit',
     ].join('\n');
     writeFile(repo, '.github/workflows/lint-a.yml', lintBody);
     writeFile(repo, '.github/workflows/lint-b.yml', lintBody);
     // Partial trigger overlap (pull_request + push) must NOT be deleted when peer only runs on pull_request
-    const ruffBody = lintBody.replace('bun run typecheck', 'ruff check .');
+    const ruffBody = lintBody.replace('tsc --noEmit', 'ruff check .');
     writeFile(repo, '.github/workflows/lint-push.yml', ruffBody.replace('on: [pull_request]', 'on: [pull_request, push]'));
     writeFile(repo, '.github/workflows/lint-pr-only.yml', ruffBody);
     // Extra opaque action must NOT be treated as pure duplicate
@@ -808,7 +808,7 @@ describe('Chesterton Fence 4 outcomes, opaque workflow UNKNOWN lock, job-equiv &
       '      - uses: actions/checkout@v4',
       '        with:',
       '          fetch-depth: 0',
-      '      - run: bun run typecheck',
+      '      - run: tsc --noEmit',
     ].join('\n'));
     writeFile(repo, 'package.json', JSON.stringify({
       name: 'fence-demo',
@@ -1740,6 +1740,230 @@ describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM 
     expect(wfB.cost.machine_minutes).toBeNull();
     expect(wfB.cost.provenance).not.toBe('measured');
     expect(wfB.cost.billing_basis).not.toBe('public_free');
+  });
+});
+
+describe('p12 redaction, file-addressed trigger, Tier-1/pure-lint, cross-host prose, CLI & JSONL regressions', () => {
+  test('default non-public stdout/--out redaction scrubs Basic/Proxy/short-Bearer/URL credentials while failing closed on PEM keys', () => {
+    const basicHdr = 'Authorization: ' + 'Basic ' + Buffer.from('alice:secretpw').toString('base64');
+    const proxyHdr = 'Proxy-Authorization: ' + 'Basic ' + Buffer.from('proxy:pw123').toString('base64');
+    const shortBearer = 'Authorization: ' + 'Bearer ' + 'abcdef123456';
+    const urlCred = 'https://' + 'tok987654' + '@10.0.0.1/api';
+
+    const jsonIn = JSON.stringify({
+      repo_root: '/home/dev/demo-repo',
+      warnings: [basicHdr, proxyHdr, shortBearer, urlCred],
+    }) + '\n';
+    const jsonOut = applyFailClosedRedaction(jsonIn, 'json', false);
+    const parsed = JSON.parse(jsonOut);
+    expect(parsed.repo_root).toBe('/home/dev/demo-repo');
+    expect(jsonOut).not.toContain('alice:secretpw');
+    expect(jsonOut).not.toContain(Buffer.from('alice:secretpw').toString('base64'));
+    expect(jsonOut).not.toContain(Buffer.from('proxy:pw123').toString('base64'));
+    expect(jsonOut).not.toContain('abcdef123456');
+    expect(jsonOut).not.toContain('tok987654');
+
+    const mdOut = applyFailClosedRedaction(basicHdr + '\n' + shortBearer + '\n' + urlCred, 'markdown', false);
+    expect(mdOut).not.toContain(Buffer.from('alice:secretpw').toString('base64'));
+    expect(mdOut).not.toContain('abcdef123456');
+    expect(mdOut).not.toContain('tok987654');
+
+    const pemPayload = '-----BEGIN ' + 'RSA PRIVATE KEY-----\n' + 'QUFBQUFBQUFBQUFBQUFB'.repeat(4) + '\n-----END ' + 'RSA PRIVATE KEY-----';
+    expect(() => applyFailClosedRedaction(JSON.stringify({ msg: pemPayload }), 'json', false)).toThrow();
+  });
+
+  test('JSON internal error envelope scrubs token-shaped trace_path', async () => {
+    const repo = makeTempDir('ck-trace-scrub-');
+    const stateRoot = makeTempDir('ck-trace-state-');
+    const fakeTok = 'ghp_' + 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8';
+    const throwingTransport: HistoryTransport = {
+      async getJson() { throw new Error('boom unexpected'); },
+    };
+    const r = makeIo(repo, {
+      transport: throwingTransport,
+      env: { GSTACK_STATE_ROOT: stateRoot, GSTACK_PROJECT_SLUG: fakeTok },
+    });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/boom', '--json', '--today', '2026-12-16'], r.io)).toBe(70);
+    const errEnv = JSON.parse(r.err());
+    expect(errEnv.code).toBe('COMPLEXITY_KILLER_INTERNAL');
+    expect(r.err()).not.toContain(fakeTok);
+    if (errEnv.trace_path) expect(errEnv.trace_path).not.toContain(fakeTok);
+  });
+
+  test('workflow_call and workflow_dispatch never backstop peer files, caller/workflow_run refs block REMOVE, and CI-06 on workflow_call stays UNKNOWN', async () => {
+    const repo = makeTempDir('ck-file-addressed-');
+    const callWf = [
+      'name: Lint2',
+      'on:',
+      '  pull_request:',
+      '  workflow_call:',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: tsc --noEmit',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/call-a.yml', callWf.replace('name: Lint2', 'name: Lint1'));
+    writeFile(repo, '.github/workflows/call-b.yml', callWf);
+
+    const dispWf = [
+      'name: Manual Lint',
+      'on: [workflow_dispatch]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: tsc --noEmit',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/disp-a.yml', dispWf);
+    writeFile(repo, '.github/workflows/disp-b.yml', dispWf);
+
+    const prDup = [
+      'name: TargetNamed',
+      'on: [pull_request]',
+      'jobs:',
+      '  lint:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: eslint .',
+    ].join('\n');
+    writeFile(repo, '.github/workflows/pr-a.yml', prDup.replace('name: TargetNamed', 'name: PrimaryNamed'));
+    writeFile(repo, '.github/workflows/pr-b.yml', prDup);
+    writeFile(repo, '.github/workflows/after.yml', [
+      'name: After',
+      'on:',
+      '  workflow_run:',
+      '    workflows: ["TargetNamed"]',
+      '    types: [completed]',
+      'jobs:',
+      '  notify:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: echo done',
+    ].join('\n'));
+
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io)).toBe(0);
+    const rep = JSON.parse(run.out());
+    const removals = rep.buckets.safe_to_simplify.filter((c: any) => c.action.disposition === 'remove');
+    expect(removals.some((c: any) => c.action.target.includes('call-b.yml'))).toBe(false);
+    expect(removals.some((c: any) => c.action.target.includes('disp-b.yml'))).toBe(false);
+    expect(removals.some((c: any) => c.action.target.includes('pr-b.yml'))).toBe(false);
+    expect(rep.buckets.safe_to_simplify.some((c: any) => c.id.includes('CI-06:') && c.action.target.includes('call-'))).toBe(false);
+  });
+
+  test('release/deployment triggers, contents/packages/attestations:write, step.with script, and opaque package.json run scripts fail closed', () => {
+    const relWf = parseWorkflowYaml('.github/workflows/rel.yml', [
+      'name: Tag Check', 'on: [release]',
+      'permissions:', '  contents: write', '  packages: write',
+      'jobs:', '  check:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - run: tsc --noEmit',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(relWf).tier).toBe('tier1_irreversible');
+
+    const attWf = parseWorkflowYaml('.github/workflows/att.yml', [
+      'name: Attest', 'on: [pull_request]',
+      'permissions:', '  attestations: write',
+      'jobs:', '  check:', '    runs-on: ubuntu-latest',
+      '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(attWf).tier).toBe('tier1_irreversible');
+
+    const ghScriptWf = parseWorkflowYaml('.github/workflows/gh-script.yml', [
+      'name: Bot Check', 'on: [pull_request]',
+      'jobs:', '  bot:', '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/github-script@v7',
+      '        with:', '          script: "run deploy check"',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(ghScriptWf).tier).toBe('tier1_irreversible');
+
+    const opaquePkgRun = parseWorkflowYaml('.github/workflows/opaque-pkg.yml', [
+      'name: Opaque Script', 'on: [pull_request]',
+      'jobs:', '  check:', '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - run: bun run typecheck',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(opaquePkgRun).tier).toBe('unknown');
+
+    const cacheLintWf = parseWorkflowYaml('.github/workflows/cache-lint.yml', [
+      'name: Cached Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '      - uses: actions/cache@v4',
+      '        with:', '          key: eslint-1', '          path: .cache', '          restore-keys: eslint-',
+      '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(cacheLintWf).tier).toBe('tier2_reversible');
+  });
+
+  test('cross-host CLAUDE.md/AGENTS.md DUPLICATE_BLOCK stays UNKNOWN, prose provenance is never measured, scoped files have null always_on_tokens, and same-line STALE_REPO_PATH IDs do not collide', async () => {
+    const repo = makeTempDir('ck-prose-cross-host-');
+    const sharedSafety = [
+      '## Safety Invariants',
+      '- Never force push to main or rewrite published history.',
+      '- Never commit secrets, API keys, or private credentials.',
+      '- Always ask before deleting production databases or buckets.',
+      '- Verify every migration rollback before deploying to production.',
+      '- Run redaction checks before posting logs externally.',
+    ].join('\n');
+    const uniqueA = Array.from({ length: 30 }, (_, i) => '- Unique AGENTS operational note number ' + i + ' for codex agents.').join('\n');
+    const uniqueC = Array.from({ length: 30 }, (_, i) => '- Unique CLAUDE operational note number ' + i + ' for claude code.').join('\n');
+    writeFile(repo, 'AGENTS.md', '# Agents\n' + uniqueA + '\n' + sharedSafety + '\n');
+    writeFile(repo, 'CLAUDE.md', '# Claude\n' + uniqueC + '\n' + sharedSafety + '\n');
+    writeFile(repo, 'packages/sub/AGENTS.md', '# Sub\nSee missing files `src/ghost-one.ts` and `src/ghost-two.ts` on the same line.\n');
+
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--today', '2026-12-16'], run.io)).toBe(0);
+    const rep = JSON.parse(run.out());
+
+    expect(rep.buckets.safe_to_simplify.some((c: any) => c.id.includes('DUPLICATE_BLOCK'))).toBe(false);
+    const dupUnk = rep.buckets.needs_evidence.find((c: any) => c.id.includes('DUPLICATE_BLOCK'));
+    expect(dupUnk).toBeDefined();
+    expect(dupUnk.fence_disposition).toBe('UNKNOWN');
+    expect(dupUnk.cost.provenance).not.toBe('measured');
+
+    const staleCands = rep.buckets.safe_to_simplify.filter((c: any) => c.id.includes('STALE_REPO_PATH'));
+    expect(staleCands.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(staleCands.map((c: any) => c.id)).size).toBe(staleCands.length);
+    for (const sc of staleCands) {
+      expect(sc.cost.provenance).not.toBe('measured');
+      expect(sc.cost.always_on_tokens).toBeNull();
+    }
+  });
+
+  test('CLI rejects --json/--format conflict in both orders, rejects option-like missing values, resolves relative --out against io.cwd(), and ignores null/primitive JSONL lines', async () => {
+    expect(() => parseArgs(['--json', '--format', 'markdown'], '/tmp')).toThrow();
+    expect(() => parseArgs(['--format', 'markdown', '--json'], '/tmp')).toThrow();
+    expect(() => parseArgs(['--out', '--json'], '/tmp')).toThrow();
+    expect(() => parseArgs(['--root', '--offline'], '/tmp')).toThrow();
+    expect(() => parseArgs(['--repo', '--live'], '/tmp')).toThrow();
+
+    const repo = makeTempDir('ck-cli-cwd-jsonl-');
+    const stateRoot = makeTempDir('ck-jsonl-state-');
+    writeFile(stateRoot, 'projects/demo-slug/feat-reviews.jsonl', [
+      JSON.stringify({ timestamp: '2026-12-15T10:00:00Z', pass: 1, status: 'clean', issues_found: 0, skill: 'review' }),
+      'null',
+      '123',
+      '"plain-string"',
+      '["array"]',
+      JSON.stringify({ timestamp: '2026-12-15T12:00:00Z', pass: 2, status: 'stopped', issues_found: 1, skill: 'review' }),
+    ].join('\n') + '\n');
+
+    const run = makeIo(repo, { env: { GSTACK_STATE_ROOT: stateRoot, GSTACK_PROJECT_SLUG: 'demo-slug' } });
+    expect(await complexityKillerMain(['--root', repo, '--offline', '--json', '--out', 'rel-report.json', '--today', '2026-12-16'], run.io)).toBe(0);
+    expect(fs.existsSync(path.join(repo, 'rel-report.json'))).toBe(true);
+    const rep = JSON.parse(run.out());
+    const revCand = rep.buckets.needs_evidence.find((c: any) => c.id === 'review:local-review-churn');
+    expect(revCand).toBeDefined();
+    expect(revCand.cost.summary).toContain('2 passes');
+    expect(revCand.cost.summary).toContain('1 multi-round branches');
+    expect(revCand.cost.summary).toContain('1 stopped passes');
   });
 });
 
