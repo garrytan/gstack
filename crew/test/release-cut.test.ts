@@ -1863,6 +1863,46 @@ describe('release-cut: notes', () => {
     expect(changeLine('**Receipts now pin each file (SHA-256 of its bytes, not its name).** More.')).toBe('Receipts now pin each file (SHA-256 of its bytes, not its name).');
     expect(changeLine('**Reports lead with failures (GST-1455, GST-2349).** More.')).toBe('Reports lead with failures.');
   });
+
+  test('skips colon-ended intro paragraphs before sub-bullets and rejects empty or half-formed bullets fail-closed', () => {
+    const base = { repo: 'o/r', date: '2026-12-16', prevVersion: '2.0.0.0', prevTag: 'v2.0.0.0', hotfix: false };
+
+    // A colon-ended lead-in paragraph immediately followed by sub-bullets is a grouping intro, not a dangling bullet.
+    const grouped = releaseNotes({
+      ...base,
+      version: '2.1.0.0',
+      entries: changelogEntries([
+        '## [2.1.0.0] - 2026-12-16', '',
+        'Fix two reliability issues across CLI and inline review:', '',
+        '- **Shell compatibility:** Remove process substitutions from preludes.',
+        '- **Checklist routing:** Route inline mode through Step 2.', '',
+        '## [2.0.0.0] - 2026-12-01', '', '- Old.',
+      ].join('\n')),
+    });
+    expect(grouped.ok).toBe(true);
+    if (grouped.ok) {
+      expect(grouped.body).not.toContain('inline review:');
+      expect(grouped.body).toContain('- Shell compatibility: Remove process substitutions from preludes.');
+      expect(grouped.body).toContain('- Checklist routing: Route inline mode through Step 2.');
+    }
+
+    // Empty bullets, bare dashes, colon-ending stubs, and unbalanced backticks fail closed.
+    for (const [label, section] of [
+      ['empty bullet', '-   \n- Valid follow-up change.'],
+      ['bare dash', '-\n- Valid follow-up change.'],
+      ['colon-ending stub', '- **Scoped CI path filters:**'],
+      ['punctuation-only bullet', '- :'],
+      ['unclosed backtick', '- Fix `unclosed code span in helper.'],
+    ] as const) {
+      const bad = releaseNotes({
+        ...base,
+        version: '2.1.0.0',
+        entries: changelogEntries(`## [2.1.0.0] - 2026-12-16\n\n${section}\n\n## [2.0.0.0] - 2026-12-01\n\n- Old.\n`),
+      });
+      expect(bad.ok, label).toBe(false);
+      if (!bad.ok) expect(bad.why, label).toContain('malformed release note bullet');
+    }
+  });
 });
 
 describe('release-cut: fail-closed unstamped candidates, stale handling, and rollback preservation', () => {

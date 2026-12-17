@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { classifyRelease, openRelease } from '../lib/release-stamp';
+import { classifyRelease, openRelease, releaseNoteLines } from '../lib/release-stamp';
+import { validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
 import { checkBodyShape, visibleOpening } from '../lib/pr-body-shape';
 import { DEFAULT_TERMS } from '../lib/plain-title';
 import { sectionText } from '../lib/squash-message';
@@ -308,5 +309,59 @@ describe('gstack-release-stamp open', () => {
     const none = openRelease({ repoRoot: empty.work, base: 'main', gh: () => { throw new Error('no gh when empty'); } });
     expect(none.ok).toBe(false);
     expect((none as { code: string }).code).toBe('RELEASE_STAMP_EMPTY');
+  });
+
+  test('extracts full first sentences for bold-colon labels, drops intro lead-ins before sub-bullets, and rejects empty or half-formed bullets', () => {
+    // Direct unit checks on validateReleaseNoteBullet(s)
+    expect(validateReleaseNoteBullet('- Fix zsh status abort in egress helper. (#5484)')).toBeNull();
+    expect(validateReleaseNoteBullet('- /autoplan under restrictive `umask 0077`: Accept owner-readable files. (#5476)')).toBeNull();
+    for (const bad of [
+      '- ',
+      '- (#42)',
+      '- ([#42](https://github.com/o/r/pull/42))',
+      '- :',
+      '- —',
+      '- Scoped CI path filters: (#5533)',
+      '- /autoplan under restrictive `umask 0077`: (#5476)',
+      '- : missing title before colon',
+      '- Dangling separator —',
+      '- Unclosed `backtick here',
+      '- Stray **bold marker',
+    ]) {
+      expect(validateReleaseNoteBullet(bad), `expected rejection for ${JSON.stringify(bad)}`).not.toBeNull();
+    }
+    expect(validateReleaseNoteBullets(['- Valid release note line. (#1)', '- Half-formed title: (#2)'])).toHaveLength(1);
+
+    // Real bold-colon label + colon-intro + sub-bullets fragments produce complete bullets with zero half-formed stubs.
+    const repo = landed({
+      'a-umask.md': '- **/autoplan under restrictive `umask 0077`:** Accept owner-readable read-only files instead of requiring 0444. Extra detail.\n',
+      'b-aside.md': '### Fixed\n- **Aside private-CDP compatibility**: Stop calling private Aside CDP methods on newer releases. More context.\n',
+      'c-multi.md': 'Fix three reliability issues across CLI and inline review:\n\n- **Shell compatibility:** Remove process substitutions from preludes.\n- **Checklist routing:** Route inline mode through Step 2.\n',
+    });
+    const base = repo.git('rev-parse', 'origin/main');
+    const lines = releaseNoteLines(repo.work, base, ['changelog.d/a-umask.md', 'changelog.d/b-aside.md', 'changelog.d/c-multi.md']);
+    expect(validateReleaseNoteBullets(lines)).toEqual([]);
+    expect(lines).toEqual([
+      '- /autoplan under restrictive `umask 0077`: Accept owner-readable read-only files instead of requiring 0444.',
+      '- Aside private-CDP compatibility: Stop calling private Aside CDP methods on newer releases.',
+      '- Shell compatibility: Remove process substitutions from preludes.',
+      '- Checklist routing: Route inline mode through Step 2.',
+    ]);
+
+    // Fail closed before pushing when a fragment yields an empty or half-formed bullet.
+    for (const [label, body] of [
+      ['empty bullet', '- \n'],
+      ['colon-only stub', '- **Scoped CI path filters:**\n'],
+      ['punctuation-only bullet', '- :\n'],
+    ] as const) {
+      const badRepo = landed({ 'bad.md': body });
+      const res = openRelease({ repoRoot: badRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
+      expect(res.ok, label).toBe(false);
+      if (!res.ok) {
+        expect(res.code, label).toBe('RELEASE_STAMP_INVALID');
+        expect(res.message, label).toContain('malformed bullet');
+      }
+      expect(badRepo.git('--git-dir', badRepo.origin, 'branch', '--list', 'release/*'), label).toBe('');
+    }
   });
 });

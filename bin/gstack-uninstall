@@ -755,6 +755,7 @@ _PLAN_PREVIEW=()
 _PLAN_VERIFY=()
 _PLAN_EXTRA=()
 _PLAN_SEEN=()
+_PLAN_PRE_SNAP=()
 _PLAN_PRUNE_PARENTS=()
 _PLAN_SKIPPED=()
 _PLAN_SKIPPED_SEEN=()
@@ -1067,6 +1068,99 @@ _reverify_plan_ownership() {
   exit 2
 }
 
+_hash_stream() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{print $1}'
+  else
+    cksum | awk '{print $1 ":" $2}'
+  fi
+}
+
+_hash_files_in_dir() {
+  local _dir="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec sha256sum -- {} + 2>/dev/null
+  elif command -v shasum >/dev/null 2>&1; then
+    find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
+  else
+    find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec cksum -- {} + 2>/dev/null
+  fi
+}
+
+_target_fingerprint() {
+  local _target="$1" _e _rel _val _rel_esc _val_esc _rc=0
+  if [ -L "$_target" ]; then
+    _val="$(readlink "$_target" 2>/dev/null || true)"
+    printf 'L:%s\n' "$_val" | _hash_stream
+    return 0
+  elif [ -f "$_target" ]; then
+    printf 'F:%s\n' "$(_hash_stream < "$_target" 2>/dev/null || printf 'unreadable')" | _hash_stream
+    return 0
+  elif [ -d "$_target" ]; then
+    {
+      printf 'D\n'
+      while IFS= read -r -d '' _e; do
+        _rel="${_e#"$_target"/}"
+        _rel_esc="${_rel//\\/\\\\}"
+        _rel_esc="${_rel_esc//$'\n'/\\n}"
+        if [ -L "$_e" ]; then
+          _val="$(readlink "$_e" 2>/dev/null || true)"
+          _val_esc="${_val//\\/\\\\}"
+          _val_esc="${_val_esc//$'\n'/\\n}"
+          printf 'L %s -> %s\n' "$_rel_esc" "$_val_esc"
+        elif [ -d "$_e" ]; then
+          printf 'D %s\n' "$_rel_esc"
+        elif [ ! -f "$_e" ]; then
+          printf 'O %s\n' "$_rel_esc"
+        fi
+      done < <(find "$_target" -mindepth 1 \( -name .git -prune \) -o ! -type f -print0 2>/dev/null)
+      _hash_files_in_dir "$_target" || _rc=$?
+      [ "$_rc" -eq 0 ] || printf 'ERR %s\n' "$_rc"
+    } | LC_ALL=C sort | _hash_stream
+    return 0
+  else
+    printf 'MISSING\n'
+  fi
+}
+
+_capture_plan_snapshots() {
+  local _i=0 _kind _path
+  _PLAN_PRE_SNAP=()
+  while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+    _kind="${_PLAN_KIND[$_i]}"
+    _path="${_PLAN_PATH[$_i]}"
+    if [ "$_kind" = "temp_file" ]; then
+      _PLAN_PRE_SNAP+=("")
+    else
+      _PLAN_PRE_SNAP+=("$(_target_fingerprint "$_path")")
+    fi
+    _i=$(( _i + 1 ))
+  done
+}
+
+_reverify_plan_snapshots() {
+  local _i=0 _kind _path _before _after _refusals=""
+  while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
+    _kind="${_PLAN_KIND[$_i]}"
+    _path="${_PLAN_PATH[$_i]}"
+    _before="${_PLAN_PRE_SNAP[$_i]:-}"
+    _i=$(( _i + 1 ))
+    [ "$_kind" = "temp_file" ] && continue
+    [ -n "$_before" ] || continue
+    _after="$(_target_fingerprint "$_path")"
+    if [ "$_after" != "$_before" ]; then
+      _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it was modified after the preview"$'\n'
+    fi
+  done
+  [ -n "$_refusals" ] || return 0
+  printf '%s' "$_refusals" >&2
+  [ -z "${1:-}" ] || echo "$1" >&2
+  echo "fix: inspect the changed path, move any personal files out of it, and re-run gstack-uninstall" >&2
+  exit 2
+}
+
 # Collects every state root kept by this run and its canonical physical path
 # plus ancestor path locations, so symlinked deletion targets are never followed
 # while any deletion that would destroy or break a kept state root refuses.
@@ -1334,6 +1428,7 @@ if [ "$FORCE" -eq 0 ]; then
     done
   fi
 
+  _capture_plan_snapshots
   printf "\nContinue? [y/N] "
   read -r REPLY
   case "$REPLY" in
@@ -1343,6 +1438,7 @@ if [ "$FORCE" -eq 0 ]; then
   _check_project_keep "nothing was removed: a checkout changed while the prompt waited"
   _reverify_plan_ownership "nothing was removed: a planned entry changed while the prompt waited"
   _check_deletion_targets "nothing was removed: a checkout or kept state root changed while the prompt waited"
+  _reverify_plan_snapshots "nothing was removed: a planned entry was modified after the preview"
 fi
 
 REMOVED=()

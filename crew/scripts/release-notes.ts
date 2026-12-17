@@ -19,7 +19,7 @@
  * with no change, refuses the notes instead of publishing a stub or an older version's entry. Notes past NOTES_CAP
  * keep the changes that fit and send the rest to the full changelog.
  */
-import { parseFragment } from '../../lib/changelog-fragments';
+import { firstReleaseSentence, parseFragment, validateReleaseNoteBullet } from '../../lib/changelog-fragments';
 import type { Exception, Git } from './release-cut';
 
 export const NOTES_CAP = 60_000;
@@ -100,8 +100,8 @@ export function compareVersions(a: string, b: string): number {
 
 /** The changes in a run of CHANGELOG lines: top-level bullets with their continuation lines, and plain paragraphs. */
 export function changesIn(lines: string[]): Change[] {
-  const changes: Change[] = [];
-  let heading = '', open: Change | null = null, blank = false, fence = false;
+  const changes: Array<Change & { bullet: boolean }> = [];
+  let heading = '', open: (Change & { bullet: boolean }) | null = null, blank = false, fence = false;
   for (const raw of lines) {
     const l = raw.trimEnd();
     if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
@@ -110,13 +110,15 @@ export function changesIn(lines: string[]): Change[] {
     if (!l.trim()) { blank = true; continue; }
     const wasBlank = blank;
     blank = false;
-    if (/^[-*] /.test(l)) { open = { text: l.slice(2).trim(), heading }; changes.push(open); continue; }
+    if (/^[-*](?: |$)/.test(l)) { open = { text: l.slice(1).trim(), heading, bullet: true }; changes.push(open); continue; }
     if (/^\s*\|/.test(l) || /^\s*<\/?(details|summary)/i.test(l)) { open = null; continue; }
-    if (open && (/^\s/.test(l) || !wasBlank)) { open.text += ' ' + l.trim(); continue; }
-    open = { text: l.trim(), heading };
+    if (open && (/^\s/.test(l) || !wasBlank)) { open.text = open.text ? open.text + ' ' + l.trim() : l.trim(); continue; }
+    open = { text: l.trim(), heading, bullet: false };
     changes.push(open);
   }
-  return changes;
+  return changes
+    .filter((c, i) => !(!c.bullet && /:$/.test(c.text.trim()) && changes[i + 1]?.bullet && changes[i + 1]!.heading === c.heading))
+    .map(({ text, heading: h }) => ({ text, heading: h }));
 }
 
 /** Every "## [X.Y.Z.W] - date" section of a CHANGELOG with its changes. */
@@ -134,22 +136,10 @@ export function changelogEntries(text: string): ChangelogEntry[] {
   return out;
 }
 
-function firstSentence(text: string): string {
-  let code = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === '`') code = !code;
-    if (code || !'.!?'.includes(c)) continue;
-    const rest = text.slice(i + 1);
-    if (/^["')*]*$/.test(rest) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(rest)) return text.slice(0, i + 1) + (/^["')*]+/.exec(rest)?.[0] ?? '');
-  }
-  return text;
-}
-
 /** One line for a change: its bold lead when that is a sentence, else its first sentence, markdown bold and internal codes removed. */
 export function changeLine(text: string): string {
   const bold = /^\*\*(.+?)\*\*/.exec(text);
-  const lead = bold && /[.!?]["')`]*$/.test(bold[1]!.trim()) ? bold[1]! : firstSentence(text);
+  const lead = bold && /[.!?]["')`]*$/.test(bold[1]!.trim()) ? bold[1]! : firstReleaseSentence(text);
   return lead.replace(/\*\*/g, '')
     .replace(/\s*\((?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+(?:(?:,\s*|\s+and\s+)(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+)*\)/g, '')
     .replace(/\b([Oo])utside voice/g, (_, o: string) => (o === 'O' ? 'S' : 's') + 'econd-model review')
@@ -224,6 +214,7 @@ export function releaseNotes(n: NotesInput): Notes {
   if (compareVersions(span[0]!.version, n.version) !== 0) return { ok: false, why: 'CHANGELOG.md at the release has no entry for v' + n.version + ', only for the older v' + span[0]!.version + '; write the entry before cutting the release' };
   const grouped: Record<Group, string[]> = { new: [], fix: [], maintainers: [] };
   const empty: string[] = [];
+  const malformed: string[] = [];
   for (const e of span) {
     const version = n.sources?.versions[e.version];
     const folded = version?.fragments ?? [];
@@ -232,13 +223,19 @@ export function releaseNotes(n: NotesInput): Notes {
     let lines = 0;
     for (const { change, from } of items) {
       const line = changeLine(change.text);
-      if (!line) continue;
       const pr = from?.pr ? ' ([#' + from.pr + '](https://github.com/' + n.repo + '/pull/' + from.pr + '))' : '';
-      grouped[groupOf(line, change.heading, from?.files ?? [])].push('- ' + line + pr);
+      const bullet = line ? '- ' + line + pr : '-' + pr;
+      const problem = validateReleaseNoteBullet(bullet);
+      if (problem) {
+        malformed.push('v' + e.version + ': ' + problem + ' (' + JSON.stringify(bullet) + ')');
+        continue;
+      }
+      grouped[groupOf(line, change.heading, from?.files ?? [])].push(bullet);
       lines++;
     }
-    if (!lines) empty.push('v' + e.version);
+    if (!lines && !malformed.length) empty.push('v' + e.version);
   }
+  if (malformed.length) return { ok: false, why: 'malformed release note bullet(s): ' + malformed.join('; ') };
   if (empty.length) return { ok: false, why: 'no change to list in the CHANGELOG entry of ' + empty.join(', ') + '; write the entry before cutting the release' };
   const kind = releaseKind(n.hotfix, n.exception);
   const changelogUrl = 'https://github.com/' + n.repo + '/blob/v' + n.version + '/CHANGELOG.md';

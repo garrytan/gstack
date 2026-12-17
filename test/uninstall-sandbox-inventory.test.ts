@@ -1,0 +1,556 @@
+/**
+ * Independent end-to-end sandbox $HOME before/after filesystem inventory tests
+ * for bin/gstack-uninstall.
+ *
+ * Every test runs against a fresh isolated temp $HOME and project git repo
+ * (never touching the host $HOME), records a complete recursive lstat/SHA-256/
+ * readlink inventory before and after uninstall, and asserts zero changes
+ * outside explicitly owned, previewed objects across:
+ *   (a) unowned children (dotfiles, sibling skills, custom ~/.claude & ~/.config files, mixed dirs)
+ *   (b) nested kept state roots (refusal + external kept state positive control)
+ *   (c) symlinks (user relative/absolute/dangling/gstack-named symlinks + owned symlinks)
+ *   (d) user edits after preview (post-preview edits to bannered SKILL.md, managed command, or non-git global root)
+ *   (e) refusal before first mutation (100% empty before/after diff on refusal)
+ *   (f) actual removal of owned items (positive control with preview parity)
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const UNINSTALL = path.join(ROOT, 'bin', 'gstack-uninstall');
+const BANNER = '<!-- AUTO-GENERATED from SKILL.md.tmpl - DO NOT EDIT DIRECTLY -->\n';
+
+interface InventoryEntry {
+  kind: 'file' | 'dir' | 'symlink';
+  sha256?: string;
+  size?: number;
+  target?: string;
+}
+
+type Inventory = Map<string, InventoryEntry>;
+
+function genSkillMd(name: string): string {
+  return `---\nname: ${name}\ndescription: test\n---\n${BANNER}# ${name}\n`;
+}
+
+function writeFile(filePath: string, content: string | Buffer, mode?: number): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+  if (mode !== undefined) fs.chmodSync(filePath, mode);
+}
+
+/** Recursively snapshot every path under root using lstat (never following symlinks). */
+function snapshotTree(root: string): Inventory {
+  const inv: Inventory = new Map();
+  const walk = (dir: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (rel === 'home/.capy' || rel === 'home/.capy/git-shim.log') continue;
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) {
+        inv.set(rel, { kind: 'symlink', target: fs.readlinkSync(full) });
+      } else if (st.isDirectory()) {
+        inv.set(rel, { kind: 'dir' });
+        walk(full);
+      } else if (st.isFile()) {
+        const bytes = fs.readFileSync(full);
+        inv.set(rel, {
+          kind: 'file',
+          size: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        });
+      }
+    }
+  };
+  walk(root);
+  return inv;
+}
+
+function diffInventories(before: Inventory, after: Inventory): {
+  removed: string[];
+  added: string[];
+  changed: Array<{ path: string; before: InventoryEntry; after: InventoryEntry }>;
+} {
+  const removed: string[] = [];
+  const added: string[] = [];
+  const changed: Array<{ path: string; before: InventoryEntry; after: InventoryEntry }> = [];
+  for (const [rel, b] of before.entries()) {
+    const a = after.get(rel);
+    if (!a) {
+      removed.push(rel);
+    } else if (a.kind !== b.kind || a.sha256 !== b.sha256 || a.size !== b.size || a.target !== b.target) {
+      changed.push({ path: rel, before: b, after: a });
+    }
+  }
+  for (const rel of after.keys()) {
+    if (!before.has(rel)) added.push(rel);
+  }
+  return { removed: removed.sort(), added: added.sort(), changed };
+}
+
+/** Extract exact previewed removal target paths printed before the confirmation prompt. */
+function parsePreviewTargets(stdout: string): string[] {
+  const promptIdx = stdout.indexOf('Continue? [y/N]');
+  if (promptIdx < 0) return [];
+  const head = stdout.slice(0, promptIdx);
+  const leftIdx = head.indexOf('Left in place');
+  const section = leftIdx >= 0 ? head.slice(0, leftIdx) : head;
+  const targets: string[] = [];
+  for (const line of section.split('\n')) {
+    if (!line.startsWith('  ')) continue;
+    const trimmed = line.slice(2).trim();
+    if (!trimmed || trimmed.startsWith('(kept) ') || trimmed.startsWith('browse daemon ')) continue;
+    // Strip trailing annotations like " (symlink)", " (project-local)", " (browse state + reports; ...)"
+    const cleaned = trimmed.replace(/ \([^)]*\)$/, '').replace(/\/+$/, '');
+    targets.push(cleaned);
+  }
+  return targets;
+}
+
+function neutralTmpRoot(): string {
+  let base = os.tmpdir();
+  if (base.split(path.sep).includes('gstack')) base = fs.realpathSync('/tmp');
+  return base;
+}
+
+describe.skipIf(process.platform === 'win32')(
+  'gstack-uninstall independent full before/after sandbox filesystem inventory',
+  () => {
+    let outerTmp: string;
+    let sandboxRoot: string;
+    let bunCacheDir: string;
+    let sandboxHome: string;
+    let projRepo: string;
+    let externalDir: string;
+    let installRoot: string;
+
+    function git(args: string[], cwd: string): string {
+      const r = spawnSync('git', args, {
+        cwd,
+        encoding: 'utf-8',
+        stdio: 'pipe',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          HOME: sandboxHome,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+        },
+      });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout;
+    }
+
+    function sandboxEnv(extra: Record<string, string | undefined> = {}): Record<string, string> {
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined) env[k] = v;
+      }
+      env.HOME = sandboxHome;
+      env.GSTACK_DIR = installRoot;
+      env.BUN_INSTALL = bunCacheDir;
+      env.BUN_INSTALL_CACHE_DIR = bunCacheDir;
+      env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = '0';
+      // Clear every host/state override so uninstall can never touch the real host $HOME.
+      for (const k of [
+        'CODEX_HOME',
+        'CLAUDE_CONFIG_DIR',
+        'GSTACK_SETTINGS_FILE',
+        'GSTACK_HOME',
+        'GSTACK_STATE_ROOT',
+        'GSTACK_STATE_DIR',
+        'CLAUDE_PLUGIN_DATA',
+        'XDG_CONFIG_HOME',
+      ]) {
+        delete env[k];
+      }
+      for (const [k, v] of Object.entries(extra)) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
+      return env;
+    }
+
+    function runUninstall(
+      args: string[],
+      opts: { env?: Record<string, string | undefined>; input?: string; cwd?: string } = {},
+    ) {
+      const r = spawnSync('bash', [UNINSTALL, ...args], {
+        cwd: opts.cwd ?? projRepo,
+        encoding: 'utf-8',
+        stdio: 'pipe',
+        input: opts.input,
+        timeout: 30_000,
+        env: sandboxEnv(opts.env),
+      });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    }
+
+    function relOf(absPath: string): string {
+      return path.relative(sandboxRoot, absPath).split(path.sep).join('/');
+    }
+
+    beforeEach(() => {
+      outerTmp = fs.realpathSync(fs.mkdtempSync(path.join(neutralTmpRoot(), 'uninstall-sandbox-inv-')));
+      sandboxRoot = path.join(outerTmp, 'sandbox');
+      bunCacheDir = path.join(outerTmp, 'bun-cache');
+      fs.mkdirSync(sandboxRoot, { recursive: true });
+      fs.mkdirSync(bunCacheDir, { recursive: true });
+      sandboxHome = path.join(sandboxRoot, 'home');
+      projRepo = path.join(sandboxRoot, 'repo');
+      externalDir = path.join(sandboxRoot, 'external');
+      installRoot = path.join(sandboxHome, '.claude', 'skills', 'gstack');
+
+      // 1. Owned gstack global install + per-skill links/dirs across supported hosts.
+      for (const skill of ['review', 'ship', 'qa']) {
+        writeFile(path.join(installRoot, skill, 'SKILL.md'), genSkillMd(skill));
+      }
+      writeFile(path.join(installRoot, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(installRoot, 'VERSION'), '1.0.0\n');
+      writeFile(path.join(installRoot, 'setup'), '#!/usr/bin/env bash\n', 0o755);
+      writeFile(path.join(installRoot, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n', 0o755);
+
+      fs.symlinkSync('gstack/review', path.join(sandboxHome, '.claude', 'skills', 'review'));
+      fs.mkdirSync(path.join(sandboxHome, '.claude', 'skills', 'gstack-ship'), { recursive: true });
+      fs.symlinkSync('../gstack/ship/SKILL.md', path.join(sandboxHome, '.claude', 'skills', 'gstack-ship', 'SKILL.md'));
+      writeFile(path.join(sandboxHome, '.claude', 'skills', 'gstack-ship', '.gstack-owned'), installRoot + '\n');
+      writeFile(path.join(sandboxHome, '.claude', 'skills', '_gstack-command', 'SKILL.md'), genSkillMd('_gstack-command'));
+
+      // Non-Claude host owned installs (Codex, Cursor, Factory, Kiro, OpenCode, Copilot, Gemini, Antigravity)
+      const renderReview = path.join(installRoot, '.agents', 'skills', 'gstack-review');
+      writeFile(path.join(renderReview, 'SKILL.md'), genSkillMd('gstack-review'));
+      fs.mkdirSync(path.join(sandboxHome, '.codex', 'skills'), { recursive: true });
+      writeFile(path.join(sandboxHome, '.codex', 'skills', 'gstack', 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(sandboxHome, '.codex', 'skills', 'gstack', '.source-path'), installRoot + '\n');
+      fs.symlinkSync(renderReview, path.join(sandboxHome, '.codex', 'skills', 'gstack-review'));
+
+      for (const hostDir of [
+        path.join(sandboxHome, '.cursor', 'skills'),
+        path.join(sandboxHome, '.factory', 'skills'),
+        path.join(sandboxHome, '.kiro', 'skills'),
+        path.join(sandboxHome, '.config', 'opencode', 'skills'),
+        path.join(sandboxHome, '.copilot', 'skills'),
+        path.join(sandboxHome, '.gemini', 'skills'),
+        path.join(sandboxHome, '.gemini', 'antigravity-cli', 'skills'),
+      ]) {
+        writeFile(path.join(hostDir, 'gstack-review', 'SKILL.md'), genSkillMd('gstack-review'));
+      }
+      writeFile(
+        path.join(sandboxHome, '.config', 'opencode', 'commands', 'gstack-review.md'),
+        '<!-- gstack-managed command -->\n# Review\n',
+      );
+      writeFile(path.join(sandboxHome, '.gstack', 'config.json'), '{"telemetry":"off"}\n');
+      writeFile(path.join(sandboxHome, '.gstack', 'projects', 'demo', 'state.json'), '{"ok":true}\n');
+
+      // 2. Realistic unowned user files, dotfiles, binary files, custom ~/.claude & ~/.config files, sibling skills.
+      writeFile(path.join(sandboxHome, '.bashrc'), 'export EDITOR=vim\n');
+      writeFile(path.join(sandboxHome, '.zshrc'), 'setopt prompt_subst\n');
+      writeFile(path.join(sandboxHome, '.profile'), 'PATH="$HOME/.local/bin:$PATH"\n');
+      writeFile(path.join(sandboxHome, '.gitconfig'), '[user]\n  name = Sandbox User\n');
+      writeFile(path.join(sandboxHome, '.ssh', 'config'), 'Host *\n  AddKeysToAgent yes\n', 0o600);
+      writeFile(path.join(sandboxHome, '.local', 'bin', 'my-cli'), '#!/bin/sh\necho hi\n', 0o755);
+      writeFile(path.join(sandboxHome, '.gstack-dev', 'eval-cache.json'), '{"keep":true}\n');
+      writeFile(path.join(sandboxHome, 'Documents', 'notes.txt'), 'important personal notes\n');
+      const binaryPayload = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+      writeFile(path.join(sandboxHome, 'Documents', 'payload.bin'), binaryPayload);
+
+      // Custom user files inside ~/.claude (settings.json with user-only keys/hooks must stay byte-for-byte intact)
+      writeFile(path.join(sandboxHome, '.claude', 'CLAUDE.md'), '# My personal Claude instructions\n');
+      writeFile(
+        path.join(sandboxHome, '.claude', 'settings.json'),
+        '{\n  "theme": "dark",\n  "hooks": {\n    "PreCompact": [{ "hooks": [{ "type": "command", "command": "/usr/local/bin/my-hook" }] }]\n  }\n}\n',
+      );
+      writeFile(path.join(sandboxHome, '.claude', 'projects', 'my-app', 'memory.md'), 'project memory\n');
+      writeFile(path.join(sandboxHome, '.claude', 'skills', '.hidden-user', 'SKILL.md'), '# hidden user skill\n');
+      writeFile(path.join(sandboxHome, '.claude', 'skills', 'other-tool', 'SKILL.md'), '# third-party skill\n');
+      writeFile(path.join(sandboxHome, '.claude', 'skills', 'gstack-my-notes', 'SKILL.md'), '# hand-written user skill\n');
+      // Mixed Claude skill dir: valid gstack SKILL.md symlink + user's personal file -> must survive untouched
+      fs.mkdirSync(path.join(sandboxHome, '.claude', 'skills', 'qa'), { recursive: true });
+      fs.symlinkSync('../gstack/qa/SKILL.md', path.join(sandboxHome, '.claude', 'skills', 'qa', 'SKILL.md'));
+      writeFile(path.join(sandboxHome, '.claude', 'skills', 'qa', 'personal-checklist.md'), '# my checklist\n');
+
+      // Custom user files inside ~/.config and other host folders
+      writeFile(path.join(sandboxHome, '.config', 'nvim', 'init.lua'), 'vim.opt.number = true\n');
+      writeFile(path.join(sandboxHome, '.config', 'git', 'ignore'), '*.swp\n');
+      writeFile(path.join(sandboxHome, '.config', 'opencode', 'config.json'), '{"model":"local"}\n');
+      writeFile(path.join(sandboxHome, '.config', 'opencode', 'skills', 'my-opencode', 'SKILL.md'), '# user opencode\n');
+      writeFile(path.join(sandboxHome, '.config', 'opencode', 'skills', 'gstack-personal', 'SKILL.md'), '# user gstack-prefixed\n');
+      writeFile(path.join(sandboxHome, '.config', 'opencode', 'commands', 'my-cmd.md'), '# my command\n');
+      writeFile(path.join(sandboxHome, '.config', 'opencode', 'commands', 'gstack-personal.md'), '# unmanaged command\n');
+
+      writeFile(path.join(sandboxHome, '.codex', 'config.toml'), 'model = "custom"\n');
+      writeFile(
+        path.join(sandboxHome, '.codex', 'hooks.json'),
+        '{\n  "hooks": {\n    "Stop": [{ "hooks": [{ "type": "command", "command": "/usr/local/bin/my-codex-hook" }] }]\n  }\n}\n',
+      );
+      writeFile(path.join(sandboxHome, '.codex', 'skills', 'my-codex', 'SKILL.md'), '# user codex\n');
+      writeFile(path.join(sandboxHome, '.codex', 'skills', 'gstack-personal', 'SKILL.md'), '# user codex gstack-prefixed\n');
+      writeFile(path.join(sandboxHome, '.cursor', 'rules', 'style.mdc'), '# cursor user rules\n');
+      writeFile(path.join(sandboxHome, '.cursor', 'skills', 'my-cursor', 'SKILL.md'), '# user cursor\n');
+      writeFile(path.join(sandboxHome, '.cursor', 'skills', 'gstack-personal', 'SKILL.md'), '# user cursor gstack-prefixed\n');
+      writeFile(path.join(sandboxHome, '.factory', 'skills', 'my-factory', 'SKILL.md'), '# user factory\n');
+      writeFile(path.join(sandboxHome, '.kiro', 'skills', 'my-kiro', 'SKILL.md'), '# user kiro\n');
+      writeFile(path.join(sandboxHome, '.copilot', 'skills', 'my-copilot', 'SKILL.md'), '# user copilot\n');
+      writeFile(path.join(sandboxHome, '.gemini', 'settings.json'), '{"theme":"auto"}\n');
+      writeFile(path.join(sandboxHome, '.gemini', 'skills', 'my-gemini', 'SKILL.md'), '# user gemini\n');
+
+      // 3. Symlinks (Case c): user relative, absolute, dangling, non-gstack /gstack/ path segment, and gstack-owned symlink to external render
+      writeFile(path.join(externalDir, 'secret.txt'), 'external user secret\n');
+      writeFile(path.join(externalDir, 'gstack', 'custom-skill', 'SKILL.md'), '# non-gstack dir named gstack\n');
+      writeFile(path.join(externalDir, 'personal-skill', 'SKILL.md'), '# personal skill target\n');
+      writeFile(path.join(externalDir, 'rendered-gstack-skill', 'SKILL.md'), genSkillMd('gstack-qa'));
+
+      fs.symlinkSync('Documents/notes.txt', path.join(sandboxHome, 'notes-link'));
+      fs.symlinkSync(path.join(externalDir, 'secret.txt'), path.join(sandboxHome, 'abs-link'));
+      fs.symlinkSync('/nonexistent/sandbox-user-target', path.join(sandboxHome, 'dangling-link'));
+      fs.symlinkSync(
+        path.join(externalDir, 'gstack', 'custom-skill'),
+        path.join(sandboxHome, '.claude', 'skills', 'my-linked-skill'),
+      );
+      fs.symlinkSync(
+        path.join(externalDir, 'personal-skill'),
+        path.join(sandboxHome, '.codex', 'skills', 'gstack-user-link'),
+      );
+      fs.symlinkSync(
+        path.join(externalDir, 'rendered-gstack-skill'),
+        path.join(sandboxHome, '.cursor', 'skills', 'gstack-owned-ext-link'),
+      );
+
+      // 4. Project git repo with both owned gstack state/skills and tracked/unowned user files
+      fs.mkdirSync(projRepo, { recursive: true });
+      git(['init', '-q', '-b', 'main'], projRepo);
+      git(['config', 'user.email', 'sandbox@example.com'], projRepo);
+      git(['config', 'user.name', 'Sandbox'], projRepo);
+      writeFile(path.join(projRepo, '.gitignore'), '.gstack/browse.json\n');
+      writeFile(path.join(projRepo, 'src', 'app.ts'), 'export const answer = 42;\n');
+      writeFile(path.join(projRepo, '.gstack', 'ship-policy.json'), '{"version":1}\n');
+      git(['add', '.gitignore', 'src/app.ts', '.gstack/ship-policy.json'], projRepo);
+      git(['commit', '-q', '-m', 'init'], projRepo);
+
+      // Git-ignored per-project browse state (owned -> should be removed while ship-policy.json stays)
+      writeFile(path.join(projRepo, '.gstack', 'browse.json'), '{"pid":999999}\n');
+
+      // Project-local owned skills alongside user sibling skills
+      const localGstack = path.join(projRepo, '.claude', 'skills', 'gstack');
+      writeFile(path.join(localGstack, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(localGstack, 'review', 'SKILL.md'), genSkillMd('review'));
+      fs.mkdirSync(path.join(projRepo, '.claude', 'skills', 'review'), { recursive: true });
+      fs.symlinkSync('../gstack/review/SKILL.md', path.join(projRepo, '.claude', 'skills', 'review', 'SKILL.md'));
+      writeFile(path.join(projRepo, '.claude', 'skills', 'team-skill', 'SKILL.md'), '# team claude skill\n');
+      writeFile(path.join(projRepo, '.agents', 'skills', 'gstack-review', 'SKILL.md'), genSkillMd('gstack-review'));
+      writeFile(path.join(projRepo, '.agents', 'skills', 'team-agent', 'SKILL.md'), '# team agent skill\n');
+      writeFile(path.join(projRepo, '.factory', 'skills', 'gstack-review', 'SKILL.md'), genSkillMd('gstack-review'));
+      writeFile(path.join(projRepo, '.factory', 'skills', 'team-factory', 'SKILL.md'), '# team factory skill\n');
+      writeFile(path.join(projRepo, '.cursor', 'rules', 'team.mdc'), '# team cursor rules\n');
+      writeFile(path.join(projRepo, '.cursor', 'skills', 'gstack-ship', 'SKILL.md'), genSkillMd('gstack-ship'));
+      writeFile(path.join(projRepo, '.cursor', 'skills', 'team-cursor', 'SKILL.md'), '# team cursor skill\n');
+    });
+
+    afterEach(() => {
+      fs.rmSync(outerTmp, { recursive: true, force: true });
+    });
+
+    test('(a)(c)(f) full before/after inventory: removes all owned previewed items and leaves every unowned file, dotfile, dir, and symlink byte-for-byte intact', () => {
+      const before = snapshotTree(sandboxRoot);
+      const r = runUninstall([], { input: 'y\n' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('gstack uninstalled.');
+
+      const previewedAbs = parsePreviewTargets(r.stdout);
+      expect(previewedAbs.length).toBeGreaterThanOrEqual(15);
+
+      // Every explicitly owned root we planted must appear in the preview AND be removed.
+      const expectedOwnedAbs = [
+        installRoot,
+        path.join(sandboxHome, '.claude', 'skills', 'review'),
+        path.join(sandboxHome, '.claude', 'skills', 'gstack-ship'),
+        path.join(sandboxHome, '.claude', 'skills', '_gstack-command'),
+        path.join(sandboxHome, '.codex', 'skills', 'gstack'),
+        path.join(sandboxHome, '.codex', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.cursor', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.cursor', 'skills', 'gstack-owned-ext-link'),
+        path.join(sandboxHome, '.factory', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.kiro', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.config', 'opencode', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.config', 'opencode', 'commands', 'gstack-review.md'),
+        path.join(sandboxHome, '.copilot', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.gemini', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.gemini', 'antigravity-cli', 'skills', 'gstack-review'),
+        path.join(sandboxHome, '.gstack'),
+        path.join(projRepo, '.claude', 'skills', 'gstack'),
+        path.join(projRepo, '.claude', 'skills', 'review'),
+        path.join(projRepo, '.agents', 'skills', 'gstack-review'),
+        path.join(projRepo, '.factory', 'skills', 'gstack-review'),
+        path.join(projRepo, '.cursor', 'skills', 'gstack-ship'),
+        path.join(projRepo, '.gstack'),
+      ];
+      const expectedOwnedRel = new Set(expectedOwnedAbs.map(relOf));
+      const previewedRel = new Set(previewedAbs.filter(p => p.startsWith(sandboxRoot)).map(relOf));
+
+      // Preview parity: previewed sandbox targets match the expected owned set exactly (zero unowned previews).
+      expect([...previewedRel].sort()).toEqual([...expectedOwnedRel].sort());
+
+      const after = snapshotTree(sandboxRoot);
+      const diff = diffInventories(before, after);
+
+      // Zero unexpected additions and zero byte/symlink mutations anywhere in the sandbox.
+      expect(diff.added).toEqual([]);
+      expect(diff.changed).toEqual([]);
+
+      // Every single removed path must be inside one of the explicitly previewed owned targets
+      // (and never the tracked repo/.gstack/ship-policy.json).
+      const allowedRemovalRoots = [...previewedRel];
+      const outsideOwned = diff.removed.filter(
+        rel => !allowedRemovalRoots.some(root => rel === root || rel.startsWith(root + '/')),
+      );
+      expect(outsideOwned).toEqual([]);
+
+      // Positive control (f): every owned target (except repo/.gstack which holds tracked ship-policy.json) is gone,
+      // and git-ignored repo/.gstack/browse.json is gone while tracked repo/.gstack/ship-policy.json survives.
+      for (const abs of expectedOwnedAbs) {
+        if (abs === path.join(projRepo, '.gstack')) continue;
+        expect(fs.existsSync(abs) || after.has(relOf(abs)), `expected removed: ${relOf(abs)}`).toBe(false);
+      }
+      expect(after.has(relOf(path.join(projRepo, '.gstack', 'browse.json')))).toBe(false);
+      expect(after.get(relOf(path.join(projRepo, '.gstack', 'ship-policy.json')))).toEqual(
+        before.get(relOf(path.join(projRepo, '.gstack', 'ship-policy.json'))),
+      );
+
+      // External target of the unlinked gstack-owned symlink must stay byte-for-byte intact (Case c).
+      expect(after.get(relOf(path.join(externalDir, 'rendered-gstack-skill', 'SKILL.md')))).toEqual(
+        before.get(relOf(path.join(externalDir, 'rendered-gstack-skill', 'SKILL.md'))),
+      );
+    }, 30_000);
+
+    test('(b)(e) nested kept state root refuses before first mutation with zero filesystem diff; external kept root positive control succeeds', () => {
+      // Plant a kept state root nested inside repo/.gstack/kept-state
+      const nestedKept = path.join(projRepo, '.gstack', 'kept-state');
+      writeFile(path.join(nestedKept, 'checkpoints', 'cp1.md'), 'important checkpoint bytes\n');
+
+      for (const mode of ['force', 'interactive'] as const) {
+        const before = snapshotTree(sandboxRoot);
+        const r =
+          mode === 'force'
+            ? runUninstall(['--force'], { env: { GSTACK_HOME: nestedKept } })
+            : runUninstall([], { env: { GSTACK_HOME: nestedKept }, input: 'y\n' });
+
+        expect(r.status, r.stderr).toBe(2);
+        expect(r.stderr).toContain('refusing to delete');
+        expect(r.stderr).toContain(nestedKept);
+
+        // Full tree inventory must be 100% unchanged (atomicity / zero partial writes before refusal).
+        const after = snapshotTree(sandboxRoot);
+        expect(diffInventories(before, after)).toEqual({ removed: [], added: [], changed: [] });
+      }
+
+      // Remove nested kept dir and verify external kept GSTACK_HOME allows uninstall while preserving external state bytes.
+      fs.rmSync(nestedKept, { recursive: true, force: true });
+      const externalKept = path.join(externalDir, 'kept-state-root');
+      writeFile(path.join(externalKept, 'checkpoints', 'cp2.md'), 'external checkpoint bytes\n');
+
+      const beforeExt = snapshotTree(sandboxRoot);
+      const extRes = runUninstall(['--force'], { env: { GSTACK_HOME: externalKept } });
+      expect(extRes.status, extRes.stderr).toBe(0);
+      expect(extRes.stderr).toContain('left in place:');
+      expect(extRes.stderr).toContain(externalKept);
+
+      const afterExt = snapshotTree(sandboxRoot);
+      const diffExt = diffInventories(beforeExt, afterExt);
+      expect(diffExt.added).toEqual([]);
+      expect(diffExt.changed).toEqual([]);
+      expect(afterExt.get(relOf(path.join(externalKept, 'checkpoints', 'cp2.md')))).toEqual(
+        beforeExt.get(relOf(path.join(externalKept, 'checkpoints', 'cp2.md'))),
+      );
+      expect(fs.existsSync(installRoot)).toBe(false);
+      expect(fs.existsSync(path.join(sandboxHome, '.gstack'))).toBe(false);
+    }, 30_000);
+
+    test('(d)(e) user edits to previewed files after confirmation prompt cause refusal (exit 2) before any mutation', async () => {
+      const scenarios: Array<{
+        name: string;
+        mutate: () => { editedPath: string; expectedContent: string };
+      }> = [
+        {
+          name: 'editing a previewed bannered host SKILL.md while keeping its AUTO-GENERATED banner',
+          mutate: () => {
+            const target = path.join(sandboxHome, '.cursor', 'skills', 'gstack-review', 'SKILL.md');
+            const updated = genSkillMd('gstack-review') + '\n# User custom edit added after preview\n';
+            fs.writeFileSync(target, updated);
+            return { editedPath: target, expectedContent: updated };
+          },
+        },
+        {
+          name: 'editing a previewed managed OpenCode command while keeping its marker',
+          mutate: () => {
+            const target = path.join(sandboxHome, '.config', 'opencode', 'commands', 'gstack-review.md');
+            const updated = '<!-- gstack-managed command -->\n# Review\nCustom user note added after preview\n';
+            fs.writeFileSync(target, updated);
+            return { editedPath: target, expectedContent: updated };
+          },
+        },
+        {
+          name: 'dropping a personal file inside the previewed non-git global ~/.claude/skills/gstack directory',
+          mutate: () => {
+            const target = path.join(installRoot, 'personal-notes.md');
+            const updated = '# Personal notes saved after preview\n';
+            fs.writeFileSync(target, updated);
+            return { editedPath: target, expectedContent: updated };
+          },
+        },
+      ];
+
+      for (const scenario of scenarios) {
+        let afterEditSnap: Inventory | null = null;
+        let mutatedInfo: { editedPath: string; expectedContent: string } | null = null;
+
+        const child = spawn('bash', [UNINSTALL], {
+          cwd: projRepo,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: sandboxEnv(),
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stderr.on('data', d => { stderr += d; });
+        child.stdout.on('data', d => {
+          stdout += d;
+          if (stdout.includes('Continue? [y/N]') && !child.stdin.writableEnded) {
+            mutatedInfo = scenario.mutate();
+            afterEditSnap = snapshotTree(sandboxRoot);
+            child.stdin.end('y\n');
+          }
+        });
+        const status = await new Promise<number | null>(resolve => child.on('close', resolve));
+
+        expect(status, `${scenario.name}: stderr=${stderr}`).toBe(2);
+        expect(stderr, scenario.name).toContain('refusing to delete');
+        expect(stderr, scenario.name).toContain('nothing was removed');
+        expect(afterEditSnap).not.toBeNull();
+        expect(mutatedInfo).not.toBeNull();
+
+        // Atomicity check (e): ZERO mutations anywhere in the entire sandbox after the post-preview edit.
+        const finalSnap = snapshotTree(sandboxRoot);
+        expect(diffInventories(afterEditSnap!, finalSnap), scenario.name).toEqual({
+          removed: [],
+          added: [],
+          changed: [],
+        });
+        expect(fs.readFileSync(mutatedInfo!.editedPath, 'utf-8')).toBe(mutatedInfo!.expectedContent);
+
+        // Restore clean fixture state before the next sub-scenario.
+        if (mutatedInfo!.editedPath === path.join(installRoot, 'personal-notes.md')) {
+          fs.rmSync(mutatedInfo!.editedPath, { force: true });
+        } else if (mutatedInfo!.editedPath.endsWith('gstack-review.md')) {
+          writeFile(mutatedInfo!.editedPath, '<!-- gstack-managed command -->\n# Review\n');
+        } else {
+          writeFile(mutatedInfo!.editedPath, genSkillMd('gstack-review'));
+        }
+      }
+    }, 60_000);
+  },
+);

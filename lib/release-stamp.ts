@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseChangelog } from './changelog-check';
-import { effectiveBump, readFragments } from './changelog-fragments';
+import { effectiveBump, readFragments, releaseNoteLead, validateReleaseNoteBullets } from './changelog-fragments';
 import { restamp, versionAtRef, type RestampResult } from './restamp';
 import { withAgentNotes } from './agent-notes';
 import { handOff, hostPublishes } from './host-publish';
@@ -29,15 +29,46 @@ export const RELEASE_BRANCH = /^release\/(\d+(?:\.\d+){2,3})$/;
  * whose squash commit added the fragment (`(#n)` at the end of its subject) when git finds one. A heading such as
  * `### For contributors` groups entries and is never a change of its own (#4785).
  */
+function fragmentEntries(body: string): string[] {
+  const lines = body.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '').split('\n');
+  const entries: Array<{ text: string; bullet: boolean }> = [];
+  let open: { text: string; bullet: boolean } | null = null;
+  let blank = false;
+  let fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!.trimEnd();
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (/^#{1,6}(?:[ \t].*)?$/.test(l)) { open = null; continue; }
+    if (!l.trim()) { blank = true; continue; }
+    const wasBlank = blank;
+    blank = false;
+    if (/^[-*](?: |$)/.test(l)) {
+      open = { text: l.slice(1).trim(), bullet: true };
+      entries.push(open);
+      continue;
+    }
+    if (/^\s*\|/.test(l) || /^\s*<\/?(details|summary)/i.test(l)) { open = null; continue; }
+    if (open && (/^\s/.test(l) || !wasBlank)) {
+      open.text = open.text ? `${open.text} ${l.trim()}` : l.trim();
+      continue;
+    }
+    open = { text: l.trim(), bullet: false };
+    entries.push(open);
+  }
+  return entries
+    .filter((entry, idx) => !( !entry.bullet && /:$/.test(entry.text.trim()) && entries[idx + 1]?.bullet ))
+    .map(entry => entry.text);
+}
+
 export function releaseNoteLines(root: string, ref: string, fragments: readonly string[]): string[] {
   return fragments.flatMap(file => {
     const pr = /\(#(\d+)\)\s*$/.exec(git(root, ['log', '-1', '--diff-filter=A', '--format=%s', ref, '--', file]).out)?.[1];
-    const text = git(root, ['show', `${ref}:${file}`]).out.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^#{1,6}(?:[ \t].*)?$/gm, '').trim();
-    return text.split(/\n(?=- )/).map(entry => {
-      const first = entry.replace(/^- +/, '').replace(/\s+/g, ' ').trim();
-      const lead = (/^\*\*(.+?)\*\*/.exec(first)?.[1] ?? first.split(/(?<=[.!?])\s/)[0] ?? '').replace(/\*\*/g, '').trim();
-      return lead ? `- ${lead}${pr ? ` (#${pr})` : ''}` : '';
-    }).filter(Boolean);
+    const shown = git(root, ['show', `${ref}:${file}`]).out;
+    return fragmentEntries(shown).map(entry => {
+      const lead = releaseNoteLead(entry);
+      return lead ? `- ${lead}${pr ? ` (#${pr})` : ''}` : `-${pr ? ` (#${pr})` : ''}`;
+    });
   });
 }
 
@@ -154,7 +185,15 @@ export function openRelease(o: OpenOptions): OpenResult {
       if (!r.ok) return fail('RELEASE_STAMP_INVALID', `git ${step[0]} failed in the release worktree: ${r.err.split('\n')[0]}`);
     }
     const head = git(dir, ['rev-parse', 'HEAD']).out;
-    const notes = releaseNoteLines(dir, baseSha, git(dir, ['diff', '--name-only', '--diff-filter=D', baseSha, head]).out.split('\n').filter(f => f.endsWith('.md')));
+    const deletedFragments = git(dir, ['diff', '--name-only', '--diff-filter=D', baseSha, head]).out.split('\n').filter(f => f.endsWith('.md'));
+    const notes = releaseNoteLines(dir, baseSha, deletedFragments);
+    const badNotes = validateReleaseNoteBullets(notes);
+    if (badNotes.length) {
+      return fail('RELEASE_STAMP_INVALID', `generated release notes contain malformed bullet(s): ${badNotes.map(b => `${b.reason} (${JSON.stringify(b.bullet)})`).join('; ')}`);
+    }
+    if (deletedFragments.length && !notes.length) {
+      return fail('RELEASE_STAMP_INVALID', 'generated release notes are empty despite folded changelog fragments');
+    }
     const push = git(dir, ['push', '-q', '--force', 'origin', `HEAD:refs/heads/${branch}`]);
     if (!push.ok) return fail('RELEASE_STAMP_INVALID', `git push origin ${branch} failed: ${push.err.split('\n')[0]}`);
     lines.push(`PUSHED: ${branch} ${head}`);
