@@ -1574,4 +1574,163 @@ describe.skipIf(process.platform === 'win32')('0-reader orphan-start recovery an
     expect(ret.ok ? ret.retired : -1).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(zOut, 'pass-manifest.json'), 'utf8')).retired_zero_readers).toBeUndefined();
   }, 60_000);
+
+  test('18. C1 multi-voice/incomplete/sweep-start abort guard, C2 pre-dispatch ship-row chronological floor, and C3 non-citation voices_only supplemental authority guard', () => {
+    // 18a (C1): Shared Step 9+11 manifest with 2 voice readers (adversarial-native + outside-voice):
+    // - 1 of 2 logged -> MUST refuse
+    // - 2 logged where 1 is stopped or completed:false -> MUST refuse
+    // - 2 earlier clean rows before sweeps.voices.start -> MUST refuse
+    // - 2 genuine completed voice rows after sweeps.voices.start and before orphanTok -> MUST succeed
+    const fV = makeFixture('feat/c1-multi-voice-abort');
+    const c1 = fV.commitFile('src/app.ts', 'export const mv = 1;\n', 'c1');
+    const vLoc = branchRoundsPath(fV.repo, fV.env, fV.branch);
+    const vOut = path.join(fV.state, 'mv-p1');
+    fs.mkdirSync(vOut, { recursive: true });
+    fs.writeFileSync(path.join(vOut, 'pass-manifest.json'), JSON.stringify({
+      version: 1, pass: 'p1', base: 'main', out: vOut,
+      sweeps: { voices: { start: { at: '2026-12-16T18:08:00Z' } } },
+      readers: [
+        { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected' },
+        { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-16T18:08:10Z' },
+        { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', state_at: '2026-12-16T18:08:20Z' },
+      ],
+    }));
+    const s9Row = {
+      skill: 'review', via: 'ship', status: 'clean', completed: true, converged: true, pass: 1,
+      commit: c1.head.slice(0, 7), commit_full: c1.head, tree: c1.tree, wtree: c1.tree,
+      timestamp: '2026-12-16T18:05:00Z', review_binding: { state: 'verified', start_wtree: c1.tree, end_wtree: c1.tree },
+    };
+    fs.mkdirSync(path.dirname(vLoc.reviewLog), { recursive: true });
+    fs.mkdirSync(path.dirname(vLoc.file), { recursive: true });
+    fs.writeFileSync(vLoc.file, JSON.stringify({
+      v: 1, branch: fV.branch, slug: fV.slug, updated_at: '2026-12-16T18:05:00Z',
+      rounds: [{
+        id: 'mv-1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: vOut,
+        head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z',
+        status: 'clean', blocking_open: [], evidence_paths: [vLoc.reviewLog],
+      }],
+      stops: [],
+    }));
+    const mkVoiceRow = (skill: string, ts: string, extra: Record<string, unknown> = {}) => ({
+      skill, via: 'ship', status: 'clean', completed: true,
+      commit: c1.head.slice(0, 7), commit_full: c1.head, tree: c1.tree, wtree: c1.tree, timestamp: ts, ...extra,
+    });
+    const orphanTok = fV.bin('gstack-review-log', ['--start', 'adversarial-review']).out.trim().split('\n')[0]!;
+    // 1 of 2 logged after sweep start -> refuse
+    fs.writeFileSync(vLoc.reviewLog, [s9Row, mkVoiceRow('adversarial-review', '2026-12-16T18:09:00Z')].map(r => JSON.stringify(r)).join('\n') + '\n');
+    expect(abortUnusedReviewStart(fV.repo, orphanTok, '1 of 2 voices', fV.env).ok).toBe(false);
+    // 2 logged but 2nd has status: stopped -> refuse
+    fs.writeFileSync(vLoc.reviewLog, [s9Row, mkVoiceRow('adversarial-review', '2026-12-16T18:09:00Z'), mkVoiceRow('codex-review', '2026-12-16T18:09:30Z', { status: 'stopped' })].map(r => JSON.stringify(r)).join('\n') + '\n');
+    expect(abortUnusedReviewStart(fV.repo, orphanTok, 'stopped voice', fV.env).ok).toBe(false);
+    // 2 logged but 2nd has completed: false -> refuse
+    fs.writeFileSync(vLoc.reviewLog, [s9Row, mkVoiceRow('adversarial-review', '2026-12-16T18:09:00Z'), mkVoiceRow('codex-review', '2026-12-16T18:09:30Z', { completed: false })].map(r => JSON.stringify(r)).join('\n') + '\n');
+    expect(abortUnusedReviewStart(fV.repo, orphanTok, 'incomplete voice', fV.env).ok).toBe(false);
+    // 2 clean rows predating sweeps.voices.start (18:06 < 18:08) -> refuse
+    fs.writeFileSync(vLoc.reviewLog, [s9Row, mkVoiceRow('adversarial-review', '2026-12-16T18:06:00Z'), mkVoiceRow('codex-review', '2026-12-16T18:06:30Z')].map(r => JSON.stringify(r)).join('\n') + '\n');
+    expect(abortUnusedReviewStart(fV.repo, orphanTok, 'stale pre-sweep voices', fV.env).ok).toBe(false);
+    // 2 genuine completed voice rows after sweeps.voices.start and before orphanTok -> succeed
+    fs.writeFileSync(vLoc.reviewLog, [s9Row, mkVoiceRow('adversarial-review', '2026-12-16T18:09:00Z'), mkVoiceRow('codex-review', '2026-12-16T18:09:30Z')].map(r => JSON.stringify(r)).join('\n') + '\n');
+    expect(abortUnusedReviewStart(fV.repo, orphanTok, 'both voices logged', fV.env).ok).toBe(true);
+
+    // 18b (C2): reconcileRounds refuses to steal pre-dispatch via:ship rows onto newer in_progress dispatches
+    // (1) Same-tree H0 -> H1: pre-dispatch clean row at H0 (18:00) MUST NOT certify new H1 in_progress dispatch (18:05)
+    const fChron = makeFixture('feat/c2-pre-dispatch-no-steal');
+    const h0 = fChron.commitFile('src/app.ts', 'export const ch = 1;\n', 'h0');
+    fChron.git(['commit', '--allow-empty', '-m', 'h1 same tree']);
+    const h1 = fChron.head();
+    expect(h1.tree).toBe(h0.tree);
+    const chLoc = branchRoundsPath(fChron.repo, fChron.env, fChron.branch);
+    const chOut = path.join(fChron.state, 'ch-p1');
+    fs.mkdirSync(chOut, { recursive: true });
+    fs.writeFileSync(path.join(chOut, 'pass-manifest.json'), JSON.stringify({
+      version: 1, pass: 'p1', base: 'main', out: chOut,
+      readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'created' }],
+    }));
+    fs.mkdirSync(path.dirname(chLoc.reviewLog), { recursive: true });
+    fs.writeFileSync(chLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', status: 'clean', completed: true, converged: true, pass: 1,
+      commit: h0.head.slice(0, 7), commit_full: h0.head, tree: h0.tree, wtree: h0.tree,
+      timestamp: '2026-12-16T18:00:00Z', review_binding: { state: 'verified', start_wtree: h0.tree, end_wtree: h0.tree },
+    }) + '\n');
+    fs.mkdirSync(path.dirname(chLoc.file), { recursive: true });
+    fs.writeFileSync(chLoc.file, JSON.stringify({
+      v: 1, branch: fChron.branch, slug: fChron.slug, updated_at: '2026-12-16T18:05:00Z',
+      rounds: [{
+        id: 'h1-new', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: chOut,
+        head: h1.head, tree: h1.tree, wtree: h1.tree, started_at: '2026-12-16T18:05:00Z',
+        status: 'in_progress', blocking_open: [], evidence_paths: [],
+      }],
+      stops: [],
+    }));
+    const chSum = readBranchRoundSummary(fChron.repo, fChron.env)!;
+    expect(chSum.records.find(r => r.id === 'h1-new')!.status).toBe('in_progress');
+    expect(chSum.evidence.valid).toBe(false);
+    const chTok = fChron.bin('gstack-review-log', ['--start', 'review']).out.trim().split('\n')[0]!;
+    expect(abortUnusedReviewStart(fChron.repo, chTok, 'live in_progress H1', fChron.env).ok).toBe(false);
+
+    // (2) Same (H1, T1) revoked retryable read_only dispatch + pre-dispatch clean row (18:02) MUST NOT launder onto new non-read_only dispatch (18:04)
+    const fLaunder = makeFixture('feat/c2-no-revoked-launder');
+    const l1 = fLaunder.commitFile('src/app.ts', 'export const la = 1;\n', 'l1');
+    const laLoc = branchRoundsPath(fLaunder.repo, fLaunder.env, fLaunder.branch);
+    const failRoOut = path.join(fLaunder.state, 'la-ro-fail');
+    fs.mkdirSync(failRoOut, { recursive: true });
+    fs.writeFileSync(path.join(failRoOut, 'pass-manifest.json'), JSON.stringify({
+      version: 1, pass: 'p3', base: 'main', out: failRoOut, read_only: true,
+      readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'failed' }],
+    }));
+    fs.mkdirSync(path.dirname(laLoc.reviewLog), { recursive: true });
+    fs.writeFileSync(laLoc.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', status: 'clean', completed: true, converged: true, pass: 3,
+      commit: l1.head.slice(0, 7), commit_full: l1.head, tree: l1.tree, wtree: l1.tree,
+      timestamp: '2026-12-16T18:02:00Z', review_binding: { state: 'verified', start_wtree: l1.tree, end_wtree: l1.tree },
+    }) + '\n');
+    fs.mkdirSync(path.dirname(laLoc.file), { recursive: true });
+    fs.writeFileSync(laLoc.file, JSON.stringify({
+      v: 1, branch: fLaunder.branch, slug: fLaunder.slug, updated_at: '2026-12-16T18:04:00Z',
+      rounds: [
+        { id: 'ro-fail', round_kind: 'full', source: 'dispatch', pass_id: 'p3', read_only: true, out: failRoOut, head: l1.head, tree: l1.tree, wtree: l1.tree, started_at: '2026-12-16T18:00:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] },
+        { id: 'fresh-d', round_kind: 'full', source: 'dispatch', pass_id: 'p3', head: l1.head, tree: l1.tree, wtree: l1.tree, started_at: '2026-12-16T18:04:00Z', status: 'in_progress', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [],
+    }));
+    authorizeReadOnly(fLaunder, l1.head, 'approved');
+    authorizeReadOnly(fLaunder, l1.head, 'rejected');
+    const laSum = readBranchRoundSummary(fLaunder.repo, fLaunder.env)!;
+    expect(laSum.records.find(r => r.id === 'fresh-d')!.status).toBe('in_progress');
+    expect(laSum.evidence.valid).toBe(false);
+
+    // 18c (C3): Non-citation, non-docs voices_only dispatches stay supplemental after revoked read_only OR prior docs_primary + code commit
+    // (1) Revoked read_only Step 9 + clean non-docs voices_only on (H1, T1) -> evidence.valid MUST stay false and unresolvedCapStopAt MUST stay blocked
+    const fSup1 = makeFixture('feat/c3-voices-after-revoked');
+    const s1 = fSup1.seedTwoRounds({ r2Status: 'clean' });
+    const sup1Loc = branchRoundsPath(fSup1.repo, fSup1.env, fSup1.branch);
+    const sup1Led = JSON.parse(fs.readFileSync(sup1Loc.file, 'utf8'));
+    sup1Led.rounds = [
+      { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: s1.h1, tree: s1.t1, wtree: s1.t1, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z', status: 'stopped', blocking_open: [], evidence_paths: [] },
+      { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: s1.h2, tree: s1.t2, wtree: s1.t2, started_at: '2026-12-16T18:06:00Z', completed_at: '2026-12-16T18:09:00Z', status: 'stopped', blocking_open: [], evidence_paths: [] },
+      { id: 'ro3', round_kind: 'full', source: 'dispatch', pass_id: 'p3', read_only: true, head: s1.h3, tree: s1.t3, wtree: s1.t3, started_at: '2026-12-16T18:10:00Z', completed_at: '2026-12-16T18:15:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+      { id: 'v3', round_kind: 'full', source: 'dispatch', pass_id: 'p3-voices', voices_only: true, head: s1.h3, tree: s1.t3, wtree: s1.t3, started_at: '2026-12-16T18:16:00Z', completed_at: '2026-12-16T18:20:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+    ];
+    fs.writeFileSync(sup1Loc.file, JSON.stringify(sup1Led, null, 2));
+    authorizeReadOnly(fSup1, s1.h3, 'approved');
+    authorizeReadOnly(fSup1, s1.h3, 'rejected');
+    expect(readBranchRoundSummary(fSup1.repo, fSup1.env)!.evidence.valid).toBe(false);
+    expect(unresolvedCapStopAt(fSup1.repo, fSup1.env, { head: s1.h3, tree: s1.t3, base: 'main' }).blocked).toBe(true);
+
+    // (2) docs_primary clean dispatch on H1 + runtime code commit H2 + clean non-citation voices_only dispatch on H2 -> evidence.valid MUST stay false
+    const fSup2 = makeFixture('feat/c3-voices-after-docs-primary');
+    const dh1 = fSup2.commitFile('docs/guide.md', '# Guide\n', 'dh1');
+    const ch2 = fSup2.commitFile('src/app.ts', 'export const code = 2;\n', 'ch2');
+    const sup2Loc = branchRoundsPath(fSup2.repo, fSup2.env, fSup2.branch);
+    fs.mkdirSync(path.dirname(sup2Loc.file), { recursive: true });
+    fs.writeFileSync(sup2Loc.file, JSON.stringify({
+      v: 1, branch: fSup2.branch, slug: fSup2.slug, updated_at: '2026-12-16T18:20:00Z',
+      rounds: [
+        { id: 'd1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', docs_primary: true, head: dh1.head, tree: dh1.tree, wtree: dh1.tree, started_at: '2026-12-16T18:00:00Z', completed_at: '2026-12-16T18:05:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        { id: 'v2', round_kind: 'full', source: 'dispatch', pass_id: 'p2-voices', voices_only: true, head: ch2.head, tree: ch2.tree, wtree: ch2.tree, started_at: '2026-12-16T18:10:00Z', completed_at: '2026-12-16T18:15:00Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [],
+    }));
+    expect(readBranchRoundSummary(fSup2.repo, fSup2.env)!.evidence.valid).toBe(false);
+  }, 60_000);
 });

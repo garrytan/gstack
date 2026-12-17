@@ -364,12 +364,11 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const rowAtMs = Date.parse(rowAt);
     const rowPass = typeof row.pass === 'number' && Number.isInteger(row.pass) && row.pass > 0 ? row.pass : undefined;
     const passTag = rowPass !== undefined ? `p${rowPass}` : undefined;
-    const isLegacyRow = row.via !== 'ship';
     const eligibleAny = (r: BranchReviewRound, idx: number) => {
       if (matchedIdx.has(idx)) return false;
       const st = inspectDispatchRound(r).state;
       if (st === 'incomplete_retryable' || st === 'cancelled_zero_readers') return false;
-      if (isLegacyRow && r.status === 'in_progress' && !r.completed_at) {
+      if (r.status === 'in_progress' && !r.completed_at) {
         const rStartMs = Date.parse(r.started_at);
         if (Number.isFinite(rowAtMs) && Number.isFinite(rStartMs) && rowAtMs < rStartMs - 5_000) return false;
       }
@@ -453,6 +452,10 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
             if (r.source === 'dispatch') {
               const st = inspectDispatchRound(r).state;
               if (st === 'incomplete_retryable' || st === 'cancelled_zero_readers') return false;
+              if (r.status === 'in_progress' && !r.completed_at) {
+                const rStartMs = Date.parse(r.started_at);
+                if (Number.isFinite(rowAtMs) && Number.isFinite(rStartMs) && rowAtMs < rStartMs - 5_000) return false;
+              }
             }
             return true;
           })
@@ -522,7 +525,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
 }
 
 function isDocsPrimaryDispatch(r: BranchReviewRound): boolean {
-  if (r.voices_only || r.source !== 'dispatch') return false;
+  if (r.source !== 'dispatch') return false;
   if (r.docs_primary === true) return true;
   if (!r.out) return false;
   const mf = readManifestMeta(path.join(r.out, 'pass-manifest.json'));
@@ -533,6 +536,12 @@ function isDocsPrimaryDispatch(r: BranchReviewRound): boolean {
     && readers.some(x => x.stage === 'voices')
     && !readers.some(x => x.stage === 'specialists'),
   );
+}
+
+function manifestHasNonDocsClass(r: BranchReviewRound): boolean {
+  if (!r.out) return false;
+  const mf = readManifestMeta(path.join(r.out, 'pass-manifest.json'));
+  return Boolean(mf?.plan_lines?.some(l => /^REVIEW_CLASS:\s*(?!docs\b)\S/.test(l)));
 }
 
 function isAllVoicesDispatch(r: BranchReviewRound): boolean {
@@ -565,12 +574,6 @@ const isVoiceRecord = (r: BranchReviewRound): boolean =>
     || (!isDocsPrimaryDispatch(r) && isAllVoicesDispatch(r)),
   );
 
-const isSubstantiveNonVoiceRecord = (r: BranchReviewRound): boolean =>
-  !r.read_only_revoked
-  && (r.source === 'dispatch' || r.source === 'review-log')
-  && (r.status === 'clean' || r.status === 'issues_found')
-  && !isVoiceRecord(r);
-
 function isSupplementalRecord(r: BranchReviewRound, records: readonly BranchReviewRound[]): boolean {
   if (isCitationDispatch(r)) return false;
   if (isDocsPrimaryDispatch(r)) {
@@ -583,10 +586,8 @@ function isSupplementalRecord(r: BranchReviewRound, records: readonly BranchRevi
   }
   if (!isVoiceRecord(r)) return false;
   if (r.source !== 'dispatch') return true;
-  return records.some(o =>
-    o !== r && isSubstantiveNonVoiceRecord(o)
-    && (!isDocsPrimaryDispatch(o) || (o.head === r.head && o.tree === r.tree)),
-  );
+  if (manifestHasNonDocsClass(r)) return true;
+  return records.some(o => o !== r && (!isVoiceRecord(o) || isDocsPrimaryDispatch(o)));
 }
 
 const isCleanWithoutOpen = (r: BranchReviewRound, records: readonly BranchReviewRound[]): boolean =>
@@ -2343,33 +2344,95 @@ function manifestHasDispatchedReader(outDir: string): boolean | 'unreadable' {
   });
 }
 
-function manifestHasStartedOrDispatchedVoice(outDir: string): boolean | 'unreadable' {
+interface ManifestVoiceSummary {
+  started: boolean;
+  requiredRows: number;
+  voiceStartMs: number | null;
+  latestActivityMs: number | null;
+}
+
+function parseManifestTimestamp(v: unknown): number {
+  if (typeof v === 'string') return Date.parse(v);
+  if (v && typeof v === 'object' && typeof (v as { at?: unknown }).at === 'string') {
+    return Date.parse((v as { at: string }).at);
+  }
+  return NaN;
+}
+
+function inspectManifestVoices(outDir: string): ManifestVoiceSummary | 'unreadable' {
   const mf = path.join(outDir, 'pass-manifest.json');
   if (!fs.existsSync(mf)) return 'unreadable';
   let parsed: { readers?: unknown; sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }> };
   try { parsed = JSON.parse(fs.readFileSync(mf, 'utf8')); } catch { return 'unreadable'; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.readers)) return 'unreadable';
+  let started = false;
+  let sweepStartMs: number | null = null;
+  let readerStartMs: number | null = null;
+  let latestActivityMs: number | null = null;
+  const noteActivity = (ms: number) => {
+    if (Number.isFinite(ms) && (latestActivityMs === null || ms > latestActivityMs)) latestActivityMs = ms;
+  };
   const vs = parsed.sweeps?.voices;
-  if (vs && (vs.start || vs.end || (Array.isArray(vs.history) && vs.history.length > 0))) return true;
-  return parsed.readers.some((r: unknown) => {
-    if (!r || typeof r !== 'object') return true;
-    const rr = r as { stage?: unknown; state?: unknown; path?: unknown; output?: unknown; quarantined?: unknown };
-    if (rr.stage !== 'voices') return false;
-    if (typeof rr.state !== 'string') return true;
-    return !UNDISPATCHED_READER_STATES.has(rr.state) || Boolean(rr.path) || Boolean(rr.output) || Boolean(rr.quarantined);
-  });
+  if (vs && (vs.start || vs.end || (Array.isArray(vs.history) && vs.history.length > 0))) {
+    started = true;
+    const sMs = parseManifestTimestamp(vs.start);
+    const eMs = parseManifestTimestamp(vs.end);
+    if (Number.isFinite(sMs)) { sweepStartMs = sMs; noteActivity(sMs); }
+    noteActivity(eMs);
+    if (Array.isArray(vs.history)) {
+      for (const h of vs.history) {
+        if (!h || typeof h !== 'object') continue;
+        const hh = h as { start?: unknown; end?: unknown };
+        const hs = parseManifestTimestamp(hh.start);
+        const he = parseManifestTimestamp(hh.end);
+        if (Number.isFinite(hs) && sweepStartMs === null) sweepStartMs = hs;
+        noteActivity(hs);
+        noteActivity(he);
+      }
+    }
+  }
+  let voiceRowCount = 0;
+  for (const r of parsed.readers) {
+    if (!r || typeof r !== 'object') return 'unreadable';
+    const rr = r as {
+      stage?: unknown; state?: unknown; role?: unknown; path?: unknown; output?: unknown;
+      quarantined?: unknown; superseded_by?: unknown; slice?: unknown; state_at?: unknown;
+    };
+    if (rr.stage !== 'voices') continue;
+    if (typeof rr.state !== 'string') return 'unreadable';
+    const dispatched = !UNDISPATCHED_READER_STATES.has(rr.state) || Boolean(rr.path) || Boolean(rr.output) || Boolean(rr.quarantined);
+    if (!dispatched) continue;
+    started = true;
+    const stMs = parseManifestTimestamp(rr.state_at);
+    if (Number.isFinite(stMs)) {
+      noteActivity(stMs);
+      if (!rr.quarantined && !rr.superseded_by && (readerStartMs === null || stMs < readerStartMs)) readerStartMs = stMs;
+    }
+    const isPrimarySlice = !rr.slice || (typeof rr.slice === 'object' && (rr.slice as { index?: unknown }).index === 1);
+    const logsVoiceRow = rr.role === undefined || rr.role === 'adversarial-native' || rr.role === 'outside-voice' || rr.role === 'codex';
+    if (!rr.quarantined && !rr.superseded_by && isPrimarySlice && logsVoiceRow) {
+      voiceRowCount += 1;
+    }
+  }
+  return {
+    started,
+    requiredRows: started ? Math.max(1, voiceRowCount) : 0,
+    voiceStartMs: sweepStartMs ?? readerStartMs,
+    latestActivityMs,
+  };
 }
 
-function hasLoggedVoiceBeforeStart(
+function countLoggedVoicesBeforeStart(
   cwd: string,
   reviewLog: string,
   rev: ExactRevision,
   startedAtMs: number,
   minStartedMs?: number,
-): boolean {
-  if (!fs.existsSync(reviewLog)) return false;
+): number {
+  if (!fs.existsSync(reviewLog)) return 0;
   let text = '';
-  try { text = fs.readFileSync(reviewLog, 'utf8'); } catch { return false; }
+  try { text = fs.readFileSync(reviewLog, 'utf8'); } catch { return 0; }
+  let count = 0;
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -2378,14 +2441,17 @@ function hasLoggedVoiceBeforeStart(
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
     if (row.via !== 'ship' || isAbortStartAuditRow(row)) continue;
     if (row.skill !== 'adversarial-review' && row.skill !== 'codex-review' && row.skill !== 'edge-case-audit') continue;
-    if (row.status === 'aborted' || row.status === 'skipped' || row.status === 'unavailable') continue;
+    if (row.completed === false) continue;
+    if (row.status !== 'clean' && row.status !== 'issues_found' && row.status !== 'issues_open') continue;
     const resolved = resolveCommit(cwd, typeof row.commit_full === 'string' ? row.commit_full : typeof row.commit === 'string' ? row.commit : '', '');
     const rowTree = (typeof row.tree === 'string' && row.tree ? row.tree : resolved.tree).toLowerCase();
     if (resolved.head !== rev.head || (rowTree && rowTree !== rev.tree)) continue;
     const ts = Date.parse(typeof row.timestamp === 'string' ? row.timestamp : '');
-    if (Number.isFinite(ts) && ts < startedAtMs && (minStartedMs === undefined || ts >= minStartedMs - 5_000)) return true;
+    if (Number.isFinite(ts) && ts < startedAtMs && (minStartedMs === undefined || ts >= minStartedMs - 5_000)) {
+      count += 1;
+    }
   }
-  return false;
+  return count;
 }
 
 function checkBudgetTreeForToken(budgetMarker: string, tokenLower: string): string | null {
@@ -2548,19 +2614,28 @@ function checkActiveOrUnloggedDispatchesForAbort(
     if (inspectDispatchRound(r).state === 'cancelled_zero_readers') continue;
     const rec = reconciled.find(x => x.id === r.id);
     const rStartMs = Date.parse(r.started_at);
+    const recDoneMs = rec?.completed_at ? Date.parse(rec.completed_at) : NaN;
     const loggedBeforeStart = Boolean(
       rec && rec.evidence_paths.includes(reviewLog)
-      && rec.completed_at && Number.isFinite(Date.parse(rec.completed_at)) && Date.parse(rec.completed_at) < startedAtMs
-      && Number.isFinite(rStartMs) && rStartMs < startedAtMs,
+      && (rec.status === 'clean' || rec.status === 'issues_found')
+      && Number.isFinite(recDoneMs) && recDoneMs < startedAtMs
+      && Number.isFinite(rStartMs) && rStartMs < startedAtMs && recDoneMs >= rStartMs - 5_000,
     );
     if (loggedBeforeStart) {
       if (!r.voices_only && r.out) {
-        const vStarted = manifestHasStartedOrDispatchedVoice(r.out);
-        if (vStarted === 'unreadable') {
+        const mv = inspectManifestVoices(r.out);
+        if (mv === 'unreadable') {
           return `shared Step 9+11 manifest for ${r.pass_id ?? r.id} is unreadable (unknown voice reader state)`;
         }
-        if (vStarted === true && !hasLoggedVoiceBeforeStart(cwd, reviewLog, rev, startedAtMs, rStartMs)) {
-          return `shared Step 9+11 manifest ${r.pass_id ?? r.id} already dispatched Step 11 voice readers on ${rev.head.slice(0, 12)} without a logged voice row before start`;
+        if (mv.started) {
+          if ((mv.voiceStartMs !== null && mv.voiceStartMs >= startedAtMs - 5_000) || (mv.latestActivityMs !== null && mv.latestActivityMs >= startedAtMs - 5_000)) {
+            return `shared Step 9+11 manifest ${r.pass_id ?? r.id} has concurrent Step 11 voice activity on ${rev.head.slice(0, 12)}`;
+          }
+          const voiceFloorMs = mv.voiceStartMs !== null ? Math.max(rStartMs, mv.voiceStartMs) : rStartMs;
+          const loggedVoices = countLoggedVoicesBeforeStart(cwd, reviewLog, rev, startedAtMs, voiceFloorMs);
+          if (loggedVoices < mv.requiredRows) {
+            return `shared Step 9+11 manifest ${r.pass_id ?? r.id} already dispatched Step 11 voice readers (${loggedVoices}/${mv.requiredRows} logged) on ${rev.head.slice(0, 12)} without matching completed voice rows before start`;
+          }
         }
       }
       continue;
@@ -2581,8 +2656,22 @@ function checkActiveOrUnloggedDispatchesForAbort(
     if (!Number.isFinite(vStartMs) || vStartMs >= startedAtMs - 5_000) {
       return `concurrent or unlogged voice slot exists on ${rev.head.slice(0, 12)}`;
     }
-    if (!hasLoggedVoiceBeforeStart(cwd, reviewLog, rev, startedAtMs, vStartMs) && (!v.out || manifestHasDispatchedReader(v.out) !== false)) {
-      return `unlogged voice slot on ${rev.head.slice(0, 12)} already dispatched readers`;
+    const mv = v.out ? inspectManifestVoices(v.out) : 'unreadable';
+    if (mv === 'unreadable') {
+      if (countLoggedVoicesBeforeStart(cwd, reviewLog, rev, startedAtMs, vStartMs) < 1) {
+        return `unlogged voice slot on ${rev.head.slice(0, 12)} has unreadable manifest`;
+      }
+      continue;
+    }
+    if (mv.started) {
+      if ((mv.voiceStartMs !== null && mv.voiceStartMs >= startedAtMs - 5_000) || (mv.latestActivityMs !== null && mv.latestActivityMs >= startedAtMs - 5_000)) {
+        return `concurrent voice slot activity exists on ${rev.head.slice(0, 12)}`;
+      }
+      const slotFloorMs = mv.voiceStartMs !== null ? Math.max(vStartMs, mv.voiceStartMs) : vStartMs;
+      const loggedVoices = countLoggedVoicesBeforeStart(cwd, reviewLog, rev, startedAtMs, slotFloorMs);
+      if (loggedVoices < mv.requiredRows) {
+        return `unlogged voice slot on ${rev.head.slice(0, 12)} already dispatched readers (${loggedVoices}/${mv.requiredRows} logged)`;
+      }
     }
   }
   return null;
