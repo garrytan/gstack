@@ -233,4 +233,25 @@ describe('/captain skill', () => {
     for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
     expect(read('README.md')).toContain('crew/docs/captain.md');
   });
+
+  // Value: protects=external PR intake policy consistency so no maintainer doc, PR template, CREW template, or /captain skill still permits direct-merging external docs-only PRs or fetching external fork refs;
+  //   fails_when=any of the synced public contribution docs or runtime /captain skill reintroduces a docs-only direct-merge shortcut, fork-ref fetch command, or drops human-maintainer exception gating;
+  //   why_new=existing captain-skill tests check Rule 1..24 headers and plan-first exemptions but never guard Rule 18's external contribution policy across docs and templates;
+  //   seam=none
+  test('external contribution docs and /captain skill retire docs-only direct-merge shortcuts across every copy', () => {
+    const files = [
+      'CONTRIBUTING.md',
+      'crew/docs/captain.md',
+      'captain/SKILL.md',
+      'captain/templates/CREW.md',
+      '.github/PULL_REQUEST_TEMPLATE.md',
+      'docs/review-policy.md',
+      'crew/docs/recommended-harness.md',
+    ];
+    for (const rel of files) {
+      const text = read(rel).replace(/\s+/g, ' ');
+      expect(text, rel).not.toMatch(/docs-only PR for people merges as it is|unless it changes only docs people read|Narrow exceptions apply only to explicitly trusted maintainers|direct merges happen only for explicitly trusted maintainers|other than docs-only PRs for people|git fetch origin \+pull\/<n>\/head:refs\/contrib\/<n>/i);
+      expect(text, rel).toMatch(/human maintainer/i);
+    }
+  });
 });

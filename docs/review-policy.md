@@ -1284,15 +1284,15 @@ and a later reader agree on what was flagged:
 <a id="porting-a-contributors-work"></a>
 ## Crediting a contributor's lines
 
-Outside PRs, other than docs-only PRs for people, are rewritten from main rather than
-ported ([CONTRIBUTING.md](../CONTRIBUTING.md#how-a-contributors-pr-lands)). When a rewrite
-carries a contributor's lines over unchanged, the commit that carries them credits them.
-Pass the contributor's PR commits as the range, fetched as a ref and never checked out
-(`git fetch origin +pull/<n>/head:refs/contrib/<n>`, then `origin/<base>..refs/contrib/<n>`;
-the `+` lets a re-fetch follow a force-push): the default range holds only the rewrite's
-own commits and finds no co-author. A fork's commits can name any author, so list the
-range first and `--exclude <email>` every author whose lines the commit does not carry
-before adding `--message`.
+Every outside PR — including documentation-only and typo PRs — is treated as untrusted text
+reference and rebuilt independently from `origin/main` rather than fetched, checked out, or
+merged directly ([CONTRIBUTING.md](../CONTRIBUTING.md#how-a-contributors-pr-lands)); any
+exception requires explicit review and approval from an authorized human maintainer. Clean-room
+rebuilds credit contributors by `@handle` in the PR body and changelog without fetching
+external fork branches. When porting or squashing trusted internal commits that carry another
+author's lines over unchanged, `gstack-coauthor-trailers` extracts their `Co-authored-by:`
+trailers from that internal commit range (list the range first and `--exclude <email>` any
+author whose lines the commit does not carry before adding `--message`).
 `gstack-coauthor-trailers [<range> | --base <ref>] [--message <file>]
 [--exclude <email>]...` lists every distinct author of the range's commits
 (default `origin/<base>..HEAD`) other than the checkout's own committer
