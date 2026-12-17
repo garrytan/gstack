@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyRelease, openRelease, releaseNoteLines } from '../lib/release-stamp';
-import { validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
+import { releaseNoteLead, validateReleaseNoteBullet, validateReleaseNoteBullets } from '../lib/changelog-fragments';
 import { checkBodyShape, visibleOpening } from '../lib/pr-body-shape';
 import { DEFAULT_TERMS } from '../lib/plain-title';
 import { sectionText } from '../lib/squash-message';
@@ -317,6 +317,10 @@ describe('gstack-release-stamp open', () => {
     expect(validateReleaseNoteBullet('- Fix rendering of \\` in docs. (#5491)')).toBeNull();
     expect(validateReleaseNoteBullet('- Preserve literal `` ` `` inside double-backtick code spans. (#5492)')).toBeNull();
     expect(validateReleaseNoteBullet('- Support `**` globs in `src/**/*.ts`. (#5493)')).toBeNull();
+    expect(validateReleaseNoteBullet('- ' + releaseNoteLead('**Support `foo.**` glob.** More.'))).toBeNull();
+    expect(releaseNoteLead('**Support `foo.**` glob.** More.')).toBe('Support `foo.**` glob.');
+    expect(validateReleaseNoteBullet('- ' + releaseNoteLead('**Unclosed bold title'))).toContain('"**"');
+    expect(validateReleaseNoteBullet('- ' + releaseNoteLead('Fixed **broken bold in prose.'))).toContain('"**"');
     for (const bad of [
       '- ',
       '- (#42)',
@@ -368,6 +372,20 @@ describe('gstack-release-stamp open', () => {
         '',
         '###',
         '- Fixed bare heading handling.',
+        '- Fix when',
+        '  <repo>/.gstack exists and <https://example.com> links work.',
+        '<!--',
+        'internal maintainer comment',
+        '-->',
+        '<details>',
+        '<summary>Raw logs</summary>',
+        'hidden detail line',
+        '</details>',
+        '- Renamed package scripts before removal:',
+        '',
+        '| Old | New |',
+        '|---|---|',
+        '| a | b |',
         '',
       ].join('\n'),
     });
@@ -391,6 +409,8 @@ describe('gstack-release-stamp open', () => {
       '- Fixed timeout during retry.',
       '- ```foo``` now parses cleanly.',
       '- Fixed bare heading handling.',
+      '- Fix when <repo>/.gstack exists and <https://example.com> links work.',
+      '- Renamed package scripts before removal',
     ]);
   }, 15_000);
 
@@ -401,6 +421,8 @@ describe('gstack-release-stamp open', () => {
       ['punctuation-only bullet', '- :\n'],
       ['cross-heading colon intro', 'Highlights:\n\n### Fixed\n- Fix crash.\n'],
       ['internal-code-stripped colon stub', '- **Fix crash:** (TRACK-123)\n'],
+      ['mixed-char bullet not HR', '- **\n'],
+      ['unclosed bold in bullet', '- **Unclosed bold title\n'],
     ] as const) {
       const badRepo = landed({ 'bad.md': body });
       badRepo.git('config', 'diff.noprefix', 'true');
@@ -415,5 +437,32 @@ describe('gstack-release-stamp open', () => {
       }
       expect(badRepo.git('--git-dir', badRepo.origin, 'branch', '--list', 'release/*'), label).toBe('');
     }
-  }, 45_000);
+
+    // Single heading-only zero-entry fragment fails closed with no release-note entries on dryRun and live openRelease.
+    const emptyRepo = landed({ 'heading-only.md': '### Fixed\n' });
+    const emptyDry = openRelease({ repoRoot: emptyRepo.work, base: 'main', dryRun: true, gh: () => { throw new Error('must fail before gh'); } });
+    expect(emptyDry.ok).toBe(false);
+    if (!emptyDry.ok) {
+      expect(emptyDry.code).toBe('RELEASE_STAMP_INVALID');
+      expect(emptyDry.message).toContain('no release-note entries');
+    }
+    const emptyLive = openRelease({ repoRoot: emptyRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
+    expect(emptyLive.ok).toBe(false);
+    if (!emptyLive.ok) {
+      expect(emptyLive.code).toBe('RELEASE_STAMP_INVALID');
+      expect(emptyLive.message).toContain('no release-note entries');
+    }
+
+    // Multi-fragment: one valid fragment + one zero-entry fragment must still fail closed on dryRun and live openRelease.
+    const mixedRepo = landed({
+      'good.md': '- Fixed real user issue.\n',
+      'empty-heading.md': '### Fixed\n',
+    });
+    const mixedDry = openRelease({ repoRoot: mixedRepo.work, base: 'main', dryRun: true, gh: () => { throw new Error('must fail before gh'); } });
+    expect(mixedDry.ok).toBe(false);
+    if (!mixedDry.ok) expect(mixedDry.code).toBe('RELEASE_STAMP_INVALID');
+    const mixedLive = openRelease({ repoRoot: mixedRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
+    expect(mixedLive.ok).toBe(false);
+    if (!mixedLive.ok) expect(mixedLive.code).toBe('RELEASE_STAMP_INVALID');
+  }, 60_000);
 });

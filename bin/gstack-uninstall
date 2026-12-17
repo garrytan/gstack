@@ -537,6 +537,8 @@ _is_independent_source_root() {
 _claude_dir_is_gstack_only() {
   local _dir="$1" _mode="$2" _extra="${3:-}" _name="${1##*/}" _e _rel _dir_real
   [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  command -v find >/dev/null 2>&1 || return 1
+  find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
   _dir_real="$(_real "$_dir")"
   [ -n "$_dir_real" ] || return 1
   if [ "$_mode" = "copy" ]; then
@@ -668,6 +670,8 @@ _host_skill_dir_is_gstack_only() {
 _host_runtime_root_is_gstack_only() {
   local _dir="$1" _e _rel _top _src_root="" _cand _sp _dir_real
   [ -d "$_dir" ] && [ ! -L "$_dir" ] && [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  command -v find >/dev/null 2>&1 || return 1
+  find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
   _dir_real="$(_real "$_dir")"
   [ -n "$_dir_real" ] || return 1
   if [ -L "$_dir/SKILL.md" ]; then
@@ -820,6 +824,8 @@ _plan_prune_parent() {
 _global_nongit_self_root_is_gstack_only() {
   local _dir="$1" _e _rel _top
   [ -d "$_dir" ] && [ ! -L "$_dir" ] && [ -r "$_dir" ] && [ -x "$_dir" ] || return 1
+  command -v find >/dev/null 2>&1 || return 1
+  find "$_dir" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
   _host_runtime_root_is_gstack_only "$_dir" && return 0
   while IFS= read -r -d '' _e; do
     _rel="${_e#"$_dir"/}"
@@ -1156,21 +1162,56 @@ _hash_stream() {
 }
 
 _hash_files_in_dir() {
-  local _dir="$1"
+  local _dir="$1" _kind="${2:-}"
   command -v find >/dev/null 2>&1 || return 1
   if command -v sha256sum >/dev/null 2>&1; then
-    find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec sha256sum -- {} + 2>/dev/null
+    if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
+      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -type f -exec sha256sum -- {} + 2>/dev/null
+    else
+      find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec sha256sum -- {} + 2>/dev/null
+    fi
   elif command -v shasum >/dev/null 2>&1; then
-    find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
+    if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
+      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
+    else
+      find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec shasum -a 256 -- {} + 2>/dev/null
+    fi
   elif command -v cksum >/dev/null 2>&1; then
-    find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec cksum -- {} + 2>/dev/null
+    if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
+      find "$_dir" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -type f -exec cksum -- {} + 2>/dev/null
+    else
+      find "$_dir" -mindepth 1 \( -name .git -prune \) -o -type f -exec cksum -- {} + 2>/dev/null
+    fi
   else
     return 1
   fi
 }
 
+_stream_dir_nonfiles() {
+  local _target="$1" _kind="${2:-}" _e _rel _val _rel_esc _val_esc
+  if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
+    find "$_target" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o ! -type f -print0 2>/dev/null
+  else
+    find "$_target" -mindepth 1 \( -name .git -prune \) -o ! -type f -print0 2>/dev/null
+  fi | while IFS= read -r -d '' _e; do
+    _rel="${_e#"$_target"/}"
+    _rel_esc="${_rel//\\/\\\\}"
+    _rel_esc="${_rel_esc//$'\n'/\\n}"
+    if [ -L "$_e" ]; then
+      _val="$(readlink "$_e" 2>/dev/null)" || return 1
+      _val_esc="${_val//\\/\\\\}"
+      _val_esc="${_val_esc//$'\n'/\\n}"
+      printf 'L %s -> %s\n' "$_rel_esc" "$_val_esc"
+    elif [ -d "$_e" ]; then
+      printf 'D %s\n' "$_rel_esc"
+    elif [ ! -f "$_e" ]; then
+      printf 'O %s\n' "$_rel_esc"
+    fi
+  done
+}
+
 _target_fingerprint() {
-  local _target="$1" _e _rel _val _rel_esc _val_esc _fh _out _meta="" _file_hashes=""
+  local _target="$1" _kind="${2:-}" _val _fh _out _file_hashes=""
   if [ -L "$_target" ]; then
     _val="$(readlink "$_target" 2>/dev/null)" || return 1
     _out="$(printf 'L:%s\n' "$_val" | _hash_stream)" || return 1
@@ -1186,26 +1227,15 @@ _target_fingerprint() {
   elif [ -d "$_target" ]; then
     command -v find >/dev/null 2>&1 || return 1
     command -v sort >/dev/null 2>&1 || return 1
-    find "$_target" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
-    _file_hashes="$(_hash_files_in_dir "$_target")" || return 1
-    while IFS= read -r -d '' _e; do
-      _rel="${_e#"$_target"/}"
-      _rel_esc="${_rel//\\/\\\\}"
-      _rel_esc="${_rel_esc//$'\n'/\\n}"
-      if [ -L "$_e" ]; then
-        _val="$(readlink "$_e" 2>/dev/null)" || return 1
-        _val_esc="${_val//\\/\\\\}"
-        _val_esc="${_val_esc//$'\n'/\\n}"
-        _meta="${_meta}L ${_rel_esc} -> ${_val_esc}"$'\n'
-      elif [ -d "$_e" ]; then
-        _meta="${_meta}D ${_rel_esc}"$'\n'
-      elif [ ! -f "$_e" ]; then
-        _meta="${_meta}O ${_rel_esc}"$'\n'
-      fi
-    done < <(find "$_target" -mindepth 1 \( -name .git -prune \) -o ! -type f -print0 2>/dev/null)
+    if [ "$_kind" = "proj_state" ] || [ "$_kind" = "state_dir" ]; then
+      find "$_target" -mindepth 1 \( -name .git -o -name browse.json -o -name 'browse-*.log' -o -name session-state.json -o -name chromium-profile -o -name browse-state \) -prune -o -print >/dev/null 2>&1 || return 1
+    else
+      find "$_target" -mindepth 1 \( -name .git -prune \) -o -print >/dev/null 2>&1 || return 1
+    fi
+    _file_hashes="$(_hash_files_in_dir "$_target" "$_kind")" || return 1
     _out="$({
       printf 'D\n'
-      printf '%s' "$_meta"
+      _stream_dir_nonfiles "$_target" "$_kind" || exit 1
       [ -z "$_file_hashes" ] || printf '%s\n' "$_file_hashes"
     } | LC_ALL=C sort | _hash_stream)" || return 1
     [ -n "$_out" ] || return 1
@@ -1223,7 +1253,7 @@ _capture_plan_snapshots() {
     _path="${_PLAN_PATH[$_i]}"
     if [ "$_kind" = "temp_file" ]; then
       _PLAN_PRE_SNAP+=("")
-    elif _snap="$(_target_fingerprint "$_path")" && [ -n "$_snap" ]; then
+    elif _snap="$(_target_fingerprint "$_path" "$_kind")" && [ -n "$_snap" ]; then
       _PLAN_PRE_SNAP+=("$_snap")
     else
       _PLAN_PRE_SNAP+=("")
@@ -1244,7 +1274,7 @@ _reverify_plan_snapshots() {
       _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: could not verify target contents before the preview"$'\n'
       continue
     fi
-    if ! _after="$(_target_fingerprint "$_path")" || [ -z "$_after" ]; then
+    if ! _after="$(_target_fingerprint "$_path" "$_kind")" || [ -z "$_after" ]; then
       _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: could not verify target contents after the preview"$'\n'
     elif [ "$_after" != "$_before" ]; then
       _refusals="$_refusals""gstack-uninstall: refusing to delete $_path: it was modified after the preview"$'\n'

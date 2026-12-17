@@ -1937,6 +1937,21 @@ describe('release-cut: notes', () => {
         '',
         '**For contributors:**',
         '- Added contributor check.',
+        '- **Support `foo.**` glob.** More detail.',
+        '- Fix when',
+        '  <repo>/.gstack exists and <https://example.com> links work.',
+        '<!--',
+        'internal maintainer comment',
+        '-->',
+        '<details>',
+        '<summary>Raw output</summary>',
+        'hidden line',
+        '</details>',
+        '- Renamed package scripts before removal:',
+        '',
+        '| Old | New |',
+        '|---|---|',
+        '| a | b |',
         '',
         '## [2.1.0.0] - 2026-12-15', '', '- Old.',
       ].join('\n')),
@@ -1949,6 +1964,11 @@ describe('release-cut: notes', () => {
       expect(rich.body).toContain('- ```foo``` now parses cleanly.');
       expect(rich.body).toContain('- Fixed bare heading handling.');
       expect(rich.body).toContain('- Added contributor check.');
+      expect(rich.body).toContain('- Support `foo.**` glob.');
+      expect(rich.body).toContain('- Fix when <repo>/.gstack exists and <https://example.com> links work.');
+      expect(rich.body).toContain('- Renamed package scripts before removal');
+      expect(rich.body).not.toContain('internal maintainer comment');
+      expect(rich.body).not.toContain('hidden line');
       expect(rich.body).not.toContain('Measured before and after:');
       expect(rich.body).not.toContain('echo broken:');
       expect(rich.body).not.toContain('For contributors:');
@@ -1958,6 +1978,8 @@ describe('release-cut: notes', () => {
     for (const [label, lines] of [
       ['cross-heading colon intro', ['Highlights:', '', '### Fixed', '- Fix crash.']],
       ['internal-code-stripped colon stub', ['- **Fix crash:** (TRACK-123)']],
+      ['mixed-char bullet not HR', ['- **']],
+      ['unclosed bold bullet', ['- **Unclosed bold title']],
     ] as const) {
       const badParity = releaseNotes({
         ...base,

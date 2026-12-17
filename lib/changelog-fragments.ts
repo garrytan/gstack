@@ -205,6 +205,9 @@ export interface ChangelogChangeEntry { text: string; heading: string }
  * (-/*) and ordered (1./10)) list items, and drops colon-ended intro paragraphs that immediately
  * precede a list item or non-prose block under the same heading.
  */
+const BLOCK_HTML_LINE = /^[ \t]{0,3}<\/?(?:details|summary|div|p|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|pre|blockquote|hr|br|h[1-6])(?:[ \t>\/]|$)/i;
+const THEMATIC_BREAK_LINE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+
 export function extractChangelogEntries(lines: readonly string[]): ChangelogChangeEntry[] {
   type Token =
     | { kind: 'bullet'; text: string; heading: string }
@@ -216,15 +219,40 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
   let open: Extract<Token, { kind: 'bullet' | 'prose' }> | null = null;
   let blank = false;
   let fence: string | null = null;
+  let inHtmlComment = false;
+  let detailsDepth = 0;
   for (const raw of lines) {
     const l = raw.trimEnd();
     if (fence !== null) {
       if (isFenceClose(l, fence)) fence = null;
       continue;
     }
+    if (inHtmlComment) {
+      if (l.includes('-->')) inHtmlComment = false;
+      continue;
+    }
+    if (detailsDepth > 0) {
+      detailsDepth += (l.match(/<details(?:[ \t>]|$)/gi)?.length ?? 0);
+      detailsDepth = Math.max(0, detailsDepth - (l.match(/<\/details\s*>/gi)?.length ?? 0));
+      continue;
+    }
     const openFence = matchFenceOpen(l);
     if (openFence) {
       fence = openFence;
+      open = null;
+      tokens.push({ kind: 'block', heading });
+      continue;
+    }
+    if (/^[ \t]{0,3}<!--/.test(l)) {
+      if (!l.includes('-->')) inHtmlComment = true;
+      open = null;
+      tokens.push({ kind: 'block', heading });
+      continue;
+    }
+    if (/^[ \t]{0,3}<details(?:[ \t>]|$)/i.test(l)) {
+      const opened = l.match(/<details(?:[ \t>]|$)/gi)?.length ?? 1;
+      const closed = l.match(/<\/details\s*>/gi)?.length ?? 0;
+      detailsDepth = Math.max(0, opened - closed);
       open = null;
       tokens.push({ kind: 'block', heading });
       continue;
@@ -237,7 +265,7 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
       continue;
     }
     if (!l.trim()) { blank = true; continue; }
-    if (/^\s*(?:[-*_]\s*){3,}$/.test(l)) {
+    if (THEMATIC_BREAK_LINE.test(l)) {
       open = null;
       blank = false;
       tokens.push({ kind: 'block', heading });
@@ -257,7 +285,7 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
       tokens.push(open);
       continue;
     }
-    if (/^\s*\|/.test(l) || /^\s*>/.test(l) || /^\s*<\/?(?:details|summary|!--|[a-z][a-z0-9-]*\b)/i.test(l)) {
+    if (/^\s*\|/.test(l) || /^\s*>/.test(l) || BLOCK_HTML_LINE.test(l)) {
       open = null;
       tokens.push({ kind: 'block', heading });
       continue;
@@ -274,8 +302,16 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
     const t = tokens[i]!;
     if (t.kind !== 'bullet' && t.kind !== 'prose') continue;
     const next = tokens[i + 1];
-    if (t.kind === 'prose' && /:$/.test(stripOuterBold(t.text).trim()) && next && next.heading === t.heading && (next.kind === 'bullet' || next.kind === 'block')) {
+    const endsColon = /:$/.test(stripOuterBold(t.text).trim());
+    if (t.kind === 'prose' && endsColon && next && next.heading === t.heading && (next.kind === 'bullet' || next.kind === 'block')) {
       continue;
+    }
+    if (t.kind === 'bullet' && endsColon && next && next.heading === t.heading && next.kind === 'block') {
+      const trimmed = t.text.trim();
+      if (!/^\*\*[^*]+:\*\*$/.test(trimmed)) {
+        out.push({ text: trimmed.replace(/:+$/, '').trim(), heading: t.heading });
+        continue;
+      }
     }
     out.push({ text: t.text, heading: t.heading });
   }
@@ -296,22 +332,49 @@ function stepCodeSpan(text: string, i: number, openTicks: number): { next: numbe
   return null;
 }
 
-/** Remove Markdown bold (`**`) markers only outside inline code spans, preserving inline glob patterns. */
-function stripOuterBold(text: string): string {
-  let out = '';
+/** Return the inner text of a leading balanced `**...**` span (skipping inline code spans), or null. */
+function leadingBoldSpan(text: string): string | null {
+  if (!text.startsWith('**')) return null;
   let openTicks = 0;
-  for (let i = 0; i < text.length; ) {
+  for (let i = 2; i < text.length; ) {
     const step = stepCodeSpan(text, i, openTicks);
     if (step) {
-      out += text.slice(i, step.next);
       i = step.next;
       openTicks = step.openTicks;
       continue;
     }
     if (openTicks === 0 && text[i] === '*' && text[i + 1] === '*') {
+      return i > 2 ? text.slice(2, i) : null;
+    }
+    i++;
+  }
+  return null;
+}
+
+/** Remove only balanced Markdown bold (`**...**`) pairs outside inline code spans; leave unpaired `**` intact. */
+function stripOuterBold(text: string): string {
+  const positions: number[] = [];
+  let openTicks = 0;
+  for (let i = 0; i < text.length; ) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
+    if (openTicks === 0 && text[i] === '*' && text[i + 1] === '*') {
+      positions.push(i);
       i += 2;
       continue;
     }
+    i++;
+  }
+  const pairedCount = positions.length - (positions.length % 2);
+  if (pairedCount === 0) return text;
+  const drop = new Set(positions.slice(0, pairedCount));
+  let out = '';
+  for (let i = 0; i < text.length; ) {
+    if (drop.has(i)) { i += 2; continue; }
     out += text[i]!;
     i++;
   }
@@ -355,9 +418,10 @@ export function stripInternalIssueCodes(text: string): string {
   return text.replace(/\s*\((?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+(?:(?:,\s*|\s+and\s+)(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+)*\)/g, '');
 }
 
-/** First sentence of prose, ignoring sentence punctuation inside inline code backticks. */
+/** First sentence of prose, ignoring sentence punctuation inside inline code spans and open bold spans. */
 export function firstReleaseSentence(text: string): string {
   let openTicks = 0;
+  let inBold = false;
   for (let i = 0; i < text.length; ) {
     const step = stepCodeSpan(text, i, openTicks);
     if (step) {
@@ -365,10 +429,21 @@ export function firstReleaseSentence(text: string): string {
       openTicks = step.openTicks;
       continue;
     }
+    if (openTicks === 0 && text[i] === '*' && text[i + 1] === '*') {
+      inBold = !inBold;
+      i += 2;
+      continue;
+    }
     const c = text[i]!;
     if (openTicks === 0 && '.!?'.includes(c)) {
       const rest = text.slice(i + 1);
-      if (/^["')*]*$/.test(rest) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(rest)) return text.slice(0, i + 1) + (/^["')*]+/.exec(rest)?.[0] ?? '');
+      const closesBold = inBold && rest.startsWith('**');
+      if (!inBold || closesBold) {
+        const after = closesBold ? rest.slice(2) : rest;
+        if (/^["')*]*$/.test(after) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(after)) {
+          return text.slice(0, i + 1) + (closesBold ? '**' : '') + (/^["')*]+/.exec(after)?.[0] ?? '');
+        }
+      }
     }
     i++;
   }
@@ -379,14 +454,14 @@ export function firstReleaseSentence(text: string): string {
  * Extract one plain release-note lead from a changelog entry: strips any leading ordered-list
  * numeral, uses a leading bold span only when that bold span is itself a complete sentence
  * (ends in . ! or ?), otherwise takes the first sentence of the full entry so bold labels like
- * `**Title:** body.` keep their description, and strips outer `**` and internal issue codes.
+ * `**Title:** body.` keep their description, and strips balanced outer `**` and internal issue codes.
  */
 export function releaseNoteLead(text: string): string {
   const collapsed = text.replace(/\s+/g, ' ').trim().replace(/^\d+[.)]\s+/, '');
   if (!collapsed) return '';
-  const bold = /^\*\*(.+?)\*\*/.exec(collapsed);
-  const lead = bold && /[.!?]["')`]*$/.test(bold[1]!.trim()) ? bold[1]! : firstReleaseSentence(collapsed);
-  return stripInternalIssueCodes(stripOuterBold(lead))
+  const bold = leadingBoldSpan(collapsed);
+  const lead = bold && /[.!?]["')`]*$/.test(bold.trim()) ? bold : firstReleaseSentence(collapsed);
+  return stripOuterBold(stripInternalIssueCodes(lead))
     .replace(/\s+/g, ' ')
     .replace(/\s+([.,;:!?])/g, '$1')
     .trim()

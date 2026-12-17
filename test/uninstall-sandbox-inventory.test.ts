@@ -653,5 +653,91 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(fs.readFileSync(targetSkill, 'utf-8')).toBe(beforeText + '\n# edited while sort broken\n');
     }, 30_000);
+
+    test('failing find under --force keeps personal files; hardlinked files survive; post-preview chmod 000 refuses; volatile browse log flush succeeds', async () => {
+      // (1) Failing find must fail closed under --force and preserve personal files in global non-git root.
+      const globalNotes = path.join(installRoot, 'MY-PERSONAL-NOTES.md');
+      writeFile(globalNotes, '# must survive when find fails\n');
+      const findShimDir = path.join(outerTmp, 'find-shim');
+      fs.mkdirSync(findShimDir, { recursive: true });
+      const findShim = path.join(findShimDir, 'find');
+      fs.writeFileSync(findShim, '#!/usr/bin/env bash\nexit 1\n');
+      fs.chmodSync(findShim, 0o755);
+      const rFind = runUninstall(['--force'], {
+        env: { PATH: findShimDir + ':' + (process.env.PATH ?? ''), GSTACK_DIR: installRoot },
+      });
+      expect(rFind.status, rFind.stderr).toBe(0);
+      expect(fs.existsSync(globalNotes)).toBe(true);
+      expect(fs.readFileSync(globalNotes, 'utf-8')).toBe('# must survive when find fails\n');
+      fs.rmSync(globalNotes, { force: true });
+
+      // (2) Hardlinked file inside a copy-mode Claude skill dir must never match via -ef self-comparison.
+      const copySkill = path.join(sandboxHome, '.claude', 'skills', 'qa');
+      const srcQa = path.join(installRoot, 'qa');
+      const sharedNote = path.join(srcQa, 'shared-personal.md');
+      writeFile(sharedNote, '# hardlinked personal note\n');
+      writeFile(path.join(copySkill, 'SKILL.md'), genSkillMd('qa'));
+      const linkedNote = path.join(copySkill, 'shared-personal.md');
+      if (fs.existsSync(linkedNote)) fs.rmSync(linkedNote, { force: true });
+      fs.linkSync(sharedNote, linkedNote);
+      const rLink = runUninstall(['--force']);
+      expect(rLink.status, rLink.stderr).toBe(0);
+      expect(fs.existsSync(linkedNote)).toBe(true);
+      expect(fs.readFileSync(linkedNote, 'utf-8')).toBe('# hardlinked personal note\n');
+      fs.rmSync(sharedNote, { force: true });
+      fs.rmSync(linkedNote, { force: true });
+
+      // (3) Post-preview chmod 000 on a file inside ~/.gstack must fail closed (exit 2) in _reverify_plan_snapshots.
+      const freshCursor = path.join(sandboxHome, '.cursor', 'skills', 'gstack-review', 'SKILL.md');
+      writeFile(freshCursor, genSkillMd('gstack-review'));
+      const stateConfig = path.join(sandboxHome, '.gstack', 'config.json');
+      writeFile(stateConfig, '{"telemetry":"off"}\n');
+      const childChmod = spawn('bash', [UNINSTALL], {
+        cwd: projRepo,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: sandboxEnv(),
+      });
+      let outChmod = '';
+      let errChmod = '';
+      let sentChmod = false;
+      childChmod.stdout.on('data', (chunk: Buffer) => {
+        outChmod += chunk.toString('utf-8');
+        if (!sentChmod && outChmod.includes('Continue? [y/N]')) {
+          sentChmod = true;
+          fs.chmodSync(stateConfig, 0o000);
+          childChmod.stdin.end('y\n');
+        }
+      });
+      childChmod.stderr.on('data', (chunk: Buffer) => { errChmod += chunk.toString('utf-8'); });
+      const stChmod = await new Promise<number | null>(resolve => childChmod.on('close', resolve));
+      fs.chmodSync(stateConfig, 0o644);
+      expect(stChmod, 'stderr=' + errChmod).toBe(2);
+      expect(errChmod).toContain('could not verify target contents after the preview');
+      expect(fs.existsSync(freshCursor)).toBe(true);
+
+      // (4) Volatile browse daemon log flush inside .gstack/ during interactive prompt must not cause false refusal.
+      const browseLog = path.join(projRepo, '.gstack', 'browse-console.log');
+      writeFile(browseLog, 'boot\n');
+      const childBrowse = spawn('bash', [UNINSTALL], {
+        cwd: projRepo,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: sandboxEnv(),
+      });
+      let outBrowse = '';
+      let errBrowse = '';
+      let sentBrowse = false;
+      childBrowse.stdout.on('data', (chunk: Buffer) => {
+        outBrowse += chunk.toString('utf-8');
+        if (!sentBrowse && outBrowse.includes('Continue? [y/N]')) {
+          sentBrowse = true;
+          fs.appendFileSync(browseLog, '1s daemon flush\n');
+          childBrowse.stdin.end('y\n');
+        }
+      });
+      childBrowse.stderr.on('data', (chunk: Buffer) => { errBrowse += chunk.toString('utf-8'); });
+      const stBrowse = await new Promise<number | null>(resolve => childBrowse.on('close', resolve));
+      expect(stBrowse, 'stderr=' + errBrowse).toBe(0);
+      expect(fs.existsSync(freshCursor)).toBe(false);
+    }, 45_000);
   },
 );

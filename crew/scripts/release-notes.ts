@@ -196,6 +196,11 @@ export function releaseNotes(n: NotesInput): Notes {
   for (const e of span) {
     const version = n.sources?.versions[e.version];
     const folded = version?.fragments ?? [];
+    for (const f of folded) {
+      if (!f.changes.length) {
+        malformed.push('v' + e.version + ': folded changelog fragment produced no release note entries');
+      }
+    }
     const own = e.changes.slice(folded.reduce((count, f) => count + f.changes.length, 0));
     const items: Array<{ change: Change; from?: { pr: number | null; files: string[] } }> = [...folded.flatMap(f => f.changes.map(change => ({ change, from: f }))), ...own.map(change => ({ change, from: version }))];
     let lines = 0;
