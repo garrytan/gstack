@@ -48,22 +48,42 @@ export interface ZipDirectoryOptions {
   maxCdBytes?: number;
 }
 
+function assertSafeRange(offset: number, length: number, size: number): void {
+  if (
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(length) ||
+    offset < 0 ||
+    length < 0 ||
+    offset + length > size
+  ) {
+    throw new Error('corrupt zip: unexpected end of file');
+  }
+}
+
+function assertValidLimit(value: number, label: string): void {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${label} must be a non-negative finite number`);
+  }
+}
+
 export function bufferZipSource(buf: Buffer): ZipSource {
   return {
     size: buf.length,
     read(offset: number, length: number): Buffer {
-      if (offset < 0 || length < 0 || offset + length > buf.length) {
-        throw new Error('corrupt zip: unexpected end of file');
-      }
+      assertSafeRange(offset, length, buf.length);
       return buf.subarray(offset, offset + length);
     },
   };
 }
 
 export function fdZipSource(fd: number, size = fs.fstatSync(fd).size): ZipSource {
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw new RangeError('zip source size must be a non-negative safe integer');
+  }
   return {
     size,
     read(offset: number, length: number): Buffer {
+      assertSafeRange(offset, length, size);
       if (length === 0) return Buffer.alloc(0);
       const out = Buffer.allocUnsafe(length);
       let done = 0;
@@ -160,11 +180,17 @@ export function findZipCentralDirectory(
   }
 
   if (disk !== 0 || cdDisk !== 0 || diskEntries !== totalEntries) throw new Error('unsupported multi-disk zip');
-  if (opts.maxEntries !== undefined && totalEntries > opts.maxEntries) {
-    throw new Error(`zip exceeds maximum entry count (${totalEntries} > ${opts.maxEntries})`);
+  if (opts.maxEntries !== undefined) {
+    assertValidLimit(opts.maxEntries, 'maxEntries');
+    if (totalEntries > opts.maxEntries) {
+      throw new Error(`zip exceeds maximum entry count (${totalEntries} > ${opts.maxEntries})`);
+    }
   }
-  if (opts.maxCdBytes !== undefined && cdSize > opts.maxCdBytes) {
-    throw new Error(`zip central directory exceeds limit (${cdSize} > ${opts.maxCdBytes} bytes)`);
+  if (opts.maxCdBytes !== undefined) {
+    assertValidLimit(opts.maxCdBytes, 'maxCdBytes');
+    if (cdSize > opts.maxCdBytes) {
+      throw new Error(`zip central directory exceeds limit (${cdSize} > ${opts.maxCdBytes} bytes)`);
+    }
   }
   if (cdOffset > cdLimit || cdSize > cdLimit - cdOffset) throw new Error('corrupt zip: central directory out of bounds');
   return { cdOffset, cdSize, totalEntries };
@@ -251,7 +277,7 @@ export function readZipCentralDirectory(
 
 export function readZipLocalPayload(source: ZipSource, entry: ZipCentralEntry, cdOffset: number): Buffer {
   const loc = entry.localHeaderOffset;
-  if (loc > cdOffset - 30) throw new Error(`corrupt zip: invalid local header for ${entry.name}`);
+  if (loc < 0 || loc > cdOffset - 30) throw new Error(`corrupt zip: invalid local header for ${entry.name}`);
   const lh = source.read(loc, 30);
   if (lh.readUInt32LE(0) !== ZIP_SIG_LOCAL) throw new Error(`corrupt zip: invalid local header for ${entry.name}`);
   if ((lh.readUInt16LE(6) & 0x0041) !== 0) throw new Error(`encrypted zip entry not supported: ${entry.name}`);
@@ -277,6 +303,7 @@ export function decodeZipEntryPayload(
     throw new Error(`unsupported zip compression method ${entry.method} for ${entry.name}`);
   }
   const cap = opts.maxOutputBytes;
+  if (cap !== undefined) assertValidLimit(cap, 'maxOutputBytes');
   const limitErr = () => new Error(opts.limitErrorMessage ?? `zip entry exceeds size limit (${cap} bytes): ${entry.name}`);
   let data: Buffer;
   if (entry.method === 0) {
@@ -286,14 +313,13 @@ export function decodeZipEntryPayload(
     if (cap !== undefined && compressed.length > cap) throw limitErr();
     data = Buffer.from(compressed);
   } else {
-    const maxOutputLength = cap !== undefined
-      ? Math.max(1, Math.min(cap, MAX_INFLATE_OUTPUT))
-      : Math.max(1, entry.uncompressedSize);
+    const maxOutputLength = Math.max(1, Math.min(Math.floor(cap ?? entry.uncompressedSize), MAX_INFLATE_OUTPUT));
     try {
       data = zlib.inflateRawSync(compressed, { maxOutputLength });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE' && opts.limitErrorMessage) {
-        throw limitErr();
+      if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') {
+        if (cap !== undefined) throw limitErr();
+        throw new Error(`corrupt zip: uncompressed size mismatch for ${entry.name}`);
       }
       throw error;
     }
@@ -318,6 +344,7 @@ export function listZipEntries(source: string | Buffer): string[] {
 }
 
 export function readZipEntry(source: string | Buffer, entryName: string, maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES): Buffer {
+  assertValidLimit(maxEntryBytes, 'maxEntryBytes');
   const src = bufferZipSource(toBuffer(source));
   const { cdOffset, entries } = readZipCentralDirectory(src);
   const matches = entries.filter(e => e.name === entryName);
@@ -332,5 +359,5 @@ export function readZipEntry(source: string | Buffer, entryName: string, maxEntr
     throw new Error(`zip entry exceeds size limit (${entry.uncompressedSize} > ${maxEntryBytes}): ${entryName}`);
   }
   const compressed = readZipLocalPayload(src, entry, cdOffset);
-  return decodeZipEntryPayload(compressed, entry, { maxOutputBytes: entry.uncompressedSize });
+  return decodeZipEntryPayload(compressed, entry);
 }
