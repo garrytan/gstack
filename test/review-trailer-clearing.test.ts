@@ -386,6 +386,9 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
       'p2/red-team/token.ts#1',
       'p2/red-team#0',
       'p0/red-team#1',
+      'pass-p0/red-team#1',
+      'pass-p02/red-team#1',
+      'pass-p1-extra/red-team#1',
       'src/x.ts:1:leak',
       'security/xss#1',
       'security/src/auth.ts#1',
@@ -401,7 +404,9 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     }
     for (const goodId of [
       'p1/specialist/security#1',
+      'pass-p1/specialist/security#1',
       'p1-voices/outside-voice/astra-read-only#1',
+      'pass-p1-voices/adversarial-native#1',
       'p1/specialist-batched#1/2#1',
       'fc2/fix-check#1',
       'sf-0123456789ab',

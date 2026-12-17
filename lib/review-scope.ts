@@ -17,7 +17,7 @@
 import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
-import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
+import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassDir, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
 import {
@@ -416,14 +416,13 @@ function buildLedgerIndex(ledgers: readonly (readonly LedgerBlocker[])[], ledger
       const parsed = lp?.name && key.startsWith(`${lp.name}/`) ? { passDir: lp.name, bareId: key.slice(lp.name.length + 1) } : parsePassQualifiedLedgerId(key);
       if (!parsed) continue;
       const isFixCheck = Boolean(lp?.fixCheck || parsed.passDir === 'fc' || /^fc\d*$/.test(parsed.passDir) || parsed.passDir === 'fix-check');
-      const passMatch = isFixCheck ? null : /^p(\d+)$/.exec(parsed.passDir);
-      const voicesMatch = isFixCheck ? null : /^p(\d+)-voices$/.exec(parsed.passDir);
+      const parsedPassDir = isFixCheck ? null : parsePassDir(parsed.passDir);
       const blocker = lb.find(b => b.key === key || b.id === parsed.bareId);
       const list = byBare.get(parsed.bareId) ?? [];
       list.push({
         idx, key, passDir: parsed.passDir, bareId: parsed.bareId,
-        passNum: passMatch ? Number(passMatch[1]) : undefined,
-        voicesPassNum: voicesMatch ? Number(voicesMatch[1]) : undefined,
+        passNum: parsedPassDir && !parsedPassDir.voices ? parsedPassDir.pass : undefined,
+        voicesPassNum: parsedPassDir && parsedPassDir.voices ? parsedPassDir.pass : undefined,
         isFixCheck, blocker,
       });
       byBare.set(parsed.bareId, list);
@@ -560,8 +559,16 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   }
   const loopRows = [...dedupedRows.values()];
   const passes = loopRows.filter(r => r.skill === 'review');
-  const named = (dir: string) => { const n = /^p(\d+)$/.exec(dir)?.[1]; return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`)))); };
-  const passNo = (p: LedgerPass) => (p.fixCheck ? undefined : Number(/^p(\d+)$/.exec(p.name ?? '')?.[1] ?? NaN));
+  const named = (dir: string) => {
+    const parsed = parsePassDir(dir);
+    const n = parsed && !parsed.voices ? String(parsed.pass) : undefined;
+    return loopRows.some(r => (n !== undefined && r.skill === 'review' && String(r.pass) === n) || (Array.isArray(r.findings) && r.findings.some((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id.startsWith(`${dir}/`))));
+  };
+  const passNo = (p: LedgerPass) => {
+    if (p.fixCheck) return undefined;
+    const parsed = parsePassDir(p.name ?? '');
+    return parsed && !parsed.voices ? parsed.pass : undefined;
+  };
   const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
   const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : []; }));
   const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids!.length} collected findings are left out`);

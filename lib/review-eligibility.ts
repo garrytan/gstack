@@ -7,6 +7,7 @@ import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
+import { parsePassDir } from './review-ledger-id';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -346,12 +347,19 @@ export function evaluateReviewRun(input: RunInput) {
     if (gap) return { refusal: gap };
     const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
     const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
+    const seenPassSlots = new Map<string, string>();
     for (const file of input.files) {
-      const dirName = path.basename(path.dirname(path.resolve(file)));
+      const dirPath = path.dirname(path.resolve(file));
+      const dirName = path.basename(dirPath);
       if (voidedDirs.has(dirName)) continue;
-      const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
-      if (!n) continue;
-      const matching = passes.filter(r => r.pass === Number(n));
+      const parsed = parsePassDir(dirName);
+      if (!parsed) continue;
+      const slotKey = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
+      const canonical = (() => { try { return fs.realpathSync(dirPath); } catch { return dirPath; } })();
+      const prevDir = seenPassSlots.get(slotKey);
+      if (prevDir && prevDir !== canonical) return { refusal: ambiguous };
+      seenPassSlots.set(slotKey, canonical);
+      const matching = passes.filter(r => r.pass === parsed.pass);
       if (matching.length !== 1) return { refusal: ambiguous };
       const rowTree = matching[0]!.review_binding?.start_wtree;
       for (const e of readLedger(file)) {

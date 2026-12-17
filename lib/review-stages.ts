@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
 import { activeBlocked, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
+import { parsePassDir } from './review-ledger-id';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { resolveBaseBranch } from './ship-policy';
 import {
@@ -225,15 +226,42 @@ function collectLedgerEvidence(ledgerFile: string, inPassDir: boolean): Map<stri
   return byReader;
 }
 
-const PASS_DIR_RE = /^(?:pass-)?p(\d+)(?:-voices)?$/;
+function canonicalDir(dirPath: string): string {
+  const abs = path.resolve(dirPath);
+  try { return fs.realpathSync(abs); } catch { return abs; }
+}
+
+interface DuplicatePassSlot {
+  pass: number;
+  voices: boolean;
+  dirs: Set<string>;
+  names: Set<string>;
+}
+
+function findDuplicatePassSlots(ledgers: readonly string[]): { slots: DuplicatePassSlot[]; collidingDirs: Set<string> } {
+  const bySlot = new Map<string, DuplicatePassSlot>();
+  for (const lf of ledgers) {
+    const dirPath = path.dirname(path.resolve(lf));
+    const dirName = path.basename(dirPath);
+    const parsed = parsePassDir(dirName);
+    if (!parsed) continue;
+    const key = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
+    const slot = bySlot.get(key) ?? { pass: parsed.pass, voices: parsed.voices, dirs: new Set<string>(), names: new Set<string>() };
+    slot.dirs.add(canonicalDir(dirPath));
+    slot.names.add(dirName);
+    bySlot.set(key, slot);
+  }
+  const slots = [...bySlot.values()].filter(s => s.dirs.size > 1);
+  const collidingDirs = new Set<string>(slots.flatMap(s => [...s.dirs]));
+  return { slots, collidingDirs };
+}
 
 function latestPassGroup(files: readonly string[]): string[] {
   const withRenders = files.filter(f => readLedger(f).some(e => e.event === 'rendered'));
   if (!withRenders.length) return [];
   const passNum = (f: string): number | null => {
     const dir = path.basename(path.dirname(path.resolve(f)));
-    const m = PASS_DIR_RE.exec(dir);
-    return m ? Number(m[1]) : null;
+    return parsePassDir(dir)?.pass ?? null;
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
   if (!nums.length) return withRenders;
@@ -273,13 +301,16 @@ function evaluateFromSources(opts: {
   workdirClean: boolean;
   carry?: StageTreeCarryContext;
 }): ReviewStagesReport {
+  const { slots: duplicateSlots, collidingDirs } = findDuplicatePassSlots(opts.ledgers);
   const episodesByReader = new Map<string, ReaderEvidence[]>();
-  let anyPassDir = false;
+  let anyPassDir = duplicateSlots.length > 0;
   let anyJudgeBad = false;
   let anyJudgeMissing = false;
   let anyOutput = false;
   for (const lf of opts.ledgers) {
-    const isPassDir = PASS_DIR_RE.test(path.basename(path.dirname(path.resolve(lf))));
+    const dirPath = path.dirname(path.resolve(lf));
+    if (collidingDirs.has(canonicalDir(dirPath))) continue;
+    const isPassDir = parsePassDir(path.basename(dirPath)) !== null;
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
     for (const [reader, episodes] of map) {
@@ -300,6 +331,8 @@ function evaluateFromSources(opts: {
   const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
   for (const m of opts.manifests) {
+    const manifestDir = canonicalDir(path.dirname(path.resolve(m.ledger)));
+    if (collidingDirs.has(manifestDir)) continue;
     for (const r of m.readers) {
       if (r.prompt_file) continue;
       byReader.set(r.reader, r);
@@ -402,6 +435,22 @@ function evaluateFromSources(opts: {
       ...(renderedSha ? { rendered_sha256: renderedSha } : {}),
     };
     stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
+  }
+
+  for (const slot of duplicateSlots) {
+    const names = [...slot.names].sort().join(', ');
+    stages.push({
+      reader: `pass-dir/p${slot.pass}${slot.voices ? '-voices' : ''}`,
+      stage: slot.voices ? 'voices' : 'specialists',
+      role: slot.voices ? 'adversarial-native' : 'specialist-batched',
+      lane: slot.voices ? 'voices' : 'functional',
+      mandatory: true,
+      status: 'incomplete',
+      tree: null,
+      reason: 'duplicate_pass_dir',
+      owner: 'lane',
+      action: `remove duplicate pass directories (${names}) occupying pass ${slot.pass}${slot.voices ? ' voices' : ''} and run a clean pass`,
+    });
   }
 
   const bound = stages.filter(s => s.status === 'bound');
