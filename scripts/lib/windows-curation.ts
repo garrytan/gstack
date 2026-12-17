@@ -548,6 +548,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'drives bin/gstack-review-log, gstack-review-dispatch, gstack-review-scope, gstack-ship-release and gstack-ship-receipt (shebangs) through test/helpers/restamp-fixture.ts and skips on win32',
   },
   {
+    file: 'test/review-eligibility-same-pass-closure-dedupe.test.ts',
+    reason: 'drives bin/gstack-review-log and gstack-review-scope (shebangs) through test/helpers/restamp-fixture.ts and skips its CLI block on win32, like test/review-eligibility.test.ts',
+  },
+  {
     file: 'test/review-pass-write-tool.test.ts',
     reason: 'runs bin/gstack-review-dispatch (a shebang) and bash git fixtures through test/helpers/review-pass-harness.ts, like the other review-pass files',
   },
