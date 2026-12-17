@@ -31,29 +31,73 @@ const GATE: ReleaseGatePolicy = { cadence_hours: 8, gate_workflow: 'evals.yml', 
 const roots: string[] = [];
 const savedStateRoot = process.env.GSTACK_STATE_ROOT;
 afterEach(() => { if (savedStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = savedStateRoot; });
-afterAll(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
+afterAll(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
 const ID = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
-const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...ID } }).trim();
+const GIT_FAST_CFG = ['-c', 'core.autocrlf=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'];
+const git = (cwd: string, ...args: string[]) => execFileSync('git', [...GIT_FAST_CFG, ...args], { cwd, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...ID } }).trim();
 
-/** origin with base (also stable) and c1..c5 on main, and work cloned from it; the state root is the fixture's own. */
-function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-'));
-  roots.push(root);
-  const origin = path.join(root, 'origin.git');
-  const seed = path.join(root, 'seed');
-  const work = path.join(root, 'work');
-  git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+function disableRepoNoise(repoDir: string): void {
+  const cfgPath = path.join(repoDir, '.git', 'config');
+  const cfg = fs.readFileSync(cfgPath, 'utf8');
+  if (!cfg.includes('autocrlf = false')) {
+    fs.writeFileSync(cfgPath, cfg + '\n[core]\n\tautocrlf = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n');
+  }
+}
+
+function retargetOrigin(repoDir: string, fromOrigin: string, toOrigin: string): void {
+  const cfgPath = path.join(repoDir, '.git', 'config');
+  const prev = fs.readFileSync(cfgPath, 'utf8');
+  const escFrom = fromOrigin.replace(/\\/g, '\\\\');
+  const escTo = toOrigin.replace(/\\/g, '\\\\');
+  const slashFrom = fromOrigin.replace(/\\/g, '/');
+  const slashTo = toOrigin.replace(/\\/g, '/');
+  let next = prev;
+  if (escFrom !== fromOrigin && prev.includes(escFrom)) next = prev.replaceAll(escFrom, escTo);
+  else if (prev.includes(fromOrigin)) next = prev.replaceAll(fromOrigin, toOrigin);
+  else if (slashFrom !== fromOrigin && prev.includes(slashFrom)) next = prev.replaceAll(slashFrom, slashTo);
+  if (next === prev) git(repoDir, 'remote', 'set-url', 'origin', toOrigin);
+  else fs.writeFileSync(cfgPath, next);
+}
+
+let fixtureTemplate: { dir: string; origin: string; base: string; c: string[] } | null = null;
+function getFixtureTemplate() {
+  if (fixtureTemplate) return fixtureTemplate;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-tpl-'));
+  roots.push(dir);
+  const origin = path.join(dir, 'origin.git');
+  const seed = path.join(dir, 'seed');
+  const work = path.join(dir, 'work');
+  git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
   fs.mkdirSync(seed);
   git(seed, 'init', '-q', '-b', 'main');
   git(seed, 'remote', 'add', 'origin', origin);
-  const commit = (name: string) => { fs.writeFileSync(path.join(seed, 'VERSION'), name + '\n'); git(seed, 'add', '-A'); git(seed, 'commit', '-q', '-m', name); git(seed, 'push', '-q', 'origin', 'main'); return git(seed, 'rev-parse', 'HEAD'); };
-  const base = commit('base');
+  const seedCommit = (name: string) => { fs.writeFileSync(path.join(seed, 'VERSION'), name + '\n'); git(seed, 'add', '-A'); git(seed, 'commit', '-q', '-m', name); return git(seed, 'rev-parse', 'HEAD'); };
+  const base = seedCommit('base');
   git(seed, 'push', '-q', 'origin', 'main:stable');
-  const c = [1, 2, 3, 4, 5].map(i => commit('c' + i));
-  git(root, 'clone', '-q', origin, work);
+  const c = [1, 2, 3, 4, 5].map(i => seedCommit('c' + i));
+  git(seed, 'push', '-q', 'origin', 'main');
+  git(dir, 'clone', '-q', origin, work);
+  disableRepoNoise(seed);
+  disableRepoNoise(work);
+  fixtureTemplate = { dir, origin, base, c };
+  return fixtureTemplate;
+}
+
+/** origin with base (also stable) and c1..c5 on main, and work cloned from it; the state root is the fixture's own. */
+function fixture() {
+  const tpl = getFixtureTemplate();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-'));
+  roots.push(root);
+  fs.cpSync(tpl.dir, root, { recursive: true });
+  const origin = path.join(root, 'origin.git');
+  const seed = path.join(root, 'seed');
+  const work = path.join(root, 'work');
+  retargetOrigin(seed, tpl.origin, origin);
+  retargetOrigin(work, tpl.origin, origin);
+  const commit = (name: string) => { fs.writeFileSync(path.join(seed, 'VERSION'), name + '\n'); git(seed, 'add', '-A'); git(seed, 'commit', '-q', '-m', name); git(seed, 'push', '-q', 'origin', 'main'); return git(seed, 'rev-parse', 'HEAD'); };
   process.env.GSTACK_STATE_ROOT = path.join(root, 'state');
-  return { root, origin, seed, work, base, c, commit };
+  return { root, origin, seed, work, base: tpl.base, c: [...tpl.c], commit };
 }
 
 interface Outcome { conclusion: string; artifacts: Record<string, Record<string, string>>; status?: string }
@@ -1414,14 +1458,15 @@ describe('release gate: verdict, range and policy units', () => {
 });
 
 describe('release gate: unconditional open-gate reconciliation, positive stamp pinning, tested-sha validation, and 3-phase concurrent-merge fixture', () => {
-  /** Realistic repository with changelog_fragments + release_gate policy, VERSION, package.json, CHANGELOG.md, and stamp helpers. */
-  function stampedFixture() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-stamped-'));
-    roots.push(root);
-    const origin = path.join(root, 'origin.git');
-    const seed = path.join(root, 'seed');
-    const work = path.join(root, 'work');
-    git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+  let stampedTemplate: { dir: string; origin: string; s0: string } | null = null;
+  function getStampedTemplate() {
+    if (stampedTemplate) return stampedTemplate;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-stamped-tpl-'));
+    roots.push(dir);
+    const origin = path.join(dir, 'origin.git');
+    const seed = path.join(dir, 'seed');
+    const work = path.join(dir, 'work');
+    git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
     fs.mkdirSync(seed);
     git(seed, 'init', '-q', '-b', 'main');
     git(seed, 'remote', 'add', 'origin', origin);
@@ -1451,7 +1496,25 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
     git(seed, 'tag', '-a', 'v1.0.0.0', s0, '-m', 'r v1.0.0.0');
     git(seed, 'push', '-q', 'origin', 'main', 'main:stable', 'refs/tags/v1.0.0.0');
 
-    git(root, 'clone', '-q', origin, work);
+    git(dir, 'clone', '-q', origin, work);
+    disableRepoNoise(seed);
+    disableRepoNoise(work);
+    stampedTemplate = { dir, origin, s0 };
+    return stampedTemplate;
+  }
+
+  /** Realistic repository with changelog_fragments + release_gate policy, VERSION, package.json, CHANGELOG.md, and stamp helpers. */
+  function stampedFixture() {
+    const tpl = getStampedTemplate();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-stamped-'));
+    roots.push(root);
+    fs.cpSync(tpl.dir, root, { recursive: true });
+    const origin = path.join(root, 'origin.git');
+    const seed = path.join(root, 'seed');
+    const work = path.join(root, 'work');
+    retargetOrigin(seed, tpl.origin, origin);
+    retargetOrigin(work, tpl.origin, origin);
+    const s0 = tpl.s0;
     process.env.GSTACK_STATE_ROOT = path.join(root, 'state');
 
     const commitFiles = (message: string, files: Record<string, string | null>) => {

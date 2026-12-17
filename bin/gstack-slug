@@ -150,6 +150,7 @@ MODE_ARG2=""
 COPY_PATHS=()
 case "${1:-}" in
   "") ;;
+  --repo) MODE=repo ;;
   --identity) MODE=identity ;;
   --get) MODE=get; MODE_ARG="${2:-}"
     case "$MODE_ARG" in SLUG|REPO_SLUG|BRANCH|PROJECT_REMOTE|PROJECT_ROOT|PROJECT_MARKER|LEGACY_SLUG|FORMER_SLUGS) ;;
@@ -301,8 +302,8 @@ _slug_msys_path() {
   case "$p" in [A-Za-z]:\\*) p="${p//\\//}" ;; esac
   case "$p" in
     [A-Z]:/*|[A-Z]:)
-      d=$(printf '%s' "${p:0:1}" | tr 'A-Z' 'a-z')
-      _smp_out="/$d${p:2}"
+      _gri_lower_into "${p:0:1}"
+      _smp_out="/$_gri_lo${p:2}"
       ;;
     [a-z]:/*|[a-z]:)
       _smp_out="/${p:0:1}${p:2}"
@@ -804,9 +805,10 @@ _live_path_differs_from_own() { # $1 live_path
     esac
   fi
   if [[ "$_foo_complex" -eq 1 || -n "$_foo_url" || -n "$anchor_common" ]]; then
-    rroot=$(_outermost_remote_repo "$probe")
+    _outermost_remote_repo_into "$probe"
+    rroot="$_orr_root"
     if [[ -n "$rroot" ]]; then
-      rurl=$(_git_raw_origin_url "$rroot") || rurl=""
+      rurl="$_orr_url"
       if [[ -n "$rurl" ]]; then
         gstack_remote_slug "$rurl"
         case "$_gri_slug" in
@@ -935,6 +937,35 @@ _should_upgrade_identity() { # $1 allow_local, $2 current_owner -> 0 if should u
   return 1
 }
 
+_SLUG_TMP_SEQ=0
+_slug_write_temp_into() { # $1 dir, $2 prefix, $3 content -> sets _swt_out; zero-fork noclobber, mktemp fallback
+  local dir="$1" prefix="$2" content="$3" cand="" _nc=0 _old_umask="" _existed=0
+  _swt_out=""
+  _SLUG_TMP_SEQ=$((_SLUG_TMP_SEQ + 1))
+  cand="$dir/.${prefix}.$$.${_SLUG_TMP_SEQ}"
+  [[ -e "$cand" || -L "$cand" ]] && _existed=1
+  _old_umask=$(umask)
+  umask 077
+  [[ -o noclobber ]] && _nc=1
+  set -C
+  if { printf '%s' "$content" > "$cand"; } 2>/dev/null; then
+    [[ $_nc -eq 0 ]] && set +C
+    umask "$_old_umask"
+    _swt_out="$cand"
+    return 0
+  fi
+  [[ $_nc -eq 0 ]] && set +C
+  umask "$_old_umask"
+  [[ $_existed -eq 0 ]] && rm -f "$cand" 2>/dev/null || true
+  cand=$(mktemp "$dir/.${prefix}.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '%s' "$content" > "$cand" 2>/dev/null; then
+    rm -f "$cand" 2>/dev/null || true
+    return 1
+  fi
+  _swt_out="$cand"
+  return 0
+}
+
 _atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim_status (owned|foreign|readonly), _claimed_id
   local slug="$1" allow_local="${2:-1}" bucket="$GSTACK_STATE_ROOT/projects/$1" id_file tmp _retry=0 _eff_local="" _eff_prev=""
   id_file="$bucket/$_REPO_ID_FILE"
@@ -958,12 +989,9 @@ _atomic_claim_repo_identity() { # $1 slug, [$2 allow_local (1|0)] -> sets _claim
     fi
     return 0
   fi
-  mkdir -p "$bucket" 2>/dev/null || { _claim_status=readonly; return 0; }
-  tmp=$(mktemp "$bucket/.repo-identity.tmp.XXXXXX" 2>/dev/null) || { _claim_status=readonly; return 0; }
-  if ! printf '%s\n' "$OWN_PRIMARY_ID" > "$tmp" 2>/dev/null; then
-    rm -f "$tmp" 2>/dev/null || true
-    _claim_status=readonly; return 0
-  fi
+  [[ -d "$bucket" ]] || mkdir -p "$bucket" 2>/dev/null || { _claim_status=readonly; return 0; }
+  _slug_write_temp_into "$bucket" "repo-identity.tmp" "${OWN_PRIMARY_ID}"$'\n' || { _claim_status=readonly; return 0; }
+  tmp="$_swt_out"
   if ln "$tmp" "$id_file" 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null || true
     _claim_status=owned; _claimed_id="$OWN_PRIMARY_ID"
@@ -1258,19 +1286,27 @@ _outermost_project_root() {
 #     an inner repo under an outer canonical-remote repo still resolves to
 #     the OUTER repo's remote (outermost wins), same as before.
 #     Note: git spawns only at `.git`-bearing ancestors — typically one.
-_outermost_remote_repo() {
-  local dir="$1"
-  local outermost="" parent="" depth=0
+_outermost_remote_repo_into() { # $1 dir -> sets _orr_root, _orr_url
+  local dir="$1" parent="" depth=0 u=""
+  _orr_root=""
+  _orr_url=""
   while [[ -n "$dir" && "$dir" != "/" && $depth -lt 64 ]]; do
-    if [[ -e "$dir/.git" ]] && _git_raw_origin_url "$dir" >/dev/null; then
-      outermost="$dir"
+    if [[ -e "$dir/.git" ]]; then
+      if u=$(_git_raw_origin_url "$dir") && [[ -n "$u" ]]; then
+        _orr_root="$dir"
+        _orr_url="$u"
+      fi
     fi
     _slug_dirname "$dir"; parent="$_sd_out"
     [[ "$parent" == "$dir" ]] && break # dirname fixed point (C:/, ., //srv)
     dir="$parent"
     depth=$((depth + 1))
   done
-  printf '%s' "$outermost"
+}
+
+_outermost_remote_repo() {
+  _outermost_remote_repo_into "$1"
+  printf '%s' "$_orr_root"
 }
 
 # Only compute the project root if we don't already have a slug (env override
@@ -1291,15 +1327,18 @@ _REMOTE_RESOLVED=0
 _resolve_remote() {
   if [[ "$_REMOTE_RESOLVED" -eq 1 ]]; then return 0; fi
   _REMOTE_RESOLVED=1
+  REMOTE_ROOT=""
+  REMOTE_URL=""
   if [[ -n "${MARKER_ROOT:-}" ]]; then
     # A marked folder consults only its own remote, never an outer repo's.
-    REMOTE_ROOT=""
-    [[ -e "$MARKER_ROOT/.git" ]] && _git_raw_origin_url "$MARKER_ROOT" >/dev/null && REMOTE_ROOT="$MARKER_ROOT"
+    if [[ -e "$MARKER_ROOT/.git" ]]; then
+      REMOTE_URL=$(_git_raw_origin_url "$MARKER_ROOT") || REMOTE_URL=""
+      [[ -n "$REMOTE_URL" ]] && REMOTE_ROOT="$MARKER_ROOT"
+    fi
   else
-    REMOTE_ROOT=$(_outermost_remote_repo "$PROJECT_DIR")
-  fi
-  if [[ -n "$REMOTE_ROOT" ]]; then
-    REMOTE_URL=$(_git_raw_origin_url "$REMOTE_ROOT") || REMOTE_URL=""
+    _outermost_remote_repo_into "$PROJECT_DIR"
+    REMOTE_ROOT="$_orr_root"
+    REMOTE_URL="$_orr_url"
   fi
   return 0
 }
@@ -1313,11 +1352,8 @@ _resolve_remote() {
 MARKER_ROOT=""
 MARKER_IGNORED=""
 _HOME_LOG="${HOME:-}"
-_HOME_PHYS=$(cd "$_HOME_LOG" 2>/dev/null && pwd -P) || _HOME_PHYS=""
+_HOME_PHYS=""
 _UNDER_HOME=0
-for _h in "$_HOME_LOG" "$_HOME_PHYS"; do
-  [[ -n "$_h" && "$_h" != / && "$PROJECT_DIR" == "$_h"/* ]] && _UNDER_HOME=1
-done
 _is_home_or_above() {
   local h
   for h in "$_HOME_LOG" "$_HOME_PHYS"; do
@@ -1364,7 +1400,11 @@ _find_project_marker() {
 }
 # A linked worktree outside the marked folder follows its main checkout: on a
 # miss the walk repeats from the main checkout, under that folder's $HOME rule.
-if [[ -z "$SLUG" && ! ( "$MODE" == get && "$MODE_ARG" == REPO_SLUG ) ]]; then
+if [[ -z "$SLUG" && "$MODE" != "repo" && ! ( "$MODE" == get && "$MODE_ARG" == REPO_SLUG ) ]]; then
+  _HOME_PHYS=$(cd "$_HOME_LOG" 2>/dev/null && pwd -P) || _HOME_PHYS=""
+  for _h in "$_HOME_LOG" "$_HOME_PHYS"; do
+    [[ -n "$_h" && "$_h" != / && "$PROJECT_DIR" == "$_h"/* ]] && _UNDER_HOME=1
+  done
   _find_project_marker "$PROJECT_DIR"
   _main=""
   _slug_basename "${GIT_COMMON_DIR:-x}"
@@ -1386,10 +1426,12 @@ if [[ -z "$SLUG" && ! ( "$MODE" == get && "$MODE_ARG" == REPO_SLUG ) ]]; then
   fi
 fi
 _write_cache_entry() { # $1 file, $2 content; atomic, best-effort
-  local tmp
-  mkdir -p "$(dirname "$1")" 2>/dev/null || return 0
-  tmp=$(mktemp "$(dirname "$1")/.slug-XXXXXX" 2>/dev/null) || return 0
-  printf '%s' "$2" > "$tmp" && mv "$tmp" "$1" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  local dir tmp
+  _slug_dirname "$1"; dir="$_sd_out"
+  [[ -d "$dir" ]] || mkdir -p "$dir" 2>/dev/null || return 0
+  _slug_write_temp_into "$dir" "slug" "$2" || return 0
+  tmp="$_swt_out"
+  mv "$tmp" "$1" 2>/dev/null || rm -f "$tmp" 2>/dev/null
   return 0
 }
 CONTESTED_LEGACY=""
@@ -1741,8 +1783,11 @@ if [[ -n "$SLUG" && "$SLUG_FROM_ENV" -eq 0 && -z "$MARKER_ROOT" && "$_RES_READON
     _write_v3_if_changed "$_v3f" "$SLUG" "$_V3_CLAIMED_ID" "$_pub_cfg" "$CONTESTED_LEGACY" "$_pub_rem" "$_V3_PREV" "$_V3_ADOPT"
     [[ "$V3_CACHE_FILE" == "$V3_LEGACY_CACHE_FILE" ]] && break
   done
+  _v2_seen=$'\n'
   for _f in "$CACHE_FILE" "$NORM_CACHE_FILE" "$LEGACY_CACHE_FILE" "$NORM_LEGACY_CACHE_FILE"; do
     [[ -n "$_f" ]] || continue
+    case "$_v2_seen" in *$'\n'"$_f"$'\n'*) continue ;; esac
+    _v2_seen="${_v2_seen}${_f}"$'\n'
     _write_v2_safe "$_f" "$SLUG" "$_V3_CLAIMED_ID" "$_V3_REPLACED"
   done
 fi
@@ -1857,7 +1902,7 @@ if [[ "$MODE" == "adopt-from" ]]; then
   [[ "$PENDING" -eq 0 ]]
   exit $?
 fi
-if [[ "$MODE" == "default" ]]; then
+if [[ "$MODE" == "default" || "$MODE" == "repo" ]]; then
   echo "SLUG=$SLUG"
   echo "BRANCH=$BRANCH"
   exit 0

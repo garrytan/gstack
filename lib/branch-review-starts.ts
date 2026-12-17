@@ -21,6 +21,7 @@ import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './rev
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
+import { isOfflineEnv } from './default-base';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -1006,6 +1007,12 @@ export function discoverOpenPrHistory(
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
   if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
+  if (isOfflineEnv(env)) {
+    return {
+      priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
+      prNumber: null, hasStopLock: false, hostedError: 'GSTACK_OFFLINE is set',
+    };
+  }
 
   const pr = ghSpawnSync(
     ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,body,isCrossRepository'],
