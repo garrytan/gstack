@@ -491,7 +491,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '12.34', charged: '0.50' });
     }
 
-    // 3. Pass 1/2 stay fail-soft when tools.thread.get throws without input.jam while signaling unavailable to convergence gates
+    // 3. Pass 1/2 stay fail-soft when tools.thread.get throws without input.jam and never poison dispatch env
     {
       const { dir, env: rawEnv } = repo();
       const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'failsoft');
@@ -503,7 +503,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(res).not.toContain('STOP:');
       expect(res).toContain('NEXT: judge (Phase 4)');
       expect(res).toContain('BUDGET_NOTE: skipped (missing input.jam)');
-      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: 'unavailable', charged: '' });
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
     }
 
     // 4. Omitting input.jam with record+step on a capped ledger never feeds thread_id='this' into ship-budget

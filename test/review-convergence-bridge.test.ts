@@ -617,6 +617,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     for (const [msg, wantCode] of [
       ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)', 'PR_HISTORY_UNAVAILABLE'],
       ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb wtree=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb dirty=false (PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh api 503))', 'PR_HISTORY_UNAVAILABLE'],
+      ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (convergence fail-closed: hosted PR history unavailable (gh api 503))', 'PR_HISTORY_UNAVAILABLE'],
       ['PR_ROUND_CAP: branch=feat/convergence-transient-outage rounds=2/2 (discovered PR review history could not be persisted: EACCES)', 'PR_HISTORY_PERSIST_FAILED'],
     ] as const) {
       fs.writeFileSync(
@@ -683,8 +684,84 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
       });
       expect(res, label).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
-      expect(res, label).toContain('PR_ROUND_CAP:');
+      expect(res, label).toContain('NEXT: stop');
       expect(h.creates, label).toHaveLength(0);
+    }
+
+    // 1b. Transient thread.get failure on convergence entry and Step 11 voices after Step 9 issues_found writes ZERO cap-refusal stops and recovers cleanly
+    {
+      const fx = setupConvergingBranch('feat/cost-unavailable-voices-recover');
+      let failGet = true;
+      const h = host(fx.repoDir, fx.env);
+      h.tools.thread.get = async () => {
+        if (failGet) throw new Error('transient billing outage');
+        return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
+      };
+      const outP3 = path.join(fx.root, 'out-p3');
+      // Outage during --blocking-open also classifies as COST_SENSOR_UNAVAILABLE without poisoning stops
+      const resBlock = await runPass(h, {
+        base: 'main',
+        out: outP3,
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0'],
+      });
+      expect(resBlock).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(h.creates).toHaveLength(0);
+
+      // Recover -> Pass 3 Step 9 completes normally on a gate-class diff (has Step 11 voices in manifest)
+      failGet = false;
+      const resP3 = await runPass(h, {
+        base: 'main',
+        out: outP3,
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resP3).toContain('NEXT: judge');
+      const tokenMatch = /REVIEW_LOG_START: review token=(\S+)/.exec(resP3);
+      expect(tokenMatch).not.toBeNull();
+      // Log Step 9 with issues_found (non-empty unresolved blockers) so summary.evidence.valid is false
+      const headSha = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const row = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'issues_found',
+        issues_found: 1, critical: 1, informational: 0, completed: true, converged: false, pass: 3,
+        review_scope: 'frozen', commit: headSha,
+        findings: [{ fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true, raised_by: 'specialist' }],
+      });
+      const logged = spawnSync(path.join(BIN, 'gstack-review-log'), [row, '--finish', tokenMatch![1]!], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(logged.status, logged.stderr).toBe(0);
+
+      // Outage during Step 11 voices on shared convergence manifest stops with COST_SENSOR_UNAVAILABLE and writes ZERO cap-refusal stops
+      failGet = true;
+      const resVoicesFail = await runPass(h, {
+        base: 'main',
+        out: outP3,
+        pass: 'p3',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resVoicesFail).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      const roundsDir = path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
+      const roundFiles = fs.readdirSync(roundsDir).filter(f => f.endsWith('.json'));
+      expect(roundFiles.length).toBeGreaterThan(0);
+      const ledgerAfterFail = JSON.parse(fs.readFileSync(path.join(roundsDir, roundFiles[0]!), 'utf8')) as { stops?: unknown[] };
+      expect(ledgerAfterFail.stops ?? []).toHaveLength(0);
+
+      // Outage clears -> Step 11 voices succeeds cleanly without permanent PR_ROUND_CAP deadlock
+      failGet = false;
+      const resVoicesOk = await runPass(h, {
+        base: 'main',
+        out: outP3,
+        pass: 'p3',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resVoicesOk).not.toContain('STOP:');
+      expect(resVoicesOk).toContain('NEXT: judge');
     }
 
     // 2. Mid-pass stage fails closed before red-team if thread.get fails after specialists settle
