@@ -514,14 +514,17 @@ function summarizeLiveWorkflowStats(
 ): Record<string, LiveWorkflowCatchStats> {
   const byWf: Record<string, LiveWorkflowCatchStats> = Object.create(null);
   for (const s of runtime.workflowSummaries) {
+    if (s.sampledRuns <= 0) continue;
     byWf[s.workflowPath] = {
       workflowPath: s.workflowPath, totalRuns: s.totalRuns, failedRuns: 0,
       sameShaFlakes: 0, suspectedCatches: 0, avoidableWasteMinutes: s.avoidableWasteMinutes,
       totalMinutes: s.totalMinutes, estimatedUsd: s.estimatedUsd, isPaidOnRepo: false,
-      isStandardFreeOnPublic: runtime.visibility === 'public', topSlowJobName: null, topSlowJobMinutes: 0,
+      isStandardFreeOnPublic: false, topSlowJobName: null, topSlowJobMinutes: 0,
     };
   }
 
+  const observedJobs = new Map<string, number>();
+  const sawNonFree = new Map<string, boolean>();
   const jobDurations = new Map<string, { wf: string; job: string; minutes: number }>();
   const branchGroups = new Map<string, Array<{ sha: string; attempt: number; conclusion: string | null; ts: number }>>();
 
@@ -529,11 +532,12 @@ function summarizeLiveWorkflowStats(
     const entry = byWf[m.workflowPath] ?? (byWf[m.workflowPath] = {
       workflowPath: m.workflowPath, totalRuns: 0, failedRuns: 0, sameShaFlakes: 0,
       suspectedCatches: 0, avoidableWasteMinutes: 0, totalMinutes: 0, estimatedUsd: 0,
-      isPaidOnRepo: false, isStandardFreeOnPublic: runtime.visibility === 'public',
+      isPaidOnRepo: false, isStandardFreeOnPublic: false,
       topSlowJobName: null, topSlowJobMinutes: 0,
     });
+    observedJobs.set(m.workflowPath, (observedJobs.get(m.workflowPath) ?? 0) + 1);
     if (m.isPaidOnRepo) entry.isPaidOnRepo = true;
-    if (!m.isStandardFreeOnPublic) entry.isStandardFreeOnPublic = false;
+    if (!m.isStandardFreeOnPublic) sawNonFree.set(m.workflowPath, true);
     if (m.conclusion === 'failure' || m.conclusion === 'timed_out') entry.failedRuns++;
 
     const durKey = m.workflowPath + '::' + m.jobName;
@@ -548,6 +552,14 @@ function summarizeLiveWorkflowStats(
       list.push({ sha: m.headSha, attempt: m.runAttempt, conclusion: m.conclusion, ts: m.startedAtMs ?? 0 });
       branchGroups.set(key, list);
     }
+  }
+
+  for (const wfPath of Object.keys(byWf)) {
+    const entry = byWf[wfPath]!;
+    entry.isStandardFreeOnPublic = runtime.visibility === 'public'
+      && (observedJobs.get(wfPath) ?? 0) > 0
+      && !entry.isPaidOnRepo
+      && !sawNonFree.get(wfPath);
   }
 
   for (const [, { wf, job, minutes }] of jobDurations) {

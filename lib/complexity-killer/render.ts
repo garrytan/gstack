@@ -326,7 +326,6 @@ export function renderFormattedReport(report: ComplexityKillerReport, markdown: 
 }
 
 const HOME_ROOT_PREFIX_RE = /^(\/(?:Users|home)\/)([a-z][a-z0-9_-]+\/.*)$/;
-const LOCAL_ROOT_PLACEHOLDER = '__CK_LOCAL_REPO_ROOT__';
 
 function redactLeafFailClosed(val: string, repoVisibility: 'public' | 'private', allowLocalHomePrefix: boolean): string {
   if (allowLocalHomePrefix) {
@@ -376,25 +375,24 @@ function redactValueLeavesFailClosed<T>(value: T, publicSafe: boolean, depth = 0
 
 function redactSerializedJsonFailClosed(redactedObj: unknown, publicSafe: boolean, trailingNewline: boolean): string {
   const repoVisibility: 'public' | 'private' = publicSafe ? 'public' : 'private';
-  let savedRoot: string | null = null;
+  let homePrefix: string | null = null;
   let scanTarget = redactedObj;
-  if (
-    !publicSafe
-    && redactedObj
-    && typeof redactedObj === 'object'
-    && !Array.isArray(redactedObj)
-    && typeof (redactedObj as Record<string, unknown>).repo_root === 'string'
-  ) {
+  if (!publicSafe && redactedObj && typeof redactedObj === 'object' && !Array.isArray(redactedObj)) {
     const rec = redactedObj as Record<string, unknown>;
-    savedRoot = rec.repo_root as string;
-    const copy = Object.create(null) as Record<string, unknown>;
-    for (const [k, v] of Object.entries(rec)) {
-      Object.defineProperty(copy, k, {
-        value: k === 'repo_root' ? LOCAL_ROOT_PLACEHOLDER : v,
-        enumerable: true, writable: true, configurable: true,
-      });
+    if (typeof rec.repo_root === 'string') {
+      const m = HOME_ROOT_PREFIX_RE.exec(rec.repo_root);
+      if (m) {
+        homePrefix = m[1]!;
+        const copy = Object.create(null) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(rec)) {
+          Object.defineProperty(copy, k, {
+            value: k === 'repo_root' ? '/__ck_home__/' + m[2] : v,
+            enumerable: true, writable: true, configurable: true,
+          });
+        }
+        scanTarget = copy;
+      }
     }
-    scanTarget = copy;
   }
   const res = redactJsonFindingSpans(JSON.stringify(scanTarget, null, 2), { repoVisibility });
   if (res === null) {
@@ -404,8 +402,8 @@ function redactSerializedJsonFailClosed(redactedObj: unknown, publicSafe: boolea
     );
   }
   let body = res.body.replace(/<REDACTED-([^>]+)>/g, '[REDACTED-$1]');
-  if (savedRoot !== null) {
-    body = body.replace(JSON.stringify(LOCAL_ROOT_PLACEHOLDER), () => JSON.stringify(savedRoot));
+  if (homePrefix !== null) {
+    body = body.replace(/^(  "repo_root": ")\/__ck_home__\//m, (_, p: string) => p + homePrefix);
   }
   return body + (trailingNewline ? '\n' : '');
 }

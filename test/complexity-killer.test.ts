@@ -24,6 +24,7 @@ import {
   applyFailClosedRedaction,
   complexityKillerMain,
   parseArgs,
+  sanitizeReportForPublic,
 } from '../lib/complexity-killer/render';
 
 const TEMP_DIRS: string[] = [];
@@ -1531,6 +1532,31 @@ describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM 
     expect(applyFailClosedRedaction(JSON.stringify({ repo_root: '/home/' + gh + '/repo' }), 'json', false)).not.toContain(gh);
     const nested = JSON.parse(applyFailClosedRedaction(JSON.stringify({ nested: { repo_root: '/home/alice/repo' } }), 'json', false));
     expect(nested.nested.repo_root).toContain('[REDACTED-internal.user_path]');
+
+    // repo_root is still scanned in JSON proximity context and has zero placeholder collisions
+    const outAwsProx = applyFailClosedRedaction(JSON.stringify({ aws_secret_access_key: 'hint', repo_root: '/home/alice/' + aws }), 'json', false);
+    expect(outAwsProx).not.toContain(aws);
+    expect(JSON.parse(outAwsProx).repo_root).toContain('/home/alice/');
+    const outCol = JSON.parse(applyFailClosedRedaction(JSON.stringify({ x: '__CK_LOCAL_REPO_ROOT__', repo_root: '/Users/alice/repo' }), 'json', false));
+    expect(outCol.x).toBe('__CK_LOCAL_REPO_ROOT__');
+    expect(outCol.repo_root).toBe('/Users/alice/repo');
+
+    // sanitizeReportForPublic preserves unrelated [REDACTED-internal.user_path] markers even when repo_root was redacted
+    const fakeRep = analyzeEvidence({
+      repoRoot: '[REDACTED-internal.user_path]', today: '2026-12-16', mode: 'offline', sources: [],
+      worktree: { workflows: [], workflowsDiscovered: 0, workflowsFailed: [], scriptFiles: [], skippedScripts: [] },
+      staticFindings: [], prose: null, hooks: [],
+      git: { insideWorkTree: false, shallow: false, auditedSha: null, revertsCount: null, churnByPath: {}, recentCommitsByPath: {}, commitSubjectsBySha: {}, provenance: 'unknown' },
+      reviews: { available: false, stateRoot: null, slug: null, reviewPassCount: 0, multiRoundBranchCount: 0, zeroFindingSpecialistPasses: 0, stoppedPasses: 0, friction: [] },
+      liveCi: { mode: 'offline', repo: null, visibility: 'unknown', coverage: 'offline', truncated: false, truncationFlags: [], runtime: null, workflowStats: {} },
+    }, parseArgs([], '/empty').opts);
+    fakeRep.warnings.push('see [REDACTED-internal.user_path]');
+    const pub1 = sanitizeReportForPublic(fakeRep);
+    expect(pub1.repo_root).toBe('[repo]');
+    expect(pub1.warnings[0]).toContain('[REDACTED-internal.user_path]');
+    const pub2 = sanitizeReportForPublic(fakeRep, '/Users/alice/src/gstack');
+    expect(pub2.repo_root).toBe('[repo]');
+    expect(pub2.warnings[0]).toContain('[REDACTED-internal.user_path]');
   });
 
   test('--public-safe withholds report fail-closed (exit 2) when raw report contains PEM marker + adjacent base64 key body', async () => {
@@ -1626,6 +1652,94 @@ describe('Step 11 adversarial regressions: JSON leaf redaction, public-safe PEM 
     expect(rep.headline?.action.disposition).toBe('remove');
     expect(rep.headline?.cost.estimated_usd).toBeGreaterThan(0);
     expect(rep.headline?.cost.billing_basis).toBe('paid_runner');
+  });
+
+  test('unsampled live workflow (sampledRuns === 0 under --max-job-calls 1 --allow-partial) never claims $0 measured public_free', async () => {
+    const repo = makeTempDir('ck-unsampled-');
+    writeFile(repo, '.github/workflows/wf-a.yml', 'name: A\non: [pull_request]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./a.sh\n');
+    writeFile(repo, '.github/workflows/wf-b.yml', 'name: B\non: [pull_request]\njobs:\n  b:\n    runs-on: macos-14\n    steps:\n      - run: ./b.sh\n');
+    initGitRepo(repo, { origin: 'https://github.com/acme/unsampled-demo.git', commitDate: '2026-12-15T00:00:00Z' });
+    const transport: HistoryTransport = {
+      async getJson(apiPath: string): Promise<TransportResponse> {
+        if (apiPath === 'repos/acme/unsampled-demo') return { status: 200, data: { private: false, visibility: 'public', default_branch: 'main' }, headers: {} };
+        if (apiPath.startsWith('repos/acme/unsampled-demo/actions/workflows?')) {
+          return {
+            status: 200,
+            data: {
+              workflows: [
+                { id: 1, name: 'A', path: '.github/workflows/wf-a.yml', state: 'active' },
+                { id: 2, name: 'B', path: '.github/workflows/wf-b.yml', state: 'active' },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/unsampled-demo/actions/workflows/1/runs')) {
+          return {
+            status: 200,
+            data: {
+              total_count: 2,
+              workflow_runs: [
+                {
+                  id: 101, workflow_id: 1, name: 'A', path: '.github/workflows/wf-a.yml',
+                  event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                  head_sha: '1111aaaa2222bbbb', head_branch: 'main',
+                  created_at: '2026-12-15T12:00:00Z', run_started_at: '2026-12-15T12:00:00Z', updated_at: '2026-12-15T12:05:00Z',
+                },
+                {
+                  id: 102, workflow_id: 1, name: 'A', path: '.github/workflows/wf-a.yml',
+                  event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                  head_sha: '2222bbbb3333cccc', head_branch: 'main',
+                  created_at: '2026-12-15T11:00:00Z', run_started_at: '2026-12-15T11:00:00Z', updated_at: '2026-12-15T11:05:00Z',
+                },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/unsampled-demo/actions/workflows/2/runs')) {
+          return {
+            status: 200,
+            data: {
+              total_count: 1,
+              workflow_runs: [
+                {
+                  id: 201, workflow_id: 2, name: 'B', path: '.github/workflows/wf-b.yml',
+                  event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1,
+                  head_sha: '3333cccc4444dddd', head_branch: 'main',
+                  created_at: '2026-12-15T10:00:00Z', run_started_at: '2026-12-15T10:00:00Z', updated_at: '2026-12-15T10:10:00Z',
+                },
+              ],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/unsampled-demo/actions/runs/101/attempts/1/jobs') || apiPath.startsWith('repos/acme/unsampled-demo/actions/runs/102/attempts/1/jobs')) {
+          return {
+            status: 200,
+            data: {
+              jobs: [{
+                id: 5001, name: 'a', status: 'completed', conclusion: 'success',
+                started_at: '2026-12-15T10:00:00Z', completed_at: '2026-12-15T10:05:00Z',
+                labels: ['ubuntu-latest'], steps: [],
+              }],
+            },
+            headers: {},
+          };
+        }
+        if (apiPath.startsWith('repos/acme/unsampled-demo/pulls')) return { status: 200, data: [], headers: {} };
+        return { status: 200, data: { workflow_runs: [], jobs: [], workflows: [], actions_caches: [] }, headers: {} };
+      },
+    };
+    const r = makeIo(repo, { transport, nowMs: () => Date.parse('2026-12-16T12:00:00Z'), env: { GSTACK_STATE_ROOT: path.join(repo, '.no-state') } });
+    expect(await complexityKillerMain(['--root', repo, '--live', '--repo', 'acme/unsampled-demo', '--max-job-calls', '1', '--allow-partial', '--json', '--no-cache', '--today', '2026-12-16'], r.io)).toBe(0);
+    const rep = JSON.parse(r.out());
+    const wfB = rep.buckets.needs_evidence.find((c: any) => c.id === 'workflow:.github/workflows/wf-b.yml');
+    expect(wfB).toBeDefined();
+    expect(wfB.cost.estimated_usd).toBeNull();
+    expect(wfB.cost.machine_minutes).toBeNull();
+    expect(wfB.cost.provenance).not.toBe('measured');
+    expect(wfB.cost.billing_basis).not.toBe('public_free');
   });
 });
 
