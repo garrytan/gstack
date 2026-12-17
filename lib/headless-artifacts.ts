@@ -17,6 +17,7 @@ import type { ResultCodeName } from './result-codes';
 import type { BoundLaneException } from './test-lane-exception';
 import { withFileLock } from './spend-ledger';
 import { E2E_RECEIPT_SCHEMA } from './e2e-receipt';
+import { isActionFindingOpen, isArtifactFindingOpen, isCriticalSeverity } from './finding-state';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
 export type Disposition = 'open' | 'accepted' | 'partially_accepted' | 'rejected' | 'deferred' | 'fixed';
@@ -166,7 +167,7 @@ export type NoStopClass = typeof NO_STOP_CLASSES[number];
 export const RESULT_STATUSES: readonly ResultStatus[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'incomplete', 'interrupted', 'refused'];
 const TERMINAL_RUN: readonly string[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'refused', 'incomplete'];
 const TERMINAL_VOICE: readonly string[] = ['completed', 'unavailable', 'disabled', 'skipped', 'failed'];
-const RESOLVED: readonly string[] = ['accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed'];
+// Finding openness, action resolution, and critical severity live in lib/finding-state.ts.
 
 /** Shared exit table for every workflow command; printed by each bin's --help. */
 export const EXIT = { ok: 0, fail: 1, usage: 2, refused: 3 } as const;
@@ -616,19 +617,14 @@ export interface DerivedReviewStatus {
   findings_total: number; findings_open: number; findings_resolved: number;
 }
 export function isOpenFinding(row: Record<string, unknown>): boolean {
-  if (row.action === 'open') return true;
-  if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
-  if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
-  return isOpenByAction(row);
+  return isArtifactFindingOpen(row);
 }
 /** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
 export function isOpenByAction(row: Record<string, unknown>): boolean {
-  if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
-  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
-  return true;
+  return isActionFindingOpen(row);
 }
 export function isCriticalFinding(row: Record<string, unknown>): boolean {
-  return typeof row.severity === 'string' && row.severity.toLowerCase() === 'critical';
+  return isCriticalSeverity(row);
 }
 /** `clean` only when no finding is open; counts are over the whole file. */
 export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedReviewStatus {

@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
-import { isOpenFinding } from './headless-artifacts';
+import { isBranchFindingBlocking, isBranchFindingOpen } from './finding-state';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
@@ -29,7 +29,7 @@ const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review'
 const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
-const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
+// Blocking and openness predicates live in lib/finding-state.ts.
 
 export function findingId(f: Record<string, any>): string {
   for (const key of ['fingerprint', 'ledger_id', 'id'] as const) {
@@ -50,9 +50,7 @@ export function findingId(f: Record<string, any>): string {
 }
 
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (f.blocking === true) return true;
-  if (f.blocking === false || f.advisory === true) return false;
-  return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+  return isBranchFindingBlocking(f);
 }
 
 export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) => boolean) | undefined {
@@ -65,18 +63,8 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) =
   };
 }
 
-const CLOSED_BLOCKER_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
-  const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-  const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
-  const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
-  if (f.reopened === true || f.is_regression === true || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
-  const hasGate = (typeof f.gate === 'string' && f.gate.trim().length > 0) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0);
-  if (hasGate) return !(act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (!disp || CLOSED_BLOCKER_TOKENS.has(disp)) && (!st || CLOSED_BLOCKER_TOKENS.has(st)));
-  if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, outsideDiff)) return false;
-  const present = [act, st, disp].filter(Boolean);
-  if (present.length > 0) return !present.every(t => CLOSED_BLOCKER_TOKENS.has(t));
-  return isOpenFinding(f);
+  return isBranchFindingOpen(f, isVerifiedOutsideDeferred(f, outsideDiff));
 }
 
 export function rowHasOpenBlockingFinding(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {

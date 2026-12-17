@@ -4,6 +4,7 @@ import { spawnSync } from './spawn-sync';
 import { createHash } from 'node:crypto';
 import { locate, readRecord } from './approval-record';
 import { defaultBaseBranch } from './default-base';
+import { isCriticalSeverity } from './finding-state';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
@@ -57,7 +58,7 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | und
     return claimed ? resolved.error : undefined;
   }
   const recorded = resolved.rows.filter(f => hasRecordedDisposition(f, resolved.derived));
-  const critical = recorded.filter(f => rank(f.severity) === 4);
+  const critical = recorded.filter(f => rank(f.severity) === 4 || isCriticalSeverity(f));
   for (const [field, count] of [['critical', critical.length], ['issues_found', recorded.length]] as const) {
     const n = row[field];
     if (n !== undefined && n !== null && (!Number.isSafeInteger(n) || n < 0 || n > count)) {

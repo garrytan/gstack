@@ -15,6 +15,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { branchKey, type Env } from "./approval-record";
+import { isCriticalSeverity, resolveFindingBlockingAndSeverityCore } from "./finding-state";
 import { readVersionedSlugCache, sanitizeSlug } from "./bin-context";
 import {
   buildPilotPolicyConfig,
@@ -479,12 +480,13 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
   }
   for (const f of allFindings) {
     if (!isOpenFinding(f)) continue;
-    const sev = typeof f.severity === "string" ? f.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
-    if (sev === "critical" || sev === "p0") counts.critical += 1;
-    else if (sev === "high" || sev === "p1") counts.high += 1;
-    else if (sev === "medium" || sev === "p2") counts.medium += 1;
-    else if (sev === "low" || sev === "p3") counts.low += 1;
-    else if (sev === "informational" || sev === "advisory" || sev === "info" || sev === "nit") counts.cosmetic += 1;
+    if (isCriticalSeverity(f)) { counts.critical += 1; continue; }
+    const { severity: sev } = resolveFindingBlockingAndSeverityCore(f);
+    if (sev === "critical") counts.critical += 1;
+    else if (sev === "high") counts.high += 1;
+    else if (sev === "medium") counts.medium += 1;
+    else if (sev === "low") counts.low += 1;
+    else if (sev === "advisory") counts.cosmetic += 1;
     else counts.unknown += 1;
   }
   const binding =

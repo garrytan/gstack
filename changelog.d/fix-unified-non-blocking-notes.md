@@ -1,0 +1,2 @@
+### Fixed
+- Unify review finding severity, lifecycle state, gate eligibility, and read-time disposition sanitization behind a single shared allowlist classifier (`lib/finding-state.ts`) so safe non-blocking `minor`, `low`, `info`, `nit`, `advisory`, `informational`, and `non_blocking` notes no longer stall convergence, freshness checks, or trailer clearing, while preserving base behavior for open advisory notes and Step 11 `fixable`/`investigate` findings and failing closed across all review, convergence, branch-start, and `gstack-review-read` boundaries.

@@ -45,7 +45,7 @@ fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
   GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
-    const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { prOutsideDiffChecker, reviewFreshness, rulingGap, sanitizeFindingDispositionForRead, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
     let dispositions = [];
@@ -81,7 +81,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
       } catch (e) { console.error("gstack-review-read: base-merge check unavailable, rows read on other content stay STALE: " + e.message); }
     }
     let outsideChecker;
-    if (recs.some(rec => rec && Array.isArray(rec.findings) && rec.findings.some(f => f && f.action === "deferred" && f.locus === "outside" && !f.gate && !f.gate_id))) {
+    if (recs.some(rec => rec && Array.isArray(rec.findings) && rec.findings.some(f => f && typeof f.action === "string" && f.action.trim().toLowerCase() === "deferred" && f.locus === "outside" && !f.gate && !f.gate_id))) {
       try {
         const targetBase = await getTargetBase();
         const checkers = new Map();
@@ -98,7 +98,6 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
-        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object") delete f.disposition;
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
@@ -107,6 +106,8 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);
+        const isDerived = rec.status_source === "derived";
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) sanitizeFindingDispositionForRead(f, isDerived);
         showDispositioned(rec, closed);
         console.log(JSON.stringify(rec));
       } catch { console.error("gstack-review-read: skipping malformed review row"); }

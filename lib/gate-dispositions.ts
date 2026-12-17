@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
+import { hasGateField, inspectFindingState, isFindingGateDispositionable, isFindingRecord } from './finding-state';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -197,8 +198,16 @@ export const gateDispositionText = (disposition: GateDisposition) => disposition
  * row's own commit when the row has no range_base (a first pass). The approval row decides; nothing on the review row counts.
  */
 export function dispositionedOn(cwd: string, row: Record<string, any>, dispositions: readonly GateDisposition[]): GateDisposition[] {
+  const approvalsByGate = new Map<string, Set<string>>();
+  for (const d of dispositions) {
+    const k = gateKey(d.finding, d.gate_id);
+    const set = approvalsByGate.get(k) ?? new Set<string>();
+    set.add(d.approval);
+    approvalsByGate.set(k, set);
+  }
   const open = new Set((Array.isArray(row?.findings) ? row.findings : [])
-    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
+    .filter((f: any) => validGateId(f?.gate_id) && typeof f?.fingerprint === 'string'
+      && isFindingGateDispositionable(f, approvalsByGate.get(gateKey(f.fingerprint, f.gate_id))))
     .map((f: any) => gateKey(f.fingerprint, f.gate_id)));
   const mine = dispositions.filter(d => open.has(gateKey(d.finding, d.gate_id)));
   const holds = mine.length ? rowRange(cwd, row) : null;
@@ -212,7 +221,12 @@ export function dispositionedOn(cwd: string, row: Record<string, any>, dispositi
  * under the fingerprint the row carries, so receipt write and Step 11.5 read the same rulings.
  */
 export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly RuledNote[]): RuledNote[] {
-  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !f.gate && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
+  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => {
+    if (!isFindingRecord(f) || hasGateField(f) || typeof f.fingerprint !== 'string') return [];
+    const s = inspectFindingState(f);
+    if (!s.tokensValid || s.unknownToken || !s.blockingValid || s.tierInvalid || s.sevInvalid || s.isReopened || s.isRegression) return [];
+    return [f.fingerprint];
+  }));
   const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(row.commit_full) ? row.commit_full : '';
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
@@ -241,7 +255,10 @@ export function showDispositioned(row: Record<string, any>, closed: readonly Gat
   if (!closed.length || !Array.isArray(row.findings)) return;
   row.gate_dispositions = closed.map(d => d.approval);
   for (const f of row.findings) {
-    const d = f && typeof f.gate === 'string' && f.gate ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
+    const match = typeof f?.fingerprint === 'string' && validGateId(f?.gate_id)
+      ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id))
+      : undefined;
+    const d = match && isFindingGateDispositionable(f, new Set([match.approval])) ? match : undefined;
     if (d) Object.assign(f, { action: 'kept', reason: `owner disposition ${d.approval}: ${d.reason}`, disposition: d.approval });
   }
 }

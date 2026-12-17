@@ -2,6 +2,7 @@
  * review-outside-defer: diff-verified locus=outside deferred CRITICAL finding checks.
  * Leaf module shared by lib/review-evidence.ts and lib/review-trailer-clearing.ts with zero cycle through review-eligibility.
  */
+import { inspectFindingState, isFindingRecord } from './finding-state';
 import { spawnSync } from './spawn-sync';
 
 const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -55,8 +56,11 @@ function findingOutsidePaths(f: Record<string, any>): string[] | null {
  * placed path that has an empty PR diff against the base. Fails closed whenever no diff verifier is supplied.
  */
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
-  if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
+  if (!hasEmptyPrDiff || !isFindingRecord(f)) return false;
+  const s = inspectFindingState(f);
+  if (s.hasGate || s.isReopened || s.isRegression || !s.blockingValid || s.tierInvalid || s.sevInvalid || !s.tokensValid || s.unknownToken) return false;
+  if (s.act !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer') return false;
+  if ((s.disp && s.disp !== 'deferred') || (s.st && s.st !== 'deferred')) return false;
   const paths = findingOutsidePaths(f);
   return paths !== null && paths.every(p => hasEmptyPrDiff(p));
 }
