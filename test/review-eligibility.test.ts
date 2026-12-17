@@ -2065,12 +2065,63 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
       expect(mkMulti([
         { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
         { dirName: 'p01', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice', T1)] },
-      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_EVIDENCE_AMBIGUOUS');
+      expect(mkMulti([
+        { dirName: 'p0', events: [...rs('outside-voice', 's1', T1), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_EVIDENCE_AMBIGUOUS');
+      // Mixed-model unrelated half-slices in p2 still fail closed, while sliced p2 planCyberRetry clears p1 outside-voice unavailable.
       expect(mkMulti([
         { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
         { dirName: 'p2-voices', events: [...rs('outside-voice/a#1/2', 's2a', T2), cleanOut('outside-voice/a#1/2', T2), ...rs('outside-voice/b#2/2', 's2b', T2), cleanOut('outside-voice/b#2/2', T2)] },
       ], [makeRow(1, T1), makeRow(2, T2)], T2).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [
+          ...rs('outside-voice#1/2', 's2a', T2), cleanOut('outside-voice#1/2', T2),
+          ...rs('outside-voice#2/2', 's2b', T2), { event: 'output', reader: 'outside-voice#2/2', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+          ...rs('outside-voice/opus-read-only#2/2', 's2c', T2, { retry_of: 'outside-voice#2/2' }), cleanOut('outside-voice/opus-read-only#2/2', T2),
+        ] },
+      ], [makeRow(1, T1), makeRow(2, T2)], T2)).toEqual({ mode: 'strict' });
     }
+
+    // Unrendered disqualified outputs, unsent/mismatched-send review:true outputs, single-pass not_reviewed, and mismatched-tree quarantined/not_reviewed fail closed.
+    expect(evalWith([
+      cleanOut('outside-voice', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      { event: 'rendered', reader: 'red-team', sha256: 'sha-1', tree: full(T1) },
+      { event: 'sent', reader: 'red-team', sha256: 'sha-wrong' },
+      cleanOut('red-team', T1),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      cleanOut('red-team', T1, { reported_tree: full(T2), tree_ok: false }),
+      { event: 'quarantined', reader: 'red-team', ids: [] },
+      ...rs('red-team', 'sha-2', T1),
+      cleanOut('red-team', T1),
+    ]).refusal).toBe('REVIEW_TREE_MISMATCH');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T2), reported_tree: full(T2), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_TREE_MISMATCH');
+    // Same-family quarantined or cyber_policy_refused outputs stay invalid even if rerun/retried cleanly.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      cleanOut('outside-voice', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ...rs('outside-voice', 'sha-2', T1),
+      cleanOut('outside-voice', T1),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [], outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } },
+      ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+      cleanOut('outside-voice/opus-read-only', T1),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
   });
 
   test('fails closed with REVIEW_TREE_MISMATCH on missing or mismatched tree in active/final review outputs', () => {

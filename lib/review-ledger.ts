@@ -1191,21 +1191,22 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const p = reader ? episodes.find(q => q.reader === reader && q.at < i && i < q.next) : undefined;
     const render = p ? events[p.at]! : undefined;
     const renderAtIso = typeof render?.at === 'string' ? render.at : undefined;
+    const outputDisqualified = sameFamilyOutput(o) || o.incomplete_input !== undefined || o.blocked_kind !== undefined;
     const base = { index: i, reader, episodeAt: p?.at ?? -1, replacedSameEpisode: false, cyberPolicy: false, quarantined: false, ...(renderAtIso ? { renderAtIso } : {}) };
-    if (!p || !render) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+    if (!p || !render) { outputs.set(i, { ...base, kind: 'invalid', disqualified: outputDisqualified }); continue; }
 
     const hasRenderSha = typeof render.sha256 === 'string' && render.sha256.length > 0;
     const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
     const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
     const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
-    const disqualified = disqualifiedBefore || sameFamilyOutput(o) || o.incomplete_input !== undefined || o.blocked_kind !== undefined;
+    const disqualified = disqualifiedBefore || outputDisqualified;
     const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
     const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
     const hasUnavail = hasUnavailableFlag(o);
     const validUnavail = unavailableOutput(o) && o.review === false && hasEmptyIds(o) && o.blocked_kind === undefined;
 
     if (quarantinedAfter) {
-      const malformed = (o.ids !== undefined && !Array.isArray(o.ids)) || (hasUnavail && !validUnavail);
+      const malformed = sameFamilyOutput(o) || (o.ids !== undefined && !Array.isArray(o.ids)) || (hasUnavail && !validUnavail);
       if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true, disqualified }); continue; }
       const laterCleanSame = episodes.some(q =>
         q.at >= p.next && q.reader === p.reader && compatibleTrees(render, events[q.at])
@@ -1222,7 +1223,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
     const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256);
     const refusal = hooks.refusalOf(reader, o, render);
-    const validRefusal = !!refusal && o.review === false && hasEmptyIds(o) && !hasUnavail;
+    const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
 
     if (hasUnavail) {
       if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid', disqualified }); continue; }

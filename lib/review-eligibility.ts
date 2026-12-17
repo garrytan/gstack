@@ -241,12 +241,17 @@ function supersededAcrossLedgers(
     const allowEqualAt = self.dirName === `p${self.passNum}` && other.dirName === `p${self.passNum}-voices`;
     for (let epIdx = 0; epIdx < other.classified.episodes.length; epIdx++) {
       const ep = other.classified.episodes[epIdx]!;
-      if (!ep.clean) continue;
+      const laterRetriedSlice = isLaterPass && targetIsOutside && !ep.quarantined && ep.mismatched === 0 && !ep.blockedValid && !ep.cancelValid
+        && (ep.refusalRetried || (ep.unavailable && ep.retriedClean));
+      if (!ep.clean && !laterRetriedSlice) continue;
       if (!eventTreeMatches(parseTreeSha(other.events[ep.at]?.tree), other.rowTree, carriedPair)) continue;
       if (isLaterPass) {
         const matchesTarget = targetIsOutside ? mayBeUnavailable(ep.reader) : stripSliceSuffix(ep.reader) === targetBase;
         if (!matchesTarget) continue;
-        if (!ep.reader.includes('#')) return true;
+        if (!ep.reader.includes('#')) {
+          if (ep.clean) return true;
+          continue;
+        }
         const slice = parseSlice(ep.reader);
         if (!slice) continue;
         const sliceKey = `${other.passNum}\0${slice.base}\0${slice.total}`;
@@ -483,8 +488,12 @@ export function evaluateReviewRun(input: RunInput) {
       const resolved = path.resolve(file);
       const dirName = path.basename(path.dirname(resolved));
       if (voidedDirs.has(dirName)) continue;
-      const n = /^p([1-9]\d*)(?:-voices)?$/.exec(dirName)?.[1];
-      if (!n) continue;
+      const canonicalMatch = /^p([1-9]\d*)(?:-voices)?$/.exec(dirName);
+      if (!canonicalMatch) {
+        if (/^p\d+(?:-voices)?$/.test(dirName)) return { refusal: ambiguous };
+        continue;
+      }
+      const n = canonicalMatch[1]!;
       const canonical = canonicalPath(resolved);
       const prevDir = seenFiles.get(canonical);
       if (prevDir !== undefined) {
@@ -507,7 +516,7 @@ export function evaluateReviewRun(input: RunInput) {
           const isUnavailable = e.unavailable !== undefined && e.unavailable !== null && e.unavailable !== false;
           const isRefusal = e.blocked_kind === 'returned_refusal';
           const co = classified.outputs.get(idx);
-          if (isUnavailable || isRefusal || e.review === false || co?.quarantined || co?.disqualified) {
+          if (isUnavailable || isRefusal || e.review === false || co?.quarantined || co?.disqualified || (e.review === true && co?.kind !== 'reviewed')) {
             const hasTreeFields = e.tree !== undefined || e.reported_tree !== undefined || e.tree_ok !== undefined;
             if (isUnavailable && hasTreeFields) return { refusal: mismatch };
             if (isRefusal && hasTreeFields && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
