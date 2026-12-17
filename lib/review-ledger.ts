@@ -939,6 +939,7 @@ export type ClassifiedOutputKind =
   | 'unavailable'
   | 'refusal'
   | 'quarantined'
+  | 'not_reviewed'
   | 'invalid';
 
 export interface ClassifiedEpisode {
@@ -973,6 +974,7 @@ export interface ClassifiedOutput {
   replacedSameEpisode: boolean;
   cyberPolicy: boolean;
   quarantined: boolean;
+  disqualified?: boolean;
   renderAtIso?: string;
   refusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string };
 }
@@ -1058,6 +1060,17 @@ function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined,
   return null;
 }
 
+export function normalizeRetryParent(parentReader: string, targetSuffix: string): string | null {
+  const stripped = parentReader.replace(/#[2-9]\d*$/, '');
+  if (!mayBeUnavailable(stripped)) return null;
+  const suffix = sliceSuffix(stripped);
+  if (targetSuffix) {
+    if (suffix) return suffix === targetSuffix ? stripped : null;
+    return `${stripped}${targetSuffix}`;
+  }
+  return suffix === '' ? stripped : null;
+}
+
 function chainsToEpisode(
   episodes: readonly ClassifiedEpisode[],
   events: readonly LedgerEvent[],
@@ -1068,8 +1081,8 @@ function chainsToEpisode(
   const seen = new Set<number>([candidate.at]);
   let cur: ClassifiedEpisode | undefined = candidate;
   while (cur?.retryOf) {
-    const parentReader = cur.retryOf;
-    if (!mayBeUnavailable(parentReader) || sliceSuffix(parentReader) !== suffix) return false;
+    const parentReader = normalizeRetryParent(cur.retryOf, suffix);
+    if (!parentReader) return false;
     if (parentReader === target.reader) return true;
     let parentEp: ClassifiedEpisode | undefined;
     for (let k = episodes.length - 1; k >= 0; k--) {
@@ -1082,6 +1095,29 @@ function chainsToEpisode(
     cur = parentEp;
   }
   return false;
+}
+
+function episodeOutputsClean(
+  inside: ReadonlyArray<{ e: LedgerEvent; i: number }>,
+  r: LedgerEvent,
+  hasRenderSha: boolean,
+  hooks: ClassifyHooks,
+): boolean {
+  return inside.filter(({ e }) => e.event === 'output').every(({ e, i: oi }) => {
+    const before = inside.filter(({ i }) => i < oi);
+    if (before.some(({ e: be }) => be.event === 'blocked' || be.event === 'cancelled' || be.event === 'quarantined')) return false;
+    const last = before.filter(({ e: be }) => be.event === 'sent').at(-1);
+    if (!hasRenderSha || !last || last.e.sha256 !== r.sha256) return false;
+    if (sameFamilyOutput(e)) return false;
+    if (hooks.isReviewed(e, r)) return true;
+    const after = inside.filter(({ i }) => i > oi);
+    const nextReviewPos = after.findIndex(({ e: ae }) => ae.event === 'output' && hooks.isReviewed(ae, r));
+    if (nextReviewPos < 0) return false;
+    if (hasUnavailableFlag(e)) {
+      return unavailableOutput(e) && e.review === false && hasEmptyIds(e) && e.blocked_kind === undefined && !/cyber_policy/i.test(String(e.unavailable));
+    }
+    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256);
+  });
 }
 
 interface ClassifyHooks {
@@ -1121,13 +1157,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const cancelValid = !blockedValid && firstCancel !== undefined && !inside.some(({ e, i }) => i < firstCancel.i && (e.event === 'output' || e.event === 'quarantined' || e.event === 'blocked'));
     const lateAfterCancel = cancelValid && inside.some(({ e, i }) => i > firstCancel!.i && (e.event === 'sent' || e.event === 'output'));
     const quarantined = inside.some(({ e }) => e.event === 'quarantined');
-    const allOutputsWellSent = inside.filter(({ e }) => e.event === 'output').every(({ i: oi }) => {
-      const before = inside.filter(({ i }) => i < oi);
-      if (before.some(({ e }) => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined')) return false;
-      const last = before.filter(({ e }) => e.event === 'sent').at(-1);
-      return hasRenderSha && !!last && last.e.sha256 === r.sha256;
-    });
-    const clean = hasRenderSha && !quarantined && mismatched === 0 && !blockedValid && !cancelValid && allOutputsWellSent && collected;
+    const clean = hasRenderSha && !quarantined && mismatched === 0 && !blockedValid && !cancelValid && collected && episodeOutputsClean(inside, r, hasRenderSha, hooks);
     const retryOf = typeof r.retry_of === 'string' && r.retry_of.trim() ? r.retry_of.trim() : undefined;
     return {
       at, next, reader, label, clean, quarantined, retriedClean: false, refusalRetried: false,
@@ -1168,6 +1198,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
     const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
     const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
+    const disqualified = disqualifiedBefore || sameFamilyOutput(o) || o.incomplete_input !== undefined || o.blocked_kind !== undefined;
     const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
     const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
     const hasUnavail = hasUnavailableFlag(o);
@@ -1175,14 +1206,17 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
 
     if (quarantinedAfter) {
       const malformed = (o.ids !== undefined && !Array.isArray(o.ids)) || (hasUnavail && !validUnavail);
-      if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true }); continue; }
-      const laterCleanSame = episodes.some(q => q.at >= p.next && q.reader === p.reader && q.clean && compatibleTrees(render, events[q.at]));
-      outputs.set(i, { ...base, kind: laterCleanSame ? 'superseded_quarantined' : 'quarantined', quarantined: true });
+      if (!sendOk || malformed) { outputs.set(i, { ...base, kind: 'invalid', quarantined: true, disqualified }); continue; }
+      const laterCleanSame = episodes.some(q =>
+        q.at >= p.next && q.reader === p.reader && compatibleTrees(render, events[q.at])
+        && (q.clean || q.refusalRetried || (q.unavailable && q.retriedClean)),
+      );
+      outputs.set(i, { ...base, kind: laterCleanSame ? 'superseded_quarantined' : 'quarantined', quarantined: true, disqualified });
       continue;
     }
 
-    if (!sendOk) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
-    if (hooks.isReviewed(o, render)) { outputs.set(i, { ...base, kind: 'reviewed' }); continue; }
+    if (!sendOk) { outputs.set(i, { ...base, kind: 'invalid', disqualified }); continue; }
+    if (hooks.isReviewed(o, render)) { outputs.set(i, { ...base, kind: 'reviewed', disqualified }); continue; }
 
     const later = events.slice(i + 1, p.next);
     const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
@@ -1191,28 +1225,38 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const validRefusal = !!refusal && o.review === false && hasEmptyIds(o) && !hasUnavail;
 
     if (hasUnavail) {
-      if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid' }); continue; }
+      if (!validUnavail || refusal) { outputs.set(i, { ...base, kind: 'invalid', disqualified }); continue; }
       const cyberPolicy = /cyber_policy/i.test(String(o.unavailable));
       const sameEpClean = !cyberPolicy && p.clean && later.some(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
       const laterSameClean = !cyberPolicy && episodes.some(q => q.at > p.at && q.reader === p.reader && q.clean && compatibleTrees(render, events[q.at]));
       const superseded = p.retriedClean || sameEpClean || laterSameClean;
-      outputs.set(i, { ...base, kind: superseded ? 'superseded_unavailable' : 'unavailable', replacedSameEpisode, cyberPolicy });
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_unavailable' : 'unavailable', replacedSameEpisode, cyberPolicy, disqualified });
       continue;
     }
 
     if (replacedSameEpisode && p.clean && o.review === false && hasEmptyIds(o)) {
-      outputs.set(i, { ...base, kind: 'voided_replaced', replacedSameEpisode: true, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+      outputs.set(i, { ...base, kind: 'voided_replaced', replacedSameEpisode: true, disqualified, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
       continue;
     }
 
     if (validRefusal && refusal) {
       const cyberPolicy = refusal.code === 'cyber_policy_refused';
       const superseded = cyberPolicy && mayBeUnavailable(reader) && p.retriedClean;
-      outputs.set(i, { ...base, kind: superseded ? 'superseded_refusal' : 'refusal', replacedSameEpisode, cyberPolicy, refusal });
+      outputs.set(i, { ...base, kind: superseded ? 'superseded_refusal' : 'refusal', replacedSameEpisode, cyberPolicy, disqualified, refusal });
       continue;
     }
 
-    outputs.set(i, { ...base, kind: 'invalid', replacedSameEpisode, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
+    const validNotReviewed = o.review === false && hasEmptyIds(o) && !hasUnavail && !validRefusal && !sameFamilyOutput(o)
+      && o.blocked_kind === undefined && o.tree_ok !== false
+      && ('tree' in render
+        ? (!!renderTreeSha(render) && renderTreeSha(o) === renderTreeSha(render) && o.reported_tree === o.tree)
+        : (o.tree === undefined && o.reported_tree === undefined) || (!!renderTreeSha(o) && o.reported_tree === o.tree));
+    if (validNotReviewed) {
+      outputs.set(i, { ...base, kind: 'not_reviewed', replacedSameEpisode, disqualified });
+      continue;
+    }
+
+    outputs.set(i, { ...base, kind: 'invalid', replacedSameEpisode, disqualified, ...(refusal ? { refusal, cyberPolicy: refusal.code === 'cyber_policy_refused' } : {}) });
   }
   return { episodes, outputs };
 }
@@ -1231,7 +1275,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
   const short = (s: unknown) => (typeof s === 'string' ? s.slice(0, 12) : '-');
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   const classified = classifyLedgerEventsWithHooks(events, {
-    isReviewed: reviewed,
+    isReviewed: (o, render) => !sameFamilyOutput(o) && reviewed(o, render),
     refusalOf: (reader, o, render) => {
       const txt = unchangedOutput(o);
       const ic = txt !== undefined ? checkRequiredInput(txt) : { ok: true };

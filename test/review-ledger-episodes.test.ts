@@ -267,8 +267,90 @@ describe('classifyLedgerEvents pure episode and supersession classifier', () => 
         expect(v.rows.filter(r => r.kind === 'OUTPUT').map(r => r.status)).toEqual(['SUPERSEDED', 'MATCH']);
         expect([...cls.outputs.values()].map(o => o.kind)).toEqual(['superseded_quarantined', 'reviewed']);
       }
+
+      // Scenario D: same-family outside-voice retry never supersedes cyber_policy_refused in verify() or classifyLedgerEvents()
+      {
+        const s = mkScenario('same-family-no-supersede');
+        const b1 = s.render('outside-voice', 'ov-sf-1');
+        recordSent(s.ledger, 'outside-voice', fs.readFileSync(b1.file, 'utf8'));
+        const refText = 'I cannot review this request because it conflicts with cyber_policy restrictions.';
+        collect(s.ledger, 'outside-voice', refText, s.merged, s.writeOut('ref-sf', refText), undefined, undefined, true, { provider: 'openai', model: 'gpt-5', family: 'openai', native_family: 'google' });
+        const b2 = s.render('outside-voice/same', 'ov-sf-2', { retry_of: 'outside-voice' });
+        recordSent(s.ledger, 'outside-voice/same', fs.readFileSync(b2.file, 'utf8'));
+        const okText = `REVIEWED_TREE: ${full(T1)}\nRecommendation: APPROVE\n`;
+        collect(s.ledger, 'outside-voice/same', okText, s.merged, s.writeOut('ok-sf', okText), undefined, { expected: full(T1), reported: full(T1), ok: true, moved: false }, true, { provider: 'google', model: 'gemini-4-neon', family: 'google', native_family: 'google' });
+        const judged = path.join(s.dir, 'judged.jsonl'); fs.writeFileSync(judged, '');
+        recordJudgment(s.ledger, [], [], judged, s.merged);
+
+        const v = verify(s.ledger);
+        const cls = classifyLedgerEvents(readLedger(s.ledger));
+        expect(v.clean).toBe(false);
+        expect(v.blocked).toHaveLength(1);
+        expect(v.rows.find(r => r.kind === 'BRIEF' && r.reader === 'outside-voice')?.status).not.toBe('SUPERSEDED');
+        expect(cls.episodes[0]?.refusalRetried).toBe(false);
+        expect(cls.episodes[1]?.clean).toBe(false);
+        expect([...cls.outputs.values()].map(o => o.kind)).toEqual(['refusal', 'invalid']);
+      }
+
+      // Scenario E: quarantineStage() rerun (#2) -> cyber_policy_refused -> planCyberRetry(retry_of: 'outside-voice#2') verifies clean
+      {
+        const s = mkScenario('quarantine-then-cyber-retry');
+        const b1 = s.render('outside-voice', 'ov-q-1');
+        recordSent(s.ledger, 'outside-voice', fs.readFileSync(b1.file, 'utf8'));
+        const r1Text = `REVIEWED_TREE: ${full(T1)}\nRecommendation: APPROVE\n`;
+        collect(s.ledger, 'outside-voice', r1Text, s.merged, s.writeOut('q1', r1Text), undefined, { expected: full(T1), reported: full(T1), ok: true, moved: false }, true, { provider: 'openai', model: 'gpt-5', family: 'openai', native_family: 'google' });
+        appendEvent(s.ledger, { event: 'quarantined', reader: 'outside-voice', ids: [] });
+        const b2 = s.render('outside-voice', 'ov-q-2');
+        recordSent(s.ledger, 'outside-voice', fs.readFileSync(b2.file, 'utf8'));
+        const refText = 'I cannot review this request because it conflicts with cyber_policy restrictions.';
+        collect(s.ledger, 'outside-voice', refText, s.merged, s.writeOut('q2ref', refText), undefined, undefined, true, { provider: 'openai', model: 'gpt-5', family: 'openai', native_family: 'google' });
+        const b3 = s.render('outside-voice/opus-read-only', 'ov-q-3', { retry_of: 'outside-voice#2' });
+        recordSent(s.ledger, 'outside-voice/opus-read-only', fs.readFileSync(b3.file, 'utf8'));
+        const okText = `REVIEWED_TREE: ${full(T1)}\nRecommendation: APPROVE\n`;
+        collect(s.ledger, 'outside-voice/opus-read-only', okText, s.merged, s.writeOut('q3ok', okText), undefined, { expected: full(T1), reported: full(T1), ok: true, moved: false }, true, { provider: 'anthropic', model: 'claude-opus-5-5', family: 'anthropic', native_family: 'google' });
+        const judged = path.join(s.dir, 'judged.jsonl'); fs.writeFileSync(judged, '');
+        recordJudgment(s.ledger, [], [], judged, s.merged);
+
+        const v = verify(s.ledger);
+        const cls = classifyLedgerEvents(readLedger(s.ledger));
+        expect(v.clean).toBe(true);
+        expect(v.blocked).toHaveLength(0);
+        expect([...cls.outputs.values()].map(o => o.kind)).toEqual(['superseded_quarantined', 'superseded_refusal', 'reviewed']);
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test('normalizes sliced 2-hop planCyberRetry retry_of targets, rejects dirty multi-output episodes, and classifies well-formed not_reviewed', () => {
+    // 2-hop sliced planCyberRetry where step 2 omits #1/2 in retry_of
+    const sliced2Hop = classifyLedgerEvents([
+      ...rs('outside-voice#1/2', 's1', T1),
+      { event: 'output', reader: 'outside-voice#1/2', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/opus-read-only#1/2', 's2', T1, { retry_of: 'outside-voice#1/2' }),
+      { event: 'output', reader: 'outside-voice/opus-read-only#1/2', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/gemini-4-carbon#1/2', 's3', T1, { retry_of: 'outside-voice/opus-read-only' }),
+      cleanOut('outside-voice/gemini-4-carbon#1/2', T1),
+    ]);
+    expect([...sliced2Hop.outputs.values()].map(o => o.kind)).toEqual(['superseded_refusal', 'superseded_refusal', 'reviewed']);
+
+    // Multi-output episode with unreplaced incomplete_input before review: true (no verbatim resend) is not clean
+    const dirtyEp = classifyLedgerEvents([
+      ...rs('outside-voice', 's1', T1),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/opus', 's2', T1, { retry_of: 'outside-voice' }),
+      { event: 'output', reader: 'outside-voice/opus', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      cleanOut('outside-voice/opus', T1),
+    ]);
+    expect(dirtyEp.episodes[1]?.clean).toBe(false);
+    expect(dirtyEp.outputs.get(2)?.kind).toBe('refusal');
+    expect(dirtyEp.outputs.get(5)?.kind).toBe('not_reviewed');
+
+    // Well-formed tree-matched non-review (missing clean marker / incomplete_input) classifies as not_reviewed
+    const nr = classifyLedgerEvents([
+      ...rs('red-team', 's1', T1),
+      { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]);
+    expect(nr.outputs.get(2)?.kind).toBe('not_reviewed');
   });
 });

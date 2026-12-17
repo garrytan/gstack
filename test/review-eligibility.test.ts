@@ -1953,6 +1953,124 @@ describe('evaluateReviewRun superseded unavailable, refusal, and voided output r
     for (const [label, events] of cases) {
       expect(evalWith(events), label).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
     }
+
+    // Real fetch-quarantined review: true output in p1 cannot clear when scoped p2 omits that reader, and clears once p2 re-runs it cleanly.
+    {
+      const f1 = writeLedger([
+        ...rs('red-team', 'sha-1', T1),
+        cleanOut('red-team', T1),
+        { event: 'quarantined', reader: 'red-team', ids: [] },
+      ], 'p1');
+      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      const f2Clean = writeLedger([...rs('red-team', 'sha-3', T2), cleanOut('red-team', T2)], 'p2');
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Omit],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      }).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Clean],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      })).toEqual({ mode: 'strict' });
+    }
+
+    // review: true output with sameFamilyOutput or incomplete_input fails closed in evaluateReviewRun().
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      cleanOut('outside-voice', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      cleanOut('red-team', T1, { incomplete_input: 'missing diff' }),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+
+    // Well-formed not_reviewed (incomplete_input / missing clean marker) in p1 recovers cleanly on p2, fails closed if omitted or single-pass.
+    {
+      const f1 = writeLedger([
+        ...rs('red-team', 'sha-1', T1),
+        { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      ], 'p1');
+      const f2Clean = writeLedger([...rs('red-team', 'sha-2', T2), cleanOut('red-team', T2)], 'p2');
+      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Clean],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      })).toEqual({ mode: 'strict' });
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Omit],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      }).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    }
+
+    // Quarantine -> cyber_policy_refused -> planCyberRetry (retry_of: 'outside-voice#2') clears in evaluateReviewRun().
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      cleanOut('outside-voice', T1),
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ...rs('outside-voice', 'sha-2', T1),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'outside-voice#2' }),
+      cleanOut('outside-voice/opus-read-only', T1),
+    ])).toEqual({ mode: 'strict' });
+
+    // Split-ledger boundaries: cyber_policy_refused requireRetry, split mid-chain multi-hop, directional equal-timestamp, slice mismatch, p01 ignored, mixed-model p2 slices rejected.
+    {
+      const mkMulti = (specs: Array<{ dirName: string; events: Record<string, unknown>[] }>, rows: ReturnType<typeof makeRow>[], summaryTree = T1) => {
+        const files = specs.map(s => writeLedger(s.events, s.dirName));
+        return evaluateReviewRun({
+          summary: { passes: rows.length, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(summaryTree) },
+          rows, files, since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+          ...(summaryTree !== T1 ? { carriedFromTree: T1 } : {}),
+        });
+      };
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice/opus-read-only', 's2', T1, { retry_of: 'outside-voice', at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice/opus-read-only', T1)] },
+      ], [makeRow(1, T1)])).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1', events: [
+          ...rs('outside-voice/codex', 's1', T1, { at: '2026-12-17T10:00:00Z' }),
+          { event: 'output', reader: 'outside-voice/codex', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+          ...rs('outside-voice/opus-read-only', 's2', T1, { retry_of: 'outside-voice/codex', at: '2026-12-17T10:01:00Z' }),
+          { event: 'output', reader: 'outside-voice/opus-read-only', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        ] },
+        { dirName: 'p1-voices', events: [
+          ...rs('outside-voice/gemini-4-carbon', 's3', T1, { retry_of: 'outside-voice/opus-read-only', at: '2026-12-17T10:02:00Z' }),
+          cleanOut('outside-voice/gemini-4-carbon', T1),
+        ] },
+      ], [makeRow(1, T1)])).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:00:00Z' }), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)])).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), cleanOut('outside-voice', T1)] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice#1/2', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice#1/2', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice/opus#2/2', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice/opus#2/2', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p01', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [...rs('outside-voice/a#1/2', 's2a', T2), cleanOut('outside-voice/a#1/2', T2), ...rs('outside-voice/b#2/2', 's2b', T2), cleanOut('outside-voice/b#2/2', T2)] },
+      ], [makeRow(1, T1), makeRow(2, T2)], T2).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    }
   });
 
   test('fails closed with REVIEW_TREE_MISMATCH on missing or mismatched tree in active/final review outputs', () => {

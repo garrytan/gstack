@@ -7,7 +7,7 @@ import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
+import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -160,40 +160,59 @@ function sliceSuffixOf(reader: string): string {
 }
 
 function splitRetryMatchesTarget(
+  self: PassLedgerEntry,
   other: PassLedgerEntry,
   epIdx: number,
   targetReader: string,
+  targetEpAt: number,
   requireRetry: boolean,
   targetAt: number,
   allowEqualAt: boolean,
 ): boolean {
-  const { episodes } = other.classified;
-  const { events } = other;
-  const cand = episodes[epIdx]!;
-  const atOk = (atIdx: number) => {
-    const ms = typeof events[atIdx]?.at === 'string' ? Date.parse(events[atIdx]!.at as string) : NaN;
-    return Number.isFinite(ms) && (allowEqualAt ? ms >= targetAt : ms > targetAt);
-  };
-  if (!atOk(cand.at)) return false;
+  const cand = other.classified.episodes[epIdx]!;
+  const eventMs = (entry: PassLedgerEntry, atIdx: number) =>
+    typeof entry.events[atIdx]?.at === 'string' ? Date.parse(entry.events[atIdx]!.at as string) : NaN;
+  const candMs = eventMs(other, cand.at);
+  if (!Number.isFinite(candMs) || !(allowEqualAt ? candMs >= targetAt : candMs > targetAt)) return false;
   if (cand.reader === targetReader) return !requireRetry;
   if (!mayBeUnavailable(targetReader) || !mayBeUnavailable(cand.reader)) return false;
   const suffix = sliceSuffixOf(targetReader);
   if (sliceSuffixOf(cand.reader) !== suffix) return false;
   if (!cand.retryOf) return true;
-  const seen = new Set<number>([cand.at]);
-  let cur: typeof cand | undefined = cand;
-  while (cur?.retryOf) {
-    const parentReader = cur.retryOf;
-    if (!mayBeUnavailable(parentReader) || sliceSuffixOf(parentReader) !== suffix) return false;
+  const seen = new Set<string>([`${other.dirName}:${cand.at}`]);
+  let curEntry = other;
+  let cur = cand;
+  let curMs = candMs;
+  while (cur.retryOf) {
+    const parentReader = normalizeRetryParent(cur.retryOf, suffix);
+    if (!parentReader) return false;
     if (parentReader === targetReader) return true;
+    let parentEntry: PassLedgerEntry | undefined;
     let parentEp: typeof cand | undefined;
-    for (let k = episodes.length - 1; k >= 0; k--) {
-      const ep = episodes[k]!;
-      if (ep.at < cur.at && ep.reader === parentReader) { parentEp = ep; break; }
+    let parentMs = NaN;
+    for (const src of curEntry === other ? [other, self] : [self]) {
+      const eps = src.classified.episodes;
+      for (let k = eps.length - 1; k >= 0; k--) {
+        const ep = eps[k]!;
+        if (ep.reader !== parentReader) continue;
+        if (src === curEntry && ep.at >= cur.at) continue;
+        if (src === self && ep.at <= targetEpAt) continue;
+        const ms = eventMs(src, ep.at);
+        const afterTarget = src === self ? (Number.isFinite(ms) && ms >= targetAt) : (Number.isFinite(ms) && (allowEqualAt ? ms >= targetAt : ms > targetAt));
+        const beforeCur = src === curEntry ? true : (Number.isFinite(ms) && ms <= curMs);
+        if (!afterTarget || !beforeCur) continue;
+        parentEntry = src; parentEp = ep; parentMs = ms;
+        break;
+      }
+      if (parentEp) break;
     }
-    if (!parentEp || seen.has(parentEp.at) || !atOk(parentEp.at)) return false;
-    seen.add(parentEp.at);
+    if (!parentEntry || !parentEp) return false;
+    const key = `${parentEntry.dirName}:${parentEp.at}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    curEntry = parentEntry;
     cur = parentEp;
+    curMs = parentMs;
   }
   return false;
 }
@@ -204,7 +223,7 @@ function supersededAcrossLedgers(
   co: ClassifiedOutput,
   carriedPair: ReadonlySet<string> | null,
 ): boolean {
-  if (co.kind !== 'unavailable' && co.kind !== 'refusal' && co.kind !== 'quarantined') return false;
+  if (co.kind !== 'unavailable' && co.kind !== 'refusal' && co.kind !== 'quarantined' && co.kind !== 'not_reviewed') return false;
   const self = entries[selfIdx]!;
   const targetReader = co.reader;
   const targetBase = stripSliceSuffix(targetReader);
@@ -212,7 +231,7 @@ function supersededAcrossLedgers(
   const targetAt = typeof co.renderAtIso === 'string' ? Date.parse(co.renderAtIso) : NaN;
   const allowSamePass = co.kind === 'unavailable' || (co.kind === 'refusal' && co.cyberPolicy && targetIsOutside);
   const requireRetry = co.cyberPolicy || co.kind === 'refusal';
-  const laterPassSlices = new Map<number, Map<number, Set<number>>>();
+  const laterPassSlices = new Map<string, Set<number>>();
   for (let i = 0; i < entries.length; i++) {
     if (i === selfIdx) continue;
     const other = entries[i]!;
@@ -230,15 +249,14 @@ function supersededAcrossLedgers(
         if (!ep.reader.includes('#')) return true;
         const slice = parseSlice(ep.reader);
         if (!slice) continue;
-        let byTotal = laterPassSlices.get(other.passNum);
-        if (!byTotal) { byTotal = new Map(); laterPassSlices.set(other.passNum, byTotal); }
-        let indices = byTotal.get(slice.total);
-        if (!indices) { indices = new Set(); byTotal.set(slice.total, indices); }
+        const sliceKey = `${other.passNum}\0${slice.base}\0${slice.total}`;
+        let indices = laterPassSlices.get(sliceKey);
+        if (!indices) { indices = new Set(); laterPassSlices.set(sliceKey, indices); }
         indices.add(slice.index);
         if (indices.size === slice.total) return true;
         continue;
       }
-      if (splitRetryMatchesTarget(other, epIdx, targetReader, requireRetry, targetAt, allowEqualAt)) return true;
+      if (splitRetryMatchesTarget(self, other, epIdx, targetReader, co.episodeAt, requireRetry, targetAt, allowEqualAt)) return true;
     }
   }
   return false;
@@ -465,7 +483,7 @@ export function evaluateReviewRun(input: RunInput) {
       const resolved = path.resolve(file);
       const dirName = path.basename(path.dirname(resolved));
       if (voidedDirs.has(dirName)) continue;
-      const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
+      const n = /^p([1-9]\d*)(?:-voices)?$/.exec(dirName)?.[1];
       if (!n) continue;
       const canonical = canonicalPath(resolved);
       const prevDir = seenFiles.get(canonical);
@@ -488,13 +506,13 @@ export function evaluateReviewRun(input: RunInput) {
         if (e.event === 'output') {
           const isUnavailable = e.unavailable !== undefined && e.unavailable !== null && e.unavailable !== false;
           const isRefusal = e.blocked_kind === 'returned_refusal';
-          if (isUnavailable || isRefusal || e.review === false) {
+          const co = classified.outputs.get(idx);
+          if (isUnavailable || isRefusal || e.review === false || co?.quarantined || co?.disqualified) {
             const hasTreeFields = e.tree !== undefined || e.reported_tree !== undefined || e.tree_ok !== undefined;
             if (isUnavailable && hasTreeFields) return { refusal: mismatch };
             if (isRefusal && hasTreeFields && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
               return { refusal: mismatch };
             }
-            const co = classified.outputs.get(idx);
             if (!co || co.kind === 'invalid') {
               if (!isUnavailable && !isRefusal && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
                 return { refusal: mismatch };
@@ -503,10 +521,21 @@ export function evaluateReviewRun(input: RunInput) {
             }
             if (co.kind === 'voided_replaced' || co.kind === 'superseded_quarantined') {
               if (e.tree !== undefined && !eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair)) return { refusal: mismatch };
+              if (co.kind === 'superseded_quarantined' && e.review === true && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+                return { refusal: mismatch };
+              }
               continue;
             }
             if (co.kind === 'superseded_unavailable' || co.kind === 'superseded_refusal') continue;
-            if (co.kind === 'quarantined' && e.tree !== undefined && !eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair)) return { refusal: mismatch };
+            if (co.kind === 'not_reviewed' && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+              return { refusal: mismatch };
+            }
+            if (co.kind === 'quarantined') {
+              if (e.tree !== undefined && !eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair)) return { refusal: mismatch };
+              if (e.review === true && (!eventTreeMatches(parseTreeSha(e.tree), rowTree, carriedPair) || e.reported_tree !== e.tree || e.tree_ok === false)) {
+                return { refusal: mismatch };
+              }
+            }
             if (supersededAcrossLedgers(entries, i, co, carriedPair)) continue;
             return { refusal: incomplete };
           }
