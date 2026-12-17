@@ -49,8 +49,8 @@ its absolute path, with these headings so a paused run can resume:
 - **Documentation:** candidate/id, attempts used, accepted hashes or named blocked exception.
 - **Next steps:** one ordered work list, with the current step marked.
 
-**Budget** (docs/ship-budget.md): `--token-cap <n|none>` (or GSTACK_SHIP_TOKEN_CAP); `--resume <record>`
-or `--continue <handoff>` re-attach. Step 1 runs `gstack-ship-budget start --record <record>`. With a cap,
+**Budget** (docs/ship-budget.md): no default cap; pass `--token-cap <n>` (or GSTACK_SHIP_TOKEN_CAP) only for an explicit caller/owner cap; `--resume <record>`
+or `--continue <handoff>` re-attach. Step 1 runs `gstack-ship-budget start --record <record>`. With an explicit cap,
 read `~/.claude/skills/gstack/ship/sections/budget-handoff.md`, `check` at each step boundary and dispatch
 batch, obey `verdict=`, `close` before Step 22.
 
@@ -77,9 +77,9 @@ is the knob.
 - **In shipping:** Keep every required test, review, and approval gate intact; state user-harm reversibility in plain English whenever surfacing release risks, trade-offs, or unresolved choices.
 
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base origin/<base>`
-with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops <next_hops>`, `--eval-subject`).
-When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to bounded `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),
-bounded by `gstack-ship-budget` / `cap_usd` (25-100 USD/leg, audit under 5 USD) and `max_hops: 2`, tagged `tag`. Opt in: `auto_escalate on`.
+with `--builder-provider <provider>` and mid-flight failure signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--eval-subject`, plus optional explicit `--cap-usd <n>`).
+When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),
+honoring any explicit caller-supplied `--cap-usd` or `--token-cap` (no default dollar, token, runtime, or hop ceilings), tagged `tag`. Opt in: `auto_escalate on`.
 
 ### Ship control flow
 
