@@ -12,6 +12,7 @@ Each lab lives under `~/.local/share/gstack-labs/<name>/` (override with `GSTACK
 - **Isolated setup directories.** When running `./setup --lab-mode`, `gstack-lab` points `GSTACK_STATE_ROOT` at `<lab>/setup-state`, Claude skills at `<lab>/claude/skills`, and Codex skills at `<lab>/codex`. Your stable `~/.gstack/installs.tsv`, `~/.gstack/config.yaml`, `~/.gstack/.last-setup-version`, `~/.claude`, and `~/.codex` stay byte-for-byte unchanged.
 - **Shared work history with two-way provenance.** At runtime, `GSTACK_STATE_ROOT` stays on your normal state root so branch review history and project files remain visible. Every review row, ledger entry, approval, run manifest, and pregate file written from a lab session carries `tool_channel: "lab"` provenance, and `bin/gstack-skill-start` prints `LAB_ACTIVE`, `TOOL_ROOT`, and `TOOL_HEAD` so you can verify which checkout ran.
 - **No background updates and no automatic publishing.** Lab mode disables automatic self-upgrades, skips telemetry and cross-machine artifact sync, and refuses remote-mutating `gstack-ship-queue` and `--pr` body mutations until you return to stable.
+- **Trust boundary.** `gstack-lab` assumes the local user owns `~/.local/share/gstack-labs/<name>/`. Its checks guard against accidental `git worktree` checkouts, inherited `GIT_*` repo overrides, global `core.hooksPath`, `core.worktree`, and symlinks on managed lab paths rather than an adversary with write access to arbitrary `.git/*` internals inside the user's own lab directory.
 
 ## Quickstart (zero `eval`)
 
@@ -81,7 +82,7 @@ git -C ~/.local/share/gstack-labs/my-exp/repo log --oneline origin/main..HEAD
 git -C ~/.local/share/gstack-labs/my-exp/repo format-patch -o /tmp/my-exp-patches origin/main..HEAD
 
 # 3. Scan every exported patch for secrets or local paths before applying them to a public branch
-for f in /tmp/my-exp-patches/*.patch; do bin/gstack-redact --repo-visibility public --from-file "$f" || break; done
+(set -e; for f in /tmp/my-exp-patches/*.patch; do bin/gstack-redact --repo-visibility public --from-file "$f"; done)
 ```
 
 Apply only the reviewed patches you want onto a fresh branch in a normal fork checkout, run the test suite, and open a pull request through your normal GitHub workflow.

@@ -7,6 +7,12 @@
  * directories, zero background auto-updates, and zero automatic upstream
  * submission. Activation uses scoped child execution (`run <name> -- <cmd>`)
  * or mode-0600 dot-source launch/rollback files (`. <file>`) — never `eval`.
+ *
+ * Trust boundary: the local user owns `GSTACK_LABS_ROOT/<name>/`. Isolation
+ * checks guard against accidental git worktrees, inherited `GIT_*` overrides,
+ * global `core.hooksPath`, `core.worktree`, and symlinks on managed lab paths —
+ * not a hostile local user mutating arbitrary `.git/*` internals inside their
+ * own lab directory.
  */
 import { spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -210,6 +216,8 @@ export function buildLabPaths(name: string, env: NodeJS.ProcessEnv = process.env
     ['claude', paths.claudeDir, 'claude'],
     ['claude skills', paths.claudeSkillsDir, path.join('claude', 'skills')],
     ['codex', paths.codexHomeDir, 'codex'],
+    ['codex skills', path.join(paths.codexHomeDir, 'skills'), path.join('codex', 'skills')],
+    ['setup stamp', path.join(paths.setupStateDir, '.lab-setup-head'), path.join('setup-state', '.lab-setup-head')],
     ['launch file', paths.launchFile, 'launch.env'],
     ['rollback file', paths.rollbackFile, 'rollback.env'],
   ] as const) {
@@ -240,30 +248,43 @@ function isPidAlive(pid: number): boolean {
   catch (e: unknown) { return (e as NodeJS.ErrnoException)?.code === 'EPERM'; }
 }
 
-function acquireReapLock(reapPath: string): boolean {
-  const payload = JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() }) + '\n';
-  for (let i = 0; i < 2; i += 1) {
-    try {
-      const fd = fs.openSync(reapPath, 'wx', 0o600);
-      try { fs.writeFileSync(fd, payload, 'utf8'); } finally { fs.closeSync(fd); }
-      return true;
-    } catch (e: unknown) {
-      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') return false;
+const parsePositivePid = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0);
+
+function acquireReapLock(reapPath: string): string | null {
+  const token = `${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
+  const payload = JSON.stringify({ pid: process.pid, token, created_at: new Date().toISOString() }) + '\n';
+  const tmpPath = `${reapPath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  fs.writeFileSync(tmpPath, payload, { flag: 'wx', mode: 0o600 });
+  try {
+    for (let i = 0; i < 2; i += 1) {
       try {
-        const st = fs.lstatSync(reapPath);
-        if (!st.isFile() || st.isSymbolicLink()) return false;
-        let reapPid = 0;
-        try { reapPid = Number((JSON.parse(fs.readFileSync(reapPath, 'utf8')) as { pid?: unknown }).pid) || 0; } catch { reapPid = 0; }
-        const staleByPid = reapPid > 0 && !isPidAlive(reapPid);
-        const staleByAge = reapPid === 0 && Date.now() - st.mtimeMs >= LOCK_UNREADABLE_GRACE_MS;
-        if (i === 0 && (staleByPid || staleByAge)) { fs.unlinkSync(reapPath); continue; }
-      } catch (inner: unknown) {
-        if (i === 0 && (inner as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        fs.linkSync(tmpPath, reapPath);
+        return token;
+      } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
+        try {
+          const st = fs.lstatSync(reapPath);
+          if (!st.isFile() || st.isSymbolicLink()) return null;
+          const curRaw = fs.readFileSync(reapPath, 'utf8');
+          let reapPid = 0;
+          try { reapPid = parsePositivePid((JSON.parse(curRaw) as { pid?: unknown }).pid); } catch { reapPid = 0; }
+          const staleByPid = reapPid > 0 && !isPidAlive(reapPid);
+          const staleByAge = reapPid === 0 && Date.now() - st.mtimeMs >= LOCK_UNREADABLE_GRACE_MS;
+          if (i === 0 && (staleByPid || staleByAge)) {
+            const stNow = fs.lstatSync(reapPath);
+            if (stNow.dev === st.dev && stNow.ino === st.ino && fs.readFileSync(reapPath, 'utf8') === curRaw) fs.unlinkSync(reapPath);
+            continue;
+          }
+        } catch (inner: unknown) {
+          if (i === 0 && (inner as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        }
+        return null;
       }
-      return false;
     }
+    return null;
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
   }
-  return false;
 }
 
 function tryReapStaleLock(lockPath: string, name: string): boolean {
@@ -280,7 +301,7 @@ function tryReapStaleLock(lockPath: string, name: string): boolean {
     return (e as NodeJS.ErrnoException)?.code === 'ENOENT';
   }
   let holderPid = 0;
-  try { holderPid = Number((JSON.parse(raw) as { pid?: unknown }).pid) || 0; } catch { holderPid = 0; }
+  try { holderPid = parsePositivePid((JSON.parse(raw) as { pid?: unknown }).pid); } catch { holderPid = 0; }
   if (holderPid > 0 && isPidAlive(holderPid)) {
     throw new LabError('LAB_LOCKED', `lab '${name}' is locked by active pid ${holderPid} (${lockPath})`, EXIT.refused);
   }
@@ -288,7 +309,8 @@ function tryReapStaleLock(lockPath: string, name: string): boolean {
     throw new LabError('LAB_LOCKED', `lab '${name}' lock is initializing (${lockPath})`, EXIT.refused);
   }
   const reapPath = `${lockPath}.reap`;
-  if (!acquireReapLock(reapPath)) return false;
+  const reapToken = acquireReapLock(reapPath);
+  if (!reapToken) return false;
   try {
     const st2 = fs.lstatSync(lockPath);
     if (st2.dev === st.dev && st2.ino === st.ino && fs.readFileSync(lockPath, 'utf8') === raw) {
@@ -299,7 +321,7 @@ function tryReapStaleLock(lockPath: string, name: string): boolean {
   } catch (e: unknown) {
     return (e as NodeJS.ErrnoException)?.code === 'ENOENT';
   } finally {
-    fs.rmSync(reapPath, { force: true });
+    try { if (fs.readFileSync(reapPath, 'utf8').includes(reapToken)) fs.unlinkSync(reapPath); } catch { /* removed */ }
   }
 }
 
@@ -351,6 +373,15 @@ function assertStandaloneLabRepo(repoDir: string, env: NodeJS.ProcessEnv): strin
   const absCommonDir = path.isAbsolute(commonDir) ? commonDir : path.resolve(repoDir, commonDir);
   if (resolveCanonicalPath(absGitDir, true) !== expectedGit || resolveCanonicalPath(absCommonDir, true) !== expectedGit) {
     throw new LabError('LAB_PATH_UNSAFE', `refusing lab repo whose gitdir/commondir escapes ${expectedGit}`, EXIT.refused);
+  }
+  const gitCfg = path.join(expectedGit, 'config');
+  const gitCfgSt = lstatOrNull(gitCfg);
+  if (gitCfgSt && (gitCfgSt.isSymbolicLink() || !gitCfgSt.isFile() || resolveCanonicalPath(gitCfg, true) !== gitCfg)) {
+    throw new LabError('LAB_PATH_UNSAFE', `refusing non-regular or symlinked git config: ${gitCfg}`, EXIT.refused);
+  }
+  const topLevel = gitOrThrow(['rev-parse', '--show-toplevel'], 'LAB_PUSH_LOCK_FAILED', { cwd: repoDir, env, exitCode: EXIT.refused });
+  if (resolveCanonicalPath(topLevel, true) !== canonRepo) {
+    throw new LabError('LAB_PATH_UNSAFE', `refusing lab repo whose worktree toplevel escapes ${canonRepo}`, EXIT.refused);
   }
   const absHooksDir = path.join(expectedGit, 'hooks');
   if (lstatOrNull(absHooksDir)?.isSymbolicLink() || !resolveCanonicalPath(absHooksDir, true).startsWith(canonRepo + path.sep)) {
@@ -607,7 +638,7 @@ function runIsolatedLabSetup(paths: LabPaths, headSha: string, host: string, env
     const detail = `${res.stderr ?? ''}\n${res.stdout ?? ''}`.trim().split(/\r?\n/).slice(-8).join(' | ');
     throw new LabError('LAB_SETUP_FAILED', `isolated ./setup --lab-mode failed (exit ${res.status ?? 1}): ${detail}`);
   }
-  fs.writeFileSync(stampFile, `${wantStamp}\n`, { mode: 0o600 });
+  writeMode0600Atomic(stampFile, `${wantStamp}\n`, env);
   return true;
 }
 
@@ -765,7 +796,18 @@ async function spawnUserCommand(cmd: string[], env: NodeJS.ProcessEnv): Promise<
 function listLabNames(labsRoot: string): string[] {
   if (!fs.existsSync(labsRoot)) return [];
   return fs.readdirSync(labsRoot, { withFileTypes: true })
-    .filter(e => e.isDirectory() && !e.isSymbolicLink() && isValidLabName(e.name) && Boolean(lstatOrNull(path.join(labsRoot, e.name, 'repo', '.git'))?.isDirectory()))
+    .filter(e => {
+      if (!e.isDirectory() || e.isSymbolicLink() || !isValidLabName(e.name)) return false;
+      try {
+        const repoPath = path.join(labsRoot, e.name, 'repo');
+        const repoSt = lstatOrNull(repoPath);
+        if (!repoSt || repoSt.isSymbolicLink() || !repoSt.isDirectory()) return false;
+        const gitSt = lstatOrNull(path.join(repoPath, '.git'));
+        return Boolean(gitSt && !gitSt.isSymbolicLink() && gitSt.isDirectory());
+      } catch {
+        return false;
+      }
+    })
     .map(e => e.name).sort();
 }
 

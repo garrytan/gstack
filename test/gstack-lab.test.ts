@@ -1068,3 +1068,102 @@ describe('Pass 2 and outside-voice hardening regressions', () => {
     expect(badInit.stderr).toContain('LAB_BUNDLE_INVALID');
   });
 });
+
+describe('Pass 3 containment, lock, list, and redact-loop regressions', () => {
+  test('symlinked .git/config and core.worktree escape fail closed without mutating external repos', () => {
+    const tmp = mkTmp('gstack-lab-p3-gitcfg-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    const stableCfgBefore = fs.readFileSync(path.join(stableDir, '.git', 'config'), 'utf8');
+
+    const initCfg = JSON.parse(runLab(['init', 'exp-cfg', '--skip-setup', '--json'], env).stdout);
+    fs.rmSync(path.join(initCfg.repo, '.git', 'config'));
+    fs.symlinkSync(path.join(stableDir, '.git', 'config'), path.join(initCfg.repo, '.git', 'config'));
+    const cfgOn = runLab(['on', 'exp-cfg', '--skip-setup'], env);
+    expect(cfgOn.status).toBe(EXIT.refused);
+    expect(cfgOn.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(fs.readFileSync(path.join(stableDir, '.git', 'config'), 'utf8')).toBe(stableCfgBefore);
+
+    // core.worktree escape fails closed on run --reload without mutating external directory
+    const initWt = JSON.parse(runLab(['init', 'exp-cwt', '--skip-setup', '--json'], env).stdout);
+    const victimDir = path.join(tmp, 'victim-wt');
+    fs.mkdirSync(victimDir, { recursive: true });
+    fs.writeFileSync(path.join(victimDir, 'README.md'), 'VICTIM_UNTOUCHED\n');
+    mustGit(initWt.repo, ['config', '--local', 'core.worktree', victimDir], env);
+    const wtReload = runLab(['run', 'exp-cwt', '--reload', '--skip-setup', '--', 'true'], env);
+    expect(wtReload.status).toBe(EXIT.refused);
+    expect(wtReload.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(fs.readFileSync(path.join(victimDir, 'README.md'), 'utf8')).toBe('VICTIM_UNTOUCHED\n');
+  });
+
+  test('symlinked setup-state/.lab-setup-head and codex/skills fail closed without touching protected targets', () => {
+    const tmp = mkTmp('gstack-lab-p3-children-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    const home = env.HOME!;
+    const stableCfg = path.join(home, '.gstack', 'config.yaml');
+
+    const initStamp = JSON.parse(runLab(['init', 'exp-stamp', '--skip-setup', '--json'], env).stdout);
+    fs.symlinkSync(stableCfg, path.join(path.dirname(initStamp.repo), 'setup-state', '.lab-setup-head'));
+    const stampOn = runLab(['on', 'exp-stamp', '--host', 'claude'], env);
+    expect(stampOn.status).toBe(EXIT.refused);
+    expect(stampOn.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(fs.readFileSync(stableCfg, 'utf8')).toBe('stable: true\n');
+
+    const initCodex = JSON.parse(runLab(['init', 'exp-codex-sym', '--skip-setup', '--json'], env).stdout);
+    const outsideTarget = path.join(tmp, 'outside-codex');
+    fs.mkdirSync(outsideTarget, { recursive: true });
+    fs.symlinkSync(outsideTarget, path.join(path.dirname(initCodex.repo), 'codex', 'skills'));
+    const codexOn = runLab(['on', 'exp-codex-sym', '--host', 'codex'], env);
+    expect(codexOn.status).toBe(EXIT.refused);
+    expect(codexOn.stderr).toContain('LAB_PATH_UNSAFE');
+    expect(fs.readdirSync(outsideTarget)).toEqual([]);
+  });
+
+  test('listLabNames ignores sibling regular-file repo, remove refuses linked worktree, symlinked lock fails closed, and redact subshell propagates exit code', () => {
+    const tmp = mkTmp('gstack-lab-p3-misc-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+
+    const healthy = JSON.parse(runLab(['init', 'exp-ok', '--skip-setup', '--json'], env).stdout);
+
+    // Sibling dir with regular file named 'repo' must not crash list or status
+    const bogusSibling = path.join(env.GSTACK_LABS_ROOT!, 'unrelated');
+    fs.mkdirSync(bogusSibling, { recursive: true });
+    fs.writeFileSync(path.join(bogusSibling, 'repo'), 'not-a-dir\n');
+    expect(runLab(['status', 'exp-ok'], env).status).toBe(0);
+    const listRes = runLab(['list', '--json'], env);
+    expect(listRes.status).toBe(0);
+    expect(JSON.parse(listRes.stdout).labs.map((l: { name: string }) => l.name)).toEqual(['exp-ok']);
+
+    // Linked worktree created from lab repo refuses remove without --force
+    const extraWt = path.join(tmp, 'lab-extra-wt');
+    mustGit(healthy.repo, ['worktree', 'add', '-b', 'wt-extra', extraWt, 'HEAD'], env);
+    const rmWt = runLab(['remove', 'exp-ok'], env);
+    expect(rmWt.status).toBe(EXIT.refused);
+    expect(rmWt.stderr).toContain('linked_worktrees=1');
+    mustGit(healthy.repo, ['worktree', 'remove', '--force', extraWt], env);
+
+    // Symlinked lock file fails closed with LAB_PATH_UNSAFE
+    const lockTarget = path.join(tmp, 'lock-target');
+    fs.writeFileSync(lockTarget, 'do-not-read\n');
+    fs.symlinkSync(lockTarget, path.join(env.GSTACK_LABS_ROOT!, '.exp-symlock.lock'));
+    const symLockRes = runLab(['init', 'exp-symlock', '--skip-setup'], env);
+    expect(symLockRes.status).toBe(EXIT.refused);
+    expect(symLockRes.stderr).toContain('LAB_PATH_UNSAFE');
+
+    // Corrupt negative PID in .reap recovers after age grace or dead lock
+    const reapFile = path.join(env.GSTACK_LABS_ROOT!, '.exp-negpid.lock.reap');
+    fs.writeFileSync(path.join(env.GSTACK_LABS_ROOT!, '.exp-negpid.lock'), JSON.stringify({ pid: 999_999_999, token: 'dead' }) + '\n', { mode: 0o600 });
+    fs.writeFileSync(reapFile, JSON.stringify({ pid: -5 }) + '\n', { mode: 0o600 });
+    const oldTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(reapFile, oldTime, oldTime);
+    expect(runLab(['init', 'exp-negpid', '--skip-setup'], env).status).toBe(0);
+
+    // Documented subshell patch scan propagates non-zero exit status on unmatched glob
+    const scanMissing = spawnSync('bash', ['-c', `(set -e; for f in "${tmp}/empty"/*.patch; do "${path.join(ROOT, 'bin', 'gstack-redact')}" --repo-visibility public --from-file "$f"; done)`], {
+      env, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(scanMissing.status).not.toBe(0);
+  });
+});
