@@ -926,7 +926,12 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const covGo = gGo.items.find((i: any) => i.item_class === 'coverage');
     const ansGo = autoplan(['answer', '--out', outGo, '--gate-rev', '1', '--reply', `${covGo.id}a p1a`, '--by', 'human'], { env: isoEnv() });
     expect(ansGo.status, ansGo.stderr).toBe(0);
-    expect(readRun(outGo).status).toBe('complete');
+    const stGo = readRun(outGo);
+    expect(stGo.status).toBe('complete');
+    expect(stGo.round_grants).toBeUndefined();
+    expect(stGo.phases.eng.closed_at).toBeTruthy();
+    const decGo = fs.readFileSync(path.join(outGo, 'decisions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(decGo.find((r: any) => r.label?.toLowerCase() === covGo.id)).toMatchObject({ chosen: 'a', status: 'approved' });
   }, 30_000);
 
   test('negation hardening: earlier negated mention never masks later affirmative risk, operational without triggers risk, and removed diff lines are scanned', () => {
@@ -2357,6 +2362,21 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const rBadBase = autoplan(['classify', '--plan', barePlan, '--base', 'nonexistent-ref-xyz'], { cwd: dBare, env: isoEnv() });
     expect(rBadBase.status).toBe(1);
     expect(rBadBase.stderr).toContain('AUTOPLAN_INTERNAL');
+    const singleHead = path.join(dBare, 'single.md');
+    fs.writeFileSync(singleHead, '# Plan\n\n## Implementation plan\nEdit src/a.ts.\n');
+    const rSingle = autoplan(['classify', '--plan', singleHead, '--json'], { cwd: dBare, env: isoEnv() });
+    expect(rSingle.status, rSingle.stderr).toBe(0);
+    expect(JSON.parse(rSingle.stdout).crossfire.size_risk).toBe('small_reversible');
+    const dCleanGit = mk('s3-clean-base');
+    spawnSync('git', ['init', '-b', 'main'], { cwd: dCleanGit });
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dCleanGit });
+    spawnSync('git', ['config', 'user.name', 'Test'], { cwd: dCleanGit });
+    fs.writeFileSync(path.join(dCleanGit, 'README.md'), '# Clean repo\n');
+    spawnSync('git', ['add', '.'], { cwd: dCleanGit });
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: dCleanGit });
+    const rCleanBase = autoplan(['classify', '--plan', path.join(dCleanGit, 'README.md'), '--base', 'HEAD', '--json'], { cwd: dCleanGit, env: isoEnv() });
+    expect(rCleanBase.status, rCleanBase.stderr).toBe(0);
+    expect(JSON.parse(rCleanBase.stdout).crossfire.size_risk).toBe('small_reversible');
 
     // 10. effectivePhaseCoverage preserves roster_capped and disabled statuses in coverage gate titles
     const covCapItems = crossfireCoverageItems({
@@ -2455,5 +2475,31 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(readRun(keep3.o3).status).toBe('complete');
     expect(readRun(keep3.o3).amendments ?? []).toEqual([]);
     expect(readJsonl(path.join(keep3.o3, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === keep3.dis.id)).toMatchObject({ chosen: 'd' });
+
+    // 12. Disagree item whose verified winner is a user_challenge on owner direction requires owner approval (uc*, kind=approval, OWNER_REPLY_REQUIRED)
+    const dDisUc = mk('s3-dis-uc-authz');
+    fs.mkdirSync(path.join(dDisUc, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dDisUc, 'src', 'auth.ts'), 'export function verify() { return false; }\n');
+    const pDisUc = path.join(dDisUc, 'plan.md');
+    fs.writeFileSync(pDisUc, '# Auth flow\n\n## Implementation plan\nUpdate auth flow in src/auth.ts.\n\n## Review record\n');
+    const oDisUc = path.join(dDisUc, 'run');
+    expect(autoplan(['next', '--out', oDisUc, '--plan', pDisUc, '--no-ui', '--kind', 'feature', '--crossfire', '2'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    const pnDU = path.join(oDisUc, 'eng-native-prompt.md'), poDU = path.join(oDisUc, 'eng-outside-prompt.md');
+    const rnDU = resultOf(oDisUc, 'eng', 'native'), roDU = resultOf(oDisUc, 'eng', 'outside');
+    fs.writeFileSync(rnDU, makeReviewMd(promptInputSha(pnDU), [{ id: 'N1', severity: 'Low', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'keep current auth flow' }], promptDraftSha(pnDU)));
+    fs.writeFileSync(roDU, makeReviewMd(promptInputSha(poDU), [{ id: 'O1', severity: 'High', title: 'Auth flow returns false unconditionally', file: 'src/auth.ts', line: 1, fix: 'replace auth flow with signed token check', user_challenge: true, changes: 'direction', evidence: { kind: 'file_line', ref: 'src/auth.ts:1:1', quote: 'export function verify() { return false; }' } }], promptDraftSha(poDU)));
+    expect(autoplan(['submit', '--out', oDisUc, '--phase', 'eng', '--seat', 'native', '--result', rnDU, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oDisUc).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oDisUc, '--phase', 'eng', '--seat', 'outside', '--result', roDU, '--model', 'openai/gpt-5.4', '--attempt', readRun(oDisUc).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dDisUc, env: isoEnv() }).status).toBe(0);
+    const gDisUc = JSON.parse(fs.readFileSync(path.join(oDisUc, 'gate.json'), 'utf8'));
+    const disUc = gDisUc.items.find((i: any) => i.item_class === 'disagree');
+    expect(disUc).toBeDefined();
+    expect(disUc.id).toMatch(/^uc/);
+    expect(disUc.kind).toBe('approval');
+    expect(disUc.changes).toBe('direction');
+    const covDU = gDisUc.items.find((i: any) => i.item_class === 'coverage');
+    const refDU = autoplan(['answer', '--out', oDisUc, '--gate-rev', '1', '--by', 'agent:sub', '--words-by', 'agent:sub', '--owner-reply', 'accept', '--reply', `${disUc.id}b${covDU ? ` ${covDU.id}a` : ''} p1b`], { cwd: dDisUc, env: isoEnv() });
+    expect(refDU.status).toBe(3);
+    expect(refDU.stderr).toContain('OWNER_REPLY_REQUIRED');
+    expect(readRun(oDisUc).status).toBe('gate_pending');
   }, 30_000);
 });

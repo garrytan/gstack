@@ -26,7 +26,11 @@ import type { FindingRow } from './headless-artifacts';
 
 /** Build a disagree gate item across native, outside, and any clustered seat-2 finding, inspecting both clusters for verified evidence. */
 export function buildDisagreeItem(args: {
-  id: string;
+  id?: string;
+  nextD?: () => string;
+  nextUc?: () => string;
+  needsOwnerApproval?: (row: FindingRow) => boolean;
+  heaviestChanges?: (rows: FindingRow[]) => string | undefined;
   phase: string;
   row: { native_id?: string | null; outside_id: string; resolution: string; severity: { native?: string | null; outside?: string | null } };
   n: FindingRow;
@@ -70,11 +74,15 @@ export function buildDisagreeItem(args: {
   }
   const reopenList = options.filter(opt => opt.changes_plan).map(opt => opt.key);
   const costText = reopenList.length ? `${reopenList.join('/')} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
+  const recRow = recOpt === 'c' ? (seat2 && byId?.get(seat2.id) || seat2) : recOpt === 'b' ? o : n;
+  const ownerApproval = Boolean(options.find(opt => opt.key === recOpt)?.changes_plan && recRow && args.needsOwnerApproval?.(recRow));
+  const itemId = ownerApproval && args.nextUc ? args.nextUc() : args.nextD ? args.nextD() : (id ?? 'd0');
+  const chg = ownerApproval && recRow ? args.heaviestChanges?.([recRow]) : undefined;
   return {
     ids,
     item: {
-      id, title: `${n.title} [${row.native_id} vs ${row.outside_id}${seat2 ? ` vs ${seat2.id}` : ''}]`,
-      kind: 'auto', recommended: recOpt, ...(basis ? { recommended_basis: basis } : {}), phase, item_class: 'disagree',
+      id: itemId, title: `${n.title} [${row.native_id} vs ${row.outside_id}${seat2 ? ` vs ${seat2.id}` : ''}]`,
+      kind: ownerApproval ? 'approval' : 'auto', recommended: recOpt, ...(basis ? { recommended_basis: basis } : {}), ...(chg ? { changes: chg } : {}), phase, item_class: 'disagree',
       why: `voices disagree: ${row.resolution}${dissentNote}`,
       cost: costText,
       options,
@@ -124,7 +132,7 @@ export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireClus
 /** Emit explicit disagree items for multi-seat clusters (e.g. native vs seat-2 or verified lower-severity vs unverified High/Critical) not already emitted from consensus.rows. */
 export function emitClusterDisagrees(
   clusters: CrossfireCluster[] | undefined,
-  ctx: { phase: string; byId: Map<string, FindingRow>; challenged: Set<string>; isNarrowed?: (row: FindingRow) => boolean; nextD: () => string; push: (item: GateItem, ids: string) => void },
+  ctx: { phase: string; byId: Map<string, FindingRow>; challenged: Set<string>; isNarrowed?: (row: FindingRow) => boolean; needsOwnerApproval?: (row: FindingRow) => boolean; heaviestChanges?: (rows: FindingRow[]) => string | undefined; nextD: () => string; nextUc?: () => string; push: (item: GateItem, ids: string) => void },
 ): void {
   for (const c of clusters ?? []) {
     if (c.disposition !== 'disagree' || c.members.length < 2) continue;
@@ -160,10 +168,14 @@ export function emitClusterDisagrees(
     }
     const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
     const costText = reopenList.length ? `${reopenList.join('/')} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
+    const recKey = optLetters[recIdx]!;
+    const recRow = ctx.byId.get(ordered[recIdx]!.id) ?? ordered[recIdx]!;
+    const ownerApproval = Boolean(options.find(o => o.key === recKey)?.changes_plan && ctx.needsOwnerApproval?.(recRow));
+    const chg = ownerApproval ? ctx.heaviestChanges?.([recRow]) : undefined;
     ctx.push({
-      id: ctx.nextD(),
+      id: ownerApproval && ctx.nextUc ? ctx.nextUc() : ctx.nextD(),
       title: `${ordered[0]!.title} [${ordered.map(m => m.id).join(' vs ')}]`,
-      kind: 'auto', recommended: optLetters[recIdx]!, ...(basis ? { recommended_basis: basis } : {}),
+      kind: ownerApproval ? 'approval' : 'auto', recommended: recKey, ...(basis ? { recommended_basis: basis } : {}), ...(chg ? { changes: chg } : {}),
       phase: ctx.phase, item_class: 'disagree',
       why: `voices disagree: ${ordered.map(m => `${m.voice} ${m.severity}`).join(', ')}${dissentNote}`,
       cost: costText,

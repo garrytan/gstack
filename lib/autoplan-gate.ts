@@ -291,14 +291,16 @@ export function buildGate(state: RunState, gateRev: number): GateList {
           options: [keepOpt, { key: 'b', text: def.text, changes_plan: true }] }, chIds);
         continue;
       }
+      const needsOwner = (r: FindingRow) => Boolean((r as ChallengeRow).user_challenge && directionIsOwners(owner, [r as ChallengeRow]));
       if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
         challenged.add(o.id); challenged.add(n.id);
-        const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged, byId });
+        const dis = buildDisagreeItem({ nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, needsOwnerApproval: needsOwner, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), phase, row, n, o, clusterById, challenged, byId });
         push(dis.item, dis.ids);
       }
     }
+    const needsOwnerDis = (r: FindingRow) => Boolean((r as ChallengeRow).user_challenge && directionIsOwners(owner, [r as ChallengeRow]));
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), skipPeer: (r, base) => Boolean(narrowedQuoteOf(owner, r as ChallengeRow) || (quoted && ownerQuoteOf(owner, r as ChallengeRow) && !directionIsOwners(owner, base as ChallengeRow[]))), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
-    emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), nextD: () => `d${++d}`, push });
+    emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, isNarrowed: r => Boolean(narrowedQuoteOf(owner, r as ChallengeRow)), needsOwnerApproval: needsOwnerDis, heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, push });
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
       const peers = clusterPeersOf(f, byId, twins, clusterById, challenged);

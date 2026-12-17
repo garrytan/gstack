@@ -54,7 +54,7 @@ import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
 import { FILES, RunError, currentPhase, defaultSessionKind, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
-import { wrapBare } from '../lib/autoplan-plan-text';
+import { scaffold, wrapBare } from '../lib/autoplan-plan-text';
 import { detectScope, driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { createRunner, expandModelAlias, familyConflict, type RunnerId } from '../lib/outside-voice-runner';
@@ -352,15 +352,18 @@ function doClassify(rest: string[], json: boolean): number {
       try {
         const draft = captureDraft(process.cwd(), tmpDir, tmpDir, base);
         if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
-        else if (explicitBase && draft.none) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
+        else if (explicitBase && draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('AUTOPLAN_INTERNAL', draft.none, EXIT.fail);
       } catch (err: unknown) {
         if (err instanceof RunError) throw err;
         if (explicitBase) throw new RunError('AUTOPLAN_INTERNAL', err instanceof Error ? err.message : String(err), EXIT.fail);
       }
     }
+    const sc = scaffold(planText);
+    if (sc.problem && !sc.text) throw new RunError('PLAN_SECTIONS_INVALID', sc.problem, EXIT.refused);
     const tmpPlan = path.join(tmpDir, 'plan.md');
-    fs.writeFileSync(tmpPlan, wrapBare(planText));
-    scopeDetected = detectScope(tmpPlan, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs);
+    fs.writeFileSync(tmpPlan, sc.text ?? wrapBare(planText));
+    try { scopeDetected = detectScope(tmpPlan, process.cwd(), { ...(rest.includes('--docs-only') ? { docsOnly: true } : {}) }, abs); }
+    catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), EXIT.refused); }
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
   const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
   let plan = planCrossfire({ planText, goalText: extractOriginalGoal(planText), diffText, changedFiles, mode, ambitionFlag: cfArgs.ambition, ambitionMarker: marker?.ambition, outsideEnabled, offline, consentDeniedReason, docsOnly: Boolean(scopeDetected.docs_only && ceoOnly) });
