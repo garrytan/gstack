@@ -7,6 +7,7 @@ import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
+import { parsePassDir } from './review-ledger-id';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -242,18 +243,22 @@ function proveLegacy(input: RunInput, row: Row) {
   const dir = fs.realpathSync(run);
   const id = path.basename(dir);
   const entries = fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() || e.isSymbolicLink());
-  const passes = entries.filter(e => /^p\d+$/.test(e.name)).map(e => e.name);
-  const voiceDirs = entries.filter(e => /^p\d+-voices$/.test(e.name)).map(e => e.name);
-  const pass = passes[0];
-  if (passes.length !== 1 || !pass || !/^p[1-9]\d*$/.test(pass) || voiceDirs.some(d => d !== `${pass}-voices`)) return ambiguous;
-  if (row.pass !== undefined && `p${row.pass}` !== pass) return ambiguous;
+  const passEntries = entries
+    .map(e => ({ name: e.name, parsed: parsePassDir(e.name) }))
+    .filter((e): e is { name: string; parsed: { pass: number; voices: boolean } } => e.parsed !== null);
+  const passes = passEntries.filter(e => !e.parsed.voices);
+  const voiceDirs = passEntries.filter(e => e.parsed.voices);
+  const passEntry = passes[0];
+  if (passes.length !== 1 || !passEntry || voiceDirs.length > 1 || voiceDirs.some(d => d.parsed.pass !== passEntry.parsed.pass)) return ambiguous;
+  const pass = passEntry.name;
+  if (row.pass !== undefined && row.pass !== passEntry.parsed.pass) return ambiguous;
   if (row.run !== undefined && row.run !== id) return ambiguous;
-  if (input.unlogged.some(name => name !== pass) || (summary.unbound ?? []).some(u => !u.startsWith(`pass ${pass.slice(1)} (ledger ${pass}): no review-log row`))) return ambiguous;
+  if (input.unlogged.some(name => name !== pass) || (summary.unbound ?? []).some(u => !u.startsWith(`pass ${passEntry.parsed.pass} (ledger ${pass}): no review-log row`))) return ambiguous;
   const primary = path.join(dir, pass);
   const expectedJudged = isRealInside(path.join(primary, 'judged.jsonl'), dir);
   if (!expectedJudged || isRealInside(row.findings_file, dir) !== expectedJudged) return ambiguous;
   if (hasJudgedBlockers(expectedJudged)) return omitted;
-  const expected = [primary, path.join(dir, `${pass}-voices`)].filter(p => fs.existsSync(p));
+  const expected = [primary, ...(voiceDirs[0] ? [path.join(dir, voiceDirs[0].name)] : [])].filter(p => fs.existsSync(p));
   const fileReals = files.map(f => fs.realpathSync(f));
   if (files.length !== expected.length || !expected.every(p => fileReals.includes(fs.realpathSync(path.join(p, 'review-ledger.jsonl'))))) return ambiguous;
   const root = process.cwd();
@@ -311,6 +316,20 @@ export function evaluateReviewRun(input: RunInput) {
   const passes = dedupePassRows(rows);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
+  const seenFiles = new Set<string>();
+  const seenPassSlots = new Set<string>();
+  for (const file of input.files) {
+    const abs = path.resolve(file);
+    let canonical = abs;
+    try { canonical = fs.realpathSync(abs); } catch { /* fall back to resolved path */ }
+    if (seenFiles.has(canonical)) continue;
+    seenFiles.add(canonical);
+    const parsed = parsePassDir(path.basename(path.dirname(abs)));
+    if (!parsed) continue;
+    const slot = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
+    if (seenPassSlots.has(slot)) return { refusal: ambiguous };
+    seenPassSlots.add(slot);
+  }
   if (!passes.length) {
     if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
     if ((summary.fix_checks ?? 0) > 0 && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
@@ -349,9 +368,9 @@ export function evaluateReviewRun(input: RunInput) {
     for (const file of input.files) {
       const dirName = path.basename(path.dirname(path.resolve(file)));
       if (voidedDirs.has(dirName)) continue;
-      const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
-      if (!n) continue;
-      const matching = passes.filter(r => r.pass === Number(n));
+      const parsed = parsePassDir(dirName);
+      if (!parsed) continue;
+      const matching = passes.filter(r => r.pass === parsed.pass);
       if (matching.length !== 1) return { refusal: ambiguous };
       const rowTree = matching[0]!.review_binding?.start_wtree;
       for (const e of readLedger(file)) {
@@ -392,7 +411,7 @@ export function receiptReviewProblem(receipt: Row, root?: string, base?: string,
   const treeOk = !!p?.tree && coveredTrees.includes(p.tree);
   const patchOk = !carry || (typeof receipt.product_patch_id === 'string' && receipt.product_patch_id.length > 0 && receipt.product_patch_id === carry.product_patch_id);
   if (!p || !p.run || receipt.run !== p.run || !p.head || !headOk || !treeOk || !patchOk ||
-      !/^[0-9a-f]{40,64}$/.test(p.merge_base) || !/^[0-9a-f]{64}$/.test(p.digest) || !/^p[1-9]\d*$/.test(p.pass) ||
+      !/^[0-9a-f]{40,64}$/.test(p.merge_base) || !/^[0-9a-f]{64}$/.test(p.digest) || typeof p.pass !== 'string' || parsePassDir(p.pass)?.voices !== false ||
       !Number.isFinite(Date.parse(p.since)) || loop.passes !== 1 || loop.blocking_found !== 0 ||
       ![1, 2].includes(loop.ledgers_read) || ![0, 1].includes(count) || (loop.scope !== 'unknown' && !validScope(loop.scope))) return ambiguous;
   if (root) {

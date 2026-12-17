@@ -34,7 +34,7 @@ import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
-import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
+import { parsePassDir, parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -276,13 +276,22 @@ function cmdSummary(rest: string[], json: boolean): number {
   const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id ? (parsePassQualifiedLedgerId(f.ledger_id) ? f.ledger_id : `${f.ledger_id}\0${f?.fingerprint ?? ''}`) : (f?.fingerprint ?? '')).sort()])));
   const ran = ledgerPasses.filter(p => !(p.started < sinceMs));
   const fixCheckLedgers = ran.filter(p => p.fixCheck);
-  const unloggedPasses = !logged.length ? ran.filter(p => !p.fixCheck) : ran.filter(p => !p.fixCheck && !p.targetedOnly && /^p\d+$/.test(p.name ?? '') && !passRows.some(r => `p${r.pass}` === p.name));
+  const unloggedPasses = !logged.length
+    ? ran.filter(p => !p.fixCheck)
+    : ran.filter(p => {
+        if (p.fixCheck || p.targetedOnly) return false;
+        const parsed = parsePassDir(p.name ?? '');
+        return parsed !== null && !parsed.voices && !passRows.some(r => Number(r.pass) === parsed.pass);
+      });
   const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
   if (unlogged.length) process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
   let citationVerified = false;
   if (summary.passes === 0 && files.length === 2 && !summary.fix_checks) {
-    const final = files.find(file => path.basename(path.dirname(file)) === 'p2-voices');
+    const final = files.find(file => {
+      const parsed = parsePassDir(path.basename(path.dirname(file)));
+      return parsed?.pass === 2 && parsed.voices;
+    });
     if (final) {
       try {
         const root = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();

@@ -15,7 +15,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
-import { activeBlocked, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
+import { activeBlocked, canonicalPath, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
+import { parsePassDir } from './review-ledger-id';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
 import { resolveBaseBranch } from './ship-policy';
 import {
@@ -230,8 +231,7 @@ function latestPassGroup(files: readonly string[]): string[] {
   if (!withRenders.length) return [];
   const passNum = (f: string): number | null => {
     const dir = path.basename(path.dirname(path.resolve(f)));
-    const m = /^p(\d+)(?:-voices)?$/.exec(dir);
-    return m ? Number(m[1]) : null;
+    return parsePassDir(dir)?.pass ?? null;
   };
   const nums = withRenders.map(passNum).filter((n): n is number => n !== null);
   if (!nums.length) return withRenders;
@@ -264,6 +264,42 @@ function supersededCoveredReaders(byReader: ReadonlyMap<string, PassReader>, pla
   return covered;
 }
 
+interface DuplicatePassSlot {
+  pass: number;
+  voices: boolean;
+  files: string[];
+  dirs: string[];
+}
+
+function findDuplicatePassSlots(ledgers: readonly string[]): {
+  slots: DuplicatePassSlot[];
+  collidingFiles: Set<string>;
+  collidingDirs: Set<string>;
+} {
+  const bySlot = new Map<string, DuplicatePassSlot>();
+  const seenFiles = new Set<string>();
+  for (const lf of ledgers) {
+    const abs = path.resolve(lf);
+    const canonical = canonicalPath(abs);
+    if (seenFiles.has(canonical)) continue;
+    seenFiles.add(canonical);
+    const dirName = path.basename(path.dirname(abs));
+    const parsed = parsePassDir(dirName);
+    if (!parsed) continue;
+    const key = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
+    const slot = bySlot.get(key) ?? { pass: parsed.pass, voices: parsed.voices, files: [], dirs: [] };
+    slot.files.push(canonical);
+    slot.dirs.push(dirName);
+    bySlot.set(key, slot);
+  }
+  const slots = [...bySlot.values()].filter(s => s.files.length > 1);
+  return {
+    slots,
+    collidingFiles: new Set(slots.flatMap(s => s.files)),
+    collidingDirs: new Set(slots.flatMap(s => s.files.map(f => canonicalPath(path.dirname(f))))),
+  };
+}
+
 function evaluateFromSources(opts: {
   ledgers: readonly string[];
   manifests: readonly Manifest[];
@@ -271,13 +307,27 @@ function evaluateFromSources(opts: {
   workdirClean: boolean;
   carry?: StageTreeCarryContext;
 }): ReviewStagesReport {
+  const { slots: duplicateSlots, collidingFiles, collidingDirs } = findDuplicatePassSlots(opts.ledgers);
   const episodesByReader = new Map<string, ReaderEvidence[]>();
-  let anyPassDir = false;
+  const blockedSlotKeys = new Set<string>();
+  let anyPassDir = duplicateSlots.length > 0;
   let anyJudgeBad = false;
   let anyJudgeMissing = false;
   let anyOutput = false;
   for (const lf of opts.ledgers) {
-    const isPassDir = /^p\d+(?:-voices)?$/.test(path.basename(path.dirname(path.resolve(lf))));
+    const abs = path.resolve(lf);
+    const canonical = canonicalPath(abs);
+    const parsed = parsePassDir(path.basename(path.dirname(abs)));
+    const isPassDir = parsed !== null;
+    if (collidingFiles.has(canonical)) {
+      if (parsed) {
+        const key = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
+        for (const episodes of collectLedgerEvidence(lf, true).values()) {
+          if (episodes.some(ep => Boolean(ep.blocked || ep.brief?.status === 'BLOCKED'))) blockedSlotKeys.add(key);
+        }
+      }
+      continue;
+    }
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
     for (const [reader, episodes] of map) {
@@ -298,6 +348,9 @@ function evaluateFromSources(opts: {
   const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
   for (const m of opts.manifests) {
+    const manifestLedger = canonicalPath(m.ledger);
+    const manifestDir = canonicalPath(path.dirname(path.resolve(m.ledger)));
+    if (collidingFiles.has(manifestLedger) || collidingDirs.has(manifestDir)) continue;
     for (const r of m.readers) {
       if (r.prompt_file) continue;
       byReader.set(r.reader, r);
@@ -317,6 +370,25 @@ function evaluateFromSources(opts: {
     ...[...episodesByReader.keys()].filter(r => !supersededCovered.has(r) && !rerunCoveredBases.has(r)),
   ]);
   const stages: StageState[] = [];
+  for (const slot of duplicateSlots) {
+    const key = `${slot.pass}:${slot.voices ? 'voices' : 'pass'}`;
+    const sortedDirs = [...new Set(slot.dirs)].sort();
+    const hasBlocked = blockedSlotKeys.has(key);
+    stages.push({
+      reader: `pass-dir/${sortedDirs[0]}`,
+      stage: slot.voices ? 'voices' : 'specialists',
+      role: slot.voices ? 'outside-voice' : 'specialist-batched',
+      lane: slot.voices ? 'voices' : 'functional',
+      mandatory: true,
+      status: 'incomplete',
+      tree: null,
+      reason: 'duplicate_pass_dir',
+      owner: hasBlocked ? 'owner' : 'lane',
+      action: hasBlocked
+        ? `escalate to owner: duplicate pass directories (${sortedDirs.join(', ')}) include a blocked review (do not edit, retry, or reroute)`
+        : `remove duplicate pass directories (${sortedDirs.join(', ')}) and run a single clean pass`,
+    });
+  }
   const carryCache = new Map<string, StageTreeCarryResult>();
   let carriedMeta: ReviewStagesReport['carried'] | undefined;
   let passCarriedFromTree: string | undefined;

@@ -8,9 +8,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bindReview } from '../lib/review-evidence';
-import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from '../lib/review-ledger-id';
+import { bareLedgerIdMatchesPassDir, PASS_DIR_RE, parsePassDir, parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from '../lib/review-ledger-id';
+import { evaluateReviewRun } from '../lib/review-eligibility';
+import { evaluateRunStages } from '../lib/review-stages';
 import { parseFixTrailers, reviewLoopLine, summarizeReviewLoop, type LedgerPass } from '../lib/review-scope';
-import type { LedgerBlocker } from '../lib/review-ledger';
+import { appendEvent, collect, recordJudgment, type LedgerBlocker } from '../lib/review-ledger';
 import { unruledOpenBlockers } from '../lib/ship-receipt';
 
 const SINCE = '2026-11-02T10:00:00.000Z';
@@ -692,5 +694,116 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     ], SINCE, [[blocker('p1', 'outside-voice#1', 'src/a.ts:10')], lv], [{ ...p1, ids: ['p1/outside-voice#1'] }, voices]);
     expect(both.unbound?.some(u => u.includes('matches multiple ledger entries (p1/outside-voice#1, p1-voices/outside-voice#1)'))).toBe(true);
     expect(both.unrecorded).toBe(2);
+  });
+});
+
+describe('pass-pN and pass-pN-voices directory matching', () => {
+  const TREE_1 = '1'.repeat(40);
+  const TREE_2 = '2'.repeat(40);
+  const TREE_3 = '3'.repeat(40);
+  const WORK = '/tmp/pass-dir-fixture';
+
+  function writePassLedger(root: string, dirName: string, tree: string, readers: Array<{ reader: string; role: string; blocked?: boolean }>): string {
+    const dir = path.join(root, dirName);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'review-ledger.jsonl');
+    const mergedFile = path.join(dir, 'merged.jsonl');
+    const judgedFile = path.join(dir, 'judged.jsonl');
+    fs.writeFileSync(mergedFile, '');
+    fs.writeFileSync(judgedFile, '');
+    const fullTree = `${tree} ${WORK}`;
+    for (const r of readers) {
+      appendEvent(file, { event: 'rendered', reader: r.reader, role: r.role, sha256: 'a'.repeat(64), tree: fullTree, verdict: 1 });
+      if (r.blocked) {
+        appendEvent(file, { event: 'blocked', kind: 'pre_dispatch_incompatible', reader: r.reader, role: r.role, pass: dirName, brief_sha: 'a'.repeat(64), reason: 'blocked in fixture', review_complete: false, next_action: 'escalate' });
+      } else {
+        appendEvent(file, { event: 'sent', reader: r.reader, sha256: 'a'.repeat(64), rendered: 'a'.repeat(64), match: true });
+        const outFile = path.join(dir, `${r.reader}.md`);
+        const body = `REVIEWED_TREE: ${fullTree}\nREVIEW_VERDICT: blocking=0\n\n${r.role === 'outside-voice' ? 'Recommendation: ship.' : 'NO FINDINGS'}\n`;
+        fs.writeFileSync(outFile, body);
+        collect(file, r.reader, body, mergedFile, outFile, undefined, { expected: fullTree, reported: fullTree, ok: true, moved: false }, true, r.role === 'outside-voice' ? { provider: 'anthropic', model: 'anthropic/claude-opus-5-5', family: 'anthropic', native_model: 'google/gemini-4-neon', native_family: 'google' } : undefined);
+      }
+    }
+    if (!readers.some(r => r.blocked)) {
+      recordJudgment(file, [], [], judgedFile, mergedFile);
+    }
+    return file;
+  }
+
+  test('PASS_DIR_RE and parsePassDir accept pN/pass-pN(+voices) and reject invalid names', () => {
+    for (const [name, expected] of [
+      ['p1', { pass: 1, voices: false }],
+      ['p12', { pass: 12, voices: false }],
+      ['p2-voices', { pass: 2, voices: true }],
+      ['pass-p1', { pass: 1, voices: false }],
+      ['pass-p12', { pass: 12, voices: false }],
+      ['pass-p1-voices', { pass: 1, voices: true }],
+      ['pass-p2-voices', { pass: 2, voices: true }],
+    ] as const) {
+      expect(PASS_DIR_RE.test(name), name).toBe(true);
+      expect(parsePassDir(name), name).toEqual(expected);
+    }
+    for (const bad of ['p0', 'pass-p0', 'p0-voices', 'pass-p0-voices', 'p01', 'pass-p02', 'pass-p02-voices', 'pass-1', 'pass-p', 'pass-p1-extra', 'myp1', 'targeted', 'custom-review']) {
+      expect(PASS_DIR_RE.test(bad), bad).toBe(false);
+      expect(parsePassDir(bad), bad).toBeNull();
+    }
+  });
+
+  test('evaluateRunStages binds pass-pN/pass-pN-voices, supersedes across prefixes, and fails closed on duplicate slots', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pass-dir-stages-'));
+    try {
+      const p1 = writePassLedger(root, 'pass-p1', TREE_1, [{ reader: 'specialist-batched', role: 'specialist-batched' }]);
+      const p1v = writePassLedger(root, 'pass-p1-voices', TREE_1, [{ reader: 'outside-voice', role: 'outside-voice' }]);
+      const bound = evaluateRunStages({ ledgers: [p1, p1v], currentTree: `${TREE_1} ${WORK}`, workdirClean: true });
+      expect(bound?.review_complete).toBe(true);
+      expect(bound?.bound.map(s => s.reader).sort()).toEqual(['outside-voice', 'specialist-batched']);
+
+      const p2 = writePassLedger(root, 'p2', TREE_2, [{ reader: 'specialist-batched', role: 'specialist-batched' }]);
+      const superseded = evaluateRunStages({ ledgers: [p1, p1v, p2], currentTree: `${TREE_2} ${WORK}`, workdirClean: true });
+      expect(superseded?.review_complete).toBe(true);
+      expect(superseded?.bound.map(s => s.reader)).toEqual(['specialist-batched']);
+
+      const dupRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pass-dir-dup-'));
+      try {
+        const d1 = writePassLedger(dupRoot, 'p1', TREE_1, [{ reader: 'specialist-batched', role: 'specialist-batched', blocked: true }]);
+        const d2 = writePassLedger(dupRoot, 'pass-p1', TREE_1, [{ reader: 'specialist-batched', role: 'specialist-batched' }]);
+        const dup = evaluateRunStages({ ledgers: [d1, d2], currentTree: `${TREE_1} ${WORK}`, workdirClean: true });
+        expect(dup?.review_complete).toBe(false);
+        expect(dup?.incomplete.some(s => s.reason === 'duplicate_pass_dir' && s.owner === 'owner')).toBe(true);
+      } finally {
+        fs.rmSync(dupRoot, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('summarizeReviewLoop, bareLedgerIdMatchesPassDir, and evaluateReviewRun support pass-pN/pass-pN-voices and refuse duplicate slots', () => {
+    const f = { fingerprint: 'src/a.ts:10:outside-voice', severity: 'CRITICAL', blocking: true, raised_by: 'outside-voice', ledger_id: 'outside-voice#1' };
+    const s = summarizeReviewLoop(
+      [row('review', 1, [], { pass: 1, commit: '1111111' }), row('adversarial-review', 12, [{ ...f, action: 'deferred', issue: 7 }], { pass: 1, commit: '1111111' })],
+      SINCE,
+      [[], [blocker('pass-p1-voices', 'outside-voice#1', 'src/a.ts:10')]],
+      [{ ...pass(0, []), name: 'pass-p1', judged: true }, { ...pass(10, ['pass-p1-voices/outside-voice#1']), name: 'pass-p1-voices', judged: true }],
+    );
+    expect({ found: s.blocking_found, deferred: s.deferred, open: s.open, unbound: s.unbound }).toEqual({ found: 1, deferred: 1, open: undefined, unbound: undefined });
+    expect(bareLedgerIdMatchesPassDir('pass-p1', { skill: 'review-fix-check' })).toBe(true);
+    expect(bareLedgerIdMatchesPassDir('pass-p1-voices', { skill: 'review-fix-check' })).toBe(false);
+    expect(rowFindingMatchesOpenId({ skill: 'adversarial-review', pass: 1 }, f, 'pass-p1-voices/outside-voice#1', f.fingerprint)).toBe(true);
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pass-dir-elig-'));
+    try {
+      const p2 = writePassLedger(root, 'pass-p2', TREE_2, [{ reader: 'specialist-batched', role: 'specialist-batched' }]);
+      const p2v = writePassLedger(root, 'pass-p2-voices', TREE_2, [{ reader: 'outside-voice', role: 'outside-voice' }]);
+      const p2Bad = writePassLedger(root, 'pass-p3', TREE_3, [{ reader: 'specialist-batched', role: 'specialist-batched' }]);
+      const p2Dup = writePassLedger(root, 'p2', TREE_2, [{ reader: 'specialist-batched', role: 'specialist-batched' }]);
+      const baseSummary = { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen' as const, ledgers_read: 2, review_complete: true, review_tree: `${TREE_2} ${WORK}` };
+      const pass2Row = { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, tree: TREE_2, wtree: TREE_2, commit_full: 'a'.repeat(40), status: 'clean', findings: [], review_binding: { state: 'verified', started_at: at(5), start_wtree: TREE_2, end_wtree: TREE_2 } };
+      expect(evaluateReviewRun({ summary: baseSummary, rows: [pass2Row], files: [p2, p2v], run: root, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false })).toEqual({ mode: 'strict' });
+      expect(evaluateReviewRun({ summary: baseSummary, rows: [pass2Row, { ...pass2Row, pass: 3, review_binding: { state: 'verified', started_at: at(15), start_wtree: TREE_2, end_wtree: TREE_2 } }], files: [p2Bad], run: root, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false })).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+      expect(evaluateReviewRun({ summary: baseSummary, rows: [pass2Row], files: [p2, p2Dup], run: root, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false })).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

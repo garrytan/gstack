@@ -68,19 +68,31 @@ export function isWellFormedBareLedgerId(raw: string): boolean {
   return parsePassQualifiedLedgerId(raw) === null;
 }
 
+/** Matches pass directories named `pN`, `pN-voices`, `pass-pN`, or `pass-pN-voices` (positive N without leading zeros). */
+export const PASS_DIR_RE = /^(?:pass-)?p([1-9]\d*)(-voices)?$/;
+
+/** Parse a pass directory name (`pN`, `pN-voices`, `pass-pN`, `pass-pN-voices`), or null when not a pass directory. */
+export function parsePassDir(dirName: string): { pass: number; voices: boolean } | null {
+  const m = PASS_DIR_RE.exec(dirName);
+  if (!m) return null;
+  const pass = Number(m[1]);
+  return Number.isSafeInteger(pass) && pass > 0 ? { pass, voices: Boolean(m[2]) } : null;
+}
+
 /** Parse a positive pass number from either a number or a base-10 digit string. */
 export function positivePassNumber(value: unknown): number | undefined {
   const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
-/** Whether a legacy row's skill and pass number match a pass-qualified ledger directory (`pN`, `pN-voices`, `fc*`, `fix-check`). */
+/** Whether a legacy row's skill and pass number match a pass-qualified ledger directory (`pN`, `pass-pN`, `pN-voices`, `pass-pN-voices`, `fc*`, `fix-check`). */
 export function bareLedgerIdMatchesPassDir(passDir: string, row: { skill?: unknown; pass?: unknown }): boolean {
-  if (row.skill === 'review-fix-check') return /^(?:fc\d*|fix-check|p\d+)$/.test(passDir);
+  if (row.skill === 'review-fix-check') return /^(?:fc\d*|fix-check)$/.test(passDir) || parsePassDir(passDir)?.voices === false;
   const rowPass = positivePassNumber(row.pass);
   if (rowPass === undefined) return false;
-  if (passDir === `p${rowPass}`) return true;
-  return holdsVoicesFindings(row.skill) && passDir === `p${rowPass}-voices`;
+  const parsed = parsePassDir(passDir);
+  if (!parsed || parsed.pass !== rowPass) return false;
+  return !parsed.voices || holdsVoicesFindings(row.skill);
 }
 
 /**

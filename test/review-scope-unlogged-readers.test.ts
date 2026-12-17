@@ -93,4 +93,20 @@ describe('summary warns when a run\'s readers ran but it logged no rows (HARN-10
     expect(r.status).toBe(EXIT.ok);
     expect(r.err).not.toContain('REVIEW_ROWS_MISSING');
   });
+
+  test('pass-p1 follows the same unlogged-pass warning and logged-pass acceptance as p1', () => {
+    const unloggedRepo = branchWith([{ skill: 'adversarial-review', via: 'ship', timestamp: at(20), status: 'clean', findings: [] }]);
+    const unloggedRun = path.join(unloggedRepo.root, 'run');
+    ledger(path.join(unloggedRun, 'pass-p1'), 'security');
+    const warn = summary(unloggedRepo, unloggedRun);
+    expect(warn.status).not.toBe(EXIT.ok);
+    expect(warn.err).toContain('REVIEW_ROWS_MISSING: readers ran (ledger pass-p1)');
+
+    const loggedRepo = branchWith([review(5)]);
+    const loggedRun = path.join(loggedRepo.root, 'run');
+    ledger(path.join(loggedRun, 'pass-p1'), 'security');
+    const ok = summary(loggedRepo, loggedRun);
+    expect(ok.status).toBe(EXIT.ok);
+    expect(ok.err).not.toContain('REVIEW_ROWS_MISSING');
+  });
 });
