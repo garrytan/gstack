@@ -317,15 +317,36 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     const row2 = { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_open', critical: 1, completed: true, converged: false, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree, timestamp: '2026-12-17T00:00:02Z', findings: [deferredInReleaseDiff] };
     fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
 
-    // Without --base, render resolves PR base "release" via gh -> verifies against origin/release -> retains blocker (exit 3).
+    const readLatestStopBlockers = () => {
+      const roundsDir = path.join(projDir, 'review-rounds');
+      const files = fs.readdirSync(roundsDir).filter(f => f.endsWith('.json'));
+      expect(files.length).toBeGreaterThan(0);
+      const ledger = JSON.parse(fs.readFileSync(path.join(roundsDir, files[0]!), 'utf8'));
+      return ledger.stops.at(-1)?.unresolved_blockers ?? [];
+    };
+
+    // Allowed standalone render (under cap, no prior rows) must succeed past the dispatch gate (exit 0).
+    fs.rmSync(path.join(projDir, 'feat-reviews.jsonl'), { force: true });
+    const rAllowed = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-allowed')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rAllowed.status, rAllowed.stdout + rAllowed.stderr).toBe(0);
+    expect(rAllowed.stdout).toContain('BRIEF:');
+
+    // Without --base, render resolves PR base "release" via gh -> verifies against origin/release -> retains blocker (exit 3)
+    // and persists the PR-base blocker into the cap-refusal stop.
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
     const rPresent = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-release-present')], {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
     expect(rPresent.status, rPresent.stdout + rPresent.stderr).toBe(3);
     expect(rPresent.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+    expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
 
-    // Positive control: a deferred CRITICAL on src/base.ts (untouched relative to origin/release) IS verified outside
-    // when refs/remotes/origin/release exists (proving origin/release was resolved, not accidentally failing closed).
+    // Positive control: clear persisted review-rounds between sub-cases; a deferred CRITICAL on src/base.ts (untouched
+    // relative to origin/release) IS verified outside when refs/remotes/origin/release exists (proving origin/release
+    // was resolved, not accidentally failing closed).
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     const deferredOutsideRelease = { ...deferredInReleaseDiff, fingerprint: 'src/base.ts:1:security', path: 'src/base.ts' };
     const row1Base = { ...row1, findings: [deferredOutsideRelease] };
     const row2Base = { ...row2, findings: [deferredOutsideRelease] };
@@ -334,16 +355,19 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
     expect(rOutside.status, rOutside.stdout + rOutside.stderr).toBe(3);
-    expect(rOutside.stdout).not.toContain('UNRESOLVED_BLOCKERS: src/base.ts:1:security');
+    expect(rOutside.stdout).toContain('UNRESOLVED_BLOCKERS: none');
+    expect(readLatestStopBlockers()).toEqual([]);
 
-    // Negative control: once refs/remotes/origin/release is absent locally (even though local refs/heads/release
-    // and refs/remotes/origin/main still exist), carrying remote-qualified origin/release MUST fail closed and
-    // retain src/base.ts:1:security instead of falling back to origin/main or local release.
+    // Negative control: clear persisted review-rounds; once refs/remotes/origin/release is absent locally (even though
+    // local refs/heads/release and refs/remotes/origin/main still exist), carrying remote-qualified origin/release MUST
+    // fail closed and persist src/base.ts:1:security instead of falling back to origin/main or local release.
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
     sh(work, 'git update-ref -d refs/remotes/origin/release');
     const rMissing = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-release-missing')], {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
     expect(rMissing.status, rMissing.stdout + rMissing.stderr).toBe(3);
     expect(rMissing.stdout).toContain('UNRESOLVED_BLOCKERS: src/base.ts:1:security');
+    expect(readLatestStopBlockers()).toContain('src/base.ts:1:security');
   });
 });

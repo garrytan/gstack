@@ -257,7 +257,7 @@ function render(): number {
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');
   const explicitBase = renderBaseFlag?.trim() || undefined;
-  let resolvedBaseCache: { branch: string; summaryBase: string | null } | undefined;
+  let resolvedBaseCache: { branch: string; summaryBase: string | null; skippedRemote?: string } | undefined;
   const getRenderBase = () => {
     if (resolvedBaseCache) return resolvedBaseCache;
     if (explicitBase) {
@@ -269,6 +269,7 @@ function render(): number {
     resolvedBaseCache = {
       branch: found.branch ?? 'main',
       summaryBase: found.branch ? `${found.remote ?? 'origin'}/${found.branch}` : null,
+      ...(!found.branch && found.skipped ? { skippedRemote: found.skipped.remote } : {}),
     };
     return resolvedBaseCache;
   };
@@ -276,7 +277,8 @@ function render(): number {
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
   if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
     const resolved = getRenderBase();
-    const hydrated = hydrateOrRefuse('render', renderRoot, resolved.summaryBase ?? resolved.branch, { summaryBase: resolved.summaryBase });
+    const hydrateBase = resolved.summaryBase ?? (resolved.skippedRemote ? `${resolved.skippedRemote}/${resolved.branch}` : resolved.branch);
+    const hydrated = hydrateOrRefuse('render', renderRoot, hydrateBase, { summaryBase: resolved.summaryBase });
     if (!hydrated) return EXIT.refused;
     renderPrior = {
       ...(hydrated.priorRounds > 0 || hydrated.priorFull > 0 ? { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull } : {}),
@@ -292,7 +294,7 @@ function render(): number {
   const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(gateBase ? { base: gateBase } : {}), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     if (!shouldSkipCapRefusalRecord(renderGate)) {
-      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
+      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(gateBase ? { base: gateBase } : {}), ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
     }
     process.stdout.write(renderGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
@@ -320,7 +322,7 @@ function render(): number {
   const readers = readersAt(checkoutRoot(), renderBaseFlag);
   const resolvable = renderDiffBaseResolvable;
   const reads = role !== 'fix-check' && !!diffBase && (resolvable || role === 'outside-voice');
-  const base = reads ? getResolvedBase() : undefined;
+  const base = reads ? getRenderBase().branch : undefined;
   const sel = base && diffBase ? standaloneSelection(readerKey(role, name), base, diffBase, readers) : { reader: readerKey(role, name), exclude: flag('--exclude'), keep: parseTail(flag('--keep')).filter(s => s !== '--'), disclosure: flag('--disclosure') };
   const policyItems = parseTail(sel.exclude).filter(s => s.startsWith(':(top,exclude,glob)'));
   if (base && diffBase) {
@@ -671,7 +673,7 @@ function pass(): number {
     if (resumeGate && !resumeGate.allowed) {
       let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
       const resumeSnap = resumeRefused ? snapshotShadowSafe(resumeRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(resumeGate.summary);
       emitShadowTelemetrySafe(resumeRoot, 'stop', { nextStep: m.next, standingAllowed: false, standingMode: resumeGate.mode, snap: resumeSnap, hosted: hydratedResume?.hosted });
@@ -735,7 +737,7 @@ function pass(): number {
     );
     let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, transientRefusal: p.branch_round_cap.transient_refusal === true, softStopOnly: p.branch_round_cap.soft_stop_only === true, ...planHistory });
+      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, transientRefusal: p.branch_round_cap.transient_refusal === true, softStopOnly: p.branch_round_cap.soft_stop_only === true, base, ...planHistory });
     }
     const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap, hosted: hydratedPass.hosted });
@@ -756,7 +758,7 @@ function pass(): number {
   if (preGate && !preGate.allowed) {
     let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, ...planHistory });
+      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, base, ...planHistory });
     }
     const preSnap = preRefused ? snapshotShadowSafe(preRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(preGate.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap, hosted: hydratedPass.hosted });
@@ -858,7 +860,7 @@ function passStep(cmd: string): number {
     });
     if (stageGate && !stageGate.allowed) {
       if (!shouldSkipCapRefusalRecord(stageGate)) {
-        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: m.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
       }
       process.stdout.write(stageGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
@@ -999,7 +1001,7 @@ function resumeStage(): number {
   });
   if (resumeGate && !resumeGate.allowed) {
     if (!shouldSkipCapRefusalRecord(resumeGate)) {
-      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, base: m.base, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
     }
     process.stdout.write(resumeGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
