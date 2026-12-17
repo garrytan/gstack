@@ -257,7 +257,7 @@ function render(): number {
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');
   const explicitBase = renderBaseFlag?.trim() || undefined;
-  let resolvedBaseCache: { branch: string; summaryBase: string | null; skippedRemote?: string } | undefined;
+  let resolvedBaseCache: { branch: string; summaryBase: string | null; untrustedFallback?: boolean } | undefined;
   const getRenderBase = () => {
     if (resolvedBaseCache) return resolvedBaseCache;
     if (explicitBase) {
@@ -266,10 +266,11 @@ function render(): number {
     }
     const found = defaultBaseBranch(renderRoot);
     if (!found.branch && found.skipped) process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
+    const untrustedFallback = Boolean((!found.branch || found.fallback) && found.skipped && found.skipped.branch !== found.branch);
     resolvedBaseCache = {
       branch: found.branch ?? 'main',
-      summaryBase: found.branch ? `${found.remote ?? 'origin'}/${found.branch}` : null,
-      ...(!found.branch && found.skipped ? { skippedRemote: found.skipped.remote } : {}),
+      summaryBase: found.branch && !untrustedFallback ? `${found.remote ?? 'origin'}/${found.branch}` : null,
+      ...(untrustedFallback ? { untrustedFallback: true } : {}),
     };
     return resolvedBaseCache;
   };
@@ -277,7 +278,7 @@ function render(): number {
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
   if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
     const resolved = getRenderBase();
-    const hydrateBase = resolved.summaryBase ?? (resolved.skippedRemote ? `${resolved.skippedRemote}/${resolved.branch}` : resolved.branch);
+    const hydrateBase = resolved.summaryBase ?? (resolved.untrustedFallback ? '' : resolved.branch);
     const hydrated = hydrateOrRefuse('render', renderRoot, hydrateBase, { summaryBase: resolved.summaryBase });
     if (!hydrated) return EXIT.refused;
     renderPrior = {

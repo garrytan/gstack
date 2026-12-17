@@ -20,6 +20,8 @@ export interface DefaultBase {
   remote?: string;
   /** The first remote HEAD skipped because it names the checked-out branch. */
   skipped?: { remote: string; branch: string };
+  /** True when `branch` came from the static main/master fallback after skipping a remote HEAD. */
+  fallback?: true;
 }
 
 /** True when GSTACK_OFFLINE requests offline mode (matches /review's `${GSTACK_OFFLINE:-0} != 0`, while treating explicit false/off/no as online). */
@@ -64,7 +66,9 @@ export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['or
     }
   }
   for (const name of ['main', 'master']) {
-    if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`, env))) return { branch: name, skipped };
+    if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`, env))) {
+      return { branch: name, skipped, ...(skipped ? { fallback: true as const } : {}) };
+    }
   }
   return { branch: null, skipped };
 }

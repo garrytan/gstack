@@ -379,10 +379,8 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(lazySkippedWithMain!('src/main-only.ts')).toBe(false);
     expect(lazySkippedWithMain!('src/base.ts')).toBe(false);
 
-    // Non-hydrated fix-check without --base at cap must resolve PR base "release", retain src/main-only.ts:1:security
-    // in stdout AND persist it into review-rounds stops.
-    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
-    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
+    // Offline fix-check without --base when origin/HEAD -> origin/feat is skipped and origin/main exists:
+    // defaultBaseBranch returns fallback:true so getRenderBase() keeps summaryBase:null and fails closed.
     const fixList = path.join(root, 'fixes-release.md');
     const hunks = path.join(root, 'hunks-release.diff');
     const tests = path.join(root, 'tests-release.txt');
@@ -391,22 +389,63 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     fs.writeFileSync(hunks, 'diff --git a/src/feat.ts b/src/feat.ts\n');
     fs.writeFileSync(tests, '1 pass\n');
     fs.writeFileSync(callers, 'none\n');
-    const rFixNoBase = spawnSync(DISPATCH, ['render', '--role', 'fix-check', '--out', path.join(root, 'out-fix-nobase'), '--fix-list', fixList, '--hunks', hunks, '--tests', tests, '--callers', callers], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    const offlineEnv = { ...env, GSTACK_OFFLINE: '1' };
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
+    const rFixOffline = spawnSync(DISPATCH, ['render', '--role', 'fix-check', '--out', path.join(root, 'out-fix-offline'), '--fix-list', fixList, '--hunks', hunks, '--tests', tests, '--callers', callers], {
+      cwd: work, env: offlineEnv, encoding: 'utf8', timeout: 30_000,
     });
-    expect(rFixNoBase.status, rFixNoBase.stdout + rFixNoBase.stderr).toBe(3);
-    expect(rFixNoBase.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+    expect(rFixOffline.status, rFixOffline.stdout + rFixOffline.stderr).toBe(3);
+    expect(rFixOffline.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+    expect(rFixOffline.stdout).not.toContain('REVIEW_EVIDENCE: valid');
     expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
 
-    // Targeted render without --base under the active cap-refusal stop must also resolve PR base "release" before
-    // evaluateDispatchGate and refuse (exit 3) rather than bypassing PR_ROUND_CAP.
+    // Delete refs/remotes/origin/HEAD so offline makeLazyOutsideDiff would trust origin/main, proving non-hydrated
+    // fix-check, targeted, adversarial-native --classes, and outside-voice genuinely resolve online PR base "release".
+    sh(work, 'git symbolic-ref -d refs/remotes/origin/HEAD');
     const mbRelease = sh(work, 'git merge-base origin/release HEAD');
-    const rTargetedNoBase = spawnSync(DISPATCH, ['render', '--role', 'targeted', '--classes', 'auth', '--diff-base', mbRelease, '--out', path.join(root, 'out-targeted-nobase')], {
+
+    // Non-hydrated fix-check without --base (negative + positive controls):
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
+    const rFixNoHead = spawnSync(DISPATCH, ['render', '--role', 'fix-check', '--out', path.join(root, 'out-fix-nohead'), '--fix-list', fixList, '--hunks', hunks, '--tests', tests, '--callers', callers], {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
-    expect(rTargetedNoBase.status, rTargetedNoBase.stdout + rTargetedNoBase.stderr).toBe(3);
-    expect(rTargetedNoBase.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+    expect(rFixNoHead.status, rFixNoHead.stdout + rFixNoHead.stderr).toBe(3);
+    expect(rFixNoHead.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
     expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
+
+    // Targeted render without --base under the active cap-refusal stop written above refuses with exit 3:
+    const rTargetedNoHead = spawnSync(DISPATCH, ['render', '--role', 'targeted', '--classes', 'auth', '--diff-base', mbRelease, '--out', path.join(root, 'out-targeted-nohead')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rTargetedNoHead.status, rTargetedNoHead.stdout + rTargetedNoHead.stderr).toBe(3);
+    expect(rTargetedNoHead.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+
+    // Merged adversarial-native --classes and outside-voice with non-commit --diff-base also resolve online PR base:
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
+    const rAdvClasses = spawnSync(DISPATCH, ['render', '--role', 'adversarial-native', '--classes', 'auth', '--diff-base', '0000000000000000000000000000000000000000', '--out', path.join(root, 'out-adv-nohead')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rAdvClasses.status, rAdvClasses.stdout + rAdvClasses.stderr).toBe(3);
+    expect(rAdvClasses.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
+    const rOutsideVoice = spawnSync(DISPATCH, ['render', '--role', 'outside-voice', '--diff-base', '0000000000000000000000000000000000000000', '--out', path.join(root, 'out-ov-nohead')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rOutsideVoice.status, rOutsideVoice.stdout + rOutsideVoice.stderr).toBe(3);
+    expect(rOutsideVoice.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+
+    // Positive control on fix-check without origin/HEAD: src/base.ts (outside origin/release) clears to none.
+    fs.rmSync(path.join(projDir, 'review-rounds'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1Base), JSON.stringify(row2Base)].join('\n') + '\n');
+    const rFixPos = spawnSync(DISPATCH, ['render', '--role', 'fix-check', '--out', path.join(root, 'out-fix-pos'), '--fix-list', fixList, '--hunks', hunks, '--tests', tests, '--callers', callers], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rFixPos.status, rFixPos.stdout + rFixPos.stderr).toBe(3);
+    expect(rFixPos.stdout).toContain('UNRESOLVED_BLOCKERS: none');
+    expect(readLatestStopBlockers()).toEqual([]);
   });
 
   test('discoverOpenPrHistory handles origin/ prefix on checked-out base and fails closed without refs/remotes/origin/<base>', () => {
@@ -439,10 +478,11 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     sh(work, "git remote add origin https://github.com/octo/demo.git && echo 'a' > a.txt && git add -A && git commit -qm base");
     const cMain = sh(work, 'git rev-parse HEAD');
     sh(work, "git checkout -q -b feat && echo 'b' > b.txt && git add -A && git commit -qm feat");
-    // Fake gh returning a CLOSED PR whose receipt names cMain (an ancestor of local refs/heads/main),
-    // with NO refs/remotes/origin/main ref in the repo.
-    const fakeBody = `<!-- gstack:agent-notes -->\nSHIP_RECEIPT: {"run":"r1","head":"${cMain}","passes":2,"full":2,"stop_lock":"hard"}\n`;
-    const ghPayload = JSON.stringify([{ number: 42, state: 'CLOSED', body: fakeBody }]);
+    // Also create a local branch literally named origin/main (NOT refs/remotes/origin/main) to prove
+    // refs/remotes/ qualification refuses local-ref spoofing.
+    sh(work, `git branch origin/main ${cMain}`);
+    const validBody = `<!-- gstack:agent-notes -->\n\`\`\`gstack-receipt-runs\n{"head":"${cMain}","mark":"stop","reason":"PR_ROUND_CAP","explicit_human_stop":true}\n\`\`\`\n`;
+    const ghPayload = JSON.stringify([{ number: 42, state: 'CLOSED', body: validBody }]);
     const payloadFile = path.join(root, 'gh-closed.json');
     fs.writeFileSync(payloadFile, ghPayload);
     fs.writeFileSync(path.join(fakeBin, 'gh'), [
@@ -451,13 +491,25 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       '',
     ].join('\n'), { mode: 0o755 });
 
-    // On branch feat with base="origin/main" and NO refs/remotes/origin/main, discoverOpenPrHistory must NOT
-    // treat the closed PR as historical via local refs/heads/main — it must fail closed and retain the closed PR body.
+    // On branch feat with base="origin/main" and NO refs/remotes/origin/main (only local refs/heads/main and
+    // local refs/heads/origin/main), discoverOpenPrHistory must fail closed and retain the closed PR stop lock.
     const onFeatOrigin = discoverOpenPrHistory(work, 'origin/main', env);
     expect(onFeatOrigin).not.toBeNull();
-    expect(onFeatOrigin?.prBody).toContain('SHIP_RECEIPT');
+    expect(onFeatOrigin?.hasStopLock).toBe(true);
+    expect(onFeatOrigin?.prBody).toContain(cMain);
 
-    // Control: on branch main itself, base="origin/main" strips origin/ for branch comparison and returns null.
+    // Positive control 1: with bare base="main", local refs/heads/main filters the historical closed PR out.
+    const onFeatLocal = discoverOpenPrHistory(work, 'main', env);
+    expect(onFeatLocal?.prBody).toBeUndefined();
+    expect(onFeatLocal?.hasStopLock).toBe(false);
+
+    // Positive control 2: once refs/remotes/origin/main exists, base="origin/main" filters the historical closed PR out.
+    sh(work, `git update-ref refs/remotes/origin/main ${cMain}`);
+    const onFeatRemoteExists = discoverOpenPrHistory(work, 'origin/main', env);
+    expect(onFeatRemoteExists?.prBody).toBeUndefined();
+    expect(onFeatRemoteExists?.hasStopLock).toBe(false);
+
+    // Control 3: on branch main itself, base="origin/main" strips origin/ for branch comparison and returns null.
     sh(work, 'git checkout -q main');
     const onMainOrigin = discoverOpenPrHistory(work, 'origin/main', env);
     expect(onMainOrigin).toBeNull();

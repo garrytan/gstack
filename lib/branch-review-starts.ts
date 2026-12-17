@@ -1273,9 +1273,9 @@ export function discoverOpenPrHistory(
     return b.number - a.number;
   });
 
-  const baseRef = bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
-    ? `origin/${bareBase}`
-    : (!hadOrigin && bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', `${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? bareBase : null);
+  const baseRef = bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
+    ? `refs/remotes/origin/${bareBase}`
+    : (!hadOrigin && bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? `refs/heads/${bareBase}` : null);
   const isHistoricalClosedBody = (body: string): boolean => {
     if (!baseRef) return false;
     const heads: string[] = [];
