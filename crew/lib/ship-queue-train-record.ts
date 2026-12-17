@@ -325,8 +325,18 @@ const NOTES_IDENTITY = { GIT_AUTHOR_NAME: 'gstack-ship-queue', GIT_AUTHOR_EMAIL:
 const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
 function isPartialRemote(repoRoot: string, remote: string): boolean {
-  return Boolean(git(repoRoot, ['config', '--get', `remote.${remote}.partialclonefilter`]).out.trim())
-    || git(repoRoot, ['config', '--bool', '--get', `remote.${remote}.promisor`]).out.trim() === 'true';
+  const escaped = remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cfg = git(repoRoot, ['config', '--get-regexp', `^remote\\.${escaped}\\.(partialclonefilter|promisor)$`]);
+  if (!cfg.ok || !cfg.out) return false;
+  for (const line of cfg.out.split('\n')) {
+    const sp = line.indexOf(' ');
+    if (sp < 0) continue;
+    const key = line.slice(0, sp).toLowerCase();
+    const val = line.slice(sp + 1).trim();
+    if (key.endsWith('.partialclonefilter') && val) return true;
+    if (key.endsWith('.promisor') && /^(?:true|yes|on|1)$/i.test(val)) return true;
+  }
+  return false;
 }
 const partialFetchArgs = (repoRoot: string, remote: string): string[] => (isPartialRemote(repoRoot, remote) ? ['--no-filter'] : []);
 
