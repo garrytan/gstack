@@ -238,9 +238,10 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
   if (!Array.isArray(findings)) return;
   const actor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
   for (const finding of findings) {
-    if (!record(finding) || typeof finding.gate !== 'string' || finding.gate.length === 0) continue;
+    if (!record(finding) || !hasGateTag(finding)) continue;
     finding.actor = actor;
-    if (actor !== 'interactive' || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
+    const validGateString = typeof finding.gate === 'string' && finding.gate.trim().length > 0;
+    if (!validGateString || actor !== 'interactive' || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
     if (finding.action === 'open') delete finding.reason;
   }
 }
@@ -345,8 +346,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
   if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
       Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
-      rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
-      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
+      rec.findings.filter(f => record(f) && isCriticalOrTier(f)).length >= Number(rec.critical ?? 0) &&
+      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) && !unresolvedFinding(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
   if (!DIFF_REVIEWS.has(rec.skill)) {
@@ -410,18 +411,62 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   return rec;
 }
 
-export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
-    ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
-    (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
+const NON_BLOCKING_MINOR_SEVERITIES = new Set([
+  'informational', 'advisory', 'info', 'nit', 'minor', 'low', 'p3', 'non_blocking', 'non-blocking',
+]);
+const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted']);
+const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
+
+const normSeverityToken = (v: unknown): string =>
+  typeof v === 'string' ? v.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
+const isCriticalSeverityValue = (v: unknown): boolean => {
+  const s = normSeverityToken(v);
+  return s === 'critical' || s === 'p0';
+};
+const isCriticalOrTier = (f: Record<string, any>): boolean =>
+  isCriticalFinding(f) || isCriticalSeverityValue(f.severity) || isCriticalSeverityValue(f.severity_tier);
+const hasGateTag = (f: Record<string, any>): boolean =>
+  (f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false) ||
+  (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false);
+const isBlockingFlag = (f: Record<string, any>): boolean =>
+  f.blocking === true || (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean');
+
+const parseOptionalNoteToken = (v: unknown): string | null => {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
+  if (!record(f)) return false;
+  const act = parseOptionalNoteToken(f.action);
+  const disp = parseOptionalNoteToken(f.disposition);
+  const st = parseOptionalNoteToken(f.status);
+  if (act === null || disp === null || st === null) return true;
+  if (act === 'open' || disp === 'open' || st === 'open') return true;
+  if (isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
+  const crit = isCriticalOrTier(f);
+  const gated = hasGateTag(f);
+  const blocks = isBlockingFlag(f);
+  const interactiveClosedGate =
+    typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (act === 'kept' || act === 'restored');
+  if (gated && !interactiveClosedGate) return true;
+  if (act === 'fixed' || act === 'auto-fixed') return false;
+  if ((blocks || crit) && !interactiveClosedGate) return true;
+  if (!gated && crit && isOpenByAction(f)) return true;
+  return false;
+};
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
  * What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking,
  * unless the reader recorded it fixed or auto-fixed, or it is a diff-verified outside deferred finding.
  */
 export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  !record(f) || (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
-    (unresolvedFinding(f, hasEmptyPrDiff) || (f.blocking === true && f.action !== 'fixed' && f.action !== 'auto-fixed')));
+  !record(f) || unresolvedFinding(f, hasEmptyPrDiff) ||
+  (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && isBlockingFlag(f) &&
+    parseOptionalNoteToken(f.action) !== 'fixed' && parseOptionalNoteToken(f.action) !== 'auto-fixed');
 
 /**
  * The row (claimed, or derived with its file's findings shown) with each finding the owner ruled a disclosed note
@@ -431,13 +476,29 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
-  (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+  (hasGateTag(f)
+    ? typeof f.gate === 'string' && f.gate.trim().length > 0 && typeof f.gate_id === 'string' && f.gate_id.trim().length > 0 &&
+      (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`)
+    : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
-const isNonBlockingInformationalNote = (f: Record<string, any>) =>
-  typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
-  (f.action === 'skipped' || f.action === 'noted') &&
-  f.blocking !== true && !f.gate && !f.gate_id &&
-  f.disposition === undefined && f.status === undefined;
+const isNonBlockingInformationalNote = (f: Record<string, any>): boolean => {
+  if (typeof f.severity !== 'string') return false;
+  if (!NON_BLOCKING_MINOR_SEVERITIES.has(normSeverityToken(f.severity))) return false;
+  if (f.severity_tier !== undefined && f.severity_tier !== null) {
+    if (typeof f.severity_tier !== 'string' || !NON_BLOCKING_MINOR_SEVERITIES.has(normSeverityToken(f.severity_tier))) return false;
+  }
+  if (f.blocking !== undefined && f.blocking !== null && f.blocking !== false) return false;
+  if (hasGateTag(f)) return false;
+  const act = parseOptionalNoteToken(f.action);
+  const disp = parseOptionalNoteToken(f.disposition);
+  const st = parseOptionalNoteToken(f.status);
+  if (act === null || disp === null || st === null) return false;
+  if (!act) return false;
+  if (!NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
+  if (disp && !NON_BLOCKING_NOTE_DISPOSITIONS.has(disp) && !(f.blocking === false && disp === 'deferred')) return false;
+  if (st && !NON_BLOCKING_NOTE_STATUSES.has(st)) return false;
+  return true;
+};
 
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   holdsOpen(f, hasEmptyPrDiff) ||
@@ -534,7 +595,7 @@ export function rulingGap(
   const isRuled = isRuledBy(ruled, gated);
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
-    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
+    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${hasGateTag(f) ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
   return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
 }
@@ -573,7 +634,14 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   // longer counts against it. Claimed rows keep the conservative reading of
   // issues_found, and the legacy `critical` and Codex counters stay as they were.
   rec = cleared;
-  const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
+  const claimedIssues = rec.issues_found ?? 0;
+  const allRecordedMinorNotes = rec.status === 'clean' && rec.status_source !== 'derived' && !rec.findings_from &&
+    (rec.critical ?? 0) === 0 &&
+    typeof claimedIssues === 'number' && Number.isFinite(claimedIssues) && claimedIssues >= 0 &&
+    Array.isArray(rec.findings) && rec.findings.length > 0 &&
+    rec.findings.length >= claimedIssues &&
+    rec.findings.every(f => record(f) && isNonBlockingInformationalNote(f) && !unresolvedFinding(f, rowOutsideDiff));
+  const open = typeof rec.findings_open === 'number' ? rec.findings_open : (allRecordedMinorNotes ? 0 : rec.issues_found);
   if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
       (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {

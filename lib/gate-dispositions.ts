@@ -211,8 +211,11 @@ export function dispositionedOn(cwd: string, row: Record<string, any>, dispositi
  * row's range by the same test dispositions use. A ruling whose line only moved by the row's commit (shiftedFinding, GSKI-1 #5) applies
  * under the fingerprint the row carries, so receipt write and Step 11.5 read the same rulings.
  */
+const hasAnyGateTag = (f: any): boolean =>
+  (f?.gate !== undefined && f?.gate !== null && f?.gate !== '' && f?.gate !== false) ||
+  (f?.gate_id !== undefined && f?.gate_id !== null && f?.gate_id !== '' && f?.gate_id !== false);
 export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly RuledNote[]): RuledNote[] {
-  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !f.gate && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
+  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !hasAnyGateTag(f) && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
   const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(row.commit_full) ? row.commit_full : '';
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;

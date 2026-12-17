@@ -55,6 +55,7 @@ import {
   convergenceStatePath,
   isSafePathUnderProjects,
   isValidSkippedVoiceRow,
+  resolveFindingBlockingAndSeverity,
 } from "./review-convergence-approvals";
 import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
@@ -479,12 +480,14 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
   }
   for (const f of allFindings) {
     if (!isOpenFinding(f)) continue;
-    const sev = typeof f.severity === "string" ? f.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
-    if (sev === "critical" || sev === "p0") counts.critical += 1;
-    else if (sev === "high" || sev === "p1") counts.high += 1;
-    else if (sev === "medium" || sev === "p2") counts.medium += 1;
-    else if (sev === "low" || sev === "p3") counts.low += 1;
-    else if (sev === "informational" || sev === "advisory" || sev === "info" || sev === "nit") counts.cosmetic += 1;
+    const resolved = resolveFindingBlockingAndSeverity(f);
+    const tierRaw = typeof f.severity_tier === "string" && f.severity_tier.trim() ? f.severity_tier : f.severity;
+    const rawSev = typeof tierRaw === "string" ? tierRaw.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
+    if (resolved.severity === "critical" || (resolved.severity !== null && (rawSev === "critical" || rawSev === "p0"))) counts.critical += 1;
+    else if (resolved.severity === "high") counts.high += 1;
+    else if (resolved.severity === "medium") counts.medium += 1;
+    else if (resolved.severity === "low") counts.low += 1;
+    else if (resolved.severity === "advisory") counts.cosmetic += 1;
     else counts.unknown += 1;
   }
   const binding =
