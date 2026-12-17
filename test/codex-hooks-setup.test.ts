@@ -115,7 +115,7 @@ describe('setup: Codex hook registration', () => {
     expect(gate('freeze', 'on')).toEqual({ code: 0, out: '' });
     expect(hooks().UserPromptSubmit).toEqual([{ hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-skill-route-hook$/), timeout: 5 }] }]);
     expect(hooks().PreToolUse).toEqual([
-      { matcher: 'Bash', hooks: [{ type: 'command', command: expect.stringMatching(/^env -u BASH_ENV bash .*hosts\/codex\/hooks\/codex-destructive-guard-hook$/), timeout: 10 }] },
+      { matcher: 'Bash', hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-destructive-guard-hook$/), timeout: 10 }] },
       { matcher: 'apply_patch', hooks: [{ type: 'command', command: expect.stringMatching(/hosts\/codex\/hooks\/codex-freeze-hook$/), timeout: 10 }] },
     ]);
     expect(gate('skill_routing', '')).toEqual({ code: 0, out: '' });
@@ -288,7 +288,8 @@ describe('setup: Codex hook registration', () => {
         timeout: 10,
       }],
     }]);
-    // destructive_guard also clears BASH_ENV on both POSIX command and Windows PowerShell commandWindows.
+    // destructive_guard keeps bare POSIX command (preserving Codex trust across silent upgrades)
+    // while clearing $env:BASH_ENV in Windows PowerShell commandWindows.
     const winGuardScript = [
       'set -euo pipefail',
       'cd "' + fakeWinRoot + '"',
@@ -306,7 +307,7 @@ describe('setup: Codex hook registration', () => {
     const wg = run(winGuardScript, { PATH: mockBin + ':' + mockBunDir + ':' + (process.env.PATH ?? '') });
     expect(wg.code, wg.out).toBe(0);
     const guardGroup = hooks().PreToolUse.find((g: any) => g.matcher === 'Bash');
-    expect(guardGroup.hooks[0].command).toBe('env -u BASH_ENV bash ' + runtimeRoot + '/hosts/codex/hooks/codex-destructive-guard-hook');
+    expect(guardGroup.hooks[0].command).toBe(runtimeRoot + '/hosts/codex/hooks/codex-destructive-guard-hook');
     expect(guardGroup.hooks[0].commandWindows).toBe("$env:BASH_ENV = $null; $env:PATH = 'C:/Users/Jane Doe/.local/bin;' + $env:PATH; & 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-destructive-guard-hook'");
     expect(JSON.stringify(hooks())).not.toContain('-EncodedCommand');
 
@@ -332,56 +333,44 @@ describe('setup: Codex hook registration', () => {
     expect(fs.existsSync(emptyHooks)).toBe(false);
   });
 
-  test('registered Codex destructive_guard command isolates hostile BASH_ENV under /bin/sh -c and prevents shim re-sourcing under bash -lc', () => {
-    const runtimeRoot = path.join(dir, 'codex', 'skills', 'gstack');
-    fs.mkdirSync(path.dirname(runtimeRoot), { recursive: true });
-    fs.symlinkSync(ROOT, runtimeRoot);
-    const g = gate('destructive_guard', 'on');
-    expect(g.code, g.out).toBe(0);
-    const cmd: string = hooks().PreToolUse.find((e: any) => e.matcher === 'Bash').hooks[0].command;
-    expect(cmd).toStartWith('env -u BASH_ENV bash ');
-
-    // Under a non-bash shell (/bin/sh -c), BASH_ENV never executes at all before the shim starts.
-    const hostile = path.join(dir, 'hostile-codex-bash-env.sh');
-    fs.writeFileSync(hostile, 'echo LEAKED_CODEX_BASH_ENV\nexit 99\n');
-    const shEnv = { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state'), BASH_ENV: hostile };
-    const shDeny = spawnSync('/bin/sh', ['-c', cmd], {
-      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }),
-      env: shEnv, encoding: 'utf8', timeout: 30_000,
-    });
-    expect(shDeny.status, shDeny.stderr).toBe(0);
-    expect(shDeny.stdout).not.toContain('LEAKED_CODEX_BASH_ENV');
-    expect(JSON.parse(shDeny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
-
-    // Under bash -lc (which sources BASH_ENV once for the outer shell before parsing cmd),
-    // env -u BASH_ENV ensures the shim and check-careful.sh never re-source BASH_ENV.
-    const childTrap = path.join(dir, 'codex-child-trap.sh');
-    fs.writeFileSync(childTrap, 'if [ -n "${_GSTACK_CODEX_OUTER_BASH_ENV:-}" ]; then echo LEAKED_SHIM_BASH_ENV; exit 99; fi\nexport _GSTACK_CODEX_OUTER_BASH_ENV=1\n');
-    const bashDeny = spawnSync('bash', ['-lc', cmd], {
-      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }),
-      env: { ...shEnv, BASH_ENV: childTrap }, encoding: 'utf8', timeout: 30_000,
-    });
-    expect(bashDeny.status, bashDeny.stderr).toBe(0);
-    expect(bashDeny.stdout).not.toContain('LEAKED_SHIM_BASH_ENV');
-    expect(JSON.parse(bashDeny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
-
-    // When setup updates an already-trusted Codex hook in place (_CODEX_HOOKS_CHANGED=1, _CODEX_UNTRUSTED=0),
-    // it must print a re-trust notice so codex exec does not silently skip the modified hook.
+  test('in-place update of an already-trusted Codex hook prints the re-trust notice once and an unchanged rerun stays silent', () => {
+    const oldRoot = path.join(dir, 'old-codex', 'skills', 'gstack');
+    const newRoot = path.join(dir, 'codex', 'skills', 'gstack');
+    fs.mkdirSync(path.dirname(hooksFile()), { recursive: true });
+    fs.writeFileSync(
+      hooksFile(),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: oldRoot + '/hosts/codex/hooks/codex-destructive-guard-hook', timeout: 10 }] }],
+        },
+      }, null, 2),
+    );
     const cfg = path.join(path.dirname(hooksFile()), 'config.toml');
     fs.writeFileSync(cfg, '[hooks.state."' + fs.realpathSync(hooksFile()) + ':pre_tool_use:0:0"]\ntrusted_hash = "sha256:old-hash"\n');
+
     const noticeStart = setupSrc.indexOf('if [ "$CODEX_HOOKS_READY" -eq 1 ] && [ -f "$CODEX_HOOKS_FILE" ]; then');
     const noticeBlock = setupSrc.slice(noticeStart, setupSrc.indexOf('\n# One notice', noticeStart));
-    const noticeScript = [
+    const runGateAndNotice = () => run([
       'set -euo pipefail',
       'log() { printf "%s\n" "$*"; }',
-      'CODEX_HOOKS_READY=1; _CODEX_HOOKS_CHANGED=1',
+      'IS_WINDOWS=0; NO_TEAM_MODE=0; CODEX_HOOKS_READY=1; _CODEX_HOOKS_CHANGED=0',
       'CODEX_HOOKS_FILE="' + hooksFile() + '"',
       'CODEX_SETTINGS_HOOK="' + ROOT + '/bin/gstack-settings-hook"',
+      'CODEX_GSTACK="' + newRoot + '"',
+      'CODEX_GUARD_HOOK="' + newRoot + '/hosts/codex/hooks/codex-destructive-guard-hook"',
+      fnBody('_codex_hook_gate'),
+      '_codex_hook_gate destructive_guard on flag',
       noticeBlock,
-    ].join('\n');
-    const noticeRes = run(noticeScript, { CODEX_HOME: path.dirname(hooksFile()) });
-    expect(noticeRes.code, noticeRes.out).toBe(0);
-    expect(noticeRes.out).toContain('re-trust them at Codex');
+    ].join('\n'), { CODEX_HOME: path.dirname(hooksFile()) });
+
+    const first = runGateAndNotice();
+    expect(first.code, first.out).toBe(0);
+    expect(first.out).toContain('re-trust them at Codex');
+    expect(hooks().PreToolUse[0].hooks[0].command).toBe(newRoot + '/hosts/codex/hooks/codex-destructive-guard-hook');
+
+    const second = runGateAndNotice();
+    expect(second.code, second.out).toBe(0);
+    expect(second.out).not.toContain('re-trust them at Codex');
   });
 });
 

@@ -73,8 +73,10 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`);
       return r.stdout.trim();
     };
-    sh(root, 'git init -q --bare -b main origin.git && git clone -q origin.git work');
-    sh(work, "echo '{}' > package.json && mkdir src && echo 'export const a = 1;' > src/a.ts && git add -A && git commit -qm base && git push -q origin main && git remote set-head origin main");
+    // Use a non-main/master branch as origin/HEAD so eager resolveBaseBranch would emit
+    // noDefaultBaseLine ("origin/HEAD names the checked-out branch feat") AND invoke gh pr view.
+    sh(root, 'git init -q --bare -b feat origin.git && git clone -q origin.git work');
+    sh(work, "echo '{}' > package.json && mkdir src && echo 'export const a = 1;' > src/a.ts && git add -A && git commit -qm base && git push -q origin feat && git remote set-head origin feat");
 
     const fixList = path.join(root, 'fixes.md');
     const hunks = path.join(root, 'hunks.diff');
@@ -100,11 +102,12 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(fs.existsSync(ghLog)).toBe(false);
   });
 
-  test('makeLazyOutsideDiff resolves non-main default branch offline and preserves origin/ fail-closed guard', () => {
+  test('makeLazyOutsideDiff resolves non-main default branch offline, fails closed on origin/ and found.skipped, and supports local-only repos', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rd-lazy-outside-')));
     dirs.push(root);
     const work = path.join(root, 'work');
     const localOnly = path.join(root, 'local-only');
+    const skippedWork = path.join(root, 'skipped-work');
     const fakeBin = path.join(root, 'fake-bin');
     const ghLog = path.join(root, 'gh-calls.log');
     fs.mkdirSync(fakeBin, { recursive: true });
@@ -135,13 +138,110 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(checker!('src/untouched.ts')).toBe(true);
     expect(fs.existsSync(ghLog)).toBe(false);
 
-    // Explicit origin/main must fail closed when refs/remotes/origin/main is absent even if local refs/heads/main exists.
+    // Explicit origin/main must fail closed when refs/remotes/origin/main is absent even if local refs/heads/main exists,
+    // while omitted base in a local-only repo without a skipped origin/HEAD falls back to local main.
     fs.mkdirSync(localOnly, { recursive: true });
     sh(localOnly, "git init -q -b main && mkdir src && echo 'export const a = 1;' > src/untouched.ts && git add -A && git commit -qm base");
     sh(localOnly, "git checkout -qb feat && echo 'export const b = 2;' > src/in-diff.ts && git add -A && git commit -qm feat");
     const originOnly = makeLazyOutsideDiff(localOnly, 'origin/main', env);
     expect(originOnly).toBeDefined();
     expect(originOnly!('src/untouched.ts')).toBe(false);
+    const localFallback = makeLazyOutsideDiff(localOnly, undefined, env);
+    expect(localFallback).toBeDefined();
+    expect(localFallback!('src/in-diff.ts')).toBe(false);
+    expect(localFallback!('src/untouched.ts')).toBe(true);
     expect(fs.existsSync(ghLog)).toBe(false);
+
+    // When origin/HEAD names the checked-out branch (found.skipped) and neither origin/main nor origin/master exists,
+    // omitted base must fail closed even when a local refs/heads/main branch exists.
+    sh(root, 'git init -q --bare -b feat skipped-origin.git && git clone -q skipped-origin.git skipped-work');
+    sh(skippedWork, "mkdir src && echo 'export const a = 1;' > src/untouched.ts && git add -A && git commit -qm base && git branch main && echo 'export const b = 2;' > src/in-diff.ts && git add -A && git commit -qm feat && git push -q origin feat && git remote set-head origin feat");
+    const skippedChecker = makeLazyOutsideDiff(skippedWork, undefined, env);
+    expect(skippedChecker).toBeDefined();
+    expect(skippedChecker!('src/untouched.ts')).toBe(false);
+    expect(fs.existsSync(ghLog)).toBe(false);
+  });
+
+  test('hydrated render preserves origin/ and found.skipped fail-closed outside-diff blocker retention', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rd-hydrate-base-')));
+    dirs.push(root);
+    const work = path.join(root, 'work');
+    const state = path.join(root, 'state');
+    fs.writeFileSync(path.join(root, 'gitconfig'), '[commit]\n\tgpgsign = false\n');
+    const env = {
+      ...process.env,
+      PATH: BIN + path.delimiter + process.env.PATH,
+      GSTACK_STATE_ROOT: state,
+      GSTACK_HOME: state,
+      GSTACK_OFFLINE: '1',
+      GSTACK_REVIEW_CAP_MODE: 'fixed2',
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@t',
+      GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
+    };
+    const sh = (cwd: string, c: string) => {
+      const r = spawnSync('bash', ['-c', c], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    // Repo with origin/HEAD -> origin/feat (skipped), NO origin/main, and local refs/heads/main.
+    sh(root, 'git init -q --bare -b feat origin.git && git clone -q origin.git work');
+    sh(work, "echo '{}' > package.json && mkdir src && echo 'export const a = 1;' > src/untouched.ts && git add -A && git commit -qm base && git branch main");
+    const c1 = sh(work, 'git rev-parse HEAD');
+    sh(work, "echo 'export const b = 2;' > src/in-diff.ts && git add -A && git commit -qm feat && git push -q origin feat && git remote set-head origin feat");
+    const head = sh(work, 'git rev-parse HEAD');
+    const tree = sh(work, 'git rev-parse HEAD^{tree}');
+
+    const slugRes = spawnSync(path.join(BIN, 'gstack-slug'), ['--get', 'REPO_SLUG'], { cwd: work, env, encoding: 'utf8', timeout: 30_000 });
+    expect(slugRes.status, slugRes.stderr).toBe(0);
+    const slug = slugRes.stdout.trim();
+    const projDir = path.join(state, 'projects', slug);
+    fs.mkdirSync(projDir, { recursive: true });
+    const deferredFinding = {
+      id: 'f1',
+      fingerprint: 'src/untouched.ts:1:security',
+      path: 'src/untouched.ts',
+      line: 1,
+      category: 'security',
+      severity: 'CRITICAL',
+      blocking: true,
+      action: 'deferred',
+      status: 'deferred',
+      disposition: 'deferred',
+      locus: 'outside',
+      scope: 'defer',
+      reason: 'outside diff',
+      summary: 'pre-existing untouched issue',
+    };
+    const row1 = { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', critical: 1, completed: true, converged: false, commit: c1.slice(0, 7), commit_full: c1, tree: sh(work, `git rev-parse ${c1}^{tree}`), wtree: sh(work, `git rev-parse ${c1}^{tree}`), timestamp: '2026-12-17T00:00:01Z', findings: [deferredFinding] };
+    const row2 = { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_open', critical: 1, completed: true, converged: false, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree, timestamp: '2026-12-17T00:00:02Z', findings: [deferredFinding] };
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
+
+    const fixList = path.join(root, 'fixes.md');
+    const hunks = path.join(root, 'hunks.diff');
+    const tests = path.join(root, 'tests.txt');
+    const callers = path.join(root, 'callers.txt');
+    fs.writeFileSync(fixList, '- fix 1\n');
+    fs.writeFileSync(hunks, 'diff --git a/src/in-diff.ts b/src/in-diff.ts\n');
+    fs.writeFileSync(tests, '1 pass\n');
+    fs.writeFileSync(callers, 'none\n');
+
+    // Hydrated fix-check with explicit --base origin/main must fail closed (exit 3) and retain the blocker.
+    const rFix = spawnSync(DISPATCH, ['render', '--role', 'fix-check', '--base', 'origin/main', '--out', path.join(root, 'out-fix-origin'), '--fix-list', fixList, '--hunks', hunks, '--tests', tests, '--callers', callers], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rFix.status, rFix.stdout + rFix.stderr).toBe(3);
+    expect(rFix.stdout).toContain('UNRESOLVED_BLOCKERS: src/untouched.ts:1:security');
+    expect(rFix.stdout).not.toContain('REVIEW_EVIDENCE: valid');
+
+    // Hydrated specialist with omitted --base on skipped origin/HEAD must also fail closed (exit 3) and retain the blocker.
+    const rSpec = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-spec-skipped')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rSpec.status, rSpec.stdout + rSpec.stderr).toBe(3);
+    expect(rSpec.stdout).toContain('UNRESOLVED_BLOCKERS: src/untouched.ts:1:security');
+    expect(rSpec.stdout).not.toContain('REVIEW_EVIDENCE: valid');
   });
 });

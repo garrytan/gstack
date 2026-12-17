@@ -1985,9 +1985,10 @@ export function retireCancelledZeroReaderRound(
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 
-export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
+export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string; summaryBase?: string | null } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
   const prR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0), prF = opts.priorFull ?? 0;
-  const s = readBranchRoundSummary(cwd, env, { ...opts, base });
+  const summaryBase = opts.summaryBase === null ? undefined : (opts.summaryBase ?? base);
+  const s = readBranchRoundSummary(cwd, env, { ...opts, base: summaryBase });
   if (!s) return { summary: s, priorRounds: prR, priorFull: prF };
   const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const ledger = readBranchRoundLedger(s.file, s.branch, s.slug);
@@ -2048,7 +2049,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const nextR = fixRecords.length > 0 ? Math.max(prR, found.unmatchedRounds) : Math.max(prR, found.priorRounds);
   const nextF = fixRecords.length > 0 ? Math.max(prF, found.unmatchedFull) : Math.max(prF, found.priorFull);
   const summary = readBranchRoundSummary(cwd, env, {
-    ...opts, base,
+    ...opts, base: summaryBase,
     ...(!persisted.ok || isLabSession(env)
       ? {
           prBody: found.prBody,

@@ -1050,7 +1050,10 @@ export function discoverOpenPrHistory(
   if (detectGitHost(cwd).host !== 'github') return null;
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
-  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
+  const rawBase = base.trim();
+  const hadOrigin = rawBase.startsWith('origin/');
+  const bareBase = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
+  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase) return null;
   if (isOfflineEnv(env)) {
     return {
       priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
@@ -1111,9 +1114,9 @@ export function discoverOpenPrHistory(
     return b.number - a.number;
   });
 
-  const baseRef = spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${base}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
-    ? `origin/${base}`
-    : (spawnSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? base : null);
+  const baseRef = bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
+    ? `origin/${bareBase}`
+    : (!hadOrigin && bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', `${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? bareBase : null);
   const isHistoricalClosedBody = (body: string): boolean => {
     if (!baseRef) return false;
     const heads: string[] = [];

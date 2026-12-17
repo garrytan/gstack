@@ -102,7 +102,7 @@ function hydrateOrRefuse(
   cmd: string,
   root: string,
   base: string,
-  opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full' } = {},
+  opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; summaryBase?: string | null } = {},
 ) {
   const hydrated = hydrateExternalPrHistory(root, base, process.env, opts);
   if (hydrated.persistError) {
@@ -256,12 +256,13 @@ function render(): number {
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');
+  const explicitBase = renderBaseFlag?.trim() || undefined;
   let resolvedBaseCache: string | undefined;
-  const getResolvedBase = () => resolvedBaseCache ?? (resolvedBaseCache = resolveBaseBranch(renderRoot, renderBaseFlag));
+  const getResolvedBase = () => resolvedBaseCache ?? (resolvedBaseCache = resolveBaseBranch(renderRoot, explicitBase));
   const renderDiffBaseResolvable = !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null;
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
-  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!renderBaseFlag) || renderDiffBaseResolvable)) {
-    const hydrated = hydrateOrRefuse('render', renderRoot, getResolvedBase());
+  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
+    const hydrated = hydrateOrRefuse('render', renderRoot, explicitBase ?? getResolvedBase(), { summaryBase: explicitBase ?? null });
     if (!hydrated) return EXIT.refused;
     renderPrior = {
       ...(hydrated.priorRounds > 0 || hydrated.priorFull > 0 ? { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull } : {}),
@@ -273,7 +274,7 @@ function render(): number {
   const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
   const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(renderBaseFlag ? { base: renderBaseFlag } : resolvedBaseCache ? { base: resolvedBaseCache } : {}), ...renderPrior });
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(explicitBase ? { base: explicitBase } : {}), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     if (!shouldSkipCapRefusalRecord(renderGate)) {
       recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
