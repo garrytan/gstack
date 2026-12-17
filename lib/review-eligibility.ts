@@ -365,9 +365,10 @@ export function evaluateReviewRun(input: RunInput) {
     if (matching.length !== 1) return { refusal: ambiguous };
     activePassLedgers.push({ pass: parsed.pass, events });
   }
+  const latestPass = Math.max(...passes.map(p => p.pass));
   if (!input.citationVerified) {
     for (const vp of voicesPassesSeen) {
-      if (!primaryPassesSeen.has(vp)) return { refusal: ambiguous };
+      if (vp >= latestPass && !primaryPassesSeen.has(vp)) return { refusal: ambiguous };
     }
   }
   if (summary.review_complete) {

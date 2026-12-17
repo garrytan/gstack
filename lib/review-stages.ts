@@ -363,8 +363,8 @@ function latestPassGroup(files: readonly string[]): { active: string[]; orphanVo
   for (const c of classified) {
     if (c.hasActivity && c.parsed !== null && (
       c.parsed.pass === maxPass
-      || (maxTargetedPass > maxPass && c.parsed.pass === maxTargetedPass)
-      || (maxFixCheckPass > maxPass && c.parsed.pass === maxFixCheckPass)
+      || (maxTargetedPass > maxPass && !c.isVoicesPass && c.parsed.pass === maxTargetedPass)
+      || (maxFixCheckPass > maxPass && !c.isVoicesPass && c.parsed.pass === maxFixCheckPass)
     )) addActive(c);
   }
   const orphanVoices = hasPrimary
