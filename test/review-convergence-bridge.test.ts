@@ -401,5 +401,138 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res2).toContain('stopped active subagent(s) 1');
     expect(res2).not.toContain('zero prompts or subagents dispatched');
     expect(h.stops).toEqual(['1']);
+
+    // Stopped reader is marked failed in pass-manifest.json so later resume fails closed
+    const mfAfter = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string; error?: string }> };
+    const specReader = mfAfter.readers.find(r => r.stage === 'specialists')!;
+    expect(specReader.state).toBe('failed');
+    expect(specReader.error).toContain('stopped by cap refusal');
+  }, 180_000);
+
+  test('Intent reconciliation on PR_ROUND_CAP: stops live subagent matched by title and marks intent reader failed', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-intent-stop');
+    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    let spend = '$145.00';
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res1 = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      budgetMs: 1,
+      tickMs: 1,
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res1).toContain('NEXT: poll');
+    // Simulate crash between subagent.create and mark('created'): revert manifest reader to state='intent' without path
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+    const spec = mf.readers.find(r => r.stage === 'specialists')!;
+    spec.state = 'intent';
+    delete spec.path;
+    fs.writeFileSync(mfPath, JSON.stringify(mf));
+
+    spend = '$155.00';
+    const res2 = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res2).toContain('STOP:');
+    expect(res2).toContain('PR_ROUND_CAP:');
+    expect(res2).toContain('stopped active subagent(s) 1');
+    expect(res2).not.toContain('zero prompts or subagents dispatched');
+    expect(h.stops).toEqual(['1']);
+    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ stage: string; state: string; path?: string }> };
+    const specAfter = mfAfter.readers.find(r => r.stage === 'specialists')!;
+    expect(specAfter.state).toBe('failed');
+    expect(specAfter.path).toBe('1');
+  }, 180_000);
+
+  test('Stage PR_ROUND_CAP stops running sibling subagent in active stage (e.g. voices retry while adversarial-native runs)', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-stage-stop-')));
+    cleanups.push(root);
+    const repoDir = path.join(root, 'repo');
+    const stateRoot = path.join(root, 'state');
+    const homeDir = path.join(root, 'home');
+    const gitConfig = path.join(root, 'gitconfig');
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(gitConfig, '[user]\n\tname = Test\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: BIN + path.delimiter + (process.env.PATH ?? ''),
+      GSTACK_STATE_ROOT: stateRoot,
+      GSTACK_HOME: stateRoot,
+      GSTACK_STATE_DIR: stateRoot,
+      GSTACK_SWEEP_ROOTS: repoDir,
+      HOME: homeDir,
+      GSTACK_APPROVALS_MIRROR: '0',
+      GSTACK_CAPY: '',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: gitConfig,
+    };
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+    };
+    git('init', '-b', 'main');
+    fs.writeFileSync(path.join(repoDir, 'package.json'), '{"name":"demo"}\n');
+    fs.writeFileSync(path.join(repoDir, 'src-app.ts'), 'export const v = 0;\n');
+    git('add', '.');
+    git('commit', '-m', 'init');
+    git('checkout', '-b', 'feat/stage-sibling-stop');
+    fs.writeFileSync(path.join(repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const v' + i + ' = ' + i + ';').join('\n') + '\n');
+    git('add', '.');
+    git('commit', '-m', 'feat');
+
+    const out = path.join(root, 'out-voices');
+    const seed = spawnSync(
+      path.join(BIN, 'gstack-review-dispatch'),
+      ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '0', '--depth-floor', 'full'],
+      { cwd: repoDir, env, encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(seed.status, seed.stdout + seed.stderr).toBe(0);
+    const mfPath = path.join(out, 'pass-manifest.json');
+    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+    const native = mf.readers.find(r => r.role === 'adversarial-native')!;
+    const outside = mf.readers.find(r => r.role === 'outside-voice')!;
+    native.state = 'created';
+    native.path = '1';
+    outside.state = 'planned';
+    fs.writeFileSync(mfPath, JSON.stringify(mf));
+
+    const shimDir = path.join(root, 'shim-stage-cap');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(shimDir, 'gstack-review-dispatch'),
+      '#!/usr/bin/env bash\n'
+      + 'if [ "$1" = "stage" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+      + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+      { mode: 0o755 },
+    );
+    const hStage = host(repoDir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
+    await hStage.tools.subagent.create({ tasks: [{ title: String(native.title), prompt: 'running native' }], start: { machine: 'shared' } });
+
+    const res = await runPass(hStage, {
+      base: 'main',
+      out,
+      pass: 'p1',
+      stage: 'voices',
+      laneModel: 'google/gemini-4-neon',
+      models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+      planFlags: ['--gate-tagged', '0'],
+    });
+    expect(res).toContain('STOP:');
+    expect(res).toContain('PR_ROUND_CAP: stage voices');
+    expect(res).toContain('stopped active subagent(s) 1');
+    expect(hStage.stops).toEqual(['1']);
+    const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ role: string; state: string; error?: string }> };
+    const nativeAfter = mfAfter.readers.find(r => r.role === 'adversarial-native')!;
+    expect(nativeAfter.state).toBe('failed');
+    expect(nativeAfter.error).toContain('stopped by cap refusal');
   }, 180_000);
 });

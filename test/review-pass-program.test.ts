@@ -537,7 +537,11 @@ describe('Capy pass program (fake host, real bins)', () => {
         if (calls <= 3) throw new Error('transient thread error');
         return { cost: { tokens: 20_000_000, dollars: '$20.00', charged_dollars: '$2.00' } } as never;
       };
-      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost5a', planFlags: ['--depth-floor', 'full'], record: rec, step: '9', jam: 'jam_metered' });
+      const out5a = path.join(dir, '.state/run/p1');
+      const res = await runPass(h, { base: 'main', out: out5a, pass: 'cost5a', planFlags: ['--depth-floor', 'full'], record: rec, step: '9', jam: 'jam_metered' });
+      const mf5a = JSON.parse(fs.readFileSync(path.join(out5a, 'pass-manifest.json'), 'utf8')) as { before?: unknown };
+      expect(mf5a.before).toBeUndefined();
+      expect(res).not.toContain('readers_tokens=');
       expect(res).toContain('STOP:');
       expect(res).toContain('budget_exhausted');
       expect(res).not.toContain('NEXT: judge');
@@ -586,6 +590,85 @@ describe('Capy pass program (fake host, real bins)', () => {
       const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6c', planFlags: ['--depth-floor', 'full'] });
       expect(res).toContain('NEXT: judge (Phase 4)');
       expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '0', charged: '' });
+    }
+    // 6d. Whitespace-only caller env var does not suppress live USD export
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'ws-env');
+      const h = host(dir, { ...env, GSTACK_OBJECTIVE_LIST_COST_USD: '   ' });
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$77.50', charged_dollars: '$2.25' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6d', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '77.5', charged: '2.25' });
+    }
+
+    // 7. Mismatched pass id and transient PR_HISTORY_UNAVAILABLE/PR_HISTORY_PERSIST_FAILED never kill active subagents
+    {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1');
+      const h = host(dir, env, { hang: () => true });
+      const r1 = await runPass(h, { base: 'main', out, pass: 'p1', budgetMs: 1, tickMs: 1, planFlags: ['--depth-floor', 'full'] });
+      expect(r1).toContain('NEXT: poll');
+      expect(h.creates.length).toBe(1);
+      expect(h.stops).toEqual([]);
+
+      // Mismatched pass id on same --out must not stop p1's running subagent
+      const rWrong = await runPass(h, { base: 'main', out, pass: 'p2', planFlags: ['--depth-floor', 'full'] });
+      expect(rWrong).toContain('STOP:');
+      expect(h.stops).toEqual([]);
+
+      // Transient PR_HISTORY_UNAVAILABLE on pass must not stop p1's running subagent
+      const shimDir = path.join(dir, '.state/shim-transient');
+      fs.mkdirSync(shimDir, { recursive: true });
+      const shimPath = path.join(shimDir, 'gstack-review-dispatch');
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted check failed)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const hShim = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH });
+      const rTrans = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rTrans).toContain('STOP:');
+      expect(rTrans).toContain('PR_HISTORY_UNAVAILABLE');
+      expect(hShim.stops).toEqual([]);
+    }
+
+    // 8. Partial subagent.stop failure marks stopped reader failed, preserves unstopped reader, and reports both in STOP
+    {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1');
+      const h = host(dir, env, { hang: () => true });
+      const r1 = await runPass(h, { base: 'main', out, pass: 'p1', budgetMs: 1, tickMs: 1, planFlags: ['--depth-floor', 'full'] });
+      expect(r1).toContain('NEXT: poll');
+      const mfPath = path.join(out, 'pass-manifest.json');
+      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      const rt = mf.readers.find(x => x.stage === 'red-team')!;
+      rt.state = 'created';
+      rt.path = '2';
+      fs.writeFileSync(mfPath, JSON.stringify(mf));
+
+      const shimDir = path.join(dir, '.state/shim-cap');
+      fs.mkdirSync(shimDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const hPart = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH });
+      hPart.tools.subagent.stop = (async ({ paths }: { paths: string[] }) => ({
+        results: paths.map(p => ({ path: p, ok: p === '1' })),
+      })) as never;
+      const rCap = await runPass(hPart, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rCap).toContain('STOP:');
+      expect(rCap).toContain('stopped active subagent(s) 1');
+      expect(rCap).toContain('active subagent(s) 2 could not be stopped');
+      const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      expect(mfAfter.readers.find(x => x.stage === 'specialists')!.state).toBe('failed');
+      expect(mfAfter.readers.find(x => x.stage === 'red-team')!.state).toBe('created');
     }
   }, 300_000);
 });
