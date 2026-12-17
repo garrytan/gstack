@@ -247,9 +247,10 @@ const level = (s: Severity) => SEVERITIES.indexOf(s);
 /** A remedy compared as words: case, punctuation and spacing ignored. */
 export const remedyKey = (text: string | undefined) => (text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const PRESERVING = /\b(keep|leave|retain)\b/;
-const REMOVING = /\b(not|no|never|without|avoid|remove|drop|revert|skip)\b|n't\b/;
-const NEGATED_PRESERVE = /\b(?:not|no|never|avoid|do\s+not|don\s+t|dont)\s+(?:keep|leave|retain)\b/;
-const STOP_POLARITY = /\b(keep|leave|retain|not|no|never|without|avoid|remove|drop|revert|skip)\b|n't\b/;
+const CONTRACT_NEG = /(?:don|doesn|didn|won|can|shouldn|wouldn|couldn|mustn|isn|aren|wasn|weren|hasn|haven|hadn)(?:\s+t|t)\b/;
+const REMOVING = new RegExp(`\\b(?:not|no|never|without|avoid|remove|drop|revert|skip|cannot)\\b|\\b${CONTRACT_NEG.source}`);
+const NEGATED_PRESERVE = new RegExp(`\\b(?:not|no|never|avoid|cannot|do\\s+not|${CONTRACT_NEG.source})\\s+(?:keep|leave|retain)\\b`);
+const STOP_POLARITY = /\b(keep|leave|retain|not|no|never|without|avoid|remove|drop|revert|skip|cannot|doesn|didn|shouldn|wouldn|couldn|mustn|aren|wasn|weren|hasn|haven|hadn|dont|doesnt|didnt|wont|cant|shouldnt|wouldnt|couldnt|mustnt|isnt|arent|wasnt|werent|hasnt|havent|hadnt)\b/;
 const polarity = (k: string): -1 | 0 | 1 => (NEGATED_PRESERVE.test(k) ? -1 : PRESERVING.test(k) ? 0 : REMOVING.test(k) ? -1 : 1);
 /** Opposite remedies: they name the same thing and differ in polarity (preserve vs remove/negate vs change). */
 export function contradictory(a: string, b: string): boolean {

@@ -122,8 +122,10 @@ export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireClus
     .sort((a, b) => (CH_RANK[a.severity] ?? 9) - (CH_RANK[b.severity] ?? 9));
   const verWinner = clusters.find(c => c.resolution_basis === 'verified_evidence' && groupIds.has(c.winner.id))?.winner ?? verifiedMembers[0];
   if (verWinner) {
+    const verSev = verifiedMembers.some(g => g.severity === 'Critical') || verWinner.severity === 'Critical' ? 'Critical'
+      : verifiedMembers.some(g => g.severity === 'High') || verWinner.severity === 'High' ? 'High' : null;
     return {
-      primary: verWinner, severity,
+      primary: verWinner, severity: verSev,
       fixes: verWinner.resolution ? [verWinner.resolution] : [],
       evBasis: `verified evidence (${verWinner.evidence?.ref ?? verWinner.file ?? verWinner.voice})`,
       dissentNote,
@@ -320,7 +322,24 @@ export function resolveChallenge1Context<T extends FindingRow & { user_challenge
   return { rows, recommended, whyLead, whyTail, ...(basis ? { basis } : {}), acceptText };
 }
 
-/** Collect all unchallenged, unsettled peer findings across Crossfire clusters and 2-voice twins. */
+/** Expand the transitive closure of connected finding IDs across Crossfire clusters and bidirectional twins. */
+function transitivePeerIds(startId: string, twins: Map<string, string>, clusterById: Map<string, CrossfireCluster>): Set<string> {
+  const revTwins = new Map<string, string[]>();
+  for (const [k, v] of twins) { const a = revTwins.get(v) ?? []; a.push(k); revTwins.set(v, a); }
+  const visited = new Set<string>([startId]);
+  const queue = [startId];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    const cl = clusterById.get(cur);
+    if (cl) for (const m of cl.members) if (!visited.has(m.id)) { visited.add(m.id); queue.push(m.id); }
+    const fwd = twins.get(cur);
+    if (fwd && !visited.has(fwd)) { visited.add(fwd); queue.push(fwd); }
+    for (const back of revTwins.get(cur) ?? []) if (!visited.has(back)) { visited.add(back); queue.push(back); }
+  }
+  return visited;
+}
+
+/** Collect all unchallenged, unsettled peer findings transitively across Crossfire clusters and 2-voice twins. */
 export function clusterPeersOf<T extends FindingRow & { settled_by?: string }>(
   f: T,
   byId: Map<string, FindingRow>,
@@ -328,11 +347,8 @@ export function clusterPeersOf<T extends FindingRow & { settled_by?: string }>(
   clusterById: Map<string, CrossfireCluster>,
   challenged: Set<string>,
 ): T[] {
-  const ids = new Set<string>();
-  const cl = clusterById.get(f.id);
-  if (cl) for (const m of cl.members) if (m.id !== f.id) ids.add(m.id);
-  const direct = twins.get(f.id) ?? [...twins].find(([, out]) => out === f.id)?.[0];
-  if (direct && direct !== f.id) ids.add(direct);
+  const ids = transitivePeerIds(f.id, twins, clusterById);
+  ids.delete(f.id);
   const out: T[] = [];
   for (const id of ids) {
     if (challenged.has(id)) continue;
@@ -670,19 +686,19 @@ export function groupPhaseFindings(
   const seen = new Set<string>();
   const groups: Array<{ rows: FindingRow[]; earlier: boolean; cluster?: CrossfireCluster; clusters?: CrossfireCluster[] }> = [];
   for (const f of allRows) {
-    if (seen.has(f.id) || (f.voice === 'outside' && pairedOutside.has(f.id))) continue;
-    const cluster = clusterById.get(f.id);
+    if (seen.has(f.id) || pairedOutside.has(f.id)) continue;
+    const compIds = transitivePeerIds(f.id, twins, clusterById);
     const members = new Map<string, FindingRow>();
-    if (cluster && cluster.members.length >= 2) {
-      const win = byId.get(cluster.winner.id);
-      if (win && !seen.has(win.id)) members.set(win.id, win);
-      for (const m of cluster.members) { const row = byId.get(m.id); if (row && !seen.has(row.id)) members.set(row.id, row); }
-    }
+    const compClusters = new Set<CrossfireCluster>();
+    for (const id of compIds) { const cl = clusterById.get(id); if (cl) compClusters.add(cl); }
+    const verifiedWin = [...compClusters].find(c => c.resolution_basis === 'verified_evidence' && compIds.has(c.winner.id))?.winner;
+    if (verifiedWin) { const row = byId.get(verifiedWin.id); if (row && !seen.has(row.id)) members.set(row.id, row); }
     members.set(f.id, f);
-    if (twins.has(f.id)) { const t = byId.get(twins.get(f.id)!); if (t && !seen.has(t.id)) members.set(t.id, t); }
+    for (const id of compIds) { const row = byId.get(id); if (row && !seen.has(row.id)) members.set(row.id, row); }
     const listRows = [...members.values()];
     listRows.forEach(r => seen.add(r.id));
-    groups.push({ rows: listRows, earlier: false, cluster, clusters: uniqueClusters(listRows, clusterById) });
+    const primaryCluster = [...compClusters].find(c => c.resolution_basis === 'verified_evidence') ?? clusterById.get(f.id);
+    groups.push({ rows: listRows, earlier: false, cluster: primaryCluster, clusters: uniqueClusters(listRows, clusterById) });
   }
   return groups;
 }

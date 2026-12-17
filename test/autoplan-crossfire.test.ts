@@ -65,7 +65,7 @@ const OUTSIDE_VOICE = path.join(ROOT, 'bin', 'gstack-outside-voice');
 
 function validate(out: string, extra: string[] = []) {
   return spawnSync('bun', [ARTIFACT, 'validate', ...extra, path.join(out, 'run.json')], {
-    cwd: ROOT, env: env(), encoding: 'utf8', timeout: 60_000,
+    cwd: ROOT, env: isoEnv(), encoding: 'utf8', timeout: 60_000,
   });
 }
 
@@ -408,7 +408,7 @@ describe('Scenario 4: zero silent fake panel on missing/unavailable/offline/same
 
     const consensusMd = fs.readFileSync(path.join(out, 'eng-consensus.md'), 'utf8');
     expect(consensusMd).toContain('roster_capped');
-    const brief = spawnSync('bun', [OWNER_BRIEF, 'render', '--out', out], { cwd: ROOT, env: env(), encoding: 'utf8', timeout: 60_000 });
+    const brief = spawnSync('bun', [OWNER_BRIEF, 'render', '--out', out], { cwd: ROOT, env: isoEnv(), encoding: 'utf8', timeout: 60_000 });
     expect(brief.status, brief.stderr).toBe(0);
     expect(brief.stdout).toContain('What Actually Changed');
     expect(brief.stdout).toContain('roster_capped');
@@ -444,7 +444,7 @@ describe('Scenario 4: zero silent fake panel on missing/unavailable/offline/same
     const planFile = path.join(d, 'plan.md');
     fs.writeFileSync(planFile, `# Delete legacy table\n\n## Implementation plan\nRun DROP TABLE legacy_users in db/drop.sql.\n\n## Review record\n`);
     const outOff = path.join(d, 'run-offline');
-    const rOff = autoplan(['next', '--out', outOff, '--plan', planFile, '--no-ui', '--kind', 'feature'], { env: env({ GSTACK_OFFLINE: '1' }) });
+    const rOff = autoplan(['next', '--out', outOff, '--plan', planFile, '--no-ui', '--kind', 'feature'], { env: isoEnv({ GSTACK_OFFLINE: '1' }) });
     expect(rOff.status, rOff.stderr).toBe(0);
     const stOff = readRun(outOff);
     expect(stOff.outside_enabled).toBe(false);
@@ -639,7 +639,7 @@ describe('Scenario 5: zero duplicate calls, parallel 3-family run, Gemini securi
   });
 
   test('shared Outside Voice CLI (gstack-outside-voice) remains intact for non-autoplan commands', () => {
-    const r = spawnSync('bun', [OUTSIDE_VOICE, '--help'], { cwd: ROOT, env: env(), encoding: 'utf8', timeout: 30_000 });
+    const r = spawnSync('bun', [OUTSIDE_VOICE, '--help'], { cwd: ROOT, env: isoEnv(), encoding: 'utf8', timeout: 30_000 });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('gstack-outside-voice');
     expect(r.stdout).toContain('--gate');
@@ -767,7 +767,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
         AUTOPLAN, 'submit', '--out', out, '--phase', 'ceo', '--seat', seat,
         '--result', resultOf(out, 'ceo', seat), '--model', model,
         '--attempt', st.phases.ceo.seats[seat].attempt, '--runner', 'host-subagent',
-      ], { cwd: ROOT, env: env() });
+      ], { cwd: ROOT, env: isoEnv() });
       let stderr = '';
       cp.stderr.on('data', c => { stderr += c; });
       cp.on('close', status => resolve({ status, stderr }));
@@ -2757,5 +2757,132 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const refCD = autoplan(['answer', '--out', oClDis, '--gate-rev', '1', '--by', 'agent:sub', '--words-by', 'agent:sub', '--owner-reply', 'accept', '--reply', `${clDisUc.id}b p1b`], { cwd: dClDis, env: isoEnv() });
     expect(refCD.status).toBe(3);
     expect(refCD.stderr).toContain('OWNER_REPLY_REQUIRED');
+  }, 30_000);
+
+  test('Red Team final fixes (contraction polarity, verified Medium severity, transitive peer/group closure, uncapped coverage gateCost) and proposal_verified_defense E2E state-matrix cells', async () => {
+    const { contradictory } = await import('../lib/autoplan-reconcile');
+    const { clusterPeersOf, groupPhaseFindings, resolveFindingGroup } = await import('../lib/autoplan-gate-crossfire');
+    const { gateCost } = await import('../lib/autoplan-gate-cost');
+    const readJsonl = (fp: string) => fs.readFileSync(fp, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+
+    // 1. contradictory() handles apostrophe-split and unsplit contractions, cannot, and negated-preserve contractions
+    expect(contradictory('Add Redis caching', "Don't add Redis caching")).toBe(true);
+    expect(contradictory('Add Redis caching', "Shouldn't add Redis caching")).toBe(true);
+    expect(contradictory('Add Redis caching', 'Cannot add Redis caching')).toBe(true);
+    expect(contradictory('Keep Redis caching', "Shouldn't keep Redis caching")).toBe(true);
+    expect(contradictory('Retain session cookie', 'Cannot retain session cookie')).toBe(true);
+    expect(contradictory("Don't add Redis caching", "Won't add Redis caching")).toBe(false);
+    expect(contradictory('You can add Redis caching', 'Add Redis caching')).toBe(false);
+
+    // 2. resolveFindingGroup() derives blocking severity from verWinner/verifiedMembers so verified Medium does not become blocking High
+    const unvH: any = { id: 'N1', voice: 'native', severity: 'High', title: 'Add rate limiting', resolution: 'add limiter' };
+    const verM: any = { id: 'O1', voice: 'outside', severity: 'Medium', title: 'Rate limiter already exists', resolution: 'keep existing proxy limiter', evidence: { kind: 'file_line', ref: 'src/proxy.ts:12', verified: true } };
+    const clVM: any = { cluster_id: 'cf-vm', members: [unvH, verM], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'unverified', resolution_basis: 'verified_evidence', winner: verM, verified_count: 1, summary: '' };
+    const resVM = resolveFindingGroup([unvH, verM], clVM, [clVM]);
+    expect(resVM.primary.id).toBe('O1');
+    expect(resVM.severity).toBeNull();
+    expect(resVM.evBasis).toContain('src/proxy.ts:12');
+
+    // 3. Transitive closure in clusterPeersOf() and groupPhaseFindings() across file_line twin (N1,O1) + seat-2 cluster (O1,S1)
+    const tN: any = { id: 'tn1', voice: 'native', severity: 'High', title: 'Missing transaction rollback', file: 'src/pay.ts', line: 42, resolution: 'add rollback' };
+    const tO: any = { id: 'to1', voice: 'outside', severity: 'High', title: 'Partial payment writes leaked on retry', file: 'src/pay.ts', line: 42, resolution: 'use savepoint' };
+    const tS: any = { id: 'ts1', voice: 'seat-2', severity: 'Critical', title: 'Partial payment writes leaked on retry', file: 'src/pay.ts', line: 42, resolution: 'wrap payment in atomic tx', evidence: { kind: 'file_line', ref: 'src/pay.ts:42', verified: true } };
+    const clTN: any = { cluster_id: 'c-tn', members: [tN], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'single_seat', winner: tN, verified_count: 0, summary: '' };
+    const clTOS: any = { cluster_id: 'c-tos', members: [tO, tS], seats: ['outside', 'seat-2'], families: ['openai', 'google'], disposition: 'confirmed', resolution_basis: 'verified_evidence', winner: tS, verified_count: 1, summary: '' };
+    const byIdT = new Map<string, any>([['tn1', tN], ['to1', tO], ['ts1', tS]]);
+    const twinsT = new Map<string, string>([['tn1', 'to1']]);
+    const clByIdT = new Map<string, any>([['tn1', clTN], ['to1', clTOS], ['ts1', clTOS]]);
+    expect(clusterPeersOf(tN, byIdT, twinsT, clByIdT, new Set()).map((r: any) => r.id).sort()).toEqual(['to1', 'ts1']);
+    const groupsT = groupPhaseFindings([tN, tO, tS], byIdT, twinsT, clByIdT);
+    expect(groupsT.length).toBe(1);
+    expect(groupsT[0]!.rows.map(r => r.id).sort()).toEqual(['tn1', 'to1', 'ts1']);
+    expect(resolveFindingGroup(groupsT[0]!.rows, groupsT[0]!.cluster, groupsT[0]!.clusters).primary.id).toBe('ts1');
+
+    // 4. gateCost() with max_rounds: null and coverage 'b' does not print /null or include uncapped phase in will_reopen
+    const dUncap = mk('rt-uncapped-cov');
+    fs.writeFileSync(path.join(dUncap, 'decisions.jsonl'), JSON.stringify({ id: 'd1', gate_rev: 1, label: 'uc1', chosen: 'b', status: 'overridden' }) + '\n');
+    const gcUncap = gateCost(dUncap, {
+      run: 'r1', gate_rev: 1, items: [
+        { id: 'uc1', title: 'Coverage', kind: 'approval', recommended: 'a', phase: 'eng', item_class: 'coverage', options: [{ key: 'a', text: 'proceed', changes_plan: false }, { key: 'b', text: 'hold', changes_plan: false }] },
+        { id: 'p1', title: 'Plan', kind: 'approval', recommended: 'a', options: [{ key: 'a', text: 'ok', changes_plan: false }] },
+      ],
+    } as any, {
+      phase_order: ['eng'], max_rounds: null, spend_cap_usd: null, outside_enabled: true,
+      crossfire: { size_risk: 'high_risk_irreversible', planned_seats: 1 } as any,
+    } as any, { defaultPerVoiceUsd: 1 });
+    expect(gcUncap.will_reopen).toEqual([]);
+    expect(gcUncap.will_reopen_why).not.toContain('/null');
+    expect(gcUncap.voices).toBeGreaterThanOrEqual(3);
+
+    // 5. All 4 proposal_verified_defense E2E state-machine cells (partial_pending, agent_words_refused, keep_plan via rec, accept_change via a p1b)
+    const mkPropDef = (tag: string) => {
+      const dp = mk(tag);
+      fs.mkdirSync(path.join(dp, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dp, 'src', 'cache.ts'), 'export const CACHE_TTL_MS = 60_000;\n');
+      const pp = path.join(dp, 'plan.md');
+      fs.writeFileSync(pp, `# Cache tuning\n\n### Owner's words\n- "Keep changes strictly small" (Owner, 2026-12-16) -> does it\n\n## Implementation plan\nTune cache TTL in src/cache.ts.\n\n## Review record\n`);
+      const op = path.join(dp, 'run');
+      expect(autoplan(['next', '--out', op, '--plan', pp, '--no-ui', '--kind', 'feature', '--crossfire', '3'], { cwd: dp, env: isoEnv() }).status).toBe(0);
+      const pnP = path.join(op, 'eng-native-prompt.md'), poP = path.join(op, 'eng-outside-prompt.md'), psP = path.join(op, 'eng-seat-2-prompt.md');
+      const rnP = resultOf(op, 'eng', 'native'), roP = resultOf(op, 'eng', 'outside'), rsP = resultOf(op, 'eng', 'seat-2');
+      fs.writeFileSync(rnP, makeReviewMd(promptInputSha(pnP), [{ id: 'N1', severity: 'Medium', title: 'Add Redis caching layer for TTL', file: 'src/cache.ts', line: 1, fix: 'add Redis caching layer', changes: 'scope' }], promptDraftSha(pnP)));
+      fs.writeFileSync(roP, makeReviewMd(promptInputSha(poP), [], promptDraftSha(poP)));
+      fs.writeFileSync(rsP, makeReviewMd(promptInputSha(psP), [{ id: 'S1', severity: 'Low', title: 'Add Redis caching layer for TTL', file: 'src/cache.ts', line: 1, fix: 'constant TTL already meets throughput target', evidence: { kind: 'file_line', ref: 'src/cache.ts:1:1', quote: 'export const CACHE_TTL_MS = 60_000;' } }], promptDraftSha(psP)));
+      expect(autoplan(['submit', '--out', op, '--phase', 'eng', '--seat', 'native', '--result', rnP, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(op).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dp, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', op, '--phase', 'eng', '--seat', 'outside', '--result', roP, '--model', 'openai/gpt-5.4', '--attempt', readRun(op).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dp, env: isoEnv() }).status).toBe(0);
+      expect(autoplan(['submit', '--out', op, '--phase', 'eng', '--seat', 'seat-2', '--result', rsP, '--model', 'google/gemini-4-neon', '--attempt', readRun(op).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dp, env: isoEnv() }).status).toBe(0);
+      const gp = JSON.parse(fs.readFileSync(path.join(op, 'gate.json'), 'utf8'));
+      return { dp, op, prop: gp.items.find((i: any) => i.item_class === 'proposal') };
+    };
+    const pdKeep = mkPropDef('rt-pvd-keep');
+    expect(pdKeep.prop).toBeDefined();
+    expect(pdKeep.prop.id).toMatch(/^uc/);
+    expect(pdKeep.prop.kind).toBe('approval');
+    expect(pdKeep.prop.recommended).toBe('b');
+    // 5a. partial_pending
+    expect(autoplan(['answer', '--out', pdKeep.op, '--gate-rev', '1', '--by', 'human', '--reply', 'p1a'], { cwd: pdKeep.dp, env: isoEnv() }).status).toBe(0);
+    expect(readRun(pdKeep.op).status).toBe('gate_pending');
+    expect(readJsonl(path.join(pdKeep.op, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === pdKeep.prop.id)?.status).toBe('pending');
+    // 5b. agent_words_refused
+    const pdBefore = fs.readFileSync(path.join(pdKeep.op, 'decisions.jsonl'), 'utf8');
+    const pdRef = autoplan(['answer', '--out', pdKeep.op, '--gate-rev', '1', '--by', 'agent:sub', '--words-by', 'agent:sub', '--owner-reply', 'keep', '--reply', `${pdKeep.prop.id}b p1a`], { cwd: pdKeep.dp, env: isoEnv() });
+    expect(pdRef.status).toBe(3);
+    expect(pdRef.stderr).toContain('OWNER_REPLY_REQUIRED');
+    expect(fs.readFileSync(path.join(pdKeep.op, 'decisions.jsonl'), 'utf8')).toBe(pdBefore);
+    expect(readRun(pdKeep.op).status).toBe('gate_pending');
+    // 5c. keep_plan (rec follows verified-defense recommended='b')
+    expect(autoplan(['answer', '--out', pdKeep.op, '--gate-rev', '1', '--by', 'human', '--reply', 'rec'], { cwd: pdKeep.dp, env: isoEnv() }).status).toBe(0);
+    expect(readRun(pdKeep.op).status).toBe('complete');
+    expect(readRun(pdKeep.op).amendments ?? []).toEqual([]);
+    expect(readJsonl(path.join(pdKeep.op, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === pdKeep.prop.id)).toMatchObject({ chosen: 'b', status: 'approved' });
+    // 5d. accept_change (overrides verified defense recommended='b' with 'a p1b')
+    const pdAcc = mkPropDef('rt-pvd-acc');
+    expect(autoplan(['answer', '--out', pdAcc.op, '--gate-rev', '1', '--by', 'human', '--reply', `${pdAcc.prop.id}a p1b`], { cwd: pdAcc.dp, env: isoEnv() }).status).toBe(0);
+    expect(readRun(pdAcc.op).status).toBe('amend_pending');
+    expect(readRun(pdAcc.op).amendments?.some((a: any) => a.item === pdAcc.prop.id && a.chosen === 'a' && a.status === 'pending')).toBe(true);
+    expect(readJsonl(path.join(pdAcc.op, 'decisions.jsonl')).find((d: any) => d.label?.toLowerCase() === pdAcc.prop.id)).toMatchObject({ chosen: 'a', status: 'overridden' });
+
+    // 6. outside+seat-2 emitClusterChallenges settles via answer and revise --incorporates resolves seat-2 severity
+    const dS2Rev = mk('rt-s2-inc');
+    const pS2Rev = path.join(dS2Rev, 'plan.md');
+    fs.writeFileSync(pS2Rev, '# Auth flow\n\n## Implementation plan\nUpdate auth flow in src/auth.ts.\n\n## Review record\n');
+    const oS2Rev = path.join(dS2Rev, 'run');
+    expect(autoplan(['next', '--out', oS2Rev, '--plan', pS2Rev, '--no-ui', '--kind', 'feature', '--crossfire', '3', '--max-rounds', '2'], { cwd: dS2Rev, env: isoEnv() }).status).toBe(0);
+    const pnSR = path.join(oS2Rev, 'eng-native-prompt.md'), poSR = path.join(oS2Rev, 'eng-outside-prompt.md'), psSR = path.join(oS2Rev, 'eng-seat-2-prompt.md');
+    const rnSR = resultOf(oS2Rev, 'eng', 'native'), roSR = resultOf(oS2Rev, 'eng', 'outside'), rsSR = resultOf(oS2Rev, 'eng', 'seat-2');
+    fs.writeFileSync(rnSR, makeReviewMd(promptInputSha(pnSR), [], promptDraftSha(pnSR)));
+    fs.writeFileSync(roSR, makeReviewMd(promptInputSha(poSR), [{ id: 'O1', severity: 'High', title: 'Rotate signing key before expiry', file: 'src/auth.ts', line: 5, fix: 'rotate key early', user_challenge: true, changes: 'direction' }], promptDraftSha(poSR)));
+    fs.writeFileSync(rsSR, makeReviewMd(promptInputSha(psSR), [{ id: 'S1', severity: 'High', title: 'Rotate signing key before expiry', file: 'src/auth.ts', line: 5, fix: 'rotate key early', user_challenge: true, changes: 'direction' }], promptDraftSha(psSR)));
+    expect(autoplan(['submit', '--out', oS2Rev, '--phase', 'eng', '--seat', 'native', '--result', rnSR, '--model', 'anthropic/claude-opus-5-5', '--attempt', readRun(oS2Rev).phases.eng.native.attempt, '--runner', 'host-subagent'], { cwd: dS2Rev, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oS2Rev, '--phase', 'eng', '--seat', 'outside', '--result', roSR, '--model', 'openai/gpt-5.4', '--attempt', readRun(oS2Rev).phases.eng.outside.attempt, '--runner', 'host-subagent'], { cwd: dS2Rev, env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['submit', '--out', oS2Rev, '--phase', 'eng', '--seat', 'seat-2', '--result', rsSR, '--model', 'google/gemini-4-neon', '--attempt', readRun(oS2Rev).phases.eng.seats['seat-2'].attempt, '--runner', 'host-subagent'], { cwd: dS2Rev, env: isoEnv() }).status).toBe(0);
+    const chS2 = JSON.parse(fs.readFileSync(path.join(oS2Rev, 'gate.json'), 'utf8')).items.find((i: any) => i.item_class === 'challenge2');
+    expect(autoplan(['answer', '--out', oS2Rev, '--gate-rev', '1', '--by', 'human', '--reply', `${chS2.id}b p1b`], { cwd: dS2Rev, env: isoEnv() }).status).toBe(0);
+    expect(readRun(oS2Rev).status).toBe('amend_pending');
+    const amendId = readRun(oS2Rev).amendments[0].decision;
+    fs.writeFileSync(pS2Rev, '# Auth flow\n\n## Implementation plan\nUpdate auth flow in src/auth.ts with early signing key rotation.\n\n## Review record\n');
+    const revS2 = autoplan(['revise', '--out', oS2Rev, '--plan', pS2Rev, '--incorporates', amendId], { cwd: dS2Rev, env: isoEnv() });
+    expect(revS2.status, revS2.stderr).toBe(0);
+    expect(revS2.stdout).toContain('reopened=eng');
   }, 30_000);
 });
