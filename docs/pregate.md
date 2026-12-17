@@ -2121,22 +2121,37 @@ the one that already reads `guards`.
 ### A guard that already passed at this tree does not run again
 
 A guard is skipped as passed when its exact command already passed at this tree
-(GST-1186). Two sources count, checked in this order:
+(GST-1186). Three sources count, checked in this order unless `--no-ci-carry`
+disables guard reuse:
 
-1. **CI.** When the base branch's `ship_lanes_from` maps the guard's exact
+1. **Local same-tree pregate record.** After checking `--allow-repo-commands`
+   and verifying the runtime, `gstack-pregate` checks repo-local
+   `.gstack/tmp/pregate.json` and `.gstack/tmp/pregate-guards.json` for a
+   recent (within 24 hours, non-future) locally executed passing `guards` check
+   whose working tree, HEAD, base, policy, policy digest, absent user policy
+   path, guards list, touched files, checkout path, and resolved runtime
+   identity all match. Before reusing the pass, it re-checks the live working
+   tree and inspects `.git/gstack/guard-vetoes.jsonl`, the evidence ledger,
+   shadow `.git/gstack/pregate-*.json` records, the by-tree mirror, and any
+   non-default `--out` file fail-closed so any newer non-pass result or
+   unreadable record forces a fresh run. On a hit it prints
+   `GUARD_TREE_REUSE: reused …` and `GUARD: <id> reused tree=<12>`, skipping
+   the remaining sources for that run.
+2. **CI.** When the base branch's `ship_lanes_from` maps the guard's exact
    command, the guard is carried from the verified CI run at HEAD's clean tree,
    through the same `gstack-evidence record-ci` and `findCarry` path a /gstack-ship
    lane uses ([ci-carry](#ci-carry)). It prints `GUARD: <id> carried
    runs=<id>/<attempt>`, or `GUARD: <id> not owed: CI skipped at this tree …`
    when every job it maps was skipped by an unchanged gate
    ([skippable](#skippable)). When no run carries, it prints `CI_CARRY: none
-   guard=<id> (<reason>)` and goes on to the ledger.
-2. **The evidence ledger.** When the newest local ledger row for the exact
-   command at this working tree, under any label, is a counted pass (`tests_ran`
-   above zero under the runtime the guard would launch with, within 24 hours),
-   the guard prints `GUARD: <id> reused label=<L> source=local ts=<ts>`. CI rows
-   never count here: a CI pass counts only through `record-ci`'s live check
-   against the base, so an old CI row does not outlive a refusal.
+   guard=<id> (<reason>)` and goes on to the evidence ledger.
+3. **The evidence ledger.** When the newest local evidence ledger row for the
+   exact command at this working tree, under any label, is a counted pass
+   (`tests_ran` above zero under the runtime the guard would launch with, within
+   24 hours), and no working-tree veto blocks it, the guard prints
+   `GUARD: <id> reused label=<L> source=local ts=<ts>`. CI rows never count
+   here: a CI pass counts only through `record-ci`'s live check against the
+   base, so an old CI row does not outlive a refusal.
    `gstack-evidence passed -- <command>` is the same lookup by hand. A newer
    failure of the command at that tree vetoes an older pass.
 
