@@ -192,6 +192,23 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     fs.appendFileSync(path.join(f.run, 'p2', 'judged.jsonl'), ' ');
     expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
+    // Prior merged.jsonl holding raw category:"gate" (even with clean {id,severity} judged.jsonl) fails closed
+    restoreBaseline();
+    const p1MergedPath = path.join(f.run, 'p1', 'merged.jsonl');
+    const mRows = readJsonlLines(p1MergedPath);
+    mRows[0].raw = JSON.stringify({ severity: 'CRITICAL', category: 'gate', path: 'worker.ts', line: 1, summary: 'gate rule broken' });
+    writeJsonl(p1MergedPath, mRows);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
+
+    // Latest pass-bearing ledger event missing pass field fails closed
+    restoreBaseline();
+    const p2LedgerPath = path.join(f.run, 'p2', 'review-ledger.jsonl');
+    const l2Rows = readJsonlLines(p2LedgerPath);
+    const renderedIdx = l2Rows.findIndex((e: any) => e.event === 'rendered');
+    delete l2Rows[renderedIdx].pass;
+    writeJsonl(p2LedgerPath, l2Rows);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
+
     restoreBaseline();
     const rows = readJsonlLines(f.log);
     rows.push({

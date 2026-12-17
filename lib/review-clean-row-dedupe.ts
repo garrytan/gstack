@@ -9,7 +9,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { deriveReviewStatus, readJsonl } from './headless-artifacts';
 import { isLabOriginatedRecord } from './lab-provenance';
-import { rank } from './review-ledger';
+import { forbiddenPath } from './review-fetch';
+import { rank, type LedgerBlocker } from './review-ledger';
+import { spawnSync } from './spawn-sync';
 
 export type Row = Record<string, any>;
 
@@ -125,8 +127,15 @@ export function isOpenFindingEntry(f: Row): boolean {
   if (act === 'open' || fst === 'open' || disp === 'open') return true;
   if (f.blocking === true && !CLOSED_BLOCKING_ACTIONS.has(act)) return true;
   const sevRank = rank(f.severity);
+  const rawSevRank = rank(f.raw_severity);
   const statedNo = typeof f.stated?.blocks === 'string' && f.stated.blocks.trim().toLowerCase() === 'no';
-  if (f.blocking !== false && f.advisory !== true && !statedNo && sevRank !== null && sevRank >= 4 && !CLOSED_BLOCKING_ACTIONS.has(act)) {
+  if (
+    f.blocking !== false &&
+    f.advisory !== true &&
+    !statedNo &&
+    (sevRank === null || sevRank >= 4 || (rawSevRank !== null && rawSevRank >= 4)) &&
+    !CLOSED_BLOCKING_ACTIONS.has(act)
+  ) {
     return true;
   }
   return false;
@@ -160,6 +169,39 @@ export function fileHasReopenedOrGate(file: string): boolean {
   try { read = readJsonl(file); } catch { return true; }
   if (read.errors.length) return true;
   return read.rows.some(j => isReopenedFinding(j) || isGateFinding(j));
+}
+
+const RAW_GATE_OR_REOPENED_RE = /(?:^|[\s,\[("'])(?:gate-integrity|prereg-with-results|category\s*[:=]\s*["']?gate\b|kind\s*[:=]\s*["']?gate\b|reopened\s*[:=]\s*true\b|is_regression\s*[:=]\s*true\b)/i;
+
+/**
+ * Inspect merged.jsonl raw entries (which carry category, gate, gate_id, kind,
+ * reopened, and is_regression fields omitted from the compact judged.jsonl schema).
+ * Fails closed on unreadable or malformed JSONL.
+ */
+export function mergedFileHasReopenedOrGate(file: string, quarantined: ReadonlySet<string> = new Set()): boolean {
+  let read: ReturnType<typeof readJsonl>;
+  try { read = readJsonl(file); } catch { return true; }
+  if (read.errors.length) return true;
+  for (const row of read.rows) {
+    if (!row || typeof row !== 'object') return true;
+    const id = typeof row.id === 'string' ? row.id : '';
+    if (id && quarantined.has(id)) continue;
+    if (isReopenedFinding(row) || isGateFinding(row)) return true;
+    if (typeof row.raw === 'string') {
+      const trimmed = row.raw.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as Row;
+          if (parsed && typeof parsed === 'object' && (isReopenedFinding(parsed) || isGateFinding(parsed))) return true;
+        } catch {
+          if (RAW_GATE_OR_REOPENED_RE.test(trimmed)) return true;
+        }
+      } else if (RAW_GATE_OR_REOPENED_RE.test(trimmed)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function isVerifiedDerivedZeroBlockerRow(row: Row, runDirReal?: string): boolean {
@@ -223,6 +265,7 @@ export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {
 }
 
 function findingIdentityKeys(f: Row): string[] {
+  if (!f || typeof f !== 'object') return [];
   const keys: string[] = [];
   if (typeof f.ledger_id === 'string' && f.ledger_id.trim()) keys.push(`lid:${f.ledger_id.trim()}`);
   if (typeof f.fingerprint === 'string' && f.fingerprint.trim()) keys.push(`fp:${f.fingerprint.trim()}`);
@@ -249,10 +292,20 @@ function normStr(v: unknown): string {
   return typeof v === 'string' ? v.trim().toLowerCase() : '';
 }
 
-function findingsCompatible(a: Row, b: Row): boolean {
-  if (normStr(a.action) !== normStr(b.action)) return false;
-  if ((typeof a.blocking === 'boolean' ? a.blocking : null) !== (typeof b.blocking === 'boolean' ? b.blocking : null)) return false;
+function findingsCompatible(a: Row, b: Row, allowHydratedInfoNote = false): boolean {
+  const actA = normStr(a.action);
+  const actB = normStr(b.action);
+  const blkA = typeof a.blocking === 'boolean' ? a.blocking : null;
+  const blkB = typeof b.blocking === 'boolean' ? b.blocking : null;
   if (normStr(a.severity) !== normStr(b.severity)) return false;
+  const sevRank = rank(a.severity);
+  const hydratedNoteMatch = allowHydratedInfoNote && sevRank !== null && sevRank < 4
+    && ((actA === '' && actB === 'noted') || (actB === '' && actA === 'noted'))
+    && (blkA === false || blkA === null) && (blkB === false || blkB === null);
+  if (!hydratedNoteMatch) {
+    if (actA !== actB) return false;
+    if (blkA !== blkB) return false;
+  }
   for (const idField of ['ledger_id', 'fingerprint', 'id'] as const) {
     const va = typeof a[idField] === 'string' ? a[idField].trim() : '';
     const vb = typeof b[idField] === 'string' ? b[idField].trim() : '';
@@ -261,12 +314,64 @@ function findingsCompatible(a: Row, b: Row): boolean {
   return true;
 }
 
+function stripPathspecPrefix(spec: string): string {
+  return spec
+    .trim()
+    .replace(/^:\([^)]*\)/, '')
+    .replace(/^:!/, '')
+    .replace(/^\^/, '')
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '');
+}
+
+/**
+ * Evaluate whether a changed repo-relative file path was excluded from Pass 2's
+ * diff via fetch_policy.forbid_paths or active review_exclude glob pathspecs
+ * (honoring literal keep/excerpt entries for non-forbidden paths).
+ */
+export function isPathExcludedByManifest(file: string, manifest: Row | undefined): boolean {
+  const clean = file.trim().replace(/^\.\//, '');
+  if (!clean || !manifest) return false;
+  const forbidRaw = Array.isArray(manifest.fetch_policy?.forbid_paths)
+    ? (manifest.fetch_policy.forbid_paths as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : [];
+  if (forbidRaw.length) {
+    const forbidGlobs = forbidRaw.map(g => new Bun.Glob(stripPathspecPrefix(g)));
+    if (forbiddenPath(forbidGlobs, clean)) return true;
+  }
+  const ex = manifest.review_exclude as Row | undefined;
+  if (!ex || typeof ex !== 'object') return false;
+  const state = typeof ex.state === 'string' ? ex.state.trim().toLowerCase() : '';
+  if (state === 'none' || state === 'off' || state === 'inactive') return false;
+
+  const kept = new Set<string>();
+  for (const list of [ex.keep, ex.excerpt]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) kept.add(stripPathspecPrefix(item));
+    }
+  }
+  if (kept.has(clean)) return false;
+
+  const rawSpecs: string[] = [];
+  for (const list of [ex.applied, ex.specs, ex.patterns]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) rawSpecs.push(item);
+    }
+  }
+  if (!rawSpecs.length) return false;
+  const exGlobs = rawSpecs.map(stripPathspecPrefix).filter(Boolean).map(p => new Bun.Glob(p));
+  return exGlobs.length > 0 && forbiddenPath(exGlobs, clean);
+}
+
 function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: string): Row | null {
   const sig = scopeSignature(group[0]!);
   let derivedSig: string | null = null;
   let hydratedFrom: string | null = null;
   const canonicalFindings: Row[] = [];
   const keyToSlot = new Map<string, number>();
+  const hydratedFindings: Row[] = [];
   let explicitInlineRowCount = 0;
 
   for (const row of group) {
@@ -281,10 +386,18 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
       const hf = path.resolve(row.findings_from);
       if (hydratedFrom !== null && hydratedFrom !== hf) return null;
       hydratedFrom = hf;
+      if (Array.isArray(row.findings)) {
+        for (const f of row.findings) {
+          if (!f || typeof f !== 'object') return null;
+          hydratedFindings.push(f);
+        }
+      }
+      continue;
     }
-    if (!Array.isArray(row.findings) || isHydratedDerived) continue;
+    if (!Array.isArray(row.findings)) continue;
     explicitInlineRowCount += 1;
     for (const f of row.findings) {
+      if (!f || typeof f !== 'object') return null;
       const keys = findingIdentityKeys(f);
       const matchedSlots = new Set<number>();
       for (const k of keys) {
@@ -294,7 +407,7 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
       if (matchedSlots.size > 1) return null;
       if (matchedSlots.size === 1) {
         const slot = [...matchedSlots][0]!;
-        if (!findingsCompatible(canonicalFindings[slot]!, f)) return null;
+        if (!findingsCompatible(canonicalFindings[slot]!, f, false)) return null;
         canonicalFindings[slot] = { ...canonicalFindings[slot]!, ...f };
         for (const k of keys) keyToSlot.set(k, slot);
       } else {
@@ -305,18 +418,35 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
     }
   }
 
-  // Prefer the latest explicit-inline row if any exists; otherwise preserve the latest row intact (including hydrated findings_from).
+  for (const hf of hydratedFindings) {
+    const keys = findingIdentityKeys(hf);
+    const matchedSlots = new Set<number>();
+    for (const k of keys) {
+      const s = keyToSlot.get(k);
+      if (s !== undefined) matchedSlots.add(s);
+    }
+    if (matchedSlots.size > 1) return null;
+    if (matchedSlots.size === 1) {
+      const slot = [...matchedSlots][0]!;
+      if (!findingsCompatible(canonicalFindings[slot]!, hf, true)) return null;
+    }
+  }
+
   if (explicitInlineRowCount > 0) {
-    const inlineBase = [...group].reverse().find(r => !(typeof r.findings_from === 'string' && r.findings_from.length > 0)) ?? group[group.length - 1]!;
-    return { ...inlineBase, findings: canonicalFindings };
+    const hasBlockingInline = canonicalFindings.some(f => f.blocking === true || (rank(f.severity) ?? 4) >= 4);
+    const chosenBase = hasBlockingInline
+      ? ([...group].reverse().find(r => r.status_source !== 'derived' && !(typeof r.findings_from === 'string' && r.findings_from.length > 0)) ?? group[group.length - 1]!)
+      : ([...group].reverse().find(r => !(typeof r.findings_from === 'string' && r.findings_from.length > 0)) ?? group[group.length - 1]!);
+    const merged = { ...chosenBase, findings: canonicalFindings };
+    return isVerifiedCleanPassRow(merged, runDirReal) ? merged : null;
   }
   return group[group.length - 1]!;
 }
 
 /**
  * Collapse duplicate verified-clean skill="review" rows IN-PLACE within `rows`,
- * preserving the exact relative chronological position of every non-review row
- * and every non-collapsed review row.
+ * preserving exact chronological order and refusing to teleport earlier inline
+ * findings across intervening rows.
  */
 export function collapseVerifiedCleanPassRowsInPlace(
   rows: readonly Row[],
@@ -338,11 +468,19 @@ export function collapseVerifiedCleanPassRowsInPlace(
   const skip = new Set<number>();
   for (const indices of groups.values()) {
     if (indices.length < 2) continue;
+    const firstIdx = indices[0]!;
+    const lastIdx = indices[indices.length - 1]!;
+    const idxSet = new Set(indices);
+    let hasInterveningRow = false;
+    for (let j = firstIdx + 1; j < lastIdx; j++) {
+      if (!idxSet.has(j)) { hasInterveningRow = true; break; }
+    }
+    const earlierHasFindings = indices.slice(0, -1).some(i => Array.isArray(rows[i]?.findings) && rows[i]!.findings.length > 0);
+    if (hasInterveningRow && earlierHasFindings) continue;
     const merged = mergeConsistentVerifiedCleanGroup(indices.map(i => rows[i]!), opts?.runDirReal);
     if (!merged) continue;
-    const keepIdx = indices[indices.length - 1]!;
-    collapsedAt.set(keepIdx, merged);
-    for (const i of indices) if (i !== keepIdx) skip.add(i);
+    collapsedAt.set(lastIdx, merged);
+    for (const i of indices) if (i !== lastIdx) skip.add(i);
   }
   const out: Row[] = [];
   rows.forEach((r, idx) => {
@@ -356,16 +494,41 @@ function exactRowSignature(r: Row, keyByChannel: boolean): string {
   const ch = keyByChannel ? (isLabOriginatedRecord(r) ? 'lab' : 'stable') : '';
   const head = r.commit_full ?? r.commit;
   const findingsSig = Array.isArray(r.findings)
-    ? r.findings.map((f: Row) => [findingIdentityKeys(f)[0] ?? '', normStr(f?.action), f?.blocking ?? null, normStr(f?.severity)]).sort()
+    ? r.findings.map((f: Row) => (
+      !f || typeof f !== 'object'
+        ? '!non-object'
+        : JSON.stringify([
+          findingIdentityKeys(f),
+          normStr(f.action),
+          normStr(f.status),
+          normStr(f.disposition),
+          typeof f.blocking === 'boolean' ? f.blocking : null,
+          normStr(f.severity),
+          normStr(f.raw_severity),
+          isGateFinding(f),
+          isEnforcedGateFinding(f),
+          isReopenedFinding(f),
+        ])
+    )).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     : r.findings ?? null;
   return JSON.stringify([
     ch,
     r.pass ?? null,
     head,
     r.review_binding?.started_at ?? r.timestamp ?? '',
+    r.completed ?? null,
+    r.converged ?? null,
+    parseTreeSha(r.tree),
+    parseTreeSha(r.wtree),
+    r.review_binding?.state ?? null,
+    parseTreeSha(r.review_binding?.start_wtree),
+    parseTreeSha(r.review_binding?.end_wtree),
     r.status ?? null,
     r.status_source ?? null,
-    r.findings_sha256 ?? null,
+    typeof r.findings_file === 'string' ? r.findings_file : null,
+    typeof r.findings_sha256 === 'string' ? r.findings_sha256.toLowerCase() : null,
+    Boolean(r.findings_unread),
+    ZERO_COUNT_KEYS.map(k => r[k] ?? null),
     scopeSignature(r),
     findingsSig,
   ]);
@@ -392,3 +555,127 @@ export function dedupeVerifiedCleanPassRows(
   });
   return collapseVerifiedCleanPassRowsInPlace([...byExact.values()], { runDirReal: opts?.runDirReal, keyByChannel });
 }
+
+const DOC_OR_META_PATH = /^(?:changelog\.d\/|.*\.(?:md|txt|rst)$)/i;
+
+export function gitOut(root: string, args: string[]): string {
+  const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? (r.stdout ?? '').trim() : '';
+}
+
+export interface BranchCommitEntry {
+  sha: string;
+  tree: string;
+  isMerge: boolean;
+  changes: Array<{ file: string; oldBlob: string; newBlob: string }>;
+}
+
+export interface BranchHistory {
+  ancestors: Set<string>;
+  mergeBaseTree: string;
+  /** First-parent commits from oldest (child of mergeBase) to newest (expectedHead). */
+  commitsOldestFirst: BranchCommitEntry[];
+}
+
+export function loadBranchHistory(workdir: string, mergeBase: string, expectedHead: string): BranchHistory {
+  const ancestors = new Set<string>([mergeBase.toLowerCase()]);
+  const revOut = gitOut(workdir, ['rev-list', '--end-of-options', `^${mergeBase}`, expectedHead]);
+  for (const line of revOut.split(/\r?\n/)) {
+    const sha = line.trim().toLowerCase();
+    if (SHA.test(sha)) ancestors.add(sha);
+  }
+  const mergeBaseTree = gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${mergeBase}^{tree}`]).toLowerCase();
+  const raw = gitOut(workdir, [
+    '-c', 'core.quotePath=false',
+    'log', '--first-parent', '-m', '--no-renames', '--no-abbrev',
+    '--format=%x1e%H%x00%T%x00%P', '--raw',
+    '--end-of-options', `${mergeBase}..${expectedHead}`,
+  ]);
+  const newestFirst: BranchCommitEntry[] = [];
+  for (const rec of raw.split('\x1e')) {
+    const trimmed = rec.trim();
+    if (!trimmed) continue;
+    const lines = trimmed.split(/\r?\n/);
+    const [shaRaw, treeRaw, parentsRaw] = (lines[0] ?? '').split('\0');
+    const sha = (shaRaw ?? '').trim().toLowerCase();
+    const tree = (treeRaw ?? '').trim().toLowerCase();
+    if (!SHA.test(sha) || !SHA.test(tree)) continue;
+    const parents = (parentsRaw ?? '').trim().split(/\s+/).filter(Boolean);
+    const changes: Array<{ file: string; oldBlob: string; newBlob: string }> = [];
+    for (let i = 1; i < lines.length; i++) {
+      const l = lines[i]!;
+      if (!l.startsWith(':')) continue;
+      const tabIdx = l.indexOf('\t');
+      if (tabIdx < 0) continue;
+      const parts = l.slice(1, tabIdx).trim().split(/\s+/);
+      const file = l.slice(tabIdx + 1).trim();
+      if (parts.length >= 4 && file) {
+        changes.push({ file, oldBlob: parts[2]!.toLowerCase(), newBlob: parts[3]!.toLowerCase() });
+      }
+    }
+    newestFirst.push({ sha, tree, isMerge: parents.length > 1, changes });
+  }
+  return { ancestors, mergeBaseTree, commitsOldestFirst: newestFirst.reverse() };
+}
+
+/**
+ * Verify a real non-empty non-merge PR code change occurred between the prior pass and expectedHead.
+ * Tracks non-merge content deltas independently from merge commits (resetting on merges and skipping
+ * mode-only changes), and matches excluded/forbidden files via real Bun.Glob / forbiddenPath pathspecs.
+ */
+export function hasRealCodeChangeSincePriorPass(
+  history: BranchHistory,
+  expectedTree: string,
+  priorRow: Row,
+  priorTrees: ReadonlySet<string>,
+  priorBlockers: readonly LedgerBlocker[],
+  latestManifest: Row | undefined,
+): boolean {
+  const priorCommit = typeof priorRow.commit_full === 'string' && SHA.test(priorRow.commit_full) ? priorRow.commit_full.toLowerCase() : '';
+  if (!priorCommit || !history.ancestors.has(priorCommit)) return false;
+
+  const startTree = parseTreeSha(priorRow.review_binding?.start_wtree) || [...priorTrees][0] || '';
+  if (!startTree || startTree === expectedTree) return false;
+
+  let afterIdx = -1;
+  for (let i = history.commitsOldestFirst.length - 1; i >= 0; i--) {
+    if (history.commitsOldestFirst[i]!.tree === startTree) { afterIdx = i + 1; break; }
+  }
+  if (afterIdx < 0 && history.mergeBaseTree === startTree) afterIdx = 0;
+  if (afterIdx < 0 || afterIdx >= history.commitsOldestFirst.length) return false;
+
+  let nonMergeCount = 0;
+  const overallFirstOld = new Map<string, string>();
+  const overallLastNew = new Map<string, string>();
+  const nonMergeFirstOld = new Map<string, string>();
+  const nonMergeLastNew = new Map<string, string>();
+  for (let i = afterIdx; i < history.commitsOldestFirst.length; i++) {
+    const commit = history.commitsOldestFirst[i]!;
+    if (!commit.isMerge) nonMergeCount += 1;
+    for (const ch of commit.changes) {
+      if (!overallFirstOld.has(ch.file)) overallFirstOld.set(ch.file, ch.oldBlob);
+      overallLastNew.set(ch.file, ch.newBlob);
+      if (commit.isMerge) {
+        nonMergeFirstOld.delete(ch.file);
+        nonMergeLastNew.delete(ch.file);
+      } else if (ch.oldBlob !== ch.newBlob) {
+        if (!nonMergeFirstOld.has(ch.file)) nonMergeFirstOld.set(ch.file, ch.oldBlob);
+        nonMergeLastNew.set(ch.file, ch.newBlob);
+      }
+    }
+  }
+  if (nonMergeCount === 0 || nonMergeFirstOld.size === 0) return false;
+
+  const priorBlockerPaths = new Set(
+    priorBlockers.map(b => (typeof b.locus === 'string' ? b.locus.replace(/:\d+$/, '').replace(/^\.\//, '') : '')).filter(Boolean),
+  );
+
+  for (const [file, nmOld] of nonMergeFirstOld) {
+    if (nmOld === nonMergeLastNew.get(file)) continue;
+    if (overallFirstOld.get(file) === overallLastNew.get(file)) continue;
+    if (isPathExcludedByManifest(file, latestManifest)) continue;
+    if (!DOC_OR_META_PATH.test(file) || priorBlockerPaths.has(file)) return true;
+  }
+  return false;
+}
+

@@ -27,6 +27,8 @@ import {
   collapseVerifiedCleanPassRowsInPlace,
   dedupeVerifiedCleanPassRows,
   fileHasReopenedOrGate,
+  gitOut,
+  hasRealCodeChangeSincePriorPass,
   hasZeroBlockersInFindingsFile,
   isEnforcedGateFinding,
   isGateFinding,
@@ -36,16 +38,20 @@ import {
   isVerifiedCleanPassRow,
   isVerifiedDerivedZeroBlockerRow,
   isZeroCount,
+  loadBranchHistory,
+  mergedFileHasReopenedOrGate,
   parseTreeSha,
   resolveSafeFile,
   rowTimeMs,
   sha256Bytes,
   validScope,
+  type BranchHistory,
   type Row,
 } from './review-clean-row-dedupe';
 import {
   canonicalPath,
   outsideVoiceRecord,
+  quarantinedIds,
   readLedger,
   roleOf,
   verify,
@@ -68,12 +74,6 @@ export {
 
 const NON_REVIEW_LOOP_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'review-fix-check', 'review-late-defer', 'codex-review']);
 const PASS_BEARING_EVENTS = new Set(['rendered', 'fetch-sweep', 'quarantined', 'stage-resumed', 'blocked']);
-const DOC_OR_META_PATH = /^(?:changelog\.d\/|.*\.(?:md|txt|rst)$)/i;
-
-function gitOut(root: string, args: string[]): string {
-  const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
-  return r.status === 0 ? (r.stdout ?? '').trim() : '';
-}
 
 function resolveCommit(root: string, raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -157,7 +157,12 @@ function renderedExcludeDigest(events: readonly LedgerEvent[]): { ok: true; dige
   return unique.length === 1 ? { ok: true, digest: unique[0]! } : { ok: false };
 }
 
-function manifestExclusionKey(m: Manifest, ledgerDigest: string): string {
+interface PassExclusionInfo {
+  passKey: string;
+  readerExcludes: Map<string, string>;
+}
+
+function manifestExclusionInfo(m: Manifest, ledgerDigest: string): PassExclusionInfo {
   const ex = m.review_exclude as Record<string, unknown> | undefined;
   const exDigest = ex && typeof ex.digest === 'string' && ex.digest.trim()
     ? `digest:${ex.digest.trim()}`
@@ -169,10 +174,22 @@ function manifestExclusionKey(m: Manifest, ledgerDigest: string): string {
   const forbid = Array.isArray((m.fetch_policy as Row | undefined)?.forbid_paths)
     ? [...((m.fetch_policy as Row).forbid_paths as string[])].sort()
     : [];
-  const readerExcludes = activeManifestReaders(m)
-    .map(r => [r.role ?? roleOf(r.reader), typeof r.exclude === 'string' ? r.exclude.trim() : ''])
-    .sort((a, b) => a[0]!.localeCompare(b[0]!) || a[1]!.localeCompare(b[1]!));
-  return JSON.stringify({ exDigest, ledgerDigest, forbid, readerExcludes });
+  const readerExcludes = new Map<string, string>();
+  for (const r of activeManifestReaders(m)) {
+    const roleKey = (r.role ?? roleOf(r.reader)) === 'specialist' && r.name ? `specialist/${r.name}` : (r.role ?? roleOf(r.reader));
+    readerExcludes.set(roleKey, typeof r.exclude === 'string' ? r.exclude.trim() : '');
+  }
+  return { passKey: JSON.stringify({ exDigest, ledgerDigest, forbid }), readerExcludes };
+}
+
+function exclusionsCompatible(prior: PassExclusionInfo, latest: PassExclusionInfo): boolean {
+  if (prior.passKey !== latest.passKey) return false;
+  for (const [roleKey, priorEx] of prior.readerExcludes) {
+    const latestEx = latest.readerExcludes.get(roleKey)
+      ?? (roleKey.startsWith('specialist/') ? latest.readerExcludes.get('specialist-batched') : undefined);
+    if (latestEx !== undefined && latestEx !== priorEx) return false;
+  }
+  return true;
 }
 
 interface PassCoverage {
@@ -189,6 +206,7 @@ function collectPassCoverage(
   entries: readonly PassFileEntry[],
   manifests: ReadonlyMap<number, Manifest>,
   eventsByIdx: ReadonlyMap<number, readonly LedgerEvent[]>,
+  includeUnmanifestedLedgerReaders: boolean,
 ): PassCoverage {
   const roles = new Set<string>();
   const checklists = new Set<string>();
@@ -200,30 +218,53 @@ function collectPassCoverage(
 
   for (const entry of entries) {
     const m = manifests.get(entry.idx);
-    if (!m) continue;
-    for (const r of activeManifestReaders(m)) {
-      const role = r.role ?? roleOf(r.reader);
+    if (m) {
+      for (const r of activeManifestReaders(m)) {
+        const role = r.role ?? roleOf(r.reader);
+        if (role === 'specialist-batched') {
+          specialistBatched = true;
+          roles.add('specialist-batched');
+          for (const c of r.checklists ?? []) checklists.add(c);
+        } else if (role === 'specialist' && r.name) {
+          roles.add(`specialist/${r.name}`);
+          checklists.add(r.name);
+        } else {
+          roles.add(role);
+          for (const c of r.checklists ?? []) checklists.add(c);
+        }
+        for (const cls of r.classes ?? []) targetedClasses.add(cls);
+        if (role === 'outside-voice' && r.docs_only !== true) nonDocsOnlyOutsideVoice = true;
+        if (r.brief_profile !== 'light-reliability') fullProfileRoles.add(role === 'specialist' && r.name ? `specialist/${r.name}` : role);
+      }
+    }
+    const evs = eventsByIdx.get(entry.idx) ?? [];
+    const qReaders = new Set(evs.filter(e => e.event === 'quarantined' && typeof e.reader === 'string').map(e => e.reader!));
+    for (const e of evs) {
+      if ((e.event !== 'rendered' && e.event !== 'output') || typeof e.reader !== 'string') continue;
+      const baseReader = e.reader.split('#')[0]!;
+      if (qReaders.has(e.reader) || qReaders.has(baseReader)) continue;
+      const role = typeof e.role === 'string' && e.role ? e.role : roleOf(baseReader);
+      if (role === 'fix-check') continue;
+      if (role === 'audit') {
+        if (e.event === 'output') auditReaders.add(baseReader);
+        continue;
+      }
+      if (!includeUnmanifestedLedgerReaders) continue;
       if (role === 'specialist-batched') {
         specialistBatched = true;
         roles.add('specialist-batched');
-        for (const c of r.checklists ?? []) checklists.add(c);
-      } else if (role === 'specialist' && r.name) {
-        roles.add(`specialist/${r.name}`);
-        checklists.add(r.name);
+      } else if (role === 'specialist' && baseReader.includes('/')) {
+        const name = baseReader.slice(baseReader.indexOf('/') + 1);
+        roles.add(`specialist/${name}`);
+        checklists.add(name);
       } else {
         roles.add(role);
-        for (const c of r.checklists ?? []) checklists.add(c);
       }
-      for (const cls of r.classes ?? []) targetedClasses.add(cls);
-      if (role === 'outside-voice' && r.docs_only !== true) nonDocsOnlyOutsideVoice = true;
-      if (r.brief_profile !== 'light-reliability') fullProfileRoles.add(role === 'specialist' && r.name ? `specialist/${r.name}` : role);
-    }
-    // Include any audit readers that produced outputs in the ledger (outside-voice#3).
-    const evs = eventsByIdx.get(entry.idx) ?? [];
-    for (const e of evs) {
-      if (e.event === 'output' && typeof e.reader === 'string' && roleOf(e.reader) === 'audit') {
-        auditReaders.add(e.reader.split('#')[0]!);
-      }
+      const evRow = e as Row;
+      if (Array.isArray(evRow.checklists)) for (const c of evRow.checklists) if (typeof c === 'string') checklists.add(c);
+      if (Array.isArray(evRow.classes)) for (const cls of evRow.classes) if (typeof cls === 'string') targetedClasses.add(cls);
+      if (role === 'outside-voice' && evRow.brief_scope !== 'docs' && evRow.docs_only !== true) nonDocsOnlyOutsideVoice = true;
+      if (evRow.brief_profile !== 'light-reliability') fullProfileRoles.add(role === 'specialist' && baseReader.includes('/') ? `specialist/${baseReader.slice(baseReader.indexOf('/') + 1)}` : role);
     }
   }
   return { roles, checklists, targetedClasses, specialistBatched, nonDocsOnlyOutsideVoice, fullProfileRoles, auditReaders };
@@ -247,13 +288,16 @@ function latestCoversPriorCoverage(prior: PassCoverage, latest: PassCoverage): b
   for (const aud of prior.auditReaders) if (!latest.auditReaders.has(aud)) return false;
   if (prior.nonDocsOnlyOutsideVoice && !latest.nonDocsOnlyOutsideVoice) return false;
   for (const fullRole of prior.fullProfileRoles) {
-    if (fullRole.startsWith('specialist/') && latest.fullProfileRoles.has('specialist-batched')) continue;
+    if (fullRole.startsWith('specialist/')) {
+      const name = fullRole.slice('specialist/'.length);
+      if (latest.fullProfileRoles.has('specialist-batched') && latest.checklists.has(name)) continue;
+    }
     if (!latest.fullProfileRoles.has(fullRole)) return false;
   }
   return true;
 }
 
-function latestJudgeEventsByPath(events: readonly LedgerEvent[], folder: string): { ok: true; judgedFiles: string[] } | { ok: false } {
+function latestJudgeEventsByPath(events: readonly LedgerEvent[], folder: string): { ok: true; judgedFiles: string[]; mergedFiles: string[] } | { ok: false } {
   const lastByJudged = new Map<string, LedgerEvent>();
   let anyJudge = false;
   for (const e of events) {
@@ -265,6 +309,7 @@ function latestJudgeEventsByPath(events: readonly LedgerEvent[], folder: string)
   }
   if (!anyJudge || lastByJudged.size === 0) return { ok: false };
   const judgedFiles: string[] = [];
+  const mergedFiles: string[] = [];
   for (const e of lastByJudged.values()) {
     if (e.ok !== true || typeof e.judged !== 'string' || typeof e.judged_sha256 !== 'string') return { ok: false };
     const judgedReal = isRealInside(e.judged, folder, true);
@@ -275,8 +320,12 @@ function latestJudgeEventsByPath(events: readonly LedgerEvent[], folder: string)
       return { ok: false };
     }
     judgedFiles.push(judgedReal);
+    const mergedRaw = typeof e.merged === 'string' && e.merged.trim() ? e.merged : path.join(folder, 'merged.jsonl');
+    const mergedReal = isRealInside(mergedRaw, folder, true);
+    if (mergedReal) mergedFiles.push(mergedReal);
+    else if (typeof e.merged === 'string' && e.merged.trim()) return { ok: false };
   }
-  return { ok: true, judgedFiles };
+  return { ok: true, judgedFiles, mergedFiles };
 }
 
 function verifyLatestPassFile(
@@ -288,7 +337,7 @@ function verifyLatestPassFile(
   expectedHead: string,
   expectedTree: string,
   boundReaders: ReadonlySet<string>,
-): { ok: true; manifest: Manifest; events: LedgerEvent[]; exclusionKey: string } | { ok: false } {
+): { ok: true; manifest: Manifest; events: LedgerEvent[]; exclusionInfo: PassExclusionInfo } | { ok: false } {
   const ledgerReal = isRealInside(entry.file, dirReal, true);
   if (!ledgerReal) return { ok: false };
   const folder = path.dirname(ledgerReal);
@@ -350,7 +399,7 @@ function verifyLatestPassFile(
   const renderedActive = new Set<string>();
   const outputActive = new Set<string>();
   for (const e of events) {
-    if ((PASS_BEARING_EVENTS.has(e.event) || e.pass !== undefined) && e.pass !== undefined && e.pass !== m.pass) return { ok: false };
+    if ((PASS_BEARING_EVENTS.has(e.event) || e.pass !== undefined) && e.pass !== m.pass) return { ok: false };
     for (const pField of [e.file, e.merged]) {
       if (typeof pField === 'string' && !isRealInside(pField, folder, true)) return { ok: false };
     }
@@ -367,17 +416,21 @@ function verifyLatestPassFile(
 
   const judged = latestJudgeEventsByPath(events, folder);
   if (!judged.ok) return { ok: false };
+  const qIds = quarantinedIds(events);
   for (const jf of judged.judgedFiles) {
     if (!hasZeroBlockersInFindingsFile(jf)) return { ok: false };
   }
-  return { ok: true, manifest: m, events, exclusionKey: manifestExclusionKey(m, exRec.digest) };
+  for (const mf of judged.mergedFiles) {
+    if (mergedFileHasReopenedOrGate(mf, qIds)) return { ok: false };
+  }
+  return { ok: true, manifest: m, events, exclusionInfo: manifestExclusionInfo(m, exRec.digest) };
 }
 
 function coversWholePrRow(row: Row, workdir: string, mergeBase: string): boolean {
   if (row.fix_base !== undefined && row.fix_base !== null) return false;
   if (row.scope !== undefined && row.scope !== null && row.scope !== 'full') return false;
-  if (row.diff_base !== undefined && row.diff_base !== null) return resolveCommit(workdir, row.diff_base) === mergeBase;
-  if (row.range_base !== undefined && row.range_base !== null) return resolveCommit(workdir, row.range_base) === mergeBase;
+  if (row.diff_base !== undefined && row.diff_base !== null && resolveCommit(workdir, row.diff_base) !== mergeBase) return false;
+  if (row.range_base !== undefined && row.range_base !== null && resolveCommit(workdir, row.range_base) !== mergeBase) return false;
   return true;
 }
 
@@ -432,10 +485,12 @@ function priorSiblingHasGateOrReopened(rows: readonly Row[], passNum: number, pr
       || priorTrees.has(parseTreeSha(r.review_binding?.start_wtree))
       || (Array.isArray(r.findings) && r.findings.some((f: Row) => typeof f?.ledger_id === 'string' && (f.ledger_id.startsWith(passPrefix) || f.ledger_id.startsWith(voicesPrefix))));
     if (!matchesPass) continue;
+    if (r.findings_unread) return true;
     if (Array.isArray(r.findings) && r.findings.some((f: Row) => isReopenedFinding(f) || isGateFinding(f))) return true;
-    if (r.status_source === 'derived' && typeof r.findings_file === 'string') {
+    if (r.status_source === 'derived') {
+      if (typeof r.findings_file !== 'string' || typeof r.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(r.findings_sha256)) return true;
       const resolved = resolveSafeFile(r.findings_file, runDirReal);
-      if (!resolved || typeof r.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(r.findings_sha256)) return true;
+      if (!resolved) return true;
       try { if (sha256Bytes(resolved) !== r.findings_sha256.toLowerCase()) return true; } catch { return true; }
       if (fileHasReopenedOrGate(resolved)) return true;
     }
@@ -443,139 +498,17 @@ function priorSiblingHasGateOrReopened(rows: readonly Row[], passNum: number, pr
   return false;
 }
 
-interface BranchCommitEntry {
-  sha: string;
-  tree: string;
-  isMerge: boolean;
-  changes: Array<{ file: string; oldBlob: string; newBlob: string }>;
-}
 
-interface BranchHistory {
-  ancestors: Set<string>;
-  mergeBaseTree: string;
-  /** First-parent commits from oldest (child of mergeBase) to newest (expectedHead). */
-  commitsOldestFirst: BranchCommitEntry[];
-}
-
-function loadBranchHistory(workdir: string, mergeBase: string, expectedHead: string): BranchHistory {
-  const ancestors = new Set<string>([mergeBase.toLowerCase()]);
-  const revOut = gitOut(workdir, ['rev-list', '--end-of-options', `^${mergeBase}`, expectedHead]);
-  for (const line of revOut.split(/\r?\n/)) {
-    const sha = line.trim().toLowerCase();
-    if (SHA.test(sha)) ancestors.add(sha);
-  }
-  const mergeBaseTree = gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${mergeBase}^{tree}`]).toLowerCase();
-  const raw = gitOut(workdir, [
-    '-c', 'core.quotePath=false',
-    'log', '--first-parent', '-m', '--no-renames', '--no-abbrev',
-    '--format=%x1e%H%x00%T%x00%P', '--raw',
-    '--end-of-options', `${mergeBase}..${expectedHead}`,
-  ]);
-  const newestFirst: BranchCommitEntry[] = [];
-  for (const rec of raw.split('\x1e')) {
-    const trimmed = rec.trim();
-    if (!trimmed) continue;
-    const lines = trimmed.split(/\r?\n/);
-    const [shaRaw, treeRaw, parentsRaw] = (lines[0] ?? '').split('\0');
-    const sha = (shaRaw ?? '').trim().toLowerCase();
-    const tree = (treeRaw ?? '').trim().toLowerCase();
-    if (!SHA.test(sha) || !SHA.test(tree)) continue;
-    const parents = (parentsRaw ?? '').trim().split(/\s+/).filter(Boolean);
-    const changes: Array<{ file: string; oldBlob: string; newBlob: string }> = [];
-    for (let i = 1; i < lines.length; i++) {
-      const l = lines[i]!;
-      if (!l.startsWith(':')) continue;
-      const tabIdx = l.indexOf('\t');
-      if (tabIdx < 0) continue;
-      const parts = l.slice(1, tabIdx).trim().split(/\s+/);
-      const file = l.slice(tabIdx + 1).trim();
-      if (parts.length >= 4 && file) {
-        changes.push({ file, oldBlob: parts[2]!.toLowerCase(), newBlob: parts[3]!.toLowerCase() });
-      }
-    }
-    newestFirst.push({ sha, tree, isMerge: parents.length > 1, changes });
-  }
-  return { ancestors, mergeBaseTree, commitsOldestFirst: newestFirst.reverse() };
-}
-
-function excludedPathSetFromManifest(m: Manifest | undefined): Set<string> {
-  const out = new Set<string>();
-  const ex = m?.review_exclude as Row | undefined;
-  if (Array.isArray(ex?.applied)) for (const p of ex.applied) if (typeof p === 'string') out.add(p);
-  if (Array.isArray(ex?.patterns)) for (const p of ex.patterns) if (typeof p === 'string') out.add(p);
-  return out;
-}
-
-/**
- * Verify a real non-empty non-merge PR code change occurred between the prior pass and expectedHead.
- * Uses preloaded branch history (zero subprocess spawns per pass). Blocks pure base merges,
- * revert bounces back to identical blobs, and doc/excluded-only tweaks for code blockers.
- */
-function hasRealCodeChangeSincePriorPass(
-  history: BranchHistory,
-  expectedTree: string,
-  priorRow: Row,
-  priorTrees: ReadonlySet<string>,
-  priorBlockers: readonly LedgerBlocker[],
-  latestManifest: Manifest | undefined,
-): boolean {
-  const priorCommit = typeof priorRow.commit_full === 'string' && SHA.test(priorRow.commit_full) ? priorRow.commit_full.toLowerCase() : '';
-  if (!priorCommit || !history.ancestors.has(priorCommit)) return false;
-
-  const startTree = parseTreeSha(priorRow.review_binding?.start_wtree) || [...priorTrees][0] || '';
-  if (!startTree || startTree === expectedTree) return false;
-
-  let afterIdx = -1;
-  for (let i = history.commitsOldestFirst.length - 1; i >= 0; i--) {
-    if (history.commitsOldestFirst[i]!.tree === startTree) { afterIdx = i + 1; break; }
-  }
-  if (afterIdx < 0 && history.mergeBaseTree === startTree) afterIdx = 0;
-  if (afterIdx < 0 || afterIdx >= history.commitsOldestFirst.length) return false;
-
-  let nonMergeCount = 0;
-  const touchedByNonMerge = new Set<string>();
-  const firstOldBlob = new Map<string, string>();
-  const lastNewBlob = new Map<string, string>();
-  for (let i = afterIdx; i < history.commitsOldestFirst.length; i++) {
-    const commit = history.commitsOldestFirst[i]!;
-    if (!commit.isMerge) nonMergeCount += 1;
-    for (const ch of commit.changes) {
-      if (!firstOldBlob.has(ch.file)) firstOldBlob.set(ch.file, ch.oldBlob);
-      lastNewBlob.set(ch.file, ch.newBlob);
-      if (!commit.isMerge) touchedByNonMerge.add(ch.file);
-    }
-  }
-  if (nonMergeCount === 0 || touchedByNonMerge.size === 0) return false;
-
-  const excluded = excludedPathSetFromManifest(latestManifest);
-  const priorBlockerPaths = new Set(
-    priorBlockers.map(b => (typeof b.locus === 'string' ? b.locus.replace(/:\d+$/, '').replace(/^\.\//, '') : '')).filter(Boolean),
-  );
-
-  for (const file of touchedByNonMerge) {
-    if (firstOldBlob.get(file) === lastNewBlob.get(file)) continue;
-    if (excluded.has(file)) continue;
-    if (!DOC_OR_META_PATH.test(file) || priorBlockerPaths.has(file)) return true;
-  }
-  return false;
-}
 
 export function resolveEffectiveRunDir(run: string | undefined, files: readonly string[]): string | undefined {
-  if (run) {
-    const r = safeRealpath(run);
-    if (r) return r;
+  if (run !== undefined) {
+    return run.trim() ? (safeRealpath(run) ?? undefined) : undefined;
   }
-  const parents = files.map(f => safeRealpath(path.dirname(path.dirname(path.resolve(f))))).filter((p): p is string => Boolean(p));
-  if (!parents.length) return undefined;
-  let common = parents[0]!;
-  for (const p of parents.slice(1)) {
-    while (common && p !== common && !p.startsWith(common + path.sep)) {
-      const next = path.dirname(common);
-      if (next === common) return undefined;
-      common = next;
-    }
-  }
-  return common || undefined;
+  if (!files.length) return undefined;
+  const parents = files.map(f => safeRealpath(path.dirname(path.dirname(path.resolve(f)))));
+  if (parents.some(p => !p)) return undefined;
+  const unique = new Set(parents as string[]);
+  return unique.size === 1 ? [...unique][0]! : undefined;
 }
 
 interface VerifiedPriorPassContext {
@@ -585,7 +518,7 @@ interface VerifiedPriorPassContext {
   latestRow: Row;
   latestPassStarted: number;
   latestCoverage: PassCoverage;
-  latestExclusionKeys: ReadonlyMap<boolean, string>;
+  latestExclusions: ReadonlyMap<boolean, PassExclusionInfo>;
   primaryLatestManifest: Manifest | undefined;
   inRunRows: readonly Row[];
   dedupedPassRows: readonly Row[];
@@ -628,14 +561,21 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
     } catch {
       return false;
     }
+    if (typeof m.pass !== 'string' || (m.pass !== `p${passNum}` && m.pass !== pe.dirName)) return false;
+    if (typeof m.ledger !== 'string' || isRealInside(m.ledger, ctx.runDirReal, true) !== ledgerReal) return false;
+    if (typeof m.out !== 'string' || isRealInside(m.out, ctx.runDirReal, false) !== folder) return false;
+
     const exRec = renderedExcludeDigest(evs);
     if (!exRec.ok) return false;
-    const priorExKey = manifestExclusionKey(m, exRec.digest);
-    const latestExKey = ctx.latestExclusionKeys.get(pe.isVoices) ?? ctx.latestExclusionKeys.get(false);
-    if (latestExKey === undefined || priorExKey !== latestExKey) return false;
+    const priorEx = manifestExclusionInfo(m, exRec.digest);
+    const latestEx = ctx.latestExclusions.get(pe.isVoices) ?? ctx.latestExclusions.get(false);
+    if (!latestEx || !exclusionsCompatible(priorEx, latestEx)) return false;
 
     const judged = latestJudgeEventsByPath(evs, folder);
-    if (!judged.ok || judged.judgedFiles.some(jf => fileHasReopenedOrGate(jf))) return false;
+    const qIds = quarantinedIds(evs);
+    if (!judged.ok || judged.judgedFiles.some(jf => fileHasReopenedOrGate(jf)) || judged.mergedFiles.some(mf => mergedFileHasReopenedOrGate(mf, qIds))) {
+      return false;
+    }
 
     for (const e of evs) {
       if (e.event === 'rendered' || e.event === 'output') {
@@ -656,7 +596,7 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
     return false;
   }
 
-  const priorCoverage = collectPassCoverage(priorEntries, priorManifests, priorEvents);
+  const priorCoverage = collectPassCoverage(priorEntries, priorManifests, priorEvents, true);
   return latestCoversPriorCoverage(priorCoverage, ctx.latestCoverage);
 }
 
@@ -762,24 +702,24 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): { 
   const boundReaders = new Set(runStages.bound.map(s => s.reader));
   const latestManifests = new Map<number, Manifest>();
   const latestEvents = new Map<number, LedgerEvent[]>();
-  const latestExclusionKeys = new Map<boolean, string>();
+  const latestExclusions = new Map<boolean, PassExclusionInfo>();
   for (const entry of latestEntries) {
     const verified = verifyLatestPassFile(entry, runDirReal, workdir, baseName, mergeBase, expectedHead, expectedTree, boundReaders);
     if (!verified.ok) return { clearedFileIndices: new Set<number>(), runDirReal };
     latestManifests.set(entry.idx, verified.manifest);
     latestEvents.set(entry.idx, verified.events);
-    latestExclusionKeys.set(entry.isVoices, verified.exclusionKey);
+    latestExclusions.set(entry.isVoices, verified.exclusionInfo);
   }
-  const latestCoverage = collectPassCoverage(latestEntries, latestManifests, latestEvents);
+  const latestCoverage = collectPassCoverage(latestEntries, latestManifests, latestEvents, false);
   const latestStarts = latestEntries.map(e => ledgerPasses[e.idx]?.started ?? NaN).filter(Number.isFinite);
-  if (!latestStarts.length) return { clearedFileIndices: new Set<number>(), runDirReal };
+  if (latestStarts.length !== latestEntries.length) return { clearedFileIndices: new Set<number>(), runDirReal };
   const latestPassStarted = Math.min(...latestStarts);
 
   const history = loadBranchHistory(workdir, mergeBase, expectedHead);
   const clearedFileIndices = new Set<number>();
   const priorCtx: VerifiedPriorPassContext = {
     history, expectedTree, runDirReal, latestRow, latestPassStarted,
-    latestCoverage, latestExclusionKeys, primaryLatestManifest: latestManifests.get(primaryLatest.idx),
+    latestCoverage, latestExclusions, primaryLatestManifest: latestManifests.get(primaryLatest.idx),
     inRunRows, dedupedPassRows, ledgers, ledgerPasses,
   };
   for (const k of new Set(entries.filter(e => e.passNum < latestPassNum).map(e => e.passNum))) {

@@ -17,7 +17,7 @@
 import * as path from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
-import { collapseVerifiedCleanPassRowsInPlace, isGateFinding, isReopenedFinding } from './review-exact-head-clearing';
+import { collapseVerifiedCleanPassRowsInPlace, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-exact-head-clearing';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -384,7 +384,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  */
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
-  disposed: boolean; action?: string; gate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
+  disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
 
@@ -548,6 +548,19 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
+function classifyFindingOpenState(f: Record<string, any>, prior: SeenFinding | undefined) {
+  const tok = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+  const actTok = tok(f.action), statusTok = tok(f.status), dispTok = tok(f.disposition);
+  const reopenedNow = isReopenedFinding(f);
+  const disposedNow = DISPOSITIONS.includes(f.action);
+  const closedNow = disposedNow && actTok !== 'open';
+  const explicitOpenNow = !closedNow && (actTok === 'open' || statusTok === 'open' || dispTok === 'open');
+  const reopenedPreviouslyClosed = Boolean(prior?.disposed && prior.action !== 'open' && explicitOpenNow);
+  const reopenedOrOpen = (reopenedNow || explicitOpenNow) && !closedNow;
+  const unrecordedOpen = (reopenedNow && !closedNow) || (explicitOpenNow && !disposedNow) || reopenedPreviouslyClosed;
+  return { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen };
+}
+
 export interface SummarizeReviewLoopOptions {
   clearedFileIndices?: ReadonlySet<number>;
   runDirReal?: string;
@@ -616,19 +629,17 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
-      const reopenedNow = isReopenedFinding(f);
-      const disposedNow = DISPOSITIONS.includes(f.action);
-      const reopenedUnrecorded = reopenedNow && !disposedNow;
-      const reopenedOrOpen = (reopenedNow || f.action === 'open') && (!disposedNow || f.action === 'open');
+      const { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen } = classifyFindingOpenState(f, prior);
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
         classified: classified || !!prior?.classified,
         blocks: (classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f)) || reopenedNow,
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || reopenedNow,
-        disposed: reopenedUnrecorded ? false : (!!prior?.disposed || disposedNow),
-        action: typeof f.action === 'string' ? f.action : (reopenedUnrecorded ? 'open' : prior?.action),
+        disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
+        action: reopenedOrOpen ? 'open' : (typeof f.action === 'string' ? f.action : prior?.action),
         gate: !!prior?.gate || isGateFinding(f),
+        enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
         ...(prior?.reopened || reopenedNow ? { reopened: true } : {}),
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),
@@ -672,12 +683,12 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
-  for (const [k, s] of blockers) if (!s.disposed && (followedIds.has(k) || (verifiedClearedIds.has(k) && !s.gate && !s.reopened && s.action !== 'open'))) { s.disposed = true; fixed.add(k); }
+  for (const [k, s] of blockers) if (!s.disposed && !s.reopened && (followedIds.has(k) || (verifiedClearedIds.has(k) && !s.gate && s.action !== 'open'))) { s.disposed = true; fixed.add(k); }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
   const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };
   if (unrecorded) out.unrecorded = unrecorded;
-  const open = blockers.filter(([, s]) => !s.gate && s.action === 'open')
+  const open = blockers.filter(([, s]) => !s.enforcedGate && s.action === 'open')
     .map(([k, s]) => s.ledgerId && s.fingerprint && s.ledgerId !== s.fingerprint ? { id: s.ledgerId, fingerprint: s.fingerprint } : s.ledgerId ?? s.fingerprint ?? s.fallbackLabel ?? k);
   if (open.length) out.open = open;
   if (ledgers.length) out.ledgers_read = ledgers.length;
