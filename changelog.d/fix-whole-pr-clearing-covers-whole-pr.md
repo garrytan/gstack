@@ -1,0 +1,2 @@
+### Fixed
+- **Whole-PR review clearing when `range_base` is recorded:** `clearByReview` in `lib/review-trailer-clearing.ts` now recognizes verified-clean whole-PR review passes whose effective diff covers the review commit's merge-base (`diff_base` or `range_base` matching the review commit's merge-base, or `review_scope: "all"` without a mismatched `diff_base`), while failing closed on scoped, partial-range, non-hex, blank, unmerged, and pre-merge-base ancestor diffs across both `clearByReview` and `clearByTrailer`.
