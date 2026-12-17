@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { branchKey } from "./approval-record";
 import { findingId } from "./branch-review-starts";
+import { hasBlockingEscalation, isRank4Severity, isSafeNonBlockingNote, mapFindingSeverity, unwrapSeverityToken } from "./finding-state";
 import { deriveReviewStatus } from "./headless-artifacts";
 import { stampGateFindings } from "./review-evidence";
 import { isVerifiedOutsideDeferred } from "./review-outside-defer";
@@ -474,17 +475,17 @@ function matchDerivedFindings(
 const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
 
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
-  const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
-  const rawLow = rawTrim.toLowerCase();
-  const isExplicitP0 = rawLow === "p0" || (rawLow === "critical" && rawTrim !== "CRITICAL");
-  if (isExplicitP0) return { isBlocking: true, severity: "critical" };
+  const rawUnwrapped = unwrapSeverityToken(item.severity) ?? "";
+  const isLegacyUpperCritical = rawUnwrapped === "CRITICAL";
+  const isRawRank4 = isRank4Severity(item.severity);
+  if ((isRawRank4 && !isLegacyUpperCritical) || isRank4Severity(item.severity_tier)) {
+    return { isBlocking: true, severity: "critical" };
+  }
   const mapped = mapSeverity(item.severity, item.severity_tier);
   if (mapped === "critical") return { isBlocking: true, severity: "critical" };
-  const isRawCrit = rawLow === "critical";
-  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
-  const explicitBlocking = item.blocking === true || hasGate || isRawCrit;
-  const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory");
-  const severity: Severity | null = isRawCrit && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
+  const explicitBlocking = hasBlockingEscalation(item);
+  const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory" && !isSafeNonBlockingNote(item));
+  const severity: Severity | null = isLegacyUpperCritical && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
   return { isBlocking, severity };
 }
 
@@ -699,25 +700,7 @@ export function resolveAuthoritativeRowFindings(
 }
 
 export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
-  if (typeof tierOverride === "string" && tierOverride.trim()) {
-    const t = tierOverride.trim().replace(/^\[|\]$/g, "").toLowerCase();
-    if (t === "critical" || t === "p0") return "critical";
-    if (t === "high" || t === "p1") return "high";
-    if (t === "medium" || t === "p2") return "medium";
-    if (t === "low" || t === "p3") return "low";
-    if (t === "informational" || t === "advisory" || t === "info" || t === "nit") return "advisory";
-    return null;
-  }
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim().replace(/^\[|\]$/g, "");
-  if (trimmed === "CRITICAL") return "high";
-  const s = trimmed.toLowerCase();
-  if (s === "critical" || s === "p0") return "critical";
-  if (s === "high" || s === "p1") return "high";
-  if (s === "medium" || s === "p2") return "medium";
-  if (s === "low" || s === "p3") return "low";
-  if (s === "informational" || s === "advisory" || s === "info" || s === "nit") return "advisory";
-  return null;
+  return mapFindingSeverity(raw, tierOverride);
 }
 
 export function mapFindingEvidence(

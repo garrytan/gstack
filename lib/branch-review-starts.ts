@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
+import { hasNonRank4Escalation, isFindingRank4 } from './finding-state';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -29,7 +30,7 @@ const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review'
 const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
-const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
+
 
 export function findingId(f: Record<string, any>): string {
   for (const key of ['fingerprint', 'ledger_id', 'id'] as const) {
@@ -50,9 +51,9 @@ export function findingId(f: Record<string, any>): string {
 }
 
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (f.blocking === true) return true;
-  if (f.blocking === false || f.advisory === true) return false;
-  return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+  if (hasNonRank4Escalation(f)) return true;
+  if (isFindingRank4(f)) return String(f.stated?.blocks ?? '').trim().toLowerCase() !== 'no';
+  return false;
 }
 
 export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) => boolean) | undefined {

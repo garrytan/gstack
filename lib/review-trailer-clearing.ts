@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
+import { hasBlockingEscalation, hasGateTag, isFindingRank4, isKnownBelowFloorSeverity, isNonBlockingAllowedSeverity, isSafeNonBlockingNote } from './finding-state';
 import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -98,17 +99,9 @@ const guardedFilesUnchanged = (
 };
 const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.filter((f: unknown) => !!f && typeof f === 'object' && !Array.isArray(f)) : []);
 const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
-const isRank4 = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
-const isKnownBelowFloorSeverity = (s: unknown): boolean =>
-  typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
-const isNonBlockingAllowedSeverity = (s: unknown): boolean =>
-  s === undefined || isKnownBelowFloorSeverity(s)
-  || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
 const isZeroCount = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v === 0);
 const isNonNegFinite = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
-const isGateFinding = (f: Row): boolean =>
-  (f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false)
-  || (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false);
+const isGateFinding = (f: Row): boolean => hasGateTag(f);
 
 function cleanRepoPath(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
@@ -229,11 +222,7 @@ function buildVerifiedGates(exact: readonly GateDisposition[], ranged: readonly 
   return { verified, display };
 }
 
-const isNonBlockingInformationalNote = (f: Row): boolean =>
-  typeof f.severity === 'string' && f.severity.trim().toLowerCase() === 'informational'
-  && (f.action === 'skipped' || f.action === 'noted')
-  && f.blocking !== true && !isGateFinding(f)
-  && f.disposition === undefined && f.status === undefined;
+const isNonBlockingInformationalNote = (f: Row): boolean => isSafeNonBlockingNote(f);
 
 function isRuledByOwner(f: Row, ruledFps?: ReadonlySet<string>, derived = false): boolean {
   if (!ruledFps?.size || isGateFinding(f) || typeof f.fingerprint !== 'string' || !ruledFps.has(f.fingerprint)) return false;
@@ -279,8 +268,12 @@ function isOpenFindingItem(
     if (isVerifiedOutsideDeferred(f, getOutsideDiff())) return false;
   }
   if (derived && isOpenFinding(f) && !isNonBlockingInformationalNote(f)) return true;
-  const belowFloor = (f.blocking === false && isNonBlockingAllowedSeverity(f.severity))
-    || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity));
+  const tierOk = (allowNonBlocking: boolean) => f.severity_tier === undefined || f.severity_tier === null
+    ? true : (allowNonBlocking ? isNonBlockingAllowedSeverity(f.severity_tier) : isKnownBelowFloorSeverity(f.severity_tier));
+  const belowFloor = !hasBlockingEscalation(f) && (
+    (f.blocking === false && isNonBlockingAllowedSeverity(f.severity) && tierOk(true))
+    || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity) && tierOk(false))
+  );
   if (!act && !disp && !st) return true;
   if (!derived && !act && !belowFloor) return true;
   if (act && !CLOSED_ACTIONS.has(act) && !(BELOW_FLOOR_ACTIONS.has(act) && belowFloor)) return true;
@@ -372,7 +365,7 @@ function derivedFindingsOpenOrUnreadable(
   for (const key of DERIVED_COMPARE_KEYS) {
     if (r[key] !== undefined && r[key] !== null && r[key] !== derived[key]) return true;
   }
-  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4(f.severity)).length) return true;
+  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isFindingRank4(f)).length) return true;
   const verifiedGates = resolveGateDisps?.(stamped);
   if (hydratedInline !== undefined) {
     if (hydratedInline.length !== stamped.length
@@ -424,7 +417,7 @@ function rowHasOpenBlocker(
       && !isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps))
     : [];
   const approvedCount = approvedItems.length;
-  const approvedCritCount = approvedItems.filter(f => isRank4(f.severity)).length;
+  const approvedCritCount = approvedItems.filter(f => isFindingRank4(f)).length;
   if (typeof r.findings_open === 'number' && r.findings_open > approvedCount) return true;
   if (Number(r.unresolved ?? 0) > approvedCount || Number(r.critical_gaps ?? 0) > approvedCritCount) return true;
   const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
@@ -435,7 +428,7 @@ function rowHasOpenBlocker(
     if (typeof r.issues_found === 'number' && r.issues_found > fixed) return true;
   } else {
     if (typeof r.issues_found === 'number' && r.issues_found > ownFindings.length) return true;
-    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isRank4(f.severity)).length) return true;
+    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isFindingRank4(f)).length) return true;
   }
   if (st === 'issues_found' && ownFindings.length === 0) return true;
   return false;

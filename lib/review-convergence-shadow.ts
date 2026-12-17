@@ -42,6 +42,7 @@ import {
   type ShadowConvergenceTelemetry,
   type ShadowTimingTelemetry,
 } from "./review-convergence";
+import { shadowSeverityBucket } from "./finding-state";
 import { isOpenFinding } from "./headless-artifacts";
 import {
   buildShadowFindings,
@@ -479,13 +480,7 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
   }
   for (const f of allFindings) {
     if (!isOpenFinding(f)) continue;
-    const sev = typeof f.severity === "string" ? f.severity.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
-    if (sev === "critical" || sev === "p0") counts.critical += 1;
-    else if (sev === "high" || sev === "p1") counts.high += 1;
-    else if (sev === "medium" || sev === "p2") counts.medium += 1;
-    else if (sev === "low" || sev === "p3") counts.low += 1;
-    else if (sev === "informational" || sev === "advisory" || sev === "info" || sev === "nit") counts.cosmetic += 1;
-    else counts.unknown += 1;
+    counts[shadowSeverityBucket(f)] += 1;
   }
   const binding =
     lastRow.review_binding && typeof lastRow.review_binding === "object" && !Array.isArray(lastRow.review_binding)
