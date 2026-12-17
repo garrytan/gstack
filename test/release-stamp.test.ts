@@ -316,6 +316,7 @@ describe('gstack-release-stamp open', () => {
     expect(validateReleaseNoteBullet('- /autoplan under restrictive `umask 0077`: Accept owner-readable files. (#5476)')).toBeNull();
     expect(validateReleaseNoteBullet('- Fix rendering of \\` in docs. (#5491)')).toBeNull();
     expect(validateReleaseNoteBullet('- Preserve literal `` ` `` inside double-backtick code spans. (#5492)')).toBeNull();
+    expect(validateReleaseNoteBullet('- Support `**` globs in `src/**/*.ts`. (#5493)')).toBeNull();
     for (const bad of [
       '- ',
       '- (#42)',
@@ -330,6 +331,8 @@ describe('gstack-release-stamp open', () => {
       '- Unclosed ``double` backtick span',
       '- Escaped slash before unclosed \\\\`backtick',
       '- Stray **bold marker',
+      '- 10.',
+      '- 1.',
     ]) {
       expect(validateReleaseNoteBullet(bad), `expected rejection for ${JSON.stringify(bad)}`).not.toBeNull();
     }
@@ -342,6 +345,31 @@ describe('gstack-release-stamp open', () => {
       'b-aside.md': '### Fixed\n- **Aside private-CDP compatibility**: Stop calling private Aside CDP methods on newer releases. More context.\n',
       'c-multi.md': 'Fix three reliability issues across CLI and inline review:\n\n- **Shell compatibility:** Remove process substitutions from preludes.\n- **Checklist routing:** Route inline mode through Step 2.\n',
       'd-backticks.md': '- Fix rendering of \\` and preserve `` ` `` inside double-backtick spans. Extra detail.\n',
+      'e-rich.md': [
+        '- Support `**` globs in `src/**/*.ts`. Extra detail.',
+        'Measured before and after:',
+        '',
+        '| Metric | Value |',
+        '|---|---|',
+        '| Latency | 10ms |',
+        '',
+        '---',
+        '',
+        '1. **Artifact order.** Fixed sort.',
+        '10. Fixed timeout during retry.',
+        '',
+        '```foo``` now parses cleanly.',
+        '',
+        '~~~~md',
+        '```sh',
+        'echo broken:',
+        '```',
+        '~~~~',
+        '',
+        '###',
+        '- Fixed bare heading handling.',
+        '',
+      ].join('\n'),
     });
     const base = repo.git('rev-parse', 'origin/main');
     const lines = releaseNoteLines(repo.work, base, [
@@ -349,6 +377,7 @@ describe('gstack-release-stamp open', () => {
       'changelog.d/b-aside.md',
       'changelog.d/c-multi.md',
       'changelog.d/d-backticks.md',
+      'changelog.d/e-rich.md',
     ]);
     expect(validateReleaseNoteBullets(lines)).toEqual([]);
     expect(lines).toEqual([
@@ -357,6 +386,11 @@ describe('gstack-release-stamp open', () => {
       '- Shell compatibility: Remove process substitutions from preludes.',
       '- Checklist routing: Route inline mode through Step 2.',
       '- Fix rendering of \\` and preserve `` ` `` inside double-backtick spans.',
+      '- Support `**` globs in `src/**/*.ts`.',
+      '- Artifact order.',
+      '- Fixed timeout during retry.',
+      '- ```foo``` now parses cleanly.',
+      '- Fixed bare heading handling.',
     ]);
   }, 15_000);
 
@@ -365,8 +399,13 @@ describe('gstack-release-stamp open', () => {
       ['empty bullet', '- \n'],
       ['colon-only stub', '- **Scoped CI path filters:**\n'],
       ['punctuation-only bullet', '- :\n'],
+      ['cross-heading colon intro', 'Highlights:\n\n### Fixed\n- Fix crash.\n'],
+      ['internal-code-stripped colon stub', '- **Fix crash:** (TRACK-123)\n'],
     ] as const) {
       const badRepo = landed({ 'bad.md': body });
+      const dry = openRelease({ repoRoot: badRepo.work, base: 'main', dryRun: true, gh: () => { throw new Error('must fail before gh'); } });
+      expect(dry.ok, label + ' dryRun').toBe(false);
+      if (!dry.ok) expect(dry.code, label + ' dryRun').toBe('RELEASE_STAMP_INVALID');
       const res = openRelease({ repoRoot: badRepo.work, base: 'main', gh: () => { throw new Error('must fail before gh'); } });
       expect(res.ok, label).toBe(false);
       if (!res.ok) {
@@ -375,5 +414,5 @@ describe('gstack-release-stamp open', () => {
       }
       expect(badRepo.git('--git-dir', badRepo.origin, 'branch', '--list', 'release/*'), label).toBe('');
     }
-  }, 30_000);
+  }, 45_000);
 });

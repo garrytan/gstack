@@ -1903,6 +1903,70 @@ describe('release-cut: notes', () => {
       expect(literalTicks.body).toContain('- Preserve `` ` `` inside double-backtick code spans.');
     }
 
+    // Inline code spans with ** globs, tables/fences/ordered lists/horizontal rules/bare headings,
+    // and bold colon-ended intro paragraphs.
+    const rich = releaseNotes({
+      ...base,
+      version: '2.2.0.0',
+      entries: changelogEntries([
+        '## [2.2.0.0] - 2026-12-16', '',
+        '### Fixed', '',
+        '- Support `**` globs in `src/**/*.ts`. More detail.',
+        '',
+        'Measured before and after:',
+        '',
+        '| A | B |',
+        '|---|---|',
+        '| 1 | 2 |',
+        '',
+        '---',
+        '',
+        '1. **Artifact order.** Fixed sort.',
+        '10. Fixed timeout during retry.',
+        '',
+        '```foo``` now parses cleanly.',
+        '',
+        '~~~~md',
+        '```sh',
+        'echo broken:',
+        '```',
+        '~~~~',
+        '',
+        '###',
+        '- Fixed bare heading handling.',
+        '',
+        '**For contributors:**',
+        '- Added contributor check.',
+        '',
+        '## [2.1.0.0] - 2026-12-15', '', '- Old.',
+      ].join('\n')),
+    });
+    expect(rich.ok, JSON.stringify(rich)).toBe(true);
+    if (rich.ok) {
+      expect(rich.body).toContain('- Support `**` globs in `src/**/*.ts`.');
+      expect(rich.body).toContain('- Artifact order.');
+      expect(rich.body).toContain('- Fixed timeout during retry.');
+      expect(rich.body).toContain('- ```foo``` now parses cleanly.');
+      expect(rich.body).toContain('- Fixed bare heading handling.');
+      expect(rich.body).toContain('- Added contributor check.');
+      expect(rich.body).not.toContain('Measured before and after:');
+      expect(rich.body).not.toContain('echo broken:');
+      expect(rich.body).not.toContain('For contributors:');
+    }
+
+    // Parity with openRelease: cross-heading colon intro and internal-code-stripped colon stub fail closed identically.
+    for (const [label, lines] of [
+      ['cross-heading colon intro', ['Highlights:', '', '### Fixed', '- Fix crash.']],
+      ['internal-code-stripped colon stub', ['- **Fix crash:** (TRACK-123)']],
+    ] as const) {
+      const badParity = releaseNotes({
+        ...base,
+        version: '2.3.0.0',
+        entries: changelogEntries(['## [2.3.0.0] - 2026-12-16', '', ...lines, '', '## [2.2.0.0] - 2026-12-15', '', '- Old.'].join('\n')),
+      });
+      expect(badParity.ok, label).toBe(false);
+    }
+
     // Empty bullets, bare dashes, colon-ending stubs, and unbalanced backticks fail closed.
     for (const [label, section] of [
       ['empty bullet', '-   \n- Valid follow-up change.'],

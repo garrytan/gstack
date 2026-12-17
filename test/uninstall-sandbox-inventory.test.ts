@@ -552,5 +552,106 @@ describe.skipIf(process.platform === 'win32')(
         }
       }
     }, 60_000);
+
+    test('vendored self-rooted and ambiguous-ownership installs preserve personal files byte-for-byte while genuinely owned installs are removed', () => {
+      // Case 1: project-local vendored .claude/skills/gstack where GSTACK_DIR resolves to that same
+      // vendored directory (and .source-path points to itself) containing MY-PERSONAL-NOTES.md.
+      const localVendored = path.join(projRepo, '.claude', 'skills', 'gstack');
+      writeFile(path.join(localVendored, 'VERSION'), '1.0.0\n');
+      writeFile(path.join(localVendored, 'setup'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(localVendored, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(localVendored, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(localVendored, '.source-path'), localVendored + '\n');
+      const localPersonal = path.join(localVendored, 'MY-PERSONAL-NOTES.md');
+      writeFile(localPersonal, '# my personal notes inside vendored gstack\n');
+
+      // Ambiguous ownership: vendored Codex root with self-referential .source-path and personal notes.
+      const ambiguousCodex = path.join(sandboxHome, '.codex', 'skills', 'gstack');
+      writeFile(path.join(ambiguousCodex, 'VERSION'), '1.0.0\n');
+      writeFile(path.join(ambiguousCodex, 'setup'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(ambiguousCodex, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(ambiguousCodex, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(ambiguousCodex, '.source-path'), ambiguousCodex + '\n');
+      const codexPersonal = path.join(ambiguousCodex, 'MY-PERSONAL-NOTES.md');
+      writeFile(codexPersonal, '# personal notes inside vendored codex root\n');
+
+      // Positive control: clean vendored Cursor root pointing to independent installRoot IS cleanly removed.
+      const cleanVendoredCursor = path.join(sandboxHome, '.cursor', 'skills', 'gstack');
+      writeFile(path.join(cleanVendoredCursor, 'VERSION'), '1.0.0\n');
+      writeFile(path.join(cleanVendoredCursor, 'setup'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(cleanVendoredCursor, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(cleanVendoredCursor, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(cleanVendoredCursor, '.source-path'), installRoot + '\n');
+
+      const rLocal = runUninstall(['--force'], { env: { GSTACK_DIR: localVendored } });
+      expect(rLocal.status, rLocal.stderr).toBe(0);
+      expect(fs.existsSync(localPersonal)).toBe(true);
+      expect(fs.readFileSync(localPersonal, 'utf-8')).toBe('# my personal notes inside vendored gstack\n');
+      expect(fs.existsSync(codexPersonal)).toBe(true);
+      expect(fs.readFileSync(codexPersonal, 'utf-8')).toBe('# personal notes inside vendored codex root\n');
+      expect(rLocal.stderr).toContain('left in place');
+      expect(rLocal.stderr).toContain(localVendored);
+      expect(rLocal.stderr).toContain(ambiguousCodex);
+      // Positive control: genuinely owned clean vendored install with independent source IS removed.
+      expect(fs.existsSync(cleanVendoredCursor)).toBe(false);
+
+      // Case 2: global non-git vendored ~/.claude/skills/gstack where GSTACK_DIR == ~/.claude/skills/gstack
+      // containing MY-PERSONAL-NOTES.md MUST ALSO survive byte-for-byte.
+      const globalPersonal = path.join(installRoot, 'MY-PERSONAL-NOTES.md');
+      writeFile(path.join(installRoot, 'VERSION'), '1.0.0\n');
+      writeFile(path.join(installRoot, 'setup'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(installRoot, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(installRoot, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(globalPersonal, '# global vendored personal notes\n');
+
+      const rGlobal = runUninstall(['--force'], { env: { GSTACK_DIR: installRoot } });
+      expect(rGlobal.status, rGlobal.stderr).toBe(0);
+      expect(fs.existsSync(globalPersonal)).toBe(true);
+      expect(fs.readFileSync(globalPersonal, 'utf-8')).toBe('# global vendored personal notes\n');
+      expect(rGlobal.stderr).toContain(installRoot);
+    }, 30_000);
+
+    test('interactive post-preview snapshot verification fails closed (exit 2) when sort or hashing fails', async () => {
+      const targetSkill = path.join(sandboxHome, '.cursor', 'skills', 'gstack-review', 'SKILL.md');
+      const beforeText = fs.readFileSync(targetSkill, 'utf-8');
+
+      const shimDir = path.join(outerTmp, 'shim-bin');
+      fs.mkdirSync(shimDir, { recursive: true });
+      const sortShim = path.join(shimDir, 'sort');
+      fs.writeFileSync(sortShim, '#!/usr/bin/env bash\nexit 2\n');
+      fs.chmodSync(sortShim, 0o755);
+
+      const env = sandboxEnv({ PATH: shimDir + ':' + (process.env.PATH ?? '') });
+      const child = spawn('bash', [UNINSTALL], {
+        cwd: projRepo,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env,
+      });
+      let stdout = '';
+      let stderr = '';
+      let answered = false;
+      let afterEditSnap: Inventory | null = null;
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString('utf-8');
+        if (!answered && stdout.includes('Continue? [y/N]')) {
+          answered = true;
+          writeFile(targetSkill, beforeText + '\n# edited while sort broken\n');
+          afterEditSnap = snapshotTree(sandboxRoot);
+          child.stdin.end('y\n');
+        }
+      });
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf-8'); });
+      const status = await new Promise<number | null>(resolve => child.on('close', resolve));
+
+      expect(status, 'stderr=' + stderr).toBe(2);
+      expect(stderr).toContain('could not verify target contents');
+      expect(afterEditSnap).not.toBeNull();
+      expect(diffInventories(afterEditSnap!, snapshotTree(sandboxRoot))).toEqual({
+        removed: [],
+        added: [],
+        changed: [],
+      });
+      expect(fs.readFileSync(targetSkill, 'utf-8')).toBe(beforeText + '\n# edited while sort broken\n');
+    }, 30_000);
   },
 );

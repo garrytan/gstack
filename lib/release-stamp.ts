@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseChangelog } from './changelog-check';
-import { effectiveBump, readFragments, releaseNoteLead, validateReleaseNoteBullets } from './changelog-fragments';
+import { effectiveBump, extractChangelogEntries, readFragments, releaseNoteLead, validateReleaseNoteBullets } from './changelog-fragments';
 import { restamp, versionAtRef, type RestampResult } from './restamp';
 import { withAgentNotes } from './agent-notes';
 import { handOff, hostPublishes } from './host-publish';
@@ -31,34 +31,7 @@ export const RELEASE_BRANCH = /^release\/(\d+(?:\.\d+){2,3})$/;
  */
 function fragmentEntries(body: string): string[] {
   const lines = body.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '').split('\n');
-  const entries: Array<{ text: string; bullet: boolean }> = [];
-  let open: { text: string; bullet: boolean } | null = null;
-  let blank = false;
-  let fence = false;
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!.trimEnd();
-    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
-    if (fence) continue;
-    if (/^#{1,6}(?:[ \t].*)?$/.test(l)) { open = null; continue; }
-    if (!l.trim()) { blank = true; continue; }
-    const wasBlank = blank;
-    blank = false;
-    if (/^[-*](?: |$)/.test(l)) {
-      open = { text: l.slice(1).trim(), bullet: true };
-      entries.push(open);
-      continue;
-    }
-    if (/^\s*\|/.test(l) || /^\s*<\/?(details|summary)/i.test(l)) { open = null; continue; }
-    if (open && (/^\s/.test(l) || !wasBlank)) {
-      open.text = open.text ? `${open.text} ${l.trim()}` : l.trim();
-      continue;
-    }
-    open = { text: l.trim(), bullet: false };
-    entries.push(open);
-  }
-  return entries
-    .filter((entry, idx) => !( !entry.bullet && /:$/.test(entry.text.trim()) && entries[idx + 1]?.bullet ))
-    .map(entry => entry.text);
+  return extractChangelogEntries(lines).map(entry => entry.text);
 }
 
 export function releaseNoteLines(root: string, ref: string, fragments: readonly string[]): string[] {
@@ -178,7 +151,18 @@ export function openRelease(o: OpenOptions): OpenResult {
     const version = stamp.newVersion!;
     const branch = `release/${version}`;
     lines.push(`RELEASE: ${stamp.oldVersion} -> ${version} at origin/${o.base} ${baseSha.slice(0, 12)}`);
-    if (o.dryRun) return { ok: true, version, branch, lines: [...lines, stamp.diff ?? ''] };
+    if (o.dryRun) {
+      const dryDeleted = [...(stamp.diff ?? '').matchAll(/^diff --git a\/(.+?\.md) b\/.*\ndeleted file mode /gm)].map(m => m[1]!);
+      const dryNotes = releaseNoteLines(dir, baseSha, dryDeleted);
+      const dryBad = validateReleaseNoteBullets(dryNotes);
+      if (dryBad.length) {
+        return fail('RELEASE_STAMP_INVALID', `generated release notes contain malformed bullet(s): ${dryBad.map(b => `${b.reason} (${JSON.stringify(b.bullet)})`).join('; ')}`);
+      }
+      if (dryDeleted.length && !dryNotes.length) {
+        return fail('RELEASE_STAMP_INVALID', 'generated release notes are empty despite folded changelog fragments');
+      }
+      return { ok: true, version, branch, lines: [...lines, stamp.diff ?? ''] };
+    }
     const folded = /folded (.+?)(;|$)/.exec(stamp.stages.find(s => s.name === 'changelog')?.detail ?? '')?.[1] ?? 'see the CHANGELOG diff';
     for (const step of [['add', '-A', '--', ...(stamp.files ?? [])], ['commit', '-q', '-m', `Release v${version}`]]) {
       const r = git(dir, step);

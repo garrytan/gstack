@@ -19,7 +19,7 @@
  * with no change, refuses the notes instead of publishing a stub or an older version's entry. Notes past NOTES_CAP
  * keep the changes that fit and send the rest to the full changelog.
  */
-import { firstReleaseSentence, parseFragment, validateReleaseNoteBullet } from '../../lib/changelog-fragments';
+import { extractChangelogEntries, parseFragment, releaseNoteLead, validateReleaseNoteBullet } from '../../lib/changelog-fragments';
 import type { Exception, Git } from './release-cut';
 
 export const NOTES_CAP = 60_000;
@@ -100,25 +100,7 @@ export function compareVersions(a: string, b: string): number {
 
 /** The changes in a run of CHANGELOG lines: top-level bullets with their continuation lines, and plain paragraphs. */
 export function changesIn(lines: string[]): Change[] {
-  const changes: Array<Change & { bullet: boolean }> = [];
-  let heading = '', open: (Change & { bullet: boolean }) | null = null, blank = false, fence = false;
-  for (const raw of lines) {
-    const l = raw.trimEnd();
-    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
-    if (fence) continue;
-    if (/^#{2,}\s/.test(l)) { heading = l.replace(/^#+\s*/, '').trim(); open = null; continue; }
-    if (!l.trim()) { blank = true; continue; }
-    const wasBlank = blank;
-    blank = false;
-    if (/^[-*](?: |$)/.test(l)) { open = { text: l.slice(1).trim(), heading, bullet: true }; changes.push(open); continue; }
-    if (/^\s*\|/.test(l) || /^\s*<\/?(details|summary)/i.test(l)) { open = null; continue; }
-    if (open && (/^\s/.test(l) || !wasBlank)) { open.text = open.text ? open.text + ' ' + l.trim() : l.trim(); continue; }
-    open = { text: l.trim(), heading, bullet: false };
-    changes.push(open);
-  }
-  return changes
-    .filter((c, i) => !(!c.bullet && /:$/.test(c.text.trim()) && changes[i + 1]?.bullet && changes[i + 1]!.heading === c.heading))
-    .map(({ text, heading: h }) => ({ text, heading: h }));
+  return extractChangelogEntries(lines);
 }
 
 /** Every "## [X.Y.Z.W] - date" section of a CHANGELOG with its changes. */
@@ -138,12 +120,8 @@ export function changelogEntries(text: string): ChangelogEntry[] {
 
 /** One line for a change: its bold lead when that is a sentence, else its first sentence, markdown bold and internal codes removed. */
 export function changeLine(text: string): string {
-  const bold = /^\*\*(.+?)\*\*/.exec(text);
-  const lead = bold && /[.!?]["')`]*$/.test(bold[1]!.trim()) ? bold[1]! : firstReleaseSentence(text);
-  return lead.replace(/\*\*/g, '')
-    .replace(/\s*\((?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+(?:(?:,\s*|\s+and\s+)(?!CVE-|GHSA-)[A-Z][A-Z0-9]*-\d+)*\)/g, '')
-    .replace(/\b([Oo])utside voice/g, (_, o: string) => (o === 'O' ? 'S' : 's') + 'econd-model review')
-    .replace(/\s+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim().replace(/[,;]+$/, '');
+  return releaseNoteLead(text)
+    .replace(/\b([Oo])utside voice/g, (_, o: string) => (o === 'O' ? 'S' : 's') + 'econd-model review');
 }
 
 function prOf(subject: string): number | null {
