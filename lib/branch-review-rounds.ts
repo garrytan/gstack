@@ -629,8 +629,8 @@ export function readBranchRoundSummary(
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
   const extF = Math.max(0, ledger.external_prior_full ?? 0);
-  const prh = opts.prBody ? prReviewHistory(opts.prBody) : null;
-  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: fixRecords, isAncestor: (a, d) => isAncestor(cwd, a, d) }) : null;
+  const prh = opts.prBody ? prReviewHistory(opts.prBody, env) : null;
+  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: fixRecords, isAncestor: (a, d) => isAncestor(cwd, a, d), env }) : null;
   const effExtF = Math.max(extF, prExt?.unmatchedFull ?? 0, opts.unmatchedFull ?? 0);
   const effExtR = Math.max(extR, effExtF, prExt?.unmatchedRounds ?? 0, opts.unmatchedRounds ?? 0);
   const passedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
@@ -985,7 +985,8 @@ function checkRuledEditsCapClear(
   if (prClasses === null || deltaClasses === null) {
     return { cleared: false, reason: `branch ${summary.branch} hit the ${summary.cap}-round cap at ${head.slice(0, 12)}/${tree.slice(0, 12)} and targeted classes for ruled edits since ${disp.reviewed.head.slice(0, 12)} could not be computed; fail closed` };
   }
-  const receiptFromBody = opts.body ? extractReceipt(opts.body).receipt : undefined;
+  const rawReceiptFromBody = opts.body ? extractReceipt(opts.body).receipt : undefined;
+  const receiptFromBody = rawReceiptFromBody && isAuthoritativeForChannel(rawReceiptFromBody, env) ? rawReceiptFromBody : undefined;
   const rt = opts.reviewTargeted ?? (receiptFromBody && receiptFromBody.head.toLowerCase() === head ? receiptFromBody.review_targeted : undefined);
   const neededDeltaClasses = deltaClasses.filter(c => prClasses.includes(c));
   const needsFreshTargeted = neededDeltaClasses.length > 0 || (deltaDocsClaim && prClasses.length > 0);
@@ -1845,7 +1846,8 @@ export function reconcileExternalPrHistoryFromBody(
   body: string,
   opts: { branch?: string; activeRun?: string; authoritative?: boolean } = {},
 ): { ok: true; updated: boolean } | { ok: false; error: string } {
-  const hasPrHistory = receiptRuns(body).length > 0 || Boolean(extractReceipt(body).receipt);
+  const rawBodyReceipt = extractReceipt(body).receipt;
+  const hasPrHistory = receiptRuns(body).some(r => isAuthoritativeForChannel(r, env)) || Boolean(rawBodyReceipt && isAuthoritativeForChannel(rawBodyReceipt, env));
   if (!hasPrHistory) return { ok: true, updated: false };
   try {
     const held = withGateLock(cwd, () => {
@@ -1863,6 +1865,7 @@ export function reconcileExternalPrHistoryFromBody(
         passedInRun: localFullForOpenRun,
         localRecords: fixRecords,
         isAncestor: (a, d) => isAncestor(cwd, a, d),
+        env,
       });
       const prevR = l.external_prior_rounds ?? 0;
       const prevF = l.external_prior_full ?? 0;
@@ -2301,8 +2304,9 @@ export function unresolvedCapStopAt(
   }
 
   if (opts.body) {
-    const runs = receiptRuns(opts.body);
-    const current = extractReceipt(opts.body).receipt;
+    const runs = receiptRuns(opts.body).filter(r => isAuthoritativeForChannel(r, env));
+    const rawCurrent = extractReceipt(opts.body).receipt;
+    const current = rawCurrent && isAuthoritativeForChannel(rawCurrent, env) ? rawCurrent : undefined;
     const permBodyStop = runs.filter(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop })).at(-1);
     if (permBodyStop) {
       return {

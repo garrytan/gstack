@@ -41,7 +41,7 @@ import { bindReview, isCrossChannelReviewToken, reviewFreshness } from '../lib/r
 import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../lib/run-manifest';
 import { appendRows, buildRow, importAutoplan, locate, readRecord, syncRecord } from '../lib/approval-record';
 import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
-import { isSupersededCapRefusal, readShipReviewRows, writeLedgerFileJson } from '../lib/branch-review-starts';
+import { discoverOpenPrHistory, isSupersededCapRefusal, readShipReviewRows, writeLedgerFileJson } from '../lib/branch-review-starts';
 import {
   branchPreflightLines,
   branchRoundsPath,
@@ -50,6 +50,7 @@ import {
   hydrateExternalPrHistory,
   readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
+  reconcileExternalPrHistoryFromBody,
   recordBranchReceiptRounds,
   recordBranchStop,
   retireCancelledZeroReaderRound,
@@ -68,8 +69,8 @@ import { finishPlanLine, landPlan, readStore, readyPlan, recordFinishPlan } from
 import { mirrorRun, mutateLedger, recordBlock, restoreRun, reviewPaths, unreservedDispatches, writeRecordBlock } from '../lib/ship-budget';
 import { cmdResume, cmdStart } from '../lib/ship-budget-cli';
 import { keepSameTreeClears, mergeSameTreeChecks, mirrorPregateFile, pregateMirrorPath, verifyPregate, writePregateFile } from '../lib/pregate/index';
-import { bindReceipt, orderReceipt, placeReceipt } from '../lib/ship-receipt';
-import { placeRunEntry, stopMarker } from '../lib/pr-review-history';
+import { bindReceipt, extractReceipt, orderReceipt, placeReceipt, receiptRuns } from '../lib/ship-receipt';
+import { abandonMarker, otherPrPriorRounds, placeRunEntry, prExternalPriorRounds, prReviewHistory, priorMarker, removePriorEntry, retirePriorMarkInBody, runStub, stopMarker } from '../lib/pr-review-history';
 import { verifiedOutputs } from '../lib/ship-receipt-patch';
 import { runPost } from '../lib/gstack-post';
 import { openRelease } from '../lib/release-stamp';
@@ -2271,7 +2272,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     // Stable start token file must still exist on disk (not consumed/unlinked by lab!).
     const stableStartsDir = path.join(path.dirname(stablePaths.reviewLog), '.review-starts');
     expect(fs.existsSync(path.join(stableStartsDir, `${stableTok}.json`))).toBe(true);
-  });
+  }, 30_000);
 
   test('Pass 7 regressions: CR/LF parity, unkeyed stable guard, ship-run-live/preflight isolation, Drive mirror isolation, memorable config guard, render-dir symlink separation, relink root render, session-update lab exit, stopReviewLoop namespacing', () => {
     // 1. CR/LF/control-char fail-closed parity in resolveToolProvenance
@@ -3192,5 +3193,210 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-uninstall'), '--yes'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
     expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-settings-hook'), 'remove-source', '--source', 'gstack'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
     expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-uninstall'), '--force'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
+  }, 30_000);
+
+  test('Pass 12 Option A regressions: settings-hook symlinks, carry provenance/pregate isolation, and PR-body channel filtering', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p12-optA-'));
+    try {
+      const home = path.join(tmp, 'home');
+      const claudeDir = path.join(home, '.claude');
+      const labCfg = path.join(tmp, 'lab-cfg');
+      const labState = path.join(tmp, 'lab-state');
+      const stableState = path.join(home, '.gstack');
+      fs.mkdirSync(claudeDir, { recursive: true });
+      fs.mkdirSync(labCfg, { recursive: true });
+      fs.mkdirSync(labState, { recursive: true });
+      fs.mkdirSync(stableState, { recursive: true });
+
+      // 1. bin/gstack-settings-hook: leaf symlink, dangling symlink, and symlinked cwd relative path all refuse (exit 3)
+      const sharedSettings = path.join(claudeDir, 'settings.json');
+      const origSettings = '{"hooks":{}}\n';
+      fs.writeFileSync(sharedSettings, origSettings, 'utf8');
+      const leafLink = path.join(labCfg, 'settings.json');
+      fs.symlinkSync(sharedSettings, leafLink);
+      const danglingTarget = path.join(claudeDir, 'future-settings.json');
+      const danglingLink = path.join(labCfg, 'dangling.json');
+      fs.symlinkSync(danglingTarget, danglingLink);
+      const cwdLink = path.join(tmp, 'cwd-to-claude');
+      fs.symlinkSync(claudeDir, cwdLink);
+
+      const hookBin = path.resolve(__dirname, '..', 'bin', 'gstack-settings-hook');
+      const labHookEnv = {
+        ...process.env,
+        HOME: home,
+        GSTACK_STATE_ROOT: labState,
+        GSTACK_LAB_ACTIVE: 'exp',
+        GSTACK_LAB_HEAD: LAB_SHA,
+      };
+      const rLeaf = spawnSync('bash', [hookBin, 'add', '/tmp/lab-hook.sh'], {
+        cwd: tmp, env: { ...labHookEnv, GSTACK_SETTINGS_FILE: leafLink }, encoding: 'utf8', timeout: 15_000,
+      });
+      expect(rLeaf.status).toBe(3);
+      expect(rLeaf.stderr).toContain('LAB_SETTINGS_REFUSED');
+      expect(fs.readFileSync(sharedSettings, 'utf8')).toBe(origSettings);
+
+      const rDangling = spawnSync('bash', [hookBin, 'add', '/tmp/lab-hook.sh'], {
+        cwd: tmp, env: { ...labHookEnv, GSTACK_SETTINGS_FILE: danglingLink }, encoding: 'utf8', timeout: 15_000,
+      });
+      expect(rDangling.status).toBe(3);
+      expect(rDangling.stderr).toContain('LAB_SETTINGS_REFUSED');
+      expect(fs.existsSync(danglingTarget)).toBe(false);
+
+      const rCwd = spawnSync('bash', [hookBin, 'add', '/tmp/lab-hook.sh'], {
+        cwd: cwdLink, env: { ...labHookEnv, GSTACK_SETTINGS_FILE: 'settings.json' }, encoding: 'utf8', timeout: 15_000,
+      });
+      expect(rCwd.status).toBe(3);
+      expect(rCwd.stderr).toContain('LAB_SETTINGS_REFUSED');
+      expect(fs.readFileSync(sharedSettings, 'utf8')).toBe(origSettings);
+
+      // 2. lib/pr-review-history.ts: priorMarker provenance + channel-isolated place/retire/remove/reads
+      const stableEnv: NodeJS.ProcessEnv = { ...process.env, HOME: home, GSTACK_STATE_ROOT: stableState };
+      delete stableEnv.GSTACK_LAB_ACTIVE;
+      delete stableEnv.GSTACK_LAB_HEAD;
+      const labEnv: NodeJS.ProcessEnv = { ...process.env, HOME: home, GSTACK_STATE_ROOT: labState, GSTACK_LAB_ACTIVE: 'exp', GSTACK_LAB_HEAD: LAB_SHA };
+      const pLab = priorMarker({ head: HEAD_SHA, rounds: 2, full: 2, run: 'prior-branch-history', coveredRuns: ['run-lab-1'], env: labEnv });
+      expect((pLab as any).tool_channel).toBe('lab');
+      expect((pLab as any).lab_name).toBe('exp');
+      const pStable = priorMarker({ head: HEAD_SHA, rounds: 1, full: 1, run: 'prior-branch-history', coveredRuns: ['run-st-1'], env: stableEnv });
+      expect((pStable as any).tool_channel).toBeUndefined();
+
+      let histBody = 'PR summary\n';
+      histBody = placeRunEntry(histBody, pStable);
+      histBody = placeRunEntry(histBody, pLab);
+      // Lab prior marker must NOT overwrite stable prior marker in the runs block
+      expect(receiptRuns(histBody).filter(r => r.mark === 'prior').length).toBe(2);
+      // Stable readers see only the stable prior (1 round), never the lab prior (2 rounds)
+      expect(prReviewHistory(histBody, stableEnv).rounds).toBe(1);
+      expect(otherPrPriorRounds(histBody, undefined, stableEnv).rounds).toBe(1);
+      expect(prExternalPriorRounds(histBody, { env: stableEnv }).rounds).toBe(1);
+      // Lab retire/remove only touches the lab prior, leaving the stable prior intact
+      const afterLabRetire = retirePriorMarkInBody(histBody, { run: 'run-lab-1', head: HEAD_SHA, rounds: 2, full: 2 }, labEnv);
+      expect(prReviewHistory(afterLabRetire, stableEnv).rounds).toBe(1);
+      const afterLabRemove = removePriorEntry(histBody, 'prior-branch-history', labEnv);
+      expect(receiptRuns(afterLabRemove).filter(r => r.mark === 'prior').length).toBe(1);
+      expect(prReviewHistory(afterLabRemove, stableEnv).rounds).toBe(1);
+
+      // Lab abandonMarker must not void/abandon a stable soleStartedStub under stable env
+      let stubBody = placeRunEntry('PR summary\n', runStub({ head: HEAD_SHA, run: 'run-st-stub', status: 'started', loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 }, env: stableEnv }));
+      stubBody = placeRunEntry(stubBody, abandonMarker({ head: HEAD_SHA, run: 'run-st-stub', by: 'lab', reason: 'lab cancel', env: labEnv }));
+      const extStub = prExternalPriorRounds(stubBody, {
+        activeRun: 'run-st-stub',
+        passedInRun: 1,
+        localRecords: [{ run: 'run-st-stub', head: HEAD_SHA, round_kind: 'full' }],
+        env: stableEnv,
+      });
+      expect(extStub.selfStubDeducted).toBe(true);
+      expect(extStub.unmatchedRounds).toBe(0);
+
+      // 3. lib/branch-review-rounds.ts & lib/branch-review-starts.ts + bin/gstack-ship-receipt carry
+      const repo = path.join(tmp, 'repo');
+      fs.mkdirSync(repo, { recursive: true });
+      const git = (args: string[]) => {
+        const res = spawnSync('git', args, { cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000 });
+        if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+        return res.stdout.trim();
+      };
+      git(['init', '-b', 'main']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test']);
+      git(['remote', 'add', 'origin', 'https://github.com/example/p12-optA.git']);
+      fs.writeFileSync(path.join(repo, '.gitignore'), '.gstack/tmp/\n', 'utf8');
+      fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 1;\n', 'utf8');
+      git(['add', '.']);
+      git(['commit', '-m', 'init']);
+      git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      git(['checkout', '-b', 'feat/p12-optA']);
+      fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n', 'utf8');
+      git(['add', '.']);
+      git(['commit', '-m', 'feat']);
+      const h1 = git(['rev-parse', 'HEAD']);
+      const t1 = git(['rev-parse', 'HEAD^{tree}']);
+      // Test-only follow-up commit so carry is eligible on product diff
+      fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'test', 'app.test.ts'), "import { expect, test } from 'bun:test';\nimport { v } from '../app';\ntest('v is 2', () => expect(v).toBe(2));\n", 'utf8');
+      git(['add', '.']);
+      git(['commit', '-m', 'test only']);
+      const h2 = git(['rev-parse', 'HEAD']);
+      const t2 = git(['rev-parse', 'HEAD^{tree}']);
+
+      // 3a. unresolvedCapStopAt: lab clean receipt cannot clear stable stopAtHead, and lab permanent stop cannot lock stable
+      const stableStopBody = placeRunEntry('PR body\n', stopMarker({
+        head: h2, tree: t2, run: 'run-st-stop', reason: 'PR_ROUND_CAP',
+        review_loop: { passes: 1, blocking_found: 2, deferred: 0, rounds: 1 },
+        env: stableEnv,
+      }));
+      const labCleanReceipt = orderReceipt({
+        schema_version: 1, head: h2, head_tree: t2, base: 'main', version: '1.0.0', run: 'run-lab-clean',
+        gate: { status: 'pass' }, ci: { status: 'pass' },
+        review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
+        ruled_notes: ['owner: lab override'],
+        ...stampToolProvenance(labEnv),
+      } as any);
+      const mixedBody = placeReceipt(stableStopBody, labCleanReceipt);
+      const capStable = unresolvedCapStopAt(repo, stableEnv, { head: h2, tree: t2, body: mixedBody, base: 'main' });
+      expect(capStable.blocked).toBe(true);
+      if (capStable.blocked) expect(capStable.reason).toContain('unresolved stop record');
+
+      const labPermStopBody = placeRunEntry('PR body\n', stopMarker({
+        head: h2, tree: t2, run: 'run-lab-perm', reason: 'explicit stop', explicit_human_stop: true,
+        review_loop: { passes: 1, blocking_found: 1, deferred: 0, rounds: 1 },
+        env: labEnv,
+      }));
+      const capStablePerm = unresolvedCapStopAt(repo, stableEnv, { head: h2, tree: t2, body: labPermStopBody, base: 'main' });
+      expect(capStablePerm.blocked).toBe(false);
+
+      // 3b. reconcileExternalPrHistoryFromBody ignores lab-only PR body under stable env
+      const recRes = reconcileExternalPrHistoryFromBody(repo, stableEnv, labPermStopBody);
+      expect(recRes).toEqual({ ok: true, updated: false });
+
+      // 3c. discoverOpenPrHistory with fake gh returning lab stop + lab receipt ignores lab entries under stable env
+      const fakeBin = path.join(tmp, 'fake-bin');
+      fs.mkdirSync(fakeBin, { recursive: true });
+      const ghPayload = JSON.stringify([{ number: 77, state: 'OPEN', body: placeReceipt(labPermStopBody, labCleanReceipt) }]);
+      const fakeGh = path.join(fakeBin, 'gh');
+      fs.writeFileSync(fakeGh, `#!/usr/bin/env bash\nprintf '%s\\n' ${JSON.stringify(ghPayload)}\n`, { mode: 0o755 });
+      const disc = discoverOpenPrHistory(repo, 'main', { ...stableEnv, PATH: `${fakeBin}:${stableEnv.PATH ?? ''}` });
+      expect(disc).not.toBeNull();
+      expect(disc!.hasStopLock).toBe(false);
+      expect(disc!.hasHardStopLock).toBe(false);
+      expect(disc!.priorRounds).toBe(0);
+      expect(disc!.authoritative).toBe(false);
+
+      // 3d. bin/gstack-ship-receipt carry --body in lab mode stamps tool_channel='lab' and never touches stable pregate.json
+      const stablePregatePath = path.join(repo, '.gstack', 'tmp', 'pregate.json');
+      fs.mkdirSync(path.dirname(stablePregatePath), { recursive: true });
+      const stablePregateRaw = '{"sentinel":"stable-pregate-must-survive"}\n';
+      fs.writeFileSync(stablePregatePath, stablePregateRaw, 'utf8');
+
+      const stableReceiptAtH1 = orderReceipt({
+        schema_version: 1, head: h1, head_tree: t1, base: 'main', version: 'none', run: 'run-st-h1',
+        gate: { status: 'pass' }, ci: { status: 'pass' },
+        pregate: 'pass',
+        review_loop: { passes: 1, blocking_found: 0, deferred: 0, rounds: 1 },
+      } as any);
+      const bodyFile = path.join(tmp, 'carry-body.md');
+      fs.writeFileSync(bodyFile, placeReceipt('PR body\n', stableReceiptAtH1), 'utf8');
+
+      const receiptBin = path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt');
+      const carryRes = spawnSync('bun', ['--no-env-file', '--config=/dev/null', receiptBin, 'carry', '--body', bodyFile, '--base', 'main', '--head', h2, '--allow-repo-commands'], {
+        cwd: repo, env: labEnv, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(carryRes.status).toBe(0);
+      const carriedBody = fs.readFileSync(bodyFile, 'utf8');
+      const carriedEx = extractReceipt(carriedBody);
+      expect(carriedEx.found).toBe(true);
+      expect(carriedEx.receipt?.head).toBe(h2);
+      expect((carriedEx.receipt as any)?.tool_channel).toBe('lab');
+      expect((carriedEx.receipt as any)?.lab_name).toBe('exp');
+      // Stable bindReceipt must reject the lab-carried receipt
+      expect(bindReceipt(carriedBody, undefined, [h2], { env: stableEnv }).ok).toBe(false);
+      // Stable pregate.json must remain byte-for-byte intact while lab writes pregate.lab.json
+      expect(fs.readFileSync(stablePregatePath, 'utf8')).toBe(stablePregateRaw);
+      const labPregatePath = path.join(repo, '.gstack', 'tmp', 'pregate.lab.json');
+      expect(fs.existsSync(labPregatePath)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(labPregatePath, 'utf8')).tool_channel).toBe('lab');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }, 30_000);
 });

@@ -1139,7 +1139,7 @@ export function discoverOpenPrHistory(
     bodies.push(bodyText);
   }
   const combinedBody = combineHostedPrBodies(bodies);
-  const runs = receiptRuns(combinedBody);
+  const runs = receiptRuns(combinedBody).filter(r => isAuthoritativeForChannel(r, env));
   const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
   const hasHardStopLock = runs.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   const isAnc = (a: string, d: string): boolean => {
@@ -1148,8 +1148,9 @@ export function discoverOpenPrHistory(
     if (!/^[0-9a-f]{40,64}$/.test(al) || !/^[0-9a-f]{40,64}$/.test(dl)) return false;
     return spawnSync('git', ['merge-base', '--is-ancestor', al, dl], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0;
   };
-  const ext = combinedBody ? prExternalPriorRounds(combinedBody, { ...opts, isAncestor: isAnc }) : { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0, selfStubDeducted: false };
-  const hasPrHistory = runs.length > 0 || Boolean(combinedBody && extractReceipt(combinedBody).receipt);
+  const ext = combinedBody ? prExternalPriorRounds(combinedBody, { ...opts, isAncestor: isAnc, env }) : { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0, selfStubDeducted: false };
+  const rawCombinedReceipt = combinedBody ? extractReceipt(combinedBody).receipt : undefined;
+  const hasPrHistory = runs.length > 0 || Boolean(rawCombinedReceipt && isAuthoritativeForChannel(rawCombinedReceipt, env));
   return {
     priorRounds: ext.rounds,
     priorFull: ext.full,
