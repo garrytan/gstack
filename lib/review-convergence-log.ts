@@ -7,41 +7,10 @@ import { makeLazyOutsideDiff } from "./branch-review-starts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
-import {
-  FUTURE_CLOCK_SKEW_MS,
-  canonicalRootCauseKey,
-  classifyFindingOpenState,
-  convergenceStatePath,
-  isSafePathUnderProjects,
-  isValidSkippedVoiceRow,
-  mapFindingEvidence,
-  normText,
-  parseIsoUtcMsStrict,
-  reconcileScannedVoiceRows,
-  resolveAuthoritativeRowFindings,
-  resolveFindingBlockingAndSeverity,
-  type ReconcileVoiceLike,
-} from "./review-convergence-approvals";
+import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
-import {
-  CONVERGENCE_SCHEMA_VERSION_V2,
-  CONVERGENCE_TOGGLE_ENV,
-  DEFAULT_MAX_CUMULATIVE_COST_USD,
-  DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
-  clampLiveCosts,
-  parseEnvUsdStrict,
-  type DecisionPointInput,
-  type Finding,
-  type ObjectiveLineage,
-  type PilotPolicyConfig,
-  type PredecessorAttempt,
-  type RoundSnapshot,
-  type FindingSeverity as Severity,
-  type StopDisposition,
-  type ShadowBranchLedger,
-  type ShadowBranchRound,
-  type ShadowBranchSummary,
-} from "./review-convergence-types";
+import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, DEFAULT_MAX_CUMULATIVE_COST_USD, clampLiveCosts, computeActiveReviewSeconds, parseEnvUsdStrict, resolveElapsedCapPolicy, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
+import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
 
@@ -55,7 +24,7 @@ export interface ScannedReviewRound {
   pass: number; head: string; tree: string; timestamp: string; completed: boolean;
   bindingState: string | null; startWtree: string | null; endWtree: string | null;
   scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; isScoped?: boolean;
-  rangeBase?: string | null; reviewScope?: string | null; readOnly?: boolean;
+  rangeBase?: string | null; reviewScope?: string | null; readOnly?: boolean; legacyPreUpgrade?: boolean; completedVoices?: Set<string>;
   status: string; findings: Array<Record<string, unknown>>;
 }
 export interface AuthoritativeLogScan { ok: boolean; reason?: string; rounds: ScannedReviewRound[]; earliestTsMs: number | null }
@@ -68,17 +37,13 @@ function isPlainObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function gitTreeOf(cwd: string, sha: string, env: Env): string | null {
-  if (!SHA40_RE.test(sha)) return null;
-  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${sha}^{tree}`], {
-    cwd,
-    encoding: "utf8",
-    timeout: 10_000,
-    env: { ...env, GIT_TERMINAL_PROMPT: "0" },
-  });
+function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
+  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
   const out = String(r.stdout ?? "").trim().toLowerCase();
   return r.status === 0 && SHA40_RE.test(out) ? out : null;
 }
+const gitTreeOf = (cwd: string, sha: string, env: Env): string | null => (SHA40_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{tree}`, env) : null);
+const gitResolveCommit = (cwd: string, sha: string, env: Env): string | null => (HEX_SHA_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{commit}`, env) : null);
 
 function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolean {
   if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return false;
@@ -203,47 +168,57 @@ export function isPersistedRollbackActive(env: Env, slug: string, branch: string
   if (!isSafeSlug(slug)) return { active: true, reason: "invalid_project_slug", state: null };
   const stateRoot = resolveStateRoot(env);
   const stateFile = convergenceStatePath(env, slug, branch);
-  if (!isSafePathUnderProjects(stateRoot, stateFile)) {
-    return { active: true, reason: "persisted_state_path_unsafe", state: null };
-  }
+  if (!isSafePathUnderProjects(stateRoot, stateFile)) return { active: true, reason: "persisted_state_path_unsafe", state: null };
   let st: fs.Stats;
-  try {
-    st = fs.lstatSync(stateFile);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-      return { active: false, state: null };
-    }
-    return { active: true, reason: "persisted_state_unreadable", state: null };
-  }
-  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_CONVERGENCE_STATE_BYTES) {
-    return { active: true, reason: "persisted_state_symlink_or_oversize", state: null };
-  }
+  try { st = fs.lstatSync(stateFile); } catch (err) { return (err as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? { active: false, state: null } : { active: true, reason: "persisted_state_unreadable", state: null }; }
+  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_CONVERGENCE_STATE_BYTES) return { active: true, reason: "persisted_state_symlink_or_oversize", state: null };
   let raw = "";
-  try {
-    raw = fs.readFileSync(stateFile, "utf8");
-  } catch {
-    return { active: true, reason: "persisted_state_unreadable", state: null };
-  }
+  try { raw = fs.readFileSync(stateFile, "utf8"); } catch { return { active: true, reason: "persisted_state_unreadable", state: null }; }
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { active: true, reason: "persisted_state_corrupt_json", state: null };
-  }
-  if (!isPlainObj(parsed)) {
-    return { active: true, reason: "persisted_state_not_object", state: null };
-  }
+  try { parsed = JSON.parse(raw); } catch { return { active: true, reason: "persisted_state_corrupt_json", state: null }; }
+  if (!isPlainObj(parsed)) return { active: true, reason: "persisted_state_not_object", state: null };
   const validated = validatePersistedConvergenceState(parsed, nowMs);
   if (!validated.ok) return { active: true, reason: validated.reason, state: null };
   if (validated.data.rollbackActive) return { active: true, reason: "persisted_rollback_active", state: parsed };
   return { active: false, state: parsed };
 }
 
+interface LogScanOpts {
+  expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string>; fixKeys?: ReadonlySet<string>;
+  fixCommits?: ReadonlySet<string>; fixTrees?: ReadonlySet<string>; roWindowByKey?: ReadonlyMap<string, { startMs: number; completedMs?: number }>; env?: Env;
+}
+function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: LogScanOpts): void {
+  if (!opts?.readOnlyKeys || !opts?.fixKeys) return;
+  const byKey = new Map<string, number[]>();
+  for (let i = 0; i < shipRounds.length; i += 1) {
+    const k = `${shipRounds[i]!.head}:${shipRounds[i]!.tree}`;
+    if (opts.readOnlyKeys.has(k) && opts.fixKeys.has(k)) { const a = byKey.get(k) ?? []; a.push(i); byKey.set(k, a); }
+  }
+  for (const [k, idxs] of byKey.entries()) {
+    if (idxs.length < 2 || idxs.some((i) => shipRounds[i]!.readOnly)) continue;
+    const win = opts.roWindowByKey?.get(k);
+    let pick: ScannedReviewRound | null = null;
+    if (win) {
+      const cands = idxs.map((idx) => shipRounds[idx]!).filter((c) => c.bindingState !== "changed").map((c) => ({ c, ts: parseIsoUtcMsStrict(c.timestamp) }));
+      const post = cands.filter((x) => x.ts !== null && x.ts >= win.startMs);
+      if (post.length > 0) {
+        pick = win.completedMs !== undefined ? post.reduce((b, x) => (Math.abs(x.ts! - win.completedMs!) <= Math.abs(b.ts! - win.completedMs!) ? x : b)).c : post[post.length - 1]!.c;
+      } else {
+        const skew = cands.filter((x) => x.ts !== null && x.ts >= win.startMs - FUTURE_CLOCK_SKEW_MS);
+        if (skew.length > 0) pick = skew[skew.length - 1]!.c;
+      }
+    } else {
+      const last = shipRounds[idxs[idxs.length - 1]!]!;
+      if (last.bindingState !== "changed") pick = last;
+    }
+    if (pick) pick.readOnly = true;
+  }
+}
 export function scanAuthoritativeReviewLog(
   reviewLogPath: string,
   stateRoot: string,
   cwd: string,
-  opts?: { expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string>; env?: Env },
+  opts?: LogScanOpts,
 ): AuthoritativeLogScan {
   if (!reviewLogPath || !isSafePathUnderProjects(stateRoot, reviewLogPath)) {
     return { ok: false, reason: "review_log_path_unsafe", rounds: [], earliestTsMs: null };
@@ -266,7 +241,9 @@ export function scanAuthoritativeReviewLog(
   }
 
   let earliestTsMs: number | null = null;
-  const shipRounds: ScannedReviewRound[] = [];
+  const indexedShipRounds: Array<{ idx: number; round: ScannedReviewRound }> = [];
+  const legacyCandidates: Array<{ idx: number; round: ScannedReviewRound; tsMs: number | null }> = [];
+  const shipReviewKeys = new Set<string>();
   const voiceRows: ReconcileVoiceLike[] = [];
   const unavailableVoices: ReconcileVoiceLike[] = [];
   const lines = raw.split("\n");
@@ -276,8 +253,14 @@ export function scanAuthoritativeReviewLog(
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "review_log_malformed_json", rounds: [], earliestTsMs }; }
     if (!isPlainObj(parsed)) return { ok: false, reason: "review_log_row_not_object", rounds: [], earliestTsMs };
-    if (parsed.event === "start" || parsed.via !== "ship" || !isAuthoritativeForChannel(parsed, opts?.env)) continue;
+    if (parsed.event === "start" || !isAuthoritativeForChannel(parsed, opts?.env)) continue;
     const skill = typeof parsed.skill === "string" ? parsed.skill.trim() : "";
+    const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
+    const isShipVia = parsed.via === "ship";
+    const isLegacyNullVia = !isShipVia && skill === "review" && parsed.completed !== false
+      && (parsed.via === null || (parsed.via === undefined && (!isPlainObj(parsed.review_binding) || typeof parsed.findings === "number")))
+      && (parsed.completed === true || (typeof parsed.findings === "number" && Number.isInteger(parsed.findings) && parsed.findings >= 0) || ["clean", "passed", "issues_found"].includes(rawStatus));
+    if (!isShipVia && !isLegacyNullVia) continue;
     if (skill !== "review" && !VOICE_SKILLS.has(skill)) continue;
 
     const binding = isPlainObj(parsed.review_binding) ? parsed.review_binding : null;
@@ -286,14 +269,22 @@ export function scanAuthoritativeReviewLog(
 
     const ts = typeof parsed.timestamp === "string" ? parsed.timestamp.trim() : "";
     const tsMs = parseIsoUtcMsStrict(ts);
-    if (tsMs !== null && (earliestTsMs === null || tsMs < earliestTsMs)) earliestTsMs = tsMs;
-    const head = typeof parsed.commit_full === "string" && SHA40_RE.test(parsed.commit_full.trim()) ? parsed.commit_full.trim().toLowerCase() : "";
-    const tree = typeof parsed.tree === "string" && SHA40_RE.test(parsed.tree.trim()) ? parsed.tree.trim().toLowerCase() : "";
+    const rawLegacyCommit = isLegacyNullVia && typeof parsed.commit === "string" ? parsed.commit.trim() : "";
+    const head = typeof parsed.commit_full === "string" && SHA40_RE.test(parsed.commit_full.trim())
+      ? parsed.commit_full.trim().toLowerCase()
+      : (rawLegacyCommit ? (SHA40_RE.test(rawLegacyCommit) ? rawLegacyCommit.toLowerCase() : (gitResolveCommit(cwd, rawLegacyCommit, opts?.env ?? process.env) ?? "")) : "");
+    const tree = typeof parsed.tree === "string" && SHA40_RE.test(parsed.tree.trim())
+      ? parsed.tree.trim().toLowerCase()
+      : (isLegacyNullVia && head ? (gitTreeOf(cwd, head, opts?.env ?? process.env) ?? "") : "");
     const bindingState = typeof binding?.state === "string" ? binding.state.trim().toLowerCase() : null;
     const startWtree = typeof binding?.start_wtree === "string" ? binding.start_wtree.trim().toLowerCase() : null;
     const endWtree = typeof binding?.end_wtree === "string" ? binding.end_wtree.trim().toLowerCase() : null;
+    if (isLegacyNullVia && (opts?.fixCommits || opts?.fixTrees)) {
+      const matchesFix = Boolean(opts.fixCommits?.has(head) || (tree && opts.fixTrees?.has(tree)) || (startWtree && opts.fixTrees?.has(startWtree)));
+      if (!matchesFix) continue;
+    }
+    if (isShipVia && tsMs !== null && (earliestTsMs === null || tsMs < earliestTsMs)) earliestTsMs = tsMs;
     const passNum = typeof parsed.pass === "number" && Number.isInteger(parsed.pass) && parsed.pass > 0 ? parsed.pass : null;
-    const rawStatus = typeof parsed.status === "string" ? parsed.status.trim().toLowerCase() : "";
     const vSource = typeof parsed.source === "string" && parsed.source.trim() ? parsed.source.trim().toLowerCase() : null;
     const vPhase = typeof parsed.phase === "string" && parsed.phase.trim() ? parsed.phase.trim().toLowerCase() : null;
     const vOutProv = typeof parsed.outside_provider === "string" && parsed.outside_provider.trim() ? parsed.outside_provider.trim().toLowerCase() : null;
@@ -321,12 +312,33 @@ export function scanAuthoritativeReviewLog(
       const rangeBase = typeof parsed.range_base === "string" && parsed.range_base.trim() ? parsed.range_base.trim() : null;
       if (rangeBase && !HEX_SHA_RE.test(rangeBase)) return { ok: false, reason: "invalid_range_base", rounds: [], earliestTsMs };
       const reviewScope = typeof parsed.review_scope === "string" && parsed.review_scope.trim() ? parsed.review_scope.trim().toLowerCase() : null;
-      const readOnly = Boolean(opts?.readOnlyKeys?.has(`${head}:${tree}`) || (bindingState === "changed" && startWtree && opts?.readOnlyKeys?.has(`${head}:${startWtree}`)));
-      shipRounds.push({ pass: passNum ?? shipRounds.length + 1, head, tree, timestamp: ts, completed: parsed.completed === true, bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, status: String(parsed.status), findings: resolved.findings });
+      const k1 = `${head}:${tree}`;
+      const explicitRo = typeof parsed.read_only === "boolean" ? parsed.read_only : null;
+      const isChangedFix = bindingState === "changed" && Boolean(startWtree && startWtree !== tree && opts?.fixTrees?.has(startWtree));
+      const keyHasFix = isChangedFix || Boolean(opts?.fixKeys?.has(k1));
+      const keyHasRo = Boolean(opts?.readOnlyKeys?.has(k1) || (bindingState === "changed" && startWtree && opts?.readOnlyKeys?.has(`${head}:${startWtree}`)));
+      const readOnly = explicitRo !== null ? explicitRo : (bindingState === "changed" ? false : (keyHasRo && !keyHasFix));
+      const legacyPreUpgrade = Boolean(isLegacyNullVia || typeof parsed.findings === "number");
+      const completedVoices = new Set<string>(["step9", ...(Array.isArray(parsed.review_roles_completed) ? parsed.review_roles_completed.map(normalizeVoiceClass) : [])]);
+      const entry: ScannedReviewRound = { pass: passNum ?? 0, head, tree, timestamp: ts, completed: parsed.completed === true || (isLegacyNullVia && parsed.completed !== false), bindingState, startWtree, endWtree, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, isScoped, rangeBase, reviewScope, readOnly, legacyPreUpgrade, completedVoices, status: String(parsed.status), findings: pinStep9FindingsVoiceClass(resolved.findings) };
+      if (isShipVia) {
+        shipReviewKeys.add(k1);
+        indexedShipRounds.push({ idx: lineIdx, round: entry });
+      } else {
+        legacyCandidates.push({ idx: lineIdx, round: entry, tsMs });
+      }
     } else {
       voiceRows.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp, scopeDriftDetected: parsed.scope_drift_detected === true, riskEscalationDetected: parsed.risk_escalation_detected === true, findings: resolved.findings });
     }
   }
+  for (const cand of legacyCandidates) {
+    if (shipReviewKeys.has(`${cand.round.head}:${cand.round.tree}`)) continue;
+    indexedShipRounds.push({ idx: cand.idx, round: cand.round });
+    if (cand.tsMs !== null && (earliestTsMs === null || cand.tsMs < earliestTsMs)) earliestTsMs = cand.tsMs;
+  }
+  indexedShipRounds.sort((a, b) => a.idx - b.idx);
+  const shipRounds = indexedShipRounds.map((x, idx) => (x.round.pass > 0 ? x.round : { ...x.round, pass: idx + 1 }));
+  markTrailingReadOnlyOverlaps(shipRounds, opts);
   const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
   if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
   return { ok: true, rounds: shipRounds, earliestTsMs };
@@ -430,6 +442,7 @@ function mapLogFindingsForRound(
       });
     }
     const fid = typeof raw.finding_id === "string" && raw.finding_id.trim() ? raw.finding_id.trim() : `r${roundNumber}-${rootCauseId}-${idx + 1}`;
+    const vc = inferRawFindingVoiceClass(raw);
     mapped.push({
       finding_id: fid,
       root_cause_id: emittedRcId,
@@ -438,6 +451,7 @@ function mapLogFindingsForRound(
       ...(par ? { parent_root_cause_id: par } : {}),
       ...(sp ? { split_from: sp } : {}),
       ...(effectiveRenamedFrom ? { renamed_from: effectiveRenamedFrom } : {}),
+      ...(vc !== "step9" ? { voice_class: vc } : {}),
       classification: "substantive_blocker",
       severity: sev,
       status: isReopened ? "reopened" : isReg ? "new_regression" : isOpen ? "open" : "verified_closed",
@@ -452,7 +466,8 @@ function mapLogFindingsForRound(
       if (seenIds.has(rcId) || prevInfo.aliases.some((a) => seenIds.has(a))) continue;
       if (allowedImplicitFiles !== null) {
         const exact = prevInfo.pathExact;
-        if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
+        if (exact === "legacy-preupgrade") { if (Boolean(scanned.rangeBase) || scanned.reviewScope === "diff-plus-blocking" || allowedImplicitFiles.size === 0) continue; }
+        else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
       mapped.push({
         finding_id: `r${roundNumber}-closed-${rcId}`,
@@ -497,62 +512,20 @@ function mergeMonotonicLineage(
   const preds: PredecessorAttempt[] = [];
   for (const item of rawPreds) {
     if (!isPlainObj(item)) return { ok: false, reason: "invalid_predecessor_attempt" };
-    const roundsUsed = typeof item.rounds_used === "number"
-      ? item.rounds_used
-      : typeof item.rounds_completed === "number"
-        ? item.rounds_completed
-        : NaN;
-    const elapsedSec = typeof item.elapsed_wall_seconds === "number"
-      ? item.elapsed_wall_seconds
-      : typeof item.wall_time_seconds === "number"
-        ? item.wall_time_seconds
-        : 0;
-    const revUsd = typeof item.review_cost_usd === "number"
-      ? item.review_cost_usd
-      : typeof item.cumulative_cost_usd === "number"
-        ? item.cumulative_cost_usd
-        : 0;
+    const roundsUsed = typeof item.rounds_used === "number" ? item.rounds_used : typeof item.rounds_completed === "number" ? item.rounds_completed : NaN;
+    const elapsedSec = typeof item.elapsed_wall_seconds === "number" ? item.elapsed_wall_seconds : typeof item.wall_time_seconds === "number" ? item.wall_time_seconds : 0;
+    const revUsd = typeof item.review_cost_usd === "number" ? item.review_cost_usd : typeof item.cumulative_cost_usd === "number" ? item.cumulative_cost_usd : 0;
     const implUsd = typeof item.implementation_cost_usd === "number" ? item.implementation_cost_usd : 0;
-    if (!Number.isInteger(roundsUsed) || roundsUsed < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) {
-      return { ok: false, reason: "invalid_predecessor_metrics" };
-    }
-    const prRef = typeof item.pr_ref === "string" && item.pr_ref.trim()
-      ? item.pr_ref.trim()
-      : typeof item.attempt_id === "string" && item.attempt_id.trim()
-        ? item.attempt_id.trim()
-        : `pred-${preds.length + 1}`;
-    const preserved = Array.isArray(item.preserved_reproducers)
-      ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-      : [];
-    const predHead = typeof item.head_sha === "string" && item.head_sha.trim()
-      ? item.head_sha.trim().toLowerCase()
-      : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim()
-        ? item.terminal_head_sha.trim().toLowerCase()
-        : "0".repeat(40);
+    if (!Number.isInteger(roundsUsed) || roundsUsed < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) return { ok: false, reason: "invalid_predecessor_metrics" };
+    const prRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : `pred-${preds.length + 1}`;
+    const preserved = Array.isArray(item.preserved_reproducers) ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+    const predHead = typeof item.head_sha === "string" && item.head_sha.trim() ? item.head_sha.trim().toLowerCase() : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim() ? item.terminal_head_sha.trim().toLowerCase() : "0".repeat(40);
     const rawDisp = typeof item.disposition === "string" ? item.disposition.trim() : "implementation_rejected";
     const disposition: StopDisposition = rawDisp === "temporarily_blocked" || rawDisp === "objective_invalidated" ? rawDisp : "implementation_rejected";
-    const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null
-      ? item.stopped_at_utc.trim()
-      : new Date(Math.min(earliestMs, nowMs)).toISOString();
-    const closedIds = Array.isArray(item.closed_root_cause_ids)
-      ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
-      : undefined;
-    const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop)
-      ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
-      : undefined;
-    preds.push({
-      pr_ref: prRef,
-      head_sha: predHead,
-      rounds_used: roundsUsed,
-      elapsed_wall_seconds: elapsedSec,
-      review_cost_usd: revUsd,
-      implementation_cost_usd: implUsd,
-      disposition,
-      preserved_reproducers: preserved,
-      ...(closedIds ? { closed_root_cause_ids: closedIds } : {}),
-      ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}),
-      stopped_at_utc: stoppedAt,
-    });
+    const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null ? item.stopped_at_utc.trim() : new Date(Math.min(earliestMs, nowMs)).toISOString();
+    const closedIds = Array.isArray(item.closed_root_cause_ids) ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
+    const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop) ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
+    preds.push({ pr_ref: prRef, head_sha: predHead, rounds_used: roundsUsed, elapsed_wall_seconds: elapsedSec, review_cost_usd: revUsd, implementation_cost_usd: implUsd, disposition, preserved_reproducers: preserved, ...(closedIds ? { closed_root_cause_ids: closedIds } : {}), ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}), stopped_at_utc: stoppedAt });
   }
 
   let inheritedReproducers: string[] | undefined;
@@ -574,8 +547,11 @@ function mergeMonotonicLineage(
 
   const rawStartMs = pData?.startedMs ?? null;
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
-  const liveElapsedSec = Math.max(0, Math.round((nowMs - startMs) / 1000));
-  const branchWallSec = Math.max(0, Math.round((nowMs - earliestMs) / 1000));
+  const elapsedPolicy = resolveElapsedCapPolicy(env, pData?.maxHours ?? null);
+  if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
+  const activeRoundsSec = computeActiveReviewSeconds(summary.records, nowMs);
+  const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
+  const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;
   const parseErrors: string[] = [];
   const envCost = [
@@ -652,7 +628,7 @@ function buildAuthoritativeSnapshots(
     matchedIdx[i] = found;
     bound = found - 1;
   }
-  const matchedRows = matchedIdx.map((idx) => ({ ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings] }));
+  const matchedRows = matchedIdx.map((idx) => ({ ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings], completedVoices: new Set(fixScanned[idx]!.completedVoices ?? ["step9"]) }));
   const consumed = new Set<number>(matchedIdx);
   for (let j = 0; j < fixScanned.length; j += 1) {
     if (consumed.has(j)) continue;
@@ -663,6 +639,7 @@ function buildAuthoritativeSnapshots(
     consumed.add(j);
     const base = matchedRows[target]!;
     base.findings.push(...dup.findings);
+    if (dup.completedVoices) for (const vc of dup.completedVoices) base.completedVoices.add(vc);
     if (dup.scopeDriftDetected) base.scopeDriftDetected = true;
     if (dup.riskEscalationDetected) base.riskEscalationDetected = true;
     if (dup.isScoped) base.isScoped = true;
@@ -675,6 +652,7 @@ function buildAuthoritativeSnapshots(
   let prevTree = "";
   let lastRowHead = "";
   let prevEvalTsMs = -Infinity;
+  let prevWasLegacyScalar = false;
   let earliestMs = initEarliestMs;
   for (let i = 0; i < matchedRows.length; i += 1) {
     const row = matchedRows[i]!;
@@ -683,16 +661,24 @@ function buildAuthoritativeSnapshots(
     const recTree = rec.tree.toLowerCase();
     const isStep94ChangedPass = row.bindingState === "changed";
     const isStep94CommitThenLog = isStep94ChangedPass && row.startWtree === recTree && row.startWtree !== row.tree;
-    if (!row.completed || (row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass)) return { ok: false, reason: "unverified_review_binding" };
-    if (rec.status === "stopped" && !isStep94ChangedPass) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
+    const rowHasLegacyScalar = row.findings.some((f) => f._legacy_scalar === true);
+    if (i === matchedRows.length - 1 && (row.legacyPreUpgrade === true || rowHasLegacyScalar)) return { ok: false, reason: "legacy_scalar_latest_round_unverified" };
+    if (prevWasLegacyScalar && rowHasLegacyScalar) return { ok: false, reason: "consecutive_legacy_scalar_rounds_unverified" };
+    prevWasLegacyScalar = rowHasLegacyScalar;
+    const isPriorLegacy = row.legacyPreUpgrade === true && i < matchedRows.length - 1;
+    const missingBindingLegacy = isPriorLegacy && !row.bindingState;
+    if (!row.completed || (!missingBindingLegacy && row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass)) return { ok: false, reason: "unverified_review_binding" };
+    if ((rec.status === "stopped" && !isStep94ChangedPass && !(isPriorLegacy && row.status.toLowerCase() !== "stopped")) || (rec.unlocated_blocking === true && !(isPriorLegacy && rowHasLegacyScalar))) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
     const evalHead = isStep94CommitThenLog ? recHead : row.head;
     const evalTree = isStep94CommitThenLog ? recTree : row.tree;
     if (!SHA40_RE.test(row.head) || !SHA40_RE.test(row.tree) || !SHA40_RE.test(evalHead) || !SHA40_RE.test(evalTree)) return { ok: false, reason: "invalid_round_commit_or_tree" };
-    const wtreeOk = isStep94CommitThenLog
-      ? (row.startWtree === evalTree && row.endWtree === row.tree && gitIsAncestor(cwd, evalHead, row.head, env))
-      : isStep94ChangedPass
-        ? (row.startWtree === row.tree && row.endWtree !== null && SHA40_RE.test(row.endWtree))
-        : (row.startWtree === row.tree && row.endWtree === row.tree);
+    const wtreeOk = missingBindingLegacy
+      ? true
+      : isStep94CommitThenLog
+        ? (row.startWtree === evalTree && row.endWtree === row.tree && gitIsAncestor(cwd, evalHead, row.head, env))
+        : isStep94ChangedPass
+          ? (row.startWtree === row.tree && row.endWtree !== null && SHA40_RE.test(row.endWtree))
+          : (row.startWtree === row.tree && row.endWtree === row.tree);
     if (!wtreeOk) return { ok: false, reason: "review_binding_wtree_mismatch" };
     const rowGitTree = gitTreeOf(cwd, row.head, env);
     if (!rowGitTree || rowGitTree !== row.tree) return { ok: false, reason: "git_tree_mismatch" };
@@ -715,7 +701,10 @@ function buildAuthoritativeSnapshots(
     if (evalTsMs > nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "future_round_timestamp" };
     if (evalTsMs < prevEvalTsMs) return { ok: false, reason: "non_monotonic_round_timestamps" };
     prevEvalTsMs = evalTsMs;
-    snapshots.push({ round_number: roundNumber, pr_ref: prRef, evaluated_head_sha: evalHead, evaluated_tree_sha: evalTree, evaluated_at_utc: new Date(evalTsMs).toISOString(), scope_drift_detected: row.scopeDriftDetected === true, risk_escalation_detected: row.riskEscalationDetected === true, findings: mapped.findings });
+    const roles = new Set<string>(row.completedVoices ?? ["step9"]);
+    roles.add("step9");
+    for (const rf of row.findings) roles.add(inferRawFindingVoiceClass(rf));
+    snapshots.push({ round_number: roundNumber, pr_ref: prRef, evaluated_head_sha: evalHead, evaluated_tree_sha: evalTree, evaluated_at_utc: new Date(evalTsMs).toISOString(), review_roles_completed: [...roles].sort(), scope_drift_detected: row.scopeDriftDetected === true, risk_escalation_detected: row.riskEscalationDetected === true, findings: mapped.findings });
     prevOpen = mapped.openMap;
     prevHead = evalHead;
     prevTree = evalTree;
@@ -741,38 +730,47 @@ export function deriveAuthoritativeConvergenceInput(
   const rev = summary.revision;
   if (rev.dirty || rev.wtree !== rev.tree) return { ok: false, reason: "working_tree_dirty" };
   if (summary.unconsumed_starts.length > 0) return { ok: false, reason: "unconsumed_review_starts" };
-
   const fixRecords = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
-  if (fixRecords.length !== summary.rounds || fixRecords.length < 2) {
-    return { ok: false, reason: "authoritative_round_count_mismatch" };
-  }
-  if (fixRecords.some((r) => r.unlocated_blocking === true || (r.status !== "clean" && r.status !== "issues_found" && r.status !== "stopped"))) {
-    return { ok: false, reason: "incomplete_or_unlocated_round_record" };
-  }
-
+  if (fixRecords.length !== summary.rounds || fixRecords.length < 2) return { ok: false, reason: "authoritative_round_count_mismatch" };
   const stateRoot = resolveStateRoot(env);
   const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
-  const readOnlyKeys = new Set(summary.records.filter((r) => r.read_only && isAuthoritativeForChannel(r, env)).map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
-  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, env });
+  const readOnlyKeys = new Set<string>();
+  const roWindowByKey = new Map<string, { startMs: number; completedMs?: number }>();
+  for (const r of summary.records) {
+    if (!r.read_only || !isAuthoritativeForChannel(r, env)) continue;
+    const k = `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`;
+    readOnlyKeys.add(k);
+    const sMs = Date.parse(r.started_at), cMs = r.completed_at ? Date.parse(r.completed_at) : NaN;
+    if (Number.isFinite(sMs) && (!roWindowByKey.has(k) || sMs >= roWindowByKey.get(k)!.startMs)) roWindowByKey.set(k, { startMs: sMs, ...(Number.isFinite(cMs) ? { completedMs: cMs } : {}) });
+  }
+  const fixKeys = new Set(fixRecords.map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
+  const fixCommits = new Set(fixRecords.map((r) => r.head.toLowerCase()));
+  const fixTrees = new Set(fixRecords.map((r) => r.tree.toLowerCase()));
+  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env });
   if (!scan.ok) return { ok: false, reason: scan.reason };
-
+  for (let i = 0; i < fixRecords.length; i += 1) {
+    const r = fixRecords[i]!;
+    if (r.status === "clean" || r.status === "issues_found" || r.status === "stopped") continue;
+    const legacyOk = i < fixRecords.length - 1 && scan.rounds.some((sr) => sr.legacyPreUpgrade === true && sr.completed && sr.head === r.head.toLowerCase() && sr.tree === r.tree.toLowerCase());
+    if (!legacyOk) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
+  }
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
-
   const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber);
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
-
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   const pCfg = persistedCheck ? persistedCheck.data : null;
+  const elapsedPolicy = resolveElapsedCapPolicy(env, pCfg?.maxHours ?? null);
+  if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const mergedPilotConfig: PilotPolicyConfig = {
     pilot_enabled: pCfg ? pCfg.pilotEnabled : true,
     toggle_env_var: CONVERGENCE_TOGGLE_ENV,
     review_cap_mode: pCfg ? pCfg.capMode : "convergence",
     max_rounds: pCfg ? pCfg.maxRounds : null,
     max_cumulative_cost_usd: pCfg?.maxCost !== null && pCfg?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, pCfg.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD,
-    max_cumulative_elapsed_hours: pCfg?.maxHours !== null && pCfg?.maxHours !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, pCfg.maxHours) : DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
+    max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
     rollback_state: { active: pCfg ? pCfg.rollbackActive : false, triggered_reasons: [] },
   };
 

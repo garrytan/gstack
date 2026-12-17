@@ -191,6 +191,7 @@ export interface GuardedLedgerShape {
   external_prior_rounds?: unknown;
   external_prior_full?: unknown;
   external_prior_stop_locked?: unknown;
+  external_prior_hard_stop_locked?: unknown;
 }
 
 function stopIdentityKey(stop: unknown): string {
@@ -255,6 +256,9 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
   if (existing) {
     if (existing.external_prior_stop_locked === true) {
       nextLedger.external_prior_stop_locked = true;
+    }
+    if (existing.external_prior_hard_stop_locked === true) {
+      nextLedger.external_prior_hard_stop_locked = true;
     }
     if (typeof existing.external_prior_rounds === 'number' && existing.external_prior_rounds > 0) {
       const nextR = typeof nextLedger.external_prior_rounds === 'number' ? nextLedger.external_prior_rounds : 0;
