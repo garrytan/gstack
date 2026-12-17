@@ -11,6 +11,7 @@
  * - Instant rollback to the standing two-round cap when pilot_enabled !== true or
  *   rollback_state.active is true; explicit finite max_rounds honored for legacy v1 parity.
  */
+import { collectPriorVoiceClasses, computeMatchedVoiceTrend, isFirstTimeVoiceFinding, type CanonicalVoiceClass, type TrendRootCause } from "./review-convergence-voices";
 import {
   CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
@@ -21,7 +22,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   DEFAULT_MAX_LATENCY_RATIO_WITHOUT_COMPLETION_GAIN,
-  DEFAULT_MAX_ROUNDS,
+  DEFAULT_MAX_ROUNDS, FUTURE_CLOCK_SKEW_MS,
   emptyDedupSummary,
   emptyGateResults,
   hasForbiddenHindsightKey,
@@ -102,19 +103,19 @@ function checkAntiHindsight(input: DecisionPointInput): boolean {
   if (decisionMs === null) return false;
   if (input.lineage?.objective_started_at_utc !== undefined) {
     const startMs = parseIsoUtcMs(input.lineage.objective_started_at_utc);
-    if (startMs === null || startMs > decisionMs) return false;
+    if (startMs === null || startMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   for (const p of input.lineage?.predecessor_attempts ?? []) {
     const stopMs = parseIsoUtcMs(p?.stopped_at_utc);
-    if (stopMs === null || stopMs > decisionMs) return false;
+    if (stopMs === null || stopMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   for (const round of input.rounds ?? []) {
     const evalMs = parseIsoUtcMs(round?.evaluated_at_utc);
-    if (evalMs === null || evalMs > decisionMs) return false;
+    if (evalMs === null || evalMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   if (input.captain_authorization) {
     const authMs = parseIsoUtcMs(input.captain_authorization.authorized_at_utc);
-    if (authMs === null || authMs > decisionMs) return false;
+    if (authMs === null || authMs > decisionMs + FUTURE_CLOCK_SKEW_MS) return false;
   }
   return true;
 }
@@ -169,16 +170,7 @@ function computeObjectiveTotals(input: DecisionPointInput): ObjectiveTotals {
   };
 }
 
-interface DedupedRootCause {
-  root_cause_id: string;
-  is_open: boolean;
-  verified_closed: boolean;
-  reopened: boolean;
-  max_severity: FindingSeverity;
-  max_rank: number;
-  is_regression: boolean;
-  aliases: Set<string>;
-}
+type DedupedRootCause = TrendRootCause;
 
 interface RoundDedup {
   rawSubstantive: number;
@@ -194,7 +186,7 @@ interface RoundDedup {
   invalidEnum: boolean;
 }
 
-function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
+function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false, priorVoices: Set<CanonicalVoiceClass> | null = null): RoundDedup {
   const byRootCause = new Map<string, DedupedRootCause>();
   const byAlias = new Map<string, DedupedRootCause>();
   const aliasToKey = new Map<string, string>();
@@ -210,7 +202,7 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
     }
     if (f.severity === "advisory") { invalidEnum = true; continue; }
     rawSubstantive += 1;
-    const isOpen = OPEN_STATUSES.has(f.status), isReg = Boolean(f.is_regression) || f.status === "new_regression", rank = SEVERITY_RANK[f.severity];
+    const isOpen = OPEN_STATUSES.has(f.status), isReg = Boolean(f.is_regression) || f.status === "new_regression", rank = SEVERITY_RANK[f.severity], fFirstTime = isOpen && isFirstTimeVoiceFinding(f, priorVoices);
     const fp = typeof f.defect_fingerprint === "string" && f.defect_fingerprint.trim() ? `fp:${f.defect_fingerprint.trim().toLowerCase()}` : null;
     const aliasVals = [f.replaces_root_cause_id, f.parent_root_cause_id, f.split_from, f.renamed_from].filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
     const rcId = fp ?? aliasVals[0] ?? f.root_cause_id.trim();
@@ -223,6 +215,7 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
       if (!other || !existing) continue;
       for (const a of other.aliases) { existing.aliases.add(a); aliasToKey.set(a, targetKey); }
       if (other.is_open) {
+        existing.allOpenFromFirstTimeVoice = existing.is_open ? Boolean(existing.allOpenFromFirstTimeVoice) && Boolean(other.allOpenFromFirstTimeVoice) : Boolean(other.allOpenFromFirstTimeVoice);
         if (!existing.is_open || other.max_rank > existing.max_rank) { existing.max_severity = other.max_severity; existing.max_rank = other.max_rank; }
         existing.is_open = true; existing.verified_closed = false;
       } else if (!existing.is_open && other.max_rank > existing.max_rank) { existing.max_severity = other.max_severity; existing.max_rank = other.max_rank; }
@@ -231,10 +224,11 @@ function dedupRoundSubstantive(round: RoundSnapshot, isV2 = false): RoundDedup {
       byRootCause.delete(otherKey);
     }
     if (!existing) {
-      existing = { root_cause_id: targetKey, is_open: isOpen, verified_closed: f.status === "verified_closed" && !isOpen, reopened: f.status === "reopened", max_severity: f.severity, max_rank: rank, is_regression: isOpen && isReg, aliases: new Set(fAliases) };
+      existing = { root_cause_id: targetKey, is_open: isOpen, verified_closed: f.status === "verified_closed" && !isOpen, reopened: f.status === "reopened", max_severity: f.severity, max_rank: rank, is_regression: isOpen && isReg, aliases: new Set(fAliases), allOpenFromFirstTimeVoice: fFirstTime };
       byRootCause.set(targetKey, existing);
     } else if (isOpen) {
       for (const a of fAliases) existing.aliases.add(a);
+      existing.allOpenFromFirstTimeVoice = existing.is_open ? Boolean(existing.allOpenFromFirstTimeVoice) && fFirstTime : fFirstTime;
       if (!existing.is_open || rank > existing.max_rank) { existing.max_severity = f.severity; existing.max_rank = rank; }
       existing.is_open = true; existing.verified_closed = false;
       if (f.status === "reopened") existing.reopened = true;
@@ -338,6 +332,10 @@ interface RoundAnalysis {
   unaccountedPriorBlocker: boolean;
   invalidFindingEnum: boolean;
   severityEscalated: boolean;
+  trendNewSubstantive: number;
+  trendOpenCount: number;
+  trendMaxSeverityRank: number;
+  trendWeightedSeverity: number;
 }
 
 function normPriorKey(k: unknown): string {
@@ -348,7 +346,8 @@ function normPriorKey(k: unknown): string {
 function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_root_cause_ids?: string[] }> = [], isV2 = false): RoundAnalysis {
   const currentRound = rounds[rounds.length - 1]!;
   const prevRound = rounds.length >= 2 ? rounds[rounds.length - 2]! : null;
-  const curDedup = dedupRoundSubstantive(currentRound, isV2);
+  const priorVoices = collectPriorVoiceClasses(rounds);
+  const curDedup = dedupRoundSubstantive(currentRound, isV2, priorVoices);
   const prevDedup = prevRound ? dedupRoundSubstantive(prevRound, isV2) : null;
 
   let invalidFindingEnum = curDedup.invalidEnum || Boolean(prevDedup?.invalidEnum);
@@ -402,53 +401,10 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     if (![...cls].some((a) => curDedup.byRootCause.has(a) || curDedup.byAlias.has(a))) unaccountedPriorBlocker = true;
   }
 
-  let verifiedClosures = 0;
-  let newSubstantive = 0;
-  let recurringClosed = 0;
-  let reopenedSerious = 0;
-  let severityEscalated = false;
-  if (prevDedup) {
-    if (curDedup.openHigh + curDedup.unresolvedCritical > prevDedup.openHigh + prevDedup.unresolvedCritical) severityEscalated = true;
-    if (prevDedup.unresolvedCritical > 0 ? curDedup.unresolvedCritical >= prevDedup.unresolvedCritical : curDedup.unresolvedCritical > 0) severityEscalated = true;
-    const matchBuckets = (rcId: string, aliases: Set<string>, target: typeof curDedup) => {
-      const hits = new Set<NonNullable<ReturnType<typeof target.byRootCause.get>>>();
-      const direct = target.byRootCause.get(rcId);
-      if (direct) hits.add(direct);
-      for (const a of aliases) {
-        const byA = target.byAlias.get(a);
-        if (byA) hits.add(byA);
-      }
-      return [...hits];
-    };
-    for (const [rcId, prevRc] of prevDedup.byRootCause.entries()) {
-      if (!prevRc.is_open) continue;
-      const curBuckets = matchBuckets(rcId, prevRc.aliases, curDedup);
-      if (curBuckets.length === 0) unaccountedPriorBlocker = true;
-      else if (curBuckets.every((b) => b.verified_closed && !b.is_open)) verifiedClosures += 1;
-      else if (curBuckets.some((b) => b.is_open && b.max_rank > prevRc.max_rank)) severityEscalated = true;
-    }
-    for (const [rcId, curRc] of curDedup.byRootCause.entries()) {
-      if (!curRc.is_open) continue;
-      const prevBuckets = matchBuckets(rcId, curRc.aliases, prevDedup);
-      if (!prevBuckets.some((b) => b.is_open)) {
-        newSubstantive += 1;
-        if (curRc.max_severity === "high" || curRc.max_severity === "critical") severityEscalated = true;
-      }
-      if (curRc.reopened || [...curRc.aliases].some((a) => previouslyClosed.has(a))) {
-        recurringClosed += 1;
-        if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
-      }
-    }
-  } else {
-    newSubstantive = curDedup.openCount;
-    for (const [, curRc] of curDedup.byRootCause.entries()) {
-      if (curRc.is_open && (curRc.reopened || [...curRc.aliases].some((a) => previouslyClosed.has(a)))) {
-        recurringClosed += 1;
-        if (isV2 && curRc.max_rank >= 3 && !curRc.is_regression) reopenedSerious += 1;
-      }
-    }
-  }
-  curDedup.seriousRegression += reopenedSerious;
+  const trend = computeMatchedVoiceTrend(prevDedup, curDedup, previouslyClosed, isV2);
+  if (trend.unaccountedPriorBlocker) unaccountedPriorBlocker = true;
+  const { verifiedClosures, newSubstantive, recurringClosed, severityEscalated } = trend;
+  curDedup.seriousRegression += trend.reopenedSerious;
 
   let failingTestRepros = 0;
   let evidenceChecked = 0;
@@ -471,6 +427,10 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     unaccountedPriorBlocker,
     invalidFindingEnum,
     severityEscalated,
+    trendNewSubstantive: trend.trendNewSubstantive,
+    trendOpenCount: trend.trendOpenCount,
+    trendMaxSeverityRank: trend.trendMaxSeverityRank,
+    trendWeightedSeverity: trend.trendWeightedSeverity,
     dedupSummary: {
       raw_substantive_count: curDedup.rawSubstantive,
       deduped_open_substantive_count: curDedup.openCount,
@@ -711,12 +671,12 @@ export function evaluateConvergence(input: DecisionPointInput): ConvergenceDecis
 
   const gates: GateResults = {
     root_cause_dedup_applied: true,
-    closures_gt_new_substantive: prevDedup ? (dedupSummary.verified_closures_count > dedupSummary.new_substantive_count && curDedup.openCount < prevDedup.openCount) : true,
+    closures_gt_new_substantive: prevDedup ? (dedupSummary.verified_closures_count > analysis.trendNewSubstantive && analysis.trendOpenCount < prevDedup.openCount) : true,
     falling_severity: prevDedup
-      ? curDedup.openCount === 0 ||
+      ? analysis.trendOpenCount === 0 ||
         (!analysis.severityEscalated &&
-          curDedup.maxSeverityRank <= prevDedup.maxSeverityRank &&
-          curDedup.weightedSeverity < prevDedup.weightedSeverity)
+          analysis.trendMaxSeverityRank <= prevDedup.maxSeverityRank &&
+          analysis.trendWeightedSeverity < prevDedup.weightedSeverity)
       : true,
     zero_serious_regressions: curDedup.seriousRegression === 0,
     zero_scope_drift: !currentRound.scope_drift_detected,
