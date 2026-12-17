@@ -5493,13 +5493,15 @@ Garry for each; revisit 2026-10-29 unless a date says otherwise.
 - **P3 — move the /learn eval onto the shared skill eval** (`docs/designs/SKILL_EVAL_CONTRACT.md`) once GSTA-2 ships it,
   and drop the interim upstream `eval.mjs` path from `write-skill/references/diet.md`.
 
-### /implement B-stage deferrals (filed 2026-12-15, CEO review SELECTIVE EXPANSION)
+### /implement B-stage deferrals (filed 2026-12-15; status update 2026-12-17)
 
-- **Deferred from the `/implement` skill design** (`docs/designs/implementation-skill.md`) — not rejected. These are B-stage items for the planned `/implement` skill (turns an approved plan into verified, slop-free code), to be revisited once the A-core per-task cycle (TDD red-first + deterministic gates + two-hat test/impl separation + receipts) is proven on real tasks:
-  - **Structured deviation-escalation receipt.** Formalize the design's halt-and-show behavior into a fixed-shape report (plan said X / reality did Y / options / what I need from you).
-  - **Model-size auto-detection.** Detect the running model and auto-select task granularity / gate strictness (the model-aware knob).
-  - **Resume CLI (`--resume`).** Read durable per-task state and continue mid-graph; v1 already writes crash-safe state.
-  - **Host-native sub-agent dispatch + parallel lanes.** Generalize the `gstack-review-dispatch` pattern to spawn a fresh sub-agent per task (or per hat): structural context isolation and optional parallelism. The design deferred this to B (`docs/designs/implementation-skill.md`, Resolved Q1); v1 ships disciplined single-session execution — the pruning discipline in the per-task cycle plus the test-edit gate enforce the two-hat separation.
+- **Status: the A-core cycle is proven at production scale.** Evidence arc: csv2md dogfood rounds 4–5 (criterion-fidelity + two-commit topology hardening, commits `7e07a849`/`6dc8967d`), then moonwalker's manual-orders DCA run — 13 tasks over a real dependency DAG in dispatch mode, 13/13 receipts validated (fidelity maps + negative controls), 3042 backend + 500 vitest + 403 legacy + 102 chromium e2e tests green, mid-run decomposition repair (10→13 tasks), and t9's proof catching a genuine pre-existing production defect (startup recovery dropped the manual_order marking), fixed in-task. Deviations were escalated and recorded, never absorbed.
+- **Shipped from B:** host-native sub-agent dispatch (`adf35ea1` brief renderer + dispatch mode; `a900c592` decoupled it from the host's execution model). Structured deviation reporting exists in practice (child `DEVIATION:` lines, run-log deviation ledger, `mode_note`) but is not yet a fixed-shape receipt — formalization still open.
+- **Still deferred** (revisit on demand, not blocked):
+  - **Structured deviation-escalation receipt.** Formalize the halt-and-show behavior into a fixed-shape report (plan said X / reality did Y / options / what I need from you) — the run-log ledger is the seed.
+  - **Model-size auto-detection.** Detect the running model and auto-select task granularity / gate strictness.
+  - **Resume CLI (`--resume`).** Read durable per-task state and continue mid-graph; the state model (tasks.json + receipts + reports/) already supports it.
+  - **Parallel lanes.** Dispatch dependency-satisfied tasks concurrently when their `files` scopes are disjoint — the moonwalker run (t5/t6 briefs rendered 12s apart, both clean) is the first evidence it may be safe; the contract still says sequential.
   - **Live task-graph dashboard.** ASCII/HTML view of task states (pending→red→green→gated→committed) as a run progresses.
-  - **Effort:** M each. **Priority:** P3 (blocked on proving the /implement A-core cycle).
+  - **Effort:** M each. **Priority:** P3.
 
