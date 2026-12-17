@@ -24,7 +24,7 @@ import {
   recordCancelled,
   recordJudgment,
   recordSent,
-  statesNoBlocks,
+  rank, statesNoBlocks,
   verify,
   type JudgedLine,
   type MergedLine,
@@ -2120,7 +2120,20 @@ describe('fail-closed negative controls for CLASSIFICATION_ATTR', () => {
       '**Location:** `src/b.ts:20` — unrelated helper (Blocks: no)',
       '**Classification:** FIXABLE',
     ].join('\n'), true);
-    expect(locBlocksNo.blockers.length).toBeGreaterThanOrEqual(1);
+    expect(statesNoBlocks(locBlocksNo.lines[0]!.raw)).toBe(false);
+    expect(locBlocksNo.lines.every(l => !l.id.includes('#v'))).toBe(true);
+    expect(locBlocksNo.blockers.some(b => b.id === 'adversarial-native#1')).toBe(true);
+    const locBlocksNoZero = collectAndVerifyClassAttr('adversarial-native', [
+      `REVIEWED_TREE: ${CLASS_ATTR_TREE}`,
+      'REVIEW_VERDICT: blocking=0',
+      '',
+      '### 1. CRITICAL: Unauthenticated endpoint',
+      '**Location:** `src/b.ts:20` — unrelated helper (Blocks: no)',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true);
+    expect(statesNoBlocks(locBlocksNoZero.lines[0]!.raw)).toBe(false);
+    expect(locBlocksNoZero.lines.every(l => !l.id.includes('#v'))).toBe(true);
+    expect(locBlocksNoZero.blockers.some(b => b.id === 'adversarial-native#1')).toBe(true);
   });
 
   test('Pass 2 ledger reconciliation controls: Blocks: no with reason, duplicate_of into ghost, non-dismissible tamper rejection, and 2-segment / mid-finding grouped-v1 layouts', () => {
@@ -2472,5 +2485,257 @@ describe('fail-closed negative controls for CLASSIFICATION_ATTR', () => {
     expect(binHeading).toHaveLength(1);
     expect(binHeading[0]!.label).toBe('CRITICAL');
     expect(binHeading[0]!.raw).toContain('bin/gstack-ship-receipt:42');
+  });
+
+  test('Pass 4 regression matrix: rank-0 INVESTIGATE tags, same-file loci, bulletAttrs isolation, cross-finding Blocks: no, post-Severity attrs, fences, and trailing-Classification reconciliation', () => {
+    // 1. Rank-0 INVESTIGATE tags/headings never mark an incidental Low-level phrase as explicitly rated
+    expect(parseFindings('adversarial-native', '### 1. Low-level bug (INVESTIGATE) in `src/a.ts:10`\n**Classification:** FIXABLE', true).map(f => f.label)).toEqual(['CRITICAL']);
+    expect(parseFindings('adversarial-native', '## INVESTIGATE\n- Low-level bug in `src/a.ts:10`\n- **Classification:** FIXABLE', true).map(f => f.label)).toEqual(['CRITICAL']);
+    expect(parseFindings('adversarial-native', '### 1. Low-level bug — INVESTIGATE\n**Classification:** FIXABLE', true).map(f => f.label)).toEqual(['CRITICAL']);
+    expect(parseFindings('adversarial-native', 'INVESTIGATE: Low-level bug in `src/a.ts:10`\n**Classification:** FIXABLE', true).map(f => f.label)).toEqual(['CRITICAL']);
+
+    // 2. Open heading rejects post-gap numbered different-file finding and post-gap plain prose before Classification
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Nit in `src/a.ts:10`',
+      '**Problem:** Minor.',
+      '',
+      '2. Auth bypass in `src/auth.ts:95`.',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Nit in `src/a.ts:10`',
+      '**Problem:** Minor.',
+      '',
+      'The session token is never invalidated on logout.',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+
+    // 3. Bulleted & non-bulleted Impact: High and inline Severity: High escalate Classification: FIXABLE to CRITICAL
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Cache',
+      '- **Classification:** FIXABLE',
+      '- **Impact:** High — drops writes in `src/cache.ts:12`',
+    ].join('\n'), true).map(f => f.label)).toEqual(['CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '## Medium',
+      '',
+      '1. Cache lookup in `src/cache.ts:10`',
+      '**Classification:** FIXABLE',
+      '**Impact:** High — drops writes in `src/cache.ts:10`',
+    ].join('\n'), true).map(f => f.label)).toEqual(['CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '**Medium:** Cache lookup in `src/cache.ts:10`',
+      '**Classification:** FIXABLE',
+      '**Impact:** Drops writes on restart; Severity: High.',
+    ].join('\n'), true).map(f => f.label)).toEqual(['CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '- [Low] Cache lookup in `src/cache.ts:10`',
+      '- **Classification:** FIXABLE',
+      '- **Impact:** Drops writes on restart; Severity: High.',
+    ].join('\n'), true).map(f => f.label)).toEqual(['CRITICAL']);
+
+    // 4. Body attributes and different-file prose preserve locus and never swallow a second Classification: FIXABLE
+    expect(parseFindings('adversarial-native', [
+      '### 1. Nit in `src/a.ts:10`',
+      '**Impact:** Minor.',
+      '**Severity:** Low',
+      '',
+      '**Location:** `src/auth.ts:40`',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '**Medium:** Nit in `src/a.ts:10`',
+      'Separately, `src/auth.ts:22` skips rotation.',
+      '**Impact:** Session fixation.',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Medium', 'CRITICAL']);
+
+    // 5. Rejected bullet head never poisons bulletAttrs; numbered item with plain attrs binds post-gap plain Severity: Low
+    expect(parseFindings('adversarial-native', [
+      '- Unrelated bullet in `src/a.ts:10`',
+      '**Classification:** FIXABLE',
+      '**Location:** `src/auth.ts:50`',
+      '**Problem:** Unauthenticated RCE.',
+      '',
+      '- **Severity:** Low',
+    ].join('\n'), true).map(f => f.label)).toEqual(['CRITICAL', 'Low']);
+    expect(parseFindings('adversarial-native', [
+      '1. Missing null check in `src/a.ts:10`',
+      '**Classification:** FIXABLE',
+      '',
+      '**Severity:** Low',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low']);
+
+    // 6. Same-file different-line Location never merges into preceding Low/Medium finding
+    expect(parseFindings('adversarial-native', [
+      '**Medium:** Redundant log in `src/auth.ts:10`',
+      '',
+      '**Location:** `src/auth.ts:95`',
+      '**Problem:** Missing auth check.',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Medium', 'CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Nit in `src/auth.ts:10`',
+      '**Problem:** Minor.',
+      '',
+      '**Location:** `src/auth.ts:95`',
+      '**Impact:** Unauthenticated admin access.',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+    expect(parseFindings('adversarial-native', [
+      '- [Low] Nit in `src/auth.ts:10`',
+      '- **Classification:** FIXABLE',
+      '- **Location:** `src/auth.ts:95`',
+      '- **Problem:** Unauthenticated admin access.',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+
+    // 7. Post-gap Classification leading High/numbered finding never binds backward to Low
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Cache nit in `src/a.ts:10`',
+      '',
+      '**Classification:** FIXABLE',
+      '**High:** Auth bypass in `src/auth.ts:50`',
+    ].join('\n'), true).some(f => f.label === 'CRITICAL')).toBe(true);
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Cache nit in `src/a.ts:10`',
+      '',
+      '**Classification:** FIXABLE',
+      '2. Auth bypass in `src/auth.ts:50`',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+
+    // 8. Indented post-gap different-file Location under numbered Low item breaks before Classification: FIXABLE
+    expect(parseFindings('adversarial-native', [
+      '1. [Low] Nit in `src/a.ts:10`',
+      '   - **Problem:** Minor.',
+      '',
+      '   - **Location:** `src/auth.ts:50`',
+      '   - **Problem:** Auth bypass.',
+      '   - **Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+
+    // 9. Post-gap Severity finding never inherits stale head/locus from Finding 1
+    const staleCrit = parseFindings('adversarial-native', [
+      '### 1. [Low] Cache nit in `src/a.ts:10`',
+      '**Classification:** FIXABLE',
+      '',
+      '**Severity:** CRITICAL',
+      '**Location:** `src/auth.ts:50`',
+      '**Problem:** Auth bypass.',
+    ].join('\n'), true);
+    expect(staleCrit).toHaveLength(2);
+    expect(staleCrit[1]!.raw).not.toContain('src/a.ts:10');
+    expect(staleCrit[1]!.raw).toContain('src/auth.ts:50');
+    expect(parseFindings('adversarial-native', [
+      '### 1. [Low] Cache nit in `src/a.ts:10`',
+      '**Classification:** FIXABLE',
+      '',
+      '**Severity:** Medium',
+      '**Location:** `src/auth.ts:50`',
+      '**Classification:** FIXABLE',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Low', 'Medium']);
+
+    // 10. Cross-finding Blocks: no hijacking never suppresses CRITICAL/High blockers (live)
+    const hijackInline = parseFindings('adversarial-native', [
+      '- **Classification:** FIXABLE',
+      '- **Problem:** Command injection in `src/exec.ts:42`',
+      '- **Severity:** Critical',
+      '- **Summary:** Minor formatting issue in `src/ui.ts:10`',
+      '- **Blocks:** no',
+      '- **Severity:** Low',
+    ].join('\n'), true);
+    expect(hijackInline.some(f => (rank(f.label) ?? 0) >= 4 && !statesNoBlocks(f.raw))).toBe(true);
+    expect(statesNoBlocks(hijackInline[0]!.raw)).toBe(false);
+    const hijackMixedStyle = parseFindings('adversarial-native', [
+      '### 1. CRITICAL: Auth bypass in `src/auth.ts:10`',
+      '**Classification:** FIXABLE',
+      '- **Summary:** Minor nit in `src/ui.ts:10`',
+      '- **Blocks:** no',
+      '- **Severity:** Low',
+    ].join('\n'), true);
+    expect(hijackMixedStyle.some(f => (rank(f.label) ?? 0) >= 4 && !statesNoBlocks(f.raw))).toBe(true);
+    expect(statesNoBlocks(hijackMixedStyle[0]!.raw)).toBe(false);
+
+    // 11. Post-Severity body attribute preserves defect description and file:line locus
+    const postSevBody = parseFindings('adversarial-native', [
+      '- **Classification:** FIXABLE',
+      '- **Severity:** Medium',
+      '- **Problem:** Missing auth check in `src/auth.ts:42`',
+      '- **Blocks:** yes',
+    ].join('\n'), true);
+    expect(postSevBody).toHaveLength(1);
+    expect(postSevBody[0]!.label).toBe('CRITICAL');
+    expect(postSevBody[0]!.raw).toContain('src/auth.ts:42');
+    expect(postSevBody[0]!.raw).toContain('Missing auth check');
+
+    // 12. Outdented sibling bullet under ## Medium, post-blank explicit CRITICAL under heading, bold Classification, inline triple-backtick fence, plain prose after Severity: Low
+    expect(parseFindings('adversarial-native', [
+      '## Medium',
+      '- First finding in `src/net.ts:15`',
+      '  - **Classification:** FIXABLE',
+      '- Second finding in `src/retry.ts:40`',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Medium', 'Medium']);
+    expect(parseFindings('adversarial-native', [
+      '### 1. Auth check in `src/auth.ts:10`',
+      '**Classification:** FIXABLE',
+      '',
+      '**CRITICAL:** Token bypasses verification.',
+      '**Severity:** Low',
+    ].join('\n'), true).some(f => (rank(f.label) ?? 0) >= 4)).toBe(true);
+    expect(parseFindings('adversarial-native', '### 1. [Low] Nit in `src/a.ts:10`\n**Classification: FIXABLE**', true).map(f => f.label)).toEqual(['Low']);
+    expect(parseFindings('adversarial-native', '```foo```\n### 1. [Low] Nit in `src/a.ts:10`\n**Classification:** FIXABLE', true).map(f => f.label)).toEqual(['Low']);
+    const unratedProseAfterLow = parseFindings('adversarial-native', [
+      'lib/a.ts:10 — minor style',
+      'Severity: Low',
+      'The session token is never invalidated on logout.',
+      'Classification: FIXABLE',
+    ].join('\n'), true);
+    expect(unratedProseAfterLow.map(f => f.label)).toEqual(['Low', 'CRITICAL']);
+    expect(unratedProseAfterLow[1]!.raw).toContain('session token');
+
+    // 13. Heading-rated post-gap Blocks: no binds on [High] (0 blockers) while CRITICAL and unrated stay blocking
+    const headingRatedPostGap = parseFindings('adversarial-native', [
+      '### 1. [High] Retry policy in `src/net.ts:10`',
+      '**Classification:** FIXABLE',
+      '',
+      '**Blocks:** no',
+    ].join('\n'), true);
+    expect(headingRatedPostGap).toHaveLength(1);
+    expect(statesNoBlocks(headingRatedPostGap[0]!.raw)).toBe(true);
+    const critHeadingPostGap = parseFindings('adversarial-native', [
+      '### 1. CRITICAL: Auth bypass in `src/auth.ts:10`',
+      '**Classification:** FIXABLE',
+      '',
+      '**Blocks:** no',
+    ].join('\n'), true);
+    expect(critHeadingPostGap.some(f => (rank(f.label) ?? 0) >= 4 && !statesNoBlocks(f.raw))).toBe(true);
+
+    // 14. Legacy grouped-v1 reconciliation: Severity: Low + Blocks: no before trailing Classification: FIXABLE reconciles cleanly (0 blockers)
+    const cTrail = mkPassDir('p4-legacy-trailing-class-after-blocks-no');
+    const bfTrail = path.join(cTrail.dir, 'briefs/nat.md');
+    const ofTrail = path.join(cTrail.dir, 'out/nat.txt');
+    const briefTrail = `Review brief for adversarial-native on ${CLASS_ATTR_TREE}\n`;
+    fs.writeFileSync(bfTrail, briefTrail);
+    appendEvent(cTrail.ledger, { event: 'rendered', reader: 'adversarial-native', role: 'adversarial-native', file: bfTrail, sha256: promptHash(briefTrail), bytes: Buffer.byteLength(briefTrail), pass: 'p1', stage: 'voices', workdir: CLASS_ATTR_WORKDIR, tree: CLASS_ATTR_TREE, verdict: 1 });
+    expect(recordSent(cTrail.ledger, 'adversarial-native', briefTrail).ok).toBe(true);
+    const trailReply = [
+      `REVIEWED_TREE: ${CLASS_ATTR_TREE}`,
+      'REVIEW_VERDICT: blocking=0',
+      '',
+      '### 1. Minor nit in `src/a.ts:10`',
+      '- **Severity:** Low',
+      '- **Blocks:** no',
+      '- **Classification:** FIXABLE',
+    ].join('\n');
+    fs.writeFileSync(ofTrail, trailReply);
+    const shaTrail = promptHash(trailReply);
+    const legacyTrailRows: MergedLine[] = [
+      { id: 'adversarial-native#1', reader: 'adversarial-native', label: 'Low', stated: { severity: 'Low', blocks: 'no' }, raw: '### 1. Minor nit in `src/a.ts:10` | - **Severity:** Low | - **Blocks:** no', output_sha256: shaTrail },
+      { id: 'adversarial-native#2', reader: 'adversarial-native', label: 'CRITICAL', raw: '- **Classification:** FIXABLE', output_sha256: shaTrail },
+    ];
+    fs.writeFileSync(cTrail.merged, legacyTrailRows.map(r => JSON.stringify(r) + '\n').join(''));
+    appendEvent(cTrail.ledger, { event: 'output', reader: 'adversarial-native', sha256: shaTrail, file: path.resolve(ofTrail), merged: path.resolve(cTrail.merged), ids: legacyTrailRows.map(r => r.id), review: true, tree: CLASS_ATTR_TREE, reported_tree: CLASS_ATTR_TREE, tree_ok: true });
+    judgeAll(cTrail.ledger, cTrail.merged, cTrail.dir);
+    expect(verify(cTrail.ledger).clean).toBe(true);
+    expect(ledgerBlockers(cTrail.ledger)).toEqual([]);
   });
 });
