@@ -244,4 +244,106 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(rSpec.stdout).toContain('UNRESOLVED_BLOCKERS: src/untouched.ts:1:security');
     expect(rSpec.stdout).not.toContain('REVIEW_EVIDENCE: valid');
   });
+
+  test('hydrated render without --base uses online PR base (not offline origin/main) for outside-diff blocker verification', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-render-pr-base-')));
+    dirs.push(root);
+    fs.writeFileSync(path.join(root, 'gitconfig'), '[commit]\n\tgpgsign = false\n');
+    const work = path.join(root, 'work');
+    const state = path.join(root, 'state');
+    const fakeBin = path.join(root, 'fake-bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    // Fake gh returning PR baseRefName = "release" for `gh pr view` (empty for `gh pr list`).
+    const fakeGh = path.join(fakeBin, 'gh');
+    fs.writeFileSync(fakeGh, [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = "pr" ] && [ "$2" = "view" ]; then echo "release"; exit 0; fi',
+      'if [ "$1" = "pr" ] && [ "$2" = "list" ]; then echo "[]"; exit 0; fi',
+      'exit 1',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+      HOME: root,
+      GSTACK_HOME: state,
+      GSTACK_STATE_ROOT: state,
+      GSTACK_OFFLINE: '0',
+      GSTACK_REVIEW_CAP_MODE: 'fixed2',
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@t',
+      GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
+    };
+    const sh = (cwd: string, c: string) => {
+      const r = spawnSync('bash', ['-c', c], { cwd, env, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`${c}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    // Repo with origin/release AND origin/main, plus origin/HEAD pointing at feature branch (skipped).
+    // Feature branches from main: src/main-only.ts changed relative to release, unchanged relative to main.
+    sh(root, 'git init -q --bare -b release origin.git && git clone -q origin.git work');
+    sh(work, "echo '{}' > package.json && mkdir src && echo 'export const base = 1;' > src/base.ts && git add -A && git commit -qm release-base && git push -q origin release");
+    sh(work, "git checkout -q -b main && echo 'export const fromMain = 1;' > src/main-only.ts && git add -A && git commit -qm main-commit && git push -q origin main");
+    const c1 = sh(work, 'git rev-parse HEAD');
+    sh(work, "git checkout -q -b feat && echo 'export const feat = 1;' > src/feat.ts && git add -A && git commit -qm feat-commit && git push -q origin feat && git remote set-head origin feat");
+    const head = sh(work, 'git rev-parse HEAD');
+    const tree = sh(work, 'git rev-parse HEAD^{tree}');
+
+    const slugRes = spawnSync(path.join(BIN, 'gstack-slug'), ['--get', 'REPO_SLUG'], { cwd: work, env, encoding: 'utf8', timeout: 30_000 });
+    expect(slugRes.status, slugRes.stderr).toBe(0);
+    const slug = slugRes.stdout.trim();
+    const projDir = path.join(state, 'projects', slug);
+    fs.mkdirSync(projDir, { recursive: true });
+    // Deferred CRITICAL on src/main-only.ts: INSIDE the diff vs origin/release, OUTSIDE vs origin/main.
+    const deferredInReleaseDiff = {
+      id: 'f1',
+      fingerprint: 'src/main-only.ts:1:security',
+      path: 'src/main-only.ts',
+      line: 1,
+      category: 'security',
+      severity: 'CRITICAL',
+      blocking: true,
+      action: 'deferred',
+      status: 'deferred',
+      disposition: 'deferred',
+      locus: 'outside',
+      scope: 'defer',
+      reason: 'claimed outside diff',
+      summary: 'blocker on file changed between release and main',
+    };
+    const row1 = { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', critical: 1, completed: true, converged: false, commit: c1.slice(0, 7), commit_full: c1, tree: sh(work, `git rev-parse ${c1}^{tree}`), wtree: sh(work, `git rev-parse ${c1}^{tree}`), timestamp: '2026-12-17T00:00:01Z', findings: [deferredInReleaseDiff] };
+    const row2 = { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_open', critical: 1, completed: true, converged: false, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree, timestamp: '2026-12-17T00:00:02Z', findings: [deferredInReleaseDiff] };
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1), JSON.stringify(row2)].join('\n') + '\n');
+
+    // Without --base, render resolves PR base "release" via gh -> verifies against origin/release -> retains blocker (exit 3).
+    const rPresent = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-release-present')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rPresent.status, rPresent.stdout + rPresent.stderr).toBe(3);
+    expect(rPresent.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
+
+    // Positive control: a deferred CRITICAL on src/base.ts (untouched relative to origin/release) IS verified outside
+    // when refs/remotes/origin/release exists (proving origin/release was resolved, not accidentally failing closed).
+    const deferredOutsideRelease = { ...deferredInReleaseDiff, fingerprint: 'src/base.ts:1:security', path: 'src/base.ts' };
+    const row1Base = { ...row1, findings: [deferredOutsideRelease] };
+    const row2Base = { ...row2, findings: [deferredOutsideRelease] };
+    fs.writeFileSync(path.join(projDir, 'feat-reviews.jsonl'), [JSON.stringify(row1Base), JSON.stringify(row2Base)].join('\n') + '\n');
+    const rOutside = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-release-outside')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rOutside.status, rOutside.stdout + rOutside.stderr).toBe(3);
+    expect(rOutside.stdout).not.toContain('UNRESOLVED_BLOCKERS: src/base.ts:1:security');
+
+    // Negative control: once refs/remotes/origin/release is absent locally (even though local refs/heads/release
+    // and refs/remotes/origin/main still exist), carrying remote-qualified origin/release MUST fail closed and
+    // retain src/base.ts:1:security instead of falling back to origin/main or local release.
+    sh(work, 'git update-ref -d refs/remotes/origin/release');
+    const rMissing = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-release-missing')], {
+      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(rMissing.status, rMissing.stdout + rMissing.stderr).toBe(3);
+    expect(rMissing.stdout).toContain('UNRESOLVED_BLOCKERS: src/base.ts:1:security');
+  });
 });

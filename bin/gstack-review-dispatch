@@ -43,7 +43,7 @@ import { collectLive, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { resultLine, resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { TARGETED_RULES, parseClassList, targetedBriefSha, targetedRead } from '../lib/review-targeted';
-import { resolveBaseBranch } from '../lib/ship-policy';
+import { defaultBaseBranch, noDefaultBaseLine } from '../lib/default-base';
 import { auditVerdict, eventsDigest, loadReaders, readersLine, scanEvents, type ToolEvent } from '../lib/review-fetch';
 import { effectiveReaders, READERS_POLICY_DEFAULT, type EffectiveReaders } from '../lib/ship-policy-readers';
 import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rerunBlocked, sweepResult, type Inventory } from '../lib/review-sweep';
@@ -257,12 +257,26 @@ function render(): number {
   const renderDiffBase = flag('--diff-base');
   const renderBaseFlag = flag('--base');
   const explicitBase = renderBaseFlag?.trim() || undefined;
-  let resolvedBaseCache: string | undefined;
-  const getResolvedBase = () => resolvedBaseCache ?? (resolvedBaseCache = resolveBaseBranch(renderRoot, explicitBase));
+  let resolvedBaseCache: { branch: string; summaryBase: string | null } | undefined;
+  const getRenderBase = () => {
+    if (resolvedBaseCache) return resolvedBaseCache;
+    if (explicitBase) {
+      resolvedBaseCache = { branch: explicitBase.replace(/^origin\//, ''), summaryBase: explicitBase };
+      return resolvedBaseCache;
+    }
+    const found = defaultBaseBranch(renderRoot);
+    if (!found.branch && found.skipped) process.stderr.write(`gstack: ${noDefaultBaseLine(found.skipped)}\n`);
+    resolvedBaseCache = {
+      branch: found.branch ?? 'main',
+      summaryBase: found.branch ? `${found.remote ?? 'origin'}/${found.branch}` : null,
+    };
+    return resolvedBaseCache;
+  };
   const renderDiffBaseResolvable = !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null;
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
   if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
-    const hydrated = hydrateOrRefuse('render', renderRoot, explicitBase ?? getResolvedBase(), { summaryBase: explicitBase ?? null });
+    const resolved = getRenderBase();
+    const hydrated = hydrateOrRefuse('render', renderRoot, resolved.summaryBase ?? resolved.branch, { summaryBase: resolved.summaryBase });
     if (!hydrated) return EXIT.refused;
     renderPrior = {
       ...(hydrated.priorRounds > 0 || hydrated.priorFull > 0 ? { priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull } : {}),
@@ -274,7 +288,8 @@ function render(): number {
   const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
   const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
   const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
-  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(explicitBase ? { base: explicitBase } : {}), ...renderPrior });
+  const gateBase = resolvedBaseCache ? (resolvedBaseCache.summaryBase ?? undefined) : explicitBase;
+  const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(gateBase ? { base: gateBase } : {}), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     if (!shouldSkipCapRefusalRecord(renderGate)) {
       recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
@@ -291,7 +306,7 @@ function render(): number {
   const merged = role === 'adversarial-native' && !!flag('--classes');
   const brief = role === 'targeted' || merged ? readFile(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist, 'targeted brief') : undefined;
   if (role === 'targeted' || merged) {
-    const base = getResolvedBase();
+    const base = getRenderBase().branch;
     const mb = mergeBaseWith(base);
     const full = diffBase ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`], { encoding: 'utf8', timeout: 30_000 }).stdout?.trim() : undefined;
     if (!full || full !== mb) throw new BriefError(`the targeted reader reads the whole diff on every pass: --diff-base must be the merge base with ${base} (${mb ?? 'unresolved'}), got ${diffBase ?? 'none'}`);
