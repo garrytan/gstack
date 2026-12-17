@@ -11,6 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
+import { collapseVerifiedCleanPassRows, exactRowDedupeKey } from './review-pass-dedupe';
 
 export interface PrReviewHistory {
   /** /ship runs that reviewed (stubs and carries excluded). */
@@ -544,12 +545,7 @@ const stopFindingId = (f: Record<string, any>) => {
   return `${String(f.path ?? '?')}:${String(f.line ?? '')}:${String(f.category ?? '')}`;
 };
 
-const stopRowKey = (r: Record<string, any>) => JSON.stringify([
-  r.skill,
-  r.pass ?? null,
-  r.commit_full ?? r.commit ?? '',
-  (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? stopFindingId(f) : '')).sort(),
-]);
+const stopRowKey = (r: Record<string, any>) => exactRowDedupeKey(r, stopFindingId);
 
 /**
  * Pure row-based review_loop summary for `gstack-ship-receipt stop`: mirrors `summarizeReviewLoop(rows, since)`
@@ -567,7 +563,7 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
     deduped.set(key, r);
   }
   const loopRows = [...deduped.values()];
-  const passes = loopRows.filter(r => r.skill === 'review');
+  const passes = collapseVerifiedCleanPassRows(loopRows.filter(r => r.skill === 'review'));
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
   const isRank4 = (s: unknown) => {
