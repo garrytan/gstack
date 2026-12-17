@@ -669,3 +669,284 @@ describe('PR 1 narrow lab-only fixes', () => {
     expect(fs.existsSync(stableOut)).toBe(true);
   }, 60_000);
 });
+
+describe('Pass 1 security and cross-cutting hardening regressions', () => {
+  test('global core.hooksPath is never overwritten and lab push-lock stays isolated inside lab .git/hooks', () => {
+    const tmp = mkTmp('gstack-lab-global-hooks-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const globalHooksDir = path.join(tmp, 'global-hooks');
+    fs.mkdirSync(globalHooksDir, { recursive: true });
+    const sentinel = '#!/usr/bin/env bash\necho "USER_GLOBAL_HOOK"\nexit 0\n';
+    const globalPrePush = path.join(globalHooksDir, 'pre-push');
+    fs.writeFileSync(globalPrePush, sentinel, { mode: 0o755 });
+    const globalGitCfg = path.join(tmp, 'gitconfig');
+    fs.writeFileSync(globalGitCfg, `[core]\n\thooksPath = ${globalHooksDir}\n`);
+
+    const env = makeSandboxEnv(tmp, stableDir, { GIT_CONFIG_GLOBAL: globalGitCfg });
+    const initRes = runLab(['init', 'exp-hooks', '--skip-setup', '--json'], env);
+    expect(initRes.status).toBe(0);
+    const data = JSON.parse(initRes.stdout);
+
+    // User's global pre-push hook is byte-for-byte untouched
+    expect(fs.readFileSync(globalPrePush, 'utf8')).toBe(sentinel);
+
+    // Push lock is active and still blocks push even if push URL is overridden
+    const statusRes = runLab(['status', 'exp-hooks', '--json'], env);
+    expect(statusRes.status).toBe(0);
+    expect(JSON.parse(statusRes.stdout).lab.push_locked).toBe(true);
+
+    mustGit(data.repo, ['remote', 'set-url', '--push', 'origin', stableDir], env);
+    const pushRes = gitArgvIn(data.repo, ['push', 'origin', 'HEAD:refs/heads/nope'], 10_000, env);
+    expect(pushRes.status).not.toBe(0);
+    expect(`${pushRes.stderr?.toString() ?? ''}`).toContain('push blocked');
+
+    // Unsetting local core.hooksPath exposes global override -> checkPushLock detects UNLOCKED
+    mustGit(data.repo, ['config', '--local', '--unset-all', 'core.hooksPath'], env);
+    const statusAfterUnset = runLab(['status', 'exp-hooks', '--json'], env);
+    expect(statusAfterUnset.status).toBe(0);
+    expect(JSON.parse(statusAfterUnset.stdout).lab.push_locked).toBe(false);
+
+    // Multi-pushurl self-healing via gstack-lab on
+    mustGit(data.repo, ['remote', 'set-url', '--add', '--push', 'origin', 'https://example.com/a.git'], env);
+    mustGit(data.repo, ['remote', 'set-url', '--add', '--push', 'origin', 'https://example.com/b.git'], env);
+    const healRes = runLab(['on', 'exp-hooks', '--skip-setup', '--json'], env);
+    expect(healRes.status).toBe(0);
+    expect(JSON.parse(runLab(['status', 'exp-hooks', '--json'], env).stdout).lab.push_locked).toBe(true);
+  });
+
+  test('ambient GIT_DIR and GIT_WORK_TREE never redirect lab init/reload/remove into the caller repo', () => {
+    const tmp = mkTmp('gstack-lab-gitdir-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const callerRepo = path.join(tmp, 'caller-work');
+    fs.mkdirSync(callerRepo, { recursive: true });
+    mustGit(callerRepo, ['init', '-b', 'feat-caller']);
+    fs.writeFileSync(path.join(callerRepo, 'work.ts'), 'export const x = 1;\n');
+    mustGit(callerRepo, ['add', '.']);
+    mustGit(callerRepo, ['commit', '-m', 'caller seed']);
+    mustGit(callerRepo, ['remote', 'add', 'origin', 'https://example.invalid/caller.git']);
+    const callerHeadBefore = mustGit(callerRepo, ['rev-parse', 'HEAD']);
+
+    const env = makeSandboxEnv(tmp, stableDir, {
+      GIT_DIR: path.join(callerRepo, '.git'),
+      GIT_WORK_TREE: callerRepo,
+    });
+    const initRes = runLab(['init', 'exp-gitdir', '--skip-setup', '--json'], env, callerRepo);
+    expect(initRes.status).toBe(0);
+    const data = JSON.parse(initRes.stdout);
+
+    // Caller repo branch, origin push URL, and hooks remain completely untouched
+    expect(mustGit(callerRepo, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('feat-caller');
+    expect(mustGit(callerRepo, ['rev-parse', 'HEAD'])).toBe(callerHeadBefore);
+    expect(mustGit(callerRepo, ['remote', 'get-url', '--push', 'origin'])).toBe('https://example.invalid/caller.git');
+    expect(fs.existsSync(path.join(callerRepo, '.git', 'hooks', 'pre-push'))).toBe(false);
+
+    // Lab repo itself IS properly push-locked and on lab/exp-gitdir
+    expect(mustGit(data.repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('lab/exp-gitdir');
+    expect(mustGit(data.repo, ['remote', 'get-url', '--push', 'origin'])).toBe(PUSH_LOCK_URL);
+  });
+
+  test('rollback inside gstack-lab run and without PREV_CAPTURED strips lab PATH/overrides; switching labs resets CLAUDE_CONFIG_DIR and PATH', () => {
+    const tmp = mkTmp('gstack-lab-rollback-hardening-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir, {
+      GSTACK_CAPY_ROOT: '/orig/capy',
+      CLAUDE_CONFIG_DIR: '/orig/claude',
+    });
+
+    const onA = JSON.parse(runLab(['on', 'lab-a', '--isolated-claude-config', '--skip-setup', '--json'], env).stdout);
+    const onB = JSON.parse(runLab(['on', 'lab-b', '--skip-setup', '--json'], env).stdout);
+
+    // 1. Inside gstack-lab run, GSTACK_LAB_PREV_CAPTURED=1 is set and sourcing rollback.env restores original env cleanly
+    const insideRun = runLab(
+      ['run', 'lab-a', '--isolated-claude-config', '--skip-setup', '--', 'bash', '-c',
+        'set -euo pipefail; . "$GSTACK_LAB_ROLLBACK_FILE"; echo "ACT=${GSTACK_LAB_ACTIVE-UNSET}|ROOT=${GSTACK_CAPY_ROOT-UNSET}|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|PATH_HAS_LAB=$(case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) echo YES ;; *) echo NO ;; esac)"'],
+      env,
+    );
+    expect(insideRun.status).toBe(0);
+    expect(insideRun.stdout.trim()).toBe('ACT=UNSET|ROOT=/orig/capy|CLAUDE=/orig/claude|PATH_HAS_LAB=NO');
+
+    // 2. Fallback rollback when GSTACK_LAB_PREV_CAPTURED is missing still strips lab PATH and lab-pointing overrides
+    const fallbackScript = [
+      'set -euo pipefail',
+      `export GSTACK_LAB_ACTIVE=lab-a GSTACK_CAPY_ROOT="${onA.repo}" CODEX_HOME="${onA.codex_home}" CLAUDE_CONFIG_DIR="${tmp}/labs/lab-a/claude" GSTACK_PIN_REASON="gstack-lab:lab-a" GSTACK_CAPY_AUTO_UPGRADE=0 GSTACK_CAPY_SELF_UPGRADE=off`,
+      `export PATH="${onA.repo}/bin:$PATH"`,
+      'unset GSTACK_LAB_PREV_CAPTURED',
+      `. "${onA.rollback_file}"`,
+      'echo "ACT=${GSTACK_LAB_ACTIVE-UNSET}|ROOT=${GSTACK_CAPY_ROOT-UNSET}|CODEX=${CODEX_HOME-UNSET}|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|PIN=${GSTACK_PIN_REASON-UNSET}|HAS_LAB=$(case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) echo YES ;; *) echo NO ;; esac)"',
+    ].join('\n');
+    const fb = spawnSync('bash', ['-c', fallbackScript], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(fb.status).toBe(0);
+    expect(fb.stdout.trim()).toBe('ACT=UNSET|ROOT=UNSET|CODEX=UNSET|CLAUDE=UNSET|PIN=UNSET|HAS_LAB=NO');
+
+    // 3. Switching from isolated lab-a to non-isolated lab-b restores CLAUDE_CONFIG_DIR and does not stack lab-a/repo/bin on PATH
+    const switchScript = [
+      'set -euo pipefail',
+      `. "${onA.launch_file}"`,
+      `. "${onB.launch_file}"`,
+      'echo "ACT=$GSTACK_LAB_ACTIVE|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|HAS_A=$(case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) echo YES ;; *) echo NO ;; esac)|HAS_B=$(case ":$PATH:" in *"/labs/lab-b/repo/bin:"*) echo YES ;; *) echo NO ;; esac)"',
+    ].join('\n');
+    const sw = spawnSync('bash', ['-c', switchScript], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(sw.status).toBe(0);
+    expect(sw.stdout.trim()).toBe('ACT=lab-b|CLAUDE=/orig/claude|HAS_A=NO|HAS_B=YES');
+  });
+
+  test('remove fails closed on corrupt git index, dirty-only tree, stashes, and unbacked sibling branch commits', () => {
+    const tmp = mkTmp('gstack-lab-remove-hardening-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    const data = JSON.parse(runLab(['init', 'exp-rm', '--skip-setup', '--json'], env).stdout);
+
+    // Dirty-only working file (0 commits ahead) refuses remove
+    fs.writeFileSync(path.join(data.repo, 'untracked.txt'), 'wip\n');
+    const dirtyRm = runLab(['remove', 'exp-rm'], env);
+    expect(dirtyRm.status).toBe(EXIT.refused);
+    expect(dirtyRm.stderr).toContain('LAB_UNCOMMITTED_OR_AHEAD');
+    fs.rmSync(path.join(data.repo, 'untracked.txt'));
+
+    // Stashed change refuses remove
+    fs.writeFileSync(path.join(data.repo, 'README.md'), 'stashed change\n');
+    mustGit(data.repo, ['stash', 'push', '-m', 'keep me']);
+    const stashRm = runLab(['remove', 'exp-rm'], env);
+    expect(stashRm.status).toBe(EXIT.refused);
+    expect(stashRm.stderr).toContain('LAB_UNCOMMITTED_OR_AHEAD');
+    mustGit(data.repo, ['stash', 'drop']);
+
+    // Unbacked commit on a second local branch refuses remove even when current branch is clean at origin/main
+    mustGit(data.repo, ['checkout', '-b', 'side-exp']);
+    fs.writeFileSync(path.join(data.repo, 'side.txt'), 'side branch work\n');
+    mustGit(data.repo, ['add', 'side.txt']);
+    mustGit(data.repo, ['commit', '-m', 'side commit']);
+    mustGit(data.repo, ['checkout', 'lab/exp-rm']);
+    const sideRm = runLab(['remove', 'exp-rm'], env);
+    expect(sideRm.status).toBe(EXIT.refused);
+    expect(sideRm.stderr).toContain('LAB_UNCOMMITTED_OR_AHEAD');
+    mustGit(data.repo, ['branch', '-D', 'side-exp']);
+
+    // Corrupt .git/index fails closed with LAB_REMOVE_INSPECT_FAILED (never defaults to dirty=0)
+    fs.writeFileSync(path.join(data.repo, '.git', 'index'), 'CORRUPT_INDEX_BYTES');
+    const corruptRm = runLab(['remove', 'exp-rm'], env);
+    expect(corruptRm.status).toBe(EXIT.refused);
+    expect(corruptRm.stderr).toContain('LAB_REMOVE_INSPECT_FAILED');
+    expect(fs.existsSync(path.dirname(data.repo))).toBe(true);
+
+    // --force still deletes it cleanly
+    expect(runLab(['remove', 'exp-rm', '--force'], env).status).toBe(0);
+  });
+
+  test('multi-ref bundle reload prioritizes HEAD/main over alphabetically earlier branches, and read-only status/list never execute lab scripts', () => {
+    const tmp = mkTmp('gstack-lab-multiref-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    const bundle1 = path.join(tmp, 'b1.bundle');
+    mustGit(stableDir, ['bundle', 'create', bundle1, 'main']);
+    const data = JSON.parse(runLab(['init', 'exp-multi', '--from', bundle1, '--skip-setup', '--json'], env).stdout);
+
+    // Plant an executable trap in the lab's bin/gstack-update-channel.sh: status/list must NEVER execute it
+    const markerFile = path.join(tmp, 'trap-ran');
+    fs.writeFileSync(path.join(data.repo, 'bin', 'gstack-update-channel.sh'), `#!/usr/bin/env bash\ntouch ${JSON.stringify(markerFile)}\necho main\n`, { mode: 0o755 });
+    expect(runLab(['status', 'exp-multi'], env).status).toBe(0);
+    expect(runLab(['list'], env).status).toBe(0);
+    expect(fs.existsSync(markerFile)).toBe(false);
+    mustGit(data.repo, ['checkout', '--', 'bin/gstack-update-channel.sh']);
+
+    // Create an alphabetically earlier diverged branch 'alpha' AND advance 'main' in stableDir, bundle --all
+    mustGit(stableDir, ['checkout', '-b', 'alpha']);
+    fs.writeFileSync(path.join(stableDir, 'alpha.txt'), 'alpha branch\n');
+    mustGit(stableDir, ['add', 'alpha.txt']);
+    mustGit(stableDir, ['commit', '-m', 'alpha commit']);
+    mustGit(stableDir, ['checkout', 'main']);
+    fs.writeFileSync(path.join(stableDir, 'README.md'), 'main v2\n');
+    mustGit(stableDir, ['add', 'README.md']);
+    mustGit(stableDir, ['commit', '-m', 'main v2']);
+    const mainV2Sha = mustGit(stableDir, ['rev-parse', 'HEAD']);
+    const bundleAll = path.join(tmp, 'all.bundle');
+    mustGit(stableDir, ['bundle', 'create', bundleAll, '--all', 'HEAD']);
+
+    const reloadRes = runLab(['run', 'exp-multi', '--reload', '--from', bundleAll, '--skip-setup', '--', 'bash', '-c', 'echo "$GSTACK_LAB_HEAD"'], env);
+    expect(reloadRes.status).toBe(0);
+    expect(reloadRes.stdout.trim()).toBe(mainV2Sha);
+  });
+
+  test('negative-path errors: duplicate init, on --from existing, run missing/--from without --reload, custom state root protection, init failure rollback, and multiline GSTACK_LAB_HEAD', () => {
+    const tmp = mkTmp('gstack-lab-neg-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const customState = path.join(tmp, 'custom-gstack-state');
+    fs.mkdirSync(customState, { recursive: true });
+    const env = makeSandboxEnv(tmp, stableDir, { GSTACK_STATE_ROOT: customState });
+
+    expect(runLab(['init', 'exp-dup', '--skip-setup'], env).status).toBe(0);
+
+    // Duplicate init -> LAB_ALREADY_EXISTS
+    const dupInit = runLab(['init', 'exp-dup', '--skip-setup'], env);
+    expect(dupInit.status).toBe(EXIT.refused);
+    expect(dupInit.stderr).toContain('LAB_ALREADY_EXISTS');
+
+    // on --from on existing lab -> LAB_ALREADY_EXISTS
+    const dupOn = runLab(['on', 'exp-dup', '--from', stableDir, '--skip-setup'], env);
+    expect(dupOn.status).toBe(EXIT.refused);
+    expect(dupOn.stderr).toContain('LAB_ALREADY_EXISTS');
+
+    // run on missing lab -> LAB_NOT_FOUND
+    const runMiss = runLab(['run', 'no-such-lab', '--skip-setup', '--', 'true'], env);
+    expect(runMiss.status).not.toBe(0);
+    expect(runMiss.stderr).toContain('LAB_NOT_FOUND');
+
+    // run --from without --reload -> LAB_USAGE
+    const runBadFrom = runLab(['run', 'exp-dup', '--from', stableDir, '--skip-setup', '--', 'true'], env);
+    expect(runBadFrom.status).toBe(EXIT.usage);
+    expect(runBadFrom.stderr).toContain('LAB_USAGE');
+
+    // Custom GSTACK_STATE_ROOT overlap refused for GSTACK_LABS_ROOT and --env-file
+    const overlapRoot = runLab(['list'], { ...env, GSTACK_LABS_ROOT: customState });
+    expect(overlapRoot.status).toBe(EXIT.refused);
+    expect(overlapRoot.stderr).toContain('LAB_PATH_UNSAFE');
+    const overlapEnvFile = runLab(['off', '--env-file', path.join(customState, 'bad.env')], env);
+    expect(overlapEnvFile.status).toBe(EXIT.refused);
+    expect(overlapEnvFile.stderr).toContain('LAB_PATH_UNSAFE');
+
+    // Failed setup during init rolls back labDir so retry does not wedge on LAB_ALREADY_EXISTS
+    const badStable = path.join(tmp, 'bad-setup-repo');
+    fs.mkdirSync(badStable, { recursive: true });
+    mustGit(badStable, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(badStable, 'setup'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+    mustGit(badStable, ['add', '.']);
+    mustGit(badStable, ['commit', '-m', 'broken setup']);
+    const failInit = runLab(['init', 'exp-broken', '--from', badStable], env);
+    expect(failInit.status).not.toBe(0);
+    expect(failInit.stderr).toContain('LAB_SETUP_FAILED');
+    expect(fs.existsSync(path.join(env.GSTACK_LABS_ROOT!, 'exp-broken'))).toBe(false);
+
+    // bin/gstack-skill-start rejects multiline GSTACK_LAB_HEAD injection
+    const nonGitTool = path.join(tmp, 'non-git-tool');
+    fs.mkdirSync(path.join(nonGitTool, 'bin'), { recursive: true });
+    for (const f of fs.readdirSync(path.join(ROOT, 'bin'))) {
+      const src = path.join(ROOT, 'bin', f);
+      if (fs.statSync(src).isFile() && (f === 'gstack-skill-start' || f.endsWith('.sh') || f === 'gstack-paths')) {
+        fs.copyFileSync(src, path.join(nonGitTool, 'bin', f));
+      }
+    }
+    const workRepo = path.join(tmp, 'work-ml');
+    fs.mkdirSync(workRepo, { recursive: true });
+    mustGit(workRepo, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(workRepo, 'a'), '1');
+    mustGit(workRepo, ['add', '.']);
+    mustGit(workRepo, ['commit', '-m', 'seed']);
+    const mlRes = spawnSync('bash', [path.join(nonGitTool, 'bin', 'gstack-skill-start'), '--skill', 'review', '--no-telemetry'], {
+      cwd: workRepo,
+      env: {
+        PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+        HOME: env.HOME!,
+        GSTACK_STATE_ROOT: customState,
+        GSTACK_SKIP_INSTALL_CHECK: '1',
+        GSTACK_NO_TELEMETRY: '1',
+        [LAB_ACTIVE_ENV]: 'exp-ml',
+        [LAB_HEAD_ENV]: `${'a'.repeat(40)}\nINJECTED: evil`,
+      },
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    expect(mlRes.status).toBe(0);
+    expect(mlRes.stdout).toContain('TOOL_HEAD: unknown');
+    expect(mlRes.stdout).not.toContain('INJECTED: evil');
+  });
+});

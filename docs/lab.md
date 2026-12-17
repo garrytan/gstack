@@ -25,7 +25,7 @@ bin/gstack-lab init my-exp
 
 # 2. Edit files inside ~/.local/share/gstack-labs/my-exp/repo and commit locally
 # 3. Run one command against your project using the lab tool checkout
-bin/gstack-lab run my-exp -- bin/gstack-skill-start --skill review
+bin/gstack-lab run my-exp -- gstack-skill-start --skill review
 ```
 
 When that command exits, your shell is already back on stable gstack.

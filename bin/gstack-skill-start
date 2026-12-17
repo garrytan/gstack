@@ -206,8 +206,8 @@ if [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
   fi
   _ss_canon="$(cd "$_SS_TOOL_ROOT" 2>/dev/null && pwd -P)" && [ -n "$_ss_canon" ] && _SS_TOOL_ROOT="$_ss_canon"
   _SS_TOOL_HEAD=""
-  [ -e "$_SS_TOOL_ROOT/.git" ] && _SS_TOOL_HEAD="$(git -C "$_SS_TOOL_ROOT" rev-parse HEAD 2>/dev/null || true)"
-  if [ -z "$_SS_TOOL_HEAD" ] && printf '%s' "${GSTACK_LAB_HEAD:-}" | LC_ALL=C grep -Eq '^[0-9a-fA-F]{40}$'; then
+  [ -e "$_SS_TOOL_ROOT/.git" ] && _SS_TOOL_HEAD="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$_SS_TOOL_ROOT" rev-parse HEAD 2>/dev/null || true)"
+  if [ -z "$_SS_TOOL_HEAD" ] && [[ "${GSTACK_LAB_HEAD:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
     _SS_TOOL_HEAD="$(printf '%s' "$GSTACK_LAB_HEAD" | LC_ALL=C tr 'A-Z' 'a-z')"
   fi
   echo "LAB_ACTIVE: $_SS_LAB_NAME"
