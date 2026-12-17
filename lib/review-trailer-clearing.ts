@@ -229,7 +229,7 @@ function buildVerifiedGates(exact: readonly GateDisposition[], ranged: readonly 
 const NON_BLOCKING_MINOR_SEVERITIES = new Set([
   'informational', 'advisory', 'info', 'nit', 'minor', 'low', 'p3', 'non_blocking', 'non-blocking',
 ]);
-const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted']);
 const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-blocking']);
 const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
 
@@ -237,14 +237,19 @@ const isNonBlockingInformationalNote = (f: Row): boolean => {
   if (typeof f.severity !== 'string') return false;
   const sev = f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase();
   if (!NON_BLOCKING_MINOR_SEVERITIES.has(sev)) return false;
+  if (f.severity_tier !== undefined && f.severity_tier !== null) {
+    if (typeof f.severity_tier !== 'string') return false;
+    const tier = f.severity_tier.trim().replace(/^\[|\]$/g, '').toLowerCase();
+    if (!NON_BLOCKING_MINOR_SEVERITIES.has(tier)) return false;
+  }
   if (f.blocking !== undefined && f.blocking !== null && f.blocking !== false) return false;
   if (isGateFinding(f)) return false;
   const act = parseFindingToken(f.action);
   const disp = parseFindingToken(f.disposition);
   const st = parseFindingToken(f.status);
   if (act === null || disp === null || st === null) return false;
-  if (!act && !disp && !st) return false;
-  if (act && !NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
+  if (!act) return false;
+  if (!NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
   if (disp && !NON_BLOCKING_NOTE_DISPOSITIONS.has(disp) && !(f.blocking === false && disp === 'deferred')) return false;
   if (st && !NON_BLOCKING_NOTE_STATUSES.has(st)) return false;
   return true;
@@ -295,8 +300,11 @@ function isOpenFindingItem(
   }
   if (isNonBlockingInformationalNote(f)) return false;
   if (derived && isOpenFinding(f)) return true;
-  const belowFloor = (f.blocking === false && isNonBlockingAllowedSeverity(f.severity))
-    || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity));
+  const hasTier = f.severity_tier !== undefined && f.severity_tier !== null;
+  const tierBelowFloor = !hasTier || (!isRank4(f.severity_tier) && isKnownBelowFloorSeverity(f.severity_tier));
+  const tierNonBlockingAllowed = !hasTier || (!isRank4(f.severity_tier) && isNonBlockingAllowedSeverity(f.severity_tier));
+  const belowFloor = (f.blocking === false && !isRank4(f.severity) && isNonBlockingAllowedSeverity(f.severity) && tierNonBlockingAllowed)
+    || (f.blocking !== true && !isRank4(f.severity) && isKnownBelowFloorSeverity(f.severity) && tierBelowFloor);
   if (!act && !disp && !st) return true;
   if (!derived && !act && !belowFloor) return true;
   if (act && !CLOSED_ACTIONS.has(act) && !(BELOW_FLOOR_ACTIONS.has(act) && belowFloor)) return true;

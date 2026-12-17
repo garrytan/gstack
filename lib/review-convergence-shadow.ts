@@ -484,7 +484,7 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
     else if (sev === "high" || sev === "p1") counts.high += 1;
     else if (sev === "medium" || sev === "p2") counts.medium += 1;
     else if (sev === "low" || sev === "p3") counts.low += 1;
-    else if (sev === "informational" || sev === "advisory" || sev === "info" || sev === "nit") counts.cosmetic += 1;
+    else if (sev === "informational" || sev === "advisory" || sev === "info" || sev === "nit" || sev === "minor" || sev === "non_blocking" || sev === "non-blocking") counts.cosmetic += 1;
     else counts.unknown += 1;
   }
   const binding =

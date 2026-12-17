@@ -410,11 +410,47 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   return rec;
 }
 
-export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
-    ((f.action === 'deferred' || f.action === 'noted' || f.action === 'non_blocking' || f.action === 'non-blocking') &&
-      (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
-    (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
+const NON_BLOCKING_MINOR_SEVERITIES = new Set([
+  'informational', 'advisory', 'info', 'nit', 'minor', 'low', 'p3', 'non_blocking', 'non-blocking',
+]);
+const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted']);
+const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-blocking']);
+const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
+
+const normSeverityToken = (v: unknown): string =>
+  typeof v === 'string' ? v.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
+const isCriticalSeverityValue = (v: unknown): boolean => {
+  const s = normSeverityToken(v);
+  return s === 'critical' || s === 'p0';
+};
+const isCriticalOrTier = (f: Record<string, any>): boolean =>
+  isCriticalFinding(f) || isCriticalSeverityValue(f.severity) || isCriticalSeverityValue(f.severity_tier);
+const hasGateTag = (f: Record<string, any>): boolean =>
+  (f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false) ||
+  (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false);
+const isBlockingFlag = (f: Record<string, any>): boolean =>
+  f.blocking === true || (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean');
+
+const parseOptionalNoteToken = (v: unknown): string | null => {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
+  if (!record(f) || isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
+  const act = parseOptionalNoteToken(f.action);
+  const disp = parseOptionalNoteToken(f.disposition);
+  const st = parseOptionalNoteToken(f.status);
+  if (act === 'open' || disp === 'open' || st === 'open') return true;
+  const crit = isCriticalOrTier(f);
+  const gated = hasGateTag(f);
+  const blocks = isBlockingFlag(f);
+  if ((act === 'deferred' || act === 'noted') && (blocks || crit || gated)) return true;
+  if (!gated && crit && isOpenByAction(f)) return true;
+  return false;
+};
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
  * What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking,
@@ -434,33 +470,20 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
   (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
-const NON_BLOCKING_MINOR_SEVERITIES = new Set([
-  'informational', 'advisory', 'info', 'nit', 'minor', 'low', 'p3', 'non_blocking', 'non-blocking',
-]);
-const NON_BLOCKING_NOTE_ACTIONS = new Set(['skipped', 'noted', 'non_blocking', 'non-blocking']);
-const NON_BLOCKING_NOTE_DISPOSITIONS = new Set(['noted', 'non_blocking', 'non-blocking']);
-const NON_BLOCKING_NOTE_STATUSES = new Set(['noted', 'non_blocking', 'non-blocking', 'advisory']);
-
-const parseOptionalNoteToken = (v: unknown): string | null => {
-  if (v === undefined || v === null) return '';
-  if (typeof v !== 'string') return null;
-  const trimmed = v.trim().toLowerCase();
-  return trimmed.length > 0 ? trimmed : null;
-};
-
 const isNonBlockingInformationalNote = (f: Record<string, any>): boolean => {
   if (typeof f.severity !== 'string') return false;
-  const sev = f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase();
-  if (!NON_BLOCKING_MINOR_SEVERITIES.has(sev)) return false;
+  if (!NON_BLOCKING_MINOR_SEVERITIES.has(normSeverityToken(f.severity))) return false;
+  if (f.severity_tier !== undefined && f.severity_tier !== null) {
+    if (typeof f.severity_tier !== 'string' || !NON_BLOCKING_MINOR_SEVERITIES.has(normSeverityToken(f.severity_tier))) return false;
+  }
   if (f.blocking !== undefined && f.blocking !== null && f.blocking !== false) return false;
-  if ((f.gate !== undefined && f.gate !== null && f.gate !== '' && f.gate !== false) ||
-      (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== '' && f.gate_id !== false)) return false;
+  if (hasGateTag(f)) return false;
   const act = parseOptionalNoteToken(f.action);
   const disp = parseOptionalNoteToken(f.disposition);
   const st = parseOptionalNoteToken(f.status);
   if (act === null || disp === null || st === null) return false;
-  if (!act && !disp && !st) return false;
-  if (act && !NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
+  if (!act) return false;
+  if (!NON_BLOCKING_NOTE_ACTIONS.has(act) && !(f.blocking === false && act === 'deferred')) return false;
   if (disp && !NON_BLOCKING_NOTE_DISPOSITIONS.has(disp) && !(f.blocking === false && disp === 'deferred')) return false;
   if (st && !NON_BLOCKING_NOTE_STATUSES.has(st)) return false;
   return true;

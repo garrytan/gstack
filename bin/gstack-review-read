@@ -98,7 +98,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
-        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object") delete f.disposition;
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object" && (f.gate || f.gate_id || typeof f.disposition !== "string" || f.disposition.trim().toLowerCase() !== "open")) delete f.disposition;
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
@@ -107,6 +107,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object") delete f.disposition;
         showDispositioned(rec, closed);
         console.log(JSON.stringify(rec));
       } catch { console.error("gstack-review-read: skipping malformed review row"); }

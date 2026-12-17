@@ -452,6 +452,7 @@ export function normText(v: unknown): string {
   return typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, " ") : "";
 }
 
+const hasGateField = (item: Record<string, unknown>): boolean => (item.gate !== undefined && item.gate !== null && item.gate !== "" && item.gate !== false) || (item.gate_id !== undefined && item.gate_id !== null && item.gate_id !== "" && item.gate_id !== false);
 function matchDerivedFindings(
   row: Record<string, unknown>,
   findings: Array<Record<string, unknown>>,
@@ -461,8 +462,7 @@ function matchDerivedFindings(
   const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
   const stamped = findings.map((r) => {
     const copy = { ...r };
-    const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
-    if (hasG) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
+    if (hasGateField(copy)) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
     return copy;
   });
   stampGateFindings(stamped, kind);
@@ -481,7 +481,7 @@ export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>)
   const mapped = mapSeverity(item.severity, item.severity_tier);
   if (mapped === "critical") return { isBlocking: true, severity: "critical" };
   const isRawCrit = rawLow === "critical";
-  const hasGate = (item.gate !== undefined && item.gate !== null && item.gate !== "" && item.gate !== false) || (item.gate_id !== undefined && item.gate_id !== null && item.gate_id !== "" && item.gate_id !== false);
+  const hasGate = hasGateField(item);
   const explicitBlocking = item.blocking === true || (item.blocking !== undefined && item.blocking !== null && typeof item.blocking !== "boolean") || hasGate || isRawCrit;
   const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory" && mapped !== "low");
   const severity: Severity | null = isRawCrit && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
@@ -556,7 +556,7 @@ export function classifyFindingOpenState(item: Record<string, unknown>, outsideD
   const isReg = item.is_regression === true || st === "new_regression";
   const explicitOpen = st === "open" || act === "open" || disp === "open";
   const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
-  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
+  const hasGate = hasGateField(item);
   const stClosed = st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed";
   const isRestoredGate = act === "restored" && typeof item.gate === "string" && item.gate.trim().length > 0 && item.actor === "interactive" && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!st || stClosed);
   if (hasGate) return { isOpen: !(!isReopened && !isReg && isRestoredGate), isClosed: !isReopened && !isReg && isRestoredGate, isReopened, isReg };
