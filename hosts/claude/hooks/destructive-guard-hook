@@ -7,27 +7,40 @@
 # is on, emits an ask decision interactively (or a systemMessage headlessly)
 # instead of silently allowing the command.
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
-_gstack_guard_fail_to_ask() {
-  case "${GSTACK_DESTRUCTIVE_GUARD:-}" in
-    off|OFF|no|NO|false|FALSE|0) exit 0 ;;
+_gstack_switch_is_off() {
+  local _v="$1"
+  _v="${_v#"${_v%%[![:space:]]*}"}"
+  _v="${_v%"${_v##*[![:space:]]}"}"
+  _v="$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]' 2>/dev/null || printf '%s' "$_v")"
+  case "$_v" in
+    off|no|n|false|0|skip) return 0 ;;
+    *) return 1 ;;
   esac
-  if [ -z "${GSTACK_DESTRUCTIVE_GUARD:-}" ] && [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-state-root.sh" ]; then
+}
+_gstack_guard_fail_to_ask() {
+  if [ -n "${GSTACK_DESTRUCTIVE_GUARD:-}" ]; then
+    _gstack_switch_is_off "${GSTACK_DESTRUCTIVE_GUARD}" && exit 0
+  elif [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-state-root.sh" ]; then
     # shellcheck source=../../../bin/gstack-state-root.sh
     . "${HERE_POSIX}/../../../bin/gstack-state-root.sh"
     gstack_config_select destructive_guard
-    case "${_gstack_cfg_value:-}" in
-      off|OFF|no|NO|false|FALSE|0) exit 0 ;;
-    esac
+    if [ -n "${_gstack_cfg_value:-}" ]; then
+      _gstack_switch_is_off "${_gstack_cfg_value}" && exit 0
+    elif [ -e "${_gstack_sr_root}/config.yaml" ] && { [ ! -f "${_gstack_sr_root}/config.yaml" ] || [ ! -r "${_gstack_sr_root}/config.yaml" ]; }; then
+      exit 0
+    fi
   fi
+  _says_interactive=0
+  [ "${GSTACK_SESSION_KIND:-}" = "interactive" ] && _says_interactive=1
   _kind=""
-  _sk_bin="${HERE_POSIX:-}/../../../bin/gstack-session-kind"
-  if [ -n "${HERE_POSIX:-}" ] && [ -r "$_sk_bin" ]; then
-    _kind="$(bash "$_sk_bin" 2>/dev/null || true)"
-  fi
   if [ "${CLAUDE_CODE_ENTRYPOINT:-}" = "sdk-cli" ]; then
     _kind="headless"
-  elif case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) true ;; *) false ;; esac && [ -z "${CONDUCTOR_WORKSPACE_PATH:-}" ] && [ -z "${CONDUCTOR_PORT:-}" ]; then
+  elif case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) true ;; *) false ;; esac && [ -z "${CONDUCTOR_WORKSPACE_PATH:-}" ] && [ -z "${CONDUCTOR_PORT:-}" ] && [ "$_says_interactive" -eq 0 ]; then
     _kind="headless"
+  elif [ "$_says_interactive" -eq 1 ]; then
+    _kind="interactive"
+  elif [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-session-kind" ]; then
+    _kind="$(bash "${HERE_POSIX}/../../../bin/gstack-session-kind" 2>/dev/null || true)"
   fi
   [ -n "$_kind" ] || _kind="interactive"
   _reason="[careful] Destructive-command check failed to start; could not verify this command. Approve only if you know what it does. (gstack's destructive-command check, on in every session; off: gstack-config set destructive_guard off)"

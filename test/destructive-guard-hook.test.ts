@@ -195,7 +195,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       const hasBunInSys = fs.existsSync('/usr/bin/bun') || fs.existsSync('/bin/bun');
       const noBunPath = hasBunInSys ? emptyBin : sysPath;
       if (hasBunInSys) {
-        for (const tool of ['bash', 'sh', 'dirname', 'grep', 'printf']) {
+        for (const tool of ['bash', 'sh', 'dirname', 'grep', 'printf', 'tr', 'ps']) {
           for (const dir of ['/usr/bin', '/bin']) {
             const p = path.join(dir, tool);
             if (fs.existsSync(p)) { fs.symlinkSync(p, path.join(emptyBin, tool)); break; }
@@ -223,12 +223,49 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       expect(codexCi.code).toBe(0);
       expect(JSON.parse(codexCi.stdout).systemMessage).toContain('failed to start');
 
-      // Explicit off switch (env or config.yaml) remains silent even when bun is missing.
-      expect(run(SHIM, input, { PATH: noBunPath, GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
-      expect(run(CODEX_SHIM, input, { PATH: noBunPath, GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
-      fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: off\n');
-      expect(run(SHIM, input, { PATH: noBunPath }).stdout).toBe('');
-      expect(run(CODEX_SHIM, input, { PATH: noBunPath }).stdout).toBe('');
+      // Explicit interactive override outranks sdk-* and CI=1 in both shell fallbacks.
+      const claudeSdkInteractive = run(SHIM, input, { PATH: noBunPath, CLAUDE_CODE_ENTRYPOINT: 'sdk-py', GSTACK_SESSION_KIND: 'interactive' });
+      expect(claudeSdkInteractive.code).toBe(0);
+      expect(decision(claudeSdkInteractive.stdout).permissionDecision).toBe('ask');
+
+      const claudeCiInteractive = run(SHIM, input, { PATH: noBunPath, CI: '1', GSTACK_SESSION_KIND: 'interactive' });
+      expect(claudeCiInteractive.code).toBe(0);
+      expect(decision(claudeCiInteractive.stdout).permissionDecision).toBe('ask');
+
+      const codexCiInteractive = run(CODEX_SHIM, input, { PATH: noBunPath, CI: '1', GSTACK_SESSION_KIND: 'interactive' });
+      expect(codexCiInteractive.code).toBe(0);
+      expect(decision(codexCiInteractive.stdout).permissionDecision).toBe('deny');
+      expect(decision(codexCiInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
+
+      // Local codex exec ancestor without CODEX_THREAD_ID or CI still degrades to headless warning.
+      if (process.platform === 'linux') {
+        const fakeCodex = path.join(emptyBin, 'codex');
+        fs.writeFileSync(fakeCodex, `#!/usr/bin/env bash\nbash ${JSON.stringify(CODEX_SHIM)}\n`, { mode: 0o755 });
+        const env: Record<string, string | undefined> = { ...process.env, HOME: state, GSTACK_STATE_ROOT: state, PATH: noBunPath };
+        for (const k of ['CI', 'GITHUB_ACTIONS', 'CLAUDE_CODE_ENTRYPOINT', 'CONDUCTOR_WORKSPACE_PATH', 'CONDUCTOR_PORT', 'GSTACK_HEADLESS', 'GSTACK_SESSION_KIND', 'GSTACK_DESTRUCTIVE_GUARD', 'OPENCLAW_SESSION', 'CODEX_THREAD_ID']) {
+          delete env[k];
+        }
+        const execRun = spawnSync(fakeCodex, ['exec', 'do something'], { input, encoding: 'utf8', env, timeout: 10000 });
+        expect(execRun.status).toBe(0);
+        const parsed = JSON.parse(execRun.stdout.trim());
+        expect(parsed.hookSpecificOutput).toBeUndefined();
+        expect(parsed.systemMessage).toContain('failed to start');
+        expect(parsed.systemMessage).toContain('headless');
+      }
+
+      // Explicit off switch (env or config.yaml, matching normalizeSwitch aliases/casing) remains silent.
+      for (const offVal of ['off', 'skip', 'n', ' False ', '0', 'NO']) {
+        expect(run(SHIM, input, { PATH: noBunPath, GSTACK_DESTRUCTIVE_GUARD: offVal }).stdout).toBe('');
+        expect(run(CODEX_SHIM, input, { PATH: noBunPath, GSTACK_DESTRUCTIVE_GUARD: offVal }).stdout).toBe('');
+      }
+      for (const cfgVal of ['off', 'Skip', 'n', 'False']) {
+        fs.writeFileSync(path.join(state, 'config.yaml'), `destructive_guard: ${cfgVal}\n`);
+        expect(run(SHIM, input, { PATH: noBunPath }).stdout).toBe('');
+        expect(run(CODEX_SHIM, input, { PATH: noBunPath }).stdout).toBe('');
+        // Env on still wins over config off.
+        expect(decision(run(SHIM, input, { PATH: noBunPath, GSTACK_DESTRUCTIVE_GUARD: 'on', CLAUDE_CODE_ENTRYPOINT: 'cli' }).stdout).permissionDecision).toBe('ask');
+        expect(decision(run(CODEX_SHIM, input, { PATH: noBunPath, GSTACK_DESTRUCTIVE_GUARD: 'on' }).stdout).permissionDecision).toBe('deny');
+      }
     } finally {
       fs.rmSync(emptyBin, { recursive: true, force: true });
     }
