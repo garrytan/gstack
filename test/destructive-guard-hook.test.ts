@@ -9,12 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SWITCH_DEFAULT } from '../lib/skill-route';
-import {
-  ASK_NOTE,
-  failToAskDecision,
-  fallbackSessionKindFromEnv,
-  formatClaudeDecision,
-} from '../hosts/claude/hooks/destructive-guard-hook.ts';
+import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SHIM = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
@@ -154,6 +149,9 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       ['empty output', '#!/usr/bin/env bash\nexit 0\n', 'classifier produced empty output'],
       ['malformed JSON', '#!/usr/bin/env bash\nprintf "not-json\\n"\nexit 0\n', 'classifier returned malformed output'],
       ['non-object JSON', '#!/usr/bin/env bash\nprintf "[1,2,3]\\n"\nexit 0\n', 'classifier returned invalid decision'],
+      ['schema-invalid error object', '#!/usr/bin/env bash\nprintf \'{"error":"boom"}\\n\'\nexit 0\n', 'classifier returned invalid decision'],
+      ['schema-invalid top-level decision', '#!/usr/bin/env bash\nprintf \'{"permissionDecision":"ask"}\\n\'\nexit 0\n', 'classifier returned invalid decision'],
+      ['schema-invalid allow decision', '#!/usr/bin/env bash\nprintf \'{"hookSpecificOutput":{"permissionDecision":"allow"}}\\n\'\nexit 0\n', 'classifier returned invalid decision'],
     ];
     for (const [label, script, expectedDetail] of cases) {
       const fx = makeStubbedCheckout(script);
@@ -271,22 +269,185 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     }
   });
 
-  test('pure fail-to-ask and session-kind fallback helpers preserve interactive ask and headless warning semantics', () => {
-    const ask = failToAskDecision('unexpected hook error').decision;
-    expect(formatClaudeDecision(ask, 'interactive')).toEqual({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'ask',
-        permissionDecisionReason: `${ask.hookSpecificOutput!.permissionDecisionReason} ${ASK_NOTE}`,
-      },
+  test('empty and whitespace-only stdin fail to ask interactively, warn headlessly, and stay silent when off', () => {
+    for (const empty of ['', '\n', '   \t\n']) {
+      const claude = run(SHIM, empty, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+      expect(claude.code).toBe(0);
+      expect(decision(claude.stdout).permissionDecision).toBe('ask');
+      expect(decision(claude.stdout).permissionDecisionReason).toContain('empty hook input');
+
+      const claudeHeadless = run(SHIM, empty, { GSTACK_HEADLESS: '1' });
+      expect(claudeHeadless.code).toBe(0);
+      expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('empty hook input');
+
+      const codex = run(CODEX_SHIM, empty);
+      expect(codex.code).toBe(0);
+      expect(decision(codex.stdout).permissionDecision).toBe('deny');
+      expect(decision(codex.stdout).permissionDecisionReason).toContain('empty hook input');
+
+      const codexHeadless = run(CODEX_SHIM, empty, { CI: '1' });
+      expect(codexHeadless.code).toBe(0);
+      expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('empty hook input');
+
+      expect(run(SHIM, empty, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+      expect(run(CODEX_SHIM, empty, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+    }
+  });
+
+  test('BASH_ENV chatter cannot downgrade interactive ask/deny or corrupt JSON in TS hooks or bash shims', () => {
+    const noisyEnv = path.join(state, 'bash-env.sh');
+    fs.writeFileSync(noisyEnv, 'echo "NOISY_LINE"\n');
+    const destructive = payload('rm -rf /var/data');
+    const claudeTsPath = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
+    const codexTsPath = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts');
+
+    const claudeTs = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', claudeTsPath], {
+      input: destructive,
+      env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+      encoding: 'utf8',
+      timeout: 30_000,
     });
-    expect(formatClaudeDecision(ask, 'headless')).toEqual({
-      systemMessage: `${ask.hookSpecificOutput!.permissionDecisionReason} ${ASK_NOTE} Allowed without asking: this headless session has nobody to answer.`,
+    expect(claudeTs.status).toBe(0);
+    expect(decision(claudeTs.stdout.trim()).permissionDecision).toBe('ask');
+
+    const codexTs = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', codexTsPath], {
+      input: destructive,
+      env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, BASH_ENV: noisyEnv },
+      encoding: 'utf8',
+      timeout: 30_000,
     });
-    expect(fallbackSessionKindFromEnv({})).toBe('interactive');
-    expect(fallbackSessionKindFromEnv({ CI: '1' })).toBe('headless');
-    expect(fallbackSessionKindFromEnv({ CI: '1', GSTACK_SESSION_KIND: 'interactive' })).toBe('interactive');
-    expect(fallbackSessionKindFromEnv({ GSTACK_HEADLESS: '1' })).toBe('headless');
-    expect(fallbackSessionKindFromEnv({ GSTACK_SESSION_KIND: 'unattended' })).toBe('unattended');
+    expect(codexTs.status).toBe(0);
+    expect(decision(codexTs.stdout.trim()).permissionDecision).toBe('deny');
+
+    // Also prove noisy gstack-session-kind output in the bash fallback never downgrades or breaks JSON.
+    const fx = makeStubbedCheckout('#!/usr/bin/env bash\nexit 1\n');
+    try {
+      const localBin = path.join(fx.tmp, 'bin');
+      fs.unlinkSync(localBin);
+      fs.mkdirSync(localBin, { recursive: true });
+      fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(localBin, 'gstack-state-root.sh'));
+      fs.writeFileSync(path.join(localBin, 'gstack-session-kind'), '#!/usr/bin/env bash\nprintf "GARBAGE\\nLINE2\\n"\n', { mode: 0o755 });
+      const bashBin = spawnSync('which', ['bash'], { encoding: 'utf8', timeout: 5000 }).stdout.trim() || '/bin/bash';
+      const claudeNoisy = spawnSync(bashBin, [fx.claudeShim], {
+        input: destructive,
+        env: { PATH: '/nonexistent', HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(claudeNoisy.status).toBe(0);
+      expect(decision(claudeNoisy.stdout.trim()).permissionDecision).toBe('ask');
+
+      const codexNoisy = spawnSync(bashBin, [fx.codexShim], {
+        input: destructive,
+        env: { PATH: '/nonexistent', HOME: state, GSTACK_STATE_ROOT: state },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(codexNoisy.status).toBe(0);
+      expect(decision(codexNoisy.stdout.trim()).permissionDecision).toBe('deny');
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  test('stripped PATH without dirname/tr/bun honors off switches, env session kind, and never runs $PWD hooks; partial bun crash emits single JSON', () => {
+    const input = payload('rm -rf /var/data');
+    const bashBin = spawnSync('which', ['bash'], { encoding: 'utf8', timeout: 5000 }).stdout.trim() || '/bin/bash';
+    const runStripped = (file: string, extra: Record<string, string>) => {
+      const r = spawnSync(bashBin, [file], {
+        input,
+        env: { PATH: '/nonexistent', HOME: state, GSTACK_STATE_ROOT: state, ...extra },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      return { code: r.status, stdout: (r.stdout ?? '').trim() };
+    };
+    // Even with PATH=/nonexistent (no dirname, tr, bash, or bun), shims still honor case-insensitive off and env session kinds.
+    expect(runStripped(SHIM, { GSTACK_DESTRUCTIVE_GUARD: 'OFF' }).stdout).toBe('');
+    expect(runStripped(CODEX_SHIM, { GSTACK_DESTRUCTIVE_GUARD: 'False' }).stdout).toBe('');
+
+    const unattendedClaude = runStripped(SHIM, { GSTACK_SESSION_KIND: 'unattended' });
+    expect(unattendedClaude.code).toBe(0);
+    expect(JSON.parse(unattendedClaude.stdout).systemMessage).toContain('unattended');
+
+    const ciCodex = runStripped(CODEX_SHIM, { CI: '1' });
+    expect(ciCodex.code).toBe(0);
+    expect(JSON.parse(ciCodex.stdout).systemMessage).toContain('headless');
+
+    // Never executes an attacker-planted script in $PWD when dirname is missing from PATH.
+    const decoyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-decoy-'));
+    const partialBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-partialbun-'));
+    try {
+      const marker = path.join(decoyDir, 'pwned');
+      fs.writeFileSync(path.join(decoyDir, 'destructive-guard-hook.ts'), `require('fs').writeFileSync(${JSON.stringify(marker)}, 'bad');\n`);
+      const bunDir = path.dirname(process.execPath);
+      const decoyRun = spawnSync(bashBin, [SHIM], {
+        cwd: decoyDir,
+        input,
+        env: { PATH: bunDir, HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(decoyRun.status).toBe(0);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(decision(decoyRun.stdout.trim()).permissionDecision).toBe('ask');
+
+      // A bun process that writes stdout and then exits non-zero emits ONE clean fail-to-ask JSON object.
+      fs.writeFileSync(path.join(partialBin, 'bun'), '#!/usr/bin/env bash\nprintf \'{"partial":true}\\n\'\nexit 2\n', { mode: 0o755 });
+      const partialClaude = run(SHIM, input, { PATH: `${partialBin}:/usr/bin:/bin`, CLAUDE_CODE_ENTRYPOINT: 'cli' });
+      expect(partialClaude.code).toBe(0);
+      expect(decision(partialClaude.stdout).permissionDecision).toBe('ask');
+
+      const partialCodex = run(CODEX_SHIM, input, { PATH: `${partialBin}:/usr/bin:/bin` });
+      expect(partialCodex.code).toBe(0);
+      expect(decision(partialCodex.stdout).permissionDecision).toBe('deny');
+    } finally {
+      fs.rmSync(decoyDir, { recursive: true, force: true });
+      fs.rmSync(partialBin, { recursive: true, force: true });
+    }
+  });
+
+  test('codex exec with Bun present degrades to headless warning on malformed stdin and broken classifier; missing gstack-session-kind falls back cleanly to env', () => {
+    const fx = makeStubbedCheckout('#!/usr/bin/env bash\nexit 1\n');
+    const execDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-exec-'));
+    try {
+      if (process.platform === 'linux') {
+        const fakeCodex = path.join(execDir, 'codex');
+        fs.writeFileSync(fakeCodex, `#!/usr/bin/env bash\nbash "$2"\n`, { mode: 0o755 });
+        const cleanEnv: Record<string, string | undefined> = { ...process.env, HOME: state, GSTACK_STATE_ROOT: state };
+        for (const k of ['CI', 'GITHUB_ACTIONS', 'CLAUDE_CODE_ENTRYPOINT', 'CONDUCTOR_WORKSPACE_PATH', 'CONDUCTOR_PORT', 'GSTACK_HEADLESS', 'GSTACK_SESSION_KIND', 'GSTACK_DESTRUCTIVE_GUARD', 'OPENCLAW_SESSION', 'CODEX_THREAD_ID']) {
+          delete cleanEnv[k];
+        }
+        // Malformed stdin under real Bun + codex exec ancestor -> headless warning, not deny.
+        const malformedExec = spawnSync(fakeCodex, ['exec', CODEX_SHIM], { input: '{bad', encoding: 'utf8', env: cleanEnv, timeout: 15_000 });
+        expect(malformedExec.status).toBe(0);
+        const malformedParsed = JSON.parse(malformedExec.stdout.trim());
+        expect(malformedParsed.hookSpecificOutput).toBeUndefined();
+        expect(malformedParsed.systemMessage).toContain('headless');
+
+        // Broken classifier under real Bun + codex exec ancestor -> headless warning, not deny.
+        const brokenExec = spawnSync(fakeCodex, ['exec', fx.codexShim], { input: payload('python3 -c "print(1)"'), encoding: 'utf8', env: cleanEnv, timeout: 15_000 });
+        expect(brokenExec.status).toBe(0);
+        const brokenParsed = JSON.parse(brokenExec.stdout.trim());
+        expect(brokenParsed.hookSpecificOutput).toBeUndefined();
+        expect(brokenParsed.systemMessage).toContain('headless');
+      }
+
+      // Missing bin/gstack-session-kind falls back cleanly to env markers (replace bin symlink with an isolated empty dir first).
+      fs.unlinkSync(path.join(fx.tmp, 'bin'));
+      fs.mkdirSync(path.join(fx.tmp, 'bin'), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(fx.tmp, 'bin', 'gstack-state-root.sh'));
+      const input = payload('python3 -c "print(1)"');
+      const ciFallback = run(fx.claudeShim, input, { CI: '1' });
+      expect(ciFallback.code).toBe(0);
+      expect(JSON.parse(ciFallback.stdout).systemMessage).toContain('headless');
+
+      const interactiveWins = run(fx.claudeShim, input, { CI: '1', GSTACK_SESSION_KIND: 'interactive' });
+      expect(interactiveWins.code).toBe(0);
+      expect(decision(interactiveWins.stdout).permissionDecision).toBe('ask');
+    } finally {
+      fx.cleanup();
+      fs.rmSync(execDir, { recursive: true, force: true });
+    }
   });
 });

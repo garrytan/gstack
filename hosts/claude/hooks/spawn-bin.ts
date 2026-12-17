@@ -41,10 +41,17 @@ export function runBin(name: string, args: string[], opts: SpawnSyncOptions) {
   });
 }
 
-/** gstack-session-kind's verdict (unattended, spawned, headless or interactive), or '' when it fails. */
-export function sessionKind(timeoutMs: number): string {
-  const r = runBin('gstack-session-kind', [], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true });
-  return String(r.stdout ?? '').trim();
+const VALID_SESSION_KINDS = new Set(['interactive', 'headless', 'unattended', 'spawned']);
+
+/** gstack-session-kind's verdict (unattended, spawned, headless or interactive), or '' when it fails or prints unexpected output. */
+export function sessionKind(timeoutMs: number, env?: NodeJS.ProcessEnv): string {
+  if (timeoutMs <= 0) return '';
+  const childEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
+  delete childEnv.BASH_ENV;
+  const r = runBin('gstack-session-kind', [], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: childEnv });
+  if (r.error || r.status !== 0) return '';
+  const val = String(r.stdout ?? '').replace(/\r/g, '').trim();
+  return VALID_SESSION_KINDS.has(val) ? val : '';
 }
 
 /** Claude Code's timeout for a gstack hook, as setup registers it (`--timeout 5`). */

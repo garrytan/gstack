@@ -17,7 +17,8 @@
  *
  * Every ask category check-careful.sh has, or adds later, takes the same path: nothing here names one.
  * Codex starts hooks without CODEX_THREAD_ID, which gstack-session-kind needs to find a `codex exec` parent, so the
- * payload's session_id stands in for it. Always exits 0; with the switch off it prints nothing.
+ * payload's session_id (or a fallback marker when unavailable) stands in for it. Always exits 0; with the switch off it
+ * prints nothing.
  * Docs: docs/skill-routing-and-contracts.md#codex.
  */
 import {
@@ -25,6 +26,7 @@ import {
   carefulDecision,
   failToAskDecision,
   isDestructiveGuardOff,
+  isNonInteractiveKind,
   resolveCodexSessionKind,
   type CarefulResult,
 } from '../../claude/hooks/destructive-guard-hook.ts';
@@ -32,6 +34,8 @@ import {
 export const CODEX_ASK_NOTE = 'Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. '
   + 'If they want it, they can run it themselves by typing ! followed by the command in Codex, '
   + 'or turn this check off with gstack-config set destructive_guard off.';
+
+const GUARD_HOOK_BUDGET_MS = 9200;
 
 type CodexOutput = { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } | { systemMessage: string };
 
@@ -43,7 +47,7 @@ export function codexDecision(careful: CarefulResult, kind: string): CodexOutput
   const deny = (why: string): CodexOutput => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
   if (o?.permissionDecision === 'deny') return deny(reason || '[careful] Blocked a destructive command.');
   if (o?.permissionDecision !== 'ask') return null;
-  if (kind && kind !== 'interactive') {
+  if (isNonInteractiveKind(kind)) {
     return { systemMessage: `${reason} ${ASK_NOTE} Allowed without asking: this ${kind} session has nobody to answer.`.trim() };
   }
   return deny(`${reason} ${CODEX_ASK_NOTE}`.trim());
@@ -55,10 +59,10 @@ function writeStdout(text: string): Promise<void> {
   });
 }
 
-async function emitCodexFailToAsk(detail: string): Promise<void> {
+async function emitCodexFailToAsk(detail: string, deadlineMs: number): Promise<void> {
   const ask = failToAskDecision(detail);
   try {
-    const kind = await resolveCodexSessionKind();
+    const kind = await resolveCodexSessionKind(process.env, deadlineMs);
     const out = codexDecision(ask, kind);
     if (out) await writeStdout(JSON.stringify(out) + '\n');
   } catch {
@@ -68,6 +72,7 @@ async function emitCodexFailToAsk(detail: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
   process.env.GSTACK_HOOK_HOST = 'codex';
   if (isDestructiveGuardOff()) return;
   let bytes: Buffer;
@@ -76,30 +81,34 @@ async function main(): Promise<void> {
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
     bytes = Buffer.concat(chunks);
   } catch {
-    await emitCodexFailToAsk('could not read hook input');
+    await emitCodexFailToAsk('could not read hook input', deadlineMs);
     return;
   }
   const input = bytes.toString('utf8');
   const careful = await carefulDecision(bytes);
   if (!careful) return;
   const resolved = 'raw' in careful ? failToAskDecision('classifier returned malformed output') : careful;
+  let kindEnv: NodeJS.ProcessEnv = process.env;
   if (resolved.decision.hookSpecificOutput?.permissionDecision === 'ask' && !process.env.CODEX_THREAD_ID) {
     try {
       const id = JSON.parse(input).session_id;
-      if (typeof id === 'string' && id) process.env.CODEX_THREAD_ID = id;
-    } catch { /* check-careful.sh already read the payload; no id means no exec signal */ }
+      if (typeof id === 'string' && id) kindEnv = { ...process.env, CODEX_THREAD_ID: id };
+    } catch { /* resolveCodexSessionKind supplies a fallback thread marker for ancestor scan */ }
   }
-  const kind = resolved.decision.hookSpecificOutput?.permissionDecision === 'ask' ? await resolveCodexSessionKind() : '';
+  const kind = resolved.decision.hookSpecificOutput?.permissionDecision === 'ask'
+    ? await resolveCodexSessionKind(kindEnv, deadlineMs)
+    : '';
   const out = codexDecision(resolved, kind);
   if (out) await writeStdout(JSON.stringify(out) + '\n');
 }
 
 if (import.meta.main) {
+  const fallbackDeadline = Date.now() + GUARD_HOOK_BUDGET_MS;
   try {
     await main();
   } catch {
     if (!isDestructiveGuardOff()) {
-      await emitCodexFailToAsk('unexpected hook error');
+      await emitCodexFailToAsk('unexpected hook error', fallbackDeadline);
     }
   } finally {
     process.exit(0);
