@@ -169,7 +169,7 @@ describe('what review_exclude_paths excludes and keeps', () => {
     const before = fs.readFileSync(ledger, 'utf8');
     const r = runBin(repo, 'gstack-review-dispatch', ['render', '--role', 'targeted', '--classes', 'money', '--base', 'main', '--diff-base', mergeBase(repo), '--out', out]);
     expect(r.status).not.toBe(EXIT.ok);
-    expect(r.err).toContain("review_exclude_paths is active, so the targeted reader renders in the pass manifest's voices stage");
+    expect(r.err).toContain("review_exclude_paths is active, so the targeted reader renders in the pass manifest's specialists stage");
     expect(fs.readFileSync(ledger, 'utf8')).toBe(before);
   }, 120_000);
 
