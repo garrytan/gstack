@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, carriedDisagreeItem, clusterPeersOf, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, prepareSingleProposal, resolveChallenge1Context, resolveChallengeEvidence, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -266,7 +266,8 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     for (const row of consensus.rows) {
       const o = byId.get(row.outside_id)! as FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string };
       if (o.settled_by) continue;
-      const n = (row.native_id ? byId.get(row.native_id) : undefined) as (FindingRow & { user_challenge?: boolean; changes?: string }) | undefined;
+      const n = ((row.native_id ? byId.get(row.native_id) : undefined) as (FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }) | undefined);
+      if (n?.settled_by) continue;
       if (o.user_challenge && n?.user_challenge && row.disposition !== 'new' && row.basis !== 'file') {
         const extraIds = new Set([...(clusterById.get(n.id)?.members ?? []), ...(clusterById.get(o.id)?.members ?? [])].map(m => m.id));
         const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by));
@@ -293,7 +294,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       }
       if (row.disposition === 'disagree' && n && !challenged.has(n.id) && !challenged.has(o.id) && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
         challenged.add(o.id); challenged.add(n.id);
-        const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged });
+        const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged, byId });
         push(dis.item, dis.ids);
       }
     }
@@ -314,15 +315,16 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         continue;
       }
       if (quoted && (f.changes || f.user_challenge) && !ownerQuoteOf(owner, f)) {
-        propose([f, ...peers.filter(p => !ownerQuoteOf(owner, p) && !narrowedQuoteOf(owner, p))], carried.includes(f));
+        const prep = prepareSingleProposal(f, peers.filter(p => !ownerQuoteOf(owner, p) && !narrowedQuoteOf(owner, p)), clusterById, byId, challenged);
+        propose(prep.rows, carried.includes(f), prep.verifiedDefense);
         continue;
       }
       if (!f.user_challenge || !directionIsOwners(owner, [f])) continue;
-      challenged.add(f.id);
-      const why = `one voice (${f.voice}) recommends changing your stated direction${carried.includes(f) ? '; raised in an earlier round and still open' : ''}`;
+      const ch1 = resolveChallenge1Context(f, peers, clusterById, byId, challenged);
+      const why = `one voice (${f.voice}) recommends changing your stated direction${carried.includes(f) ? '; raised in an earlier round and still open' : ''}${ch1.whyTail}`;
       if (reran && !f.changes) { push(agentDecision(`d${++d}`, `${f.title} [${f.id}]`, phase, why), f.id); continue; }
       if (!quoted) { kept.push(`d${d + 1}`); keptIds.push(f.id); }
-      push({ id: `d${++d}`, title: `${f.title} [${f.id}]`, kind: 'auto', recommended: 'a', phase, item_class: 'challenge1', why, ...(f.changes ? { changes: f.changes } : {}),
+      push({ id: `d${++d}`, title: `${f.title} [${f.id}]`, kind: 'auto', recommended: 'a', ...(ch1.basis ? { recommended_basis: ch1.basis } : {}), phase, item_class: 'challenge1', why, ...(f.changes ? { changes: f.changes } : {}),
         cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`, options: [KEEP('keep your direction'), { key: 'b', text: 'accept the change', changes_plan: true }] }, f.id);
     }
     // An open Critical or High finding the items above do not cover: rec applies its fix to the plan. An earlier round's

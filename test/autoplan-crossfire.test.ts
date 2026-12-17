@@ -2094,5 +2094,37 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
       phase: 'eng', byId: new Map([['sl1', settledLow], ['lh1', liveH1], ['lh2', liveH2]]), challenged: new Set(), nextD: () => 'd21', push: (it) => disLiveAgree.push(it),
     });
     expect(disLiveAgree.length).toBe(0);
+
+    // 36. prepareSingleProposal separates verified Low defender from proposing rows, marks it challenged, and sets verifiedDefense
+    const { prepareSingleProposal } = await import('../lib/autoplan-gate-crossfire');
+    const propCh: any = { id: 'pch1', voice: 'native', severity: 'Medium', title: 'Split module', changes: 'scope', resolution: 'split module' };
+    const propDef: any = { id: 'pdef1', voice: 'seat-2', severity: 'Low', title: 'Module already cohesive', resolution: 'keep module', evidence: { kind: 'file_line', ref: 'src/mod.ts:1', verified: true } };
+    const clProp: any = { cluster_id: 'cf-prp', members: [propCh, propDef], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'unverified', resolution_basis: 'verified_evidence', winner: propDef, verified_count: 1, summary: '' };
+    const chPrep = new Set<string>();
+    const prepRes = prepareSingleProposal(propCh, [propDef], new Map([['pch1', clProp], ['pdef1', clProp]]), new Map([['pch1', propCh], ['pdef1', propDef]]), chPrep);
+    expect(prepRes.rows.map(r => r.id)).toEqual(['pch1']);
+    expect(prepRes.verifiedDefense?.seat).toBe('seat-2');
+    expect(chPrep.has('pdef1')).toBe(true);
+
+    // 37. buildDisagreeItem excludes settled_by seat-2 rows on confirm rounds (even with verified evidence)
+    const nLive2: any = { id: 'nl2', voice: 'native', severity: 'High', title: 'Timeout', resolution: 'add timeout' };
+    const oLive2: any = { id: 'ol2', voice: 'outside', severity: 'Low', title: 'Timeout', resolution: 'keep' };
+    const s2Settled: any = { id: 's2set', voice: 'seat-2', severity: 'Critical', title: 'Timeout', resolution: 'settled old fix', settled_by: 'r1', evidence: { kind: 'file_line', ref: 'src/t.ts:1', verified: true } };
+    const clSet2: any = { cluster_id: 'cf-set2', members: [nLive2, oLive2, s2Settled], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: s2Settled, verified_count: 1, summary: '' };
+    const disNoSet = buildDisagreeItem({ id: 'd22', phase: 'eng', row: { native_id: 'nl2', outside_id: 'ol2', resolution: 'disagree', severity: { native: 'High', outside: 'Low' } }, n: nLive2, o: oLive2, clusterById: new Map([['nl2', clSet2], ['ol2', clSet2]]), challenged: new Set(['nl2', 'ol2']), byId: new Map([['nl2', nLive2], ['ol2', oLive2], ['s2set', s2Settled]]) });
+    expect(disNoSet.item.options.map(x => x.key)).toEqual(['a', 'b']);
+    expect(disNoSet.item.recommended).toBe('a');
+
+    // 38. emitClusterDisagrees falls back to surviving verified member when c.winner was filtered out (settled_by)
+    const disSurv: any[] = [];
+    const winSettled: any = { id: 'ws1', voice: 'native', severity: 'Critical', title: 'Cache', resolution: 'old', settled_by: 'r1', evidence: { kind: 'file_line', ref: 'src/c.ts:1', verified: true } };
+    const survOut: any = { id: 'so1', voice: 'outside', severity: 'High', title: 'Cache', resolution: 'add ttl' };
+    const survS2: any = { id: 'ss1', voice: 'seat-2', severity: 'Low', title: 'Cache', resolution: 'keep ttl', evidence: { kind: 'file_line', ref: 'src/c.ts:5', verified: true } };
+    emitClusterDisagrees([{ cluster_id: 'cf-sv', members: [winSettled, survOut, survS2], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: winSettled, verified_count: 2, summary: '' }], {
+      phase: 'eng', byId: new Map([['ws1', winSettled], ['so1', survOut], ['ss1', survS2]]), challenged: new Set(), nextD: () => 'd23', push: (it) => disSurv.push(it),
+    });
+    expect(disSurv.length).toBe(1);
+    expect(disSurv[0].recommended).toBe('b');
+    expect(disSurv[0].recommended_basis).toContain('verified evidence');
   }, 30_000);
 });

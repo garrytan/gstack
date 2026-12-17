@@ -33,16 +33,18 @@ export function buildDisagreeItem(args: {
   o: FindingRow;
   clusterById: Map<string, CrossfireCluster>;
   challenged: Set<string>;
+  byId?: Map<string, FindingRow>;
 }): { item: GateItem; ids: string } {
-  const { id, phase, row, n, o, clusterById, challenged } = args;
+  const { id, phase, row, n, o, clusterById, challenged, byId } = args;
+  const isSettled = (m: FindingRow) => Boolean((m as { settled_by?: string }).settled_by || (byId?.get(m.id) as { settled_by?: string } | undefined)?.settled_by);
   const nCluster = clusterById.get(n.id), oCluster = clusterById.get(o.id);
   const shared = nCluster && oCluster && nCluster.cluster_id === oCluster.cluster_id ? nCluster : undefined;
   const cluster = shared ?? (nCluster?.resolution_basis === 'verified_evidence' ? nCluster : oCluster?.resolution_basis === 'verified_evidence' ? oCluster : nCluster ?? oCluster);
-  const seat2 = [shared, nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
+  const seat2 = [shared, nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id) && !isSettled(m));
   if (seat2) challenged.add(seat2.id);
   const SEV_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
   const candidateIds = new Set([n.id, o.id, ...(seat2 ? [seat2.id] : [])]);
-  const verifiedCandidates = [nCluster, oCluster].flatMap(c => c?.members ?? []).filter(m => candidateIds.has(m.id) && m.evidence?.verified)
+  const verifiedCandidates = [nCluster, oCluster].flatMap(c => c?.members ?? []).filter(m => candidateIds.has(m.id) && !isSettled(m) && m.evidence?.verified)
     .sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9));
   const evWinner = (shared?.resolution_basis === 'verified_evidence' && candidateIds.has(shared.winner.id) ? shared.winner : undefined)
     ?? verifiedCandidates[0]
@@ -127,7 +129,8 @@ export function emitClusterDisagrees(
     ].slice(0, 3);
     ordered.forEach(m => ctx.challenged.add(m.id));
     const optLetters = ['a', 'b', 'c', 'd'] as const;
-    const evWinner = c.resolution_basis === 'verified_evidence' && ordered.some(m => m.id === c.winner.id) ? c.winner : undefined;
+    const evWinner = (c.resolution_basis === 'verified_evidence' && ordered.some(m => m.id === c.winner.id) ? c.winner : undefined)
+      ?? ordered.filter(m => m.evidence?.verified).sort((a, b) => (CH_RANK[a.severity] ?? 9) - (CH_RANK[b.severity] ?? 9))[0];
     const recIdx = evWinner ? Math.max(0, ordered.findIndex(m => m.id === evWinner.id)) : 0;
     const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
     const dissentNote = c.strongest_dissent ? `; strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : '';
@@ -172,6 +175,46 @@ export interface ClusterChallengeCtx {
 }
 
 const CH_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
+
+/** Split proposing vs opposing/defending peers for a single-challenger proposal on a quoted plan. */
+export function prepareSingleProposal<T extends FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }>(
+  f: T,
+  eligiblePeers: T[],
+  clusterById: Map<string, CrossfireCluster>,
+  byId: Map<string, FindingRow>,
+  challenged: Set<string>,
+): { rows: T[]; verifiedDefense?: { seat: string; title: string; ref: string } } {
+  const opposesF = (p: T) =>
+    (!(p.changes || p.user_challenge) && (p.severity === 'Low' || p.severity === 'Informational'))
+    || Boolean(p.resolution && f.resolution && contradictory(p.resolution, f.resolution));
+  const propRows: T[] = [f, ...eligiblePeers.filter(p => !opposesF(p))];
+  const { verifiedChallenger, verifiedDefender, clusterMemberIds } = resolveChallengeEvidence([clusterById.get(f.id)], propRows, byId);
+  clusterMemberIds.forEach(id => challenged.add(id));
+  const defended = Boolean(verifiedDefender && !verifiedChallenger);
+  return {
+    rows: propRows,
+    ...(defended ? { verifiedDefense: { seat: verifiedDefender!.row.voice, title: verifiedDefender!.row.title, ref: verifiedDefender!.ref } } : {}),
+  };
+}
+
+/** Mark challenge1 peers + cluster members in challenged and return verified-defense/opposing context. */
+export function resolveChallenge1Context<T extends FindingRow & { user_challenge?: boolean; changes?: string }>(
+  f: T,
+  peers: T[],
+  clusterById: Map<string, CrossfireCluster>,
+  byId: Map<string, FindingRow>,
+  challenged: Set<string>,
+): { whyTail: string; basis?: string } {
+  const ev = resolveChallengeEvidence([clusterById.get(f.id)], [f], byId);
+  challenged.add(f.id);
+  peers.forEach(p => challenged.add(p.id));
+  ev.clusterMemberIds.forEach(id => challenged.add(id));
+  const defended = Boolean(ev.verifiedDefender && !ev.verifiedChallenger);
+  return {
+    whyTail: defended ? `; verified defense (${ev.verifiedDefender!.row.voice}): ${ev.verifiedDefender!.row.title}` : ev.opposingNote ? `; opposing view: ${ev.opposingNote}` : '',
+    ...(defended ? { basis: `verified evidence defends plan (${ev.verifiedDefender!.ref})` } : {}),
+  };
+}
 
 /** Collect all unchallenged, unsettled peer findings across Crossfire clusters and 2-voice twins. */
 export function clusterPeersOf<T extends FindingRow & { settled_by?: string }>(
