@@ -3,7 +3,8 @@
  *   1. Expansive CEO exploration remains intact (premise challenge, multi-year thinking,
  *      bigger outcomes, priority setting, integration stewardship, capability preservation).
  *   2. Cheapness/file-count auto-expansion triggers (<1d, <5 files, 3-5 files),
- *      the mandatory >=5 extras quota, and automatic/unsolicited TODOS.md writes are gone.
+ *      mandatory >=5 delight quotas (including Mode Quick Reference), 30-minute touch padding,
+ *      bulk-rec optional-extra auto-adoption, and unsolicited TODOS.md auto-writes are gone.
  *   3. Execution and auto-acceptance stay bounded to the named user outcome, required
  *      invariants, and necessary deep root fixes/safeguards — preferring the smallest
  *      sufficient change (test existing behavior first; reuse working paths or repair a
@@ -20,11 +21,6 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 const flat = (s: string) => s.replace(/\s+/g, ' ');
-
-const GUIDING_LINE =
-  'Be expansive when deciding what to build. Be precise when executing the decision. ' +
-  'Fix everything necessary to deliver the agreed outcome, including defects introduced along the way. ' +
-  'Leave unrelated improvements alone.';
 
 let renderedCodexDir = '';
 
@@ -56,31 +52,41 @@ function variants(tmplRel: string, claudeRel: string, codexRel: string) {
 }
 
 // Value: protects=role-separated scope discipline across /autoplan and /plan-ceo-review on
-//   template, Claude, and Codex outputs; fails_when=<1d/<5 files auto-expansion, forced 5-extras
-//   quota, or unsolicited TODOS.md auto-writes return, or expansive CEO exploration is dropped;
-//   seam=real template + gen-skill-docs outputs
+//   template, Claude, and Codex outputs; fails_when=<1d/<5 files/3-5 files auto-expansion,
+//   forced >=5 delight quotas (incl. Mode Quick Reference), 30-minute padding, bulk-rec
+//   optional-extra adoption, or unsolicited TODOS.md auto-writes return, or expansive CEO
+//   exploration / public-exposure harm coverage is dropped; why_new=existing principle-10
+//   and ceo-ordering tests did not guard against <1d/<5-file triggers, >=5 delight quotas,
+//   bulk-rec optional-extra adoption, or cross-phase unsolicited TODOS.md auto-writes;
+//   seam=real template + gen-skill-docs outputs; no_claim=live LLM compliance (covered by
+//   paired behavioral evaluations)
 describe('role-separated scope discipline in /autoplan and /plan-ceo-review', () => {
-  test('autoplan/SKILL.md removes <1d and <5 files auto-expansion triggers and embeds guiding principle', () => {
+  test('autoplan/SKILL.md removes <1d and <5 files auto-expansion triggers, keeps public exposure harm, and states role-separated scope', () => {
     for (const { label, text } of variants(
       'autoplan/SKILL.md.tmpl',
       'autoplan/SKILL.md',
       '.agents/skills/gstack-autoplan/SKILL.md',
     )) {
-      expect(text, `${label}: missing guiding principle`).toContain(GUIDING_LINE);
+      expect(text, `${label}: missing expansive/precise scope discipline`).toMatch(
+        /Be expansive when deciding what to build\..*Be precise when executing the decision\..*Leave unrelated improvements alone\./,
+      );
       expect(text, `${label}: legacy <1d trigger still present`).not.toContain('<1d');
       expect(text, `${label}: legacy <5 files trigger still present`).not.toContain('<5 files');
       expect(text, `${label}: legacy Boil lakes trigger still present`).not.toContain('Boil lakes');
       expect(text, `${label}: legacy 3-5 files scope trigger still present`).not.toMatch(/borderline scope \(3[-–]5 files\)/i);
-      expect(text, `${label}: P2 must scope fixes to agreed outcome without unsolicited extras`).toMatch(
-        /2\. \*\*Scoped fixes\*\* \(deliver agreed outcome \+ root fixes; no unsolicited extras\/TODOs\)/,
+      expect(text, `${label}: P2 must scope fixes without unsolicited extras`).toMatch(
+        /2\. \*\*Scoped fixes\*\*.*no unsolicited extras\/TODOs/i,
       );
       expect(text, `${label}: Taste must surface optional extras without auto-adding or writing TODOs`).toMatch(
         /optional extras \(surface without auto-adding or writing TODOs\)/i,
       );
+      expect(text, `${label}: public exposure harm must remain explicit alongside public commits/posts`).toMatch(
+        /public exposure,\s*public commits\/posts/i,
+      );
     }
   });
 
-  test('autoplan/sections/ceo-phase.md preserves expansive CEO exploration while banning <1d auto-approval and unsolicited TODOS.md writes', () => {
+  test('autoplan/sections/ceo-phase.md preserves expansive CEO exploration while banning <1d auto-approval, bulk-rec extra adoption, and unsolicited TODOS.md writes', () => {
     for (const { label, text } of variants(
       'autoplan/sections/ceo-phase.md.tmpl',
       'autoplan/sections/ceo-phase.md',
@@ -88,7 +94,9 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
     )) {
       // (a) Expansive CEO exploration & capability preservation intact
       expect(text, `${label}: missing SELECTIVE EXPANSION mode`).toContain('Mode selection: SELECTIVE EXPANSION');
-      expect(text, `${label}: missing guiding principle`).toContain(GUIDING_LINE);
+      expect(text, `${label}: missing expansive/precise guiding principle`).toMatch(
+        /Be expansive when deciding what to build\..*Be precise when executing the decision\..*Leave unrelated improvements alone\./,
+      );
       expect(text, `${label}: missing expansive CEO exploration clauses`).toMatch(
         /challenge premises, think years ahead, identify bigger outcomes, set priorities, assign bounded work, supervise, and protect the product through integration/i,
       );
@@ -101,20 +109,23 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       expect(text, `${label}: legacy auto-defer to TODOS.md still present`).not.toMatch(/Outside\s*→\s*defer to TODOS\.md/i);
       expect(text, `${label}: legacy 3-5 files trigger still present`).not.toMatch(/Borderline \(3[-–]5 files\)/i);
 
-      // (c) Bounded auto-acceptance, smallest sufficient change, reuse/repair, no unsolicited TODOs
+      // (c) Bounded auto-acceptance, keep-scope recommended on d<n>, reuse/repair, no unsolicited TODOs
       expect(text, `${label}: missing bounded auto-acceptance rule`).toMatch(
         /auto-acceptance strictly bounded to the named user outcome, required invariants, and necessary deep root fixes\/safeguards/i,
       );
       expect(text, `${label}: missing smallest sufficient change & reuse/repair rule`).toMatch(
         /smallest sufficient change.*test existing behavior first, reuse working paths, or repair a broken existing path rather than duplicating it/i,
       );
-      expect(text, `${label}: missing ban on cheapness/proximity auto-approval and unsolicited TODOs`).toMatch(
-        /never auto-approve adjacent features or write unsolicited `?TODOS\.md`?\/backlog entries/i,
+      expect(text, `${label}: optional extra d<n> must recommend keep-scope/skip so bulk rec never auto-adds`).toMatch(
+        /recommended`? on the keep-scope\/skip option.*changes_plan: false/i,
+      );
+      expect(text, `${label}: Taste must not provisionally apply optional extras into accepted scope`).toMatch(
+        /never provisionally apply optional adjacent extras into accepted scope/i,
       );
     }
   });
 
-  test('autoplan eng-phase and gate-and-completion forbid auto-writing unsolicited TODOS.md entries and enforce execution precision', () => {
+  test('autoplan gate, close, intake, ceo-only, design, dx, and eng sections close optional-extra auto-adoption and unsolicited TODOS.md writes', () => {
     for (const { label, text } of variants(
       'autoplan/sections/eng-phase.md.tmpl',
       'autoplan/sections/eng-phase.md',
@@ -132,26 +143,71 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       );
     }
 
+    for (const phase of ['design', 'dx'] as const) {
+      for (const { label, text } of variants(
+        `autoplan/sections/${phase}-phase.md.tmpl`,
+        `autoplan/sections/${phase}-phase.md`,
+        `.agents/skills/gstack-autoplan/sections/${phase}-phase.md`,
+      )) {
+        expect(text, `${phase} ${label}: missing phase-local TODOS.md non-auto-write guard`).toMatch(
+          /never auto-write unsolicited TODOS\.md entries/i,
+        );
+      }
+    }
+
     for (const { label, text } of variants(
       'autoplan/sections/gate-and-completion.md.tmpl',
       'autoplan/sections/gate-and-completion.md',
       '.agents/skills/gstack-autoplan/sections/gate-and-completion.md',
     )) {
       expect(text, `${label}: legacy auto-deferred TODOS placeholder still present`).not.toContain('Items auto-deferred with reasons');
-      expect(text, `${label}: missing explicitly-approved-only TODOS guidance`).toMatch(
-        /Explicitly approved deferrals only/i,
+      expect(text, `${label}: missing explicitly-approved-only TODOS guidance`).toMatch(/Explicitly approved deferrals only/i);
+      expect(text, `${label}: gate must keep optional-extra d<n> recommended on keep-scope/skip`).toMatch(
+        /optional adjacent extra surfaced as `?d<n>`? must set `?recommended`? to the keep-scope\/skip option/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/phase-close.md.tmpl',
+      'autoplan/sections/phase-close.md',
+      '.agents/skills/gstack-autoplan/sections/phase-close.md',
+    )) {
+      expect(text, `${label}: phase-close must not provisionally apply optional extras`).toMatch(
+        /never provisionally apply optional adjacent extras into accepted scope/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/intake-and-preflight.md.tmpl',
+      'autoplan/sections/intake-and-preflight.md',
+      '.agents/skills/gstack-autoplan/sections/intake-and-preflight.md',
+    )) {
+      expect(text, `${label}: intake auto-decide must exempt optional expansions and unsolicited TODOs`).toMatch(
+        /except optional adjacent scope expansions or unsolicited `?TODOS\.md`? additions, which are never auto-taken/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/ceo-only.md.tmpl',
+      'autoplan/sections/ceo-only.md',
+      '.agents/skills/gstack-autoplan/sections/ceo-only.md',
+    )) {
+      expect(text, `${label}: ceo-only must exempt optional expansions and unsolicited TODOs`).toMatch(
+        /except optional adjacent scope expansions or unsolicited `?TODOS\.md`? additions.*never auto-add/i,
       );
     }
   });
 
-  test('plan-ceo-review/sections/review-sections.md keeps expansive CEO exploration while removing forced >=5 extras floor and automatic TODOS.md writes', () => {
+  test('plan-ceo-review/sections/review-sections.md keeps expansive CEO exploration while removing all >=5 delight quotas, 30-minute padding, and automatic TODOS.md writes', () => {
     for (const { label, text } of variants(
       'plan-ceo-review/sections/review-sections.md.tmpl',
       'plan-ceo-review/sections/review-sections.md',
       '.agents/skills/gstack-plan-ceo-review/sections/review-sections.md',
     )) {
       // (a) Expansive CEO exploration & guiding principle preserved
-      expect(text, `${label}: missing guiding principle`).toContain(GUIDING_LINE);
+      expect(text, `${label}: missing expansive/precise guiding principle`).toMatch(
+        /Be expansive when deciding what to build\..*Be precise when executing the decision\..*Leave unrelated improvements alone\./,
+      );
       expect(text, `${label}: missing SCOPE EXPANSION mode`).toContain('**For SCOPE EXPANSION:**');
       expect(text, `${label}: missing 10x check`).toContain('**10x check:**');
       expect(text, `${label}: missing Platonic ideal`).toContain('**Platonic ideal:**');
@@ -162,9 +218,12 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
         /never drop or shrink requested user capabilities in the name of simplicity/i,
       );
 
-      // (b) Forced >=5 adjacent 30-minute extras floor & automatic TODOS.md writes removed
-      expect(text, `${label}: legacy forced-5 extras quota still present`).not.toMatch(/List at least 5 adjacent/i);
-      expect(text, `${label}: legacy 30-minute delight quota still present`).not.toMatch(/at least 5 adjacent 30-minute/i);
+      // (b) ALL >=5 delight quotas (incl. Mode Quick Reference) & 30-minute padding & automatic TODOS.md writes removed
+      expect(text, `${label}: residual "at least 5" quota still present`).not.toMatch(/at least 5/i);
+      expect(text, `${label}: residual "30-minute" touch prompt still present`).not.toMatch(/30-minute/i);
+      expect(text, `${label}: Mode Quick Reference must reflect zero-quota opt-in delight opportunities`).toContain(
+        '| Delight opportunities | High-value only (0+ ok), opt-in | High-value only (0+ ok), opt-in | Skip | Skip |',
+      );
       expect(text, `${label}: missing quality/value-based zero-quota delight scan rule`).toMatch(
         /ONLY when genuinely high-value for the user's goal.*zero padding to hit a numeric quota/i,
       );

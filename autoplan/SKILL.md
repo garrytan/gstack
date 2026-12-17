@@ -103,7 +103,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 - **Mechanical:** one clearly right answer; auto-decide silently.
 - **Taste:** close approaches, optional extras (surface without auto-adding or writing TODOs), or Crossfire (Codex) disagreements; surface as `d<n>` at Phase 4.
 - **User Challenge:** both voices challenge direction or wrong premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
-- **Concrete harm only:** never invent restrictions without concrete named harm (public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized own/internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
+- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
 
 ## Sequential Execution — MANDATORY
 
