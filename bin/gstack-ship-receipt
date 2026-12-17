@@ -2017,7 +2017,15 @@ function cmdStop(rest: string[]): number {
   const latestStopAtRev = preStopBranch?.stops.filter(s =>
     (s.head === found.head && s.tree === found.tree) || (Boolean(curHead && curTree) && s.head === curHead && s.tree === curTree),
   ).at(-1);
-  const latestIsRev = Boolean(latestStopAtRev && isTransientOrReversibleStop(latestStopAtRev));
+  const latestIsRev = Boolean(
+    latestStopAtRev
+    && latestStopAtRev.explicit_human_stop !== true
+    && (
+      latestStopAtRev.reversible_opt_out === true
+      || (latestStopAtRev.transient_refusal === true && isTransientRefusalReason(latestStopAtRev.reason))
+      || (!latestStopAtRev.transient_refusal && (isTransientRefusalReason(latestStopAtRev.reason) || isReversibleTwoRoundCapReason(latestStopAtRev.reason)))
+    ),
+  );
   const latestIsAttemptScoped = Boolean(latestStopAtRev && isAttemptScopedStopReason(latestStopAtRev.reason));
   const stopCapMode = resolveReviewCapMode(process.env);
   const reversibleModeReason = !hasBranchPermStop && (!latestStopAtRev || latestIsRev)

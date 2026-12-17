@@ -59,7 +59,7 @@ import {
   type ShadowBranchLedger,
   type ShadowBranchStop,
 } from "../lib/review-convergence-types";
-import { isReversibleTwoRoundCapReason } from "../lib/review-stop-policy";
+import { earliestRecordStartMs, isReversibleTwoRoundCapReason } from "../lib/review-stop-policy";
 import { publicReceiptLeaks, receiptRuns } from "../lib/ship-receipt";
 import { gitArgvIn } from "./helpers/scratch-repo";
 
@@ -2996,6 +2996,87 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(exLastStop.reversible_opt_out).toBeUndefined();
     expect(exLastStop.reason).toBe("PR_ROUND_CAP");
     expect(isHardPermanentStopLock(exLastStop)).toBe(false);
+
+    // (p) Non-fixed2 blockingOpen cap-refusal & stage null-manifest fallthrough never forge reversible_opt_out or pass cmdStop --reason fixed2
+    const fxBo = makeParityRepo("feat/t28-blocking-open-non-fixed2-cap-refusal");
+    const bo1 = fxBo.commitFile("bo.ts", "export const bo = 1;\n", "bo1");
+    const bo2 = fxBo.commitFile("bo.ts", "export const bo = 2;\n", "bo2");
+    fxBo.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: bo1.head, tree: bo1.tree, wtree: bo1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["bo.ts:1:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: bo2.head, tree: bo2.tree, wtree: bo2.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["bo.ts:1:bug"], evidence_paths: [] },
+    ], []);
+    const boPlan = branchRounds.evaluateDispatchGate(fxBo.repoDir, fxBo.env, { base: "main", kind: "plan", nextStep: "full", blockingOpen: true });
+    expect(boPlan?.allowed).toBe(false);
+    expect(boPlan?.reversibleOptOut).toBeFalsy();
+    expect(boPlan?.transientRefusal).toBe(true);
+    branchRounds.recordCapRefusal(fxBo.repoDir, fxBo.env, { run: "bo-1", reason: boPlan?.reason, reversibleOptOut: boPlan?.reversibleOptOut === true, transientRefusal: boPlan?.transientRefusal === true });
+    const boCapStop = fxBo.readLedger().stops.at(-1)!;
+    expect(boCapStop.reversible_opt_out).toBeUndefined();
+    expect(boCapStop.transient_refusal).toBe(true);
+    expect(isLegacyReasonlessCapStopReconciled({ mark: "stop", head: bo2.head, tree: bo2.tree, run: "leg-bo", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } }, [boCapStop])).toBe(false);
+    fxBo.appendReviewRow(mkVerifiedRow({ pass: 2, head: bo2.head, tree: bo2.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "bo.ts:1:bug", severity: "high", blocking: true, action: "open", path: "bo.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/bo.ts", revision_sha: bo2.head } }] }));
+    const boBody = path.join(fxBo.root, "bo-pr.md");
+    fs.writeFileSync(boBody, "## Summary\n\nBlocking-open non-fixed2 stop test.\n");
+    const boSpoof = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-spoof", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "fixed2"], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
+    expect(boSpoof.status, String(boSpoof.stdout) + String(boSpoof.stderr)).toBe(3);
+    const boPlain = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", boBody, "--run", "bo-plain", "--since", new Date(nowMs - 60_000).toISOString()], { cwd: fxBo.repoDir, env: fxBo.env, encoding: "utf8", timeout: 30_000 });
+    expect(boPlain.status, String(boPlain.stdout) + String(boPlain.stderr)).toBe(0);
+    const boPlainStop = fxBo.readLedger().stops.at(-1)!;
+    expect(boPlainStop.reversible_opt_out).toBeUndefined();
+    expect(boPlainStop.reason).toBe("PR_ROUND_CAP");
+    const stageNullFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "stage", stage: "specialists" });
+    expect(stageNullFallthrough?.allowed).toBe(false);
+    expect(stageNullFallthrough?.reversibleOptOut).toBeFalsy();
+    expect(isReversibleTwoRoundCapReason(stageNullFallthrough?.reason)).toBe(false);
+
+    // (q) clearLegacyStopLock prunes derived soft_stop_refusal cap-refusal entries when no non-soft local permanent stop exists
+    const fxPrune = makeParityRepo("feat/t28-clear-legacy-prunes-soft-refusal");
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/example/t28-prune.git"], { cwd: fxPrune.repoDir, encoding: "utf8", timeout: 10_000 });
+    const pr1 = fxPrune.commitFile("pr.ts", "export const pr = 1;\n", "pr1");
+    const pr2 = fxPrune.commitFile("pr.ts", "export const pr = 2;\n", "pr2");
+    // Claim bucket .repo-identity via the real writer first so hydrateExternalPrHistory updates the same ledger file
+    branchRounds.recordExternalPrHistory(fxPrune.repoDir, fxPrune.env, { hasStopLock: true });
+    const prSumBefore = branchRounds.readBranchRoundSummary(fxPrune.repoDir, fxPrune.env, { base: "main" })!;
+    fs.writeFileSync(prSumBefore.file, JSON.stringify({
+      v: 1, branch: prSumBefore.branch, slug: prSumBefore.slug, updated_at: tNowIso,
+      external_prior_rounds: 2, external_prior_full: 2,
+      external_prior_stop_locked: true, external_prior_hard_stop_locked: false,
+      rounds: [
+        { id: "r1", round_kind: "full", source: "dispatch", head: pr1.head, tree: pr1.tree, wtree: pr1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["pr.ts:1:b1", "pr.ts:2:b2"], evidence_paths: [] },
+        { id: "r2", round_kind: "full", source: "dispatch", head: pr2.head, tree: pr2.tree, wtree: pr2.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["pr.ts:2:b2"], evidence_paths: [] },
+      ],
+      stops: [
+        { at: new Date(nowMs - 55_000).toISOString(), head: pr2.head, tree: pr2.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP: branch=feat/x reached the 2-round review cap (2/2)", unresolved_blockers: ["pr.ts:2:b2"], evidence_paths: [], source: "cap-refusal", reversible_opt_out: true },
+        { at: new Date(nowMs - 30_000).toISOString(), head: pr2.head, tree: pr2.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP: prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)", unresolved_blockers: ["pr.ts:2:b2"], evidence_paths: [], source: "cap-refusal", soft_stop_refusal: true },
+      ],
+    }, null, 2));
+    const prFakeBin = path.join(fxPrune.root, "fake-bin");
+    fs.mkdirSync(prFakeBin, { recursive: true });
+    const prJsonPath = path.join(prFakeBin, "gh-out.json");
+    const prHydBody = ["## Summary", "", "```gstack-receipt-runs", JSON.stringify({ head: pr2.head, tree: pr2.tree, run: "leg-pr", at: tNowIso, mark: "stop", review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } }), "```"].join("\n");
+    fs.writeFileSync(prJsonPath, JSON.stringify([{ number: 88, state: "OPEN", body: prHydBody }]));
+    fs.writeFileSync(path.join(prFakeBin, "gh"), "#!/usr/bin/env bash\ncat " + JSON.stringify(prJsonPath) + "\n", { mode: 0o755 });
+    const hydPrune = branchRounds.hydrateExternalPrHistory(fxPrune.repoDir, "main", { ...fxPrune.env, PATH: prFakeBin + ":" + (process.env.PATH ?? "") });
+    expect(hydPrune.summary!.file).toBe(prSumBefore.file);
+    const prunedLedger = JSON.parse(fs.readFileSync(hydPrune.summary!.file, "utf8"));
+    expect(prunedLedger.external_prior_stop_locked).toBeUndefined();
+    expect(prunedLedger.stops.some((s: { soft_stop_refusal?: true }) => s.soft_stop_refusal === true)).toBe(false);
+    expect(prunedLedger.stops.some((s: { reversible_opt_out?: true }) => s.reversible_opt_out === true)).toBe(true);
+
+    // (r) earliestRecordStartMs honors earlier superseded_attempts[].started_at under raw wall-clock caps & ignores invalid timestamps
+    const t3hAgo = new Date(nowMs - 3 * 3600_000).toISOString();
+    const t10mAgo = new Date(nowMs - 10 * 60_000).toISOString();
+    const supRec = {
+      head: "1".repeat(40), tree: "a".repeat(40), started_at: t10mAgo, status: "in_progress" as const,
+      superseded_attempts: [{ started_at: t3hAgo, at: t10mAgo, reason: "incomplete_retry" }, { started_at: "not-a-date", at: t10mAgo, reason: "incomplete_retry" }],
+    };
+    expect(earliestRecordStartMs([supRec], nowMs)).toBe(Date.parse(t3hAgo));
+    const guardRaw2h = checkActiveConvergenceGuard(fxMf.repoDir, { ...fxMf.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "2" }, {
+      summary: { ...branchRounds.readBranchRoundSummary(fxMf.repoDir, fxMf.env)!, records: [supRec as any] },
+      effectiveRound: 3, cleanUnchangedTree: true, nowMs,
+    });
+    expect(guardRaw2h.allowed).toBe(false);
+    expect(guardRaw2h.reason).toContain("reached ceiling (2h)");
   }, 90_000);
 });
 
