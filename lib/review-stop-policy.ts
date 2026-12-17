@@ -21,11 +21,14 @@ export const sanitizeStopReason = (reason: string): string =>
     .replace(/\bmanifest\s+\S+/gi, "manifest <redacted>")
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
+const DERIVED_RETROACTIVE_UNLOCK_ECHO_RE =
+  /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+head=[0-9a-f]+\s+tree=[0-9a-f]+\s+wtree=[0-9a-f]+\s+dirty=(?:true|false))?\s+\()?)?prior permanent stop lock prohibits further review rounds\s*\(stop_retroactive_unlock_forbidden\)\)?$/i;
+
 const DIRECT_PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|persisted lineage\.prior_r171_stop_locked=true|\bprior_r171_stop_locked\b|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
 
 const PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|stop_retroactive_unlock_forbidden|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+  /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|stop_retroactive_unlock_forbidden|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|persisted lineage\.prior_r171_stop_locked=true|\bprior_r171_stop_locked\b|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
 
 const NON_CAP_TRANSIENT_REFUSAL_RE =
   /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|--blocking-open/i;
@@ -154,9 +157,19 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   return false;
 }
 
+export function isDerivedRetroactiveUnlockEcho(
+  stop: Pick<PermanentStopLike, "source" | "reason" | "explicit_human_stop">,
+): boolean {
+  if (stop.source !== "cap-refusal" || stop.explicit_human_stop === true) return false;
+  const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
+  if (!raw) return false;
+  const sanitized = sanitizeStopReason(raw);
+  return DERIVED_RETROACTIVE_UNLOCK_ECHO_RE.test(sanitized) && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized);
+}
+
 export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {
   if (!isPermanentStopLock(stop)) return false;
-  if (stop.soft_stop_refusal === true) return false;
+  if (stop.soft_stop_refusal === true || isDerivedRetroactiveUnlockEcho(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   return stop.explicit_human_stop === true || (raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw));
 }
