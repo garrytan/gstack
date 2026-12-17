@@ -1862,5 +1862,23 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const docsCeoJson = JSON.parse(clsDocsCeo.stdout);
     expect(docsCeoJson.crossfire.planned_seats).toBe(1);
     expect(docsCeoJson.crossfire.disabled_reason).toBe('docs_only');
+
+    // 17. emitClusterDisagrees uses seat/severity for changes_plan (outside Critical at idx 0 gets changes_plan:true; seat-2 Low rebuttal gets changes_plan:false)
+    const disOutS2: any[] = [];
+    const outCrit: any = { id: 'oc1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Missing lock', resolution: 'add lock' };
+    const s2Low: any = { id: 's2l', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Low', title: 'Missing lock', resolution: 'already safe', evidence: { kind: 'file_line', ref: 'src/lock.ts:1', verified: true } };
+    emitClusterDisagrees([{ cluster_id: 'cf-os', members: [outCrit, s2Low], seats: ['outside', 'seat-2'], families: ['openai', 'google'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: s2Low, verified_count: 1, summary: '' }], {
+      phase: 'eng', byId: new Map([['oc1', outCrit], ['s2l', s2Low]]), challenged: new Set(), nextD: () => 'd11', push: (it) => disOutS2.push(it),
+    });
+    expect(disOutS2[0].options[0].changes_plan).toBe(true);
+    expect(disOutS2[0].options[1].changes_plan).toBe(false);
+    expect(disOutS2[0].cost).toContain('a reopens');
+
+    // 18. buildDisagreeItem prefers shared.winner / highest-severity verified candidate over insertion order
+    const nVerLow: any = { id: 'nvl', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Low', title: 'Race', resolution: 'keep', evidence: { kind: 'file_line', ref: 'src/r.ts:1', verified: true } };
+    const oVerCrit: any = { id: 'ovc', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Race', resolution: 'fix race', evidence: { kind: 'file_line', ref: 'src/r.ts:2', verified: true } };
+    const clBothVer: any = { cluster_id: 'cf-bv', members: [nVerLow, oVerCrit], seats: ['native', 'outside'], families: ['anthropic', 'openai'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: oVerCrit, verified_count: 2, summary: '' };
+    const disBv = buildDisagreeItem({ id: 'd12', phase: 'eng', row: { native_id: 'nvl', outside_id: 'ovc', resolution: 'disagree', severity: { native: 'Low', outside: 'Critical' } }, n: nVerLow, o: oVerCrit, clusterById: new Map([['nvl', clBothVer], ['ovc', clBothVer]]), challenged: new Set(['nvl', 'ovc']) });
+    expect(disBv.item.recommended).toBe('b');
   }, 30_000);
 });

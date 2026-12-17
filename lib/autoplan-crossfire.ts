@@ -699,7 +699,7 @@ function buildCluster(idx: number, members: Array<FindingRow & { evidence?: Find
   const remedies = new Set(members.map(m => remedyKey(m.resolution)).filter(Boolean));
   const hasContradictory = members.some((a, i) => members.slice(i + 1).some(b => Boolean(a.resolution && b.resolution && contradictory(a.resolution, b.resolution))));
   const hasDisagree = members.length >= 2 && (sevSpread >= 2 || hasContradictory);
-  const sameRemedy = remedies.size <= 1;
+  const sameRemedy = members.every(m => Boolean(remedyKey(m.resolution))) && remedies.size === 1;
   const disposition: CrossfireCluster['disposition'] = members.length === 1 ? 'single_seat' : hasDisagree ? 'disagree' : canConfirm && families.length >= 2 && sameRemedy ? 'confirmed' : 'unverified';
   const resolutionBasis: CrossfireCluster['resolution_basis'] = verifiedMembers.length > 0 ? 'verified_evidence' : disposition === 'confirmed' ? 'multi_family_agreement' : members.length > 1 ? 'strongest_severity' : 'single_seat';
   const other = members.length >= 2 ? sorted.find(m => m.id !== winner.id && (Math.abs(SEVERITY_RANK[m.severity] - SEVERITY_RANK[winner.severity]) >= 1 || (m.resolution && winner.resolution && m.resolution.trim().toLowerCase() !== winner.resolution.trim().toLowerCase()))) : undefined;
@@ -708,6 +708,7 @@ function buildCluster(idx: number, members: Array<FindingRow & { evidence?: Find
     ? `Verified evidence (${winner.evidence?.ref ?? winner.file ?? winner.voice}) carries ${winner.severity}; ${families.length} family/families weighed in.`
     : disposition === 'confirmed' ? `Confirmed independently by ${families.length} distinct families (${families.join(', ')}).`
     : disposition === 'disagree' ? `Seats disagree (${members.map(m => `${m.voice}=${m.severity}`).join(' vs ')}); strongest dissent preserved.`
+    : members.length > 1 ? `${members.length} seats noted ${winner.severity} (agreement unverified).`
     : `Single-seat finding from ${winner.voice} (${winner.severity}).`;
   return { cluster_id: `cf-${idx}`, members, seats, families, disposition, resolution_basis: resolutionBasis, winner, ...(dissent ? { strongest_dissent: dissent } : {}), verified_count: verifiedMembers.length, summary };
 }

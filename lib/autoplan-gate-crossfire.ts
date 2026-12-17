@@ -39,10 +39,12 @@ export function buildDisagreeItem(args: {
   const cluster = shared ?? (nCluster?.resolution_basis === 'verified_evidence' ? nCluster : oCluster?.resolution_basis === 'verified_evidence' ? oCluster : nCluster ?? oCluster);
   const seat2 = (shared ?? nCluster ?? oCluster)?.members.find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
   if (seat2) challenged.add(seat2.id);
+  const SEV_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
   const candidateIds = new Set([n.id, o.id, ...(seat2 ? [seat2.id] : [])]);
-  const verifiedMember = [nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => candidateIds.has(m.id) && m.evidence?.verified);
-  const evWinner = verifiedMember
-    ?? (shared?.resolution_basis === 'verified_evidence' && candidateIds.has(shared.winner.id) ? shared.winner : undefined)
+  const verifiedCandidates = [nCluster, oCluster].flatMap(c => c?.members ?? []).filter(m => candidateIds.has(m.id) && m.evidence?.verified)
+    .sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9));
+  const evWinner = (shared?.resolution_basis === 'verified_evidence' && candidateIds.has(shared.winner.id) ? shared.winner : undefined)
+    ?? verifiedCandidates[0]
     ?? (nCluster?.resolution_basis === 'verified_evidence' && candidateIds.has(nCluster.winner.id) ? nCluster.winner : undefined)
     ?? (oCluster?.resolution_basis === 'verified_evidence' && candidateIds.has(oCluster.winner.id) ? oCluster.winner : undefined);
   const recOpt = seat2 && evWinner?.id === seat2.id ? 'c' : evWinner?.id === o.id ? 'b' : 'a';
@@ -116,16 +118,18 @@ export function emitClusterDisagrees(
     const dissentNote = c.strongest_dissent ? `; strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : '';
     const options: GateOption[] = ordered.map((m, i) => {
       const k = optLetters[i]!;
-      return { key: k, text: `${m.voice} position (${m.severity}${m.evidence?.verified ? `, verified evidence: ${m.resolution ?? m.title}` : m.resolution ? `: ${m.resolution}` : ''})`, changes_plan: i > 0 };
+      const changesPlan = m.voice === 'native' ? false : (m.severity === 'Critical' || m.severity === 'High' || (m.severity === 'Medium' && Boolean(m.resolution)));
+      return { key: k, text: `${m.voice} position (${m.severity}${m.evidence?.verified ? `, verified evidence: ${m.resolution ?? m.title}` : m.resolution ? `: ${m.resolution}` : ''})`, changes_plan: changesPlan };
     });
-    const reopenOpts = ordered.length > 2 ? 'b/c' : 'b';
+    const reopenList = options.filter(o => o.changes_plan).map(o => o.key);
+    const costText = reopenList.length ? `${reopenList.join('/')} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}` : 'no phase reopens';
     ctx.push({
       id: ctx.nextD(),
       title: `${ordered[0]!.title} [${ordered.map(m => m.id).join(' vs ')}]`,
       kind: 'auto', recommended: optLetters[recIdx]!, ...(basis ? { recommended_basis: basis } : {}),
       phase: ctx.phase, item_class: 'disagree',
       why: `voices disagree: ${ordered.map(m => `${m.voice} ${m.severity}`).join(', ')}${dissentNote}`,
-      cost: `${reopenOpts} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}`,
+      cost: costText,
       options,
     }, ordered.map(m => m.id).join('+'));
   }
@@ -158,7 +162,8 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
     if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2) continue;
     if (!ctx.directionIsOwners(challengers.map(x => x.row))) { ctx.propose?.(challengers.map(x => x.row)); continue; }
     challengers.forEach(x => ctx.challenged.add(x.row.id));
-    const verifiedChallenger = challengers.find(x => x.ev?.verified);
+    const chRank: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
+    const verifiedChallenger = challengers.filter(x => x.ev?.verified).sort((a, b) => (chRank[a.row.severity] ?? 9) - (chRank[b.row.severity] ?? 9))[0];
     const primaryEntry = verifiedChallenger ?? challengers[0]!;
     const primary = primaryEntry.row;
     const rows = challengers.map(x => x.row);
@@ -298,14 +303,22 @@ export function crossfireCoverageItems(state: RunState, nextUc: () => string): G
 /** Strip the autoplan restore-point header and wrapper boilerplate so unchanged plans diff to +0 / -0. */
 function normalizePlanForDiff(raw: string): string {
   const noComment = raw.replace(/^<!--\s*\/autoplan restore point:[^>]*-->\r?\n?/, '');
-  const implMatch = /^## Implementation plan\r?\n/m.exec(noComment);
-  const recMatch = /^## Review record\b/m.exec(noComment);
-  if (implMatch && recMatch && recMatch.index > implMatch.index) {
-    const pre = noComment.slice(0, implMatch.index).trim();
-    const implBody = noComment.slice(implMatch.index + implMatch[0].length, recMatch.index).trim();
+  const lines = noComment.split(/\r?\n/);
+  let fence: string | null = null, implIdx = -1, recIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fm = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fm) { const f = fm[1]!; fence = fence ? (f[0] === fence[0] && f.length >= fence.length && line.trim().slice(f.length).trim() === '' ? null : fence) : f; continue; }
+    if (fence) continue;
+    if (implIdx < 0 && /^## Implementation plan\s*$/.test(line)) implIdx = i;
+    else if (recIdx < 0 && /^## Review record\b/.test(line)) recIdx = i;
+  }
+  if (implIdx >= 0 && recIdx > implIdx) {
+    const pre = lines.slice(0, implIdx).join('\n').trim();
+    const implBody = lines.slice(implIdx + 1, recIdx).join('\n').trim();
     return pre ? `${pre}\n\n${implBody}\n` : `${implBody}\n`;
   }
-  if (recMatch) return `${noComment.slice(0, recMatch.index).trim()}\n`;
+  if (recIdx >= 0) return `${lines.slice(0, recIdx).join('\n').trim()}\n`;
   return `${noComment.trim()}\n`;
 }
 

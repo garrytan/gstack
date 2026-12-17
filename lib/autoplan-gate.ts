@@ -257,6 +257,12 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       rows.forEach(r => challenged.add(r.id));
       add(proposalItem(owner, phase, rows, { carried: fromEarlier, approved }), options => [origin(rows.map(r => r.id).join('+'), options), ...(blockingProposal(rows) ? [FINDING_ORIGIN] : [])].join('|'));
     };
+    const hasCluster2Challenge = (id?: string | null) => {
+      const cl = id ? clusterById.get(id) : undefined;
+      if (!cl || cl.families.length < 2) return false;
+      const ch = cl.members.map(m => byId.get(m.id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.user_challenge && !m.settled_by && !challenged.has(m.id)));
+      return ch.length >= 2 && new Set(ch.map(m => m.voice)).size >= 2;
+    };
     for (const row of consensus.rows) {
       const o = byId.get(row.outside_id)! as FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string };
       if (o.settled_by) continue;
@@ -276,17 +282,15 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         push({ id: `uc${++uc}`, title, kind: 'approval', recommended: def.recommended, recommended_basis: def.basis, phase, item_class: 'challenge2', ...(heaviestChanges(allCh) ? { changes: heaviestChanges(allCh) } : {}),
           why: `both voices recommend changing your stated direction; blind spot: ${o.title}; cost if wrong: ${o.resolution ?? n.resolution ?? 'unstated'}`,
           options: [KEEP('keep your direction (the plan as reviewed)'), { key: 'b', text: def.text, changes_plan: true }] }, chIds);
+        continue;
+      }
+      if (row.disposition === 'disagree' && n && !hasCluster2Challenge(n.id) && !hasCluster2Challenge(o.id)) {
+        challenged.add(o.id); challenged.add(n.id);
+        const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged });
+        push(dis.item, dis.ids);
       }
     }
     emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: rs => propose(rs as ChallengeRow[]) });
-    for (const row of consensus.rows) {
-      if (row.disposition !== 'disagree') continue;
-      const o = byId.get(row.outside_id)! as FindingRow & { settled_by?: string }, n = row.native_id ? byId.get(row.native_id) : undefined;
-      if (!n || o.settled_by || challenged.has(o.id) || challenged.has(n.id)) continue;
-      challenged.add(o.id); challenged.add(n.id);
-      const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged });
-      push(dis.item, dis.ids);
-    }
     emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
     const twinOf = (id: string) => twins.get(id) ?? [...twins].find(([, out]) => out === id)?.[0];
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
