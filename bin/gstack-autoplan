@@ -689,7 +689,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     if (cmd === 'shadow') return doShadow(rest, json);
     if (cmd === 'next') return await publish(out, json, mutating(out, json, () => doNext(out, rest)));
-    if (cmd === 'submit') return await publish(out, json, mutating(out, json, () => doSubmit(out, rest), 2_000));
+    if (cmd === 'submit') return await publish(out, json, mutating(out, json, () => doSubmit(out, rest), 15_000));
     if (cmd === 'revise') return await publish(out, json, mutating(out, json, () => doRevise(out, rest)));
     if (cmd === 'close') return await publish(out, json, mutating(out, json, () => doClose(out, rest)));
     if (cmd === 'budget') return await publish(out, json, mutating(out, json, () => doBudget(out, rest, json)));

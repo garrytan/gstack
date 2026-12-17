@@ -116,6 +116,10 @@ export function emitClusterDisagrees(
       return Boolean(row && !row.settled_by && !ctx.challenged.has(m.id));
     });
     if (live.length < 2 || new Set(live.map(m => m.voice)).size < 2) continue;
+    const liveRanks = live.map(m => CH_RANK[m.severity] ?? 2);
+    const liveSpread = Math.max(...liveRanks) - Math.min(...liveRanks);
+    const liveContradicts = live.some((a, i) => live.slice(i + 1).some(b => Boolean(a.resolution && b.resolution && contradictory(a.resolution, b.resolution))));
+    if (liveSpread < 2 && !liveContradicts) continue;
     const ordered = [
       ...live.filter(m => m.voice === 'native'),
       ...live.filter(m => m.voice === 'outside'),
@@ -164,7 +168,7 @@ export interface ClusterChallengeCtx {
   nextUc: () => string;
   agentDecision: (id: string, title: string, phase: string, why: string) => GateItem;
   push: (item: GateItem, ids: string) => void;
-  propose?: (rows: FindingRow[]) => void;
+  propose?: (rows: FindingRow[], verifiedDefense?: { seat: string; title: string; ref: string }) => void;
 }
 
 const CH_RANK: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3, Informational: 4 };
@@ -287,18 +291,21 @@ export function emitClusterChallenges(clusters: CrossfireCluster[] | undefined, 
       .filter((x): x is { row: FindingRow & { user_challenge?: boolean; changes?: string; settled_by?: string }; ev: typeof x.ev } => Boolean(x.row && !x.row.settled_by && !ctx.challenged.has(x.row.id)));
     const challengers = live.filter(x => x.row.user_challenge);
     if (challengers.length < 2 || new Set(challengers.map(x => x.row.voice)).size < 2 || c.families.length < 2) continue;
-    if (!ctx.directionIsOwners(challengers.map(x => x.row))) { ctx.propose?.(challengers.map(x => x.row)); continue; }
-    challengers.forEach(x => ctx.challenged.add(x.row.id));
     const rows = challengers.map(x => x.row);
     const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([c], rows, ctx.byId);
+    const defended = Boolean(verifiedDefender && !verifiedChallenger);
     clusterMemberIds.forEach(id => ctx.challenged.add(id));
+    if (!ctx.directionIsOwners(rows)) {
+      ctx.propose?.(rows, defended ? { seat: verifiedDefender!.row.voice, title: verifiedDefender!.row.title, ref: verifiedDefender!.ref } : undefined);
+      continue;
+    }
+    challengers.forEach(x => ctx.challenged.add(x.row.id));
     const primary = verifiedChallenger?.row ?? rows[0]!;
     const ids = rows.map(m => m.id).join('+');
     const title = `${primary.title} [${rows.map(m => m.id).join(' + ')}]`;
     if (ctx.reran && rows.every(m => !m.changes)) { ctx.push(ctx.agentDecision(ctx.nextD(), title, ctx.phase, 'multiple families recommend changing your stated direction'), ids); continue; }
     const sharedChanges = rows.every(m => m.changes && m.changes === rows[0]!.changes);
     const sharedRemedy = rows.every(m => m.resolution) && new Set(rows.map(m => remedyKey(m.resolution!))).size === 1;
-    const defended = Boolean(verifiedDefender && !verifiedChallenger);
     const rec: 'a' | 'b' = defended
       ? 'a'
       : verifiedChallenger && primary.resolution ? 'b'
@@ -464,10 +471,12 @@ export function buildGateWhatChanged(state: RunState): WhatChangedSummary | unde
       if (c.clusters) clusters.push(...c.clusters);
     } catch { /* ignore unreadable consensus */ }
   }
+  const maxPlanned = Math.max(state.crossfire.planned_seats, ...coverage.map(c => c.planned_seats));
+  const summaryPlan = maxPlanned > state.crossfire.planned_seats ? { ...state.crossfire, planned_seats: maxPlanned } : state.crossfire;
   return buildWhatChanged({
     sourcePlan: source,
     activePlan: active,
-    plan: state.crossfire,
+    plan: summaryPlan,
     coverage,
     clusters,
     amendments: state.amendments?.map(a => ({ decision: a.decision, title: a.title, status: a.status })),

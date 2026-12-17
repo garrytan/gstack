@@ -187,17 +187,20 @@ export function heaviestChanges(rows: Array<{ changes?: string } | undefined>): 
  * After the owner approved an earlier revision (`approved`), a packaging or ordering proposal only rearranges the plan they
  * approved, so it is a `d` item the relaying agent may settle; scope, cost and direction stay the owner's `uc` items.
  */
-export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean; approved?: boolean } = {}): NewItem {
+export function proposalItem(ctx: OwnerContext, phase: string, rows: ChallengeRow[], o: { carried?: boolean; approved?: boolean; verifiedDefense?: { seat: string; title: string; ref: string } } = {}): NewItem {
   const changes = heaviestChanges(rows) ?? 'direction';
   const settleable = !!o.approved && rows.every(r => !!r.changes && SETTLEABLE_CHANGES.includes(r.changes));
-  const keep = blockingProposal(rows) ? "keep the plan's draft; carry it into the build as a blocking task (no plan change)" : "keep the plan's draft";
+  const def = o.verifiedDefense;
+  const keepBase = blockingProposal(rows) ? "keep the plan's draft; carry it into the build as a blocking task (no plan change)" : "keep the plan's draft";
+  const keep = def ? `${keepBase} (verified by ${def.seat}: ${def.title})` : keepBase;
   const fixes = [...new Set(rows.map(r => r.resolution).filter((r): r is string => !!r))];
   const voices = rows.map(r => r.voice).join(' + ');
   const ids = rows.map(r => r.id).join(' + ');
-  return { idKind: settleable ? 'd' : 'uc', key: rows.map(r => r.id).join('+'), title: `${rows[0]!.title} [${ids}]`, kind: settleable ? 'auto' : 'approval', recommended: 'a', phase, item_class: 'proposal', changes,
-    recommended_basis: settleable ? `the reviewer's change: it only changes the ${changes} of a plan the owner approved at an earlier revision, so the agent may settle it`
+  return { idKind: settleable ? 'd' : 'uc', key: rows.map(r => r.id).join('+'), title: `${rows[0]!.title} [${ids}]`, kind: settleable ? 'auto' : 'approval', recommended: def ? 'b' : 'a', phase, item_class: 'proposal', changes,
+    recommended_basis: def ? `verified evidence defends plan (${def.ref})`
+      : settleable ? `the reviewer's change: it only changes the ${changes} of a plan the owner approved at an earlier revision, so the agent may settle it`
       : "the reviewer's change: only the owner's words are direction, and this changes text the planning agent wrote",
-    why: `${voices} recommend${rows.length > 1 ? '' : 's'} changing the plan's ${changes} (${rows[0]!.severity}); no quoted owner line says otherwise${o.carried ? '; raised in an earlier round and still open' : ''}`,
+    why: `${voices} recommend${rows.length > 1 ? '' : 's'} changing the plan's ${changes} (${rows[0]!.severity}); no quoted owner line says otherwise${o.carried ? '; raised in an earlier round and still open' : ''}${def ? `; verified defense (${def.seat}): ${def.title}` : ''}`,
     cost: proposalCost(ctx, phase, changes),
     options: [{ key: 'a', text: `take the change: ${fixes.length ? fixes.join('; ') : rows[0]!.title}`, changes_plan: true }, { key: 'b', text: keep, changes_plan: false }] };
 }

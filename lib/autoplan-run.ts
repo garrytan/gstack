@@ -247,7 +247,7 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     const esc = escalateCrossfirePlan(state.crossfire, { planText: fs.readFileSync(state.active_plan, 'utf8'), diffText, changedFiles: draft.files, outsideAllowed: state.crossfire.disabled_reason !== 'no_outside', offline, consentDeniedReason: consentDenied });
     if (esc.escalated) {
       state.crossfire = esc.plan;
-      if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') state.outside_enabled = true;
+      if (esc.plan.planned_seats >= 2 && !consentDenied && !offline && esc.plan.disabled_reason !== 'no_outside') { state.outside_enabled = true; delete state.outside_not_run; }
       if (consentDenied && consent && !consent.allowed) state.outside_not_run = { reason: consentDenied, detail: consent.lines[0] };
       if (esc.plan.size_risk === 'high_risk_irreversible' && !state.max_rounds_explicit && state.max_rounds !== null && (state.max_rounds ?? 1) < 2) state.max_rounds = 2;
       journal(state.out, { event: 'crossfire_escalated', phase, size_risk: esc.plan.size_risk, planned_seats: esc.plan.planned_seats, risk_signals: esc.plan.risk_signals });
@@ -663,29 +663,34 @@ export function resumeRun(out: string): ResumeResult {
     const numMatch = /-a(\d+)$/.exec(String(r.attempt ?? ''));
     if (numMatch) state.attempt_counter = Math.max(state.attempt_counter, Number(numMatch[1]));
     const phase = r.phase as Phase;
-    const ps = (state.phases[phase] ??= {});
+    const ps = state.phases[phase];
     const seat = r.voice as Voice;
-    const v = voiceState(state, phase, seat);
+    let v = seatState(ps, seat);
     const a = v?.attempts?.find(x => x.attempt === r.attempt);
     if (terminal.has(r.attempt)) {
       const sub = rows.find(x => x.event === 'submitted' && x.attempt === r.attempt);
-      const result = sub && path.resolve(out, sub.result);
-      if (sub && result && a && a.state !== 'submitted' && fs.existsSync(result) && sha256File(result) === sub.result_sha256) {
+      const result = typeof sub?.result === 'string' ? path.resolve(out, sub.result) : undefined;
+      if (ps && !ps.closed_at && v && sub && result && a && a.state !== 'submitted' && fs.existsSync(result) && sha256File(result) === sub.result_sha256) {
         a.state = 'submitted'; a.terminal_at = sub.ts;
-        Object.assign(v!, { status: 'completed', model: sub.model, provider: sub.runner ?? 'unknown', output: path.basename(result), result_sha256: sub.result_sha256, findings: sub.findings, attempt: sub.attempt,
+        Object.assign(v, { status: 'completed', model: sub.model, provider: sub.runner ?? 'unknown', output: path.basename(result), result_sha256: sub.result_sha256, findings: sub.findings, attempt: sub.attempt,
           ...(sub.receipt ? { receipt: sub.receipt, findings_source: sub.findings_source, reviewed_sha256: sub.reviewed_sha256, ...(sub.attest_reason ? { attest_reason: sub.attest_reason } : {}) } : {}) });
         state.artifacts[path.basename(result)] = { path: path.basename(result), sha256: sub.result_sha256 };
         if (seat === 'native') state.native_model = sub.model; else if (seat === 'outside') state.outside_model = sub.model;
         (state.seat_models ??= {})[seat] = sub.model;
-        if (ps) syncSeatProjection(ps);
+        syncSeatProjection(ps);
         rebound.push(r.attempt);
       }
       continue;
     }
+    if (ps?.closed_at) continue;
+    if (!v) {
+      if (ps?.snapshot) continue;
+      v = voiceState(state, phase, seat);
+    }
     if (!a) { (v.attempts ??= []).push({ attempt: r.attempt, state: 'execution_unknown', prompt: path.resolve(out, r.prompt), result: path.resolve(out, r.result), estimate_usd: r.estimate_usd ?? 0, dispatched_at: r.ts }); v.attempt = r.attempt; v.status = 'running'; }
-    else if (a?.state === 'dispatched') a.state = 'execution_unknown';
+    else if (a.state === 'dispatched') a.state = 'execution_unknown';
     else continue;
-    if (ps) syncSeatProjection(ps);
+    if (state.phases[phase]) syncSeatProjection(state.phases[phase]!);
     journal(out, { event: 'execution_unknown', attempt: r.attempt, phase: r.phase, voice: r.voice, by: 'resume' });
     unknown.push(r.attempt);
   }

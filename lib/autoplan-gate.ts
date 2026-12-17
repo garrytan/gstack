@@ -253,9 +253,9 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     for (const c of consensus.clusters ?? []) for (const m of c.members) clusterById.set(m.id, c);
     const carried = openEarlier(state, phase, allRows) as ChallengeRow[];
     for (const f of carried) byId.set(f.id, f);
-    const propose = (rows: ChallengeRow[], fromEarlier = false) => {
+    const propose = (rows: ChallengeRow[], fromEarlier = false, verifiedDefense?: { seat: string; title: string; ref: string }) => {
       rows.forEach(r => challenged.add(r.id));
-      add(proposalItem(owner, phase, rows, { carried: fromEarlier, approved }), options => [origin(rows.map(r => r.id).join('+'), options), ...(blockingProposal(rows) ? [FINDING_ORIGIN] : [])].join('|'));
+      add(proposalItem(owner, phase, rows, { carried: fromEarlier, approved, verifiedDefense }), options => [origin(rows.map(r => r.id).join('+'), options), ...(blockingProposal(rows) ? [FINDING_ORIGIN] : [])].join('|'));
     };
     const hasCluster2Challenge = (id?: string | null) => {
       const cl = id ? clusterById.get(id) : undefined;
@@ -271,13 +271,13 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         const extraIds = new Set([...(clusterById.get(n.id)?.members ?? []), ...(clusterById.get(o.id)?.members ?? [])].map(m => m.id));
         const extras = [...extraIds].map(id => byId.get(id) as ChallengeRow | undefined).filter((m): m is ChallengeRow => Boolean(m && m.id !== n.id && m.id !== o.id && m.user_challenge && !m.settled_by));
         const allCh: ChallengeRow[] = [n, o, ...extras];
-        if (!directionIsOwners(owner, allCh)) { propose(allCh); continue; }
+        const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
+        const defended = Boolean(verifiedDefender && !verifiedChallenger);
+        clusterMemberIds.forEach(id => challenged.add(id));
+        if (!directionIsOwners(owner, allCh)) { propose(allCh, false, defended ? { seat: verifiedDefender!.row.voice, title: verifiedDefender!.row.title, ref: verifiedDefender!.ref } : undefined); continue; }
         allCh.forEach(m => challenged.add(m.id));
         const chIds = allCh.map(m => m.id).join('+'), title = `${n.title} [${allCh.map(m => m.id).join(' + ')}]`;
         if (reran && allCh.every(m => !m.changes)) { push(agentDecision(`d${++d}`, title, phase, 'both voices recommend changing your stated direction'), chIds); continue; }
-        const { verifiedChallenger, verifiedDefender, clusterMemberIds, opposingNote } = resolveChallengeEvidence([clusterById.get(n.id), clusterById.get(o.id)], allCh, byId);
-        clusterMemberIds.forEach(id => challenged.add(id));
-        const defended = Boolean(verifiedDefender && !verifiedChallenger);
         const def = defended
           ? { recommended: 'a' as const, basis: `verified evidence defends plan (${verifiedDefender!.ref})`, text: challengeDefault(row, n, o).text }
           : verifiedChallenger?.row.resolution
@@ -297,7 +297,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
         push(dis.item, dis.ids);
       }
     }
-    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: rs => propose(rs as ChallengeRow[]) });
+    emitClusterChallenges(consensus.clusters, { phase, reran, quoted, byId, challenged, kept, keptIds, directionIsOwners: rs => directionIsOwners(owner, rs as ChallengeRow[]), heaviestChanges: rs => heaviestChanges(rs as ChallengeRow[]), nextD: () => `d${++d}`, nextUc: () => `uc${++uc}`, agentDecision, push, propose: (rs, vd) => propose(rs as ChallengeRow[], false, vd) });
     emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;

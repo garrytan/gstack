@@ -1886,7 +1886,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     // 19. emitClusterDisagrees appends keep-plan changes_plan:false option when native is absent and both options change the plan
     const disBothHigh: any[] = [];
     const oH: any = { id: 'oh1', voice: 'outside', model: 'openai/gpt-5.4', severity: 'Critical', title: 'Lock', resolution: 'add mutex' };
-    const sH: any = { id: 'sh1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'High', title: 'Lock', resolution: 'remove shared state' };
+    const sH: any = { id: 'sh1', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'High', title: 'Lock', resolution: 'do not add mutex' };
     emitClusterDisagrees([{ cluster_id: 'cf-bh', members: [oH, sH], seats: ['outside', 'seat-2'], families: ['openai', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: oH, verified_count: 0, summary: '' }], {
       phase: 'eng', byId: new Map([['oh1', oH], ['sh1', sH]]), challenged: new Set(), nextD: () => 'd13', push: (it) => disBothHigh.push(it),
     });
@@ -2056,5 +2056,43 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     const resCrash = resumeRun(outCrash);
     expect(resCrash.unknown).toContain(orphanId);
     expect(readRun(outCrash).attempt_counter).toBeGreaterThanOrEqual(1);
+
+    // 33. resumeRun never synthesizes phantom seat-2 on closed/offline phases when historical Round 1 had seat-2
+    const dNoPhantom = mk('rt-resume-no-phantom');
+    const pNP = path.join(dNoPhantom, 'plan.md');
+    fs.writeFileSync(pNP, SMALL_PLAN);
+    const outNP = path.join(dNoPhantom, 'run');
+    initRun({ out: outNP, plan: pNP, cwd: dNoPhantom, kind: 'feature', scope: { ui: false }, crossfire: '1', outsideEnabled: false });
+    nextStep({ out: outNP, cwd: dNoPhantom });
+    const npRun = readRun(outNP);
+    fs.appendFileSync(path.join(outNP, 'attempts.jsonl'), JSON.stringify({ event: 'dispatched', attempt: npRun.run + '-a9', phase: 'eng', voice: 'seat-2', prompt: 'eng-seat-2-prompt.md', result: 'eng-seat-2.a9.md', estimate_usd: 0.5, ts: new Date().toISOString() }) + '\n' + JSON.stringify({ event: 'submitted', attempt: npRun.run + '-a9', phase: 'eng', voice: 'seat-2', result: 'eng-seat-2.a9.md', ts: new Date().toISOString() }) + '\n');
+    resumeRun(outNP);
+    expect(readRun(outNP).phases.eng.seats['seat-2']).toBeUndefined();
+
+    // 34. emitClusterChallenges marks clusterMemberIds & passes verifiedDefense to propose when !directionIsOwners
+    const propCalls: any[] = [];
+    const chPropSet = new Set<string>();
+    emitClusterChallenges([clDef], {
+      phase: 'eng', reran: false, quoted: true,
+      byId: new Map([['ca1', chA], ['cb1', chB], ['dn1', defN]]),
+      challenged: chPropSet, kept: [], keptIds: [],
+      directionIsOwners: () => false, heaviestChanges: () => 'direction',
+      nextD: () => 'd97', nextUc: () => 'uc97',
+      agentDecision: () => ({} as any), push: () => {},
+      propose: (rows, vd) => propCalls.push({ rows, vd }),
+    });
+    expect(chPropSet.has('dn1')).toBe(true);
+    expect(propCalls.length).toBe(1);
+    expect(propCalls[0].vd?.seat).toBe('native');
+
+    // 35. emitClusterDisagrees skips cluster when surviving live members agree (settled Low removed)
+    const disLiveAgree: any[] = [];
+    const liveH1: any = { id: 'lh1', voice: 'outside', severity: 'High', title: 'Race', resolution: 'add lock' };
+    const liveH2: any = { id: 'lh2', voice: 'seat-2', severity: 'High', title: 'Race', resolution: 'add lock' };
+    const settledLow: any = { id: 'sl1', voice: 'native', severity: 'Low', title: 'Race', settled_by: 'r1' };
+    emitClusterDisagrees([{ cluster_id: 'cf-la', members: [settledLow, liveH1, liveH2], seats: ['native', 'outside', 'seat-2'], families: ['anthropic', 'openai', 'google'], disposition: 'disagree', resolution_basis: 'strongest_severity', winner: liveH1, verified_count: 0, summary: '' }], {
+      phase: 'eng', byId: new Map([['sl1', settledLow], ['lh1', liveH1], ['lh2', liveH2]]), challenged: new Set(), nextD: () => 'd21', push: (it) => disLiveAgree.push(it),
+    });
+    expect(disLiveAgree.length).toBe(0);
   }, 30_000);
 });
