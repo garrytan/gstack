@@ -2959,10 +2959,10 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     const hexLongTag = 'a'.repeat(44);
     git(f.dir, ['tag', '20261217', f.mergeBase]);
     git(f.dir, ['branch', 'deadbeef', f.mergeBase]);
-    git(f.dir, ['branch', 'DEADBEEF', f.mergeBase]);
+    git(f.dir, ['branch', 'CAFEBABE', f.mergeBase]);
     git(f.dir, ['tag', hexLongTag, f.mergeBase]);
 
-    for (const refName of ['20261217', 'deadbeef', 'DEADBEEF', hexLongTag]) {
+    for (const refName of ['20261217', 'deadbeef', 'DEADBEEF', 'CAFEBABE', hexLongTag]) {
       expect(
         clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: refName })], open: WHOLE_OPEN }),
         `clearByReview diff_base=${refName}`,
@@ -2983,7 +2983,7 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
 
     // Later open voice row whose short commit matches a hex-named tag/branch stays unanchored (fail-closed), never dropped.
     const cleanRow = mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: f.mergeBase });
-    for (const refName of ['20261217', 'deadbeef', 'DEADBEEF']) {
+    for (const refName of ['20261217', 'deadbeef', 'DEADBEEF', 'CAFEBABE']) {
       const laterOpenVoice = {
         skill: 'codex-review',
         via: 'ship',
@@ -3005,6 +3005,33 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
         `clearByTrailer laterOpenVoice commit=${refName}`,
       ).toEqual([]);
     }
+
+    // Colliding tag named after reviewCommit's short SHA must NOT shadow the real commit OID in ODB:
+    // earlier-indexed sibling open voice row at reviewCommit still matches samePoint and blocks clearing.
+    git(f.dir, ['tag', f.h2.slice(0, 8), f.mergeBase]);
+    git(f.dir, ['tag', f.mergeBase.slice(0, 8), f.h1]);
+    const earlierSiblingVoice = {
+      skill: 'codex-review',
+      via: 'ship',
+      completed: true,
+      timestamp: '2026-12-17T00:03:50Z',
+      commit: f.h2.slice(0, 8),
+      status: 'issues_found',
+      issues_found: 1,
+      critical: 1,
+      findings_open: 1,
+      findings: [{ fingerprint: 'src/sec.ts:1:security', path: 'src/sec.ts', line: 1, severity: 'CRITICAL', action: 'open', blocking: true }],
+    };
+    expect(clearByReview(f.dir, {
+      head: f.h2, baseRef: 'main', rows: [openRow, earlierSiblingVoice, cleanRow], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByTrailer(f.dir, {
+      head: f.h2, baseRef: 'main', rows: [openRow, earlierSiblingVoice, cleanRow], open: WHOLE_OPEN,
+    })).toEqual([]);
+    // Positive control: abbreviated diff_base still resolves to mergeBase from ODB even when a tag shares its 8-char prefix.
+    expect(clearByReview(f.dir, {
+      head: f.h2, baseRef: 'main', rows: [openRow, mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: f.mergeBase.slice(0, 8) })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: f.h2 }]);
   });
 
   test('negative: follow-up commits with reviewCommit > range_base >= fix fail closed in both clearByReview and clearByTrailer', () => {
@@ -3130,21 +3157,46 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     const primaryMb = git(dir, ['merge-base', 'main', ccH2]);
     const ccOpen = mkOpenRow(ccH1, ccT1);
 
-    // Every ancestor already on main other than primaryMb (including the second merge-base and its parents) fails closed.
-    for (const staleBase of [rootSha, a1, b1, c1, c2].filter(sha => sha !== primaryMb)) {
+    // Criss-cross merges have no unique merge-base (git merge-base --all returns >=2):
+    // every candidate bound (including primaryMb, null range_base, and stale ancestors) fails closed in both routes.
+    for (const bound of [rootSha, a1, b1, c1, c2]) {
       expect(
-        clearByTrailer(dir, { head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: staleBase })], open: WHOLE_OPEN }),
-        `clearByTrailer crisscross staleBase=${staleBase}`,
+        clearByTrailer(dir, { head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: bound })], open: WHOLE_OPEN }),
+        `clearByTrailer crisscross range_base=${bound}`,
       ).toEqual([]);
       expect(
-        clearByReview(dir, { head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: staleBase, review_scope: 'all' })], open: WHOLE_OPEN }),
-        `clearByReview crisscross staleBase=${staleBase}`,
+        clearByReview(dir, { head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: bound, review_scope: 'all' })], open: WHOLE_OPEN }),
+        `clearByReview crisscross range_base=${bound}`,
       ).toEqual([]);
     }
-    // Positive control: range_base=ccH1 with diff_base=primaryMb clears.
     expect(clearByReview(dir, {
       head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: ccH1, diff_base: primaryMb })], open: WHOLE_OPEN,
-    })).toEqual([{ id: 'p1/specialist#1', commit: ccH2, review: ccH2 }]);
+    })).toEqual([]);
+    expect(clearByReview(dir, {
+      head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: null })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByTrailer(dir, {
+      head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: null })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByTrailer(dir, {
+      head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: ccH1, diff_base: primaryMb })], open: WHOLE_OPEN,
+    })).toEqual([]);
+
+    // 3. Unresolvable secondary raising-row commit_full fails closed in both clearByTrailer and clearByReview.
+    const missingCommit = '0'.repeat(40);
+    const missingRaiseRow = {
+      ...openRow,
+      timestamp: '2026-12-16T22:50:00Z',
+      commit_full: missingCommit,
+      review_binding: { state: 'verified', started_at: '2026-12-16T22:49:00Z', start_wtree: f.t1, end_wtree: f.t1 },
+    };
+    const validCleanAtH2 = mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: f.mergeBase });
+    expect(clearByTrailer(f.dir, {
+      head: f.h2, baseRef: 'main', rows: [missingRaiseRow, openRow, validCleanAtH2], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByReview(f.dir, {
+      head: f.h2, baseRef: 'main', rows: [missingRaiseRow, openRow, validCleanAtH2], open: WHOLE_OPEN,
+    })).toEqual([]);
   });
 });
 

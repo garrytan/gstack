@@ -47,8 +47,8 @@ const OPAQUE_PASS_DIR = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
 const OPAQUE_READER_ROLE = '(?:specialist-batched|specialist|red-team|cross-cutting|adversarial-native|outside-voice|fix-check|targeted|audit)';
 const OPAQUE_BARE_READER_ID = new RegExp(`^${OPAQUE_READER_ROLE}(?:\\/[a-z0-9][a-z0-9_-]*)?(?:#[1-9]\\d*(?:\\/[1-9]\\d*)?)?#(?:[1-9]\\d*\\.)?v?[1-9]\\d*$`);
 
-const git = (repoRoot: string, args: string[]) => {
-  const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+const git = (repoRoot: string, args: string[], input?: string) => {
+  const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', input, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   return r.status === 0 ? r.stdout ?? '' : null;
 };
 const resolveRepoRoot = (cwd: string): string | null => {
@@ -64,14 +64,10 @@ const safeBaseRef = (raw: unknown): string | undefined => {
   return s;
 };
 const ancestor = (repoRoot: string, a: string, d: string) =>
-  a.toLowerCase() === d.toLowerCase() || git(repoRoot, ['merge-base', '--is-ancestor', a, d]) !== null;
-const strictlyNotAncestor = (repoRoot: string, a: string, d: string): boolean => {
-  if (a.toLowerCase() === d.toLowerCase()) return false;
-  const r = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', a, d], {
-    cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
-  });
-  return r.status === 1;
-};
+  a.toLowerCase() === d.toLowerCase() || git(repoRoot, ['merge-base', '--is-ancestor', '--end-of-options', a, d]) !== null;
+const strictlyNotAncestor = (repoRoot: string, a: string, d: string): boolean =>
+  a.toLowerCase() !== d.toLowerCase()
+  && spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', a, d], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }).status === 1;
 const fileUnchanged = (repoRoot: string, from: string, to: string, file: string): boolean =>
   from.toLowerCase() === to.toLowerCase()
   || git(repoRoot, ['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--end-of-options', from, to, '--', file]) !== null;
@@ -524,8 +520,17 @@ function makeCommitRefResolver(repoRoot: string): (raw: unknown) => string | nul
     if (!HEX_COMMIT.test(trimmed)) return null;
     const key = trimmed.toLowerCase();
     if (!cache.has(key)) {
-      const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${key}^{commit}`])?.trim().toLowerCase() ?? null;
-      cache.set(key, resolved && SHA.test(resolved) && resolved.startsWith(key) ? resolved : null);
+      const rawOids = git(repoRoot, ['rev-parse', `--disambiguate=${key}`]);
+      const cands = rawOids ? [...new Set(rawOids.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(s => SHA.test(s) && s.startsWith(key)))] : [];
+      let resolved: string | null = null;
+      if (cands.length > 0) {
+        const lines = (git(repoRoot, ['cat-file', '--batch-check=%(objecttype) %(objectname)'], `${cands.join('\n')}\n`) ?? '').split(/\r?\n/).filter(Boolean);
+        if (lines.length === cands.length) {
+          const commits = cands.filter((cand, idx) => lines[idx].trim().toLowerCase() === `commit ${cand}`);
+          if (commits.length === 1) resolved = commits[0];
+        }
+      }
+      cache.set(key, resolved);
     }
     return cache.get(key)!;
   };
@@ -536,25 +541,20 @@ function makeMergeBaseResolver(repoRoot: string, baseRef: string): (commit: stri
   return (commit: string): string | undefined => {
     const key = commit.toLowerCase();
     if (!cache.has(key)) {
-      const raw = git(repoRoot, ['merge-base', '--end-of-options', baseRef, key])?.trim().toLowerCase();
-      cache.set(key, raw && SHA.test(raw) ? raw : undefined);
+      const raw = git(repoRoot, ['merge-base', '--all', '--end-of-options', baseRef, key]);
+      const bases = raw ? [...new Set(raw.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean))] : [];
+      cache.set(key, bases.length === 1 && SHA.test(bases[0]) ? bases[0] : undefined);
     }
     return cache.get(key);
   };
 }
 
-function hasExplicitDiffBase(row: Row): boolean {
-  return row.diff_base !== undefined && row.diff_base !== null;
-}
+const hasExplicitDiffBase = (row: Row): boolean => row.diff_base !== undefined && row.diff_base !== null;
 
 function hasAllowedRowScopes(row: Row): boolean {
   if (row.fix_base !== undefined && row.fix_base !== null) return false;
-  if (row.scope !== undefined && row.scope !== null) {
-    if (typeof row.scope !== 'string' || !ALLOWED_ROW_SCOPES.has(row.scope)) return false;
-  }
-  if (row.review_scope !== undefined && row.review_scope !== null) {
-    if (typeof row.review_scope !== 'string' || !ALLOWED_REVIEW_SCOPES.has(row.review_scope)) return false;
-  }
+  if (row.scope != null && (typeof row.scope !== 'string' || !ALLOWED_ROW_SCOPES.has(row.scope))) return false;
+  if (row.review_scope != null && (typeof row.review_scope !== 'string' || !ALLOWED_REVIEW_SCOPES.has(row.review_scope))) return false;
   return true;
 }
 
@@ -628,6 +628,7 @@ function cleanReviewOf(
     if (!SHA.test(String(r.commit_full)) || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase() || !ancestor(repoRoot, fix, r.commit_full) || !ancestor(repoRoot, r.commit_full, head)) return false;
     const reviewCommit = String(r.commit_full).toLowerCase();
     const mb = mergeBaseFor?.(reviewCommit);
+    if (!mb) return false;
     if (!inRange(r, reviewCommit, mb)) return false;
     if (whole && !coversWholePr(r, resolveRef, mb)) return false;
     const reviewOutsideDiff = (r.review_scope === undefined || r.review_scope === 'frozen') && outsideCheckerFor
@@ -681,7 +682,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
       && o.open.filter(c => { const n = nameOf(c); return bareOf(n) === bare || n.endsWith(':' + bare); }).length === 1
       && !o.rows.some(r => findingsOf(r).some(f => bareOf(f.ledger_id) === bare && !rowFindingMatchesOpenId(r, f, id, fp)));
     const matching = trailers.filter(x => x.finding === id || (alone && x.finding === fp) || (bareAlone && x.finding === bare));
-    const postRaise = matching.filter(t => SHA.test(t.commit) && at.every(a => !ancestor(repoRoot, t.commit, a)) && ancestor(repoRoot, newest, t.commit));
+    const postRaise = matching.filter(t => SHA.test(t.commit) && at.every(a => strictlyNotAncestor(repoRoot, t.commit, a)) && ancestor(repoRoot, newest, t.commit));
     if (!postRaise.length || postRaise.some(t => isSecurityFinding(t.finding) || isSecurityLedgerId(t.finding) || isSecurityRaiser(t.reader))) return [];
     const basePaths = collectFindingPaths(fp, raised);
     for (const t of postRaise) {
@@ -758,7 +759,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
     const baseGuardedPaths = new Set<string>([targetFile, ...collectFindingPaths(fp, raised)]);
     const touched = (git(repoRoot, ['--literal-pathspecs', 'log', '--no-merges', '--format=%H', '--end-of-options', `${baseRef}..${head}`, '--', targetFile]) ?? '')
       .split('\n').map(c => c.trim()).filter(c => SHA.test(c));
-    for (const fix of touched.filter(c => at.every(a => !ancestor(repoRoot, c, a)) && ancestor(repoRoot, newest, c) && traceFinding(repoRoot, traceFp, newest, c) === 'changed')) {
+    for (const fix of touched.filter(c => at.every(a => strictlyNotAncestor(repoRoot, c, a)) && ancestor(repoRoot, newest, c) && traceFinding(repoRoot, traceFp, newest, c) === 'changed')) {
       const commitFiles = commitTouchedFiles(repoRoot, fix);
       if (commitFiles === null) continue;
       const guardedPaths = new Set<string>([...baseGuardedPaths, ...commitFiles]);
