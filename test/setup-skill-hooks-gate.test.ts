@@ -151,6 +151,7 @@ describe('setup: skill hook gates', () => {
     const entries = settings().hooks?.PreToolUse ?? [];
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ matcher: 'Bash|PowerShell', _gstack_source: 'gstack-destructive-guard' });
+    expect(entries[0].hooks[0].command).toStartWith('env -u BASH_ENV bash ');
     expect(entries[0].hooks[0].command).toEndWith('hosts/claude/hooks/destructive-guard-hook');
     expect(config()).not.toContain('destructive_guard');
     fs.rmSync(settingsFile());
@@ -159,6 +160,43 @@ describe('setup: skill hook gates', () => {
     expect(gate('')).toEqual({ code: 0, out: '' });
     expect(settings().hooks?.PreToolUse ?? []).toEqual([]);
     expect(registered()).toEqual([]);
+  });
+
+  test('destructive_guard registered command isolates hostile BASH_ENV before bash starts, and setup clears BASH_ENV for child bash invocations', () => {
+    expect(gate('', {}, 0, ROOT, 'destructive_guard').code).toBe(0);
+    const cmd: string = settings().hooks.PreToolUse[0].hooks[0].command;
+    expect(cmd).toStartWith('env -u BASH_ENV bash ');
+
+    const hostile = path.join(home, 'hostile-bash-env.sh');
+    fs.writeFileSync(hostile, 'echo LEAKED_BASH_ENV\nexit 99\n');
+    const baseEnv = { PATH: process.env.PATH ?? '', HOME: home, GSTACK_STATE_ROOT: state, BASH_ENV: hostile };
+
+    const benign = spawnSync('/bin/sh', ['-c', cmd], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls -la' } }),
+      env: baseEnv, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(benign.status, benign.stderr).toBe(0);
+    expect(benign.stdout).not.toContain('LEAKED_BASH_ENV');
+
+    const deny = spawnSync('/bin/sh', ['-c', cmd], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }),
+      env: baseEnv, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(deny.status, deny.stderr).toBe(0);
+    expect(deny.stdout).not.toContain('LEAKED_BASH_ENV');
+    expect(JSON.parse(deny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+
+    // setup itself clears BASH_ENV so child bash scripts (e.g. gstack-notes-init) never re-source it.
+    const childTrap = path.join(home, 'child-trap.sh');
+    const proj = path.join(home, 'notes-proj');
+    fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(childTrap, 'if [ -n "${_GSTACK_TEST_PARENT_BASH_ENV:-}" ]; then echo CHILD_SOURCED_BASH_ENV >&2; exit 98; fi\nexport _GSTACK_TEST_PARENT_BASH_ENV=1\n');
+    const notesRes = spawnSync('bash', [path.join(ROOT, 'setup'), '--init-notes', proj], {
+      env: { ...baseEnv, GSTACK_HOME: state, BASH_ENV: childTrap },
+      encoding: 'utf8', timeout: 15_000,
+    });
+    expect(notesRes.status, notesRes.stderr).toBe(0);
+    expect(notesRes.stderr).not.toContain('CHILD_SOURCED_BASH_ENV');
   });
 
   test('the on-by-default notice prints once, names every switch it turned on and how to turn each off', () => {

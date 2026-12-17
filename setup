@@ -22,6 +22,10 @@ umask 077  # Restrict new files to owner-only (0o600 files, 0o700 dirs)
 # guard is per-script, and it survives `bash setup` call sites that bypass
 # the shebang.
 BASH_COMPAT=50
+# Clear BASH_ENV so child bash invocations (gstack-notes-init,
+# gstack-update-channel.sh, gstack-config, gstack-settings-hook,
+# gstack-hook-check, migrations) never source an ambient startup file.
+unset BASH_ENV
 
 usage() {
   cat <<'EOF'
@@ -6247,7 +6251,11 @@ _skill_hook_gate() {
   for ((i = 0; i < ${#regs[@]}; i += 3)); do
     event="${regs[i]}"; cmd="${regs[i+1]}"; matcher="${regs[i+2]}"
     [ -n "$cmd" ] || continue
-    if [ "$IS_WINDOWS" -eq 1 ]; then cmd="bash $cmd"; fi
+    if [ "$key" = "destructive_guard" ]; then
+      cmd="env -u BASH_ENV bash $cmd"
+    elif [ "$IS_WINDOWS" -eq 1 ]; then
+      cmd="bash $cmd"
+    fi
     if out=$("$SETTINGS_HOOK" ensure-event --event "$event" --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} 2>&1); then
       case "$out" in
         *unchanged*) : ;;
@@ -6437,6 +6445,13 @@ _codex_hook_gate() {
     fi
     windows_command="${windows_command%$'\r'}"
     windows_args=(--command-windows "$windows_command")
+  fi
+  if [ "$key" = "destructive_guard" ]; then
+    cmd="env -u BASH_ENV bash $cmd"
+    if [ "${IS_WINDOWS:-0}" -eq 1 ] && [ -n "${windows_command:-}" ]; then
+      windows_command="\$env:BASH_ENV = \$null; $windows_command"
+      windows_args=(--command-windows "$windows_command")
+    fi
   fi
   if out=$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" ensure-event --event "$event" \
         --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} ${windows_args[@]+"${windows_args[@]}"} 2>&1); then

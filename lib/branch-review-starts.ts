@@ -22,7 +22,7 @@ import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './rev
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
-import { isOfflineEnv } from './default-base';
+import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -62,7 +62,11 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) =
   let loaded = false;
   let fn: ((p: string) => boolean) | undefined;
   return (p: string) => {
-    if (!loaded) { loaded = true; fn = prOutsideDiffChecker(cwd, base || 'main'); }
+    if (!loaded) {
+      loaded = true;
+      const resolved = base?.trim() ? base.trim().replace(/^origin\//, '') : (defaultBaseBranch(cwd).branch ?? 'main');
+      fn = prOutsideDiffChecker(cwd, resolved);
+    }
     return fn ? fn(p) : false;
   };
 }
