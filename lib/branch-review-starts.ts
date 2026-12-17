@@ -18,7 +18,7 @@ import { isOpenFinding } from './headless-artifacts';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -849,6 +849,7 @@ export function isSelfDeadlockCapRefusal(
   stop: { source: string; head: string; tree: string; reason: string; unresolved_blockers: readonly string[] },
   rev: { head: string; tree: string },
 ): boolean {
+  if (isPermanentConvergenceStop(stop) || isPreservedMachineLocalStopReason(stop.reason)) return false;
   return stop.source === 'cap-refusal'
     && stop.head === rev.head
     && stop.tree === rev.tree

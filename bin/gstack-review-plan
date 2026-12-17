@@ -384,6 +384,7 @@ function main(): number {
       reversible_opt_out: branchGate.reversibleOptOut === true,
       transient_refusal: branchGate.transientRefusal === true,
       soft_stop_only: branchGate.softStopOnly === true,
+      live_ship_hold_refusal: branchGate.liveShipHoldRefusal === true,
       reason: branchGate.reason ?? null,
       head: branchSummary.revision.head,
       tree: branchSummary.revision.tree,

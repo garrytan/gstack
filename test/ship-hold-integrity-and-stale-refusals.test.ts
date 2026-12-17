@@ -7,6 +7,7 @@ import {
   abortZeroReaderReviewStart,
   evaluateDispatchGate,
   readBranchRoundSummary,
+  recordCapRefusal,
   recordDispatchedRound,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
@@ -16,18 +17,31 @@ import {
   isAttemptScopedStopReason,
   isHardPermanentStopLock,
   isMachineLocalRefusalReason,
+  isMachineStopReason,
   isPermanentReceiptStop,
   isPermanentStopLock,
+  isPreservedMachineLocalStopReason,
 } from '../lib/review-stop-policy';
 import { receiptRuns } from '../lib/ship-receipt';
 import { pinAcceptance } from '../lib/ship-queue-land-direct';
 import { runScriptSync } from '../lib/script-invocation';
 import { spawnSync } from '../lib/spawn-sync';
+import { cleanup as cleanupRestamp } from './helpers/restamp-fixture';
+import {
+  GREEN_GATE,
+  TRAIN_POLICY,
+  fragmentPr,
+  nonceOf,
+  queue as runTrainQueue,
+  trainFixture,
+  wrapLand,
+} from './helpers/ship-queue-train-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
 const REVIEW_LOG = path.join(BIN, 'gstack-review-log');
 const REVIEW_PLAN = path.join(BIN, 'gstack-review-plan');
+const REVIEW_DISPATCH = path.join(BIN, 'gstack-review-dispatch');
 const SHIP_RECEIPT = path.join(BIN, 'gstack-ship-receipt');
 const APPROVALS = path.join(BIN, 'gstack-approvals');
 const SLUG_BIN = path.join(BIN, 'gstack-slug');
@@ -786,5 +800,204 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
     });
     expect(verRes.code).not.toBe(0);
     expect(verRes.err).toContain('merge_hold');
+
+    // 3. gstack-ship-receipt carry --pr 42 invoked from detached HEAD honors PR branch hold (both current-head and test-only carry)
+    f.git(['checkout', '-q', '--detach', f.c1.head]);
+    const carryCur = f.runBin(SHIP_RECEIPT, ['carry', '--pr', '42', '--base', 'main'], {
+      env: { ...f.env, PATH: `${fakeBin}:${f.env.PATH ?? process.env.PATH ?? ''}` },
+    });
+    expect(carryCur.code).not.toBe(0);
+    expect(carryCur.out + carryCur.err).toContain('merge_hold');
+
+    const c2TestOnly = f.commit('test/extra.test.ts', 'export const ok = true;\n', 'test-only change');
+    fs.writeFileSync(ghPayloadFile, JSON.stringify({ body: prBody, headRefOid: c2TestOnly.head, headRefName: f.branch }));
+    const carryNext = f.runBin(SHIP_RECEIPT, ['carry', '--pr', '42', '--base', 'main', '--dry-run'], {
+      env: { ...f.env, PATH: `${fakeBin}:${f.env.PATH ?? process.env.PATH ?? ''}` },
+    });
+    expect(carryNext.code).not.toBe(0);
+    expect(carryNext.out + carryNext.err).toContain('merge_hold');
   }, 30_000);
+
+  test('review-dispatch live ship_hold refusal leaves zero cap-refusal poison and lifts cleanly', () => {
+    const f = makeFixture('feat/dispatch-live-hold');
+    const rej = f.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'rejected',
+      '--by', 'Owner', '--ask', 'Hold release?', '--words', 'hold until verified',
+    ]);
+    expect(rej.code, rej.err).toBe(0);
+
+    const planJson = f.runBin(REVIEW_PLAN, ['--base', 'main', '--pass', '0', '--gate-tagged', '0', '--json']);
+    expect(planJson.code, planJson.err).toBe(0);
+    const parsedPlan = JSON.parse(planJson.out);
+    expect(parsedPlan.branch_round_cap?.blocked).toBe(true);
+    expect(parsedPlan.branch_round_cap?.live_ship_hold_refusal).toBe(true);
+
+    const outDir = path.join(f.state, 'dispatch-hold-p1');
+    const dispBlocked = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--pass', '0', '--gate-tagged', '0']);
+    expect(dispBlocked.code).toBe(3);
+    expect(dispBlocked.err).toContain('ship_hold');
+    const summaryWhileHeld = readBranchRoundSummary(f.repo, f.env);
+    expect(summaryWhileHeld?.stops ?? []).toEqual([]);
+
+    const lift = f.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold: stop_critical_defect', '--outcome', 'approved',
+      '--by', 'Owner', '--ask', 'Release hold?', '--words', 'approved to ship',
+    ]);
+    expect(lift.code, lift.err).toBe(0);
+    const dispAfterLift = f.runBin(REVIEW_DISPATCH, ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--pass', '0', '--gate-tagged', '0']);
+    expect(dispAfterLift.code, dispAfterLift.err).toBe(0);
+    expect(dispAfterLift.out).toContain('MANIFEST:');
+  }, 60_000);
+
+  test('cmdStop preserves same-HEAD cost ceiling past trailing transient stops and --reason downgrades; unprefixed corrupt JSON is machine-stop', () => {
+    const f = makeFixture('feat/cmdstop-preserve-cost');
+    const t0 = '2026-12-17T09:59:00.000Z';
+    const t1 = '2026-12-17T10:00:00.000Z';
+    const t2 = '2026-12-17T10:01:00.000Z';
+    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    f.appendCleanReview(f.c1, 1, t0);
+    f.writeLedger(
+      [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t0, completed_at: t0, status: 'clean', blocking_open: [], evidence_paths: [] }],
+      [
+        { at: t0, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json', unresolved_blockers: [], evidence_paths: [] },
+        { at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] },
+        { at: t2, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: 'PR_ROUND_CAP: convergence stopped (stop_stale_revision: head_changed)', transient_refusal: true, unresolved_blockers: [], evidence_paths: [] },
+      ],
+    );
+    const bodyPath = path.join(f.root, 'pr-body-cost.md');
+    fs.writeFileSync(bodyPath, '## Summary\n\nCost ceiling preservation test.\n');
+    const stopRes = f.runBin(SHIP_RECEIPT, ['stop', '--body', bodyPath, '--run', 'cost-1', '--since', '2026-12-17T09:55:00.000Z', '--reason', 'stop_stale_revision']);
+    expect(stopRes.code, stopRes.err).toBe(0);
+    const run = receiptRuns(fs.readFileSync(bodyPath, 'utf8')).at(-1)!;
+    expect(run.reason).toContain('stop_objective_cost_ceiling');
+    expect(run.reason).not.toContain('stop_stale_revision');
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: run.reason, review_loop: run.review_loop })).toBe(true);
+
+    // Unprefixed bridge guard corrupt-JSON reason is a machine stop (never explicit_human_stop)
+    const unprefixedCorrupt = 'persisted convergence corrupt state (persisted_state_corrupt_json); halting active convergence round';
+    expect(isMachineStopReason(unprefixedCorrupt)).toBe(true);
+
+    // Cumulative objective cost ceiling string is preserved machine-local, NOT attempt-scoped, and permanent on hosted PR mark:stop
+    const failClosedCost = 'convergence fail-closed: cumulative objective cost ceiling reached ($150.00 >= $150.00)';
+    expect(isAttemptScopedStopReason(failClosedCost)).toBe(false);
+    expect(isPreservedMachineLocalStopReason(failClosedCost)).toBe(true);
+    expect(isPermanentStopLock({ source: 'cap-refusal', reason: failClosedCost, rounds: 1 })).toBe(false);
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: failClosedCost, review_loop: { passes: 1 } })).toBe(true);
+
+    // Legacy PR mark:stop for a previously lifted ship hold does not permanently hard-lock
+    const legacyHoldStop = 'PR_ROUND_CAP: explicit rejected shipping authorization hold active on branch feat/x (scope=ship_hold)';
+    expect(isPermanentStopLock({ source: 'stop', mark: 'stop', reason: legacyHoldStop, rounds: 1 })).toBe(false);
+    expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: legacyHoldStop, rounds: 1 })).toBe(false);
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: legacyHoldStop, review_loop: { passes: 1 } })).toBe(false);
+
+    // autoplan:-sourced rejected row is ignored, and invalid/NaN timestamps do not crash or invert valid rows
+    const autoplanRej = activeRejectedShipHolds([
+      { id: 'ap-rej', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'no', source: 'autoplan:run-2', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
+    ], () => true);
+    expect(autoplanRej).toEqual([]);
+    // Unparseable timestamps fail closed: corrupt rejected row stays active, and corrupt approved row cannot clear a valid hold
+    const nanRej = activeRejectedShipHolds([
+      { id: 'nan-1', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: 'not-a-date' },
+      { id: 'valid-1', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', ask: 'lift?', recorded_at: '2026-12-17T10:00:00Z' },
+    ], () => true);
+    expect(nanRej.map(h => h.id)).toEqual(['nan-1']);
+    const nanApp = activeRejectedShipHolds([
+      { id: 'valid-rej', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
+      { id: 'nan-app', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', ask: 'lift?', recorded_at: 'not-a-date' },
+    ], () => true);
+    expect(nanApp.map(h => h.id)).toEqual(['valid-rej']);
+  }, 30_000);
+
+  test('same-HEAD preserved cost-ceiling blocks rounds < cap and Step-11 voices, deduplicates distinctly, and unblocks clean c2', () => {
+    const f = makeFixture('feat/same-head-preserved-cost');
+    const t1 = '2026-12-17T10:00:00.000Z';
+    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    const outDir = path.join(f.state, 'p1-voices');
+    fs.mkdirSync(outDir, { recursive: true });
+    f.writeLedger(
+      [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t1, completed_at: t1, status: 'clean', blocking_open: [], evidence_paths: [] }],
+      [{ at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 1, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] }],
+    );
+
+    // Same HEAD with rounds=1 < cap=2 MUST stay blocked for both dispatch and Step-11 voices_only
+    const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main', out: outDir, passId: 'p1', voicesOnly: true });
+    expect(gate?.allowed).toBe(false);
+    expect(gate?.reason).toContain('stop_objective_cost_ceiling');
+
+    const manifestPath = path.join(outDir, 'manifest.json');
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      version: 2,
+      pass: 'p1',
+      base: 'main',
+      next: 'voices',
+      voices_only: true,
+      out: outDir,
+      readers: [{ role: 'outside-voice', state: 'planned' }],
+    }));
+    const mGate = evaluateDispatchGate(f.repo, f.env, { kind: 'stage', manifestPath, base: 'main', stage: '2' });
+    expect(mGate?.allowed).toBe(false);
+    expect(mGate?.reason).toContain('stop_objective_cost_ceiling');
+
+    // Recording an attempt-scoped refusal at same HEAD/run appends a distinct entry (not collapsed into preserved cost stop)
+    recordCapRefusal(f.repo, f.env, {
+      run: 'same-run',
+      reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json',
+      base: 'main',
+    });
+    const afterCorrupt = readBranchRoundSummary(f.repo, f.env, { base: 'main' });
+    expect(afterCorrupt?.stops.length).toBeGreaterThanOrEqual(2);
+
+    // Fresh commit c2 unblocks cleanly
+    const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+    expect(unresolvedCapStopAt(f.repo, f.env, { head: c2.head, tree: c2.tree, base: 'main' }).blocked).toBe(false);
+    const gateC2 = evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main' });
+    expect(gateC2?.allowed, gateC2?.reason).toBe(true);
+  }, 30_000);
+
+  test('merge-train build, ready, and land refuse PRs with active rejected ship holds', () => {
+    const policy = { ...TRAIN_POLICY, release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d' }, min_gstack_version: '1.91.336.0' };
+    const fx = trainFixture(policy, 'gstack-train-hold-');
+    try {
+      wrapLand(fx);
+      fx.env.GSTACK_APPROVALS_MIRROR = '0';
+      fx.env.GSTACK_CAPY = '0';
+      const h1 = fragmentPr(fx, '1');
+      fx.write(d => { d.rules['evals.yml'] = GREEN_GATE; });
+
+      // 1. Build a green train BEFORE the hold is added
+      const built = runTrainQueue(fx, ['train', 'build', '--prs', `1@${h1}`]);
+      expect(built.status, built.err).toBe(0);
+      const nonce = nonceOf(built.out);
+      expect(runTrainQueue(fx, ['train', 'verdict', '--train', nonce]).status).toBe(0);
+
+      // 2. Add a rejected ship_hold on PR #1's branch (pr-1)
+      fx.repo.git('checkout', '-q', 'pr-1');
+      const addHold = runScriptSync(APPROVALS, [
+        'add', '--scope', 'ship_hold', '--outcome', 'rejected',
+        '--by', 'Owner', '--ask', 'Hold PR 1?', '--words', 'hold train land',
+      ], { cwd: fx.repo.work, env: { ...process.env, ...fx.env }, encoding: 'utf8', timeout: 30_000 });
+      expect(addHold.status, addHold.stderr).toBe(0);
+
+      // 3. train ready refuses held PR #1
+      const readyRes = runTrainQueue(fx, ['ready', '--pr', '1', '--no-screen']);
+      expect(readyRes.status).not.toBe(0);
+      expect(readyRes.out + readyRes.err).toContain('QUEUE_NOT_READY');
+      expect(readyRes.out + readyRes.err).toContain('ship_hold');
+
+      // 4. train build refuses admitting held PR #1
+      fx.repo.git('checkout', '-q', 'main');
+      const buildHeld = runTrainQueue(fx, ['train', 'build', '--prs', `1@${h1}`]);
+      expect(buildHeld.status).not.toBe(0);
+      expect(buildHeld.out + buildHeld.err).toContain('QUEUE_NOT_READY');
+      expect(buildHeld.out + buildHeld.err).toContain('ship_hold');
+
+      // 5. train land refuses landing held PR #1 even on an already-green train
+      const landHeld = runTrainQueue(fx, ['train', 'land', '--train', nonce, '--pr', '1', '--no-wait']);
+      expect(landHeld.status).not.toBe(0);
+      expect(landHeld.out + landHeld.err).toContain('QUEUE_NOT_READY');
+      expect(landHeld.out + landHeld.err).toContain('ship_hold');
+    } finally {
+      cleanupRestamp(fx.repo);
+    }
+  }, 60_000);
 });
