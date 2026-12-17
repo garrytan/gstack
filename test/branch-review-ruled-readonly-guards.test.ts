@@ -22,6 +22,10 @@
  *  6. Orphaned start tokens closed as stopped/completed=false/movedCommit=true at a later HEAD do
  *     not steal historical voice blockers onto that HEAD, and early --review-ledger tree carry
  *     passes targetedAtHead; active or unaddressed current-head voice blockers still block fail-closed.
+ *  7. CLI-invoked passes and evaluateDispatchGate calls with opts.readOnly omitted (undefined) admit
+ *     an exact-HEAD authorized read_only_review pass without consuming a fix round, while unapproved
+ *     branches, wrong-HEAD approvals, self-actors, dirty trees, explicit readOnly: false, second
+ *     passes, and subsequent commits stay strictly blocked fail-closed.
  *
  * Value: protects=branch two-round review cap precision, ruled-dispositioned Round-2 advancement,
  * 0-reader abort hygiene, Captain-authorized read-only final verification, stub run-ID integrity,
@@ -1035,5 +1039,131 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'targeted', base: 'main' })?.allowed).toBe(false);
     expect(unresolvedCapStopAt(f.dir, f.env, { head: rev7.head, base: 'main', reviewTargeted: freshTargeted }).blocked).toBe(true);
     expect(t5).toBeTruthy();
+  }, 120_000);
+
+  test('7. CLI-invoked passes with opts.readOnly undefined admit exact-HEAD authorized read_only_review while missing approval and mismatched heads stay blocked fail-closed', () => {
+    const f = makeFixture({ branch: 'feat/cli-readonly-unset', kind: 'money' });
+    // Round 1 fixed -> H2
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, cents * 100); }\n', 'fix: round 1');
+    // Round 2 fixed -> H3 (rounds=2/2, unreviewed H3)
+    expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(f, 'review', { pass: 2, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r2', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const h2Head = f.head();
+    const rev3 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, Math.round(cents * 100)); }\n', 'fix: round 2');
+    // Simulate 1 full + 1 scoped prior round (rounds=2/2, full=1) so CLI gstack-review-plan produces next.readOnly === undefined
+    const roundsFile = readBranchRoundSummary(f.dir, f.env)!.file;
+    const ledgerJson = JSON.parse(fs.readFileSync(roundsFile, 'utf8'));
+    ledgerJson.rounds[1].round_kind = 'scoped';
+    fs.writeFileSync(roundsFile, JSON.stringify(ledgerJson, null, 2) + '\n');
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    expect(readBranchRoundSummary(f.dir, f.env)!.full).toBe(1);
+
+    // Negative 7a: without approval, opts.readOnly === undefined refuses in both library gate and CLI
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    const unauthCliPlan = JSON.parse(runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).out);
+    expect(unauthCliPlan.next.step).toBe('stop');
+    expect(unauthCliPlan.branch_round_cap.blocked).toBe(true);
+    const unauthCliPass = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'unauth-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(unauthCliPass.status).toBe(EXIT.refused);
+    expect(unauthCliPass.out + unauthCliPass.err).toContain('PR_ROUND_CAP');
+
+    // Negative 7b: wrong-HEAD approval and self-actor approval stay blocked with opts.readOnly === undefined
+    expect(runBin(f, 'gstack-approvals', [
+      'add', '--ask', `Authorize read-only verification at ${h2Head}`,
+      '--scope', `read_only_review ${h2Head}`,
+      '--words', 'Approve read-only verification for prior head', '--by', 'Maintainer',
+    ]).status).toBe(EXIT.ok);
+    expect(runBin(f, 'gstack-approvals', [
+      'add', '--ask', `Authorize read-only verification at ${rev3.head}`,
+      '--scope', `read_only_review ${rev3.head}`,
+      '--words', 'Self-approved read-only verification', '--by', 'gstack',
+    ]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    const wrongHeadPass = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'wrong-head-p3'), '--pass', 'p3-wrong', '--', '--gate-tagged', '0']);
+    expect(wrongHeadPass.status).toBe(EXIT.refused);
+
+    // Positive 7c: exact-HEAD maintainer approval admits plan and pass when opts.readOnly is undefined
+    expect(runBin(f, 'gstack-approvals', [
+      'add', '--ask', `Authorize read-only verification at ${rev3.head}`,
+      '--scope', `read_only_review ${rev3.head}`,
+      '--words', 'Authorize one read-only final verification pass on exact HEAD', '--by', 'Maintainer',
+    ]).status).toBe(EXIT.ok);
+    const planGate = evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', base: 'main' });
+    expect(planGate?.allowed).toBe(true);
+    expect(planGate?.mode).toBe('read-only-verify');
+    expect(planGate?.lines.join('\n')).toContain('READ_ONLY_VERIFICATION: authorized');
+    const passGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
+    expect(passGate?.allowed).toBe(true);
+    expect(passGate?.mode).toBe('read-only-verify');
+
+    // Negative controls preserved with authorization present: explicit readOnly: false and dirty tree stay blocked
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: false, base: 'main' })?.allowed).toBe(false);
+    const billingFile = path.join(f.dir, 'src/billing.ts');
+    const savedBilling = fs.readFileSync(billingFile, 'utf8');
+    fs.writeFileSync(billingFile, savedBilling + '// dirty\n');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    fs.writeFileSync(billingFile, savedBilling);
+
+    // Positive 7d: real CLI gstack-review-plan and gstack-review-dispatch pass without --prior-rounds (plan.next.readOnly === undefined)
+    const cliPlanRes = runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']);
+    expect(cliPlanRes.status, cliPlanRes.err).toBe(EXIT.ok);
+    const cliPlan = JSON.parse(cliPlanRes.out);
+    expect(cliPlan.next.step).toBe('full');
+    expect(cliPlan.next.readOnly).toBeUndefined();
+    expect(cliPlan.branch_round_cap.blocked).toBe(false);
+    expect(cliPlan.branch_round_cap.mode).toBe('read-only-verify');
+    expect(cliPlan.dispatches.length).toBeGreaterThan(0);
+
+    // Positive 7d-stop: bare PR_ROUND_CAP stop admits read-only-verify when readOnly is unset; hard stop stays locked
+    const savedLedgerRaw = fs.readFileSync(roundsFile, 'utf8');
+    const withBareStop = JSON.parse(savedLedgerRaw);
+    withBareStop.stops.push({
+      at: new Date().toISOString(), head: rev3.head, tree: rev3.tree, rounds: 2, cap: 2,
+      reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'stop',
+    });
+    fs.writeFileSync(roundsFile, JSON.stringify(withBareStop, null, 2) + '\n');
+    const bareStopGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
+    expect(bareStopGate?.allowed, bareStopGate?.reason).toBe(true);
+    expect(bareStopGate?.mode).toBe('read-only-verify');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', readOnly: false, base: 'main' })?.allowed).toBe(false);
+    const withHardStop = JSON.parse(savedLedgerRaw);
+    withHardStop.stops.push({
+      at: new Date().toISOString(), head: rev3.head, tree: rev3.tree, rounds: 2, cap: 2,
+      reason: 'Human stop: rejected', explicit_human_stop: true, unresolved_blockers: [], evidence_paths: [], source: 'stop',
+    });
+    fs.writeFileSync(roundsFile, JSON.stringify(withHardStop, null, 2) + '\n');
+    const hardStopGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
+    expect(hardStopGate?.allowed).toBe(false);
+    expect(hardStopGate?.reason).toContain('stop_retroactive_unlock_forbidden');
+    fs.writeFileSync(roundsFile, savedLedgerRaw);
+
+    const roOut = path.join(f.workDir, 'cli-ro-unset');
+    const cliPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--diff-base', rev3.head, '--out', roOut, '--pass', 'p3-cli-ro', '--', '--gate-tagged', '0',
+    ]);
+    expect(cliPass.status, cliPass.out + cliPass.err).toBe(EXIT.ok);
+    expect(cliPass.out).toContain('READ_ONLY_VERIFICATION: authorized');
+    expect(cliPass.out).toContain('READ_ONLY:');
+    expect(cliPass.out).toContain(`--diff-base ${rev3.head} ignored`);
+    const roMf = readManifest(path.join(roOut, 'pass-manifest.json'));
+    expect(roMf.read_only).toBe(true);
+    expect(roMf.diff_base).toBe(f.mergeBase());
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+
+    // Negative 7e: second CLI pass on same head refuses, and advancing HEAD to an unapproved commit refuses
+    const secondCliPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'cli-ro-unset-2'), '--pass', 'p4-cli-ro', '--', '--gate-tagged', '0',
+    ]);
+    expect(secondCliPass.status).toBe(EXIT.refused);
+    f.commitFile('src/billing.ts', savedBilling + 'export const afterUnsetRo = 1;\n', 'feat: advance head past approved commit');
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+    const movedHeadPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'cli-ro-moved'), '--pass', 'p5-cli-ro', '--', '--gate-tagged', '0',
+    ]);
+    expect(movedHeadPass.status).toBe(EXIT.refused);
   }, 120_000);
 });

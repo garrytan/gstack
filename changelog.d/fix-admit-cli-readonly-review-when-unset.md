@@ -1,0 +1,2 @@
+### Fixed
+- **CLI read-only verification gate admission:** Allow `evaluateDispatchGate` to admit exact-HEAD `read_only_review`-authorized passes when CLI callers leave `opts.readOnly` unset (`undefined`), enforce whole-PR merge-base diffing and `READ_ONLY:` notices in `gstack-review-dispatch` when admitted via `read-only-verify`, and keep explicit `readOnly: false` dispatches, missing approvals, wrong-HEAD approvals, self-approvals, hard permanent stops, and dirty trees strictly blocked fail-closed.
