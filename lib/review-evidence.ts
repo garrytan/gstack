@@ -297,9 +297,10 @@ function deriveWithRows(
   const resolvedPath = !hasControl && findingsPath.trim() ? resolve(findingsPath.trim()) : findingsPath;
   const loaded = readContainedFindingsFile(resolvedPath, allowedDerivedFindingsRoots(readOpts));
   if (!loaded.ok) {
-    const code = loaded.reason.includes('escapes allowed roots') || loaded.reason.includes('symlink, non-file, or oversize') || loaded.reason.includes('is invalid')
-      ? 'ARTIFACT_PATH_ESCAPE' : 'ARTIFACT_MISSING';
-    throw new ReviewLogError(code, resultLine('review-log', code, `${findingsPath}: ${loaded.reason}`));
+    if (loaded.reason.includes('escapes allowed roots') || loaded.reason.includes('symlink, non-file, or oversize') || loaded.reason.includes('is invalid')) {
+      throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `${findingsPath}: ${loaded.reason}`));
+    }
+    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${loaded.reason}`));
   }
   const parsed = parseJsonlBuffer(loaded.rawBuf);
   if (parsed.malformed) {
