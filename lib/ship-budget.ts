@@ -674,9 +674,10 @@ export function abortReviewStart(marker: string, token: string, env: NodeJS.Proc
       delete r.token;
       delete r.started_at;
     } else {
+      const { token: next, at } = starts[0]!;
       r.starts = starts;
-      r.token = starts[0]!.token;
-      r.started_at = starts[0]!.at;
+      r.token = next;
+      r.started_at = at;
     }
     writePrivate(l.file, JSON.stringify(l, null, 2) + '\n');
     if (l.record && !l.superseded_by) {
