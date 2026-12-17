@@ -35,6 +35,7 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 print_usage() {
   echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
+  echo '       gstack-review-log --abort-start TOKEN [--reason TEXT]'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
   echo '       gstack-review-log --check-shared-libs TOKEN < finding.json'
   echo '       gstack-review-log --help | -h'
@@ -47,6 +48,11 @@ usage() {
 }
 start_usage() {
   echo 'Usage: gstack-review-log --start SKILL [--fix-range] [--reservation ID]' >&2
+  echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
+  exit 2
+}
+abort_start_usage() {
+  echo 'Usage: gstack-review-log --abort-start TOKEN [--reason TEXT]' >&2
   echo 'Exit codes: 0 written · 1 rejected · 2 usage' >&2
   exit 2
 }
@@ -74,6 +80,9 @@ START_HAS_RESERVATION=0
 SKIP_SKILL=""
 SKIP_REASON=""
 CHECK_TOKEN=""
+ABORT_TOKEN=""
+ABORT_REASON=""
+ABORT_HAS_REASON=0
 
 case "$1" in
   --skip-record)
@@ -124,6 +133,43 @@ case "$1" in
       esac
     done
     ;;
+  --abort-start|--abort-start=*)
+    MODE=abort-start
+    if [ "$1" = --abort-start ]; then
+      [ "$#" -ge 2 ] || abort_start_usage
+      case "$2" in ""|--*) abort_start_usage ;; esac
+      ABORT_TOKEN="$2"
+      shift 2
+    else
+      ABORT_TOKEN="${1#*=}"
+      case "$ABORT_TOKEN" in ""|--*) abort_start_usage ;; esac
+      shift
+    fi
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --reason)
+          [ "$#" -ge 2 ] && [ "$ABORT_HAS_REASON" -eq 0 ] || abort_start_usage
+          case "$2" in ""|--*) abort_start_usage ;; esac
+          [ -n "${2//[[:space:]]/}" ] || abort_start_usage
+          ABORT_REASON="$2"
+          ABORT_HAS_REASON=1
+          shift 2
+          ;;
+        --reason=*)
+          [ "$ABORT_HAS_REASON" -eq 0 ] || abort_start_usage
+          _val="${1#*=}"
+          case "$_val" in ""|--*) abort_start_usage ;; esac
+          [ -n "${_val//[[:space:]]/}" ] || abort_start_usage
+          ABORT_REASON="$_val"
+          ABORT_HAS_REASON=1
+          shift
+          ;;
+        *)
+          abort_start_usage
+          ;;
+      esac
+    done
+    ;;
   --check-shared-libs)
     [ "$#" -eq 2 ] || usage
     MODE=check-shared-libs
@@ -150,7 +196,7 @@ case "$1" in
           ;;
         --findings)
           [ "$#" -ge 2 ] && [ "$HAS_FINDINGS" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
           FINDINGS="$2"
           HAS_FINDINGS=1
           shift 2
@@ -165,7 +211,7 @@ case "$1" in
           ;;
         --payload)
           [ "$#" -ge 2 ] && [ "$HAS_INPUT" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
           INPUT="$2"
           HAS_INPUT=1
           shift 2
@@ -244,6 +290,18 @@ if [ "$MODE" = skip-record ]; then
   fi
   [ -s "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ] || { echo "gstack-review-log: skip record verification failed" >&2; exit 1; }
   exit 0
+fi
+if [ "$MODE" = abort-start ]; then
+  GSTACK_ABORT_TOKEN="$ABORT_TOKEN" GSTACK_ABORT_REASON="$ABORT_REASON" GSTACK_ABORT_HAS_REASON="$ABORT_HAS_REASON" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    const { abortZeroReaderReviewStart } = await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\.ts$/, "branch-review-rounds.ts"));
+    const res = abortZeroReaderReviewStart(process.cwd(), process.env, {
+      token: process.env.GSTACK_ABORT_TOKEN || "",
+      ...(process.env.GSTACK_ABORT_HAS_REASON === "1" ? { reason: process.env.GSTACK_ABORT_REASON || "" } : {}),
+    });
+    if (!res.ok) { console.error(res.error); process.exit(1); }
+    console.log(res.line);
+  '
+  exit $?
 fi
 
 # Compute binding fields (best-effort; empty outside a git repo).

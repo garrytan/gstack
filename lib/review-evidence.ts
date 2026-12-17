@@ -216,8 +216,12 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   const dir = join(env.GSTACK_REVIEW_DIR!, '.review-starts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const token = crypto.randomUUID();
+  const rawHead = typeof env.GSTACK_STAMP_COMMIT_FULL === 'string' ? env.GSTACK_STAMP_COMMIT_FULL.trim().toLowerCase() : '';
+  const rawTree = typeof env.GSTACK_STAMP_TREE === 'string' ? env.GSTACK_STAMP_TREE.trim().toLowerCase() : '';
   writeFileSync(join(dir, `${token}.json`), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
+    ...(HASH.test(rawHead) ? { head: rawHead } : {}),
+    ...(HASH.test(rawTree) ? { tree: rawTree } : {}),
     wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
   }), { mode: 0o600, flag: 'wx' });
