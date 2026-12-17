@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn-sync';
 
 export interface GitBatchObject {
   ok: boolean;

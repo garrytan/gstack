@@ -386,10 +386,25 @@ function gitOut(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 3
   return { ok: r.status === 0, stdout: r.stdout ?? '' };
 }
 
-function gitBuf(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 60_000): Buffer | null {
-  const r = spawnSync('git', args, { cwd, env, timeout, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0 || !r.stdout) return null;
-  return Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout);
+const GIT_PATH_LIST_MAX_BUFFER = 256 * 1024 * 1024;
+
+interface GitBufResult {
+  ok: boolean;
+  buf: Buffer;
+  enobufs: boolean;
+  error?: string;
+}
+
+function gitBuf(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout = 60_000, maxBuffer = GIT_PATH_LIST_MAX_BUFFER): GitBufResult {
+  const r = spawnSync('git', args, { cwd, env, timeout, maxBuffer });
+  const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const enobufs = errCode === 'ENOBUFS';
+  if (r.error || r.status !== 0) {
+    const why = r.error ? (errCode ? `${errCode}: ${r.error.message}` : r.error.message) : `exit ${r.status ?? r.signal ?? 'unknown'}`;
+    return { ok: false, buf: Buffer.alloc(0), enobufs, error: why };
+  }
+  if (!r.stdout) return { ok: true, buf: Buffer.alloc(0), enobufs: false };
+  return { ok: true, buf: Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout), enobufs: false };
 }
 
 function emptyFlagsOutput(errorCode: string, comment: string): { stdout: string; exitCode: number } {
@@ -419,7 +434,7 @@ function emptyFlagsOutput(errorCode: string, comment: string): { stdout: string;
  */
 export function runDiffScope(
   args: readonly string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; maxPathBufferBytes?: number } = {},
 ): { stdout: string; exitCode: number } {
   const cwd = opts.cwd ?? process.cwd();
   const env = opts.env ?? process.env;
@@ -491,9 +506,10 @@ export function runDiffScope(
     }
   }
 
+  const pathMaxBuf = opts.maxPathBufferBytes ?? GIT_PATH_LIST_MAX_BUFFER;
   const acc = createScopeAccumulator();
-  const feedNul = (buf: Buffer | null) => {
-    if (!buf || buf.length === 0) return;
+  const feedNul = (buf: Buffer) => {
+    if (buf.length === 0) return;
     let start = 0;
     for (let i = 0; i < buf.length; i++) {
       if (buf[i] === 0) {
@@ -505,13 +521,30 @@ export function runDiffScope(
   };
 
   if (headRef) {
-    feedNul(gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...${headRef}`, '--name-only'], env));
+    const committed = gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...${headRef}`, '--name-only'], env, 60_000, pathMaxBuf);
+    if (!committed.ok) {
+      return emptyFlagsOutput('diff_failed', `git diff --name-only failed (${committed.error ?? 'unknown error'})`);
+    }
+    feedNul(committed.buf);
   } else {
-    const committed = gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...HEAD`, '--name-only'], env)
-      ?? gitBuf(cwd, ['diff', '--no-renames', '-z', baseSha, '--name-only'], env);
-    feedNul(committed);
-    feedNul(gitBuf(cwd, ['diff', '--no-renames', '-z', 'HEAD', '--name-only'], env));
-    feedNul(gitBuf(cwd, ['ls-files', '-z', '--others', '--exclude-standard'], env));
+    let committed = gitBuf(cwd, ['diff', '--no-renames', '-z', `${baseSha}...HEAD`, '--name-only'], env, 60_000, pathMaxBuf);
+    if (!committed.ok && !committed.enobufs) {
+      committed = gitBuf(cwd, ['diff', '--no-renames', '-z', baseSha, '--name-only'], env, 60_000, pathMaxBuf);
+    }
+    if (!committed.ok) {
+      return emptyFlagsOutput('diff_failed', `git diff --name-only failed (${committed.error ?? 'unknown error'})`);
+    }
+    feedNul(committed.buf);
+    const worktree = gitBuf(cwd, ['diff', '--no-renames', '-z', 'HEAD', '--name-only'], env, 60_000, pathMaxBuf);
+    if (!worktree.ok) {
+      return emptyFlagsOutput('diff_failed', `git diff HEAD --name-only failed (${worktree.error ?? 'unknown error'})`);
+    }
+    feedNul(worktree.buf);
+    const untracked = gitBuf(cwd, ['ls-files', '-z', '--others', '--exclude-standard'], env, 60_000, pathMaxBuf);
+    if (!untracked.ok) {
+      return emptyFlagsOutput('diff_failed', `git ls-files failed (${untracked.error ?? 'unknown error'})`);
+    }
+    feedNul(untracked.buf);
   }
 
   const res = acc.finish();

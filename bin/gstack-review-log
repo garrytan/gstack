@@ -221,7 +221,12 @@ export GSTACK_SHIP_BUDGET_LIB="$SCRIPT_DIR/../lib/ship-budget.ts"
 case "${OSTYPE:-$(uname -s)}" in
   msys*|cygwin*|MINGW*|MSYS*|CYGWIN*)
     if command -v cygpath >/dev/null 2>&1; then
-      { IFS= read -r GSTACK_REVIEW_LIB && IFS= read -r GSTACK_SHIP_BUDGET_LIB && IFS= read -r GSTACK_REVIEW_DIR && IFS= read -r GSTACK_REVIEW_STATE_ROOT; } < <(cygpath -m "$GSTACK_REVIEW_LIB" "$GSTACK_SHIP_BUDGET_LIB" "$GSTACK_REVIEW_DIR" "$GSTACK_REVIEW_STATE_ROOT")
+      if { IFS= read -r _p1 && IFS= read -r _p2 && IFS= read -r _p3 && IFS= read -r _p4; } < <(cygpath -m "$GSTACK_REVIEW_LIB" "$GSTACK_SHIP_BUDGET_LIB" "$GSTACK_REVIEW_DIR" "$GSTACK_REVIEW_STATE_ROOT"); then
+        GSTACK_REVIEW_LIB="$_p1"
+        GSTACK_SHIP_BUDGET_LIB="$_p2"
+        GSTACK_REVIEW_DIR="$_p3"
+        GSTACK_REVIEW_STATE_ROOT="$_p4"
+      fi
     fi
     ;;
 esac

@@ -10,7 +10,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { resolveBase } from '../lib/gate-diff/git';
-import { createScopeAccumulator, formatScopeOutput } from '../lib/diff-scope';
+import { createScopeAccumulator, formatScopeOutput, runDiffScope } from '../lib/diff-scope';
 
 const SCRIPT = join(import.meta.dir, '..', 'bin', 'gstack-diff-scope');
 
@@ -804,4 +804,22 @@ describe('gstack-diff-scope template UI (GST-1718)', () => {
       expect(out).toContain('SCOPE_FRONTEND=true');
     }
   }, 15_000);
+
+  test('path-list capture overflow (ENOBUFS) returns exit 2 SCOPE_ERROR=diff_failed instead of an empty scope', () => {
+    const dir = createRepo([
+      'apps/web/components/DashboardHeader.tsx',
+      'apps/web/components/SettingsModal.tsx',
+      'apps/api/routes/users.ts',
+    ]);
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', timeout: 5000 }).stdout.trim();
+    const resHead = runDiffScope(['main', '--head', head], { cwd: dir, maxPathBufferBytes: 16 });
+    expect(resHead.exitCode).toBe(2);
+    expect(resHead.stdout).toContain('SCOPE_ERROR=diff_failed');
+    expect(resHead.stdout).toContain('ENOBUFS');
+
+    const resWorktree = runDiffScope(['main'], { cwd: dir, maxPathBufferBytes: 16 });
+    expect(resWorktree.exitCode).toBe(2);
+    expect(resWorktree.stdout).toContain('SCOPE_ERROR=diff_failed');
+    expect(resWorktree.stdout).toContain('ENOBUFS');
+  });
 });
