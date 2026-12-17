@@ -67,7 +67,12 @@ import { approvalGrants } from '../lib/pregate/flaky-exception';
 import { finishPlanLine, landPlan, readStore, readyPlan, recordFinishPlan } from '../lib/plan-record';
 import { mirrorRun, mutateLedger, recordBlock, restoreRun, reviewPaths, unreservedDispatches, writeRecordBlock } from '../lib/ship-budget';
 import { cmdResume, cmdStart } from '../lib/ship-budget-cli';
-import { mirrorPregateFile, pregateMirrorPath, verifyPregate, writePregateFile } from '../lib/pregate/index';
+import { keepSameTreeClears, mergeSameTreeChecks, mirrorPregateFile, pregateMirrorPath, verifyPregate, writePregateFile } from '../lib/pregate/index';
+import { bindReceipt, orderReceipt, placeReceipt } from '../lib/ship-receipt';
+import { placeRunEntry, stopMarker } from '../lib/pr-review-history';
+import { verifiedOutputs } from '../lib/ship-receipt-patch';
+import { runPost } from '../lib/gstack-post';
+import { openRelease } from '../lib/release-stamp';
 import { changeRunRecord, readRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { bindPreflightLedger, endClosedRun, liveRun } from '../lib/ship-run-live';
 import { stopReviewLoop } from '../lib/pr-review-history';
@@ -3050,5 +3055,142 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     });
     expect(rlBadSr.status).toBe(1);
     expect(rlBadSr.stderr).toContain('refusing GSTACK_STATE_ROOT overlapping');
+  });
+
+  test('Pass 11 hardening: ship-queue train/verify/repair, pregate anti-laundering, receipt/evidence provenance, remote publishers, lifecycle/telemetry, brain-sync/settings-hook/uninstall guards', () => {
+    const repo = makeTmp('gstack-p11-repo-');
+    git(repo, ['init', '-b', 'feat/p11-guard']);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p11guard.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const headTree = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+
+    const home = makeTmp('gstack-p11-home-');
+    const sharedSr = path.join(home, '.gstack');
+    const labSr = makeTmp('gstack-p11-lab-sr-');
+    fs.mkdirSync(sharedSr, { recursive: true });
+    const stableEnv = { ...process.env, HOME: home, GSTACK_STATE_ROOT: sharedSr, GSTACK_LAB_ACTIVE: '' };
+    const labEnv = { ...process.env, HOME: home, GSTACK_STATE_ROOT: labSr, GSTACK_LAB_ACTIVE: 'exp-p11', GSTACK_LAB_HEAD: LAB_SHA };
+    const labSharedEnv = { ...process.env, HOME: home, GSTACK_STATE_ROOT: sharedSr, GSTACK_LAB_ACTIVE: 'exp-p11', GSTACK_LAB_HEAD: LAB_SHA };
+
+    // 1. gstack-ship-queue tight lab allowlist refuses mutating verify, train, and land --repair --dry-run
+    for (const args of [
+      ['verify', '--pr', '1', '--screen'],
+      ['verify', '--pr', '1', '--train', 't1'],
+      ['train', 'watch', '--train', 't1', '--land'],
+      ['train', 'verdict', '--train', 't1'],
+      ['train', 'status'],
+      ['land', '--pr', '42', '--dry-run', '--repair'],
+    ]) {
+      const r = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-queue'), ...args], {
+        cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
+      });
+      expect(r.status, args.join(' ')).toBe(3);
+      expect(r.stderr, args.join(' ')).toContain('LAB_PR_MUTATION_REFUSED');
+    }
+
+    // 2. Pregate anti-laundering: mergeSameTreeChecks, keepSameTreeClears, writePregateFile, verifiedOutputs
+    const labPgPath = writePregateFile(repo, '.gstack/tmp/pregate.lab.json', {
+      schema_version: 1, tree: headTree, head, base: 'origin/main', policy: 'origin/main@abc',
+      checks: [{ id: 'regen', status: 'pass', proven: ['SKILL.md'], inputs: { registry: 'origin/main@abc' } }],
+      requires_remote: [{ lane: 'mac', platform: 'macos', workflow: 'w.yml', job: 'j', tests: ['t.ts'], receipt: 'https://example/run/1', cleared_by: 'lab' }],
+    }, { mirror: false, env: labEnv });
+    const labPg = JSON.parse(fs.readFileSync(labPgPath, 'utf8'));
+    expect(labPg.tool_channel).toBe('lab');
+    const freshStablePg = {
+      schema_version: 1 as const, tree: headTree, head, base: 'origin/main', policy: 'origin/main@abc',
+      checks: [{ id: 'typecheck', status: 'pass' as const }],
+      requires_remote: [{ lane: 'mac', platform: 'macos', workflow: 'w.yml', job: 'j', tests: ['t.ts'], receipt: null }],
+    };
+    expect(mergeSameTreeChecks(labPg, freshStablePg, stableEnv)).toBeNull();
+    expect(keepSameTreeClears(labPg, freshStablePg, stableEnv)).toEqual([]);
+    expect(verifiedOutputs(repo, 'main', labPgPath, stableEnv)).toEqual([]);
+    expect(() => writePregateFile(repo, '.gstack/tmp/pregate-launder.json', labPg, { mirror: false, env: stableEnv })).toThrow(/lab-originated/);
+    const stablePgPath = writePregateFile(repo, '.gstack/tmp/pregate.json', freshStablePg, { mirror: false, env: stableEnv });
+    expect(() => writePregateFile(repo, stablePgPath, freshStablePg, { mirror: false, env: labEnv })).toThrow(/existing stable pregate record/);
+
+    // 3. ShipReceipt & stopMarker provenance: stable bindReceipt rejects lab receipt; stable convergence ignores lab stop marker
+    const labReceipt = orderReceipt({ schema_version: 1, head, base: 'main', tool_channel: 'lab', lab_name: 'exp-p11', tool_sha: LAB_SHA });
+    const labBody = placeReceipt('', labReceipt);
+    const stableBind = bindReceipt(labBody, '5545', [head], { env: stableEnv });
+    expect(stableBind.ok).toBe(false);
+    if (!stableBind.ok) expect(stableBind.code).toBe('QUEUE_RECEIPT_STALE');
+    const labBind = bindReceipt(labBody, '5545', [head], { env: labEnv });
+    expect(labBind.ok).toBe(true);
+    const labStopBody = placeRunEntry('', stopMarker({ head, tree: headTree, run: 'r-lab-stop', reason: 'lab permanent stop', explicit_human_stop: true, env: labEnv }));
+    expect(hasAuthoritativePriorStopLock({ rounds: [], stops: [] } as any, [], labStopBody, undefined, stableEnv)).toBe(false);
+    expect(hasAuthoritativePriorStopLock({ rounds: [], stops: [] } as any, [], labStopBody, undefined, labEnv)).toBe(true);
+
+    // 4. gstack-evidence stamps lab provenance and stable check/passed ignore lab rows
+    const evRun = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'run', '--label', 'p11unit', '--', 'echo', '1 pass'], {
+      cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(evRun.status).toBe(0);
+    const evCheckStable = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'check', '--label', 'p11unit'], {
+      cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(evCheckStable.status).toBe(1);
+    expect(evCheckStable.stdout).toContain('MISSING');
+    const evCheckLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-evidence'), 'check', '--label', 'p11unit'], {
+      cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(evCheckLab.status).toBe(0);
+
+    // 5. Remote-publishing CLIs refuse in lab mode: gstack-post & openRelease
+    let postErr = '';
+    const postCode = runPost(['pr-comment', '1', '--body-file', path.join(repo, 'a.ts')], {
+      run: () => ({ status: 0, stdout: '', stderr: '' }),
+      readFile: () => 'hello',
+      out: () => {},
+      err: (t) => { postErr += t; },
+      hostEnv: labEnv,
+    });
+    expect(postCode).toBe(3);
+    expect(postErr).toContain('LAB_PR_MUTATION_REFUSED');
+    const relOpen = openRelease({ repoRoot: repo, base: 'main', dryRun: false, env: labEnv });
+    expect(relOpen.ok).toBe(false);
+    if (!relOpen.ok) expect(relOpen.message).toContain('LAB_PR_MUTATION_REFUSED');
+
+    // 6. Skill lifecycle & telemetry/timeline/update-check never mutate shared $HOME/.gstack under lab
+    const analyticsDir = path.join(sharedSr, 'analytics');
+    fs.mkdirSync(analyticsDir, { recursive: true });
+    const pendingMarker = path.join(analyticsDir, '.pending-stable-session');
+    fs.writeFileSync(pendingMarker, '{"skill":"review"}\n', 'utf8');
+    fs.writeFileSync(path.join(sharedSr, 'just-upgraded-from'), '1.0.0\n', 'utf8');
+    fs.writeFileSync(path.join(sharedSr, 'config.yaml'), 'telemetry: community\n', 'utf8');
+    const skStart = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-skill-start'), '--skill', 'review'], {
+      cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(skStart.status).toBe(0);
+    expect(skStart.stdout).toContain('TELEMETRY_WRITE: skipped (lab session)');
+    const skEnd = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-skill-end'), '--skill', 'review', '--outcome', 'success', '--session-id', '1-1', '--tel-start', '1'], {
+      cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(skEnd.status).toBe(0);
+    expect(fs.existsSync(pendingMarker)).toBe(true);
+    expect(fs.existsSync(path.join(sharedSr, 'just-upgraded-from'))).toBe(true);
+    expect(fs.existsSync(path.join(analyticsDir, 'skill-usage.jsonl'))).toBe(false);
+    expect(fs.existsSync(path.join(sharedSr, 'projects', 'example-p11guard', 'timeline.jsonl'))).toBe(false);
+
+    // 7. brain-sync destructive flags, brain-restore, brain-uninstall, settings-hook, uninstall refuse in lab mode
+    const qDir = path.join(sharedSr, '.brain-queue.d');
+    fs.mkdirSync(qDir, { recursive: true });
+    const qFile = path.join(qDir, 'keep.json');
+    fs.writeFileSync(qFile, '{}', 'utf8');
+    for (const args of [['--drop-queue', '--yes'], ['--skip-file', 'a.md'], ['--unskip-file', 'a.md']]) {
+      const r = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-sync'), ...args], {
+        cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000,
+      });
+      expect(r.status).toBe(3);
+    }
+    expect(fs.existsSync(qFile)).toBe(true);
+    expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-restore')], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
+    expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-uninstall'), '--yes'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
+    expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-settings-hook'), 'remove-source', '--source', 'gstack'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
+    expect(spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-uninstall'), '--force'], { cwd: repo, env: labSharedEnv, encoding: 'utf8', timeout: 15_000 }).status).toBe(3);
   });
 });

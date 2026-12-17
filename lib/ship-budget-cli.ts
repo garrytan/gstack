@@ -706,7 +706,14 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
   if ((blockChannel !== 'lab' && blockChannel !== 'stable') || (blockChannel === 'lab') !== isLabSession(ctx.env)) {
     throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel --rebuild-from-record on ${record ?? file} (record channel=${blockChannel}, session=${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
   }
-  if (isLabSession(ctx.env)) assertPathInsideStateRoot(file, ctx.env, '--rebuild-from-record');
+  if (isLabSession(ctx.env)) {
+    assertPathInsideStateRoot(file, ctx.env, '--rebuild-from-record');
+    const shipRunsRoot = path.join(resolveStateRoot(ctx.env), 'ship-runs');
+    const relToRuns = path.relative(path.resolve(shipRunsRoot), path.resolve(file));
+    if (!relToRuns || relToRuns.startsWith('..') || path.isAbsolute(relToRuns) || path.basename(file) !== 'budget.json') {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing lab --rebuild-from-record outside ship-runs/*/budget.json (${file})`);
+    }
+  }
   const meter = b.meter as MeterKind;
   const reading = tokensOpt(o, 'reading');
   if (meter === 'capy' && reading === undefined) throw budgetError('BUDGET_READING_MISSING', 'resume --rebuild-from-record on meter=capy');

@@ -176,7 +176,7 @@ export function hasPriorLockedStop(
   for (const s of stops) {
     if (isStopPermanentWithLedger(s, stops, authRounds) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
   }
-  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => isReceiptStopPermanentWithLedger(r, stops, authRounds));
+  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, opts.env) && isReceiptStopPermanentWithLedger(r, stops, authRounds));
 }
 
 function defaultIsAncestor(cwd: string, ancestor: string, descendant: string): boolean {

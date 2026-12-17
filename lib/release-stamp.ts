@@ -7,6 +7,7 @@
  * that land --pin and the Version Gate both apply.
  */
 import { spawnSync } from './spawn-sync';
+import { isLabSession } from './lab-provenance';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -131,6 +132,9 @@ export function openRelease(o: OpenOptions): OpenResult {
   const gh = o.gh ?? defaultGh;
   const lines: string[] = [];
   const fail = (code: NonNullable<RestampResult['code']>, message: string): OpenResult => ({ ok: false, code, message, lines });
+  if (!o.dryRun && isLabSession(o.env ?? process.env)) {
+    return fail('RELEASE_STAMP_INVALID', 'LAB_PR_MUTATION_REFUSED: refusing release branch push and PR creation from an experimental lab session; roll back to stable gstack first');
+  }
   const fetch = git(o.repoRoot, ['fetch', '-q', 'origin', o.base]);
   if (!fetch.ok) return fail('RELEASE_STAMP_INVALID', `git fetch origin ${o.base} failed: ${fetch.err.split('\n')[0]}`);
   const baseSha = git(o.repoRoot, ['rev-parse', `origin/${o.base}`]).out;

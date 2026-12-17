@@ -9,6 +9,7 @@
  * effect that depends on it.
  */
 import { spawnSync } from '../../lib/spawn-sync';
+import { isLabSession } from '../../lib/lab-provenance';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -387,6 +388,7 @@ function remoteHoldsNotes(repoRoot: string, remote: string): { ok: boolean; deta
  * next write to carry, and says so.
  */
 export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: boolean; remote?: string } = {}): { pushed: boolean; detail: string } {
+  if (isLabSession(process.env)) return { pushed: false, detail: 'LAB_PR_MUTATION_REFUSED: refusing to write or push shared merge-queue train records from an experimental lab session' };
   for (const r of records) writeJsonAtomic(recordPath(r), r);
   if (!records.every(r => addNote(repoRoot, r))) return { pushed: false, detail: 'could not write the notes locally' };
   if (opts.push === false) return { pushed: false, detail: 'notes written locally (not pushed)' };

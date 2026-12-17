@@ -13,7 +13,7 @@
 import { spawnSync } from '../spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import { isAuthoritativeForChannel, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lab-provenance';
 import * as path from 'node:path';
 import { ARTIFACT_SCHEMAS, checkSchema, type PregateException, type PregateFile, type PregateReceiptSubstitution, type PregateRemote, type ValidationError } from '../headless-artifacts';
 import { wtreeFingerprint, type WtreeResult } from '../script-invocation';
@@ -219,6 +219,15 @@ export function mirrorPregateFile(tree: string, json: string, env: NodeJS.Proces
 export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean; env?: NodeJS.ProcessEnv }): string {
   const env = opts?.env ?? process.env;
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
+  if (!isLabSession(env) && !isAuthoritativeForChannel(file, env)) {
+    throw new Error('refusing to write a lab-originated pregate record in a stable session');
+  }
+  if (isLabSession(env) && fs.existsSync(abs)) {
+    const existing = readPregateFile(abs).file;
+    if (existing && !isLabOriginatedRecord(existing)) {
+      throw new Error(`refusing to overwrite existing stable pregate record at ${abs} from an experimental lab session`);
+    }
+  }
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const errors: ValidationError[] = [];
   const plain = JSON.parse(JSON.stringify(file));
@@ -613,8 +622,8 @@ export function clearObligation(file: PregateFile, lane: string, receipt: string
  * exceptions come along exactly when its `lanes` result does. Any other record keeps nothing, and verify then refuses
  * the partial record PREGATE_INCOMPLETE. Returns the PREGATE_MERGED line, or null when nothing was kept.
  */
-export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile): string | null {
-  if (!prev || prev.head !== file.head || prev.tree !== file.tree || prev.base !== file.base || prev.policy !== file.policy || prev.policy_digest !== file.policy_digest || prev.policy_user_path !== file.policy_user_path || prev.registry !== file.registry) return null;
+export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!prev || !isAuthoritativeForChannel(prev, env) || prev.head !== file.head || prev.tree !== file.tree || prev.base !== file.base || prev.policy !== file.policy || prev.policy_digest !== file.policy_digest || prev.policy_user_path !== file.policy_user_path || prev.registry !== file.registry) return null;
   const ran = new Set(file.checks.map(c => c.id));
   const kept = prev.checks.filter(c => !ran.has(c.id) && CHECK_IDS.includes(c.id));
   if (!kept.length) return null;
@@ -641,9 +650,9 @@ export function mergeSameTreeChecks(prev: PregateFile | null, file: PregateFile)
  * since a receipt and its exception were vetted against the head they name), or a rerun with a failed or unfinished check (a remote gate
  * that timed out this time), keeps nothing. Returns one PREGATE_CLEAR_KEPT line per lane.
  */
-export function keepSameTreeClears(prev: PregateFile | null, file: PregateFile): string[] {
+export function keepSameTreeClears(prev: PregateFile | null, file: PregateFile, env: NodeJS.ProcessEnv = process.env): string[] {
   const source = (label: string | undefined) => (label ?? '').replace(/^(\S+?)@[0-9a-f]{7,40}(?=:|\s|$)/, '$1');
-  if (!prev || prev.head !== file.head || prev.tree !== file.tree || source(prev.policy) !== source(file.policy) || prev.policy_digest !== file.policy_digest || baseBranchOf(prev.base) !== baseBranchOf(file.base)) return [];
+  if (!prev || !isAuthoritativeForChannel(prev, env) || prev.head !== file.head || prev.tree !== file.tree || source(prev.policy) !== source(file.policy) || prev.policy_digest !== file.policy_digest || baseBranchOf(prev.base) !== baseBranchOf(file.base)) return [];
   if (file.checks.some(c => c.status === 'fail' || c.status === 'incomplete' || c.status === 'not_installed')) return [];
   const kept: string[] = [];
   for (const r of file.requires_remote ?? []) {

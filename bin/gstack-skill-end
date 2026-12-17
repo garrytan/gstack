@@ -119,7 +119,7 @@ if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_A
 fi
 
 # Remote telemetry (opt-in, requires binary).
-if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
+if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   # Which agent ran this: GSTACK_ACTIVE_HOST names an env-var host; otherwise
   # Claude Code sets CLAUDECODE and Codex sets CODEX_THREAD_ID.
   case "${GSTACK_ACTIVE_HOST:-}" in

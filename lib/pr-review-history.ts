@@ -11,7 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
-import { isLabOriginatedRecord } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
   /** /ship runs that reviewed (stubs and carries excluded). */
@@ -51,9 +51,9 @@ const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['revie
 };
 
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
-function entries(body: string): ReceiptRun[] {
+function entries(body: string, env: NodeJS.ProcessEnv = process.env): ReceiptRun[] {
   const current = extractReceipt(body).receipt;
-  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])];
+  return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])].filter(r => isAuthoritativeForChannel(r, env));
 }
 
 function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
@@ -498,8 +498,8 @@ export function placeRunEntry(body: string, entry: ReceiptRun): string {
 }
 
 /** A started (or voided) stub for a /ship run that has not written its receipt yet. */
-export const runStub = (o: { head: string; run: string; status: 'started' | 'voided'; loop: NonNullable<ShipReceipt['review_loop']> }): ReceiptRun =>
-  ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop });
+export const runStub = (o: { head: string; run: string; status: 'started' | 'voided'; loop: NonNullable<ShipReceipt['review_loop']>; env?: NodeJS.ProcessEnv }): ReceiptRun =>
+  ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop, ...stampToolProvenance(o.env ?? process.env) });
 
 /**
  * A stop record: the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
@@ -507,7 +507,7 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
  * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
  * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; reason?: string; explicit_human_stop?: true; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; reason?: string; explicit_human_stop?: true; review_loop?: ShipReceipt['review_loop']; env?: NodeJS.ProcessEnv }): ReceiptRun => ({
   head: o.head,
   run: o.run,
   mark: 'stop',
@@ -516,9 +516,10 @@ export const stopMarker = (o: { head: string; tree: string; run: string; at?: st
   ...(o.reason ? { reason: o.reason } : {}),
   ...(o.explicit_human_stop ? { explicit_human_stop: true as const } : {}),
   ...(o.review_loop ? { review_loop: o.review_loop } : {}),
+  ...stampToolProvenance(o.env ?? process.env),
 });
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
-export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
+export const abandonMarker = (o: { head: string; run: string; by: string; reason: string; env?: NodeJS.ProcessEnv }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason, ...stampToolProvenance(o.env ?? process.env) });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */
 export const receiptedRun = (body: string, run: string) => entries(body).filter(e => sameRun(e.run, run) && !e.mark && !e.status).at(-1);
 

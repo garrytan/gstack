@@ -224,17 +224,18 @@ function dryRunShipQueue(cmd: string, args: string[]): number | null {
 
 function labRefuseShipQueue(cmd: string, args: string[]): number | null {
   if (!isLabSession(process.env)) return null;
+  const hasFlag = (name: string) => args.some(a => a === name || a.startsWith(`${name}=`));
   if (cmd === 'count') return null;
-  if (cmd === 'verify') return null;
-  if (cmd === 'land' && (args.includes('--census') || args.includes('--dry-run'))) return null;
-  if (cmd === 'gate-ahead' && args.includes('--list') && !args.includes('--record') && !args.includes('--after')) return null;
+  if (cmd === 'verify' && !hasFlag('--screen') && !hasFlag('--train') && !hasFlag('--record')) return null;
+  if (cmd === 'land' && (args.includes('--census') || (args.includes('--dry-run') && !hasFlag('--repair')))) return null;
+  if (cmd === 'gate-ahead' && args.includes('--list') && !hasFlag('--record') && !hasFlag('--after')) return null;
   if (cmd === 'train') {
     const sub = args[0];
-    if (!sub || sub.startsWith('-') || sub === 'status' || sub === 'doctor' || sub === 'verdict' || sub === 'watch') return null;
+    if (!sub || sub.startsWith('-') || sub === 'doctor') return null;
   }
   if (cmd === 'wave') {
     const sub = args[0];
-    if (!sub || sub.startsWith('-') || sub === 'status') return null;
+    if (!sub || sub.startsWith('-')) return null;
   }
   process.stderr.write(`gstack-ship-queue ${cmd}: LAB_PR_MUTATION_REFUSED: refusing remote-mutating merge-queue command from an experimental lab session; roll back to stable gstack before publishing to the shared merge queue\n`);
   process.stdout.write(formatResult({ skill: 'ship-queue', status: 'refused', run: 'none' }) + '\n');

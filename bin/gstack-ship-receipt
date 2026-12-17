@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { isAuthoritativeForChannel, isLabSession } from '../lib/lab-provenance';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isMachineStopReason, isPermanentConvergenceStop, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -723,6 +723,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       no_stop: noStopArg(flag(rest, '--no-stop')),
       outside_voice: voice,
       ...(runManifest ? { run_manifest: runManifest } : {}),
+      ...stampToolProvenance(process.env),
     };
   } catch (e: any) { process.stderr.write(`gstack-ship-receipt write: ${e.message}\n`); return EXIT.usage; }
   if (input.pr !== undefined && !Number.isInteger(input.pr)) { process.stderr.write('gstack-ship-receipt write: --pr must be an integer\n'); return EXIT.usage; }
@@ -1169,6 +1170,7 @@ function writeRunRecord(a: { receipt: ShipReceipt; head: string; pr: string | un
     schema_version: 1, skill: 'ship', status, head: a.head, pr: a.receipt.pr ?? (a.pr ? Number(a.pr) : null), base: a.receipt.base, version: a.receipt.version ?? null,
     queue_mode: a.receipt.queue_mode ?? null, session_kind: a.receipt.session_kind ?? process.env.GSTACK_SESSION_KIND ?? null,
     receipt: receiptPath, receipt_source: a.source, branch: a.repoRoot ? git(['rev-parse', '--abbrev-ref', 'HEAD'], a.repoRoot) ?? null : null, created_at: new Date().toISOString(),
+    ...stampToolProvenance(process.env),
     ...(a.extra ?? {}),
   };
   try { fs.writeFileSync(path.join(dir, 'ship-run.json'), JSON.stringify(run, null, 2) + '\n'); } catch (e) { return a.incomplete(`cannot write ${path.join(dir, 'ship-run.json')}: ${e instanceof Error ? e.message : String(e)}`); }
@@ -1261,6 +1263,7 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!ex.found) return refused('QUEUE_RECEIPT_MISSING', `${source} carries no ship receipt; run /gstack-ship`);
   if (!ex.receipt || ex.errors.length) return refused('QUEUE_RECEIPT_MISSING', `${source}'s ship receipt is invalid (${ex.errors[0]?.message ?? 'invalid'}); run /gstack-ship`);
   const receipt = ex.receipt;
+  if (!isAuthoritativeForChannel(receipt, process.env)) return refused('RECEIPT_CARRY_REFUSED', 'the receipt was written by an experimental lab session and cannot be carried into stable publishing; run /gstack-ship on stable');
   if (pr !== undefined && receipt.pr !== undefined && String(receipt.pr) !== pr) return refused('RECEIPT_CARRY_REFUSED', `the receipt names pr=${receipt.pr}, not this PR`);
   if (receipt.base_red) return refused('QUEUE_RECEIPT_CONDITIONAL', 'the receipt is paused on a red base, so there is nothing passing to carry; /gstack-ship --resume <record> re-runs Step 5 and writes a full receipt');
   const from = receipt.head.toLowerCase();
@@ -1730,7 +1733,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     let rawCand: Buffer;
     try { rawCand = fs.readFileSync(candidate); } catch { continue; }
     const prev = parsePregateJson(rawCand.toString('utf8'), candidate).file;
-    if (!prev || !headTree || prev.tree !== headTree) continue;
+    if (!prev || !headTree || prev.tree !== headTree || !isAuthoritativeForChannel(prev, process.env)) continue;
     if (candidate === mirrorOut && mirrorGap(prev, baseBranch)) continue;
     const clears = (prev.requires_remote ?? []).filter(r => !!r.receipt).length;
     if (clears > seedClears) { seedClears = clears; seedBytes = rawCand; }
@@ -2012,7 +2015,7 @@ function cmdStop(rest: string[]): number {
     explicitStopReason = trimmedVal;
   }
   const branchPermStop = preStopAuthStops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopAuthStops, preStopAuthRecords));
-  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined, preStopBranch ? preStopAuthRecords : undefined)) : undefined;
+  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isAuthoritativeForChannel(r, process.env) && isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined, preStopBranch ? preStopAuthRecords : undefined)) : undefined;
   const externalStopLocked = Boolean(preStopBranch?.external_prior_stop_locked);
   const externalHardStopLocked = externalStopLocked && preStopBranch?.external_prior_hard_stop_locked !== false;
   const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop || externalStopLocked);
@@ -2296,6 +2299,9 @@ function cmdVerify(rest: string[], json: boolean): number {
     return EXIT.fail;
   }
   const receiptObj = ex.receipt as unknown as Record<string, unknown>;
+  if (!isAuthoritativeForChannel(receiptObj, process.env) && !ex.errors.some(e => e.path === 'ship-receipt.tool_channel')) {
+    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.tool_channel', message: 'receipt was written by an experimental lab session and is not authoritative in stable mode' });
+  }
   const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
   if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });

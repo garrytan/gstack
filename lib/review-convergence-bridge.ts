@@ -267,7 +267,7 @@ export function hasAuthoritativePriorStopLock(
   const activeStop = (s: ShadowBranchStop): boolean =>
     isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
-  if (prBody && receiptRuns(prBody).some((r) => isReceiptStopPermanentWithLedger(r, allStops, authRounds))) return true;
+  if (prBody && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, allStops, authRounds))) return true;
   return false;
 }
 

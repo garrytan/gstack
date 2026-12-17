@@ -710,7 +710,7 @@ export function readBranchRoundSummary(
     env,
   );
 
-  const bodyRuns = opts.prBody ? receiptRuns(opts.prBody) : [];
+  const bodyRuns = opts.prBody ? receiptRuns(opts.prBody).filter(r => isAuthoritativeForChannel(r, env)) : [];
   const authLedgerStops = ledger.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authRecords = records.filter(r => isAuthoritativeForChannel(r, env));
   const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
@@ -951,12 +951,12 @@ function verifyReceiptBodyProductPatch(
   const liveNorm = livePatch || 'none';
   if (liveNorm === rt.product_patch_id) return null;
   if (receiptFromBody.pregate && tree) {
-    const candidates = [path.join(cwd, '.gstack', 'tmp', 'pregate.json'), pregateMirrorPath(tree, env)];
+    const candidates = [path.join(cwd, '.gstack', 'tmp', isLabSession(env) ? 'pregate.lab.json' : 'pregate.json'), ...(isLabSession(env) ? [path.join(cwd, '.gstack', 'tmp', 'pregate.json')] : []), pregateMirrorPath(tree, env)];
     for (const pf of candidates) {
       if (!fs.existsSync(pf)) continue;
       const parsed = readPregateFile(pf);
-      if (!parsed.file || parsed.errors.length || parsed.file.tree.toLowerCase() !== tree) continue;
-      const regenPaths = verifiedOutputs(cwd, base, pf);
+      if (!parsed.file || parsed.errors.length || parsed.file.tree.toLowerCase() !== tree || !isAuthoritativeForChannel(parsed.file, env)) continue;
+      const regenPaths = verifiedOutputs(cwd, base, pf, env);
       if (!regenPaths.length) continue;
       const regenPatch = productPatchAgainstBase(cwd, productRules(cwd, base, regenPaths), baseRef, head);
       if (typeof regenPatch === 'string' && (regenPatch || 'none') === rt.product_patch_id) return null;
@@ -1044,7 +1044,7 @@ function checkRuledEditsCapClear(
 
 function isExternalStopLocked(summary: BranchRoundSummary, ledger: BranchRoundLedger, opts: DispatchGateOptions, hardOnly = false, env: Env = process.env): boolean {
   const bodies = [opts.prBody, opts.hosted?.prBody].filter((b): b is string => typeof b === 'string' && b.length > 0);
-  const allBodyRuns = bodies.flatMap(b => receiptRuns(b));
+  const allBodyRuns = bodies.flatMap(b => receiptRuns(b)).filter(r => isAuthoritativeForChannel(r, env));
   const isHardRun = (r: ReturnType<typeof receiptRuns>[number]) =>
     r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop });
   if (hardOnly) {
@@ -1993,7 +1993,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const effPriorF = Math.max(prF, found.unmatchedFull);
   const clearLegacyStopLock = Boolean(
     found.authoritative && !found.hasStopLock && !found.hasHardStopLock && ledger.external_prior_stop_locked === true && ledger.external_prior_hard_stop_locked !== true
-    && found.prBody && receiptRuns(found.prBody).some(r => r.mark === 'stop' && (isLegacyReasonlessCapStopReconciled(r, authStops, fixRecords) || isTransientOrReversibleStop(r) || isAttemptScopedStopReason(r.reason))),
+    && found.prBody && receiptRuns(found.prBody).some(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop' && (isLegacyReasonlessCapStopReconciled(r, authStops, fixRecords) || isTransientOrReversibleStop(r) || isAttemptScopedStopReason(r.reason))),
   );
   const persisted = (canAuthoritativelyReconcile || clearLegacyStopLock)
     ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, hasHardStopLock: found.hasHardStopLock, authoritativeHardStopCheck: found.authoritative, clearLegacyStopLock, branch: opts.branch })

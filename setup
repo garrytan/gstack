@@ -6687,7 +6687,7 @@ elif [ -n "${_PW_FAIL_REASON:-}" ]; then
   # event is a one-shot with no session of its own, so --no-sweep keeps it
   # from finalizing other live sessions' in-flight .pending markers as
   # outcome:unknown. Telemetry-gated inside gstack-telemetry-log.
-  if [ -x "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-log" ]; then
+  if [ "$LAB_MODE" -eq 0 ] && [ -x "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-log" ]; then
     "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-log" --event-type onboarding --skill _setup_playwright --outcome "$_PW_FAIL_REASON" --no-sweep >/dev/null 2>&1 || true
   fi
 fi
