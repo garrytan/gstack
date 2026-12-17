@@ -93,4 +93,39 @@ describe('summary warns when a run\'s readers ran but it logged no rows (HARN-10
     expect(r.status).toBe(EXIT.ok);
     expect(r.err).not.toContain('REVIEW_ROWS_MISSING');
   });
+
+  test('an unlogged pass-p2 beside a logged p1 fails closed with REVIEW_ROWS_MISSING, while logged pass-p1 passes', () => {
+    const repo = branchWith([review(5)]);
+    const run = path.join(repo.root, 'run');
+    ledger(path.join(run, 'p1'), 'security');
+    ledger(path.join(run, 'pass-p2'), 'security');
+    const refused = summary(repo, run);
+    expect(refused.status).toBe(EXIT.refused);
+    expect(refused.err).toContain('REVIEW_ROWS_MISSING:');
+    expect(refused.err).toContain('pass-p2');
+
+    const okRepo = branchWith([review(5)]);
+    const okRun = path.join(okRepo.root, 'run');
+    ledger(path.join(okRun, 'pass-p1'), 'security');
+    const ok = summary(okRepo, okRun);
+    expect(ok.status).toBe(EXIT.ok);
+    expect(ok.err).not.toContain('REVIEW_ROWS_MISSING');
+  });
+
+  test('an abandoned unjudged pass-p1 voided by a logged pass-p2 does not trigger REVIEW_ROWS_MISSING', () => {
+    const repo = branchWith([{ ...review(20), pass: 2 }]);
+    const run = path.join(repo.root, 'run');
+    const abandonedDir = path.join(run, 'pass-p1');
+    fs.mkdirSync(abandonedDir, { recursive: true });
+    const abandonedLedger = path.join(abandonedDir, 'review-ledger.jsonl');
+    const abandonedMerged = path.join(abandonedDir, 'merged.jsonl');
+    fs.writeFileSync(abandonedMerged, '');
+    const finding = JSON.stringify({ severity: 'CRITICAL', confidence: 9, path: 'src/a.ts', line: 10, category: 'correctness', summary: 'abandoned finding', specialist: 'correctness' });
+    expect(collect(abandonedLedger, 'specialist-batched', finding, abandonedMerged).lines.length).toBe(1);
+    ledger(path.join(run, 'pass-p2'), 'security');
+    const r = summary(repo, run);
+    expect(r.status).toBe(EXIT.ok);
+    expect(r.err).not.toContain('REVIEW_ROWS_MISSING');
+    expect(r.err).toContain('REVIEW_SCOPE_VOIDED: pass pass-p1:');
+  });
 });

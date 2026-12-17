@@ -27,14 +27,14 @@ import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
-  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
+  deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop, voidedLedgerIndices,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
 } from '../lib/review-scope';
 import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
-import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
+import { parsePassDir, parsePassQualifiedLedgerId, positivePassNumber } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -274,9 +274,17 @@ function cmdSummary(rest: string[], json: boolean): number {
   const logged = rows.filter(r => r?.via === 'ship' && rowTime(r) >= sinceMs);
   const passRows = logged.filter(r => r.skill === 'review');
   const fixCheckRows = new Set(logged.filter(r => r.skill === FIX_CHECK_SKILL).map(r => JSON.stringify([r.pass ?? null, r.commit_full ?? r.commit ?? '', r.review_binding?.started_at ?? r.timestamp ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => typeof f?.ledger_id === 'string' && f.ledger_id ? (parsePassQualifiedLedgerId(f.ledger_id) ? f.ledger_id : `${f.ledger_id}\0${f?.fingerprint ?? ''}`) : (f?.fingerprint ?? '')).sort()])));
-  const ran = ledgerPasses.filter(p => !(p.started < sinceMs));
-  const fixCheckLedgers = ran.filter(p => p.fixCheck);
-  const unloggedPasses = !logged.length ? ran.filter(p => !p.fixCheck) : ran.filter(p => !p.fixCheck && !p.targetedOnly && /^p\d+$/.test(p.name ?? '') && !passRows.some(r => `p${r.pass}` === p.name));
+  const voidedIdx = voidedLedgerIndices(rows, since, ledgerPasses);
+  const voidedFiles = [...voidedIdx].map(i => files[i]!).filter(Boolean);
+  const ranEntries = ledgerPasses.map((p, i) => ({ p, i })).filter(({ p }) => !(p.started < sinceMs));
+  const fixCheckLedgers = ranEntries.filter(({ p }) => p.fixCheck).map(({ p }) => p);
+  const unloggedPasses = !logged.length
+    ? ranEntries.filter(({ p, i }) => !p.fixCheck && !voidedIdx.has(i)).map(({ p }) => p)
+    : ranEntries.filter(({ p, i }) => {
+      if (p.fixCheck || p.targetedOnly || voidedIdx.has(i)) return false;
+      const parsed = parsePassDir(p.name ?? '');
+      return parsed !== null && !parsed.voices && !passRows.some(r => positivePassNumber(r.pass) === parsed.pass);
+    }).map(({ p }) => p);
   const unlogged = [...unloggedPasses, ...(fixCheckLedgers.length > fixCheckRows.size ? fixCheckLedgers : [])];
   if (unlogged.length) process.stderr.write(`REVIEW_ROWS_MISSING: ${unloggedPasses.length ? 'readers ran' : 'a fix-check reader ran'} (ledger ${unlogged.map(p => p.name).join(', ')}) with no ${!logged.length ? 'review-log' : unloggedPasses.length ? 'review' : 'review-fix-check'} row from this run since ${since}: Step 9.4's persistence never ran for ${unlogged.length === 1 ? 'it' : 'them'}, so a stop, a fix-check grant or finish cannot bind ${unlogged.length === 1 ? 'it' : 'them'}; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader\n`);
   for (const v of summary.voided ?? []) process.stderr.write(`REVIEW_SCOPE_VOIDED: ${v}\n`);
@@ -313,7 +321,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     }
   }
   const eligibility = evaluateReviewRun({
-    summary, rows: logged, files, run, since, base: resolvedBase,
+    summary, rows: logged, files, voidedFiles, run, since, base: resolvedBase,
     unlogged: unlogged.map(p => p.name ?? ''), blockers: ledgers.flat().length, allowLegacy: rest.includes('--legacy-unique-proof'),
     reviewedTree, citationVerified, carriedFromTree,
   });

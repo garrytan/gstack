@@ -7,7 +7,8 @@ import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
-import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
+import { parsePassDir } from './review-ledger-id';
+import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
 import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
@@ -114,6 +115,7 @@ interface RunInput {
   summary: ReviewLoopSummary;
   rows: Row[];
   files: string[];
+  voidedFiles?: string[];
   run?: string;
   since: string;
   base: string;
@@ -328,6 +330,47 @@ export function evaluateReviewRun(input: RunInput) {
     }
   }
   if (input.unlogged.length || summary.unbound?.length || !validScope(summary.scope)) return { refusal: ambiguous };
+  const canonicalFile = (filePath: string): string => {
+    const abs = path.resolve(filePath);
+    try { return fs.realpathSync(abs); } catch { return abs; }
+  };
+  const voidedCanonical = input.voidedFiles !== undefined ? new Set(input.voidedFiles.map(canonicalFile)) : null;
+  const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
+  const seenPassSlots = new Map<string, string>();
+  const primaryPassesSeen = new Set<number>();
+  const voicesPassesSeen = new Set<number>();
+  const activePassLedgers: { pass: number; events: ReturnType<typeof readLedger> }[] = [];
+  for (const file of input.files) {
+    const canonical = canonicalFile(file);
+    const dirName = path.basename(path.dirname(path.resolve(file)));
+    const lp = ledgerPass(file);
+    const isVoided = voidedCanonical !== null
+      ? voidedCanonical.has(canonical)
+      : (voidedDirs.has(dirName) && lp.judged === false && !lp.targetedOnly && !lp.fixCheck);
+    if (isVoided) continue;
+    const events = readLedger(file);
+    for (const e of events) {
+      if (e.event === 'output' && e.tree !== undefined && e.reported_tree !== e.tree) return { refusal: mismatch };
+    }
+    const parsed = parsePassDir(dirName);
+    if (!parsed) continue;
+    const slotKey = `${parsed.pass}:${parsed.voices ? 'voices' : 'pass'}`;
+    const prevFile = seenPassSlots.get(slotKey);
+    if (prevFile && prevFile !== canonical) return { refusal: ambiguous };
+    seenPassSlots.set(slotKey, canonical);
+    if (lp.targetedOnly || lp.fixCheck) continue;
+    if (parsed.voices) voicesPassesSeen.add(parsed.pass);
+    else primaryPassesSeen.add(parsed.pass);
+    const matching = passes.filter(r => r.pass === parsed.pass);
+    if (matching.length !== 1) return { refusal: ambiguous };
+    activePassLedgers.push({ pass: parsed.pass, events });
+  }
+  const latestPass = Math.max(...passes.map(p => p.pass));
+  if (!input.citationVerified) {
+    for (const vp of voicesPassesSeen) {
+      if (!primaryPassesSeen.has(vp) && (vp >= latestPass || !primaryPassesSeen.has(latestPass))) return { refusal: ambiguous };
+    }
+  }
   if (summary.review_complete) {
     const latest = Math.max(...passes.map(p => p.pass));
     const final = passes.filter(p => p.pass === latest);
@@ -345,16 +388,9 @@ export function evaluateReviewRun(input: RunInput) {
     const gap = bindingProblem(final[0]!, allowedTrees, Boolean(summary.open?.length));
     if (gap) return { refusal: gap };
     const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
-    const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
-    for (const file of input.files) {
-      const dirName = path.basename(path.dirname(path.resolve(file)));
-      if (voidedDirs.has(dirName)) continue;
-      const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
-      if (!n) continue;
-      const matching = passes.filter(r => r.pass === Number(n));
-      if (matching.length !== 1) return { refusal: ambiguous };
-      const rowTree = matching[0]!.review_binding?.start_wtree;
-      for (const e of readLedger(file)) {
+    for (const { pass, events } of activePassLedgers) {
+      const rowTree = passes.find(r => r.pass === pass)!.review_binding?.start_wtree;
+      for (const e of events) {
         if (e.event !== 'rendered' && e.event !== 'output') continue;
         const eventTree = parseTreeSha(e.tree);
         const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
