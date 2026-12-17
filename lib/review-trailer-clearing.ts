@@ -517,34 +517,70 @@ function hasOpenRowAtOrAfterReview(
   });
 }
 
-function resolveCommitRef(repoRoot: string, raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.startsWith('-')) return null;
-  const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${trimmed}^{commit}`])?.trim().toLowerCase() ?? null;
-  return resolved && SHA.test(resolved) ? resolved : null;
+const ALLOWED_ROW_SCOPES = new Set(['full']);
+const ALLOWED_REVIEW_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
+
+function makeCommitRefResolver(repoRoot: string): (raw: unknown) => string | null {
+  const cache = new Map<string, string | null>();
+  return (raw: unknown): string | null => {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!HEX_COMMIT.test(trimmed)) return null;
+    const key = trimmed.toLowerCase();
+    if (!cache.has(key)) {
+      const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${trimmed}^{commit}`])?.trim().toLowerCase() ?? null;
+      cache.set(key, resolved && SHA.test(resolved) ? resolved : null);
+    }
+    return cache.get(key)!;
+  };
+}
+
+function makeMergeBaseResolver(repoRoot: string, baseRef: string): (commit: string) => string | undefined {
+  const cache = new Map<string, string | undefined>();
+  return (commit: string): string | undefined => {
+    const key = commit.toLowerCase();
+    if (!cache.has(key)) {
+      const raw = git(repoRoot, ['merge-base', '--end-of-options', baseRef, key])?.trim().toLowerCase();
+      cache.set(key, raw && SHA.test(raw) ? raw : undefined);
+    }
+    return cache.get(key);
+  };
 }
 
 function hasExplicitDiffBase(row: Row): boolean {
-  return row.diff_base !== undefined && row.diff_base !== null
-    && (typeof row.diff_base !== 'string' || row.diff_base.trim().length > 0);
+  return row.diff_base !== undefined && row.diff_base !== null;
+}
+
+function hasAllowedRowScopes(row: Row): boolean {
+  if (row.fix_base !== undefined && row.fix_base !== null) return false;
+  if (row.scope !== undefined && row.scope !== null) {
+    if (typeof row.scope !== 'string' || !ALLOWED_ROW_SCOPES.has(row.scope)) return false;
+  }
+  if (row.review_scope !== undefined && row.review_scope !== null) {
+    if (typeof row.review_scope !== 'string' || !ALLOWED_REVIEW_SCOPES.has(row.review_scope)) return false;
+  }
+  return true;
 }
 
 /**
  * Whether a verified review row's effective diff covered the whole PR (`reviewMergeBase..commit_full`).
- * Requires exact equality against the review commit's merge-base with `baseRef` (older ancestors can
- * cancel branch changes and hide defects) and checks `diff_base` first so a mismatched or invalid
- * `diff_base` always fails closed even when `range_base` is null or `review_scope === 'all'`.
+ * Requires an exact merge-base match against the review commit's merge-base with `baseRef` (older
+ * ancestors can cancel branch changes and hide defects) and checks `diff_base` first so a mismatched,
+ * blank, or invalid `diff_base` always fails closed even when `range_base` is null or `review_scope === 'all'`.
  */
-function coversWholePr(repoRoot: string, row: Row, mergeBase?: string): boolean {
-  if (row.review_scope === 'scoped' || row.review_scope === 'fix-range') return false;
+function coversWholePr(
+  row: Row,
+  resolveRef: (raw: unknown) => string | null,
+  mergeBase?: string,
+): boolean {
   const mb = mergeBase && SHA.test(mergeBase) ? mergeBase.toLowerCase() : '';
-  const matchesMergeBase = (ref: string | null): boolean => !!ref && !!mb && ref === mb;
+  if (!mb) return false;
+  const matchesMergeBase = (ref: string | null): boolean => !!ref && ref === mb;
   if (hasExplicitDiffBase(row)) {
-    return matchesMergeBase(resolveCommitRef(repoRoot, row.diff_base));
+    return matchesMergeBase(resolveRef(row.diff_base));
   }
   if (row.range_base == null) return true;
-  if (matchesMergeBase(resolveCommitRef(repoRoot, row.range_base))) return true;
+  if (matchesMergeBase(resolveRef(row.range_base))) return true;
   return row.review_scope === 'all';
 }
 
@@ -569,24 +605,33 @@ function cleanReviewOf(
   liveRulings: readonly RuledNote[] = [],
   liveGateDispositions: readonly GateDisposition[] = [],
   mergeBaseFor?: (commit: string) => string | undefined,
+  resolveRef: (raw: unknown) => string | null = makeCommitRefResolver(repoRoot),
 ): Row | undefined {
-  const inRange = (r: Row): boolean => {
-    if (r.range_base != null && !resolveCommitRef(repoRoot, r.range_base)) return false;
-    const from = hasExplicitDiffBase(r) ? r.diff_base : r.range_base;
-    if (from == null) return true;
-    const b = resolveCommitRef(repoRoot, from);
-    return !!b && !ancestor(repoRoot, fix, b);
+  const inRange = (r: Row, reviewCommit: string, mb: string | undefined): boolean => {
+    const checkBound = (raw: unknown): boolean => {
+      const b = resolveRef(raw);
+      if (!b || !mb) return false;
+      return ancestor(repoRoot, b, reviewCommit)
+        && !(b !== mb && ancestor(repoRoot, b, mb))
+        && !ancestor(repoRoot, fix, b);
+    };
+    if (r.range_base != null && !checkBound(r.range_base)) return false;
+    if (hasExplicitDiffBase(r) && !checkBound(r.diff_base)) return false;
+    return true;
   };
   return rows.find((r, idx) => {
-    if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || r.scope === 'fix-range' || r.scope === 'scoped') return false;
+    if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || !hasAllowedRowScopes(r)) return false;
     if (!(rowTime(r) > after)) return false;
     const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
     const openCount = r.findings_open !== undefined && r.findings_open !== null ? r.findings_open : r.issues_found;
     if (!CLEAN_STATUS.has(st) || !isZeroCount(openCount) || !isZeroCount(r.critical) || !isZeroCount(r.findings_open) || !isZeroCount(r.unresolved) || !isZeroCount(r.critical_gaps)) return false;
-    if (r.converged !== true || r.review_binding?.state !== 'verified' || !inRange(r)) return false;
+    if (r.converged !== true || r.review_binding?.state !== 'verified') return false;
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;
     if (!SHA.test(String(r.commit_full)) || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase() || !ancestor(repoRoot, fix, r.commit_full) || !ancestor(repoRoot, r.commit_full, head)) return false;
-    if (whole && !coversWholePr(repoRoot, r, mergeBaseFor?.(r.commit_full as string))) return false;
+    const reviewCommit = String(r.commit_full).toLowerCase();
+    const mb = mergeBaseFor?.(reviewCommit);
+    if (!inRange(r, reviewCommit, mb)) return false;
+    if (whole && !coversWholePr(r, resolveRef, mb)) return false;
     const reviewOutsideDiff = (r.review_scope === undefined || r.review_scope === 'frozen') && outsideCheckerFor
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
@@ -617,6 +662,8 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
     const [sha, values] = rec.trim().split('\0');
     return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : [];
   });
+  const mergeBaseFor = makeMergeBaseResolver(repoRoot, baseRef);
+  const resolveRef = makeCommitRefResolver(repoRoot);
   const outsideCheckerFor = makeOutsideDiffFactory(repoRoot, baseRef, head);
   const liveRulings = o.open.length ? loadLiveRulings(repoRoot, head) : [];
   const liveGateDispositions = o.open.length ? loadLiveGateDispositions(repoRoot, head, o.rows) : [];
@@ -654,6 +701,8 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
         outsideCheckerFor,
         liveRulings,
         liveGateDispositions,
+        mergeBaseFor,
+        resolveRef,
       );
       if (review) return [{ id, commit: t.commit, review: review.commit_full as string }];
     }
@@ -675,15 +724,8 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
   const baseRef = safeBaseRef(o.baseRef);
   if (!repoRoot || !baseRef || !SHA.test(String(o.head))) return [];
   const head = o.head;
-  const mergeBaseCache = new Map<string, string | undefined>();
-  const mergeBaseFor = (commit: string): string | undefined => {
-    const key = commit.toLowerCase();
-    if (!mergeBaseCache.has(key)) {
-      const raw = git(repoRoot, ['merge-base', '--end-of-options', baseRef, key])?.trim().toLowerCase();
-      mergeBaseCache.set(key, raw && SHA.test(raw) ? raw : undefined);
-    }
-    return mergeBaseCache.get(key);
-  };
+  const mergeBaseFor = makeMergeBaseResolver(repoRoot, baseRef);
+  const resolveRef = makeCommitRefResolver(repoRoot);
   const outsideCheckerFor = makeOutsideDiffFactory(repoRoot, baseRef, head);
   const liveRulings = o.open.length ? loadLiveRulings(repoRoot, head) : [];
   const liveGateDispositions = o.open.length ? loadLiveGateDispositions(repoRoot, head, o.rows) : [];
@@ -734,6 +776,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
         liveRulings,
         liveGateDispositions,
         mergeBaseFor,
+        resolveRef,
       );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }
