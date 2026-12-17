@@ -362,7 +362,7 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
   const readyNote = loadReady(keys, o.pr, pin);
   if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY receipt for #${o.pr} at the pin ${pin.slice(0, 12)}; ready checks the pregate and full_e2e evidence land merges on`, fix: `run gstack-ship-queue ready --pr ${o.pr}` }, run);
   if (!mergedResume) {
-    const shipHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName);
+    const shipHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
     if (shipHolds.length > 0) {
       return fail(lines, {
         code: 'QUEUE_NOT_READY',
@@ -471,6 +471,8 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
       const msg = message(j.reviewed_pin);
       if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: MESSAGE_FIX }, run);
       lines.push(...messageLines(msg));
+      const postWaitHolds = readActiveRejectedShipHolds(root, process.env, j.branch, { requireBranch: true });
+      if (postWaitHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(postWaitHolds, j.branch), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' }, run);
       const fm = setLock('merging');
       if (fm) return fail(lines, fm, run);
       const m = ctx.gh(mergeArgs(o.pr, j.stamp_commit!, msg));

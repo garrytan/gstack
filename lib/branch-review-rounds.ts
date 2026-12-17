@@ -653,8 +653,20 @@ export function readActiveRejectedShipHolds(
   cwd: string,
   env: Env = process.env,
   branch?: string,
+  opts?: { requireBranch?: boolean },
 ): RejectedShipHold[] {
-  const effectiveBranch = branch?.trim() || git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']) || '';
+  const explicitBranch = branch?.trim() || '';
+  if (opts?.requireBranch && !explicitBranch) {
+    return [{
+      id: 'MISSING_BRANCH_NAME',
+      scope: 'ship_hold',
+      by: 'approval-store',
+      ask: 'PR headRefName is empty; refusing to skip shipping hold check',
+      words: 'missing branch name',
+      recorded_at: '',
+    }];
+  }
+  const effectiveBranch = explicitBranch || git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']) || '';
   if (!effectiveBranch) return [];
   const stateRoot = resolveStateRoot(env);
   const slug = resolveSlug(cwd, env);
@@ -816,7 +828,17 @@ export function readBranchRoundSummary(
     if (!actualStartTree || actualStartTree !== start.tree) return false;
     const startRev: ExactRevision = { ...rev, head: start.head, tree: start.tree, wtree: start.wtree, dirty: start.wtree !== start.tree };
     const tokenLower = start.token.toLowerCase();
-    if (!verifyLedgerZeroReadersForAbort(ledger.rounds, ledger.voice_slots, start.token, tokenLower, startRev).ok) return false;
+    const rawLedger = readRegularFileSafe(loc.file);
+    if (!rawLedger.ok && !rawLedger.missing) return false;
+    let strictRounds: unknown[] = [];
+    let strictVoices: unknown[] | undefined;
+    if (rawLedger.ok) {
+      const strictParsed = parseBranchRoundLedgerStrict(rawLedger.text);
+      if (!strictParsed.ok) return false;
+      strictRounds = strictParsed.rounds;
+      strictVoices = strictParsed.voiceSlots;
+    }
+    if (!verifyLedgerZeroReadersForAbort(strictRounds, strictVoices, start.token, tokenLower, startRev).ok) return false;
     const isDetachedHead = !opts.branch && !git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const detachedLog = isDetachedHead ? path.join(resolveStateRoot(env), 'projects', rev.slug, 'HEAD-reviews.jsonl') : undefined;
     for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedLog])) {
@@ -1268,9 +1290,12 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
   }
   const capRefusedHere = ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env));
-  const blockerCapRefusalAtHead = (summary.unresolved_blockers.length > 0
-    && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::')))
-    || ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
+  const preservedManifestStop = ledger.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
+  if (preservedManifestStop) {
+    return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
+  }
+  const blockerCapRefusalAtHead = summary.unresolved_blockers.length > 0
+    && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::'));
   const sameStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
   const voiceDone = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), undefined, env);
   const matchedVoice = !!activeVoice && matchesAdmittedOut(mfDir, activeVoice.out) && (!meta.out || matchesAdmittedOut(meta.out, activeVoice.out));
@@ -1392,10 +1417,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && (!capRefusedHere || (cleanUnchangedTree && evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok));
   const nonConvOverCap = !isConvergenceManifest && summary.rounds > summary.cap;
   if ((!nonConvOverCap && ((matched && !matchedFinalized) || sharedVoicesContinue)) || (meta.voices_only && matchedVoice && sameStep9 && !voiceDone) || targetedManifestAllowed || (summary.rounds < summary.cap && !blockerCapRefusalAtHead)) return { allowed: true, mode: 'resume', summary, lines: [] };
-  const preservedManifestStop = ledger.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
-  const why = preservedManifestStop
-    ? preservedManifestStop.reason
-    : matchedFinalized && isVoicesCall && !cleanUnchangedTree
+  const why = matchedFinalized && isVoicesCall && !cleanUnchangedTree
       ? `working tree changed after round ${matched!.pass_id ?? matched!.id} finished (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices on mutated tree at ${summary.rounds}/${summary.cap}`
       : matchedFinalized
         ? `manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} and branch ${summary.branch} is at the ${summary.cap}-round cap (${summary.rounds}/${summary.cap})`
@@ -1445,6 +1467,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     || ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
   if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done') {
     return { allowed: true, mode: 'non-round', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  }
+  const preservedHeadStop = ledger.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
+  if (preservedHeadStop) {
+    return { allowed: false, mode: 'blocked', summary, reason: preservedHeadStop.reason, lines: formatCapEscalation(summary, preservedHeadStop.reason, env) };
   }
   const ruledEditsAllowed = () => evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok;
   if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'targeted' && (!activeCapRefusalAtHead || ruledEditsAllowed())) {

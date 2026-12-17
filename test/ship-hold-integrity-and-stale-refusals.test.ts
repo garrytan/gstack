@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import {
   abortZeroReaderReviewStart,
   evaluateDispatchGate,
+  formatRejectedShipHoldsReason,
+  readActiveRejectedShipHolds,
   readBranchRoundSummary,
   recordCapRefusal,
   recordDispatchedRound,
@@ -21,6 +23,8 @@ import {
   isPermanentReceiptStop,
   isPermanentStopLock,
   isPreservedMachineLocalStopReason,
+  isShippingHoldScope,
+  sanitizeStopReason,
 } from '../lib/review-stop-policy';
 import { receiptRuns } from '../lib/ship-receipt';
 import { pinAcceptance } from '../lib/ship-queue-land-direct';
@@ -996,8 +1000,149 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
       expect(landHeld.status).not.toBe(0);
       expect(landHeld.out + landHeld.err).toContain('QUEUE_NOT_READY');
       expect(landHeld.out + landHeld.err).toContain('ship_hold');
+
+      // 6. verify --pr 1 --train <nonce> on a non-stamped train also refuses held PR #1
+      const plainPolicy = { ...TRAIN_POLICY, release_tool: null, release_outputs: [], min_gstack_version: '1.91.336.0' };
+      const fxPlain = trainFixture(plainPolicy, 'gstack-train-verify-hold-');
+      try {
+        fxPlain.env.GSTACK_APPROVALS_MIRROR = '0';
+        fxPlain.env.GSTACK_CAPY = '0';
+        const hp = fragmentPr(fxPlain, '1');
+        fxPlain.write(d => { d.rules['evals.yml'] = GREEN_GATE; });
+        const bp = runTrainQueue(fxPlain, ['train', 'build', '--prs', `1@${hp}`]);
+        expect(bp.status, bp.err).toBe(0);
+        const pNonce = nonceOf(bp.out);
+        expect(runTrainQueue(fxPlain, ['train', 'verdict', '--train', pNonce]).status).toBe(0);
+        fxPlain.repo.git('checkout', '-q', 'pr-1');
+        const addPlainHold = runScriptSync(APPROVALS, [
+          'add', '--scope', 'ship_hold', '--outcome', 'rejected',
+          '--by', 'Owner', '--ask', 'Hold plain train?', '--words', 'hold verify',
+        ], { cwd: fxPlain.repo.work, env: { ...process.env, ...fxPlain.env }, encoding: 'utf8', timeout: 30_000 });
+        expect(addPlainHold.status, addPlainHold.stderr).toBe(0);
+        fxPlain.repo.git('checkout', '-q', 'main');
+        const verHeld = runTrainQueue(fxPlain, ['verify', '--pr', '1', '--train', pNonce]);
+        expect(verHeld.status).not.toBe(0);
+        expect(verHeld.out + verHeld.err).toContain('QUEUE_NOT_READY');
+        expect(verHeld.out + verHeld.err).toContain('ship_hold');
+      } finally {
+        cleanupRestamp(fxPlain.repo);
+      }
     } finally {
       cleanupRestamp(fx.repo);
     }
+  }, 60_000);
+
+  test('Pass 3 hardening: scope redaction, tie-breaks, NON_SHIP_HOLD cells, strict stale-start ledger, same-HEAD convergence/manifest lock, cmdStop/cmdResult, and empty-branch fail-closed', () => {
+    // 1. [scope=...] redaction + anchored ship-hold non-permanence + preserved stop immunity to corrupt-json substring
+    const scopeHoldReason = formatRejectedShipHoldsReason([
+      { id: 'a-1', scope: 'ship_hold: stop_critical_defect', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
+    ], 'feat/x');
+    expect(sanitizeStopReason(scopeHoldReason)).toContain('[scope=<redacted>]');
+    expect(isPermanentStopLock({ source: 'stop', mark: 'stop', reason: scopeHoldReason, rounds: 2 })).toBe(false);
+    expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: scopeHoldReason, rounds: 2 })).toBe(false);
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: scopeHoldReason, review_loop: { passes: 2 } })).toBe(false);
+    expect(isPermanentStopLock({ source: 'stop', mark: 'stop', reason: 'stop_objective_cost_ceiling alongside persisted_state_corrupt_json', rounds: 2 })).toBe(true);
+    expect(isMachineStopReason('prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)')).toBe(true);
+
+    // 2. Same-millisecond tie fails closed; excluded_non_ship x rejected/approved ignored; ambiguous "do not merge" excluded
+    const tieHolds = activeRejectedShipHolds([
+      { id: 'tie-rej', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T10:00:00.000Z' },
+      { id: 'tie-app', scope: 'ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', ask: 'lift?', recorded_at: '2026-12-17T10:00:00Z' },
+    ], () => true);
+    expect(tieHolds.map(h => h.id)).toEqual(['tie-rej']);
+    expect(isShippingHoldScope('do not merge until migration lands')).toBe(false);
+    const exclRej = activeRejectedShipHolds([
+      { id: 'ex-1', scope: 'ruled_note ship_hold', outcome: 'rejected', by: 'Owner', words: 'no', ask: 'r?', recorded_at: '2026-12-17T10:00:00Z' },
+      { id: 'ex-2', scope: 'gate_disposition ship_hold', outcome: 'rejected', by: 'Owner', words: 'no', ask: 'g?', recorded_at: '2026-12-17T10:00:01Z' },
+      { id: 'ex-3', scope: 'test_lane_exception ship_hold', outcome: 'rejected', by: 'Owner', words: 'no', ask: 't?', recorded_at: '2026-12-17T10:00:02Z' },
+      { id: 'ex-4', scope: 'read_only_review ship_hold', outcome: 'rejected', by: 'Owner', words: 'no', ask: 'ro?', recorded_at: '2026-12-17T10:00:03Z' },
+    ], () => true);
+    expect(exclRej).toEqual([]);
+    const exclApp = activeRejectedShipHolds([
+      { id: 'h-1', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
+      { id: 'ex-a1', scope: 'ruled_note ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', ask: 'r?', recorded_at: '2026-12-17T10:01:00Z' },
+      { id: 'ex-a2', scope: 'read_only_review ship_hold', outcome: 'approved', by: 'Owner', words: 'ok', ask: 'ro?', recorded_at: '2026-12-17T10:02:00Z' },
+    ], () => true);
+    expect(exclApp.map(h => h.id)).toEqual(['h-1']);
+
+    // 3. Same-HEAD preserved cost-ceiling cannot be superseded by later same-HEAD dispatch or bypassed by matched manifest / rounds>=cap convergence
+    const f = makeFixture('feat/p3-hardening');
+    const t1 = '2026-12-17T10:00:00.000Z';
+    const t2 = '2026-12-17T10:02:00.000Z';
+    const costReason = 'PR_ROUND_CAP: convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)';
+    expect(isSupersededCapRefusal(
+      { source: 'cap-refusal', head: f.c1.head, tree: f.c1.tree, at: t1, unresolved_blockers: [], reason: costReason },
+      { head: f.c1.head, tree: f.c1.tree },
+      { rounds: 2, cap: 2, records: [{ source: 'dispatch', head: f.c1.head, tree: f.c1.tree, started_at: t2, status: 'in_progress' }] },
+    )).toBe(false);
+
+    const openOut = path.join(f.state, 'open-p1');
+    fs.mkdirSync(openOut, { recursive: true });
+    const openManifest = path.join(openOut, 'pass-manifest.json');
+    fs.writeFileSync(openManifest, JSON.stringify({
+      version: 2, pass: 'p1', base: 'main', next: 'full', out: openOut,
+      readers: [{ role: 'specialist-batched', state: 'planned' }],
+    }));
+    f.writeLedger(
+      [
+        { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: openOut, head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t1, status: 'in_progress', blocking_open: [], evidence_paths: [] },
+        { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p2', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: t1, completed_at: t1, status: 'issues_found', blocking_open: [], evidence_paths: [] },
+      ],
+      [{ at: t1, head: f.c1.head, tree: f.c1.tree, cap: 2, rounds: 2, source: 'cap-refusal', reason: costReason, unresolved_blockers: [], evidence_paths: [] }],
+    );
+    const openManifestGate = evaluateDispatchGate(f.repo, f.env, { kind: 'stage', manifestPath: openManifest, base: 'main', stage: 'specialists' });
+    expect(openManifestGate?.allowed).toBe(false);
+    expect(openManifestGate?.reason).toContain('stop_objective_cost_ceiling');
+    const convAtHeadGate = evaluateDispatchGate(f.repo, f.env, { kind: 'pass', base: 'main' });
+    expect(convAtHeadGate?.allowed).toBe(false);
+    expect(convAtHeadGate?.reason).toContain('stop_objective_cost_ceiling');
+
+    // 4. Empty branch with requireBranch:true fails closed
+    const emptyBranchHolds = readActiveRejectedShipHolds(f.repo, f.env, '', { requireBranch: true });
+    expect(emptyBranchHolds.length).toBe(1);
+    expect(emptyBranchHolds[0]!.id).toBe('MISSING_BRANCH_NAME');
+
+    // 5. Truncated 0-byte or malformed-voice_slots ledger refuses to supersede prior-HEAD zero-reader start
+    const ft = makeFixture('feat/trunc-ledger-stale');
+    const tok = ft.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+    ft.commit('src/app.ts', 'export const v = 2;\n', 'c2');
+    fs.writeFileSync(ft.ledgerPath, '');
+    expect(readBranchRoundSummary(ft.repo, ft.env)?.unconsumed_starts.map(s => s.token)).toEqual([tok]);
+    fs.writeFileSync(ft.ledgerPath, JSON.stringify({ v: 1, branch: ft.branch, slug: ft.slug, updated_at: t1, rounds: [], stops: [], voice_slots: 'corrupt' }));
+    expect(readBranchRoundSummary(ft.repo, ft.env)?.unconsumed_starts.map(s => s.token)).toEqual([tok]);
+
+    // 6. cmdStop without --reason preserves live ship_hold & corrupt-json as non-permanent (never reasonless PR_ROUND_CAP permanent lock), and never overwrites anti-hindsight diagnostic
+    const fsStop = makeFixture('feat/cmdstop-nonperm');
+    fsStop.appendCleanReview(fsStop.c1, 1, t1);
+    const rejHold = fsStop.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold', '--outcome', 'rejected',
+      '--by', 'Owner', '--ask', 'Hold ship?', '--words', 'hold for check',
+    ]);
+    expect(rejHold.code, rejHold.err).toBe(0);
+    const bodyHold = path.join(fsStop.root, 'body-hold.md');
+    fs.writeFileSync(bodyHold, '## Summary\n\nLive hold stop test.\n');
+    const stopHoldRes = fsStop.runBin(SHIP_RECEIPT, ['stop', '--body', bodyHold, '--run', 'hold-1', '--since', '2026-12-17T09:55:00.000Z']);
+    expect(stopHoldRes.code, stopHoldRes.err).toBe(0);
+    const holdRun = receiptRuns(fs.readFileSync(bodyHold, 'utf8')).at(-1)!;
+    expect(holdRun.reason).toContain('explicit rejected shipping authorization hold active');
+    expect(isPermanentReceiptStop({ mark: 'stop', reason: holdRun.reason, review_loop: holdRun.review_loop })).toBe(false);
+
+    // cmdResult refuses held PR
+    const fRes = makeFixture('feat/result-hold');
+    fRes.appendCleanReview(fRes.c1, 1, t1);
+    const resReceipt = path.join(fRes.root, 'res-receipt.md');
+    expect(fRes.writeCleanReceipt(fRes.c1, resReceipt, ['--pr', '55']).code).toBe(0);
+    const resBody = fs.readFileSync(resReceipt, 'utf8');
+    expect(fRes.runBin(APPROVALS, ['add', '--scope', 'ship_hold', '--outcome', 'rejected', '--by', 'Owner', '--ask', 'Hold?', '--words', 'hold result']).code).toBe(0);
+    const fakeBin = path.join(fRes.root, 'fake-bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const ghFile = path.join(fRes.root, 'gh-55.json');
+    fs.writeFileSync(ghFile, JSON.stringify({ body: resBody, headRefOid: fRes.c1.head, headRefName: fRes.branch }));
+    fs.writeFileSync(path.join(fakeBin, 'gh'), `#!/bin/sh\ncat '${ghFile}'\n`, { mode: 0o755 });
+    const resultRes = fRes.runBin(SHIP_RECEIPT, ['result', '--pr', '55'], {
+      env: { ...fRes.env, PATH: `${fakeBin}:${fRes.env.PATH ?? process.env.PATH ?? ''}` },
+    });
+    expect(resultRes.code).not.toBe(0);
+    expect(resultRes.out + resultRes.err).toContain('ship_hold');
   }, 60_000);
 });

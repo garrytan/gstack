@@ -212,7 +212,7 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, 'none', 'none');
   if (info.headRefOid !== head) return outRefused({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, lines, 'push, then ready again', 'none');
-  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName);
+  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
   if (shipHolds.length > 0) return outRefused({ code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(shipHolds, info.headRefName) }, lines, 'resolve the active owner shipping hold in gstack-approvals before marking ready', 'none');
   const red = extractReceipt(info.body).receipt?.base_red;
   const again = `gstack-base-red classify on the current base, /gstack-ship, then ${Q} ready --pr ${o.pr} --no-screen --base-red --fixer ${o.baseRed!.fixer}`;

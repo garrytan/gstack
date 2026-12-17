@@ -877,7 +877,7 @@ export function isSupersededCapRefusal(
   env: Env = process.env,
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
-  if (isPermanentConvergenceStop(stop)) return false;
+  if (isPermanentConvergenceStop(stop) || isPreservedMachineLocalStopReason(stop.reason)) return false;
   const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
   if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;

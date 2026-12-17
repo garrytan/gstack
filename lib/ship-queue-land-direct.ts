@@ -53,7 +53,7 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
-  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName);
+  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
   if (shipHolds.length > 0) {
     return {
       lines,
@@ -370,6 +370,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if (moved) return fail(lines, moved);
   const keys = repoIdentity(root).keys;
   rebuildFromNotes(root, ctx.remote ?? 'origin');
+  const directHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
+  if (directHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(directHolds, info.headRefName), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' });
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
   else {
     let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
@@ -476,6 +478,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
 
+    const preMergeHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
+    if (preMergeHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(preMergeHolds, info.headRefName), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' });
     const lost = held!.set('merging');
     if (lost) return fail(lines, lost);
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));

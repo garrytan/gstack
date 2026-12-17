@@ -16,7 +16,9 @@
  */
 import { randomBytes } from 'node:crypto';
 import { DISPATCH_INPUTS, awaitNonceRun, dispatchWorkflow, makeNonce } from '../../scripts/eval-bg';
+import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from '../../lib/branch-review-rounds';
 import type { QueueContext } from '../../lib/ship-queue';
+import { checkWaveConstituentHolds } from './ship-queue-wave';
 import { git } from './ship-queue-gate';
 import { bindReceipt } from '../../lib/ship-receipt';
 import { checkRun, execFor, prInfo, repoSlug } from './ship-queue-train-github';
@@ -271,6 +273,10 @@ export async function verifyTrain(ctx: QueueContext, o: { pr: string; train: str
   if (!stampOnly.same) return stopped(env, t, 'QUEUE_TRAIN_MOVED', `#${o.pr} moved past its pinned head ${t.slots[i]!.head.slice(0, 12)} and is not T${after.index} modulo stamps (${head.slice(0, 12)}: ${stampOnly.detail}; against the pin it ${pinned.detail})`, main, lines, !o.noFetch);
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, `${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
+  const verifyHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
+  if (verifyHolds.length > 0) return outRefused({ code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(verifyHolds, info.headRefName) }, lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
+  const waveHold = checkWaveConstituentHolds(env, info.headRefName);
+  if (waveHold) return outRefused(waveHold, lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
   const shipped = bindReceipt(info.body, o.pr, [t.slots[i]!.head, head]);
   if (!shipped.ok) return outRefused({ code: shipped.code, message: shipped.message }, [...lines, shipped.line], `#${o.pr}'s lane runs /gstack-ship and READYs again; then ${Q} train build --prs <pins>`, run);
   if (!headRef) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: `#${o.pr}'s current head was not read (${o.noFetch ? '--no-fetch' : 'the head fetch failed'}), and the pin it falls back to is unstamped by design, so the stamp cannot be proved` }, lines, `${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
