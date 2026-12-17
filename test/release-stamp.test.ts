@@ -526,6 +526,45 @@ describe('gstack-release-stamp open', () => {
       expect('code' in parsed, label).toBe(true);
       if ('code' in parsed) expect(parsed.message, label).toContain(needle);
     }
+
+    // Mid-line multiline HTML comments and 4-space-indented <details> blocks stay synchronized across
+    // parseFragment, foldIntoUnreleased (subsections), and extractChangelogEntries.
+    const midA = parseFragment('changelog.d/a-mid.md', [
+      '### Fixed',
+      '',
+      '- **Fixed auth timeout.** <!-- note:',
+      '### Internal notes',
+      '  details',
+      '-->',
+      '',
+    ].join('\n'));
+    const midB = parseFragment('changelog.d/b-mid.md', '### Fixed\n\n- **Fixed data corruption bug.**\n');
+    expect('body' in midA && 'body' in midB).toBe(true);
+    if ('body' in midA && 'body' in midB) {
+      const foldedMid = foldIntoUnreleased('# Changelog\n\n## [1.0.0] - 2026-01-01\n\n- Old.\n', [midA, midB]);
+      expect(foldedMid.indexOf('-->')).toBeLessThan(foldedMid.indexOf('Fixed data corruption bug.'));
+      expect(extractChangelogEntries(midA.body.split('\n'))).toEqual([
+        { text: '**Fixed auth timeout.**', heading: 'Fixed' },
+      ]);
+    }
+    const indA = parseFragment('changelog.d/a-ind.md', [
+      '### Fixed',
+      '',
+      '- **Fixed auth timeout.**',
+      '    <details>',
+      '    ### Internal notes',
+      '    Not a real change entry',
+      '    </details>',
+      '',
+    ].join('\n'));
+    expect('body' in indA && 'body' in midB).toBe(true);
+    if ('body' in indA && 'body' in midB) {
+      const foldedInd = foldIntoUnreleased('# Changelog\n\n## [1.0.0] - 2026-01-01\n\n- Old.\n', [indA, midB]);
+      expect(foldedInd.indexOf('</details>')).toBeLessThan(foldedInd.indexOf('Fixed data corruption bug.'));
+      expect(extractChangelogEntries(indA.body.split('\n'))).toEqual([
+        { text: '**Fixed auth timeout.**', heading: 'Fixed' },
+      ]);
+    }
   });
 
   test('openRelease fails closed before pushing when a fragment yields an empty or half-formed bullet', () => {

@@ -181,22 +181,26 @@ interface BlockState {
 /**
  * Scan one line left-to-right for HTML comments and `<details>` / `</details>` tags.
  * Checks comments before inline code spans, requires paired CommonMark backtick runs so unpaired
- * backticks stay literal, and scans comment tails even when `detailsDepth === 0`.
+ * backticks stay literal, and returns the start offset of any HTML comment or `<details>` block
+ * that remains open at EOL (or -1 when balanced).
  */
-function scanHtmlBlockLine(line: string, state: BlockState): void {
+function scanHtmlBlockLine(line: string, state: BlockState): number {
+  let unclosedAt = -1;
   for (let i = 0; i < line.length; ) {
     if (state.inHtmlComment) {
       const end = line.indexOf('-->', i);
-      if (end === -1) return;
+      if (end === -1) return unclosedAt;
       state.inHtmlComment = false;
+      if (state.detailsDepth === 0) unclosedAt = -1;
       i = end + 3;
       continue;
     }
     if (line.startsWith('<!--', i)) {
       const end = line.indexOf('-->', i + 2);
       if (end === -1) {
+        if (unclosedAt === -1 && state.detailsDepth === 0) unclosedAt = i;
         state.inHtmlComment = true;
-        return;
+        return unclosedAt;
       }
       i = end + 3;
       continue;
@@ -217,6 +221,7 @@ function scanHtmlBlockLine(line: string, state: BlockState): void {
     if (line[i] === '<') {
       const rest = line.slice(i);
       if (/^<details(?:[ \t>]|$)/i.test(rest)) {
+        if (unclosedAt === -1 && state.detailsDepth === 0) unclosedAt = i;
         state.detailsDepth++;
         i += 8;
         continue;
@@ -224,12 +229,14 @@ function scanHtmlBlockLine(line: string, state: BlockState): void {
       const closeMatch = /^<\/details\s*>/i.exec(rest);
       if (closeMatch) {
         state.detailsDepth = Math.max(0, state.detailsDepth - 1);
+        if (state.detailsDepth === 0) unclosedAt = -1;
         i += closeMatch[0].length;
         continue;
       }
     }
     i++;
   }
+  return state.inHtmlComment || state.detailsDepth > 0 ? unclosedAt : -1;
 }
 
 /**
@@ -250,7 +257,7 @@ function advanceBlockState(line: string, state: BlockState): boolean {
     state.fence = openFence;
     return true;
   }
-  if (state.detailsDepth > 0 || /^[ \t]{0,3}(?:<!--|<details(?:[ \t>]|$))/i.test(line)) {
+  if (state.detailsDepth > 0 || /^[ \t]*(?:<!--|<details(?:[ \t>]|$))/i.test(line)) {
     scanHtmlBlockLine(line, state);
     return true;
   }
@@ -262,11 +269,16 @@ function subsections(lines: readonly string[]): Array<{ name: string; run: strin
   const parts: Array<{ name: string; run: string[] }> = [{ name: '', run: [] }];
   const block: BlockState = { fence: null, inHtmlComment: false, detailsDepth: 0 };
   for (const line of lines) {
-    const excluded = advanceBlockState(line, block);
-    if (!excluded && /^###\s+\S/.test(line)) {
-      parts.push({ name: line.trim(), run: [] });
+    const trimmed = line.trimEnd();
+    const excluded = advanceBlockState(trimmed, block);
+    if (!excluded && /^###\s+\S/.test(trimmed)) {
+      const unclosedAt = scanHtmlBlockLine(trimmed, block);
+      const headingText = (unclosedAt === -1 ? trimmed : trimmed.slice(0, unclosedAt)).trim();
+      parts.push({ name: headingText, run: [] });
+      if (unclosedAt !== -1) parts[parts.length - 1]!.run.push(trimmed.slice(unclosedAt));
       continue;
     }
+    if (!excluded) scanHtmlBlockLine(trimmed, block);
     parts[parts.length - 1]!.run.push(line);
   }
   return parts;
@@ -333,23 +345,36 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
   let blank = false;
   const block: BlockState = { fence: null, inHtmlComment: false, detailsDepth: 0 };
   for (const raw of lines) {
-    const l = raw.trimEnd();
+    const rawLine = raw.trimEnd();
     const wasInBlock = block.fence !== null || block.inHtmlComment || block.detailsDepth > 0;
-    if (advanceBlockState(l, block)) {
+    if (advanceBlockState(rawLine, block)) {
       if (!wasInBlock) {
         open = null;
         tokens.push({ kind: 'block', heading });
       }
       continue;
     }
+    const unclosedAt = scanHtmlBlockLine(rawLine, block);
+    const l = unclosedAt === -1 ? rawLine : rawLine.slice(0, unclosedAt).trimEnd();
+    const closeInlineBlock = () => {
+      if (unclosedAt !== -1) {
+        open = null;
+        tokens.push({ kind: 'block', heading });
+      }
+    };
     const headingMatch = /^[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(l);
     if (headingMatch) {
       if (headingMatch[1]!.length >= 2 && headingMatch[2]?.trim()) heading = headingMatch[2].trim();
       open = null;
       tokens.push({ kind: 'heading', heading });
+      closeInlineBlock();
       continue;
     }
-    if (!l.trim()) { blank = true; continue; }
+    if (!l.trim()) {
+      if (unclosedAt !== -1) closeInlineBlock();
+      else blank = true;
+      continue;
+    }
     if (THEMATIC_BREAK_LINE.test(l)) {
       open = null;
       blank = false;
@@ -362,12 +387,14 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
     if (unordered) {
       open = { kind: 'bullet', text: (unordered[1] ?? '').trim(), heading };
       tokens.push(open);
+      closeInlineBlock();
       continue;
     }
     const ordered = /^\d+[.)](?:[ \t]+(.*))?$/.exec(l);
     if (ordered) {
       open = { kind: 'bullet', text: (ordered[1] ?? '').trim(), heading };
       tokens.push(open);
+      closeInlineBlock();
       continue;
     }
     if (/^\s*\|/.test(l) || /^[ \t]{0,3}>/.test(l) || BLOCK_HTML_LINE.test(l)) {
@@ -377,10 +404,12 @@ export function extractChangelogEntries(lines: readonly string[]): ChangelogChan
     }
     if (open && (/^\s/.test(l) || !wasBlank)) {
       open.text = open.text ? `${open.text} ${l.trim()}` : l.trim();
+      closeInlineBlock();
       continue;
     }
     open = { kind: 'prose', text: l.trim(), heading };
     tokens.push(open);
+    closeInlineBlock();
   }
   const out: ChangelogChangeEntry[] = [];
   for (let i = 0; i < tokens.length; i++) {

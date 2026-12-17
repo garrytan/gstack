@@ -1592,6 +1592,7 @@ if [ "$FORCE" -eq 0 ]; then
 fi
 
 REMOVED=()
+_REMOVED_PATHS=0
 
 # ─── Stop running browse daemons ─────────────────────────────
 # Browse servers write PID to {project}/.gstack/browse.json.
@@ -1744,6 +1745,7 @@ _remove_project_dir() {
     if [ -z "$_tracked" ]; then
       rm -f -- "$_dir"
       REMOVED+=("$_dir (link only)")
+      _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
     else
       echo "kept git-tracked files in $_dir/ (and any untracked file git does not ignore)" >&2
     fi
@@ -1761,10 +1763,12 @@ _remove_project_dir() {
     fi
     rm -rf "$_dir"
     REMOVED+=("$_dir/")
+    _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
     return 0
   fi
   git -C "$_GIT_ROOT" clean -fdXq -- "$1" >/dev/null 2>&1 || true
   REMOVED+=("$_dir/ (git-ignored files)")
+  _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
   echo "kept git-tracked files in $_dir/ (and any untracked file git does not ignore)" >&2
 }
 
@@ -1779,16 +1783,19 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       [ -L "$_PATH" ] || continue
       rm -f -- "$_PATH"
       REMOVED+=("$_LABEL")
+      _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       ;;
     rmfile|temp_file)
       [ -f "$_PATH" ] && [ ! -L "$_PATH" ] || continue
       rm -f -- "$_PATH"
       REMOVED+=("$_LABEL")
+      _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       ;;
     rmdir_tree)
       [ -d "$_PATH" ] && [ ! -L "$_PATH" ] || continue
       rm -rf -- "$_PATH"
       REMOVED+=("$_LABEL")
+      _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       ;;
     claude_root)
       if [ -d "$CLAUDE_SKILLS/gstack" ] && [ ! -L "$CLAUDE_SKILLS/gstack" ]; then
@@ -1797,6 +1804,7 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
         continue
       fi
       REMOVED+=("$_LABEL")
+      _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       ;;
     proj_state)
       _remove_project_dir .gstack
@@ -1806,6 +1814,7 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
         _guard_project_kept "$_GIT_ROOT/.gstack-worktrees" && continue
         rm -f -- "$_GIT_ROOT/.gstack-worktrees"
         REMOVED+=("$_GIT_ROOT/.gstack-worktrees (link only)")
+        _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       elif [ -d "$_GIT_ROOT/.gstack-worktrees" ]; then
         _guard_project_kept "$_GIT_ROOT/.gstack-worktrees" && continue
         _WTS=()
@@ -1817,6 +1826,7 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
         done < <(_project_worktrees)
         for _WT in ${_WTS[@]+"${_WTS[@]}"}; do
           rm -rf "$_WT"
+          _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
         done
         for _WT_REAL in ${_WT_REALS[@]+"${_WT_REALS[@]}"}; do
           [ -n "$_WT_REAL" ] && [ ! -e "$_WT_REAL" ] && git -C "$_GIT_ROOT" worktree remove --force "$_WT_REAL" >/dev/null 2>&1 || true
@@ -1828,9 +1838,11 @@ while [ "$_i" -lt "${#_PLAN_PATH[@]}" ]; do
       if [ -L "$STATE_DIR" ]; then
         rm -f -- "$STATE_DIR"
         REMOVED+=("$STATE_DIR")
+        _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       elif [ -d "$STATE_DIR" ]; then
         rm -rf "$STATE_DIR"
         REMOVED+=("$STATE_DIR")
+        _REMOVED_PATHS=$(( _REMOVED_PATHS + 1 ))
       else
         continue
       fi
@@ -1869,8 +1881,10 @@ fi
 # ─── Summary ────────────────────────────────────────────────
 if [ "$_GLOBAL_INSTALL_KEPT" -eq 1 ]; then
   echo "gstack-uninstall: your gstack install at $_GLOBAL_INSTALL_KEPT_PATH was kept because it is a non-git directory that cannot be verified free of personal files without .git metadata or an independent source checkout; inspect it and remove it by hand if it holds no personal files." >&2
-  if [ ${#_PLAN_PATH[@]} -gt 0 ]; then
+  if [ ${#REMOVED[@]} -gt 0 ]; then
     echo "Removed: ${REMOVED[*]}"
+  fi
+  if [ "$_REMOVED_PATHS" -gt 0 ]; then
     echo "gstack partially uninstalled (global install kept — see stderr)."
     exit 0
   else

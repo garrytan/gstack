@@ -928,5 +928,53 @@ describe.skipIf(process.platform === 'win32')(
       expect(stBrowse, 'stderr=' + errBrowse).toBe(0);
       expect(fs.existsSync(freshCursor)).toBe(false);
     }, 30_000);
+
+    test('kept non-git global install with only kept planned proj_state exits 2 without unbound REMOVED', () => {
+      // Create a fresh minimal sandbox home with only a non-git vendored installRoot containing a personal file
+      // (no settings.json, no other host skills/state) and a clean repo whose untracked .gstack/ holds its own
+      // clean pushed git repo (planned as proj_state, kept by _remove_project_dir).
+      const minHome = path.join(outerTmp, 'min-home');
+      const minInstall = path.join(minHome, '.claude', 'skills', 'gstack');
+      writeFile(path.join(minInstall, 'VERSION'), '1.0.0\n');
+      writeFile(path.join(minInstall, 'setup'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(minInstall, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      writeFile(path.join(minInstall, 'SKILL.md'), genSkillMd('gstack'));
+      writeFile(path.join(minInstall, 'MY-PERSONAL-NOTES.md'), '# keep me\n');
+
+      const minRepo = path.join(outerTmp, 'min-repo');
+      fs.mkdirSync(minRepo, { recursive: true });
+      git(['init', '-q', '-b', 'main'], minRepo);
+      git(['config', 'user.email', 'sandbox@example.com'], minRepo);
+      git(['config', 'user.name', 'Sandbox'], minRepo);
+      writeFile(path.join(minRepo, 'README.md'), 'seed\n');
+      git(['add', 'README.md'], minRepo);
+      git(['commit', '-q', '-m', 'seed'], minRepo);
+
+      const nestedRemote = path.join(outerTmp, 'nested-remote.git');
+      fs.mkdirSync(nestedRemote, { recursive: true });
+      git(['init', '-q', '--bare'], nestedRemote);
+      const nestedGstack = path.join(minRepo, '.gstack');
+      fs.mkdirSync(nestedGstack, { recursive: true });
+      git(['init', '-q', '-b', 'main'], nestedGstack);
+      git(['config', 'user.email', 'sandbox@example.com'], nestedGstack);
+      git(['config', 'user.name', 'Sandbox'], nestedGstack);
+      writeFile(path.join(nestedGstack, 'note.md'), 'nested repo\n');
+      git(['add', 'note.md'], nestedGstack);
+      git(['commit', '-q', '-m', 'nested'], nestedGstack);
+      git(['remote', 'add', 'origin', nestedRemote], nestedGstack);
+      git(['push', '-q', '-u', 'origin', 'main'], nestedGstack);
+
+      const r = runUninstall(['--force'], {
+        cwd: minRepo,
+        env: { HOME: minHome, GSTACK_DIR: minInstall },
+      });
+      expect(r.status, r.stderr).toBe(2);
+      expect(r.stdout).toContain('gstack install kept');
+      expect(r.stdout).not.toContain('Removed:');
+      expect(r.stdout).not.toContain('gstack uninstalled.');
+      expect(r.stderr).not.toContain('unbound variable');
+      expect(fs.existsSync(path.join(minInstall, 'MY-PERSONAL-NOTES.md'))).toBe(true);
+      expect(fs.existsSync(path.join(nestedGstack, 'note.md'))).toBe(true);
+    }, 30_000);
   },
 );
