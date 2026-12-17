@@ -272,7 +272,7 @@ function readNonV1Lines(file: string | undefined): string[] {
     if (!trimmed) continue;
     try {
       const r = JSON.parse(trimmed);
-      if (r && typeof r === 'object' && !Array.isArray(r) && r.schema_version !== 1) kept.push(trimmed);
+      if (r && typeof r === 'object' && !Array.isArray(r) && typeof r.schema_version === 'number' && r.schema_version !== 1) kept.push(trimmed);
     } catch { /* torn lines are skipped */ }
   }
   return kept;
@@ -282,7 +282,7 @@ function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | und
   if (loc.mirror_refused) return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: loc.mirror_refused };
   if (!loc.mirror) return undefined;
   try {
-    const extra = [...new Set([...readNonV1Lines(loc.mirror), ...readNonV1Lines(loc.file)])];
+    const extra = [...new Set(readNonV1Lines(loc.mirror))];
     const lines = [...rows.map(r => JSON.stringify(r)), ...extra];
     fs.mkdirSync(path.dirname(loc.mirror), { recursive: true, mode: 0o700 });
     const tmp = `${loc.mirror}.${process.pid}.tmp`;
@@ -296,8 +296,9 @@ export interface AppendResult { added: ApprovalRow[]; skipped: number; mirrorErr
 
 /** Append rows not already present (by id) as single-line appends, then mirror the merged record. */
 export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = process.env): AppendResult | RecordError {
-  const have = new Set(readRecord(loc).rows.map(r => r.id));
-  const labProv = isLabSession(env) ? stampToolProvenance(env) : null;
+  const inLab = isLabSession(env);
+  const have = new Set(readRecord(loc).rows.filter(r => inLab || !isLabOriginatedRecord(r)).map(r => r.id));
+  const labProv = inLab ? stampToolProvenance(env) : null;
   const fresh = rows.filter(r => !have.has(r.id)).map(r => (labProv ? { ...r, ...labProv } : r));
   try {
     fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
@@ -311,7 +312,7 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
 export function syncRecord(loc: StoreLocation): { rows: number; error?: RecordError } {
   const { rows } = readRecord(loc);
   try {
-    const extra = [...new Set([...readNonV1Lines(loc.file), ...readNonV1Lines(loc.mirror)])];
+    const extra = [...new Set(readNonV1Lines(loc.file))];
     const lines = [...rows.map(r => JSON.stringify(r)), ...extra];
     fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
     const tmp = `${loc.file}.${process.pid}.tmp`;

@@ -392,7 +392,7 @@ export function readShipReviewRows(
       continue;
     }
     if (!v.standaloneEligible) continue;
-    const baseKey = v.tree || v.commit.slice(0, 12);
+    const baseKey = `${isLabOriginatedRecord(v.row) ? 'lab' : 'stable'}:${v.tree || v.commit.slice(0, 12)}`;
     let gKey = baseKey;
     const existingGroup = voiceGroups.get(baseKey);
     if (existingGroup && v.pass !== undefined) {
@@ -451,6 +451,7 @@ export function hasVoiceRowAt(
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
   afterMs?: number,
+  env: Env = process.env,
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
@@ -459,7 +460,7 @@ export function hasVoiceRowAt(
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
     if (afterMs !== undefined && Number.isFinite(afterMs)) {
       const rowMs = Date.parse(String(r.timestamp ?? r.review_binding?.started_at ?? ''));
       if (Number.isFinite(rowMs) && rowMs < afterMs) continue;
@@ -477,6 +478,7 @@ export function readVoiceOpenBlockersAt(
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
   findingsCtx?: { stateRoot: string; cwd: string; base?: string },
+  env: Env = process.env,
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
@@ -487,7 +489,7 @@ export function readVoiceOpenBlockersAt(
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
     const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
@@ -504,6 +506,7 @@ export function hasUnlocatedVoiceBlockerAt(
   rev: { head: string; tree: string },
   resolveCommitFn: (commit: string) => { head: string; tree: string },
   findingsCtx?: { stateRoot: string; cwd: string; base?: string },
+  env: Env = process.env,
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
@@ -513,7 +516,7 @@ export function hasUnlocatedVoiceBlockerAt(
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? ''))) continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
     const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
@@ -737,6 +740,7 @@ export function readUnconsumedStarts(
     const full = path.join(startsDir, name);
     try {
       const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
+      if (!isAuthoritativeForChannel(parsed, env)) continue;
       const skill = typeof parsed.skill === 'string' ? parsed.skill : '';
       const branch = typeof parsed.branch === 'string' ? parsed.branch : '';
       const repo = typeof parsed.repo === 'string' && parsed.repo ? parsed.repo : undefined;

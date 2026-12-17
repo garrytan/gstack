@@ -485,7 +485,7 @@ function hasOpenRowAtOrAfterReview(
   };
   const t = rowTime(review);
   return rows.some((other, idx) => {
-    if (!other || other === review || other.via !== 'ship') return false;
+    if (!other || other === review || other.via !== 'ship' || !isAuthoritativeForChannel(other)) return false;
     const skill = String(other.skill ?? '');
     const isVoiceOrLateDefer = VOICE_SKILLS.has(skill) || skill === LATE_DEFER_SKILL;
     const isReviewOrFixCheck = skill === 'review' || skill === 'review-fix-check';
@@ -562,7 +562,7 @@ function cleanReviewOf(
 /** The rows that hold blocker `b` open, each with its finding. */
 const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
   const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
-  return rows.flatMap(r => findingsOf(r).filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
+  return rows.filter(r => isAuthoritativeForChannel(r)).flatMap(r => findingsOf(r).filter(f => (f.action === 'open' || f.disposition === 'open' || f.status === 'open') && rowFindingMatchesOpenId(r, f, id, fp)).map(f => ({ r, f })));
 };
 
 /**

@@ -56,7 +56,7 @@ VENDOR_OWN_RE='[Mm]emorable.*hook\s+user-prompt'
 # Canonical install root — the hook command MUST point at the stable install,
 # never at the tree this CLI happens to run from (setup's phantom-hooks rule).
 # Setup registers through the same helper, so both write one path.
-CANONICAL_GSTACK_ROOT="$(gstack_canonical_claude_root)"
+CANONICAL_GSTACK_ROOT="$(gstack_canonical_claude_root)" || exit 1
 HOOK_CMD_PATH="$CANONICAL_GSTACK_ROOT/$HOOK_REL"
 # Mutations go through the CANONICAL hook manager so the code that registers
 # is the code that will run. Every verb falls back to this tree's copy when the

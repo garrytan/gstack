@@ -307,7 +307,8 @@ function dedupePassRows(rows: Row[]): Row[] {
 }
 
 export function evaluateReviewRun(input: RunInput) {
-  const { summary, rows } = input;
+  const { summary } = input;
+  const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const passes = dedupePassRows(rows);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
@@ -581,7 +582,7 @@ function hasShipRowsSince(root: string, since: string): boolean {
     if (!line.trim() || line === 'NO_REVIEWS') continue;
     try {
       const r = JSON.parse(line);
-      if (r?.via === 'ship' && rowTime(r) >= sinceMs) return true;
+      if (r?.via === 'ship' && isAuthoritativeForChannel(r) && rowTime(r) >= sinceMs) return true;
     } catch { /* ignore malformed row */ }
   }
   return false;

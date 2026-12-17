@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
-import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -129,13 +129,16 @@ export function openShipRunsOn(cwd: string, branch: string): Array<{ text: strin
 }
 
 /** Append one disposition row under the lock, refused while any /ship run is open on its branch in any worktree (the check and the append are one step). */
-export function recordGateDisposition(cwd: string, loc: StoreLocation, row: ApprovalRow): ReturnType<typeof appendRows> {
+export function recordGateDisposition(cwd: string, loc: StoreLocation, row: ApprovalRow, env: Env = process.env): ReturnType<typeof appendRows> {
+  if (isLabSession(env) && !isLabOriginatedRecord(row)) {
+    return { code: 'APPROVAL_RECORD_INVALID', message: 'gate disposition row was built without lab provenance while GSTACK_LAB_ACTIVE is set; rebuild with lab env before recording' };
+  }
   const signed = { ...row, digest: gateDispositionDigest(row as unknown as Record<string, unknown>) } as ApprovalRow;
   if (!gateDispositions([signed], loc.branch).length) return { code: 'APPROVAL_RECORD_INVALID', message: 'the row would not count as a gate disposition (gstack-approvals dispositions would not list it: a 40-hex --head and one-line fields are required), so it would close nothing; nothing was written' };
   const held = withGateLock(cwd, () => {
     const open = openShipRunsOn(cwd, loc.branch);
     if (open.length) return { code: 'APPROVAL_RECORD_INVALID' as const, message: `/gstack-ship run ${open.map(o => o.text).join('; /gstack-ship run ')} (branch ${loc.branch}): a gate disposition is the owner's, never the lane's own runner's; record it from the owner's session once no /gstack-ship run is open on the branch (${open.map(o => o.detail).filter(Boolean).join('; ')})` };
-    return appendRows(loc, [signed]);
+    return appendRows(loc, [signed], env);
   });
   return held;
 }

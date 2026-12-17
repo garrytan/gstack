@@ -40,8 +40,14 @@ gstack_validate_claude_install_root() {
     return 1
   fi
   norm="$raw"
-  while [ "${norm%/}" != "$norm" ]; do
-    norm="${norm%/}"
+  while :; do
+    if [ "${norm%/}" != "$norm" ]; then
+      norm="${norm%/}"
+    elif [ "${norm%/.}" != "$norm" ]; then
+      norm="${norm%/.}"
+    else
+      break
+    fi
   done
   if [ -z "$norm" ]; then
     echo "gstack: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must not be filesystem root '/': $raw" >&2

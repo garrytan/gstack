@@ -259,7 +259,9 @@ function main(argv: string[]): number {
         return fail(cmd, { code: res.failure.code, message: `${res.failure.message}; on a public or unknown-visibility repository render prints no Plan line until it resolves; fix: ${res.failure.fix}` });
       }
       if (mode === 'redacted') process.stderr.write(`APPROVALS_RENDER: redacted (${bools.has('--redacted') ? '--redacted; ' : ''}repository visibility ${visibility}${bools.has('--full') ? '; --full applies only to a private repository' : ''}); gstack-approvals list shows the full record\n`);
-      process.stdout.write(renderRecord(read, loc, { heading: !bools.has('--no-heading'), mode }));
+      const authRows = read.rows.filter(r => isAuthoritativeForChannel(r, process.env));
+      const renderRead = { ...read, rows: authRows, state: authRows.length ? 'present' as const : (read.state === 'unavailable' ? 'unavailable' as const : 'empty' as const) };
+      process.stdout.write(renderRecord(renderRead, loc, { heading: !bools.has('--no-heading'), mode }));
       if (decl && res) {
         const line = mode === 'redacted' ? publicPlanLine(decl, res) : decl.line;
         const short = !res.ok ? `${res.failure.code} (gstack-approvals plan-check says why)`

@@ -15,6 +15,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { branchKey, type Env } from "./approval-record";
+import { isAuthoritativeForChannel } from "./lab-provenance";
 import { readVersionedSlugCache, sanitizeSlug } from "./bin-context";
 import {
   buildPilotPolicyConfig,
@@ -167,11 +168,12 @@ function hasPriorLockedStop(
   ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked">,
   summaryStops: readonly ShadowBranchStop[],
   prBody?: string,
-  opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean } = {},
+  opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean; env?: Env } = {},
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = ledger.stops.length > 0 ? ledger.stops : summaryStops;
   for (const s of stops) {
+    if (!isAuthoritativeForChannel(s, opts.env)) continue;
     if (isTransientOrReversibleStop(s)) continue;
     if (s.source === "stop") return true;
     if (!opts.isSupersededStop?.(s)) return true;
@@ -190,10 +192,11 @@ function verifyHeadAlignment(
   raw: DecisionPointInput,
   summary: ShadowBranchSummary,
   isAncestorFn?: (ancestor: string, descendant: string) => boolean,
+  env: Env = process.env,
 ): { ok: true; boundHead: string; boundTree?: string; isAncestorHead: boolean } | { ok: false; reason: string } {
   const rev = summary.revision;
   const checkAnc = isAncestorFn ?? ((a: string, d: string) => defaultIsAncestor(cwd, a, d));
-  const localFix = summary.records.filter((r) => !r.read_only);
+  const localFix = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
   const offset = raw.rounds.length - localFix.length;
   if (offset < 0) return { ok: false, reason: "counter_reset_detected" };
   for (let i = 0; i < localFix.length; i += 1) {
@@ -304,7 +307,7 @@ function bindShadowDecisionInput(
     const authMs = parseIsoUtcMs(raw.captain_authorization.authorized_at_utc);
     if (authMs === null || authMs > decisionMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
-  const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop });
+  const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop, env });
   const resolvedCap = resolveReviewCapMode(env);
   const envRollback = isRollbackEnvActive(env) || resolvedCap.rollbackActive;
   const rawCfg = raw.pilot_config;
@@ -424,7 +427,7 @@ function resolveReviewRowFindings(
   return { ok: false, status: malformed ? "malformed" : "unreadable" };
 }
 
-function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: string): ShadowReviewLogMeta {
+function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: string, env: Env = process.env): ShadowReviewLogMeta {
   const counts = { critical: 0, high: 0, medium: 0, low: 0, cosmetic: 0, unknown: 0 };
   if (!reviewLogPath) return { status: "missing", earliestTsMs: null, counts, malformedLines: 0 };
   let st: fs.Stats;
@@ -446,7 +449,7 @@ function parseReviewLogMeta(reviewLogPath: string, stateRoot: string, cwd: strin
       const row = JSON.parse(line) as Record<string, unknown>;
       if (!row || typeof row !== "object" || Array.isArray(row)) { malformedLines += 1; continue; }
       const isShipOrUnscoped = row.via === "ship" || row.via === undefined;
-      if (isShipOrUnscoped && row.event !== "start") {
+      if (isShipOrUnscoped && row.event !== "start" && isAuthoritativeForChannel(row, env)) {
         if (row.skill === "review") {
           shipRows.push(row);
           const ts = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
@@ -566,7 +569,7 @@ function evaluateShadowOnly(
     if (summary.unconsumed_starts.length > 0) {
       return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["unconsumed_review_starts"] } };
     }
-    const nonVerified = summary.records.find((r) => !r.read_only && (r.unlocated_blocking === true || (r.status !== "clean" && r.status !== "issues_found")));
+    const nonVerified = summary.records.find((r) => !r.read_only && isAuthoritativeForChannel(r, env) && (r.unlocated_blocking === true || (r.status !== "clean" && r.status !== "issues_found")));
     if (nonVerified) {
       const reason = nonVerified.unlocated_blocking === true ? "unlocated_blocking_finding" : nonVerified.status === "stopped" ? "non_verified_stopped_round" : "non_verified_in_progress_round";
       return { decision: null, summary: { evaluated: true, would_decision: "stop_evidence_incomplete", would_allow_continue: false, would_next_round: null, would_stop_reasons: [reason] } };
@@ -574,7 +577,7 @@ function evaluateShadowOnly(
     if (summary.rounds <= 0 || raw.rounds.length !== summary.rounds) {
       return { decision: null, summary: { evaluated: true, would_decision: "stop_lineage_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: ["counter_reset_detected"] } };
     }
-    const alignment = verifyHeadAlignment(cwd, raw, summary, opts.isAncestor);
+    const alignment = verifyHeadAlignment(cwd, raw, summary, opts.isAncestor, env);
     if (!alignment.ok) {
       return { decision: null, summary: { evaluated: true, would_decision: alignment.reason === "counter_reset_detected" ? "stop_lineage_violation" : "stop_stale_revision", would_allow_continue: false, would_next_round: null, would_stop_reasons: [alignment.reason] } };
     }
@@ -708,9 +711,9 @@ export function recordShadowConvergenceTelemetry(
     const lineageKey = shadowLineageKey(provisionalObjId, provisionalPrNum);
     const fallbackKey = provisionalPrNum != null ? shadowLineageKey(provisionalObjId, null) : undefined;
     const priorShadow = readPriorShadowSummary(shadowFile, stateRoot, lineageKey, fallbackKey);
-    const logMeta = parseReviewLogMeta(summary.review_log, stateRoot, cwd);
+    const logMeta = parseReviewLogMeta(summary.review_log, stateRoot, cwd, env);
     const stopCheck = args.isSupersededStop ?? ((s: ShadowBranchStop) => isSupersededStopForR171Lock(s, summary));
-    const authoritativePriorLocked = hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck });
+    const authoritativePriorLocked = hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck, env });
     const shadowEval = evaluateShadowOnly(cwd, raw, loaded.status, env, summary, ledger, authoritativePriorLocked, { prBody: args.prBody, nowMs, priorShadow, reviewLogEarliestMs: logMeta.earliestTsMs, isSupersededStop: stopCheck, isAncestor: args.isAncestor });
     const validatedState = raw && shadowEval.decision && !REJECTED_STATE_DECISIONS.has(shadowEval.decision.decision) ? raw : null;
     const priorLocked = authoritativePriorLocked || shadowEval.decision?.decision === "stop_retroactive_unlock_forbidden";

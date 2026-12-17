@@ -1036,6 +1036,11 @@ gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
 # existing ancestor so default-$HOME isolation checks cannot be bypassed.
 _gstack_canon_path() {
   local p="$1" tail="" base cur parent
+  case "$p" in
+    /*) ;;
+    "") p="$PWD" ;;
+    *) p="$PWD/$p" ;;
+  esac
   while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p="${p%/}"; done
   while :; do
     case "$p" in
@@ -1075,12 +1080,25 @@ if [ -n "$CLAUDE_INSTALL_ROOT_ARG" ]; then
   export GSTACK_CLAUDE_INSTALL_ROOT="$_validated_claude_root"
 fi
 if [ "$LAB_MODE" -eq 1 ]; then
+  case "/$GSTACK_STATE_ROOT/" in
+    */../*)
+      echo "gstack setup: --lab-mode requires GSTACK_STATE_ROOT without '..' segments: $GSTACK_STATE_ROOT" >&2
+      exit 1 ;;
+  esac
+  if [ -n "${CODEX_HOME:-}" ]; then
+    case "/$CODEX_HOME/" in
+      */../*)
+        echo "gstack setup: --lab-mode requires CODEX_HOME without '..' segments: $CODEX_HOME" >&2
+        exit 1 ;;
+    esac
+  fi
   _lab_default_sr="${HOME}/.gstack"
   if _gstack_same_path "$GSTACK_STATE_ROOT" "$_lab_default_sr"; then
     echo "gstack setup: --lab-mode requires an isolated GSTACK_STATE_ROOT (not $_lab_default_sr) so stable tool metadata is never overwritten." >&2
     exit 1
   fi
   export GSTACK_LAB_SETUP=1
+  HARNESS_AUTO=0
   [ -n "$PLAN_TUNE_HOOKS_MODE" ] || PLAN_TUNE_HOOKS_MODE="no"
   [ -n "$TIMELINE_STOP_HOOK_MODE" ] || TIMELINE_STOP_HOOK_MODE="no"
 fi
@@ -2270,7 +2288,7 @@ fi
 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/scripts/preflight-codex-overlap.ts")" \
   --source "$(_bun_path "$SOURCE_GSTACK_DIR")" --namespace "$(_bun_path "$CODEX_SKILLS")" \
   --selected "$_CODEX_PREFLIGHT_SELECTED" --local "$CODEX_REPO_LOCAL" \
-  --windows "$IS_WINDOWS" --relocation "$(_bun_path "$HOME/.gstack/repos/gstack")" || exit 1
+  --windows "$IS_WINDOWS" --relocation "$(_bun_path "$( [ "${LAB_MODE:-0}" -eq 1 ] && printf '%s' "$GSTACK_STATE_ROOT/repos/gstack" || printf '%s' "$HOME/.gstack/repos/gstack" )")" || exit 1
 
 # ─── Resolve skill prefix preference ─────────────────────────
 # Priority: CLI flag > saved config > interactive prompt (or flat default for non-TTY)
@@ -2554,6 +2572,9 @@ migrate_direct_codex_install() {
   local gstack_dir="$1"
   local codex_gstack="$2"
   local migrated_dir="$HOME/.gstack/repos/gstack"
+  if [ "${LAB_MODE:-0}" -eq 1 ]; then
+    migrated_dir="$GSTACK_STATE_ROOT/repos/gstack"
+  fi
 
   [ -L "$codex_gstack" ] && return 0
   [ -d "$codex_gstack" ] && [ "$(cd "$codex_gstack" && pwd -P)" = "$gstack_dir" ] || return 0
@@ -4750,7 +4771,7 @@ _claude_scope() {
 }
 _claude_prefix_setting() { [ "$SKILL_PREFIX" -eq 1 ] && echo true || echo false; }
 if [ "$INSTALL_CLAUDE" -eq 1 ]; then
-  if [ "$SKILLS_BASENAME" = "skills" ] && { [ -z "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] || _gstack_same_path "$SKILLS_PARENT" "$GSTACK_CLAUDE_INSTALL_ROOT"; }; then
+  if [ "$SKILLS_BASENAME" = "skills" ] && { [ -z "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] || _gstack_same_path "$INSTALL_SKILLS_DIR" "$GSTACK_CLAUDE_INSTALL_ROOT"; }; then
     read -r _CL_SCOPE _CL_PROJECT <<EOF
 $(_claude_scope "$INSTALL_SKILLS_DIR")
 EOF
@@ -4773,7 +4794,7 @@ EOF
       _render_claude_install "$INSTALL_GSTACK_DIR" || true
     fi
     link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
-    link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
+    link_claude_root_skill_alias "${_CLAUDE_INSTALL_RENDER:-$SOURCE_GSTACK_DIR}" "$INSTALL_SKILLS_DIR"
     _CLAUDE_SKILLS_LINKED=1
     # Self-healing: re-run gstack-relink to ensure name: fields and directory
     # names are consistent with the config. This catches cases where an interrupted
@@ -4869,8 +4890,10 @@ EOF
     else
       _setup_arm_begin claude global "$CLAUDE_SKILLS_DIR"
       mkdir -p "$CLAUDE_SKILLS_DIR"
-      _link_or_copy "$SOURCE_GSTACK_DIR" "$CLAUDE_GSTACK_LINK"
-      log "  symlinked $CLAUDE_GSTACK_LINK -> $SOURCE_GSTACK_DIR"
+      if ! _gstack_same_path "$SOURCE_GSTACK_DIR" "$CLAUDE_GSTACK_LINK"; then
+        _link_or_copy "$SOURCE_GSTACK_DIR" "$CLAUDE_GSTACK_LINK"
+        log "  symlinked $CLAUDE_GSTACK_LINK -> $SOURCE_GSTACK_DIR"
+      fi
       INSTALL_SKILLS_DIR="$CLAUDE_SKILLS_DIR"
       INSTALL_GSTACK_DIR="$CLAUDE_GSTACK_LINK"
       # Clean up stale symlinks from the opposite prefix mode
@@ -4894,7 +4917,7 @@ EOF
         "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
       fi
       link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
-      link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
+      link_claude_root_skill_alias "${_CLAUDE_INSTALL_RENDER:-$SOURCE_GSTACK_DIR}" "$INSTALL_SKILLS_DIR"
       _CLAUDE_SKILLS_LINKED=1
       GSTACK_RELINK="$SOURCE_GSTACK_DIR/bin/gstack-relink"
       if [ "$LAB_MODE" -eq 0 ] && [ -x "$GSTACK_RELINK" ]; then
@@ -5338,8 +5361,10 @@ SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 # explicitly isolated CLAUDE_CONFIG_DIR is in effect).
 if [ "$INSTALL_CLAUDE" -ne 1 ]; then
   SETTINGS_HOOK=""
-elif [ "$LAB_MODE" -eq 1 ]; then
-  if _gstack_same_path "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; then
+elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
+  _lab_claude_cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  if _gstack_same_path "$_lab_claude_cfg" "$HOME/.claude" \
+     || _gstack_same_path "$_lab_claude_cfg/settings.json" "$HOME/.claude/settings.json"; then
     SETTINGS_HOOK=""
   fi
 fi
@@ -6366,7 +6391,7 @@ fi
 # of the resolved state root (the twin beside gstack-config).
 . "$(dirname "$GSTACK_CONFIG")/gstack-state-root.sh" 2>/dev/null && gstack_state_root_select
 _GSTACK_CFG_FILE="${_gstack_sr_root:-$GSTACK_STATE_ROOT}/config.yaml"
-if [ "$LAB_MODE" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG_FILE" 2>/dev/null; then
+if [ "${LAB_MODE:-0}" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG_FILE" 2>/dev/null; then
   if [ "$QUIET" -ne 1 ] && [ -t 0 ] && [ -t 1 ]; then
     _REDACT_PROMPT_TIMEOUT=10
     log ""
@@ -6510,7 +6535,7 @@ fi
 # Inside an agent harness (OpenClaw, Hermes, a Dot) with no --host naming
 # another host, register gstack's skills with that harness too, and refresh the
 # harness registrations this checkout made before (docs/hosts.md).
-if [ "$HARNESS_AUTO" -eq 1 ] && [ "$LOCAL_INSTALL" -eq 0 ] && { [ "$HOST_FLAG_SET" -eq 0 ] || [ "$HOST" = auto ]; }; then
+if [ "${LAB_MODE:-0}" -eq 0 ] && [ "$HARNESS_AUTO" -eq 1 ] && [ "$LOCAL_INSTALL" -eq 0 ] && { [ "$HOST_FLAG_SET" -eq 0 ] || [ "$HOST" = auto ]; }; then
   _HARNESS_OUT="$(_gstack_harness auto 2>&1)" || log "gstack-harness: registration with the harness failed; everything else is installed. Retry: $SOURCE_GSTACK_DIR/bin/gstack-harness auto"
   [ -z "$_HARNESS_OUT" ] || { log ""; log "$_HARNESS_OUT"; log "  Turn this off: ./setup --no-harness-auto (or GSTACK_HARNESS_AUTO=0)"; }
 fi

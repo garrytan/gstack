@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeLazyOutsideDiff } from "./branch-review-starts";
+import { isAuthoritativeForChannel } from "./lab-provenance";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
 import {
@@ -242,7 +243,7 @@ export function scanAuthoritativeReviewLog(
   reviewLogPath: string,
   stateRoot: string,
   cwd: string,
-  opts?: { expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string> },
+  opts?: { expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string>; env?: Env },
 ): AuthoritativeLogScan {
   if (!reviewLogPath || !isSafePathUnderProjects(stateRoot, reviewLogPath)) {
     return { ok: false, reason: "review_log_path_unsafe", rounds: [], earliestTsMs: null };
@@ -275,7 +276,7 @@ export function scanAuthoritativeReviewLog(
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "review_log_malformed_json", rounds: [], earliestTsMs }; }
     if (!isPlainObj(parsed)) return { ok: false, reason: "review_log_row_not_object", rounds: [], earliestTsMs };
-    if (parsed.event === "start" || parsed.via !== "ship") continue;
+    if (parsed.event === "start" || parsed.via !== "ship" || !isAuthoritativeForChannel(parsed, opts?.env)) continue;
     const skill = typeof parsed.skill === "string" ? parsed.skill.trim() : "";
     if (skill !== "review" && !VOICE_SKILLS.has(skill)) continue;
 
@@ -741,7 +742,7 @@ export function deriveAuthoritativeConvergenceInput(
   if (rev.dirty || rev.wtree !== rev.tree) return { ok: false, reason: "working_tree_dirty" };
   if (summary.unconsumed_starts.length > 0) return { ok: false, reason: "unconsumed_review_starts" };
 
-  const fixRecords = summary.records.filter((r) => !r.read_only);
+  const fixRecords = summary.records.filter((r) => !r.read_only && isAuthoritativeForChannel(r, env));
   if (fixRecords.length !== summary.rounds || fixRecords.length < 2) {
     return { ok: false, reason: "authoritative_round_count_mismatch" };
   }
@@ -751,8 +752,8 @@ export function deriveAuthoritativeConvergenceInput(
 
   const stateRoot = resolveStateRoot(env);
   const expectedBranchId = createHash("sha256").update(summary.branch).digest("hex");
-  const readOnlyKeys = new Set(summary.records.filter((r) => r.read_only).map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
-  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys });
+  const readOnlyKeys = new Set(summary.records.filter((r) => r.read_only && isAuthoritativeForChannel(r, env)).map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
+  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, env });
   if (!scan.ok) return { ok: false, reason: scan.reason };
 
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);

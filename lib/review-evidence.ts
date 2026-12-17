@@ -8,7 +8,7 @@ import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isAuthoritativeForChannel, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { thisRunOwner } from './ship-run-record';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
@@ -164,7 +164,7 @@ export function checkSharedLibsReuse(finding: unknown, token: string, env = proc
     for (const row of rows.reverse()) {
       let prior;
       try { prior = JSON.parse(row); } catch { continue; }
-      if (!record(prior) || prior.shared_libs_coverage_version !== SHARED_LIBS_COVERAGE_VERSION ||
+      if (!record(prior) || !isAuthoritativeForChannel(prior, env) || prior.shared_libs_coverage_version !== SHARED_LIBS_COVERAGE_VERSION ||
           !Array.isArray(prior.findings)) continue;
       if (prior.findings.some(value => canReuseSharedLibsAdvisory(value, finding, prior, snapshot))) {
         result.reusable = true;
@@ -190,7 +190,7 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
   let rows: Record<string, any>[] = [];
   try {
     rows = readFileSync(env.GSTACK_REVIEW_LOG!, 'utf8').split('\n').filter(Boolean).flatMap(line => {
-      try { const row = JSON.parse(line); return record(row) ? [row] : []; } catch { return []; }
+      try { const row = JSON.parse(line); return record(row) && isAuthoritativeForChannel(row, env) ? [row] : []; } catch { return []; }
     });
   } catch {}
   const at = rows.findLastIndex(row => sameReviewSkill(row.skill, skill));
@@ -221,6 +221,7 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
     wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
+    ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
   return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
 }
@@ -499,7 +500,7 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
   }
   for (const rec of rows) {
     if (!isEdgeCaseAuditSkill(rec.skill) || rec.status === 'clean' || !listsNone(rec)) continue;
-    const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && same(r.commit_full, rec.commit_full) &&
+    const pass = rows.findLast(r => r.skill === 'review' && r.via === rec.via && r.pass === rec.pass && isLabOriginatedRecord(r) === isLabOriginatedRecord(rec) && same(r.commit_full, rec.commit_full) &&
       same(r.review_binding?.end_wtree, rec.review_binding?.end_wtree));
     if (pass && !listsNone(pass)) {
       rec.findings = structuredClone(pass.findings);

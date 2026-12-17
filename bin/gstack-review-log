@@ -237,7 +237,23 @@ if [ "$MODE" = skip-record ]; then
   SKIP_COMMIT_SHORT=$(git rev-parse --short HEAD 2>/dev/null || echo "")
   SKIP_COMMIT_FULL=$(git rev-parse HEAD 2>/dev/null || echo "")
   SKIP_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"}"
+  SKIP_PROV=""
+  _SKIP_LAB_RAW="${GSTACK_LAB_ACTIVE:-}"
+  case "$(printf '%s' "$_SKIP_LAB_RAW" | tr '[:upper:]' '[:lower:]')" in
+    ""|0|false|off|no)
+      if [ -n "${GSTACK_TOOL_SHA:-}" ] && printf '%s' "$GSTACK_TOOL_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        SKIP_PROV=",\"tool_channel\":\"stable\",\"tool_sha\":\"$(printf '%s' "$GSTACK_TOOL_SHA" | tr '[:upper:]' '[:lower:]')\""
+      fi ;;
+    *)
+      _SKIP_LAB_NAME="invalid"
+      if printf '%s' "$_SKIP_LAB_RAW" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$'; then _SKIP_LAB_NAME="$_SKIP_LAB_RAW"; fi
+      SKIP_PROV=",\"tool_channel\":\"lab\",\"lab_name\":\"$_SKIP_LAB_NAME\""
+      _SKIP_SHA="${GSTACK_LAB_HEAD:-${GSTACK_TOOL_SHA:-}}"
+      if [ -n "$_SKIP_SHA" ] && printf '%s' "$_SKIP_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        SKIP_PROV="$SKIP_PROV,\"tool_sha\":\"$(printf '%s' "$_SKIP_SHA" | tr '[:upper:]' '[:lower:]')\""
+      fi ;;
+  esac
+  SKIP_ROW="{\"skill\":\"$SKIP_SKILL\",\"status\":\"skipped\",\"reason\":\"$SKIP_REASON\",\"completed\":false,\"converged\":false,\"timestamp\":\"$SKIP_TS\",\"commit\":\"$SKIP_COMMIT_SHORT\",\"commit_full\":\"$SKIP_COMMIT_FULL\"$SKIP_PROV}"
   if ! printf '%s\n' "$SKIP_ROW" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"; then
     echo "gstack-review-log: failed to append skip record to $GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" >&2
     exit 1

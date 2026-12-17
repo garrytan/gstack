@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
+import { isAuthoritativeForChannel } from "./lab-provenance";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
@@ -250,9 +251,11 @@ export function hasAuthoritativePriorStopLock(
   stops: readonly ShadowBranchStop[],
   prBody?: string,
   isSupersededStop?: (s: ShadowBranchStop) => boolean,
+  env: Env = process.env,
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const activeStop = (s: ShadowBranchStop): boolean => {
+    if (!isAuthoritativeForChannel(s, env)) return false;
     if (isTransientOrReversibleStop(s)) return false;
     if (s.source === "stop") return true;
     return isSupersededStop ? !isSupersededStop(s) : true;
@@ -315,7 +318,7 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
-  const priorStopLocked = hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop);
+  const priorStopLocked = hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env);
   if (priorStopLocked) {
     return {
       allowed: false,
@@ -443,7 +446,7 @@ export function checkActiveConvergenceGuard(
       reason: "prior PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
-  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop)) {
+  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop, env)) {
     return {
       allowed: false,
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
