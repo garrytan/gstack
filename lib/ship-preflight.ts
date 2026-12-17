@@ -82,13 +82,17 @@ function shipRunClear(cwd: string, base: string, run: string | undefined, r: Rep
     return false;
   }
   // Keep run-record writes channel-isolated, but never merge origin/<base> under an active run from the opposite channel.
-  const otherEnv: NodeJS.ProcessEnv = isLabSession(process.env)
-    ? { ...process.env, GSTACK_LAB_ACTIVE: '' }
-    : { ...process.env, GSTACK_LAB_ACTIVE: 'lab' };
+  const otherChannel = isLabSession(process.env) ? 'stable' : 'lab';
+  const otherEnv: NodeJS.ProcessEnv = otherChannel === 'lab'
+    ? { ...process.env, GSTACK_LAB_ACTIVE: 'lab' }
+    : { ...process.env, GSTACK_LAB_ACTIVE: '' };
+  const otherEnded = endClosedRun(git(cwd, ['rev-parse', '--show-toplevel']).stdout.trim(), resolveStateRoot(otherEnv), otherEnv);
+  if (otherEnded) r.add(otherEnded);
   const otherRead = readRunRecord(cwd, undefined, otherEnv);
   const otherOpen = openRun(otherRead);
   if (otherOpen && otherOpen.state !== 'stopped') {
-    r.stop(`/ship run ${otherOpen.run} is open on this checkout in the opposite channel (${otherRead.file}; ${otherOpen.detail}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
+    const channelHint = otherOpen.detail.replace(/gstack-ship-run abandon /, `gstack-ship-run abandon --channel ${otherChannel} `);
+    r.stop(`/ship run ${otherOpen.run} is open on this checkout in the ${otherChannel} channel (${otherRead.file}; ${channelHint}): a full preflight would merge origin/${base} into the tree its review readers diff; rerun Step 5 with --tests-only, or let that /ship finish`);
     return false;
   }
   if (run && read.kind === 'record' && read.record.run === run) {

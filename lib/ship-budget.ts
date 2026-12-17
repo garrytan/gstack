@@ -405,6 +405,9 @@ export function writeLedger(ledger: Ledger, env: NodeJS.ProcessEnv = process.env
 export function mutateLedger<T>(file: string, env: NodeJS.ProcessEnv, fn: (l: Ledger) => T): T {
   return withFileLock(file, () => {
     const ledger = readLedger(file);
+    if (isLabOriginatedRecord(ledger) !== isLabSession(env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget ledger mutation on ${file} (ledger channel=${isLabOriginatedRecord(ledger) ? 'lab' : 'stable'}, session channel=${isLabSession(env) ? 'lab' : 'stable'})`);
+    }
     const out = fn(ledger);
     writeLedger(ledger, env);
     return labelScope(ledger, out);

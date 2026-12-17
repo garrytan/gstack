@@ -602,17 +602,21 @@ function finishContextFile(root: string, env = process.env): string | null {
   return rel ? path.resolve(root, rel) : null;
 }
 
-function readFinishReviewContext(root: string, env = process.env): FinishReviewContext | undefined {
+function readFinishReviewContext(root: string, env = process.env, head?: string, headTree?: string): FinishReviewContext | undefined {
   const names = isLabSession(env) ? ['gstack/review-finish.lab.json', 'gstack/review-finish.json'] : ['gstack/review-finish.json'];
+  let fallback: FinishReviewContext | undefined;
   for (const name of names) {
     const rel = git(root, ['rev-parse', '--git-path', name]);
     const file = rel ? path.resolve(root, rel) : null;
     if (!file || !fs.existsSync(file)) continue;
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (isAuthoritativeForChannel(raw, env) && typeof raw?.since === 'string' && typeof raw?.head === 'string' && typeof raw?.head_tree === 'string') return raw;
+      if (!isAuthoritativeForChannel(raw, env) || typeof raw?.since !== 'string' || typeof raw?.head !== 'string' || typeof raw?.head_tree !== 'string') continue;
+      if (head && headTree && raw.head === head && raw.head_tree === headTree) return raw;
+      fallback ??= raw;
     } catch { /* ignore unreadable context */ }
   }
+  return fallback;
 }
 
 export function saveFinishReviewContext(root: string, argv: readonly string[]): void {
@@ -656,11 +660,11 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
   const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
-  const saved = readFinishReviewContext(root);
-  const runName = run ? path.basename(path.resolve(run)) : undefined;
-  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
+  const saved = readFinishReviewContext(root, process.env, head, headTree);
+  const runName = run ? path.basename(path.resolve(run)) : undefined;
+  const savedMatchesRun = !!saved && (!runName || !saved.run || saved.run === runName);
   const savedMatchesHead = savedMatchesRun && !!head && saved.head === head && saved.head_tree === headTree && isWorkdirClean(root);
   const since = flag('--review-since') ?? active?.started_at ?? (savedMatchesRun ? saved.since : undefined);
   const reviewedTree = allowReviewedTree ? flag('--reviewed-tree') : (savedMatchesHead ? saved.reviewed_tree : undefined);

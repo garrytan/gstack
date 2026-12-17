@@ -72,7 +72,8 @@ export function resolveToolProvenance(env: ProvenanceEnv = process.env): ToolPro
       ...(toolSha ? { tool_sha: toolSha } : {}),
     };
   }
-  const rawLab = rawInput.trim();
+  // Trim ONLY ASCII space (0x20) to match bin/gstack-lab-env.sh byte-for-byte (rejecting Unicode spaces like U+00A0).
+  const rawLab = rawInput.replace(/^ +| +$/g, '');
   const activeLab = rawLab.length > 0 && !FALSY_LAB_VALUES.has(rawLab.toLowerCase());
   if (activeLab) {
     const toolSha = normalizeToolSha(env[LAB_HEAD_ENV]) ?? normalizeToolSha(env[TOOL_SHA_ENV]);

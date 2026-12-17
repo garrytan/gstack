@@ -20,7 +20,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { stampToolProvenance } from './lab-provenance';
+import { isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 import { spawn } from 'node:child_process';
 import { spawnSync } from './spawn-sync';
 import { resolveClaudeCommand } from './claude-bin';
@@ -205,6 +205,9 @@ export function cmdVerifyHandoff(argv: string[], ctx: Ctx): Outcome {
   const block = handoffBlock(text);
   if (!block?.parent_ledger) throw budgetError('BUDGET_LEDGER_INVALID', `${file}: no gstack-handoff block`);
   const parent = readLedger(block.parent_ledger);
+  if (isLabOriginatedRecord(parent) !== isLabSession(ctx.env)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel verify-handoff against parent ledger ${parent.file} (parent channel=${isLabOriginatedRecord(parent) ? 'lab' : 'stable'}, session channel=${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+  }
   const sha = sha256(text);
   const h = parent.handoffs.find(x => x.sha === sha);
   const moved: string[] = [];

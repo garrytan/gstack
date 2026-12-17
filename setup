@@ -1080,9 +1080,9 @@ _gstack_canon_path() {
     break
   done
   if [ -d "$cur" ]; then
-    cur="$(cd "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+    cur="$(cd -P "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
   elif [ -e "$cur" ] || [ -L "$cur" ]; then
-    parent="$(cd "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
     cur="${parent%/}/${cur##*/}"
   fi
   cur="${cur%/}"

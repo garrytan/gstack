@@ -80,18 +80,20 @@ case "$TEL_START" in ''|*[!0-9]*) ;; *) _TEL_DUR=$(( _TEL_END - TEL_START )) ;; 
 # with its harness pid), so a finished run stops blocking gstack-upgrade (GST-1205).
 [ -n "$SESSION_ID" ] && "$_BIN/gstack-lease" release --pid "${SESSION_ID%%-*}" --run "$SESSION_ID" >/dev/null 2>&1 || true
 _SHIP_RUN_NAME="gstack-ship-run"
-_SE_LAB_RAW="${GSTACK_LAB_ACTIVE:-}"
-case "$_SE_LAB_RAW" in
-  *$'\n'*|*$'\r'*) _SHIP_RUN_NAME="gstack-ship-run.lab" ;;
-  *)
-    _SE_LAB_TRIM="${_SE_LAB_RAW#"${_SE_LAB_RAW%%[![:space:]]*}"}"
-    _SE_LAB_TRIM="${_SE_LAB_TRIM%"${_SE_LAB_TRIM##*[![:space:]]}"}"
-    case "$(printf '%s' "$_SE_LAB_TRIM" | tr '[:upper:]' '[:lower:]')" in
-      ""|0|false|off|no) ;;
-      *) _SHIP_RUN_NAME="gstack-ship-run.lab" ;;
-    esac
-    ;;
-esac
+[ -r "$_BIN/gstack-lab-env.sh" ] && . "$_BIN/gstack-lab-env.sh" 2>/dev/null || true
+if command -v gstack_lab_active >/dev/null 2>&1; then
+  gstack_lab_active && _SHIP_RUN_NAME="gstack-ship-run.lab"
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _SHIP_RUN_NAME="gstack-ship-run.lab" ;; esac
+  if [ "$_SHIP_RUN_NAME" = "gstack-ship-run.lab" ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    _SHIP_RUN_NAME="gstack-ship-run.lab"
+  else
+    _SE_LAB_TRIM="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_SE_LAB_TRIM# }" != "$_SE_LAB_TRIM" ]; do _SE_LAB_TRIM="${_SE_LAB_TRIM# }"; done
+    while [ "${_SE_LAB_TRIM% }" != "$_SE_LAB_TRIM" ]; do _SE_LAB_TRIM="${_SE_LAB_TRIM% }"; done
+    case "$(printf '%s' "$_SE_LAB_TRIM" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _SHIP_RUN_NAME="gstack-ship-run.lab" ;; esac
+  fi
+fi
 _SHIP_RUN=$(git rev-parse --git-path "$_SHIP_RUN_NAME" 2>/dev/null || true)
 [ -n "$SESSION_ID" ] && [ -n "$_SHIP_RUN" ] && [ -f "$_SHIP_RUN" ] && "$_BIN/gstack-ship-run" skill-end --run "$SESSION_ID" >/dev/null 2>&1 || true
 

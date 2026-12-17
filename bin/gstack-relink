@@ -410,7 +410,7 @@ _serve_rendered_assets() {
 _link_root_skill_alias() {
   local target="$SKILLS_DIR/_gstack-command"
   local root_src="$INSTALL_DIR/SKILL.md"
-  if [ -n "${RENDER_DIR:-}" ] && [ -f "$RENDER_DIR/SKILL.md" ]; then
+  if [ "${GSTACK_USER_RENDER_PER_INSTALL:-0}" = "1" ] && [ -n "${RENDER_DIR:-}" ] && [ -f "$RENDER_DIR/SKILL.md" ]; then
     root_src="$RENDER_DIR/SKILL.md"
   fi
 

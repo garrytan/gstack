@@ -37,7 +37,7 @@ import {
   stampToolProvenance,
   validateApprovalSchemaVersion,
 } from '../lib/lab-provenance';
-import { bindReview, reviewFreshness } from '../lib/review-evidence';
+import { bindReview, isCrossChannelReviewToken, reviewFreshness } from '../lib/review-evidence';
 import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../lib/run-manifest';
 import { appendRows, buildRow, locate, readRecord, syncRecord } from '../lib/approval-record';
 import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
@@ -65,7 +65,7 @@ import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGate
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
 import { finishPlanLine, readStore, recordFinishPlan } from '../lib/plan-record';
-import { mirrorRun, reviewPaths, unreservedDispatches } from '../lib/ship-budget';
+import { mirrorRun, mutateLedger, reviewPaths, unreservedDispatches } from '../lib/ship-budget';
 import { changeRunRecord, readRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { bindPreflightLedger, endClosedRun, liveRun } from '../lib/ship-run-live';
 import { stopReviewLoop } from '../lib/pr-review-history';
@@ -1411,12 +1411,12 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       JSON.stringify({ skill: 'review', repo: '/tmp/repo', branch: 'feat/test', wtree: baseEnv.GSTACK_STAMP_WTREE, started_at: '2026-12-17T01:00:00Z' }),
       'utf8',
     );
-    const labRec = bindReview(
+    expect(isCrossChannelReviewToken(token, { ...baseEnv, GSTACK_LAB_ACTIVE: 'exp-1' })).toBe(true);
+    expect(() => bindReview(
       { skill: 'review', via: 'ship', pass: 1, review_scope: 'all', status: 'clean', completed: true, converged: true, findings: [] },
       token,
       { ...baseEnv, GSTACK_LAB_ACTIVE: 'exp-1' },
-    );
-    expect(labRec.review_binding.state).toBe('uncaptured');
+    )).toThrow(/refusing cross-channel review start token/);
     expect(fs.existsSync(tokenFile)).toBe(true);
 
     const labToken = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -1426,12 +1426,12 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       JSON.stringify({ skill: 'review', repo: '/tmp/repo', branch: 'feat/test', wtree: baseEnv.GSTACK_STAMP_WTREE, started_at: '2026-12-17T01:00:00Z', tool_channel: 'lab', lab_name: 'exp-1' }),
       'utf8',
     );
-    const stableRec = bindReview(
+    expect(isCrossChannelReviewToken(labToken, baseEnv)).toBe(true);
+    expect(() => bindReview(
       { skill: 'review', via: 'ship', pass: 1, review_scope: 'all', status: 'clean', completed: true, converged: true, findings: [] },
       labToken,
       baseEnv,
-    );
-    expect(stableRec.review_binding.state).toBe('uncaptured');
+    )).toThrow(/refusing cross-channel review start token/);
     expect(fs.existsSync(labTokenFile)).toBe(true);
   });
 
@@ -2257,7 +2257,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       ],
       { cwd: repo, env: labEnv, encoding: 'utf8', timeout: 30_000 },
     );
-    expect(labFinishStableTok.status).toBe(0);
+    expect(labFinishStableTok.status).toBe(1);
     expect(labFinishStableTok.stderr).toContain('refusing cross-channel review start token');
     // Stable budget ledger reservation must remain untouched (open, not settled by lab!).
     expect(fs.readFileSync(budgetLedgerFile, 'utf8')).toBe(initialBudget);
@@ -2440,5 +2440,124 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     ], '2026-12-17T00:00:00Z');
     expect(loop.passes).toBe(2);
     expect(loop.blocking_found).toBe(1);
+  });
+
+  test('Pass 8 regressions: TS/bash control-char & NBSP parity, cross-channel budget refusal, ephemeral read_also approvals, gstack-config gbrain-refresh guard, gstack-ship-run --channel lab, invalid session-update fail-closed', () => {
+    // 1. Exact byte-for-byte parity between resolveToolProvenance and bin/gstack-lab-env.sh
+    const labEnvSh = path.resolve(__dirname, '..', 'bin', 'gstack-lab-env.sh');
+    const parityCases: Array<[string, 'lab' | 'stable']> = [
+      ['', 'stable'],
+      ['0', 'stable'],
+      ['  false  ', 'stable'],
+      ['exp-1', 'lab'],
+      ['  exp-1  ', 'lab'],
+      ['\t', 'lab'],
+      ['0\t', 'lab'],
+      ['\tfalse', 'lab'],
+      ['false\v', 'lab'],
+      ['off\f', 'lab'],
+      ['0\n', 'lab'],
+      ['\u00a00', 'lab'],
+    ];
+    for (const [val, expected] of parityCases) {
+      expect(resolveToolProvenance({ GSTACK_LAB_ACTIVE: val }).channel).toBe(expected);
+      const bashRes = spawnSync(
+        'bash',
+        ['-c', `. ${JSON.stringify(labEnvSh)}; if gstack_lab_active; then echo lab; else echo stable; fi`],
+        { env: { ...process.env, GSTACK_LAB_ACTIVE: val }, encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(bashRes.status, bashRes.stderr).toBe(0);
+      expect(bashRes.stdout.trim()).toBe(expected);
+    }
+
+    // 2. mutateLedger refuses cross-channel mutation fail-closed
+    const sr = makeTmp('gstack-p8-sr-');
+    const stableLedgerPath = path.join(sr, 'stable-budget.json');
+    const stableLedgerObj = {
+      schema_version: 1, kind: 'gstack-ship-budget', run: 'r-stable-p8', dir: sr, file: stableLedgerPath,
+      created_at: new Date().toISOString(), cap: 100000, tail: 1000, stop_overhead: 1000,
+      delegate: 'auto', role: 'parent',
+      meter: { contract: { meter: 'estimate', unit: 'tokens' }, epoch: 1, baseline: 0, last: 0 },
+      epochs: [], carried_used: 0, estimate_used: 0, unknown: 0, next_id: 1, reservations: [], handoffs: [], cap_raises: [],
+    };
+    fs.writeFileSync(stableLedgerPath, JSON.stringify(stableLedgerObj), 'utf8');
+    const labEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: 'exp-p8', GSTACK_LAB_HEAD: LAB_SHA };
+    expect(() => mutateLedger(stableLedgerPath, labEnv, l => { l.cap = 1; })).toThrow(/refusing cross-channel budget ledger mutation/);
+    expect(JSON.parse(fs.readFileSync(stableLedgerPath, 'utf8')).cap).toBe(100000);
+
+    // 3. Ephemeral Capy lab session with mounted Drive mirror demoted to read_also stays state='empty' (never 'unavailable')
+    const repo = makeTmp('gstack-p8-repo-');
+    git(repo, ['init', '-b', 'feat/p8-ephem']);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p8ephem.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'x.ts'), 'export const x = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const driveHome = makeTmp('gstack-p8-drive-');
+    fs.mkdirSync(path.join(driveHome, '.capy', 'drive', 'captain-test', 'approvals'), { recursive: true });
+    const ephemLoc = locate({
+      cwd: repo,
+      env: { ...process.env, HOME: driveHome, GSTACK_CAPY: '1', GSTACK_EPHEMERAL: '1', GSTACK_STATE_ROOT: sr, GSTACK_LAB_ACTIVE: 'exp-p8', GSTACK_APPROVALS_MIRROR: '1' },
+    });
+    expect('code' in ephemLoc).toBe(false);
+    if (!('code' in ephemLoc)) {
+      expect(ephemLoc.mirror).toBeUndefined();
+      const rd = readRecord(ephemLoc);
+      expect(rd.state).toBe('empty');
+    }
+
+    // 4. gstack-ship-run status surfaces opposite-channel lab run, and abandon --channel lab clears it without PR mutation
+    const openedLab = changeRunRecord(repo, 'preflight', 'lab-run-p8', { head, beat_at: '2020-01-01T00:00:00Z' }, { env: labEnv });
+    expect(openedLab.ok).toBe(true);
+    // Backdate beat_at > 60m so abandon is eligible
+    const labRecFile = runRecordPath(repo, labEnv);
+    const labRecData = JSON.parse(fs.readFileSync(labRecFile, 'utf8'));
+    labRecData.beat_at = '2020-01-01T00:00:00Z';
+    fs.writeFileSync(labRecFile, JSON.stringify(labRecData) + '\n', 'utf8');
+    const stableEnv = { ...process.env, GSTACK_STATE_ROOT: sr, HOME: sr, GSTACK_LAB_ACTIVE: '' };
+    const statusOut = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'status'], {
+      cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(statusOut.status, statusOut.stderr).toBe(0);
+    expect(statusOut.stdout).toContain('OTHER_CHANNEL_RUN: channel=lab run=lab-run-p8');
+    expect(statusOut.stdout).toContain('--channel lab');
+    const abandonOut = spawnSync(
+      'bun',
+      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-run'), 'abandon', '--channel', 'lab', '--run', 'lab-run-p8', '--by', 'tester', '--reason', 'stale lab run'],
+      { cwd: repo, env: stableEnv, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(abandonOut.status, abandonOut.stderr).toBe(0);
+    expect(abandonOut.stdout).toContain('RUN_ABANDONED: run=lab-run-p8');
+    expect(abandonOut.stdout).toContain('lab channel run never mutates shared PR body');
+
+    // 5. bin/gstack-config gbrain-refresh refuses in lab mode BEFORE mutating $HOME/.gstack/gbrain-detection.json or render/claude
+    const cfgHome = makeTmp('gstack-p8-cfg-');
+    fs.mkdirSync(path.join(cfgHome, '.gstack', 'render', 'claude'), { recursive: true });
+    fs.writeFileSync(path.join(cfgHome, '.gstack', 'gbrain-detection.json'), '{"sentinel":"untouched"}\n', 'utf8');
+    fs.writeFileSync(path.join(cfgHome, '.gstack', 'render', 'claude', 'SKILL.md'), 'STABLE_RENDER_SENTINEL\n', 'utf8');
+    for (const rootOverride of ['', path.join(cfgHome, '.claude//skills'), path.join(cfgHome, 'isolated-claude', 'skills')]) {
+      const cfgRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-config'), 'gbrain-refresh'], {
+        cwd: cfgHome,
+        env: { ...process.env, HOME: cfgHome, GSTACK_STATE_ROOT: '', GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_LAB_ACTIVE: 'exp-p8', GSTACK_CLAUDE_INSTALL_ROOT: rootOverride },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(cfgRes.status, cfgRes.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(cfgHome, '.gstack', 'gbrain-detection.json'), 'utf8')).toBe('{"sentinel":"untouched"}\n');
+      expect(fs.readFileSync(path.join(cfgHome, '.gstack', 'render', 'claude', 'SKILL.md'), 'utf8')).toBe('STABLE_RENDER_SENTINEL\n');
+    }
+
+    // 6. bin/gstack-session-update exits 0 silently on invalid GSTACK_CLAUDE_INSTALL_ROOT without touching $HOME
+    const suBad = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-session-update')], {
+      cwd: repo,
+      env: { ...stableEnv, GSTACK_DIR: '', GSTACK_CLAUDE_INSTALL_ROOT: 'relative/../bad' },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(suBad.status).toBe(0);
+    expect(suBad.stdout).toBe('');
+    expect(suBad.stderr).toBe('');
   });
 });

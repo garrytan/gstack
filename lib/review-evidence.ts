@@ -318,10 +318,11 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
 
 /** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */
 export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!token || !env.GSTACK_REVIEW_STARTS_DIR) return false;
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return false;
+  const startsDir = env.GSTACK_REVIEW_STARTS_DIR || (env.GSTACK_REVIEW_DIR ? join(env.GSTACK_REVIEW_DIR, '.review-starts') : '');
+  if (!token || !startsDir) return false;
+  if (!/^[0-9a-f-]{36}$/.test(token)) return false;
   try {
-    const parsed = JSON.parse(readFileSync(join(env.GSTACK_REVIEW_STARTS_DIR, `${token}.json`), 'utf8'));
+    const parsed = JSON.parse(readFileSync(join(startsDir, `${token}.json`), 'utf8'));
     return isLabOriginatedRecord(parsed) !== isLabSession(env);
   } catch {
     return false;
@@ -385,14 +386,15 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
         throw parseErr;
       }
       if (isLabOriginatedRecord(parsed) !== isLabSession(env)) {
-        // Cross-channel start token: never bind a lab start into stable or unlink a stable start during lab.
-        console.error(`gstack-review-log: refusing cross-channel review start token ${token}`);
+        // Cross-channel start token: never bind, unlink, or append a polluted row across channels.
+        throw Object.assign(new Error(`gstack-review-log: refusing cross-channel review start token ${token}`), { code: 'CROSS_CHANNEL_TOKEN' });
       } else {
         unlinkSync(file);
         if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
             parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
       }
     } catch (error: any) {
+      if (error instanceof ReviewLogError || error?.code === 'CROSS_CHANNEL_TOKEN') throw error;
       if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
     }
   }

@@ -111,7 +111,7 @@ export function appliedGateDispositions(cwd: string, o: { branch?: string; pin: 
  * counts too. Each worktree's run record decides (lib/ship-run-record.ts): an open, stopped, legacy or unreadable record counts,
  * a finished or abandoned one does not, and no timer ends a run. `detail` is the record's state, beat_age and abandon command.
  */
-export function openShipRunsOn(cwd: string, branch: string): Array<{ text: string; detail: string }> {
+export function openShipRunsOn(cwd: string, branch: string, env: Env = process.env): Array<{ text: string; detail: string }> {
   const list = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd, encoding: 'utf8', timeout: 10_000 });
   if (list.status !== 0) return [{ text: `unknown (git worktree list failed: ${(list.stderr ?? '').trim().slice(0, 120)})`, detail: '' }];
   const here = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 10_000 }).stdout?.trim() ?? '';
@@ -121,7 +121,7 @@ export function openShipRunsOn(cwd: string, branch: string): Array<{ text: strin
     const dir = /^worktree (.+)$/m.exec(block)?.[1];
     const on = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
     if (!dir || /^bare$/m.test(block) || (on !== undefined && on !== branch)) continue;
-    const run = openRun(readRunRecord(dir));
+    const run = openRun(readRunRecord(dir, undefined, env));
     if (!run) continue;
     open.push({ text: real(dir) === real(here) ? `${run.run} is open on this checkout` : `${run.run} is open in the worktree ${dir}`, detail: `${run.run}: ${run.detail}` });
   }
@@ -136,7 +136,7 @@ export function recordGateDisposition(cwd: string, loc: StoreLocation, row: Appr
   const signed = { ...row, digest: gateDispositionDigest(row as unknown as Record<string, unknown>) } as ApprovalRow;
   if (!gateDispositions([signed], loc.branch).length) return { code: 'APPROVAL_RECORD_INVALID', message: 'the row would not count as a gate disposition (gstack-approvals dispositions would not list it: a 40-hex --head and one-line fields are required), so it would close nothing; nothing was written' };
   const held = withGateLock(cwd, () => {
-    const open = openShipRunsOn(cwd, loc.branch);
+    const open = openShipRunsOn(cwd, loc.branch, env);
     if (open.length) return { code: 'APPROVAL_RECORD_INVALID' as const, message: `/gstack-ship run ${open.map(o => o.text).join('; /gstack-ship run ')} (branch ${loc.branch}): a gate disposition is the owner's, never the lane's own runner's; record it from the owner's session once no /gstack-ship run is open on the branch (${open.map(o => o.detail).filter(Boolean).join('; ')})` };
     return appendRows(loc, [signed], env);
   });

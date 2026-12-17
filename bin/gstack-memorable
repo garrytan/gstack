@@ -135,9 +135,9 @@ _mem_canon_path() {
     break
   done
   if [ -d "$cur" ]; then
-    cur="$(cd "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+    cur="$(cd -P "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
   elif [ -e "$cur" ] || [ -L "$cur" ]; then
-    parent="$(cd "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
+    parent="$(cd -P "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
     cur="${parent%/}/${cur##*/}"
   fi
   cur="${cur%/}"
@@ -175,15 +175,20 @@ _mem_is_broad_dir() {
 }
 
 _mem_lab_active() {
+  if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
+    . "$SCRIPT_DIR/gstack-lab-env.sh"
+    gstack_lab_active
+    return $?
+  fi
   local raw="${GSTACK_LAB_ACTIVE:-}" trimmed lower
+  [ -n "$raw" ] || return 1
   case "$raw" in *$'\n'*|*$'\r'*) return 0 ;; esac
-  trimmed="${raw#"${raw%%[![:space:]]*}"}"
-  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-  lower="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
-  case "$lower" in
-    ""|0|false|off|no) return 1 ;;
-    *) return 0 ;;
-  esac
+  printf '%s' "$raw" | LC_ALL=C grep -q '[[:cntrl:]]' && return 0
+  trimmed="$raw"
+  while [ "${trimmed# }" != "$trimmed" ]; do trimmed="${trimmed# }"; done
+  while [ "${trimmed% }" != "$trimmed" ]; do trimmed="${trimmed% }"; done
+  lower="$(printf '%s' "$trimmed" | LC_ALL=C tr 'A-Z' 'a-z')"
+  case "$lower" in ""|0|false|off|no) return 1 ;; *) return 0 ;; esac
 }
 
 _guard_isolated_install_settings() {

@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { resultLine } from './result-codes';
 import { readRunRecord, thisRunOwner } from './ship-run-record';
-import { stampToolProvenance } from './lab-provenance';
+import { isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 import { endClosedRun } from './ship-run-live';
 import { resolveStateRoot } from './state-root';
 import { withFileLock } from './spend-ledger';
@@ -298,6 +298,9 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
   };
   let child: string | undefined;
   const begin = (prior: Ledger | undefined): Outcome => {
+    if (prior && isLabOriginatedRecord(prior) !== isLabSession(ctx.env)) {
+      throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel budget start against --record ${record} (existing run ${prior.run} belongs to channel ${isLabOriginatedRecord(prior) ? 'lab' : 'stable'}; use a separate --record for ${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
+    }
     const open = prior && !prior.closed_at ? prior : undefined;
     const newer = open && !open.stopped && !liveRecord(open, ctx.cwd, ctx.env) ? newerRun(open, ctx.cwd, ctx.env) : undefined;
     if (open && !newer) {

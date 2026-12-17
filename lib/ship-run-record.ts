@@ -242,13 +242,13 @@ export function beatFromReview(cwd: string, env: NodeJS.ProcessEnv = process.env
  * Finish's end of the run (amendment F): remove the record only when the PR body names its run (a stub, stop, grant or receipt entry),
  * or when there is no PR body to read (`named` null), so a late finish never removes another run's record. An unreadable record stays.
  */
-export function finishRun(cwd: string, named: readonly string[] | null): { removed: boolean; line?: string } {
-  const read = readRunRecord(cwd);
+export function finishRun(cwd: string, named: readonly string[] | null, env: NodeJS.ProcessEnv = process.env): { removed: boolean; line?: string } {
+  const read = readRunRecord(cwd, undefined, env);
   const owner = recordRun(read);
   if (read.kind === 'unreadable') return { removed: false, line: `RUN_RECORD: kept (${read.file} ${read.why}; gstack-ship-run status prints the abandon command)` };
   if (!owner || (read.kind === 'record' && !openRun(read))) return { removed: false };
   if (named && !named.includes(owner)) return { removed: false, line: `RUN_RECORD: kept (the PR body names no entry of run ${owner}, so this finish is not its run's; gstack-ship-run status)` };
-  const done = changeRunRecord(cwd, 'finish', owner);
+  const done = changeRunRecord(cwd, 'finish', owner, {}, { env });
   return done.ok ? { removed: true } : { removed: false, line: `RUN_RECORD: kept (${done.why})` };
 }
 

@@ -204,16 +204,20 @@ export interface ReadResult { rows: ApprovalRow[]; state: 'present' | 'empty' | 
 export function readRecord(loc: StoreLocation): ReadResult {
   const local = readRows(loc.file);
   const mirrored = readRows(loc.mirror);
+  const readAlsoRows = (loc.read_also ?? []).flatMap(readRows);
   const byId = new Map<string, ApprovalRow>();
-  for (const r of [...(loc.read_also ?? []).flatMap(readRows), ...mirrored, ...local]) {
+  for (const r of [...readAlsoRows, ...mirrored, ...local]) {
     const prev = byId.get(r.id);
     if (prev && !isLabOriginatedRecord(prev) && isLabOriginatedRecord(r)) continue;
     byId.set(r.id, r);
   }
   const rows = [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
-  const known = fs.existsSync(loc.file) || (loc.mirror !== undefined && fs.existsSync(loc.mirror));
-  const state = rows.length ? 'present' : known || !loc.ephemeral || loc.mirror ? 'empty' : 'unavailable';
-  return { rows, state, restored: !fs.existsSync(loc.file) && mirrored.length > 0 };
+  const hasReadAlsoBacking = (loc.read_also?.length ?? 0) > 0;
+  const known = fs.existsSync(loc.file)
+    || (loc.mirror !== undefined && fs.existsSync(loc.mirror))
+    || (loc.read_also ?? []).some(p => fs.existsSync(p));
+  const state = rows.length ? 'present' : known || !loc.ephemeral || loc.mirror || hasReadAlsoBacking ? 'empty' : 'unavailable';
+  return { rows, state, restored: !fs.existsSync(loc.file) && (mirrored.length > 0 || readAlsoRows.length > 0) };
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

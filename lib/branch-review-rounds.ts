@@ -1538,13 +1538,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}) };
 }
 
-export function activeRunId(cwd: string): string | undefined {
-  const read = readRunRecord(cwd);
+export function activeRunId(cwd: string, env: Env = process.env): string | undefined {
+  const read = readRunRecord(cwd, undefined, env);
   return read.kind === 'record' ? read.record.run : read.kind === 'legacy' ? read.run : undefined;
 }
 
-function activeOpenRunId(cwd: string): string | undefined {
-  const read = readRunRecord(cwd);
+function activeOpenRunId(cwd: string, env: Env = process.env): string | undefined {
+  const read = readRunRecord(cwd, undefined, env);
   return read.kind === 'record' && read.record.state === 'open' ? read.record.run : undefined;
 }
 
@@ -1692,7 +1692,7 @@ export function reconcileExternalPrHistoryFromBody(
       if (!fs.existsSync(s.file)) return { ok: true as const, updated: false };
       const l = readBranchRoundLedger(s.file, s.branch, s.slug);
       const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
-      const activeRun = opts.activeRun ?? activeOpenRunId(cwd);
+      const activeRun = opts.activeRun ?? activeOpenRunId(cwd, env);
       const localFullForOpenRun = activeRun
         ? fixRecords.filter(r => r.round_kind === 'full' && (!r.run || sameRun(r.run, activeRun))).length
         : 0;
@@ -1789,7 +1789,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const ledger = readBranchRoundLedger(s.file, s.branch, s.slug);
   const hasStaleExtCandidate = (ledger.external_prior_rounds ?? 0) > 0 && fixRecords.length < s.cap;
-  const openRun = activeOpenRunId(cwd);
+  const openRun = activeOpenRunId(cwd, env);
   const rawPassed = opts.last === 'full' ? Math.max(0, Math.floor(opts.pass ?? 0)) : 0;
   const localFullForOpenRun = openRun
     ? fixRecords.filter(r => r.round_kind === 'full' && (!r.run || sameRun(r.run, openRun))).length
@@ -1869,7 +1869,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
     const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
     const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
     const reversibleOptOut = opts.reversibleOptOut !== undefined ? opts.reversibleOptOut === true : isExplicitReversibleOptOut(env, opts.reason);
-    if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd), opts.reason, reversibleOptOut, env) || extDirty) {
+    if (appendCapRefusalStop(ledger, summary, opts.run ?? activeRunId(cwd, env), opts.reason, reversibleOptOut, env) || extDirty) {
       writeBranchRoundLedger(summary.file, ledger, env);
     }
     return summary;
@@ -1894,7 +1894,7 @@ export function recordDispatchedRound(
     const summary = gate.summary;
     const rev = summary.revision;
     const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
-    const run = opts.run ?? activeRunId(cwd);
+    const run = opts.run ?? activeRunId(cwd, env);
 
     if (!gate.allowed) {
       const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
