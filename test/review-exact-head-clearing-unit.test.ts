@@ -10,7 +10,6 @@ import {
   isGateFinding,
   isOpenFindingEntry,
   hasRealCodeChangeSincePriorPass,
-  isPathExcludedByManifest,
   isRealInside,
   isVerifiedCleanPassRow,
   mergedFileHasReopenedOrGate,
@@ -458,21 +457,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(isOpenFindingEntry({ path: 'src/a.ts', line: 10, severity: 'LOW', blocking: false })).toBe(false);
   });
 
-  test('isPathExcludedByManifest matches glob pathspecs and fetch_policy.forbid_paths while honoring keep, mergedFileHasReopenedOrGate inspects raw JSON, and resolveEffectiveRunDir rejects disjoint dirs', () => {
-    const manifest = {
-      fetch_policy: { forbid_paths: ['private/**'] },
-      review_exclude: {
-        state: 'active',
-        applied: [':(exclude,top,glob)results/**', 'data/*.json'],
-        keep: [':(top,literal)results/kept.ts'],
-      },
-    };
-    expect(isPathExcludedByManifest('results/out.json', manifest)).toBe(true);
-    expect(isPathExcludedByManifest('data/sample.json', manifest)).toBe(true);
-    expect(isPathExcludedByManifest('private/secret.ts', manifest)).toBe(true);
-    expect(isPathExcludedByManifest('results/kept.ts', manifest)).toBe(false);
-    expect(isPathExcludedByManifest('lib/worker.ts', manifest)).toBe(false);
-
+  test('mergedFileHasReopenedOrGate catches raw JSON, continuation-suffixed JSON, and prose gate/reopened markers; resolveEffectiveRunDir rejects disjoint dirs', () => {
     const dir = mkTmp('exact-head-merged-');
     const mergedFile = path.join(dir, 'merged.jsonl');
     fs.writeFileSync(mergedFile, JSON.stringify({
@@ -483,6 +468,26 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     }) + '\n');
     expect(mergedFileHasReopenedOrGate(mergedFile)).toBe(true);
     expect(mergedFileHasReopenedOrGate(mergedFile, new Set(['targeted#1']))).toBe(false);
+
+    // Continuation-suffixed JSON ("{...} | Blocks: yes") with gate/gate_id must still parse and fail closed
+    const contFile = path.join(dir, 'merged-cont.jsonl');
+    fs.writeFileSync(contFile, JSON.stringify({
+      id: 'targeted#2',
+      reader: 'targeted',
+      label: 'CRITICAL',
+      raw: JSON.stringify({ severity: 'CRITICAL', gate: 'threshold-lowered', gate_id: 'G-1' }) + ' | Blocks: yes',
+    }) + '\n');
+    expect(mergedFileHasReopenedOrGate(contFile)).toBe(true);
+
+    // Prose status: new_regression and gate_id: G-2 must fail closed
+    const proseFile = path.join(dir, 'merged-prose.jsonl');
+    fs.writeFileSync(proseFile, JSON.stringify({
+      id: 'red-team#1',
+      reader: 'red-team',
+      label: 'CRITICAL',
+      raw: 'Regression on line 10 | status: new_regression',
+    }) + '\n');
+    expect(mergedFileHasReopenedOrGate(proseFile)).toBe(true);
 
     // Nonexistent explicit --run returns undefined (never falls through to files)
     const runA = path.join(dir, 'runA', 'p1', 'review-ledger.jsonl');
@@ -499,49 +504,102 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(resolveEffectiveRunDir(undefined, [runA, runA2])).toBe(fs.realpathSync(path.join(dir, 'runA')));
   });
 
-  test('hasRealCodeChangeSincePriorPass blocks base-merge plus revert-bounce or mode-only chmod while accepting real post-merge fix', () => {
-    const c1 = '1'.repeat(40), m1 = '2'.repeat(40), c2 = '3'.repeat(40), c3 = '4'.repeat(40);
-    const t1 = 'a'.repeat(40), tm = 'b'.repeat(40), t2 = 'c'.repeat(40), t3 = 'd'.repeat(40);
-    const blob0 = '0'.repeat(40), blob1 = '1'.repeat(40), blob2 = '2'.repeat(40);
-    const priorRow = { commit_full: c1, review_binding: { start_wtree: t1 } };
-
-    // Merge M1 changes other.ts blob0->blob1; C2 changes blob1->blob2; C3 reverts blob2->blob1 (zero net non-merge change!)
-    const bounceHistory = {
-      ancestors: new Set([c1, m1, c2, c3]),
-      mergeBaseTree: '9'.repeat(40),
-      commitsOldestFirst: [
-        { sha: c1, tree: t1, isMerge: false, changes: [{ file: 'worker.ts', oldBlob: blob0, newBlob: blob1 }] },
-        { sha: m1, tree: tm, isMerge: true, changes: [{ file: 'other.ts', oldBlob: blob0, newBlob: blob1 }] },
-        { sha: c2, tree: t2, isMerge: false, changes: [{ file: 'other.ts', oldBlob: blob1, newBlob: blob2 }] },
-        { sha: c3, tree: t3, isMerge: false, changes: [{ file: 'other.ts', oldBlob: blob2, newBlob: blob1 }] },
-      ],
+  test('hasRealCodeChangeSincePriorPass enforces net PR patch-delta across base merges, manifest exclusions, and per-blocker file changes', () => {
+    const repo = mkTmp('exact-head-git-');
+    const git = (...args: string[]) => {
+      const r = Bun.spawnSync(['git', ...args], { cwd: repo, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+      expect(r.exitCode, new TextDecoder().decode(r.stderr)).toBe(0);
+      return new TextDecoder().decode(r.stdout).trim();
     };
-    expect(hasRealCodeChangeSincePriorPass(bounceHistory, t3, priorRow, new Set([t1]), [], undefined)).toBe(false);
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test User');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n');
+    fs.writeFileSync(path.join(repo, 'other.ts'), 'export const o = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const baseRef = git('rev-parse', 'main');
 
-    // Mode-only chmod after merge (oldBlob === newBlob) also returns false
-    const chmodHistory = {
-      ancestors: new Set([c1, m1, c2]),
-      mergeBaseTree: '9'.repeat(40),
-      commitsOldestFirst: [
-        { sha: c1, tree: t1, isMerge: false, changes: [{ file: 'worker.ts', oldBlob: blob0, newBlob: blob1 }] },
-        { sha: m1, tree: tm, isMerge: true, changes: [{ file: 'other.ts', oldBlob: blob0, newBlob: blob1 }] },
-        { sha: c2, tree: t2, isMerge: false, changes: [{ file: 'other.ts', oldBlob: blob1, newBlob: blob1 }] },
-      ],
-    };
-    expect(hasRealCodeChangeSincePriorPass(chmodHistory, t2, priorRow, new Set([t1]), [], undefined)).toBe(false);
+    git('checkout', '-qb', 'feat');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 50;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'initial feature');
+    const c1 = git('rev-parse', 'HEAD');
+    const t1 = git('rev-parse', 'HEAD^{tree}');
 
-    // Real non-merge fix after merge returns true
-    const realFixHistory = {
-      ancestors: new Set([c1, m1, c2]),
-      mergeBaseTree: '9'.repeat(40),
-      commitsOldestFirst: [
-        { sha: c1, tree: t1, isMerge: false, changes: [{ file: 'worker.ts', oldBlob: blob0, newBlob: blob1 }] },
-        { sha: m1, tree: tm, isMerge: true, changes: [{ file: 'other.ts', oldBlob: blob0, newBlob: blob1 }] },
-        { sha: c2, tree: t2, isMerge: false, changes: [{ file: 'worker.ts', oldBlob: blob1, newBlob: blob2 }] },
-      ],
-    };
-    expect(hasRealCodeChangeSincePriorPass(realFixHistory, t2, priorRow, new Set([t1]), [], undefined)).toBe(true);
-  });
+    // 1. Add dummy edit C2 -> base merge M1 touching worker.ts line 1 -> revert C2 (net zero PR delta!) fails closed
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 51;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'dummy edit');
+    git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 100;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'main edits line 1');
+    const mainHead = git('rev-parse', 'main');
+    git('checkout', '-q', 'feat');
+    git('merge', '--no-edit', '-q', 'main');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 100;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 50;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'revert dummy edit');
+    const revertHead = git('rev-parse', 'HEAD');
+    const revertTree = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: revertHead, expectedTree: revertTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
+    })).toBe(false);
+
+    // 2. Edit unrelated file other.ts while blocker is in worker.ts:5 fails closed (outside-voice#1),
+    //    whereas pathless derived blocker clears on real code change in other.ts
+    fs.writeFileSync(path.join(repo, 'other.ts'), 'export const o = 2;\n');
+    git('add', 'other.ts');
+    git('commit', '-qm', 'edit unrelated file');
+    const otherHead = git('rev-parse', 'HEAD');
+    const otherTree = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
+    })).toBe(false);
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [],
+    })).toBe(true);
+
+    // 3. Manifest exclusions: head-only & unapplied patterns do NOT exclude; active applied/specs/:^ & forbid_paths DO exclude while keep keeps
+    const headOnlyManifest = { review_exclude: { state: 'head-only', patterns: ['other.ts'] } } as any;
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [headOnlyManifest],
+    })).toBe(true);
+    const activeExcludedManifest = { review_exclude: { state: 'active', specs: [':^other.ts'] } } as any;
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [activeExcludedManifest],
+    })).toBe(false);
+    const activeKeptManifest = { review_exclude: { state: 'active', applied: ['other.ts'], keep: ['other.ts'] } } as any;
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [activeKeptManifest],
+    })).toBe(true);
+    const forbidManifest = { fetch_policy: { forbid_paths: ['other.ts'] } } as any;
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [forbidManifest],
+    })).toBe(false);
+
+    // 4. Real fix to worker.ts followed by a base merge touching worker.ts passes!
+    git('checkout', '-qb', 'feat-fix-then-merge', c1);
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 99;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'real fix to worker.ts');
+    git('merge', '--no-edit', '-q', 'main');
+    const fixMergedHead = git('rev-parse', 'HEAD');
+    const fixMergedTree = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: fixMergedHead, expectedTree: fixMergedTree,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
+    })).toBe(true);
+    void baseRef;
+  }, 30_000);
 
   test('summarizeReviewLoop clears pathless derived judged.jsonl findings via clearedFindingFiles and fails closed on uncleared or reopened rows', () => {
     const dir = mkTmp('exact-head-pathless-');
@@ -600,6 +658,117 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       clearedFindingFiles: new Set([p1Real]),
     });
     expect(unclearedLater.unrecorded).toBe(1);
+  });
+
+  test('Pass 3 security hardening: strict rowHydratedFindingFile, ARTIFACT_SCHEMAS disposition:open, cross-pass uncleared guard, dedupe intervening rows, and derived base preservation', () => {
+    const dir = mkTmp('exact-head-p3-');
+    const p1Judged = path.join(dir, 'p1-judged.jsonl');
+    fs.writeFileSync(p1Judged, JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL', disposition: 'open', reason: 'defect' }) + '\n');
+    const p1Real = fs.realpathSync(p1Judged);
+    const p3Clean = cleanReviewRow({ pass: 3, commit_full: 'c'.repeat(40), tree: '3'.repeat(40), wtree: '3'.repeat(40), review_binding: { state: 'verified', started_at: '2026-12-17T00:03:00Z', start_wtree: '3'.repeat(40), end_wtree: '3'.repeat(40) } });
+    const p1Ledger = [{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: null }];
+    const lp: LedgerPass[] = [
+      { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/specialist-batched#1'] },
+      { name: 'p3', started: Date.parse('2026-12-17T00:03:00Z'), fixCheck: false, ids: [] },
+    ];
+
+    // 1. ARTIFACT_SCHEMAS.findings disposition:'open' on verified-hydrated derived row clears cleanly without summary.open
+    const p1HydratedDisp = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+      commit_full: 'a'.repeat(40), tree: '1'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z' },
+      findings: [{ id: 'specialist-batched#1', severity: 'CRITICAL', disposition: 'open', reason: 'defect' }],
+    };
+    const dispRes = summarizeReviewLoop([p1HydratedDisp, p3Clean], SINCE, [p1Ledger, []], lp, [], {
+      clearedFileIndices: new Set([0]), clearedFindingFiles: new Set([p1Real]), clearedPassNumbers: new Set([1]),
+    });
+    expect(dispRes.unrecorded).toBeUndefined();
+    expect(dispRes.open).toBeUndefined();
+
+    // 2. Derived row carrying unhydrated inline CRITICAL (findings_from absent!) MUST stay open & unrecorded even if findings_file is cleared
+    const p1UnhydratedInline = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', status_source: 'derived', findings_file: p1Judged,
+      commit_full: 'a'.repeat(40), tree: '1'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z' },
+      findings: [{ fingerprint: 'auth.ts:42:security', severity: 'CRITICAL', status: 'open' }],
+    };
+    const inlineRes = summarizeReviewLoop([p1UnhydratedInline, p3Clean], SINCE, [p1Ledger, []], lp, [], {
+      clearedFileIndices: new Set([0]), clearedFindingFiles: new Set([p1Real]), clearedPassNumbers: new Set([1]),
+    });
+    expect(inlineRes.open).toContain('auth.ts:42:security');
+    expect(inlineRes.unrecorded).toBe(1);
+
+    // 3. Cross-pass leak (red-team#3): p1 cleared, p2 uncleared logs p1/specialist-batched#1 undisposed -> stays unrecorded!
+    const p2Unclean = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_found', commit_full: 'b'.repeat(40), tree: '2'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:02:00Z' },
+      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true }],
+    };
+    const crossPassRes = summarizeReviewLoop([p1HydratedDisp, p2Unclean, p3Clean], SINCE, [p1Ledger, []], lp, [], {
+      clearedFileIndices: new Set([0]), clearedFindingFiles: new Set([p1Real]), clearedPassNumbers: new Set([1]),
+    });
+    expect(crossPassRes.unrecorded).toBe(1);
+
+    // 4. dedupeVerifiedCleanPassRows preserves intervening non-review rows before collapsing (specialist-batched#4)
+    const r2a = cleanReviewRow({
+      pass: 2, timestamp: '2026-12-17T00:10:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:09:00Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [{ ledger_id: 'p1/sec#1', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+    });
+    const advBetween = {
+      skill: 'adversarial-review', via: 'ship', commit_full: HEAD, timestamp: '2026-12-17T00:15:00Z',
+      findings: [{ ledger_id: 'p1/sec#1', severity: 'CRITICAL', blocking: true, action: 'open' }],
+    };
+    const r2b = cleanReviewRow({
+      pass: 2, timestamp: '2026-12-17T00:20:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:19:00Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [],
+    });
+    expect(dedupeVerifiedCleanPassRows([r2a, advBetween, r2b], { keyByChannel: true }).length).toBe(2);
+
+    // 5. mergeConsistentVerifiedCleanGroup refuses collapsing hydrated derived row with findings:[] duplicate (red-team#4)
+    const cleanFile = path.join(dir, 'p2-clean.jsonl');
+    fs.writeFileSync(cleanFile, JSON.stringify({ id: 'note#1', severity: 'LOW', status: 'open', action: 'noted' }) + '\n');
+    const cleanSha = crypto.createHash('sha256').update(fs.readFileSync(cleanFile)).digest('hex');
+    const derivedClean = cleanReviewRow({
+      pass: 2, status: 'issues_open', status_source: 'derived', findings_file: cleanFile, findings_from: cleanFile, findings_sha256: cleanSha,
+      findings_total: 1, findings_open: 1, findings_resolved: 0, unresolved: 1, issues_found: 1, critical_gaps: 0,
+      timestamp: '2026-12-17T00:10:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:09:00Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [{ id: 'note#1', severity: 'LOW', status: 'open', action: 'noted' }],
+    });
+    const emptyClaimed = cleanReviewRow({
+      pass: 2, timestamp: '2026-12-17T00:11:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:10:30Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [],
+    });
+    expect(dedupeVerifiedCleanPassRows([derivedClean, emptyClaimed], { runDirReal: dir, keyByChannel: true }).length).toBe(2);
+
+    // 6. Conflicting outside_voice on duplicate clean rows refuses to collapse; omitted outside_voice preserves non-empty value
+    const ovAnthropic = cleanReviewRow({
+      pass: 2, outside_voice: 'anthropic/claude-opus-5-5', timestamp: '2026-12-17T00:10:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:09:00Z', start_wtree: TREE, end_wtree: TREE },
+    });
+    const ovOpenAi = cleanReviewRow({
+      pass: 2, outside_voice: 'openai/gpt-5', timestamp: '2026-12-17T00:11:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:10:30Z', start_wtree: TREE, end_wtree: TREE },
+    });
+    const ovFalse = cleanReviewRow({
+      pass: 2, outside_voice: false, timestamp: '2026-12-17T00:11:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:10:30Z', start_wtree: TREE, end_wtree: TREE },
+    });
+    const ovOmitted = cleanReviewRow({
+      pass: 2, outside_voice: undefined, timestamp: '2026-12-17T00:11:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:10:30Z', start_wtree: TREE, end_wtree: TREE },
+    });
+    expect(dedupeVerifiedCleanPassRows([ovAnthropic, ovOpenAi], { keyByChannel: true }).length).toBe(2);
+    expect(dedupeVerifiedCleanPassRows([ovAnthropic, ovFalse], { keyByChannel: true }).length).toBe(2);
+    const collapsedOv = dedupeVerifiedCleanPassRows([ovAnthropic, ovOmitted], { keyByChannel: true });
+    expect(collapsedOv.length).toBe(1);
+    expect(collapsedOv[0]!.outside_voice).toBe('anthropic/claude-opus-5-5');
   });
 
   if (process.platform !== 'win32') {

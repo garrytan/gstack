@@ -259,6 +259,61 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     expect(JSON.parse(docRepo.summarize().out).unrecorded).toBe(1);
   });
 
+  test('Pass 3 CLI controls: unrelated-file edit (outside-voice#1), unledgered later pass, ledger rendered downgrade, split delegated voice omission, malformed manifest, and post-merge fix vs revert', () => {
+    // 1. Unledgered later skill="review" pass (pass: 3) fails closed (adversarial-native#2)
+    restoreBaseline();
+    const rows = readJsonlLines(f.log);
+    rows.push({
+      skill: 'review', via: 'ship', pass: 3, review_scope: 'all', completed: true, converged: true,
+      commit_full: p2Head, tree: p2Tree, wtree: p2Tree,
+      review_binding: { state: 'verified', started_at: new Date(Date.now() + 500).toISOString(), start_wtree: p2Tree, end_wtree: p2Tree },
+      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true }],
+    });
+    writeJsonl(f.log, rows);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
+
+    // 2. Ledger rendered brief_scope:"docs" / brief_profile:"light-reliability" omitted from pass-manifest.json fails closed (specialist-batched#3)
+    restoreBaseline();
+    const p2LedgerPath = path.join(f.run, 'p2', 'review-ledger.jsonl');
+    const l2Rows = readJsonlLines(p2LedgerPath);
+    const ovRender = l2Rows.find((e: any) => e.event === 'rendered' && e.reader === 'outside-voice');
+    ovRender.brief_scope = 'docs';
+    writeJsonl(p2LedgerPath, l2Rows);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
+
+    // 3. Malformed null prior pass-manifest.json fails closed gracefully without crashing summary (outside-voice#5)
+    restoreBaseline();
+    const p1ManifestPath = path.join(f.run, 'p1', 'pass-manifest.json');
+    const p1ManifestOrig = fs.readFileSync(p1ManifestPath, 'utf8');
+    fs.writeFileSync(p1ManifestPath, 'null\n');
+    const malformed = f.summarize();
+    expect(malformed.status).toBe(EXIT.refused);
+    expect(JSON.parse(malformed.out).unrecorded).toBe(2);
+    fs.writeFileSync(p1ManifestPath, p1ManifestOrig);
+
+    // 4. Editing only an unrelated file while leaving the prior blocker's file untouched fails closed (outside-voice#1)
+    const unrelRepo = makeMultiPassRepo('feat-unrelated-edit', repos);
+    unrelRepo.dispatchPass({
+      passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false,
+      commitFixBeforeFinish: { file: 'unrelated.ts', content: 'export const u = 1;\n', message: 'edit unrelated file only' },
+    });
+    unrelRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
+    expect(JSON.parse(unrelRepo.summarize().out).unrecorded).toBe(1);
+
+    // 5. Real buildManifest split layout fails closed when p2-voices omits a delegated planned voice from p2/pass-manifest.json (red-team#1)
+    const splitDropRepo = makeMultiPassRepo('feat-split-missing-voice', repos);
+    splitDropRepo.dispatchPass({
+      passNum: 1, layout: 'split', blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false,
+      commitFixBeforeFinish: { file: 'worker.ts', content: 'export function run(n: number) { return n + 5; }\n', message: 'fix worker' },
+    });
+    splitDropRepo.dispatchPass({ passNum: 2, layout: 'split', logMode: 'derived', converged: true });
+    const p2vManifestPath = path.join(splitDropRepo.run, 'p2-voices', 'pass-manifest.json');
+    const p2vManifest = readJson(p2vManifestPath);
+    p2vManifest.readers = p2vManifest.readers.filter((r: any) => r.reader !== 'outside-voice');
+    writeJson(p2vManifestPath, p2vManifest);
+    expect(JSON.parse(splitDropRepo.summarize().out).unrecorded).toBe(1);
+  });
+
   test('--reviewed-tree preserves clearing after metadata-only commit and refuses mismatched tree', () => {
     restoreBaseline();
     f.commitChange('changelog.d/feat-neg-controls.md', 'Validate worker inputs with finite check.\n', 'metadata changelog update');

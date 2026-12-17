@@ -550,31 +550,43 @@ function applyFixTrailer(
   unbound.push(`trailer ${t.commit.slice(0, 12)} Review-Finding: ${t.finding} reader=${t.reader}: names no finding this run's rows or ledgers hold`);
 }
 
-function rowHydratedFindingFile(row: Record<string, any>): string | undefined {
-  const raw = typeof row.findings_from === 'string' && row.findings_from
-    ? row.findings_from
-    : (row.status_source === 'derived' && typeof row.findings_file === 'string' && row.findings_file ? row.findings_file : undefined);
-  if (!raw) return undefined;
-  try { return fs.realpathSync(raw); } catch { return path.resolve(raw); }
+function rowHydratedFindingFile(row: Record<string, any>, loopRows: readonly Record<string, any>[]): string | undefined {
+  if (row.skill === 'review' && row.status_source === 'derived') {
+    if (typeof row.findings_file !== 'string' || typeof row.findings_from !== 'string' || !row.findings_file || row.findings_from !== row.findings_file) return undefined;
+    try { return fs.realpathSync(row.findings_file); } catch { return undefined; }
+  }
+  if (VOICES_SKILLS.includes(row.skill) && typeof row.findings_from === 'string') {
+    const m = /^the pass (\d+) review row \((.+)\)$/.exec(row.findings_from);
+    if (!m || Number(m[1]) !== row.pass) return undefined;
+    const refFile = m[2]!;
+    const hasParent = loopRows.some(r => r.skill === 'review' && r.via === row.via && r.status_source === 'derived' && r.pass === row.pass
+      && isLabOriginatedRecord(r) === isLabOriginatedRecord(row)
+      && r.commit_full === row.commit_full && r.review_binding?.end_wtree === row.review_binding?.end_wtree
+      && r.findings_file === refFile && r.findings_from === refFile);
+    if (!hasParent) return undefined;
+    try { return fs.realpathSync(refFile); } catch { return undefined; }
+  }
+  return undefined;
 }
 
-function classifyFindingOpenState(f: Record<string, any>, prior: SeenFinding | undefined, isHydratedDerivedRow: boolean) {
+function classifyFindingOpenState(f: Record<string, any>, prior: SeenFinding | undefined, isVerifiedHydrated: boolean) {
   const tok = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const actTok = tok(f.action), statusTok = tok(f.status), dispTok = tok(f.disposition);
   const reopenedNow = isReopenedFinding(f);
   const disposedNow = DISPOSITIONS.includes(f.action);
   const closedNow = disposedNow && actTok !== 'open';
-  const hydratedInitialOpen = isHydratedDerivedRow && !prior?.disposed && f.action === undefined && f.disposition === undefined && !reopenedNow && statusTok === 'open';
+  const hydratedInitialOpen = isVerifiedHydrated && !prior?.disposed && f.action === undefined && !reopenedNow && (statusTok === 'open' || dispTok === 'open');
   const explicitOpenNow = !closedNow && !hydratedInitialOpen && (actTok === 'open' || statusTok === 'open' || dispTok === 'open');
   const reopenedPreviouslyClosed = Boolean(prior?.disposed && prior.action !== 'open' && explicitOpenNow);
   const reopenedOrOpen = (reopenedNow || explicitOpenNow) && !closedNow;
   const unrecordedOpen = (reopenedNow && !closedNow) || (explicitOpenNow && !disposedNow) || reopenedPreviouslyClosed;
-  return { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen };
+  return { reopenedNow: reopenedNow || reopenedPreviouslyClosed, disposedNow, reopenedOrOpen, unrecordedOpen };
 }
 
 export interface SummarizeReviewLoopOptions {
   clearedFileIndices?: ReadonlySet<number>;
   clearedFindingFiles?: ReadonlySet<string>;
+  clearedPassNumbers?: ReadonlySet<number>;
   runDirReal?: string;
 }
 
@@ -612,8 +624,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   for (let rowIdx = 0; rowIdx < loopRows.length; rowIdx++) {
     const row = loopRows[rowIdx]!;
     if (REVIEW_SCOPE_POLICIES.includes(row.review_scope)) scope = row.review_scope;
-    const hydratedFile = rowHydratedFindingFile(row);
+    const hydratedFile = rowHydratedFindingFile(row, loopRows);
     const rowIsClearedHydrated = Boolean(hydratedFile && options?.clearedFindingFiles?.has(hydratedFile));
+    const rowInClearedPass = rowIsClearedHydrated || (row.skill === 'review' && typeof row.pass === 'number' && Boolean(options?.clearedPassNumbers?.has(row.pass)));
     const rowFindings = Array.isArray(row.findings) ? row.findings : [];
     for (let findingIdx = 0; findingIdx < rowFindings.length; findingIdx++) {
       const f = rowFindings[findingIdx];
@@ -655,7 +668,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         gate: !!prior?.gate || isGateFinding(f),
         enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
         ...(prior?.fromClearedHydrated || rowIsClearedHydrated ? { fromClearedHydrated: true } : {}),
-        ...(prior?.fromUncleanRow || (!rowIsClearedHydrated && !disposedNow) ? { fromUncleanRow: true } : {}),
+        ...(prior?.fromUncleanRow || (!rowInClearedPass && !disposedNow) ? { fromUncleanRow: true } : {}),
         ...(prior?.reopened || reopenedNow ? { reopened: true } : {}),
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),
@@ -699,7 +712,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   for (const t of trailers) applyFixTrailer(t, seen, ledgerOnlyKeys, entriesByBareId, fixed, unbound);
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
-  for (const [k, s] of blockers) if (!s.disposed && !s.reopened && (followedIds.has(k) || ((verifiedClearedIds.has(k) || (s.fromClearedHydrated && !s.fromUncleanRow)) && !s.gate && s.action !== 'open'))) { s.disposed = true; fixed.add(k); }
+  for (const [k, s] of blockers) if (!s.disposed && !s.reopened && !s.gate && s.action !== 'open' && (followedIds.has(k) || ((verifiedClearedIds.has(k) || s.fromClearedHydrated) && !s.fromUncleanRow))) { s.disposed = true; fixed.add(k); }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
   const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };

@@ -99,15 +99,21 @@ export function makeMultiPassRepo(branch = 'feat-exact-head-clearing', repos?: F
 
       const m = readJson(manifest);
       const targetRoles = voices ? voicesRoles : primaryRoles;
-      const droppedReaders = new Set(m.readers.filter((r: any) => !targetRoles.includes(r.role)).map((r: any) => r.reader));
-      m.readers = m.readers.filter((r: any) => targetRoles.includes(r.role));
-      if (droppedReaders.size > 0 && fs.existsSync(ledger)) {
-        writeJsonl(ledger, readJsonlLines(ledger).filter((e: any) => !droppedReaders.has(e.reader)));
+      const keepDelegatedPlanned = layout === 'split' && !voices;
+      const keepInManifest = (r: any) => targetRoles.includes(r.role) || (keepDelegatedPlanned && r.stage === 'voices' && r.state === 'planned');
+      const droppedReaders = new Set(m.readers.filter((r: any) => !keepInManifest(r)).map((r: any) => r.reader));
+      if (droppedReaders.size > 0) {
+        m.readers = m.readers.filter((r: any) => keepInManifest(r));
+        if (fs.existsSync(ledger)) {
+          writeJsonl(ledger, readJsonlLines(ledger).filter((e: any) => !droppedReaders.has(e.reader)));
+        }
+        writeJson(manifest, m);
       }
-      writeJson(manifest, m);
 
       const stageOrder: Record<string, number> = { first: 0, specialists: 1, 'red-team': 2, voices: 3 };
-      const orderedReaders = [...m.readers].sort((a: any, b: any) => (stageOrder[a.stage] ?? 9) - (stageOrder[b.stage] ?? 9));
+      const orderedReaders = m.readers
+        .filter((r: any) => targetRoles.includes(r.role))
+        .sort((a: any, b: any) => (stageOrder[a.stage] ?? 9) - (stageOrder[b.stage] ?? 9));
       const activeRoles = orderedReaders.map((r: any) => r.role);
       let renderedRedTeam = false;
       let renderedVoices = voices;
