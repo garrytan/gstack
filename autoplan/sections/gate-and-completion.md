@@ -76,7 +76,7 @@ from `~/.claude/skills/gstack/bin/gstack-autoplan-timing summary --run <RUN_ID> 
 Concerns raised independently in 2+ phases, or "None."
 
 ### Deferred to TODOS.md
-[Items auto-deferred with reasons]
+[Explicitly approved deferrals only, or "None." — never auto-write unsolicited TODOs]
 
 ### Implementation Tasks (aggregated across phases)
 [Substitute $AGGREGATED_TASKS. If empty: "_No per-phase task lists found in $TASKS_DIR for branch $BRANCH._"]
