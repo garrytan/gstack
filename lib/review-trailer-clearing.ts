@@ -517,13 +517,47 @@ function hasOpenRowAtOrAfterReview(
   });
 }
 
+function resolveCommitRef(repoRoot: string, raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-')) return null;
+  const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${trimmed}^{commit}`])?.trim().toLowerCase() ?? null;
+  return resolved && SHA.test(resolved) ? resolved : null;
+}
+
+function hasExplicitDiffBase(row: Row): boolean {
+  return row.diff_base !== undefined && row.diff_base !== null
+    && (typeof row.diff_base !== 'string' || row.diff_base.trim().length > 0);
+}
+
+/**
+ * Whether a verified review row's effective diff covered the whole PR (`mergeBase..commit_full`).
+ * Explicitly checks `diff_base` first so a narrower or invalid `diff_base` always fails closed
+ * even when `range_base` is null or `review_scope === 'all'`.
+ */
+function coversWholePr(repoRoot: string, row: Row, mergeBase?: string): boolean {
+  if (row.review_scope === 'scoped' || row.review_scope === 'fix-range') return false;
+  const mb = mergeBase && SHA.test(mergeBase) ? mergeBase.toLowerCase() : '';
+  const reviewCommit = SHA.test(String(row.commit_full)) ? String(row.commit_full).toLowerCase() : '';
+  const coversBase = (ref: string | null): boolean =>
+    !!ref && !!mb && (ref === mb || ancestor(repoRoot, ref, mb))
+    && (!reviewCommit || ancestor(repoRoot, ref, reviewCommit));
+  if (hasExplicitDiffBase(row)) {
+    return coversBase(resolveCommitRef(repoRoot, row.diff_base));
+  }
+  if (row.range_base == null) return true;
+  if (coversBase(resolveCommitRef(repoRoot, row.range_base))) return true;
+  return row.review_scope === 'all';
+}
+
 /**
  * The later complete full review that read `fix` clean: a `review` row of /ship (not a fix-range or scoped repeat) that started after
  * `after`, finished and converged, bound to its own committed tree on this branch with `fix` inside its range and its commit, and
  * left nothing open (allowlisted clean/passed status, zero issues_found/critical/findings_open, verified derived findings_file,
  * no open inline findings, and no sibling voice, review-late-defer, or later review/review-fix-check/voice row on
- * review.commit_full..head with open blockers). `whole` also requires it to have read the whole PR (`range_base` null: a pass 1 or
- * the read-only final review), not only a repeat round's range.
+ * review.commit_full..head with open blockers). `whole` also requires it to have read the whole PR (via `coversWholePr`: no narrower
+ * `diff_base`, with `range_base` null, `diff_base` or `range_base` at or before `mergeBase`, or `review_scope === 'all'`),
+ * not only a repeat round's partial range.
  */
 function cleanReviewOf(
   repoRoot: string,
@@ -536,19 +570,25 @@ function cleanReviewOf(
   outsideCheckerFor?: (commit?: string) => ((path: string) => boolean) | undefined,
   liveRulings: readonly RuledNote[] = [],
   liveGateDispositions: readonly GateDisposition[] = [],
+  mergeBase?: string,
 ): Row | undefined {
-  const inRange = (from: unknown) =>
-    from == null || (typeof from === 'string' && !from.trim().startsWith('-')
-      && (b => !!b && !ancestor(repoRoot, fix, b))(git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${from}^{commit}`])?.trim()));
+  const inRange = (r: Row): boolean => {
+    if (r.range_base != null && !resolveCommitRef(repoRoot, r.range_base)) return false;
+    const from = hasExplicitDiffBase(r) ? r.diff_base : r.range_base;
+    if (from == null) return true;
+    const b = resolveCommitRef(repoRoot, from);
+    return !!b && !ancestor(repoRoot, fix, b);
+  };
   return rows.find((r, idx) => {
     if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || r.scope === 'fix-range' || r.scope === 'scoped') return false;
-    if (!(rowTime(r) > after) || (whole && r.range_base != null)) return false;
+    if (!(rowTime(r) > after)) return false;
     const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
     const openCount = r.findings_open !== undefined && r.findings_open !== null ? r.findings_open : r.issues_found;
     if (!CLEAN_STATUS.has(st) || !isZeroCount(openCount) || !isZeroCount(r.critical) || !isZeroCount(r.findings_open) || !isZeroCount(r.unresolved) || !isZeroCount(r.critical_gaps)) return false;
-    if (r.converged !== true || r.review_binding?.state !== 'verified' || !inRange(r.range_base)) return false;
+    if (r.converged !== true || r.review_binding?.state !== 'verified' || !inRange(r)) return false;
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;
     if (!SHA.test(String(r.commit_full)) || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase() || !ancestor(repoRoot, fix, r.commit_full) || !ancestor(repoRoot, r.commit_full, head)) return false;
+    if (whole && !coversWholePr(repoRoot, r, mergeBase)) return false;
     const reviewOutsideDiff = (r.review_scope === undefined || r.review_scope === 'frozen') && outsideCheckerFor
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
@@ -627,7 +667,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
  * Trailerless clearing route: an open blocker closes when a commit made after every row that holds it open
  * (not an ancestor of any of their commits) changed the finding's own line (its `path:line:category` fingerprint does not map unchanged
  * through that commit: traceFinding returns 'changed', never for a binary file or a git error), and a later complete full review that
- * read the whole PR (cleanReviewOf with `whole`: a pass 1 or the read-only final review, never a repeat round that read only its range)
+ * read the whole PR (cleanReviewOf with `whole`: verified via `coversWholePr`, never a repeat round that read only a narrower range)
  * holding that commit read it clean, with the finding's line still changed at that review and its file unchanged across
  * review.commit_full..head. Security findings close here only with strict opaque reader/hash ledger IDs after a descendant line fix
  * and a completed whole-PR review confirming zero open blockers across voices.
@@ -637,6 +677,8 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
   const baseRef = safeBaseRef(o.baseRef);
   if (!repoRoot || !baseRef || !SHA.test(String(o.head))) return [];
   const head = o.head;
+  const mergeBaseRaw = git(repoRoot, ['merge-base', '--end-of-options', baseRef, head])?.trim().toLowerCase();
+  const mergeBase = mergeBaseRaw && SHA.test(mergeBaseRaw) ? mergeBaseRaw : undefined;
   const outsideCheckerFor = makeOutsideDiffFactory(repoRoot, baseRef, head);
   const liveRulings = o.open.length ? loadLiveRulings(repoRoot, head) : [];
   const liveGateDispositions = o.open.length ? loadLiveGateDispositions(repoRoot, head, o.rows) : [];
@@ -686,6 +728,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
         outsideCheckerFor,
         liveRulings,
         liveGateDispositions,
+        mergeBase,
       );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }
