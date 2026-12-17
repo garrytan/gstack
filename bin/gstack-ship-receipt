@@ -2001,9 +2001,17 @@ function cmdStop(rest: string[]): number {
   }
   const branchPermStop = preStopBranch?.stops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
   const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
-  const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop);
+  const externalStopLocked = Boolean(preStopBranch?.external_prior_stop_locked);
+  const externalHardStopLocked = externalStopLocked && preStopBranch?.external_prior_hard_stop_locked !== false;
+  const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop || externalStopLocked);
   const priorExplicitHuman = Boolean(branchPermStop?.explicit_human_stop || bodyPermStop?.explicit_human_stop);
-  const branchPermStopReason = branchPermStop?.reason?.trim() || bodyPermStop?.reason?.trim() || undefined;
+  const branchPermStopReason = branchPermStop?.reason?.trim()
+    || bodyPermStop?.reason?.trim()
+    || (externalHardStopLocked
+      ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+      : externalStopLocked
+        ? 'PR_ROUND_CAP'
+        : undefined);
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
   const latestStopAtRev = preStopBranch?.stops.filter(s =>
@@ -2032,6 +2040,18 @@ function cmdStop(rest: string[]): number {
   );
   const hasVerifiedActiveFixed2Mode =
     stopCapMode.mode === 'fixed2' && stopCapMode.source !== 'default' && stopCapMode.resolved !== 'invalid_fail_closed';
+  if (
+    explicitCanApply
+    && explicitStopReason
+    && !explicitIsHuman
+    && !hasBranchPermStop
+    && isReversibleTwoRoundCapReason(explicitStopReason)
+    && !hasVerifiedLocalReversibleCap
+    && !hasVerifiedActiveFixed2Mode
+  ) {
+    process.stderr.write('gstack-ship-receipt stop: --reason claims a reversible 2-round cap/rollback opt-out, but fixed2/rollback mode is not active and no local reversible cap refusal exists at this revision; nothing recorded\n');
+    return EXIT.refused;
+  }
   const isReversibleOptOutStop = !hasBranchPermStop
     && !isExplicitHumanStop
     && Boolean(rawStopMarkerReason && isReversibleTwoRoundCapReason(rawStopMarkerReason))

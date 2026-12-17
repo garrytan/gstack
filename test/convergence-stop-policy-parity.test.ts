@@ -59,6 +59,7 @@ import {
   type ShadowBranchLedger,
   type ShadowBranchStop,
 } from "../lib/review-convergence-types";
+import { isReversibleTwoRoundCapReason } from "../lib/review-stop-policy";
 import { publicReceiptLeaks, receiptRuns } from "../lib/ship-receipt";
 import { gitArgvIn } from "./helpers/scratch-repo";
 
@@ -2687,11 +2688,16 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const dirtyEvenUnderFixed2 = runCmdStop("t28-dirty-f2", ["--reason", "working_tree_dirty"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
     expect(dirtyEvenUnderFixed2.reversible_opt_out).toBeUndefined();
     expect(dirtyEvenUnderFixed2.transient_refusal).toBe(true);
-    const unverifiedFixed2Stop = runCmdStop("t28-unverified-f2", ["--reason", "fixed2"]);
-    expect(unverifiedFixed2Stop.reversible_opt_out).toBeUndefined();
-    // None of those stops may reconcile an unrelated reasonless legacy mark:stop
+    const unverifiedFixed2Res = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", gtBody, "--run", "t28-unverified-f2", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "fixed2"],
+      { cwd: fxGate.repoDir, env: fxGate.env, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(unverifiedFixed2Res.status, String(unverifiedFixed2Res.stdout) + String(unverifiedFixed2Res.stderr)).toBe(3);
+    expect(unverifiedFixed2Res.stderr).toContain("fixed2/rollback mode is not active");
+    // None of those transient stops may reconcile an unrelated reasonless legacy mark:stop
     const reasonlessAtGt1 = { mark: "stop" as const, head: gt1.head, tree: gt1.tree, run: "legacy-1", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } };
-    expect(isLegacyReasonlessCapStopReconciled(reasonlessAtGt1, [dirtyStop, histStop, dirtyEvenUnderFixed2, unverifiedFixed2Stop])).toBe(false);
+    expect(isLegacyReasonlessCapStopReconciled(reasonlessAtGt1, [dirtyStop, histStop, dirtyEvenUnderFixed2])).toBe(false);
     // Verified active fixed2 mode DOES stamp reversible_opt_out: true
     const verifiedFixed2Stop = runCmdStop("t28-verified-f2", ["--reason", "fixed2"], { GSTACK_REVIEW_CAP_MODE: "fixed2" });
     expect(verifiedFixed2Stop.reversible_opt_out).toBe(true);
@@ -2911,6 +2917,85 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const retAllowed = branchRounds.evaluateDispatchGate(fxRet.repoDir, fxRet.env, { base: "main", kind: "pass", nextStep: "full" });
     expect(retAllowed?.allowed, retAllowed?.reason).toBe(true);
     expect(retAllowed?.mode).toBe("retry-incomplete");
+
+    // (l) checkManifestGate resume/stage on failed convergence manifest (removed into retryable) enforces 24h & explicit wall-clock caps even with empty local summary.records
+    const fxMf = makeParityRepo("feat/t28-manifest-gate-retryable-elapsed");
+    const mf1 = fxMf.commitFile("mf.ts", "export const mf = 1;\n", "mf1");
+    const mfDir = path.join(fxMf.root, "p3-mf-fail");
+    fs.mkdirSync(mfDir, { recursive: true });
+    const mfPath = path.join(mfDir, "pass-manifest.json");
+    fs.writeFileSync(mfPath, JSON.stringify({
+      version: 1, pass: "p3", out: mfDir, ledger: path.join(mfDir, "review-ledger.jsonl"),
+      convergence_mode: true, convergence_round: 3, bound_head: mf1.head, bound_tree: mf1.tree,
+      readers: [{ reader: "specialist-batched", stage: "specialists", state: "failed", state_at: new Date(nowMs - 10_000).toISOString() }],
+    }));
+    fs.mkdirSync(path.dirname(fxMf.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxMf.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxMf.branch, slug: fxMf.slug, updated_at: tNowIso,
+      external_prior_rounds: 2, external_prior_full: 2,
+      rounds: [
+        { id: "r3-mf", round_kind: "full", source: "dispatch", pass_id: "p3", out: mfDir, ledger: path.join(mfDir, "review-ledger.jsonl"), head: mf1.head, tree: mf1.tree, wtree: mf1.tree, started_at: new Date(nowMs - 25 * 3600_000).toISOString(), status: "in_progress", convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2));
+    const mfRes24 = branchRounds.evaluateDispatchGate(fxMf.repoDir, fxMf.env, { base: "main", kind: "pass", manifestPath: mfPath, out: mfDir, passId: "p3" });
+    expect(mfRes24?.allowed).toBe(false);
+    expect(mfRes24?.reason).toContain("reached ceiling (24h)");
+    const mfResCap2 = branchRounds.evaluateDispatchGate(fxMf.repoDir, { ...fxMf.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "2" }, { base: "main", kind: "stage", stage: "specialists", manifestPath: mfPath, out: mfDir });
+    expect(mfResCap2?.allowed).toBe(false);
+    expect(mfResCap2?.reason).toContain("reached ceiling (2h)");
+
+    // (m) kind='plan' + blockingOpen=true preserves permanent convergence stop / invalid_fail_closed conv.reason, and non-fixed2 render/voicesOnly fall-throughs never emit REVERSIBLE_TWO_ROUND_CAP_RE
+    const planBlockInv = branchRounds.evaluateDispatchGate(fxInv.repoDir, bogusEnv, { base: "main", kind: "plan", nextStep: "full", blockingOpen: true });
+    expect(planBlockInv?.allowed).toBe(false);
+    expect(planBlockInv?.reversibleOptOut).toBeFalsy();
+    expect(planBlockInv?.reason).toContain("invalid_fail_closed");
+    expect(isReversibleTwoRoundCapReason(planBlockInv?.reason)).toBe(false);
+    const renderFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "render", role: "red-team" });
+    expect(renderFallthrough?.allowed).toBe(false);
+    expect(renderFallthrough?.reversibleOptOut).toBeFalsy();
+    expect(isReversibleTwoRoundCapReason(renderFallthrough?.reason)).toBe(false);
+    const voicesFallthrough = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "pass", voicesOnly: true, nextStep: "voices" });
+    expect(voicesFallthrough?.allowed).toBe(false);
+    expect(voicesFallthrough?.reversibleOptOut).toBeFalsy();
+    expect(isReversibleTwoRoundCapReason(voicesFallthrough?.reason)).toBe(false);
+
+    // (n) Unverified --reason fixed2 / rollback_active passed to cmdStop in convergence mode fails closed (exit 3) without writing non-locking stop
+    const fxSpoof = makeParityRepo("feat/t28-cmdstop-unverified-fixed2");
+    const sp1 = fxSpoof.commitFile("sp.ts", "export const sp = 1;\n", "sp1");
+    fxSpoof.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: sp1.head, tree: sp1.tree, wtree: sp1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["sp.ts:1:bug"], evidence_paths: [] },
+    ], []);
+    fxSpoof.appendReviewRow(mkVerifiedRow({ pass: 1, head: sp1.head, tree: sp1.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "sp.ts:1:bug", severity: "high", blocking: true, action: "open", path: "sp.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/sp.ts", revision_sha: sp1.head } }] }));
+    const spBody = path.join(fxSpoof.root, "sp-pr.md");
+    fs.writeFileSync(spBody, "## Summary\n\nSpoofed fixed2 stop test.\n");
+    const spCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", spBody, "--run", "sp-1", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "fixed2"], { cwd: fxSpoof.repoDir, env: fxSpoof.env, encoding: "utf8", timeout: 30_000 });
+    expect(spCmd.status, String(spCmd.stdout) + String(spCmd.stderr)).toBe(3);
+    expect(spCmd.stderr).toContain("fixed2/rollback mode is not active");
+    expect(fxSpoof.readLedger().stops.length).toBe(0);
+    expect(fs.readFileSync(spBody, "utf8")).not.toContain("gstack-receipt-runs");
+
+    // (o) Pre-PR cmdStop after external PR soft-stop hydration + soft_stop_refusal preserves external lock and never stamps transient_refusal or reversible_opt_out
+    const fxExt = makeParityRepo("feat/t28-pre-pr-cmdstop-external-soft-lock");
+    const ex1 = fxExt.commitFile("ex.ts", "export const ex = 1;\n", "ex1");
+    fs.mkdirSync(path.dirname(fxExt.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fxExt.ledgerPath(), JSON.stringify({
+      v: 1, branch: fxExt.branch, slug: fxExt.slug, updated_at: tNowIso,
+      external_prior_rounds: 2, external_prior_full: 2,
+      external_prior_stop_locked: true, external_prior_hard_stop_locked: false,
+      rounds: [],
+      stops: [{ at: new Date(nowMs - 30_000).toISOString(), head: ex1.head, tree: ex1.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP: prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)", unresolved_blockers: [], evidence_paths: [], source: "cap-refusal", soft_stop_refusal: true }],
+    }, null, 2));
+    fxExt.appendReviewRow(mkVerifiedRow({ pass: 1, head: ex1.head, tree: ex1.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "ex.ts:1:bug", severity: "high", blocking: true, action: "open", path: "ex.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/ex.ts", revision_sha: ex1.head } }] }));
+    const exRunFile = path.join(fxExt.repoDir, ".git", "gstack-ship-run");
+    fs.writeFileSync(exRunFile, JSON.stringify({ v: 1, run: "ex-prepr-1", state: "open", head: ex1.head, started_at: tNowIso, beat_at: tNowIso }) + "\n");
+    const exCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--run", "ex-prepr-1", "--since", new Date(nowMs - 60_000).toISOString(), "--reason", "working_tree_dirty"], { cwd: fxExt.repoDir, env: { ...fxExt.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, encoding: "utf8", timeout: 30_000 });
+    expect(exCmd.status, String(exCmd.stdout) + String(exCmd.stderr)).toBe(0);
+    const exLastStop = fxExt.readLedger().stops.at(-1)!;
+    expect(exLastStop.transient_refusal).toBeUndefined();
+    expect(exLastStop.reversible_opt_out).toBeUndefined();
+    expect(exLastStop.reason).toBe("PR_ROUND_CAP");
+    expect(isHardPermanentStopLock(exLastStop)).toBe(false);
   }, 90_000);
 });
 
