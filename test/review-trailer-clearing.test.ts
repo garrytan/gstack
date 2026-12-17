@@ -2752,7 +2752,7 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
 
   const WHOLE_OPEN = [{ id: 'p1/specialist#1', fingerprint: 'src/app.ts:1:wrong-value' }];
 
-  test('positive: clearByReview recognizes whole-PR passes via diff_base === mergeBase, range_base === mergeBase, or review_scope === all', () => {
+  test('positive: clearByReview recognizes whole-PR passes via diff_base === mergeBase or range_base === mergeBase', () => {
     const f = mkWholePrRepo();
     const openRow = mkOpenRow(f.h1, f.t1);
 
@@ -2768,9 +2768,13 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       { id: 'p1/specialist#1', commit: f.h2, review: f.h2 },
     ]);
 
-    // 3. Explicit whole-PR review_scope === 'all' with valid branch range_base and no diff_base
-    const scopeAll = mkCleanRow(f.h2, f.t2, { range_base: f.h1, review_scope: 'all' });
-    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, scopeAll], open: WHOLE_OPEN })).toEqual([
+    // 3. review_scope === 'all' clears when effective diff covers mergeBase (diff_base === mergeBase or range_base === null)
+    const scopeAllWithDiffBase = mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: f.mergeBase, review_scope: 'all' });
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, scopeAllWithDiffBase], open: WHOLE_OPEN })).toEqual([
+      { id: 'p1/specialist#1', commit: f.h2, review: f.h2 },
+    ]);
+    const scopeAllNullRange = mkCleanRow(f.h2, f.t2, { range_base: null, review_scope: 'all' });
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, scopeAllNullRange], open: WHOLE_OPEN })).toEqual([
       { id: 'p1/specialist#1', commit: f.h2, review: f.h2 },
     ]);
 
@@ -2812,6 +2816,12 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       { id: 'p1/specialist#1', commit: f.h2, review: h3 },
     ]);
 
+    // Stacked-PR RANGE_BASE_MOVED: prior range_base (f.mergeBase) is now an ancestor of baseRef (m2), while diff_base === m2 proves whole-PR coverage -> clears.
+    const stackedMoved = mkCleanRow(h3, t3, { pass: 3, range_base: f.mergeBase, diff_base: m2 });
+    expect(clearByReview(f.dir, { head: h3, baseRef: 'main', rows: [openRow, stackedMoved], open: WHOLE_OPEN })).toEqual([
+      { id: 'p1/specialist#1', commit: f.h2, review: h3 },
+    ]);
+
     // Unmerged future base commit m2 on a review at h2 (where merge-base was f.mergeBase) -> fails closed.
     const futureDiffBase = mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: m2 });
     expect(clearByReview(f.dir, { head: h3, baseRef: 'main', rows: [openRow, futureDiffBase], open: WHOLE_OPEN })).toEqual([]);
@@ -2835,6 +2845,7 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       ['partial diff_base with null range_base', { review_scope: 'frozen', range_base: null, diff_base: f.h1 }, f.h2],
       ['branch range_base under review_scope=frozen', { review_scope: 'frozen', range_base: f.h1 }, f.h2],
       ['branch range_base under review_scope=diff-plus-blocking', { review_scope: 'diff-plus-blocking', range_base: f.h1 }, f.h2],
+      ['partial branch range_base under review_scope=all without diff_base', { review_scope: 'all', range_base: f.h1 }, f.h2],
       ['branch range_base under review_scope=scoped', { review_scope: 'scoped', range_base: f.h1 }, f.h2],
       ['null range_base under review_scope=scoped', { review_scope: 'scoped', range_base: null }, f.h2],
       ['mergeBase diff_base under review_scope=scoped', { review_scope: 'scoped', range_base: f.h1, diff_base: f.mergeBase }, f.h2],
@@ -2865,8 +2876,9 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       ['cancelling ancestorA diff_base with review_scope=all', { review_scope: 'all', range_base: f.h1, diff_base: f.ancestorA }, f.h2],
       ['cancelling ancestorA range_base under frozen', { review_scope: 'frozen', range_base: f.ancestorA }, f.h2],
       ['cancelling ancestorA range_base under review_scope=all', { review_scope: 'all', range_base: f.ancestorA }, f.h2],
-      ['range_base === fix even when diff_base === mergeBase', { range_base: f.h2, diff_base: f.mergeBase }, f.h2],
-      ['range_base === fix under review_scope=all', { review_scope: 'all', range_base: f.h2 }, f.h2],
+      ['range_base === fix with no diff_base', { range_base: f.h2 }, f.h2],
+      ['range_base === fix under review_scope=all with no diff_base', { review_scope: 'all', range_base: f.h2 }, f.h2],
+      ['range_base === h3 (not ancestor of reviewCommit h2) even with mergeBase diff_base', { range_base: h3, diff_base: f.mergeBase }, h3],
     ];
 
     for (const [label, overrides, headSha] of cases) {
@@ -2928,8 +2940,10 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
 
     // Negative controls for clearByTrailer:
     const badTrailerCases: Array<[string, Record<string, unknown>]> = [
-      ['range_base === fix with mergeBase diff_base', { range_base: f.h2, diff_base: f.mergeBase }],
+      ['range_base === fix with partial diff_base', { range_base: f.h2, diff_base: f.h1 }],
+      ['range_base === fix with no diff_base', { range_base: f.h2 }],
       ['range_base === fix with unmerged m2 diff_base', { range_base: f.h2, diff_base: m2 }],
+      ['unmerged m2 range_base even with mergeBase diff_base', { range_base: m2, diff_base: f.mergeBase }],
       ['range_base === h1 with unmerged m2 diff_base', { range_base: f.h1, diff_base: m2 }],
       ['range_base === h1 with cancelling ancestorA diff_base', { range_base: f.h1, diff_base: f.ancestorA }],
       ['range_base === ancestorA with no diff_base', { range_base: f.ancestorA }],
@@ -3034,7 +3048,7 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: f.h2 }]);
   });
 
-  test('negative: follow-up commits with reviewCommit > range_base >= fix fail closed in both clearByReview and clearByTrailer', () => {
+  test('positive + negative: Pass 3+ whole-PR diff_base === mergeBase clears when range_base >= fix, while partial ranges fail closed', () => {
     const f = mkWholePrRepo({ withTrailer: true });
     const openRow = mkOpenRow(f.h1, f.t1);
 
@@ -3050,28 +3064,39 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     const h4 = git(f.dir, ['rev-parse', 'HEAD']);
     const t4 = git(f.dir, ['rev-parse', 'HEAD^{tree}']);
 
-    // Positive control: review at h4 with range_base=h1 (< fix) and diff_base=mergeBase clears.
+    // Positive: Pass 3+ whole-PR clean pass (diff_base === mergeBase) clears even when range_base === fix (h2) or range_base > fix (h3).
     expect(clearByReview(f.dir, {
-      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: f.h1, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { pass: 3, range_base: f.h2, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: h3 }]);
+    expect(clearByTrailer(f.dir, {
+      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { pass: 3, range_base: f.h2, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: h3 }]);
+    expect(clearByReview(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { pass: 4, range_base: h3, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: h4 }]);
+    expect(clearByTrailer(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { pass: 4, range_base: h3, diff_base: f.mergeBase })], open: WHOLE_OPEN,
     })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: h4 }]);
 
-    // reviewCommit (h3) > range_base (h2 === fix)
+    // Negative: without diff_base === mergeBase, partial range_base >= fix fails closed in both clearByReview and clearByTrailer.
     expect(clearByReview(f.dir, {
-      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: f.h2, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: f.h2 })], open: WHOLE_OPEN,
     })).toEqual([]);
     expect(clearByTrailer(f.dir, {
-      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: f.h2, diff_base: f.mergeBase })], open: WHOLE_OPEN,
-    })).toEqual([]);
-
-    // reviewCommit (h4) > range_base (h3) > fix (h2)
-    expect(clearByReview(f.dir, {
-      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: f.h2 })], open: WHOLE_OPEN,
     })).toEqual([]);
     expect(clearByReview(f.dir, {
       head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, review_scope: 'all' })], open: WHOLE_OPEN,
     })).toEqual([]);
     expect(clearByTrailer(f.dir, {
-      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3 })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByTrailer(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, diff_base: f.h1 })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    // Negative: even with diff_base === mergeBase, range_base after reviewCommit (h4 > h3) fails closed.
+    expect(clearByReview(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: h4, diff_base: f.mergeBase })], open: WHOLE_OPEN,
     })).toEqual([]);
   });
 
@@ -3098,12 +3123,12 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     expect(clearByReview(f.dir, {
       head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: s1, review_scope: 'all' })], open: WHOLE_OPEN,
     })).toEqual([]);
+    expect(clearByTrailer(f.dir, {
+      head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: s1, diff_base: f.h1 })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    // Positive control on the merge commit: diff_base=mergeBase covers the full PR diff (mergeBase..mHead).
     expect(clearByReview(f.dir, {
       head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: s1, diff_base: f.mergeBase })], open: WHOLE_OPEN,
-    })).toEqual([]);
-    // Positive control on the merge commit with range_base=h1 (strict ancestor of fix) and diff_base=mergeBase.
-    expect(clearByReview(f.dir, {
-      head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: f.h1, diff_base: f.mergeBase })], open: WHOLE_OPEN,
     })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: mHead }]);
 
     // 2. Criss-cross merge with two merge-bases: pre-merge-base ancestors on main (via either merge-base) fail closed.

@@ -560,9 +560,10 @@ function hasAllowedRowScopes(row: Row): boolean {
 
 /**
  * Whether a verified review row's effective diff covered the whole PR (`reviewMergeBase..commit_full`).
- * Requires an exact merge-base match against the review commit's merge-base with `baseRef` (older
- * ancestors can cancel branch changes and hide defects) and checks `diff_base` first so a mismatched,
- * blank, or invalid `diff_base` always fails closed even when `range_base` is null or `review_scope === 'all'`.
+ * Requires an exact merge-base match against the review commit's unique merge-base with `baseRef` (older
+ * ancestors can cancel branch changes and hide defects). Checks `diff_base` first so a mismatched, blank,
+ * or invalid `diff_base` always fails closed; without `diff_base`, requires `range_base == null` or
+ * `range_base === mergeBase` (a narrower `range_base` never proves whole-PR coverage even under `review_scope === 'all'`).
  */
 function coversWholePr(
   row: Row,
@@ -571,13 +572,9 @@ function coversWholePr(
 ): boolean {
   const mb = mergeBase && SHA.test(mergeBase) ? mergeBase.toLowerCase() : '';
   if (!mb) return false;
-  const matchesMergeBase = (ref: string | null): boolean => !!ref && ref === mb;
-  if (hasExplicitDiffBase(row)) {
-    return matchesMergeBase(resolveRef(row.diff_base));
-  }
+  if (hasExplicitDiffBase(row)) return resolveRef(row.diff_base) === mb;
   if (row.range_base == null) return true;
-  if (matchesMergeBase(resolveRef(row.range_base))) return true;
-  return row.review_scope === 'all';
+  return resolveRef(row.range_base) === mb;
 }
 
 /**
@@ -586,8 +583,8 @@ function coversWholePr(
  * left nothing open (allowlisted clean/passed status, zero issues_found/critical/findings_open, verified derived findings_file,
  * no open inline findings, and no sibling voice, review-late-defer, or later review/review-fix-check/voice row on
  * review.commit_full..head with open blockers). `whole` also requires it to have read the whole PR (via `coversWholePr`: no
- * mismatched `diff_base`, with `range_base` null, `diff_base` or `range_base` equal to the review commit's merge-base, or
- * `review_scope === 'all'`), not only a repeat round's partial range.
+ * mismatched `diff_base`, with `range_base` null or `diff_base` / `range_base` equal to the review commit's unique merge-base),
+ * not only a repeat round's partial range.
  */
 function cleanReviewOf(
   repoRoot: string,
@@ -605,17 +602,23 @@ function cleanReviewOf(
   baseRef?: string,
 ): Row | undefined {
   const fixLower = fix.toLowerCase();
-  const inRange = (r: Row, reviewCommit: string, mb: string | undefined): boolean => {
-    const checkBound = (raw: unknown): boolean => {
-      const b = resolveRef(raw);
-      if (!b || !mb || !baseRef) return false;
+  const inRange = (r: Row, reviewCommit: string, mb: string): boolean => {
+    const checkBound = (b: string | null): boolean => {
+      if (!b || !baseRef) return false;
       if (!ancestor(repoRoot, b, reviewCommit)) return false;
       if (b === mb) return strictlyNotAncestor(repoRoot, fixLower, mb) && strictlyNotAncestor(repoRoot, fixLower, baseRef);
       return b !== fixLower && ancestor(repoRoot, b, fixLower) && strictlyNotAncestor(repoRoot, b, baseRef);
     };
-    if (r.range_base != null && !checkBound(r.range_base)) return false;
-    if (hasExplicitDiffBase(r) && !checkBound(r.diff_base)) return false;
-    return true;
+    if (hasExplicitDiffBase(r)) {
+      const db = resolveRef(r.diff_base);
+      if (!checkBound(db)) return false;
+      if (r.range_base != null) {
+        const rb = resolveRef(r.range_base);
+        if (db === mb ? (!rb || !ancestor(repoRoot, rb, reviewCommit)) : !checkBound(rb)) return false;
+      }
+      return true;
+    }
+    return r.range_base == null ? checkBound(mb) : checkBound(resolveRef(r.range_base));
   };
   return rows.find((r, idx) => {
     if (!r || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || !hasAllowedRowScopes(r)) return false;
