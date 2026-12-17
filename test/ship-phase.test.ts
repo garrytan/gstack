@@ -447,7 +447,7 @@ describe('observational elapsed clock (no 100-minute stop)', () => {
     expect(bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '9', '--reading', '4000', '--credits', '4']).status).toBe(0);
   });
 
-  test('elapsed clock accurately separates active vs parked time, wall fallback, and nested checkouts while exiting 0', () => {
+  test('elapsed clock accurately separates active vs parked time while exiting 0', () => {
     const parked = box();
     start(parked);
     backdate(parked, 180, false);
@@ -465,7 +465,9 @@ describe('observational elapsed clock (no 100-minute stop)', () => {
     const busyOut = bin(busy, 'gstack-ship-budget', ['note', '--record', busy.record, '--step', '16', '--reading', '2000', '--credits', '2']);
     expect(busyOut.status, busyOut.stdout + busyOut.stderr).toBe(0);
     expect(busyOut.stdout).toMatch(/^CLOCK: active_min=1[34]\d wall_min=18\d parked_min=3\d source=log$/m);
+  });
 
+  test('elapsed clock falls back to wall time cleanly when ship-calls.jsonl is absent', () => {
     const wall = box();
     start(wall);
     backdate(wall, 120, false);
@@ -473,8 +475,21 @@ describe('observational elapsed clock (no 100-minute stop)', () => {
     const plain = bin(wall, 'gstack-ship-budget', ['note', '--record', wall.record, '--step', '6', '--reading', '2000', '--credits', '2'], { GSTACK_CAPY: '' });
     expect(plain.status, plain.stdout + plain.stderr).toBe(0);
     expect(plain.stdout).toMatch(/^CLOCK: active_min=1[12]\d wall_min=1[12]\d parked_min=0 source=wall$/m);
+  });
 
-    // Other checkout and nested checkout calls do not inflate active_min; subdirectory calls do
+  test("another checkout's gstack calls do not inflate this checkout's active_min", () => {
+    const b = box();
+    start(b);
+    backdate(b, 180, false);
+    calls(b, 180, 150, b.repo);
+    calls(b, 148, 22, path.join(b.root, 'elsewhere'));
+    calls(b, 20, 0, b.repo);
+    const ok = bin(b, 'gstack-ship-budget', ['note', '--record', b.record, '--step', '16', '--reading', '2000', '--credits', '2']);
+    expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/^CLOCK: active_min=5[0-6] wall_min=18\d parked_min=12\d source=log$/m);
+  });
+
+  test("a nested checkout's gstack calls do not inflate the parent's active_min; a subdirectory's do", () => {
     for (const [where, highActive] of [['nested', false], ['src', true]] as const) {
       const b = box();
       start(b);

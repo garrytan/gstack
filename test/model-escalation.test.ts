@@ -13,6 +13,7 @@ import {
   ESCALATION_CAP_MAX_USD,
   ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
+  parseEscalationJson,
   selectEscalationModels,
   type EscalationDecision,
   type EscalationTag,
@@ -504,8 +505,30 @@ describe('CLI integration: deterministic JSON schema, --input, --git-diff, resol
       parallel_slice_model: 'gemini-4-neon',
       review_model: 'gpt-6.3-astra',
       audit_budget_usd: null,
+      cap_usd_range: null,
       max_hops: null,
     });
+    const human = modelsMain(['resolve', '--role', 'escalation', '--providers', 'anthropic,openai,google'], env);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain('no default dollar ceiling');
+    expect(human.stdout).toContain('no default cap or hop ceiling');
+    expect(human.stdout).not.toContain('$null');
+    expect(human.stdout).not.toContain('Infinity');
+    expect(human.stdout).not.toContain('max_hops=null');
+  });
+
+  test('parseEscalationJson accepts cap_usd: null as uncapped and classifyEscalation rejects negative/non-finite capUsd', () => {
+    const { root, env } = enabledFixture();
+    expect(parseEscalationJson('{"tags":["hard"],"cap_usd":null}').capUsd).toBeUndefined();
+    expect(parseEscalationJson('{"tags":["hard"],"capUsd":null,"cap_usd":50}').capUsd).toBeUndefined();
+    const inputPath = path.join(root, 'null-cap.json');
+    fs.writeFileSync(inputPath, JSON.stringify({ tags: ['hard'], cap_usd: null }));
+    const cliNull = classifyCli(['--input', inputPath, '--providers', 'anthropic,openai,google'], env);
+    expect(cliNull.code).toBe(0);
+    expect(cliNull.out).toMatchObject({ escalate: true, cap_usd: null });
+    for (const bad of [-5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => classifyEscalation({ tags: ['hard'], capUsd: bad }, { env })).toThrow(RangeError);
+    }
   });
 
   test.skipIf(process.platform === 'win32')('gstack-config auto_escalate and Google agent_model families round-trip and reject invalid writes', () => {

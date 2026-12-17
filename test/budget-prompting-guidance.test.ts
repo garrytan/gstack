@@ -133,6 +133,10 @@ describe('budget-prompting guidance alignment', () => {
   test('preserves genuine owner-only holds and removes default 50M cap from docs/ship-budget.md', () => {
     expect(read('docs/ship-budget.md')).toContain('no default token cap');
     expect(read('docs/ship-budget.md')).not.toContain('BUDGET_DEFAULT_CAP: 50M');
+    expect(read('capy/skill/gstack/SKILL.md')).toContain('no default token cap');
+    expect(read('capy/skill/gstack/SKILL.md')).not.toContain('STOP: past 100 minutes');
+    expect(read('capy/skill/gstack/SKILL.md')).not.toContain('<=$250, <=3 threads');
+    expect(read('capy/skill/gstack/SKILL.md')).not.toContain('Size one total upfront budget');
 
     for (const rel of ['capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'crew/docs/captain.md', 'captain/SKILL.md']) {
       const text = flat(rel);

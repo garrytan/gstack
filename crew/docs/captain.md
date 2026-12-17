@@ -35,11 +35,11 @@ by a daily pass; nothing is retried into green.
   destructive or irreversible, and shipping past a genuine review blocker unless crew policy
   explicitly delegates that ruling. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
-  lanes on disjoint files with one total upfront budget (build, review/verification,
-  closeout and restart), keeps the rules file, the digest and the notes, validates READYs,
+  lanes on disjoint files with observational spend tracking (no default agent-imposed
+  dollar/token ceilings), keeps the rules file, the digest and the notes, validates READYs,
   builds and merges trains, calls slots, relays owner-only asks in the three shapes, runs
-  the flaky pass, handles routine in-scope engineering budget adjustments within crew share
-  (routing crew share gaps to the workflow/org orchestrator, never an owner picker), audits
+  the flaky pass, handles routine explicit-cap adjustments (never raising an owner picker
+  for routine engineering cost), audits
   existing valid evidence before raising any stop or ask, and decides everything that needs
   no access, credentials, explicit owner-set cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
   blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
@@ -167,8 +167,8 @@ independent review, CI (via early push), and host preparation instead of seriali
 independent steps, and bind every check, review, and receipt to exact revisions (commit,
 tree, and head SHAs) so stale evidence never clears a newer head.
 
-A lane works under outcome-level authority with one total upfront budget inside existing
-gates, surfacing only genuine owner-only exceptions. It edits only the files it was given.
+A lane works under outcome-level authority inside existing
+gates with observational spend tracking (no default agent-imposed dollar/token cap), surfacing only genuine owner-only exceptions. It edits only the files it was given.
 The controller keeps the ownership list in the digest's **In progress**; a lane that needs
 a file another live lane owns tells the controller, who routes it, and never edits it
 itself. Everything crosses the crew through the controller (cross-thread questions,
@@ -1003,8 +1003,8 @@ rerun reports its spend.
 ## Spend ceilings and self-correction sweeps
 
 A crew that adds up its spend only after the week ends finds the waste a week late. Three
-standing habits catch it while it can still be stopped: a weekly ceiling, a daily spend
-audit with a stall check, and a blind self-audit by other model families. Which model a
+standing habits keep spend visible without agent-imposed pauses: explicit owner-configured
+ceilings when set, a daily observational spend audit, and a blind self-audit by other model families. Which model a
 thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)
 holds the task-class routing defaults and [when to pay for the frontier tier](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
 has the break-even check.

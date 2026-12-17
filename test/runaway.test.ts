@@ -56,7 +56,6 @@ describe('gstack-runaway scan', () => {
       task(90, 'cold read A m6 w3m6c', 1e5), task(91, 'cold read B m6 w3m6c', 1e5), task(89, 'ship docs audit w3', 1e5)] };
     const r = run('scan', '--thread', write('unattr.json', doc), '--now', NOW);
     expect(r.out).toContain('max_rounds=2(#526) review_subagents=4(unattributed 2)');
-    expect(r.out).not.toContain('review_rounds');
   });
 
   test('high-token subagents and standing threads emit observational metrics only (no default STOP/ROTATE/DEFER flags)', () => {
@@ -396,7 +395,7 @@ describe('/runaway-stopper skill', () => {
     const doc = { code: 'GSTA-998', status: 'idle', created_at: '2026-11-06T02:00:00Z', cost: { tokens: 1e6 }, tasks: [], events: page.map(project) };
     const out = run('scan', '--thread', write('skill-warm.thread.json', doc), '--now', NOW).out;
     expect(out).toContain('empty_wake=0%/20');
-    expect(out).not.toContain('FLAG: WARN empty_wake');
+    expect(out).toContain('empty_spend=0%');
   });
   // Value: protects=a Captain's sends to its crew are action, so its empty-wake share is not inflated (four Captains measured 46%, 46%,
   //   53% and 35% empty with sends counted as reports, against a hand count of 34%, 36%, 43% and 31%); fails_when=the projection drops

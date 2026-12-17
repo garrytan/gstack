@@ -595,6 +595,9 @@ export function classifyEscalation(
 
   const primary = matches.find(m => m.tier === tier) ?? matches[0];
   const triggers = matches.map(m => m.name);
+  if (input.capUsd !== undefined && (!Number.isFinite(input.capUsd) || input.capUsd < 0)) {
+    throw new RangeError('cap_usd must be a non-negative finite number');
+  }
   const capUsd = input.capUsd !== undefined
     ? Math.floor(input.capUsd * 100) / 100
     : null;
@@ -722,7 +725,8 @@ export function parseEscalationJson(raw: string): EscalationInput {
   const hoursRaw = asNumber(obj.workingHours ?? obj.working_hours ?? obj.elapsedHours ?? obj.elapsed_hours, 'working_hours');
   const workingHours = hoursRaw ?? (minutes !== undefined ? minutes / 60 : undefined);
 
-  const capUsd = asNumber(obj.capUsd ?? obj.cap_usd, 'cap_usd');
+  const rawCapUsd = 'capUsd' in obj ? obj.capUsd : obj.cap_usd;
+  const capUsd = rawCapUsd === null ? undefined : asNumber(rawCapUsd, 'cap_usd');
   let model: string | undefined;
   if (obj.model !== undefined) {
     if (typeof obj.model !== 'string' || !obj.model.trim()) throw new Error('model must be a non-empty string');

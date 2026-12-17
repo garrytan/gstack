@@ -101,7 +101,7 @@ export interface Ledger {
   /** The checkout the run ships and the harness it runs under (GST-3546): lib/ship-run-live.ts stops counting an ended or dead run as open. */
   checkout?: string; owner?: RunOwner;
   tool_channel?: 'lab' | 'stable'; lab_name?: string; tool_sha?: string;
-  /** Where the 100-minute clock starts (lib/ship-clock.ts): created_at, or the resume after a time stop. */
+  /** Where the observational elapsed clock starts (lib/ship-clock.ts): created_at, or the resume anchor. */
   clock_from?: string;
   /** The run a later start on the same record opened instead of re-attaching this one (GST-4109); resume clears it. */
   superseded_by?: string;
