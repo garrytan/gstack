@@ -255,11 +255,11 @@ async function cmdRun(root: string, rest: string[], json: boolean, parentGuard: 
         vetoPaths.add(r.path);
       };
       addVeto(pregateMirrorPath(ctx.wtree, ctx.env));
-      for (const rel of ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json']) {
-        const gp = spawnSync('git', ['rev-parse', '--git-path', rel], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
-        if (gp.status !== 0 || !gp.stdout.trim()) { blocked = true; continue; }
-        addVeto(path.resolve(root, gp.stdout.trim()));
-      }
+      const shadowRels = ['gstack/pregate-guards.json', 'gstack/pregate-finish-preflight.json'];
+      const gp = spawnSync('git', ['rev-parse', ...shadowRels.flatMap(rel => ['--git-path', rel])], { cwd: root, env: ctx.env, encoding: 'utf8', timeout: 15_000 });
+      const gpLines = gp.status === 0 ? gp.stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+      if (gpLines.length !== shadowRels.length) blocked = true;
+      else for (const relOut of gpLines) addVeto(path.resolve(root, relOut));
       const norm = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
       const rootCanon = realish(root);
       if (rootCanon.dangling) blocked = true;

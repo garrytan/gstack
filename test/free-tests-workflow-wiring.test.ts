@@ -5,11 +5,9 @@
  *   1. It invokes the CANONICAL runner (bun run test:free), not a raw
  *      `bun test <dirs>` glob — the runner owns TEST_ROOTS and strict-output
  *      classification, so a truncated run can't report green.
- *   2. It is SECRETLESS where code runs: free tests make no API calls, and
- *      keeping keys out means fork PRs get real signal here. The one allowed
- *      `secrets.` reference is TRUNK_API_TOKEN in the learning-only
- *      trunk-dynamic-ci observer, which checks out and runs nothing of the
- *      PR's and no job depends on; any other reference is a regression.
+ *   2. It is SECRETLESS: free tests make no API calls, and keeping keys out
+ *      means fork PRs get real signal here. Any `secrets.` reference in the
+ *      workflow is a regression.
  *   3. It triggers on `pull_request` (never `pull_request_target`, which
  *      would hand a fork PR the base repo's context).
  *

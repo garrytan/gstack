@@ -325,9 +325,20 @@ export interface GuardReuseHit {
 
 export const DEFAULT_GUARD_REUSE_MAX_AGE_MS = 24 * 3600_000;
 
+function realpathSafe(p: string): string {
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
+}
+
 function runtimeVersions(env: NodeJS.ProcessEnv): { bun: string | null; node: string | null; os: string; arch: string; image: string | null } {
+  const pathEnv = env.PATH ?? env.Path ?? '';
+  const resolveBin = (bin: string): string | null => (typeof Bun !== 'undefined' && typeof Bun.which === 'function' ? Bun.which(bin, { PATH: pathEnv }) : bin);
   const version = (bin: string): string | null => {
-    const r = spawnSync(bin, ['--version'], { env, encoding: 'utf8', timeout: 15_000 });
+    const resolved = resolveBin(bin);
+    if (!resolved) return null;
+    if (bin === 'bun' && typeof Bun !== 'undefined' && typeof Bun.version === 'string' && realpathSafe(resolved) === realpathSafe(process.execPath)) {
+      return Bun.version;
+    }
+    const r = spawnSync(resolved, ['--version'], { env, encoding: 'utf8', timeout: 15_000 });
     return r.status === 0 ? (r.stdout || '').trim().replace(/^v/, '') || null : null;
   };
   return {

@@ -52,8 +52,8 @@ function guardVetoLedgerPath(ctx: PregateContext): string | null {
  * Append one immutable veto row to this checkout's .git/gstack/guard-vetoes.jsonl on any non-pass guard run.
  * Survives pregate.json overwrites, by-tree mirror clobbers (--only secrets / clear), and prepushGuards rmSync.
  */
-function recordGuardVeto(ctx: PregateContext, baseLabel: string, status: string, ts: string): void {
-  const ledger = guardVetoLedgerPath(ctx);
+function recordGuardVeto(ctx: PregateContext, baseLabel: string, status: string, ts: string, ledgerPath?: string | null): void {
+  const ledger = ledgerPath === undefined ? guardVetoLedgerPath(ctx) : ledgerPath;
   if (!ledger) return;
   try {
     fs.mkdirSync(path.dirname(ledger), { recursive: true });
@@ -61,16 +61,35 @@ function recordGuardVeto(ctx: PregateContext, baseLabel: string, status: string,
   } catch { /* best-effort append; pregate.json itself still records the failure */ }
 }
 
+/** True when any existing ancestor component of filePath is a dangling symlink or unreadable. */
+function hasBrokenAncestor(filePath: string): boolean {
+  let cur = path.dirname(path.resolve(filePath));
+  while (true) {
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        try { fs.statSync(cur); } catch { return true; }
+      }
+      return false;
+    } catch (e: any) {
+      if (e?.code !== 'ENOENT') return true;
+      const parent = path.dirname(cur);
+      if (parent === cur) return false;
+      cur = parent;
+    }
+  }
+}
+
 /**
  * Fail-closed check against this checkout's append-only guard veto ledger. Returns true on unreadable/corrupt
  * ledger lines, git-path resolution error, or any non-pass row at the same working tree (wtree) at or after passTs.
  */
-/** Read a regular file fail-closed: only ENOENT from lstatSync counts as absent; EACCES/ELOOP/ENOTDIR/dangling symlinks/non-files return 'error'. */
+/** Read a regular file fail-closed: only ENOENT with intact ancestors counts as absent; EACCES/ELOOP/ENOTDIR/dangling symlinks/non-files return 'error'. */
 function readRegularFileFailClosed(filePath: string): { kind: 'missing' } | { kind: 'error' } | { kind: 'ok'; text: string } {
   try {
     fs.lstatSync(filePath);
   } catch (e: any) {
-    return e?.code === 'ENOENT' ? { kind: 'missing' } : { kind: 'error' };
+    return e?.code === 'ENOENT' && !hasBrokenAncestor(filePath) ? { kind: 'missing' } : { kind: 'error' };
   }
   try {
     if (!fs.statSync(filePath).isFile()) return { kind: 'error' };
@@ -285,6 +304,8 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
   const dir = checkScratch(ctx.scratch, 'guards');
   const runs: GuardRun[] = [];
   const localVeto = { blocked: reuseBlocked, allFiles: [...priorFiles, ...vetoFiles] };
+  let vetoLedger: string | null | undefined;
+  const resolveVetoLedger = (): string | null => (vetoLedger === undefined ? (vetoLedger = guardVetoLedgerPath(ctx)) : vetoLedger);
   let lastVetoTs: string | null = null;
   try {
     for (const g of selected) {
@@ -296,12 +317,12 @@ async function run(ctx: PregateContext): Promise<CheckResult> {
         runs.push(res);
         if (res.environment || res.timedOut || res.exit !== 0) {
           lastVetoTs = new Date().toISOString();
-          recordGuardVeto(ctx, baseLabel, res.environment || res.timedOut ? 'incomplete' : 'fail', lastVetoTs);
+          recordGuardVeto(ctx, baseLabel, res.environment || res.timedOut ? 'incomplete' : 'fail', lastVetoTs, resolveVetoLedger());
         }
       }
     }
   } catch (err) {
-    recordGuardVeto(ctx, baseLabel, 'incomplete', new Date().toISOString());
+    recordGuardVeto(ctx, baseLabel, 'incomplete', new Date().toISOString(), resolveVetoLedger());
     throw err;
   }
   const lines = [`runtime: ${runtime.label}`];
