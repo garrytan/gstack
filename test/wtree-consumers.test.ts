@@ -104,3 +104,49 @@ describe('gstack-evidence', () => {
     expect(warnings[0]).toMatch(WTREE_FAILED);
   });
 });
+
+describe('gstack-wtree clean-tree fast path invariants', () => {
+  test('never rewrites .git/index and detects an advanced submodule gitlink even with submodule.<name>.ignore=all', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-wtree-fast-'));
+    const sub = path.join(tmp, 'sub-origin');
+    const repo = path.join(tmp, 'super');
+    cleanups.push(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(repo, { recursive: true });
+
+    gitIn(sub, 'init -q -b main');
+    fs.writeFileSync(path.join(sub, 's.txt'), 'v1\n');
+    gitIn(sub, 'add s.txt');
+    gitIn(sub, 'commit -q -m init');
+
+    gitIn(repo, 'init -q -b main');
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'hello\n');
+    gitIn(repo, 'add a.txt');
+    gitIn(repo, 'commit -q -m init');
+    gitIn(repo, `-c protocol.file.allow=always submodule add -q "${sub}" vendor/sub`);
+    gitIn(repo, 'commit -q -m "add sub"');
+    gitIn(repo, 'config submodule.vendor/sub.ignore all');
+
+    const headTree = gitIn(repo, 'rev-parse HEAD^{tree}').trim();
+    // Dirty file stat-cache (mtime change with identical content): gstack-wtree must NOT rewrite .git/index.
+    const idxPath = path.join(repo, '.git', 'index');
+    const before = fs.statSync(idxPath);
+    const future = new Date(Date.now() + 10_000);
+    fs.utimesSync(path.join(repo, 'a.txt'), future, future);
+    const cleanOut = runBin(path.join(ROOT, 'bin', 'gstack-wtree'), [], { cwd: repo });
+    expect(cleanOut.status, cleanOut.stderr).toBe(0);
+    expect(cleanOut.stdout.trim()).toBe(headTree);
+    const after = fs.statSync(idxPath);
+    expect(after.ino).toBe(before.ino);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+
+    // Advance the submodule commit: even with submodule.<name>.ignore=all, gstack-wtree must not return stale HEAD^{tree}.
+    const subWork = path.join(repo, 'vendor', 'sub');
+    fs.writeFileSync(path.join(subWork, 's.txt'), 'v2\n');
+    gitIn(subWork, 'add s.txt');
+    gitIn(subWork, 'commit -q -m advance');
+    const advancedOut = runBin(path.join(ROOT, 'bin', 'gstack-wtree'), [], { cwd: repo });
+    expect(advancedOut.status, advancedOut.stderr).toBe(0);
+    expect(advancedOut.stdout.trim()).not.toBe(headTree);
+  });
+});

@@ -55,11 +55,11 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string; err: stri
  * stamp_paths only version rewrites). A changed release output passes only when release_tool regenerates the same bytes
  * at the new version (GST-1176's rule, the Version Gate's regeneratedAtBase).
  */
-export function classifyRelease(o: { repoRoot: string; policy: ShipPolicy; mergeBase: string; head: string }): ReleaseVerdict {
+export function classifyRelease(o: { repoRoot: string; policy: ShipPolicy; mergeBase: string; head: string; wasVersion?: { rel: string; version: string }; nowVersion?: { rel: string; version: string } }): ReleaseVerdict {
   const no = (reason: string): ReleaseVerdict => ({ ok: false, reason });
   const dir = o.policy.changelog_fragments?.dir.replace(/\/+$/, '');
   if (!dir) return no('the base policy has no changelog_fragments, so there is no release stamp to check');
-  const [was, now] = [versionAtRef(o.repoRoot, o.mergeBase), versionAtRef(o.repoRoot, o.head)];
+  const [was, now] = [o.wasVersion ?? versionAtRef(o.repoRoot, o.mergeBase), o.nowVersion ?? versionAtRef(o.repoRoot, o.head)];
   if ('error' in was || 'error' in now) return no('error' in was ? was.error : (now as { error: string }).error);
   const status = git(o.repoRoot, ['diff', '--name-status', '--no-renames', o.mergeBase, o.head, '--', dir + '/']);
   if (!status.ok) return no(`cannot list the fragments ${o.head.slice(0, 12)} changes: ${status.err.split('\n')[0]}`);
@@ -76,7 +76,7 @@ export function classifyRelease(o: { repoRoot: string; policy: ShipPolicy; merge
   const w = versionWidth(was.version);
   const expected = fmtVersion(bumpVersion(base, effectiveBump(o.policy.bump === 'patch' ? 'patch' : 'micro', atBase.fragments), w), w);
   if (now.version !== expected || cmpVersion(parseVersion(now.version)!, base) <= 0) return no(`the head carries ${now.version}; the release of ${was.version} with these fragments is ${expected}`);
-  const receipt = buildReceipt({ repoRoot: o.repoRoot, gated: o.mergeBase, current: o.head, policy: o.policy, policyLabel: 'base' });
+  const receipt = buildReceipt({ repoRoot: o.repoRoot, gated: o.mergeBase, current: o.head, policy: o.policy, policyLabel: 'base', versionRel: now.rel, oldVersion: was.version, newVersion: now.version });
   if ('error' in receipt) return no(receipt.error);
   const residual = receipt.files.filter(f => f.verdict === 'changed');
   const outside = residual.filter(f => !matchesAny(o.policy.release_outputs, f.path));

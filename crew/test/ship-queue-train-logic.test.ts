@@ -10,7 +10,7 @@ import { DISPATCH_INPUTS, dedupeKey, dispatchPlan, findDuplicateRun, makeNonce, 
 import { DEFAULT_POLICY, TRAIN_KEYS_VERSION, validatePolicy } from '../../lib/ship-policy';
 import { fillDue, orderSlots, parseOrder, parsePins, prsArgs } from '../lib/ship-queue-train';
 import { gstackPaidSelection, skillOwnCases, touchedSkills } from '../lib/ship-queue-train-ready';
-import { normalizeRemoteUrl, repoIdentity, type TrainSlot } from '../lib/ship-queue-train-record';
+import { isPartialRemote, normalizeRemoteUrl, repoIdentity, type TrainSlot } from '../lib/ship-queue-train-record';
 import { INFRA_REDISPATCH, REBUILD_ONCE, classifyBisect, classifyGate, redCasesOutsidePlan } from '../lib/ship-queue-train-verdict';
 import { EVAL_POLICY } from '../../test/helpers/periodic-exclude-data';
 import { COMPLETE, FAIL, PASS, TRAIN_BLOCK } from '../../test/helpers/ship-queue-train-fixture';
@@ -300,6 +300,40 @@ describe('bisect red cases: the ids the gate plan holds (#3580)', () => {
   });
   test('a red id no panel holds is refused', () => {
     expect(redCasesOutsidePlan({ red_cases: ['c2'], panels: [FAIL('c1')] })).toBe("red case c2 is not in the gate's plan");
+  });
+});
+
+describe('isPartialRemote git config semantics', () => {
+  test('handles bare implicit promisor, last-value-wins overrides, numeric booleans, and remote names with spaces', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-partial-remote-'));
+    try {
+      const g = (...args: string[]) => spawnSync('git', args, { cwd: tmp, encoding: 'utf8', timeout: 15_000 });
+      expect(g('init', '-q', '-b', 'main').status).toBe(0);
+      const cfgPath = path.join(tmp, '.git', 'config');
+      const baseCfg = fs.readFileSync(cfgPath, 'utf8');
+
+      // Bare implicit boolean [remote "origin"] promisor (no =) -> true
+      fs.writeFileSync(cfgPath, baseCfg + '\n[remote "origin"]\n\tpromisor\n');
+      expect(isPartialRemote(tmp, 'origin')).toBe(true);
+
+      // Last-value-wins override: promisor=true followed by promisor=false -> false
+      fs.writeFileSync(cfgPath, baseCfg + '\n[remote "origin"]\n\tpromisor = true\n\tpromisor = false\n');
+      expect(isPartialRemote(tmp, 'origin')).toBe(false);
+
+      // Numeric boolean 2 -> true; 0 -> false
+      fs.writeFileSync(cfgPath, baseCfg + '\n[remote "origin"]\n\tpromisor = 2\n');
+      expect(isPartialRemote(tmp, 'origin')).toBe(true);
+      fs.writeFileSync(cfgPath, baseCfg + '\n[remote "origin"]\n\tpromisor = 0\n');
+      expect(isPartialRemote(tmp, 'origin')).toBe(false);
+
+      // Last-value-wins empty partialclonefilter override -> false; remote name with space -> true
+      fs.writeFileSync(cfgPath, baseCfg + '\n[remote "my remote"]\n\tpartialclonefilter = blob:none\n\tpartialclonefilter =\n');
+      expect(isPartialRemote(tmp, 'my remote')).toBe(false);
+      fs.writeFileSync(cfgPath, baseCfg + '\n[remote "my remote"]\n\tpartialclonefilter = blob:none\n');
+      expect(isPartialRemote(tmp, 'my remote')).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

@@ -9,7 +9,7 @@ import { collect, judge, parseFindings, rank, readJsonl, type MergedLine } from 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
 const STATE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatch-state-'));
-const STATE_ENV = { ...process.env, GSTACK_STATE_ROOT: STATE_ROOT, GSTACK_HOME: STATE_ROOT };
+const STATE_ENV = { ...process.env, GSTACK_STATE_ROOT: STATE_ROOT, GSTACK_HOME: STATE_ROOT, GSTACK_OFFLINE: '1' };
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatch-')); dirs.push(d); return d; };

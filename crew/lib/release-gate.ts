@@ -617,7 +617,7 @@ export function verifyReleaseStampCommit(env: GateEnv, policy: ShipPolicy, sha: 
     return { ok: false, reason: `VERSION did not increase (${was.version} -> ${now.version})` };
   }
   const normalizedPolicy: ShipPolicy = { ...policy, changelog_fragments: { ...policy.changelog_fragments, dir } };
-  const verdict = classifyRelease({ repoRoot: env.repoRoot, policy: normalizedPolicy, mergeBase: parent.out, head: sha });
+  const verdict = classifyRelease({ repoRoot: env.repoRoot, policy: normalizedPolicy, mergeBase: parent.out, head: sha, wasVersion: was, nowVersion: now });
   return verdict.ok ? verdict : { ok: false, reason: verdict.reason, fatal: OPERATIONAL_STAMP_ERROR.test(verdict.reason) };
 }
 

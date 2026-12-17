@@ -26,7 +26,7 @@ import type { RunOwner } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { capyDriveFolder } from './autoplan-checkpoint';
-import { BIN_DIR, runScriptSync } from './script-invocation';
+import { repoBranch, slugFromEnvironment } from './bin-context';
 import { SMALL_DIFF_LINES, type Role } from './review-depth';
 
 export const SHIP_STEPS = ['0.9', '1', '2', '3', '4', '5', '6', '6.5', '7', '8', '9', '10', '11', '11.5', '12', '13', '14', '14.5', '15', '16', '17', '18', '19', '20', '21', '22'] as const;
@@ -575,13 +575,17 @@ export function ledgerFileFor(o: { run?: string; record?: string }, env: NodeJS.
   throw usageError('pass --run <id> or --record <path>; runs are never found by branch or directory');
 }
 
-/** REPO_SLUG and BRANCH exactly as gstack-review-log sees them (bin/gstack-slug); a .gstack-project marker never moves them. */
+/** REPO_SLUG and BRANCH matching bin/gstack-slug --repo natively (zero shell spawns); a .gstack-project marker never moves them. */
 export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: string; reviewLog: string } {
-  const get = (k: string) => runScriptSync(path.join(BIN_DIR, 'gstack-slug'), ['--get', k], { cwd, env, encoding: 'utf8', timeout: 30_000 });
-  const s = get('REPO_SLUG'), b = get('BRANCH');
-  const slug = s.stdout?.trim(), branch = b.stdout?.trim();
-  if (s.status !== 0 || b.status !== 0 || !slug || !branch) throw usageError(`cannot resolve the repository slug and branch in ${cwd} (bin/gstack-slug exit ${s.status || b.status})`);
-  const dir = path.join(resolveStateRoot(env), 'projects', slug);
+  let physCwd: string;
+  try { physCwd = fs.realpathSync(cwd); } catch {
+    throw usageError(`cannot resolve the repository slug and branch in ${cwd} (directory does not exist)`);
+  }
+  const stateRoot = resolveStateRoot(env);
+  const slug = slugFromEnvironment(stateRoot, physCwd, { scope: 'repository', env });
+  const branch = repoBranch(physCwd, env);
+  if (!slug || !branch) throw usageError(`cannot resolve the repository slug and branch in ${cwd}`);
+  const dir = path.join(stateRoot, 'projects', slug);
   return { marker: path.join(dir, `${branch}-ship-budget.json`), reviewLog: path.join(dir, `${branch}-reviews.jsonl`) };
 }
 

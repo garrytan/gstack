@@ -29,7 +29,7 @@ const COPIED = [
 const bases: string[] = [];
 /** Registers the per-test fixture cleanup; each test file calls it at top level (a hook in this module would bind to the first importing file only). */
 export function useDoctorCleanup() {
-  afterEach(() => { for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true }); });
+  afterEach(() => { for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 }
 
 export const write = (file: string, text: string, mode = 0o644) => {
