@@ -36,12 +36,17 @@ const hasRecordedDisposition = (f: Row, derived: boolean): boolean => {
 function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows: readonly Row[]; derived: boolean } | { error: string } {
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
   const inline = Array.isArray(row.findings) ? row.findings : [];
-  if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
+  const hydratedFromFile = inline.length > 0 && row.status_source === 'derived' &&
+    typeof row.findings_file === 'string' && row.findings_from === row.findings_file;
+  if ((inline.length > 0 && !hydratedFromFile) || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
     return { rows: inline, derived: row.status_source === 'derived' };
   }
   try {
     const read = readJsonl(row.findings_file);
     if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
+    if (hydratedFromFile && read.rows.length !== inline.length) {
+      return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: hydrated findings count (${inline.length}) disagrees with findings_file ${row.findings_file} (${read.rows.length})` };
+    }
     return { rows: read.rows, derived: true };
   } catch {
     return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };

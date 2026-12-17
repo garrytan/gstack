@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { validateShipRow } from '../lib/review-eligibility';
 import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -415,12 +416,85 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
         reason: 'completed clean pass on unchanged content',
       });
 
+      // Canonical disposition-only resolved CRITICAL findings stay CURRENT through gstack-review-read and pass validateShipRow
+      const canonicalFile = path.join(stateRoot, 'canonical-fixed.jsonl');
+      const canonicalContent = [
+        JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', id: 'f-1', title: 'fixed crit', severity: 'Critical', disposition: 'fixed' }),
+        JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', id: 'f-2', title: 'resolved crit', severity: 'Critical', status: 'resolved' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(canonicalFile, canonicalContent);
+      const start2 = runBin('gstack-review-log', ['--start', 'review']);
+      expect(start2.status, start2.stderr).toBe(0);
+      const logged2 = runBin('gstack-review-log', [
+        JSON.stringify({
+          skill: 'review',
+          via: 'ship',
+          pass: 2,
+          review_scope: 'frozen',
+          completed: true,
+          converged: true,
+          critical: 0,
+          timestamp: '2026-12-16T00:01:00Z',
+        }),
+        '--finish',
+        start2.stdout.trim(),
+        '--findings',
+        canonicalFile,
+      ]);
+      expect(logged2.status, logged2.stderr).toBe(0);
+
+      const readCanonical = runBin('gstack-review-read', []);
+      expect(readCanonical.status, readCanonical.stderr).toBe(0);
+      const canonicalRows = readCanonical.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      const canonicalRow = canonicalRows.at(-1)!;
+      expect(canonicalRow.status).toBe('clean');
+      expect(canonicalRow.issues_found).toBe(2);
+      expect(canonicalRow.findings).toHaveLength(2);
+      expect(canonicalRow.findings_from).toBe(canonicalFile);
+      expect(canonicalRow.findings.every((f: Record<string, unknown>) => f.disposition === undefined)).toBe(true);
+      expect(canonicalRow.review_freshness).toEqual({
+        status: 'CURRENT',
+        reason: 'completed clean pass on unchanged content',
+      });
+      expect(() => validateShipRow(canonicalRow)).not.toThrow();
+      expect(() => validateShipRow({ ...canonicalRow, findings: canonicalRow.findings.slice(0, 1) })).toThrow('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      // Negative control: canonical CRITICAL with disposition: deferred (non-fixed) fails closed as UNVERIFIED
+      const deferredCritFile = path.join(stateRoot, 'deferred-crit.jsonl');
+      fs.writeFileSync(
+        deferredCritFile,
+        JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', id: 'f-3', title: 'deferred crit', severity: 'Critical', disposition: 'deferred' }) + '\n',
+      );
+      const start3 = runBin('gstack-review-log', ['--start', 'review']);
+      expect(start3.status, start3.stderr).toBe(0);
+      const logged3 = runBin('gstack-review-log', [
+        JSON.stringify({
+          skill: 'review',
+          via: 'ship',
+          pass: 3,
+          review_scope: 'frozen',
+          completed: true,
+          converged: true,
+          critical: 0,
+          timestamp: '2026-12-16T00:02:00Z',
+        }),
+        '--finish',
+        start3.stdout.trim(),
+        '--findings',
+        deferredCritFile,
+      ]);
+      expect(logged3.status, logged3.stderr).toBe(0);
+      const readDeferredCrit = runBin('gstack-review-read', []);
+      expect(readDeferredCrit.status, readDeferredCrit.stderr).toBe(0);
+      const deferredCritRow = readDeferredCrit.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l)).at(-1)!;
+      expect(deferredCritRow.review_freshness.status).toBe('UNVERIFIED');
+
       // Tamper the findings file in place (same count, changed summary) -> digest mismatch -> UNVERIFIED
       fs.writeFileSync(findingsFile, content.replace('noted item #1', 'tampered item #1'));
       const readTampered = runBin('gstack-review-read', []);
       expect(readTampered.status, readTampered.stderr).toBe(0);
       const rowsTampered = readTampered.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
-      expect(rowsTampered).toHaveLength(1);
+      expect(rowsTampered).toHaveLength(3);
       expect(rowsTampered[0].findings).toBeUndefined();
       expect(rowsTampered[0].findings_unread).toContain('digest mismatch');
       expect(rowsTampered[0].review_freshness.status).toBe('UNVERIFIED');

@@ -475,8 +475,24 @@ const same = (a: unknown, b: unknown) => typeof a === 'string' && a === b;
 const MAX_COLLECTED_FINDINGS_BYTES = 2 * 1024 * 1024;
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 const DERIVED_COUNT_KEYS = ['unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
+const DERIVED_CLOSED_DISPOSITIONS = new Set(['fixed']);
+const DERIVED_CLOSED_STATUSES = new Set(['resolved', 'fixed', 'closed']);
 const hasNonZeroDerivedCount = (rec: Record<string, any>) =>
   [rec.issues_found, rec.findings_total, rec.findings_resolved].some(v => v !== undefined && v !== null && Number(v) !== 0);
+
+function isDerivedCriticalResolved(f: Record<string, any>): boolean {
+  if (f.gate || f.gate_id) return false;
+  const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+  const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+  const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
+  if (f.action !== undefined && !act) return false;
+  if (f.disposition !== undefined && !disp) return false;
+  if (f.status !== undefined && !st) return false;
+  if (act && act !== 'fixed' && act !== 'auto-fixed') return false;
+  if (disp && !DERIVED_CLOSED_DISPOSITIONS.has(disp)) return false;
+  if (st && !DERIVED_CLOSED_STATUSES.has(st)) return false;
+  return Boolean(act || disp || st);
+}
 
 function isContainedFindingsPath(root: string, candidate: string): boolean {
   const rel = relative(resolve(root), resolve(candidate));
@@ -691,10 +707,19 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   // longer counts against it. Claimed rows keep the conservative reading of
   // issues_found, and the legacy `critical` and Codex counters stay as they were.
   rec = cleared;
+  const isFileHydratedDerived = rec.status_source === 'derived' &&
+    typeof rec.findings_file === 'string' && rec.findings_from === rec.findings_file;
+  const findingUnresolved = (f: unknown): boolean => {
+    if (isFileHydratedDerived && record(f) && isCriticalFinding(f) && !isVerifiedOutsideDeferred(f, rowOutsideDiff)) {
+      if (f.gate || f.gate_id) return unresolvedFinding(f, rowOutsideDiff);
+      return !isDerivedCriticalResolved(f);
+    }
+    return unresolvedFinding(f, rowOutsideDiff);
+  };
   const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
   if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
+      (Array.isArray(rec.findings) && rec.findings.some(findingUnresolved))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };
