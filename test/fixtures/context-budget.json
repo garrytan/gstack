@@ -1,6 +1,6 @@
 {
   "_comment": "Context-budget ratchet ceilings (~tokens). Regenerate: bun test/helpers/capture-context-budget.ts. Headroom: alwaysOnTotal x1.05, eagerPerInvocation x1.1. Graded by test/context-budget-ratchet.test.ts via lib/context-bill.ts checkBudget.",
-  "alwaysOnTotal": 10028,
+  "alwaysOnTotal": 10152,
   "eagerPerInvocation": {
     "autoplan": 2637,
     "benchmark": 6951,
@@ -31,10 +31,11 @@
     "document-release": 3566,
     "eval-plan": 7427,
     "freeze": 1163,
-    "gstack": 4243,
+    "gstack": 4280,
     "gstack-upgrade": 6297,
     "guard": 1023,
     "health": 4700,
+    "implement": 5109,
     "ios-clean": 1547,
     "ios-design-review": 1716,
     "ios-fix": 1408,
