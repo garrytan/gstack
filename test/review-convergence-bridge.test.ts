@@ -697,24 +697,24 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         if (failGet) throw new Error('transient billing outage');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
       };
-      const outP3Outage = path.join(fx.root, 'out-p3-outage');
-      // Outage on fresh Pass 3 convergence entry stops with COST_SENSOR_UNAVAILABLE, retires the 0-reader round, and writes ZERO stops
+      const outP3 = path.join(fx.root, 'out-p3');
+      // Outage on fresh Pass 3 convergence entry stops pre-admission with COST_SENSOR_UNAVAILABLE, creates NO manifest at outP3, and writes ZERO stops
       const resEntryOutage = await runPass(h, {
         base: 'main',
-        out: outP3Outage,
+        out: outP3,
         pass: 'p3',
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
       expect(resEntryOutage).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(h.creates).toHaveLength(0);
+      expect(fs.existsSync(path.join(outP3, 'pass-manifest.json'))).toBe(false);
       const roundsDir0 = path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
       const roundFiles0 = fs.readdirSync(roundsDir0).filter(f => f.endsWith('.json'));
       const ledger0 = JSON.parse(fs.readFileSync(path.join(roundsDir0, roundFiles0[0]!), 'utf8')) as { stops?: unknown[]; rounds?: unknown[] };
       expect(ledger0.stops ?? []).toHaveLength(0);
       expect(ledger0.rounds ?? []).toHaveLength(2);
 
-      // Recover -> Pass 3 Step 9 completes normally on a gate-class diff (has Step 11 voices in manifest)
-      const outP3 = path.join(fx.root, 'out-p3');
+      // Recover -> retrying the EXACT SAME outP3/p3 succeeds cleanly (no retired_zero_readers deadlock!)
       failGet = false;
       const resP3 = await runPass(h, {
         base: 'main',
@@ -1246,6 +1246,62 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(r2).toContain('STOP: PR_ROUND_CAP:');
       expect(r2).not.toContain('COST_SENSOR_UNAVAILABLE');
       expect(hAct.stops).toEqual(['1']);
+    }
+
+    // 3g. Retry-incomplete of a failed Pass 3 convergence round during thread.get outage does NOT mutate or delete the existing convergence round / superseded_attempts, and same-out retry succeeds after recovery
+    {
+      const fxR = setupConvergingBranch('feat/retry-incomplete-cost-outage');
+      let failR = false;
+      const hR = host(fxR.repoDir, fxR.env, { fail: (title) => title.includes('specialist-batched') });
+      hR.tools.thread.get = async () => {
+        if (failR) throw new Error('billing outage during retry-incomplete');
+        return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
+      };
+      const outFailed = path.join(fxR.root, 'out-p3-failed');
+      const resFailed = await runPass(hR, {
+        base: 'main',
+        out: outFailed,
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resFailed).toContain('STOP:');
+      const rDirR = path.join(fxR.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
+      const rFileR = path.join(rDirR, fs.readdirSync(rDirR).find(f => f.endsWith('.json'))!);
+      const beforeBytes = fs.readFileSync(rFileR, 'utf8');
+      const beforeLedger = JSON.parse(beforeBytes) as { rounds: Array<{ id: string; convergence_mode?: boolean }> };
+      expect(beforeLedger.rounds).toHaveLength(3);
+      expect(beforeLedger.rounds[2]!.convergence_mode).toBe(true);
+
+      // Fresh retry-incomplete pass during cost-sensor outage MUST stop pre-admission and leave review-rounds/<branch>.json byte-for-byte untouched
+      failR = true;
+      const outRetry = path.join(fxR.root, 'out-p3-retry');
+      const createsBeforeR = hR.creates.length;
+      const resRetryOutage = await runPass(hR, {
+        base: 'main',
+        out: outRetry,
+        pass: 'p3-retry',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resRetryOutage).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hR.creates.length).toBe(createsBeforeR);
+      expect(fs.existsSync(path.join(outRetry, 'pass-manifest.json'))).toBe(false);
+      expect(fs.readFileSync(rFileR, 'utf8')).toBe(beforeBytes);
+
+      // After recovery, retrying the EXACT SAME outRetry/p3-retry succeeds via retry-incomplete (superseded_attempts=1, rounds still 3)
+      failR = false;
+      const hR2 = host(fxR.repoDir, fxR.env);
+      hR2.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never);
+      const resRetryOk = await runPass(hR2, {
+        base: 'main',
+        out: outRetry,
+        pass: 'p3-retry',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resRetryOk).not.toContain('STOP:');
+      expect(resRetryOk).toContain('NEXT: judge');
+      const afterLedger = JSON.parse(fs.readFileSync(rFileR, 'utf8')) as { rounds: Array<{ superseded_attempts?: unknown[] }> };
+      expect(afterLedger.rounds).toHaveLength(3);
+      expect((afterLedger.rounds[2]!.superseded_attempts ?? []).length).toBe(1);
     }
 
     // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
