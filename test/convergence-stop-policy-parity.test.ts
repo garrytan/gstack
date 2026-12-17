@@ -45,6 +45,7 @@ import {
   FUTURE_CLOCK_SKEW_MS,
   MAX_UNKNOWN_ORPHAN_SECONDS,
   computeActiveReviewSeconds,
+  resolveRoundLastActivityMs,
   isAttemptScopedStopReason,
   isHardPermanentStopLock,
   isPermanentConvergenceStop,
@@ -2729,7 +2730,188 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(wpText).not.toContain("C:\\Users\\");
     expect(wpText).not.toContain("/root/");
     expect(wpText).toContain("<redacted-path>");
-  }, 60_000);
+
+    // (g) resolveRoundLastActivityMs: post-boundary clamping (<= nowMs), symlink rejection, out-of-range/future rejection, last_activity_at, sweeps, custom manifest.ledger & containment
+    const actDir = path.join(fxWinPub.root, "act-unit");
+    const extDir = path.join(fxWinPub.root, "act-outside");
+    fs.mkdirSync(actDir, { recursive: true });
+    fs.mkdirSync(extDir, { recursive: true });
+    const aStart = nowMs - 25 * 3600_000;
+    const aSent = aStart + 10_000;
+    const aNextStart = aStart + 25 * 3600_000 - 10_000;
+    const aPostBoundary = aNextStart + 5_000;
+    const aFuture = nowMs + 120_000;
+    const ovDir = path.join(actDir, "overlap");
+    fs.mkdirSync(ovDir, { recursive: true });
+    fs.writeFileSync(path.join(ovDir, "review-ledger.jsonl"), [
+      JSON.stringify({ event: "sent", at: new Date(aSent).toISOString() }),
+      JSON.stringify({ event: "output", at: new Date(aPostBoundary).toISOString() }),
+      JSON.stringify({ event: "future_bogus", at: new Date(aFuture).toISOString() }),
+      JSON.stringify({ event: "before_start", at: new Date(aStart - 60_000).toISOString() }),
+    ].join("\n") + "\n");
+    expect(resolveRoundLastActivityMs({ out: ovDir }, aStart, aNextStart, nowMs)).toBe(aNextStart);
+    const ovActive = computeActiveReviewSeconds([
+      { head: "a".repeat(40), tree: "1".repeat(40), started_at: new Date(aStart).toISOString(), status: "in_progress", out: ovDir },
+      { head: "b".repeat(40), tree: "2".repeat(40), started_at: new Date(aNextStart).toISOString(), completed_at: new Date(nowMs).toISOString(), status: "issues_found" },
+    ], nowMs);
+    expect(ovActive).toBeGreaterThanOrEqual(25 * 3600 - 5);
+    const symDir = path.join(actDir, "symlinked");
+    fs.mkdirSync(symDir, { recursive: true });
+    const realTarget = path.join(extDir, "real-ledger.jsonl");
+    fs.writeFileSync(realTarget, JSON.stringify({ event: "done", at: new Date(aSent).toISOString() }) + "\n");
+    fs.symlinkSync(realTarget, path.join(symDir, "review-ledger.jsonl"));
+    const realMf = path.join(extDir, "real-manifest.json");
+    fs.writeFileSync(realMf, JSON.stringify({ readers: [{ state_at: new Date(aSent).toISOString() }] }));
+    fs.symlinkSync(realMf, path.join(symDir, "pass-manifest.json"));
+    expect(resolveRoundLastActivityMs({ out: symDir }, aStart, aNextStart, nowMs)).toBeNull();
+    expect(resolveRoundLastActivityMs({ out: symDir, last_activity_at: new Date(aSent + 5_000).toISOString() }, aStart, aNextStart, nowMs)).toBe(aSent + 5_000);
+    const swDir = path.join(actDir, "sweeps-custom");
+    fs.mkdirSync(swDir, { recursive: true });
+    const customLedger = path.join(swDir, "custom-events.jsonl");
+    fs.writeFileSync(customLedger, JSON.stringify({ event: "judge", at: new Date(aSent + 45_000).toISOString() }) + "\n");
+    fs.writeFileSync(path.join(swDir, "pass-manifest.json"), JSON.stringify({
+      ledger: customLedger,
+      sweeps: { specialists: { start: { at: new Date(aSent + 20_000).toISOString() }, history: [{ at: new Date(aSent + 30_000).toISOString() }] } },
+    }));
+    expect(resolveRoundLastActivityMs({ out: swDir }, aStart, aNextStart, nowMs)).toBe(aSent + 45_000);
+    const escDir = path.join(actDir, "escaped-ledger");
+    fs.mkdirSync(escDir, { recursive: true });
+    fs.writeFileSync(path.join(escDir, "pass-manifest.json"), JSON.stringify({ ledger: realTarget }));
+    expect(resolveRoundLastActivityMs({ out: escDir }, aStart, aNextStart, nowMs)).toBeNull();
+
+    // (h) cmdStop after soft_stop_refusal cap-refusal MUST NOT escalate bare soft stop into hard lock
+    const fxSoftStop = makeParityRepo("feat/t28-cmdstop-after-soft-refusal");
+    const ss1 = fxSoftStop.commitFile("ss.ts", "export const ss = 1;\n", "ss1");
+    const ss2 = fxSoftStop.commitFile("ss.ts", "export const ss = 2;\n", "ss2");
+    fxSoftStop.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: ss1.head, tree: ss1.tree, wtree: ss1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["ss.ts:1:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: ss1.head, tree: ss1.tree, wtree: ss1.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["ss.ts:1:bug"], evidence_paths: [] },
+    ], [{ at: new Date(nowMs - 55_000).toISOString(), head: ss1.head, tree: ss1.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP", unresolved_blockers: ["ss.ts:1:bug"], evidence_paths: [], source: "stop" }]);
+    fxSoftStop.appendReviewRow(mkVerifiedRow({ pass: 2, head: ss2.head, tree: ss2.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "ss.ts:1:bug", severity: "high", blocking: true, action: "open", path: "ss.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/ss.ts", revision_sha: ss2.head } }] }));
+    const ssRef = branchRounds.recordDispatchedRound(fxSoftStop.repoDir, fxSoftStop.env, {
+      out: path.join(fxSoftStop.root, "p3-ref"), passId: "p3", ledger: path.join(fxSoftStop.root, "p3-ref/review-ledger.jsonl"), merged: path.join(fxSoftStop.root, "p3-ref/merged.jsonl"), base: "main",
+    });
+    expect(ssRef.ok).toBe(false);
+    expect(ssRef.gate.softStopOnly).toBe(true);
+    const ssBody = path.join(fxSoftStop.root, "ss-pr.md");
+    fs.writeFileSync(ssBody, "## Summary\n\nSoft stop cmdStop test.\n");
+    const ssCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", ssBody, "--run", "ss-stop-1", "--since", new Date(nowMs - 60_000).toISOString()], { cwd: fxSoftStop.repoDir, env: fxSoftStop.env, encoding: "utf8", timeout: 30_000 });
+    expect(ssCmd.status, String(ssCmd.stdout) + String(ssCmd.stderr)).toBe(0);
+    expect(fxSoftStop.readLedger().stops.some((s) => isHardPermanentStopLock(s))).toBe(false);
+    const ss3 = fxSoftStop.commitFile("ss.ts", "export const ss = 3;\n", "ss3");
+    const ssAuth = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "ro ss3", "--words", "approve ro ss3", "--by", "Maintainer", "--scope", `read_only_review ${ss3.head}`, "--outcome", "approved"], { cwd: fxSoftStop.repoDir, env: fxSoftStop.env, encoding: "utf8", timeout: 30_000 });
+    expect(ssAuth.status, String(ssAuth.stderr)).toBe(0);
+    const ssRoGate = branchRounds.evaluateDispatchGate(fxSoftStop.repoDir, fxSoftStop.env, { base: "main", kind: "plan", nextStep: "full", readOnly: true, prBody: fs.readFileSync(ssBody, "utf8") });
+    expect(ssRoGate?.allowed, ssRoGate?.reason).toBe(true);
+    expect(ssRoGate?.mode).toBe("read-only-verify");
+
+    // (i) Descendant fix commit soft_stop_refusal with inherited blockers -> Captain read_only_review Step 9 clean -> Step 11 voices (stage=voices & pass --voices) allowed
+    const fxVoiceRo = makeParityRepo("feat/t28-soft-refusal-step11-voices");
+    const vr1 = fxVoiceRo.commitFile("vr.ts", "export const vr = 1;\n", "vr1");
+    const vr2 = fxVoiceRo.commitFile("vr.ts", "export const vr = 2;\n", "vr2");
+    fxVoiceRo.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: vr1.head, tree: vr1.tree, wtree: vr1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["vr.ts:1:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: vr1.head, tree: vr1.tree, wtree: vr1.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["vr.ts:1:bug"], evidence_paths: [] },
+    ], [{ at: new Date(nowMs - 55_000).toISOString(), head: vr1.head, tree: vr1.tree, rounds: 2, cap: 2, reason: "PR_ROUND_CAP", unresolved_blockers: ["vr.ts:1:bug"], evidence_paths: [], source: "stop" }]);
+    const vrRef = branchRounds.recordDispatchedRound(fxVoiceRo.repoDir, fxVoiceRo.env, {
+      out: path.join(fxVoiceRo.root, "p3-ref"), passId: "p3", ledger: path.join(fxVoiceRo.root, "p3-ref/review-ledger.jsonl"), merged: path.join(fxVoiceRo.root, "p3-ref/merged.jsonl"), base: "main",
+    });
+    expect(vrRef.ok).toBe(false);
+    expect(vrRef.gate.softStopOnly).toBe(true);
+    const vrAuth = spawnSync("bun", [...bunIsolationArgs(), APPROVALS_BIN, "add", "--ask", "ro vr2", "--words", "approve ro vr2", "--by", "Maintainer", "--scope", `read_only_review ${vr2.head}`, "--outcome", "approved"], { cwd: fxVoiceRo.repoDir, env: fxVoiceRo.env, encoding: "utf8", timeout: 30_000 });
+    expect(vrAuth.status, String(vrAuth.stderr)).toBe(0);
+    const vrOut = path.join(fxVoiceRo.root, "p3-ro");
+    fs.mkdirSync(vrOut, { recursive: true });
+    const vrDisp = branchRounds.recordDispatchedRound(fxVoiceRo.repoDir, fxVoiceRo.env, {
+      out: vrOut, passId: "p3", ledger: path.join(vrOut, "review-ledger.jsonl"), merged: path.join(vrOut, "merged.jsonl"), base: "main", readOnly: true, nextStep: "full",
+    });
+    expect(vrDisp.ok, vrDisp.gate.reason).toBe(true);
+    fs.writeFileSync(path.join(vrOut, "pass-manifest.json"), JSON.stringify({
+      version: 1, pass: "p3", out: vrOut, ledger: path.join(vrOut, "review-ledger.jsonl"), merged: path.join(vrOut, "merged.jsonl"),
+      base: "main", read_only: true,
+      readers: [
+        { reader: "specialist-batched", stage: "specialists", state: "collected", role: "specialist-batched" },
+        { reader: "adversarial-native", stage: "voices", state: "planned", role: "adversarial-native" },
+      ],
+    }));
+    fxVoiceRo.appendReviewRow(mkVerifiedRow({ pass: 3, head: vr2.head, tree: vr2.tree, ts: new Date(Date.now() + 2_000).toISOString(), status: "clean", findings: [] }));
+    const vrStageVoices = branchRounds.evaluateDispatchGate(fxVoiceRo.repoDir, fxVoiceRo.env, {
+      base: "main", kind: "stage", stage: "voices", manifestPath: path.join(vrOut, "pass-manifest.json"),
+    });
+    expect(vrStageVoices?.allowed, vrStageVoices?.reason).toBe(true);
+    const vrPassVoices = branchRounds.evaluateDispatchGate(fxVoiceRo.repoDir, fxVoiceRo.env, {
+      base: "main", kind: "pass", voicesOnly: true, nextStep: "voices",
+    });
+    expect(vrPassVoices?.allowed, vrPassVoices?.reason).toBe(true);
+
+    // (j) invalid_fail_closed & postReview refusals MUST NOT be misclassified as reversible 2-round opt-outs
+    const fxInv = makeParityRepo("feat/t28-invalid-config-not-reversible");
+    const iv1 = fxInv.commitFile("iv.ts", "export const iv = 1;\n", "iv1");
+    const iv2 = fxInv.commitFile("iv.ts", "export const iv = 2;\n", "iv2");
+    fxInv.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: iv1.head, tree: iv1.tree, wtree: iv1.tree, started_at: new Date(nowMs - 120_000).toISOString(), completed_at: new Date(nowMs - 90_000).toISOString(), status: "issues_found", blocking_open: ["iv.ts:1:bug"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: iv2.head, tree: iv2.tree, wtree: iv2.tree, started_at: new Date(nowMs - 80_000).toISOString(), completed_at: new Date(nowMs - 60_000).toISOString(), status: "issues_found", blocking_open: ["iv.ts:1:bug"], evidence_paths: [] },
+    ], []);
+    fxInv.appendReviewRow(mkVerifiedRow({ pass: 2, head: iv2.head, tree: iv2.tree, ts: tNowIso, status: "issues_found", findings: [{ root_cause_id: "iv.ts:1:bug", severity: "high", blocking: true, action: "open", path: "iv.ts", line: 1, summary: "bug", evidence: { reproducer_type: "test_case", reference: "test/iv.ts", revision_sha: iv2.head } }] }));
+    const bogusEnv = { ...fxInv.env, GSTACK_REVIEW_CAP_MODE: "bogus_invalid_mode" };
+    const invDisp = branchRounds.recordDispatchedRound(fxInv.repoDir, bogusEnv, {
+      out: path.join(fxInv.root, "p3-inv"), passId: "p3", ledger: path.join(fxInv.root, "p3-inv/review-ledger.jsonl"), merged: path.join(fxInv.root, "p3-inv/merged.jsonl"), base: "main",
+    });
+    expect(invDisp.ok).toBe(false);
+    expect(invDisp.gate.reversibleOptOut).toBeFalsy();
+    const invCapStop = fxInv.readLedger().stops.at(-1)!;
+    expect(invCapStop.reversible_opt_out).toBeUndefined();
+    expect(invCapStop.transient_refusal).toBeUndefined();
+    expect(invCapStop.reason).toContain("invalid_fail_closed");
+    const invBody = path.join(fxInv.root, "iv-pr.md");
+    fs.writeFileSync(invBody, "## Summary\n\nInvalid config stop.\n");
+    const invCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", invBody, "--run", "iv-stop-1", "--since", new Date(nowMs - 60_000).toISOString()], { cwd: fxInv.repoDir, env: bogusEnv, encoding: "utf8", timeout: 30_000 });
+    expect(invCmd.status, String(invCmd.stdout) + String(invCmd.stderr)).toBe(0);
+    expect(fxInv.readLedger().stops.at(-1)?.reversible_opt_out).toBeUndefined();
+    const bareAtIv2 = { mark: "stop" as const, head: iv2.head, tree: iv2.tree, run: "leg-iv", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } };
+    expect(isLegacyReasonlessCapStopReconciled(bareAtIv2, fxInv.readLedger().stops)).toBe(false);
+    const postRevGate = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "plan", nextStep: "scoped", postReview: true });
+    expect(postRevGate?.allowed).toBe(false);
+    expect(postRevGate?.reason).toContain("post-review scoped dispatch blocked at review cap");
+
+    // (k) retry-incomplete convergence admission enforces 24h ceiling against failedSameRev active time (blocks >=24h, admits crashed 5m)
+    const fxRet = makeParityRepo("feat/t28-retry-incomplete-elapsed-ceiling");
+    const rc1 = fxRet.commitFile("rc.ts", "export const rc = 1;\n", "rc1");
+    const rc2 = fxRet.commitFile("rc.ts", "export const rc = 2;\n", "rc2");
+    const rc3 = fxRet.commitFile("rc.ts", "export const rc = 3;\n", "rc3");
+    const r3StartIso = new Date(nowMs - 24.5 * 3600_000).toISOString();
+    const r3FailDir = path.join(fxRet.root, "p3-long-fail");
+    fs.mkdirSync(r3FailDir, { recursive: true });
+    fs.writeFileSync(path.join(r3FailDir, "pass-manifest.json"), JSON.stringify({
+      version: 1, pass: "p3", out: r3FailDir, ledger: path.join(r3FailDir, "review-ledger.jsonl"),
+      readers: [{ reader: "specialist-batched", stage: "specialists", state: "failed", state_at: new Date(nowMs - 10_000).toISOString() }],
+    }));
+    fs.writeFileSync(path.join(r3FailDir, "review-ledger.jsonl"), JSON.stringify({ event: "failed", at: new Date(nowMs - 10_000).toISOString() }) + "\n");
+    fxRet.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: rc1.head, tree: rc1.tree, wtree: rc1.tree, started_at: new Date(nowMs - 25 * 3600_000).toISOString(), completed_at: new Date(nowMs - 25 * 3600_000 + 360_000).toISOString(), status: "issues_found", blocking_open: ["rt-1", "rt-2"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: rc2.head, tree: rc2.tree, wtree: rc2.tree, started_at: new Date(nowMs - 24.8 * 3600_000).toISOString(), completed_at: new Date(nowMs - 24.8 * 3600_000 + 360_000).toISOString(), status: "issues_found", blocking_open: ["rt-2"], evidence_paths: [] },
+      { id: "r3", round_kind: "full", source: "dispatch", pass_id: "p3", out: r3FailDir, ledger: path.join(r3FailDir, "review-ledger.jsonl"), head: rc3.head, tree: rc3.tree, wtree: rc3.tree, started_at: r3StartIso, status: "in_progress", convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [] },
+    ], []);
+    const retBlocked = branchRounds.evaluateDispatchGate(fxRet.repoDir, fxRet.env, { base: "main", kind: "pass", nextStep: "full" });
+    expect(retBlocked?.allowed).toBe(false);
+    expect(retBlocked?.reason).toContain("reached ceiling (24h)");
+    const r3ShortDir = path.join(fxRet.root, "p3-short-fail");
+    fs.mkdirSync(r3ShortDir, { recursive: true });
+    const r3ShortAt = new Date(nowMs - 24.5 * 3600_000 + 300_000).toISOString();
+    fs.writeFileSync(path.join(r3ShortDir, "pass-manifest.json"), JSON.stringify({
+      version: 1, pass: "p3", out: r3ShortDir, ledger: path.join(r3ShortDir, "review-ledger.jsonl"),
+      readers: [{ reader: "specialist-batched", stage: "specialists", state: "failed", state_at: r3ShortAt }],
+    }));
+    fs.writeFileSync(path.join(r3ShortDir, "review-ledger.jsonl"), JSON.stringify({ event: "failed", at: r3ShortAt }) + "\n");
+    fxRet.writeRoundsLedger([
+      { id: "r1", round_kind: "full", source: "dispatch", head: rc1.head, tree: rc1.tree, wtree: rc1.tree, started_at: new Date(nowMs - 25 * 3600_000).toISOString(), completed_at: new Date(nowMs - 25 * 3600_000 + 360_000).toISOString(), status: "issues_found", blocking_open: ["rt-1", "rt-2"], evidence_paths: [] },
+      { id: "r2", round_kind: "full", source: "dispatch", head: rc2.head, tree: rc2.tree, wtree: rc2.tree, started_at: new Date(nowMs - 24.8 * 3600_000).toISOString(), completed_at: new Date(nowMs - 24.8 * 3600_000 + 360_000).toISOString(), status: "issues_found", blocking_open: ["rt-2"], evidence_paths: [] },
+      { id: "r3", round_kind: "full", source: "dispatch", pass_id: "p3", out: r3ShortDir, ledger: path.join(r3ShortDir, "review-ledger.jsonl"), head: rc3.head, tree: rc3.tree, wtree: rc3.tree, started_at: r3StartIso, status: "in_progress", convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [] },
+    ], []);
+    const retAllowed = branchRounds.evaluateDispatchGate(fxRet.repoDir, fxRet.env, { base: "main", kind: "pass", nextStep: "full" });
+    expect(retAllowed?.allowed, retAllowed?.reason).toBe(true);
+    expect(retAllowed?.mode).toBe("retry-incomplete");
+  }, 90_000);
 });
 
 

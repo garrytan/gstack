@@ -265,7 +265,7 @@ export function isLegacyReasonlessCapStopReconciled(
   if (localStops.some((s) => isHardPermanentStopLock(s))) return false;
   const isGenuineReversibleCap = (s: LocalStopMatchLike): boolean => {
     if (s.source !== "cap-refusal" && s.reversible_opt_out !== true) return false;
-    if (!isTransientOrReversibleStop(s)) return false;
+    if (s.transient_refusal === true) return false;
     if (s.reversible_opt_out === true) return true;
     return isReversibleTwoRoundCapReason(s.reason);
   };

@@ -1999,7 +1999,7 @@ function cmdStop(rest: string[]): number {
     }
     explicitStopReason = trimmedVal;
   }
-  const branchPermStop = preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
+  const branchPermStop = preStopBranch?.stops.findLast(s => s.soft_stop_refusal !== true && isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
   const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
   const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop);
   const priorExplicitHuman = Boolean(branchPermStop?.explicit_human_stop || bodyPermStop?.explicit_human_stop);
@@ -2027,7 +2027,7 @@ function cmdStop(rest: string[]): number {
   const hasVerifiedLocalReversibleCap = Boolean(
     latestStopAtRev && (
       latestStopAtRev.reversible_opt_out === true
-      || (latestStopAtRev.source === 'cap-refusal' && isReversibleTwoRoundCapReason(latestStopAtRev.reason))
+      || (latestStopAtRev.source === 'cap-refusal' && latestStopAtRev.transient_refusal !== true && isReversibleTwoRoundCapReason(latestStopAtRev.reason))
     ),
   );
   const hasVerifiedActiveFixed2Mode =

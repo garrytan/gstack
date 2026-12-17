@@ -22,7 +22,7 @@ import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
-import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isPermanentStopLock, type ConvergenceDecision } from './review-convergence-types';
+import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isPermanentStopLock, isTransientRefusalReason, type ConvergenceDecision } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -50,7 +50,7 @@ export interface BranchReviewRound {
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
-  superseded_attempts?: Array<{ pass_id?: string; out?: string; started_at?: string; at: string; reason: string }>;
+  superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
 }
 
 export interface BranchRoundStop {
@@ -1115,6 +1115,20 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const getManifestGated = () => (manifestGated ??= canCheckManifestApprovals ? readGateDispositions(cwd, env, summary.branch) : []);
   const stopClearedForVoices = (s: BranchRoundStop): boolean => {
     if (isSelfDeadlockCapRefusal(s, rev) || isSupersededCapRefusal(s, rev, summary)) return true;
+    const stopMs = Date.parse(s.at);
+    if (
+      s.source === 'cap-refusal'
+      && !isHardPermanentStopLock(s)
+      && s.head === rev.head
+      && s.tree === rev.tree
+      && summary.evidence.valid
+      && summary.unresolved_blockers.length === 0
+      && Number.isFinite(stopMs)
+      && summary.records.some(r =>
+        !r.voices_only && r.head === rev.head && r.tree === rev.tree && r.status === 'clean'
+        && !!r.completed_at && Date.parse(r.completed_at) >= stopMs,
+      )
+    ) return true;
     const real = s.unresolved_blockers.filter(b => b && b !== '?::');
     if (real.length === 0) return s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree;
     return canCheckManifestApprovals && real.every(b => isFindingClosed(cwd, rev.head, b, getManifestRuled(), getManifestGated()));
@@ -1288,6 +1302,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     let voiceGated: readonly GateDisposition[] | null = null;
     const stopClearedHere = (s: BranchRoundStop): boolean => {
       if (isSelfDeadlockCapRefusal(s, rev) || isSupersededCapRefusal(s, rev, summary)) return true;
+      const stopMs = Date.parse(s.at);
+      if (
+        s.source === 'cap-refusal'
+        && !isHardPermanentStopLock(s)
+        && s.head === rev.head
+        && s.tree === rev.tree
+        && summary.evidence.valid
+        && summary.unresolved_blockers.length === 0
+        && Number.isFinite(stopMs)
+        && summary.records.some(r =>
+          !r.voices_only && r.head === rev.head && r.tree === rev.tree && r.status === 'clean'
+          && !!r.completed_at && Date.parse(r.completed_at) >= stopMs,
+        )
+      ) return true;
       const real = s.unresolved_blockers.filter(b => b && b !== '?::');
       if (real.length === 0) return s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree;
       if (!canCheckVoiceApprovals) return false;
@@ -1368,10 +1396,14 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (failedSameRev && !finalizedHere && !retryBlockerBlocked && (opts.kind === 'pass' || opts.kind === 'plan')) {
     if (retryIsConv) {
       const effectiveRound = Math.max(summary.rounds, failedSameRev.convergence_round ?? LEGACY_FIXED_ROUND_CAP + 1);
+      const extraRecords = retryable
+        .filter(r => isActiveConvergenceRoundRecord(r) || r.id === failedSameRev.id)
+        .map(r => ({ ...r, superseded: true as const }));
       const guard = checkActiveConvergenceGuard(cwd, env, {
         summary, ledger, prBody: effPrBody,
         isSupersededStop: s => isSupForRetry(s as BranchRoundStop),
         effectiveRound, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
+        extraRecords,
       });
       if (!guard.allowed) {
         const lines = formatCapEscalation(summary, guard.reason);
@@ -1494,9 +1526,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
     if (conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed') reversibleOptOut = true;
-    if (!conv.optedOut && !opts.blockingOpen) convReason = conv.reason;
+    if ((!conv.optedOut || conv.capMode.resolved === 'invalid_fail_closed') && !opts.blockingOpen) convReason = conv.reason;
   } else if (opts.kind === 'pass' && opts.blockingOpen) {
     convReason = '--blocking-open: fix open blockers before dispatching another pass';
+  } else if (opts.postReview) {
+    convReason = 'post-review scoped dispatch blocked at review cap';
   }
 
   const softStopOnly = Boolean(
@@ -1539,7 +1573,7 @@ function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSum
     ledger.stops.some(s => isStopPermanentWithLedger(s, ledger.stops, summary.records) && !isSupersededCapRefusal(s, rev, summary))
     || (ledger.external_prior_stop_locked === true && ledger.external_prior_hard_stop_locked === false);
   const softStopRefusal = Boolean(isDerivedRetroactiveUnlockRefusal(reason) && !hasHardPrior && (softStopOnly || hasSoftPrior));
-  const transientRefusal = !reversibleOptOut && isTransientOrReversibleStopReason(reason);
+  const transientRefusal = !reversibleOptOut && isTransientRefusalReason(reason);
   const lastTransient = Boolean(last && isTransientOrReversibleStop(last));
   const nextTransient = Boolean(reversibleOptOut) || transientRefusal;
   const nextStopLike = {
@@ -1906,7 +1940,7 @@ export function recordDispatchedRound(
       const existing = ledger.rounds.find(r => r.id === gate.supersedes);
       if (existing) {
         existing.superseded_attempts ??= [];
-        existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, started_at: existing.started_at, at: now, reason: 'incomplete_retry' });
+        existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, ...(existing.ledger ? { ledger: existing.ledger } : {}), started_at: existing.started_at, at: now, reason: 'incomplete_retry' });
         existing.pass_id = opts.passId; existing.out = outCanon; existing.ledger = ledgerCanon;
         existing.merged = mergedCanon; existing.run = run ?? existing.run;
         existing.started_at = now; existing.status = 'in_progress';

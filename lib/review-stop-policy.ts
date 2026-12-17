@@ -74,7 +74,8 @@ export interface ActiveRoundLike {
   out?: string;
   ledger?: string;
   last_activity_at?: string;
-  superseded_attempts?: ReadonlyArray<{ pass_id?: string; out?: string; started_at?: string; at: string; reason: string }>;
+  superseded?: true;
+  superseded_attempts?: ReadonlyArray<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
 }
 
 export function isMachineStopReason(reason: string | undefined): boolean {
@@ -207,18 +208,25 @@ function readSafeRegularText(filePath: string): string | null {
   }
 }
 
+function isContainedPath(dir: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(dir), path.resolve(candidate));
+  return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 export function resolveRoundLastActivityMs(
   round: Pick<ActiveRoundLike, "out" | "ledger" | "last_activity_at">,
   startMs: number,
   upperBoundMs: number,
+  maxObservedMs: number = upperBoundMs,
 ): number | null {
+  const maxValidMs = Math.max(upperBoundMs, maxObservedMs);
   let best: number | null = null;
   const consider = (raw: unknown): void => {
     if (typeof raw !== "string" || !raw.trim()) return;
     const ms = Date.parse(raw);
-    if (Number.isFinite(ms) && ms >= startMs && ms <= upperBoundMs && (best === null || ms > best)) {
-      best = ms;
-    }
+    if (!Number.isFinite(ms) || ms < startMs || ms > maxValidMs) return;
+    const clamped = Math.min(ms, upperBoundMs);
+    if (best === null || clamped > best) best = clamped;
   };
   consider(round.last_activity_at);
   if (best !== null) return best;
@@ -226,29 +234,20 @@ export function resolveRoundLastActivityMs(
   const ledgerPaths = new Set<string>();
   if (typeof round.ledger === "string" && round.ledger.trim()) ledgerPaths.add(round.ledger);
   if (typeof round.out === "string" && round.out.trim()) ledgerPaths.add(path.join(round.out, "review-ledger.jsonl"));
-  for (const ledgerFile of ledgerPaths) {
-    const text = readSafeRegularText(ledgerFile);
-    if (!text) continue;
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line) as { at?: unknown };
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) consider(parsed.at);
-      } catch {
-        // Ignore malformed trailing ledger lines.
-      }
-    }
-  }
 
   if (typeof round.out === "string" && round.out.trim()) {
     const manifestText = readSafeRegularText(path.join(round.out, "pass-manifest.json"));
     if (manifestText) {
       try {
         const mf = JSON.parse(manifestText) as {
+          ledger?: unknown;
           readers?: Array<{ state_at?: unknown; quarantined?: { at?: unknown } }>;
           sweeps?: Record<string, { start?: { at?: unknown }; end?: { at?: unknown }; history?: Array<{ at?: unknown; start?: { at?: unknown }; end?: { at?: unknown } }> }>;
         };
         if (mf && typeof mf === "object" && !Array.isArray(mf)) {
+          if (typeof mf.ledger === "string" && mf.ledger.trim() && isContainedPath(round.out, mf.ledger)) {
+            ledgerPaths.add(path.resolve(mf.ledger));
+          }
           if (Array.isArray(mf.readers)) {
             for (const reader of mf.readers) {
               if (!reader || typeof reader !== "object") continue;
@@ -277,6 +276,20 @@ export function resolveRoundLastActivityMs(
       }
     }
   }
+
+  for (const ledgerFile of ledgerPaths) {
+    const text = readSafeRegularText(ledgerFile);
+    if (!text) continue;
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line) as { at?: unknown };
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) consider(parsed.at);
+      } catch {
+        // Ignore malformed trailing ledger lines.
+      }
+    }
+  }
   return best;
 }
 
@@ -302,6 +315,7 @@ export function computeActiveReviewSeconds(
     round: Pick<ActiveRoundLike, "out" | "ledger" | "last_activity_at">,
     startMs: number,
     upperBoundMs: number,
+    maxObservedMs?: number,
   ) => number | null = resolveRoundLastActivityMs,
 ): number {
   const intervals: Array<[number, number]> = [];
@@ -315,7 +329,7 @@ export function computeActiveReviewSeconds(
         if (!Number.isFinite(attStartMs) || !Number.isFinite(attAtMs)) continue;
         const boundMs = Math.min(attAtMs, nowMs);
         if (attStartMs > boundMs) continue;
-        const lastAct = resolveLastActivityMs({ out: att.out }, attStartMs, boundMs);
+        const lastAct = resolveLastActivityMs({ out: att.out, ledger: att.ledger }, attStartMs, boundMs, nowMs);
         const endMs =
           lastAct !== null && Number.isFinite(lastAct) && lastAct >= attStartMs && lastAct <= boundMs
             ? lastAct
@@ -335,7 +349,7 @@ export function computeActiveReviewSeconds(
       intervals.push([sMs, Math.max(sMs, cMs)]);
       continue;
     }
-    if (r.status !== "in_progress" && r.status !== "clean") continue;
+    if (r.status !== "in_progress" && r.status !== "clean" && r.superseded !== true) continue;
     let nextStartMs: number | null = null;
     for (let j = k + 1; j < ordered.length; j += 1) {
       const later = ordered[j]!;
@@ -344,16 +358,16 @@ export function computeActiveReviewSeconds(
         break;
       }
     }
-    if (nextStartMs === null) {
+    if (nextStartMs === null && r.superseded !== true) {
       intervals.push([sMs, Math.max(sMs, nowMs)]);
       continue;
     }
-    const boundMs = Math.min(nextStartMs, nowMs);
+    const boundMs = nextStartMs !== null ? Math.min(nextStartMs, nowMs) : nowMs;
     if (sMs > boundMs) {
       intervals.push([sMs, sMs]);
       continue;
     }
-    const lastAct = resolveLastActivityMs(r, sMs, boundMs);
+    const lastAct = resolveLastActivityMs(r, sMs, boundMs, nowMs);
     const endMs =
       lastAct !== null && Number.isFinite(lastAct) && lastAct >= sMs && lastAct <= boundMs
         ? lastAct
