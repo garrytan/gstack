@@ -533,15 +533,9 @@ function evaluateRoundTwoPlus(
   const riskEsc = currentRound.risk_escalation_detected === true;
   const underlying: TrajectoryClass = riskEsc ? "architecturally_blocked" : classifyUnderlyingTrajectory(currentRound.round_number, cfg.maxRounds, gates, dedupSummary);
 
-  if (cfg.rollbackActive) {
-    return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], { rollbackTriggered: true, pilotActive: false, gates, dedup: dedupSummary });
-  }
-  if (input.pilot_config?.review_cap_mode === "fixed2") {
-    return make("stop_hard_two_round_cap", underlying, ["explicit_opt_out_fixed_two_round_cap"], { pilotActive: false, gates, dedup: dedupSummary });
-  }
-  if (input.pilot_config?.pilot_enabled !== true) {
-    return make("stop_hard_two_round_cap", underlying, ["pilot_disabled_hard_two_round_cap"], { pilotActive: false, gates, dedup: dedupSummary });
-  }
+  if (cfg.rollbackActive) return make("stop_rollback_active", underlying, ["rollback_active_reverted_to_two_round_cap"], { rollbackTriggered: true, pilotActive: false, gates, dedup: dedupSummary });
+  if (input.pilot_config?.review_cap_mode === "fixed2") return make("stop_hard_two_round_cap", underlying, ["explicit_opt_out_fixed_two_round_cap"], { pilotActive: false, gates, dedup: dedupSummary });
+  if (input.pilot_config?.pilot_enabled !== true) return make("stop_hard_two_round_cap", underlying, ["pilot_disabled_hard_two_round_cap"], { pilotActive: false, gates, dedup: dedupSummary });
   if (cfg.maxRounds !== null && currentRound.round_number >= cfg.maxRounds) {
     const r4Reasons = ["hard_stop_after_r4_no_r5_loop"];
     if (input.captain_authorization && input.captain_authorization.authorized_for_round >= cfg.maxRounds + 1) r4Reasons.push("r5_loop_prohibited");
@@ -551,9 +545,7 @@ function evaluateRoundTwoPlus(
     const cr = ["objective_cost_ceiling_reached", ...(!cfg.withinElapsed && cfg.isV2 ? ["objective_elapsed_time_ceiling_reached"] : [])];
     return make("stop_objective_cost_ceiling", "architecturally_blocked", cr, { gates, dedup: dedupSummary });
   }
-  if (!cfg.withinElapsed) {
-    return make("stop_objective_elapsed_ceiling", "architecturally_blocked", ["objective_elapsed_time_ceiling_reached"], { gates, dedup: dedupSummary });
-  }
+  if (!cfg.withinElapsed) return make("stop_objective_elapsed_ceiling", "architecturally_blocked", ["objective_elapsed_time_ceiling_reached"], { gates, dedup: dedupSummary });
   if (!gates.zero_unresolved_critical) {
     const cr = ["unresolved_critical_defect", ...(cfg.isV2 && !gates.zero_serious_regressions ? ["serious_regression_detected"] : []), ...(cfg.isV2 && riskEsc ? ["risk_escalation_detected"] : [])];
     return make("stop_critical_defect", "architecturally_blocked", cr, { gates, dedup: dedupSummary });
@@ -562,13 +554,24 @@ function evaluateRoundTwoPlus(
     const rr = ["serious_regression_detected", ...(cfg.isV2 && riskEsc ? ["risk_escalation_detected"] : [])];
     return make("stop_severe_regression", "architecturally_blocked", rr, { gates, dedup: dedupSummary });
   }
-  if (riskEsc) {
-    return make("stop_risk_escalation", "architecturally_blocked", ["risk_escalation_detected"], { gates, dedup: dedupSummary });
-  }
+  if (riskEsc) return make("stop_risk_escalation", "architecturally_blocked", ["risk_escalation_detected"], { gates, dedup: dedupSummary });
 
+  const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
+  const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
+  const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
+  const prevConvergedNewHead = prevOpen === 0
+    && Boolean(
+      prevRound
+      && prevRound.scope_drift_detected !== true
+      && prevRound.risk_escalation_detected !== true
+      && nonEmpty(prevRound.evaluated_head_sha)
+      && nonEmpty(currentRound.evaluated_head_sha)
+      && prevRound.evaluated_head_sha !== currentRound.evaluated_head_sha
+      && (!bothTrees || prevRound.evaluated_tree_sha !== currentRound.evaluated_tree_sha),
+    );
   const convFail: string[] = [];
-  if (!gates.closures_gt_new_substantive) convFail.push("closures_not_greater_than_new");
-  if (!gates.falling_severity) convFail.push("severity_not_falling");
+  if (!prevConvergedNewHead && !gates.closures_gt_new_substantive) convFail.push("closures_not_greater_than_new");
+  if (!prevConvergedNewHead && !gates.falling_severity) convFail.push("severity_not_falling");
   if (!zeroRecur) convFail.push("resolved_defect_recurred");
   if (!gates.zero_scope_drift) convFail.push("material_scope_drift");
   if (convFail.length > 0) return make("stop_captain_rescope", "churning", convFail, { gates, dedup: dedupSummary });
