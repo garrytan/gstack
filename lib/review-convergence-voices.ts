@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isHardPermanentStopLock, isPermanentStopLock, isTransientOrReversibleStop, sanitizeStopReason, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -212,8 +212,6 @@ export function computeMatchedVoiceTrend(
   };
 }
 
-const REVERSIBLE_TWO_ROUND_CAP_RE = /(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
-
 export function pinStep9FindingsVoiceClass(findings: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   return findings.map((f) => ({ ...f, _voice_class: "step9" }));
 }
@@ -269,7 +267,7 @@ export function isLegacyReasonlessCapStopReconciled(
     if (s.source !== "cap-refusal" && s.reversible_opt_out !== true) return false;
     if (!isTransientOrReversibleStop(s)) return false;
     if (s.reversible_opt_out === true) return true;
-    return typeof s.reason === "string" && REVERSIBLE_TWO_ROUND_CAP_RE.test(sanitizeStopReason(s.reason));
+    return isReversibleTwoRoundCapReason(s.reason);
   };
   const reversibleCaps = localStops.filter(isGenuineReversibleCap);
   if (reversibleCaps.length === 0) return false;

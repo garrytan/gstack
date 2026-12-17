@@ -370,6 +370,7 @@ function main(): number {
       mode: branchGate.mode,
       convergence_round: branchGate.convergenceRound ?? null,
       reversible_opt_out: branchGate.reversibleOptOut === true,
+      soft_stop_only: branchGate.softStopOnly === true,
       reason: branchGate.reason ?? null,
       head: branchSummary.revision.head,
       tree: branchSummary.revision.tree,

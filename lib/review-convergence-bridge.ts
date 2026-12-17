@@ -22,7 +22,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
-
+  earliestRecordStartMs,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
@@ -416,10 +416,7 @@ function checkActiveConvergenceCeilings(
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
   }
   const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
-  const earliestRec = summary.records.reduce((min, r) => {
-    const ms = Date.parse(r.started_at);
-    return Number.isFinite(ms) && ms < min ? ms : min;
-  }, nowMs);
+  const earliestRec = earliestRecordStartMs(summary.records, nowMs);
   const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(summary.records, nowMs);
   const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
   if (totalWall >= maxHours * 3600) {
