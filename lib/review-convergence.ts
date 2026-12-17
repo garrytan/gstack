@@ -564,7 +564,7 @@ function evaluateRoundTwoPlus(
   const convFail: string[] = [];
   if (!prevConvergedNewHead && !gates.closures_gt_new_substantive) convFail.push("closures_not_greater_than_new");
   if (!prevConvergedNewHead && !gates.falling_severity) convFail.push("severity_not_falling");
-  if (!prevConvergedNewHead && !zeroRecur) convFail.push("resolved_defect_recurred");
+  if (!zeroRecur) convFail.push("resolved_defect_recurred");
   if (!gates.zero_scope_drift) convFail.push("material_scope_drift");
   if (convFail.length > 0) return make("stop_captain_rescope", "churning", convFail, { gates, dedup: dedupSummary });
 
