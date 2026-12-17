@@ -1,15 +1,20 @@
 /**
- * Regression tests for the convergence-continue safety guard in bin/gstack-review-plan.
+ * Regression tests for the --blocking-open safety guard across bin/gstack-review-plan,
+ * bin/gstack-review-dispatch, and lib/branch-review-rounds.ts.
  *
- * Value: protects=unfixed --blocking-open queries under convergence-continue stay NEXT: stop
- *   with zero dispatches and preserve unrelated unresolved blockers across follow-up passes,
- *   while explicit fix flags (--fixed-blocking, --fixed-below, --touched-gate) advance cleanly;
- *   fails_when=convergence-continue rewrites blockingOpen=false on an unfixed --blocking-open
- *   query into NEXT: full or NEXT: done, drops an unrelated open blocker across follow-up passes,
- *   or blocks a legitimate --fixed-blocking follow-up pass;
- *   why_new=exercises live bin/gstack-review-plan + bin/gstack-review-log across two-blocker
- *   partial-fix follow-up rounds where convergence count falls (2 -> 1);
- *   seam=bin/gstack-review-plan convergence-continue rewrite guard;
+ * Value: protects=any --blocking-open query under convergence continuation or retry-incomplete
+ *   stays NEXT: stop (dispatches=[], blocked=true, dispatch pass exits 3) across bare flags,
+ *   compound fix+--blocking-open flags, gate-class --range-base commits, and --last none,
+ *   while preserving unrelated open findings across follow-up passes, keeping Step-11 voices
+ *   valid on reviewed gate-class heads, and advancing cleanly once blockers are fixed;
+ *   fails_when=convergence-continue or retry-incomplete clears blockingOpen=false or emits
+ *   CONVERGENCE_CONTINUE/NEXT: full on --blocking-open, gstack-review-dispatch pass exits 0
+ *   on --blocking-open, gate-class voices diverge between plan and pass --voices, or a valid
+ *   --fixed-blocking follow-up pass is blocked;
+ *   why_new=exercises live bin/gstack-review-plan, bin/gstack-review-dispatch, and
+ *   bin/gstack-review-log across partial-fix 2->1 converging rounds, gate-class ranges,
+ *   compound flags, --last none, retry-incomplete rounds, and Step-11 voices;
+ *   seam=bin/gstack-review-plan:318 and lib/branch-review-rounds.ts evaluateDispatchGate;
  *   no_claim=live GitHub API or LLM providers.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -22,6 +27,7 @@ import { readBranchRoundSummary } from '../lib/branch-review-rounds';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PLAN_BIN = path.join(ROOT, 'bin', 'gstack-review-plan');
+const DISPATCH_BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
 const LOG_BIN = path.join(ROOT, 'bin', 'gstack-review-log');
 const READ_BIN = path.join(ROOT, 'bin', 'gstack-review-read');
 
@@ -44,12 +50,14 @@ interface ReviewFixture {
   env: Record<string, string>;
   git: (...args: string[]) => string;
   head: () => string;
+  tree: () => string;
   shortHead: () => string;
   logPass: (payload: Record<string, unknown>) => void;
   plan: (args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
+  dispatch: (args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
 }
 
-function makeConvergingTwoBlockerFixture(branch = 'feat/blocking-open-guard'): ReviewFixture {
+function makeConvergingTwoBlockerFixture(branch = 'feat/blocking-open-guard', opts: { gateFile?: boolean } = {}): ReviewFixture {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-blocking-open-guard-'));
   owned.push(dir);
   const repo = path.join(dir, 'repo');
@@ -87,11 +95,15 @@ function makeConvergingTwoBlockerFixture(branch = 'feat/blocking-open-guard'): R
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'src', 'calc.ts'), 'export function calc(x: number): number { return x + 1; }\n');
   fs.writeFileSync(path.join(repo, 'src', 'format.ts'), 'export function fmt(v: number): string { return String(v); }\n');
+  if (opts.gateFile) {
+    fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'name: ci\non: [push]\njobs: {}\n');
+  }
   git('add', '.');
   git('commit', '-m', 'init main');
   git('checkout', '-b', branch);
 
-  // Initial feature commit touches both files
+  // Initial feature commit touches both files (and optional gate file)
   fs.writeFileSync(
     path.join(repo, 'src', 'calc.ts'),
     'export function calc(x: number): number {\n  if (!Number.isFinite(x)) throw new Error("invalid");\n  return x * 2;\n}\n',
@@ -100,10 +112,14 @@ function makeConvergingTwoBlockerFixture(branch = 'feat/blocking-open-guard'): R
     path.join(repo, 'src', 'format.ts'),
     'export function fmt(v: number): string {\n  return v.toFixed(2);\n}\n',
   );
+  if (opts.gateFile) {
+    fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'name: ci\non: [push, pull_request]\njobs: {}\n');
+  }
   git('add', '.');
   git('commit', '-m', 'feat: update calc and format');
 
   const head = () => git('rev-parse', 'HEAD');
+  const tree = () => git('rev-parse', 'HEAD^{tree}');
   const shortHead = () => git('rev-parse', '--short', 'HEAD');
 
   const logPass = (payload: Record<string, unknown>) => {
@@ -117,7 +133,10 @@ function makeConvergingTwoBlockerFixture(branch = 'feat/blocking-open-guard'): R
   const plan = (args: string[], extraEnv: Record<string, string> = {}) =>
     run('bun', [...bunIsolationArgs(), PLAN_BIN, ...args], repo, { ...env, ...extraEnv });
 
-  return { dir, repo, stateRoot, env, git, head, shortHead, logPass, plan };
+  const dispatch = (args: string[], extraEnv: Record<string, string> = {}) =>
+    run('bun', [...bunIsolationArgs(), DISPATCH_BIN, ...args], repo, { ...env, ...extraEnv });
+
+  return { dir, repo, stateRoot, env, git, head, tree, shortHead, logPass, plan, dispatch };
 }
 
 function seedTwoRoundPartialFix(fx: ReviewFixture) {
@@ -229,7 +248,7 @@ function seedTwoRoundPartialFix(fx: ReviewFixture) {
 }
 
 describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-continue --blocking-open safety guard', () => {
-  test('unfixed --blocking-open stays NEXT: stop and preserves unrelated open finding across follow-up pass, while --fixed-blocking advances cleanly to round 3 and done', () => {
+  test('unfixed --blocking-open stays NEXT: stop (and dispatch exits 3 transiently) while preserving unrelated open finding across follow-up pass, then --fixed-blocking advances cleanly to round 3 and done', () => {
     const fx = makeConvergingTwoBlockerFixture('feat/blocking-open-preserve-unrelated');
     const { head2 } = seedTwoRoundPartialFix(fx);
 
@@ -241,16 +260,17 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     expect(read2.status, String(read2.stderr)).toBe(0);
     expect(String(read2.stdout)).toContain('UNVERIFIED');
 
-    // (a) Unfixed --blocking-open query under convergence-continue (2 -> 1) MUST stay NEXT: stop
+    // (a) Unfixed --blocking-open query under convergence-continue (2 -> 1) MUST stay NEXT: stop and blocked=true
     const openJsonRes = fx.plan([
       '--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json',
     ]);
     expect(openJsonRes.status, String(openJsonRes.stderr)).toBe(0);
     const openJson = JSON.parse(String(openJsonRes.stdout));
-    expect(openJson.branch_round_cap?.mode).toBe('convergence-continue');
-    expect(openJson.branch_round_cap?.convergence_round).toBe(3);
     expect(openJson.next.step).toBe('stop');
     expect(openJson.dispatches).toEqual([]);
+    expect(openJson.branch_round_cap?.blocked).toBe(true);
+    expect(openJson.branch_round_cap?.mode).toBe('blocked');
+    expect(openJson.branch_round_cap?.reason).toContain('--blocking-open');
     expect(openJson.branch_round_cap?.unresolved_blockers).toContain('src/format.ts:2:nan-format');
     expect(openJson.branch_round_cap?.unresolved_blockers).not.toContain('src/calc.ts:3:overflow-risk');
 
@@ -261,8 +281,17 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     expect(String(openTextRes.stdout)).toContain('NEXT: stop (');
     expect(String(openTextRes.stdout)).not.toContain('NEXT: full');
     expect(String(openTextRes.stdout)).not.toContain('NEXT: done');
+    expect(String(openTextRes.stdout)).not.toContain('CONVERGENCE_CONTINUE:');
 
-    // (b) Fix unrelated Finding B, then --fixed-blocking advances cleanly to convergence-authorized round 3
+    // gstack-review-dispatch pass with --blocking-open exits 3 without creating pass-manifest.json
+    const blockedOut = path.join(fx.dir, 'out-p3-blocked');
+    const blockedDispatch = fx.dispatch([
+      'pass', '--base', 'main', '--out', blockedOut, '--pass', 'p3-blocked', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0',
+    ]);
+    expect(blockedDispatch.status).toBe(3);
+    expect(fs.existsSync(path.join(blockedOut, 'pass-manifest.json'))).toBe(false);
+
+    // (b) Fix unrelated Finding B; transient --blocking-open refusal does NOT lock out convergence round 3
     fs.writeFileSync(
       path.join(fx.repo, 'src', 'format.ts'),
       'export function fmt(v: number): string {\n  if (!Number.isFinite(v)) throw new RangeError("non-finite");\n  return v.toFixed(2);\n}\n',
@@ -331,44 +360,94 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     expect(doneJson.next.step).toBe('done');
     expect(doneJson.branch_round_cap?.unresolved_blockers ?? []).toEqual([]);
     expect(doneJson.branch_round_cap?.blocked).toBe(false);
-  }, 30_000);
+  }, 45_000);
 
-  test('bare --blocking-open stays NEXT: stop even after a new commit, while --fixed-below, --touched-gate, and --fixed-blocking advance and fixed2 still stops', () => {
-    const fx = makeConvergingTwoBlockerFixture('feat/blocking-open-flags-matrix');
+  test('gate-class range commits, compound fix+--blocking-open flags, --last none, retry-incomplete, and gate-class voices all enforce --blocking-open consistently across plan and dispatch', () => {
+    const fx = makeConvergingTwoBlockerFixture('feat/blocking-open-bypasses', { gateFile: true });
     const { head2 } = seedTwoRoundPartialFix(fx);
 
-    // Add a new commit after pass 2 without resolving the open blocker flag
-    fs.writeFileSync(
-      path.join(fx.repo, 'src', 'format.ts'),
-      'export function fmt(v: number): string {\n  if (!Number.isFinite(v)) throw new RangeError("non-finite");\n  return v.toFixed(2);\n}\n',
-    );
-    fx.git('add', 'src/format.ts');
-    fx.git('commit', '-m', 'fix: update format');
+    // 1. Reviewed gate-class head without --adversarial-ran: legitimate Step-11 voices before stop (mode=non-round, no CONVERGENCE_CONTINUE)
+    const voicesReviewed = fx.plan([
+      '--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--range-base', head2, '--gate-tagged', '0', '--json',
+    ]);
+    expect(voicesReviewed.status, String(voicesReviewed.stderr)).toBe(0);
+    const voicesReviewedJson = JSON.parse(String(voicesReviewed.stdout));
+    expect(voicesReviewedJson.next.step).toBe('voices');
+    expect(voicesReviewedJson.branch_round_cap?.blocked).toBe(false);
+    expect(voicesReviewedJson.branch_round_cap?.mode).toBe('non-round');
+    expect(voicesReviewedJson.branch_round_cap?.lines ?? []).toEqual([]);
 
-    // Bare --blocking-open (no --fixed-blocking / --fixed-below / --touched-gate) stays NEXT: stop
-    const bareOpen = fx.plan([
+    // Commit a gate-class change after head2 (so fixRange.touched_gate=true and hasStep9=false on HEAD)
+    fs.writeFileSync(
+      path.join(fx.repo, '.github', 'workflows', 'ci.yml'),
+      'name: ci\non: [push, pull_request]\npermissions: { contents: read }\njobs: {}\n',
+    );
+    fx.git('add', '.github/workflows/ci.yml');
+    fx.git('commit', '-m', 'ci: tighten workflow permissions');
+    const head3 = fx.head();
+    const tree3 = fx.tree();
+
+    // 2. Bare --blocking-open over a gate-class --range-base (auto-sets fixRange.touched_gate=true) MUST stay NEXT: stop
+    const gateBare = fx.plan([
       '--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json',
     ]);
-    expect(bareOpen.status, String(bareOpen.stderr)).toBe(0);
-    const bareOpenJson = JSON.parse(String(bareOpen.stdout));
-    expect(bareOpenJson.branch_round_cap?.mode).toBe('convergence-continue');
-    expect(bareOpenJson.next.step).toBe('stop');
-    expect(bareOpenJson.dispatches).toEqual([]);
-    expect(bareOpenJson.branch_round_cap?.unresolved_blockers).toContain('src/format.ts:2:nan-format');
+    expect(gateBare.status, String(gateBare.stderr)).toBe(0);
+    const gateBareJson = JSON.parse(String(gateBare.stdout));
+    expect(gateBareJson.fix_range?.touched_gate).toBe(true);
+    expect(gateBareJson.next.step).toBe('stop');
+    expect(gateBareJson.dispatches).toEqual([]);
+    expect(gateBareJson.branch_round_cap?.blocked).toBe(true);
+    expect(gateBareJson.branch_round_cap?.mode).toBe('blocked');
 
-    // Explicit fix flags still advance cleanly under convergence-continue
+    // 3. Unreviewed descendant gate-class head without --adversarial-ran: both plan and dispatch pass --voices refuse --blocking-open
+    const voicesUnreviewed = fx.plan([
+      '--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--range-base', head2, '--gate-tagged', '0', '--json',
+    ]);
+    expect(voicesUnreviewed.status, String(voicesUnreviewed.stderr)).toBe(0);
+    const voicesUnreviewedJson = JSON.parse(String(voicesUnreviewed.stdout));
+    expect(voicesUnreviewedJson.next.step).toBe('stop');
+    expect(voicesUnreviewedJson.dispatches).toEqual([]);
+    expect(voicesUnreviewedJson.branch_round_cap?.blocked).toBe(true);
+
+    const voicesDispatch = fx.dispatch([
+      'pass', '--voices', '--base', 'main', '--out', path.join(fx.dir, 'out-voices-blocked'), '--pass', 'p2-voices', '--', '--pass', '2', '--last', 'full', '--blocking-open', '--range-base', head2, '--gate-tagged', '0',
+    ]);
+    expect(voicesDispatch.status).toBe(3);
+
+    // 4. Compound fix + --blocking-open flags ALL stay NEXT: stop (dispatches=[], blocked=true)
     for (const fixFlag of ['--fixed-blocking', '--fixed-below', '--touched-gate']) {
-      const res = fx.plan([
-        '--base', 'main', '--pass', '2', '--last', 'full', fixFlag, '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json',
+      const combo = fx.plan([
+        '--base', 'main', '--pass', '2', '--last', 'full', fixFlag, '--blocking-open', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json',
       ]);
-      expect(res.status, `${fixFlag}: ${String(res.stderr)}`).toBe(0);
-      const parsed = JSON.parse(String(res.stdout));
-      expect(parsed.next.step, fixFlag).toBe('full');
-      expect(parsed.next.reason, fixFlag).toContain('convergence-authorized round 3');
-      expect(parsed.dispatches.length, fixFlag).toBeGreaterThan(0);
+      expect(combo.status, `${fixFlag} + --blocking-open: ${String(combo.stderr)}`).toBe(0);
+      const comboJson = JSON.parse(String(combo.stdout));
+      expect(comboJson.next.step, fixFlag).toBe('stop');
+      expect(comboJson.dispatches, fixFlag).toEqual([]);
+      expect(comboJson.branch_round_cap?.blocked, fixFlag).toBe(true);
+      expect(comboJson.branch_round_cap?.mode, fixFlag).toBe('blocked');
     }
 
-    // Opt-out (fixed2) still halts --fixed-blocking fail-closed
+    // 5. Default --last none --blocking-open (--pass 0) stays NEXT: stop (not readOnly NEXT: full)
+    const lastNone = fx.plan(['--base', 'main', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0', '--json']);
+    expect(lastNone.status, String(lastNone.stderr)).toBe(0);
+    const lastNoneJson = JSON.parse(String(lastNone.stdout));
+    expect(lastNoneJson.next.step).toBe('stop');
+    expect(lastNoneJson.dispatches).toEqual([]);
+    expect(lastNoneJson.branch_round_cap?.blocked).toBe(true);
+
+    // 6. Explicit fix flags WITHOUT --blocking-open still advance cleanly; fixed2 still stops fail-closed
+    for (const fixFlag of ['--fixed-blocking', '--fixed-below', '--touched-gate']) {
+      const ok = fx.plan([
+        '--base', 'main', '--pass', '2', '--last', 'full', fixFlag, '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json',
+      ]);
+      expect(ok.status, `${fixFlag}: ${String(ok.stderr)}`).toBe(0);
+      const okJson = JSON.parse(String(ok.stdout));
+      expect(okJson.next.step, fixFlag).toBe('full');
+      expect(okJson.next.reason, fixFlag).toContain('convergence-authorized round 3');
+      expect(okJson.dispatches.length, fixFlag).toBeGreaterThan(0);
+      expect(okJson.branch_round_cap?.blocked, fixFlag).toBe(false);
+    }
+
     const fixed2Res = fx.plan(
       ['--base', 'main', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json'],
       { GSTACK_REVIEW_CAP_MODE: 'fixed2' },
@@ -377,5 +456,73 @@ describe.skipIf(process.platform === 'win32')('gstack-review-plan convergence-co
     const fixed2Json = JSON.parse(String(fixed2Res.stdout));
     expect(fixed2Json.next.step).toBe('stop');
     expect(fixed2Json.branch_round_cap?.blocked).toBe(true);
-  }, 30_000);
+
+    // 7. Incomplete convergence round 3 (retry-incomplete) refuses --blocking-open in both plan and dispatch pass
+    const sumBeforeRetry = readBranchRoundSummary(fx.repo, fx.env, { base: 'main', pass: 2, last: 'full' })!;
+    const failedDir = path.join(fx.dir, 'out-p3-failed');
+    fs.mkdirSync(failedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(failedDir, 'pass-manifest.json'),
+      JSON.stringify({
+        v: 1,
+        pass: 'p3-failed',
+        out: failedDir,
+        bound_head: head3,
+        bound_tree: tree3,
+        convergence_mode: true,
+        convergence_round: 3,
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed', error: 'failed' }],
+      }),
+    );
+    const ledger = fs.existsSync(sumBeforeRetry.file)
+      ? JSON.parse(fs.readFileSync(sumBeforeRetry.file, 'utf8'))
+      : { v: 1, branch: sumBeforeRetry.branch, slug: sumBeforeRetry.slug, updated_at: new Date().toISOString(), rounds: [], stops: [] };
+    ledger.rounds.push({
+      id: 'r3-failed',
+      pass_id: 'p3-failed',
+      round_kind: 'full',
+      source: 'dispatch',
+      head: head3,
+      tree: tree3,
+      wtree: tree3,
+      out: failedDir,
+      started_at: new Date().toISOString(),
+      status: 'in_progress',
+      convergence_mode: true,
+      convergence_round: 3,
+      blocking_open: [],
+      evidence_paths: [],
+    });
+    fs.mkdirSync(path.dirname(sumBeforeRetry.file), { recursive: true });
+    fs.writeFileSync(sumBeforeRetry.file, JSON.stringify(ledger, null, 2) + '\n');
+
+    const retryNone = fx.plan(['--base', 'main', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0', '--json']);
+    expect(retryNone.status, String(retryNone.stderr)).toBe(0);
+    const retryNoneJson = JSON.parse(String(retryNone.stdout));
+    expect(retryNoneJson.next.step).toBe('stop');
+    expect(retryNoneJson.dispatches).toEqual([]);
+    expect(retryNoneJson.branch_round_cap?.blocked).toBe(true);
+    expect(retryNoneJson.branch_round_cap?.mode).toBe('blocked');
+
+    const retryFull = fx.plan(['--base', 'main', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json']);
+    expect(retryFull.status, String(retryFull.stderr)).toBe(0);
+    const retryFullJson = JSON.parse(String(retryFull.stdout));
+    expect(retryFullJson.next.step).toBe('stop');
+    expect(retryFullJson.branch_round_cap?.blocked).toBe(true);
+
+    const retryDispatchOut = path.join(fx.dir, 'out-p3-retry-blocked');
+    const retryDispatch = fx.dispatch([
+      'pass', '--base', 'main', '--out', retryDispatchOut, '--pass', 'p3-retry-blocked', '--', '--blocking-open', '--adversarial-ran', '--gate-tagged', '0',
+    ]);
+    expect(retryDispatch.status).toBe(3);
+    expect(fs.existsSync(path.join(retryDispatchOut, 'pass-manifest.json'))).toBe(false);
+
+    // Without --blocking-open, retry-incomplete STILL recovers the incomplete convergence round cleanly
+    const retryOk = fx.plan(['--base', 'main', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', head2, '--gate-tagged', '0', '--json']);
+    expect(retryOk.status, String(retryOk.stderr)).toBe(0);
+    const retryOkJson = JSON.parse(String(retryOk.stdout));
+    expect(retryOkJson.next.step).toBe('full');
+    expect(retryOkJson.branch_round_cap?.blocked).toBe(false);
+    expect(retryOkJson.branch_round_cap?.mode).toBe('retry-incomplete');
+  }, 60_000);
 });
