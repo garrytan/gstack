@@ -18,7 +18,7 @@ import * as path from 'node:path';
 import { SPECIALISTS } from './review-depth';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
-import { collapseVerifiedCleanPassRows } from './review-pass-dedupe';
+import { collapseVerifiedCleanPassRows, exactRowDedupeKey } from './review-pass-dedupe';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
 import { parseSpecialistOutput } from './state-matrix';
 import {
@@ -274,8 +274,7 @@ export function rowTime(row: Record<string, any>): number {
 }
 
 /** A repeated logger command writes the same row twice (#3911: one fix-check counted as two): rows that record their head dedupe by kind, pass, head and finding ids. Legacy bare ledger_ids include finding identity (or row time and action when no identity exists) so distinct findings never collapse. */
-export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill, r.pass ?? null, r.commit_full ?? r.commit ?? '', (Array.isArray(r.findings) ? r.findings : []).map((f: any) => {
-  if (!f || typeof f !== 'object') return '';
+export const reviewRowKey = (r: Record<string, any>) => exactRowDedupeKey(r, (f: Record<string, any>) => {
   if (typeof f.ledger_id === 'string' && f.ledger_id) {
     if (parsePassQualifiedLedgerId(f.ledger_id)) return f.ledger_id;
     const ident = concreteFindingIdentity(f) ?? rowLocus(f);
@@ -284,7 +283,7 @@ export const reviewRowKey = (r: Record<string, any>) => JSON.stringify([r.skill,
       : `${f.ledger_id}\0${r.review_binding?.started_at ?? r.timestamp ?? ''}\0${typeof f.action === 'string' ? f.action : ''}`;
   }
   return findingIdentity(f);
-}).sort()]);
+});
 
 /**
  * A Step 11 late defer (a queued adversarial finding scoped `defer` after the

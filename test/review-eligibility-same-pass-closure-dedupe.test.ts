@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import { readBranchRoundSummary, recordBranchReceiptRounds } from '../lib/branch-review-rounds';
 import { stopReviewLoop } from '../lib/pr-review-history';
 import { evaluateReviewRun, validateShipRow } from '../lib/review-eligibility';
+import { reviewFreshness } from '../lib/review-evidence';
+import { collapseVerifiedCleanPassRows } from '../lib/review-pass-dedupe';
 import { summarizeReviewLoop, type ReviewLoopSummary } from '../lib/review-scope';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
@@ -17,6 +19,7 @@ const T0 = '9'.repeat(40);
 const T1 = '1'.repeat(40);
 const T2 = '2'.repeat(40);
 const ROOT = path.join(os.tmpdir(), 'review-eligibility-closure-dedupe');
+const SINCE = '2026-12-17T00:00:00Z';
 
 const tempDirs: string[] = [];
 const repos: FixtureRepo[] = [];
@@ -87,7 +90,7 @@ function makeInput(
     summary,
     rows,
     files: [],
-    since: '2026-12-17T00:00:00Z',
+    since: SINCE,
     base: 'main',
     unlogged: [],
     blockers: 0,
@@ -123,7 +126,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       ],
     });
 
-    const summary = summarizeReviewLoop([baseClean, closureRow], '2026-12-17T00:00:00Z');
+    const summary = summarizeReviewLoop([baseClean, closureRow], SINCE);
     expect(summary.passes).toBe(1);
     expect(summary.rounds).toBe(1);
     expect(summary.noted).toBe(1);
@@ -135,11 +138,17 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       summary: { ...summary, review_complete: true, review_tree: `${T1} ${ROOT}` },
     }))).toEqual({ mode: 'strict' });
 
-    const stopped = stopReviewLoop([baseClean, closureRow], '2026-12-17T00:00:00Z');
+    const stopped = stopReviewLoop([baseClean, closureRow], SINCE);
     expect(stopped.passes).toBe(1);
     expect(stopped.rounds).toBe(1);
     expect(stopped.noted).toBe(1);
     expect(stopped.fixed).toBe(1);
+
+    // Scoped verified-clean pair collapses to passes=1, scoped=1 in both summary and stopReviewLoop.
+    const scopedBase = makeCleanPassRow({ pass: 2, scope: 'scoped' });
+    const scopedClosure = makeClosureRow({ pass: 2, scope: 'scoped' });
+    expect(summarizeReviewLoop([scopedBase, scopedClosure], SINCE)).toMatchObject({ passes: 1, rounds: 1, scoped: 1 });
+    expect(stopReviewLoop([scopedBase, scopedClosure], SINCE)).toMatchObject({ passes: 1, rounds: 1, scoped: 1 });
 
     // Base row with findings: undefined plus closure row and third follow-up row collapses cleanly.
     const undefBase = makeCleanPassRow({ findings: undefined });
@@ -148,7 +157,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       review_binding: { state: 'verified', started_at: '2026-12-17T00:06:30Z', start_wtree: T1, end_wtree: T1 },
       findings: [{ fingerprint: 'src/worker.ts:20:cleanup', disposition: 'fixed', status: 'resolved' }],
     });
-    const threeSummary = summarizeReviewLoop([undefBase, makeClosureRow(), thirdFollowUp], '2026-12-17T00:00:00Z');
+    const threeSummary = summarizeReviewLoop([undefBase, makeClosureRow(), thirdFollowUp], SINCE);
     expect(threeSummary.passes).toBe(1);
     expect(threeSummary.rounds).toBe(1);
     expect(evaluateReviewRun(makeInput([undefBase, makeClosureRow(), thirdFollowUp]))).toEqual({ mode: 'strict' });
@@ -160,7 +169,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     expect(evaluateReviewRun(makeInput([makeCleanPassRow(), restoredGate]))).toEqual({ mode: 'strict' });
   });
 
-  test('collapses verified empty derived findings_file base rows with inline closure rows and rejects tampered/non-empty derived files', () => {
+  test('collapses verified empty derived findings_file base rows, swaps off derived metadata on merge, and rejects tampered/symlink/non-derived files', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-closure-derived-'));
     tempDirs.push(dir);
     const emptyFile = path.join(dir, 'empty-judged.jsonl');
@@ -173,6 +182,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       findings_sha256: emptySha,
       findings_total: 0,
       findings_open: 0,
+      findings_resolved: 0,
       unresolved: 0,
       critical_gaps: 0,
       findings: [],
@@ -181,7 +191,12 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     expect(evaluateReviewRun(makeInput([derivedEmptyBase, closureRow]))).toEqual({ mode: 'strict' });
     expect(evaluateReviewRun(makeInput([closureRow, derivedEmptyBase]))).toEqual({ mode: 'strict' });
 
-    // Missing file, sha mismatch, non-empty file, and findings_unread all fail closed.
+    // When derivedEmptyBase trails closureRow, merged result swaps off status_source=derived so no hybrid row forms.
+    const collapsed = collapseVerifiedCleanPassRows([closureRow, derivedEmptyBase]);
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]?.status_source).not.toBe('derived');
+    expect(collapsed[0]?.findings).toEqual(closureRow.findings);
+
     const openFile = path.join(dir, 'open-judged.jsonl');
     fs.writeFileSync(openFile, JSON.stringify({ id: 'f1', severity: 'CRITICAL', action: 'open', blocking: true }) + '\n');
     const badDerivedRows: Record<string, unknown>[] = [
@@ -189,11 +204,21 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_sha256: '0'.repeat(64) }),
       makeCleanPassRow({ status_source: 'derived', findings_file: openFile, findings: undefined }),
       makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_total: 1 }),
+      makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_resolved: 1 }),
       makeCleanPassRow({ status_source: 'derived', findings_file: emptyFile, findings_unread: 'file unreadable' }),
+      makeCleanPassRow({ status_source: 'claimed', findings_file: emptyFile }),
+      makeCleanPassRow({ status_source: 'claimed', findings_sha256: emptySha }),
     ];
+    if (process.platform !== 'win32') {
+      const linkFile = path.join(dir, 'link-empty.jsonl');
+      fs.symlinkSync(emptyFile, linkFile);
+      badDerivedRows.push(makeCleanPassRow({ status_source: 'derived', findings_file: linkFile, findings_sha256: emptySha }));
+    }
     for (const bad of badDerivedRows) {
       expect(evaluateReviewRun(makeInput([bad, closureRow]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
       expect(evaluateReviewRun(makeInput([closureRow, bad]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+      expect(summarizeReviewLoop([bad, makeCleanPassRow()], SINCE).passes).toBe(2);
+      expect(stopReviewLoop([bad, makeCleanPassRow()], SINCE).passes).toBe(2);
     }
   });
 
@@ -233,7 +258,7 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
     }))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
   });
 
-  test('fails closed with REVIEW_EVIDENCE_AMBIGUOUS on conflicting status, counters, freshness, dirty/scope/branch/range_base mismatches', () => {
+  test('fails closed across eligibility, summarizeReviewLoop, and stopReviewLoop on conflicting status, counters, freshness, non-canonical case, and metadata mismatches', () => {
     const baseClean = makeCleanPassRow({
       review_binding: { state: 'verified', started_at: '2026-12-17T00:04:00Z', start_wtree: T1, end_wtree: T1, branch_id: 'br-a' },
       range_base: null,
@@ -248,6 +273,8 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       makeSibling({ status: 'issues_found', issues_found: 1, converged: false, findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'open' }] }),
       makeSibling({ status: 'issues_open' }),
       makeSibling({ status: 'passed' }),
+      makeSibling({ status: 'CLEAN' }),
+      makeSibling({ status: ' clean ' }),
       makeSibling({ status: undefined }),
       makeSibling({ completed: false }),
       makeSibling({ converged: false }),
@@ -274,21 +301,47 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       expect(evaluateReviewRun(makeInput([baseClean, bad]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
       expect(evaluateReviewRun(makeInput([bad, baseClean]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
     }
+
+    // Pre-dedupe keys in summarizeReviewLoop, stopReviewLoop, and dedupePassRows never overwrite conflicting rows sharing empty/identical finding IDs or started_at.
+    const sameIdOpen = makeCleanPassRow({ status: 'issues_found', converged: false, findings: [{ fingerprint: 'src/w.ts:1:bug', action: 'open' }] });
+    const sameIdFixed = makeClosureRow({ findings: [{ fingerprint: 'src/w.ts:1:bug', action: 'fixed' }] });
+    expect(summarizeReviewLoop([sameIdOpen, sameIdFixed], SINCE).passes).toBe(2);
+    expect(stopReviewLoop([sameIdOpen, sameIdFixed], SINCE).passes).toBe(2);
+    expect(evaluateReviewRun(makeInput([sameIdOpen, sameIdFixed]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+
+    const scopedEmpty = makeCleanPassRow({ scope: 'scoped', findings: [] });
+    const dirtyEmpty = makeCleanPassRow({ dirty: true, findings: [] });
+    const diffBranchEmpty = makeCleanPassRow({ review_binding: { state: 'verified', started_at: '2026-12-17T00:05:00Z', start_wtree: T1, end_wtree: T1, branch_id: 'br-other' }, findings: [] });
+    for (const badEmpty of [scopedEmpty, dirtyEmpty, diffBranchEmpty]) {
+      expect(summarizeReviewLoop([baseClean, badEmpty], SINCE).passes).toBe(2);
+      expect(stopReviewLoop([baseClean, badEmpty], SINCE).passes).toBe(2);
+    }
+
+    // Two conflicting rows sharing identical started_at with different findings stay distinct in dedupePassRows.
+    const sameStartConflict = makeCleanPassRow({ findings: [{ fingerprint: 'src/w.ts:9:open', action: 'open' }] });
+    expect(evaluateReviewRun(makeInput([makeCleanPassRow(), sameStartConflict]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
   });
 
-  test('fails closed with REVIEW_EVIDENCE_AMBIGUOUS on unresolved, blocking, CRITICAL, gate, autoplan-disposition, or malformed findings', () => {
+  test('fails closed on unresolved, action-less blocking/CRITICAL, non-canonical case, gate, autoplan-disposition, or malformed findings and hardens validateShipRow', () => {
     const baseClean = makeCleanPassRow();
 
     const badFindingRows: Record<string, unknown>[] = [
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'open' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'reopened' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'FIXED' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: ' fixed ' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'open' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'RESOLVED' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'reopened' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', status: 'new_regression' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', disposition: 'open' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', disposition: 'FIXED' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', disposition: 'accepted' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', disposition: 'partially_accepted' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', disposition: 'rejected' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'CRITICAL', blocking: true, status: 'resolved' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'high', blocking: true, disposition: 'fixed' }] }),
+      makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'P0', status: 'closed' }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'fixed', reopened: true }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', action: 'fixed', is_regression: true }] }),
       makeClosureRow({ findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'CRITICAL', blocking: true }] }),
@@ -314,18 +367,31 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
       expect(evaluateReviewRun(makeInput([baseClean, bad]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
       expect(evaluateReviewRun(makeInput([bad, baseClean]))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
     }
+    expect(stopReviewLoop([baseClean, makeClosureRow({ findings: [{ fingerprint: 'a.ts:1:x', severity: 'CRITICAL', blocking: true, status: 'resolved' }] })], SINCE).passes).toBe(2);
 
-    // validateShipRow refuses contradictory/malformed inline f.disposition on claimed ship rows before disk write.
-    expect(() => validateShipRow({
-      via: 'ship',
-      skill: 'review',
-      pass: 1,
-      review_scope: 'frozen',
-      completed: true,
-      converged: true,
-      status_source: 'claimed',
-      findings: [{ fingerprint: 'src/worker.ts:12:bug', severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'open' }],
-    })).toThrow('REVIEW_STATUS_MISMATCH');
+    // validateShipRow refuses contradictory/malformed inline dispositions across all ship-loop skills, falsy/restored gates, and derived+inline rows.
+    const badValidateCases: Record<string, unknown>[] = [
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open' }] },
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open', gate: null }] },
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open', gate: '' }] },
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'open', gate_id: 'g1' }] },
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'restored', disposition: 'open', gate: 'auth', gate_id: 'g1' }] },
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'fixed', disposition: 'FIXED' }] },
+      { via: 'ship', skill: 'review-fix-check', findings: [{ action: 'open', disposition: 42 }] },
+      { via: 'ship', skill: 'adversarial-review', findings: [{ action: 'fixed', disposition: 'rejected' }] },
+      { via: 'ship', skill: 'edge-case-audit', findings: [{ action: 'fixed', disposition: 'open' }] },
+      { via: 'ship', skill: 'review-late-defer', findings: [{ action: 'deferred', disposition: 'open' }] },
+      { via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', status_source: 'derived', findings: [{ action: 'fixed', disposition: 'fixed' }] },
+    ];
+    for (const row of badValidateCases) {
+      expect(() => validateShipRow(row)).toThrow('REVIEW_STATUS_MISMATCH');
+    }
+    // Allowed: open+open non-gate, and real gate stub with kept/open action.
+    expect(() => validateShipRow({ via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ action: 'open', disposition: 'open' }] })).not.toThrow();
+    expect(() => validateShipRow({ via: 'ship', skill: 'review', pass: 1, review_scope: 'frozen', findings: [{ gate: 'auth', gate_id: 'g1', action: 'kept', disposition: 'a-6dcd9c1d8fad' }] })).not.toThrow();
+
+    // reviewFreshness marks non-gate finding with disposition:open UNVERIFIED.
+    expect(reviewFreshness(makeClosureRow({ findings: [{ fingerprint: 'a.ts:1:x', action: 'fixed', disposition: 'open' }] }), T1)?.status).toBe('UNVERIFIED');
   });
 
   test('fails closed with REVIEW_EVIDENCE_AMBIGUOUS on different commit_full, short-only commit, different tree, or unverified bindings', () => {
@@ -365,8 +431,8 @@ describe('verified-clean same-pass closure row deduplication across eligibility,
   });
 });
 
-describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure dedupe across gstack-review-log, gstack-review-scope, and branch round ledger', () => {
-  test('base derived clean pass + inline closure row collapses cleanly with passes=1, rounds=1, and zero phantom receipt rounds', () => {
+describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure dedupe across gstack-review-log, gstack-review-read, gstack-review-scope, and branch round ledger', () => {
+  test('base derived clean pass + inline closure row collapses cleanly with passes=1, rounds=1, zero phantom receipt rounds, and gstack-review-read preserves non-gate disposition', () => {
     const repo = makeFixtureRepo({
       policy: {
         ...DEFAULT_POLICY,
@@ -418,12 +484,20 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
     expect(finBad.status).not.toBe(0);
     expect(finBad.err).toContain('REVIEW_STATUS_MISMATCH');
 
-    // Valid verified-clean closure follow-up row on the exact same (pass, commit_full, tree) reuses the unconsumed token.
+    // Valid verified-clean closure follow-up row with action-less disposition='fixed' survives gstack-review-read and collapses cleanly.
     const fin2 = call('review-log', '--finish', startBad.out.trim(), JSON.stringify({
       skill: 'review', via: 'ship', pass: 1, status: 'clean', issues_found: 0, critical: 0, review_scope: 'frozen', completed: true, converged: true,
-      findings: [{ fingerprint: 'worker.ts:1:prior-fix', severity: 'high', action: 'fixed' }],
+      findings: [
+        { fingerprint: 'worker.ts:1:prior-fix', severity: 'high', action: 'fixed' },
+        { fingerprint: 'worker.ts:2:note-fix', severity: 'INFORMATIONAL', blocking: false, disposition: 'fixed' },
+      ],
     }));
     expect(fin2.status, fin2.err).toBe(0);
+
+    const readRes = call('review-read');
+    expect(readRes.status, readRes.err).toBe(0);
+    const readRows = readRes.out.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+    expect(readRows[1].findings[1].disposition).toBe('fixed');
 
     const summaryRes = call('review-scope', 'summary', '--base', 'main', '--since', since, '--no-ledger', '--json');
     expect(summaryRes.status, summaryRes.err + summaryRes.out).toBe(0);
@@ -439,5 +513,31 @@ describe.skipIf(process.platform === 'win32')('CLI end-to-end: same-pass closure
     const roundSummary = readBranchRoundSummary(work, repo.env, { base: 'main' });
     expect(roundSummary?.rounds).toBe(1);
     expect(roundSummary?.records.filter(r => r.source === 'receipt')).toHaveLength(0);
+
+    // Directly appended raw row carrying non-gate disposition='open' survives gstack-review-read and fails closed.
+    const slugRes = call('slug', '--get', 'REPO_SLUG');
+    const slug = slugRes.out.trim();
+    const reviewLogFile = path.join(repo.env.GSTACK_HOME!, 'projects', slug, 'feat-closure-dedupe-reviews.jsonl');
+    const badDiskRow = {
+      ...readRows[1],
+      timestamp: new Date(Date.now() + 1000).toISOString(),
+      review_binding: { ...readRows[1].review_binding, started_at: new Date(Date.now() + 500).toISOString() },
+      findings: [{ fingerprint: 'worker.ts:9:smuggled', severity: 'high', action: 'fixed', disposition: 'open' }],
+    };
+    fs.appendFileSync(reviewLogFile, JSON.stringify(badDiskRow) + '\n');
+    const readAfterBad = call('review-read');
+    expect(readAfterBad.status, readAfterBad.err).toBe(0);
+    const rowsAfterBad = readAfterBad.out.split('---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+    expect(rowsAfterBad[2].findings[0].disposition).toBe('open');
+    expect(rowsAfterBad[2].review_freshness.status).toBe('UNVERIFIED');
+    const scopeAfterBad = call('review-scope', 'summary', '--base', 'main', '--since', since, '--no-ledger', '--json');
+    expect(scopeAfterBad.status, scopeAfterBad.err).toBe(0);
+    const badSummary = JSON.parse(scopeAfterBad.out);
+    expect(badSummary.passes).toBe(3);
+    expect(badSummary.rounds).toBe(3);
+    expect(stopReviewLoop(rowsAfterBad, since).passes).toBe(3);
+    expect(evaluateReviewRun(makeInput(rowsAfterBad, {
+      summary: { ...badSummary, review_complete: true, review_tree: `${tree} ${fs.realpathSync(work)}` },
+    }))).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
   }, 60_000);
 });

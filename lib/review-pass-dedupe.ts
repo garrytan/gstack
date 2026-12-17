@@ -1,11 +1,11 @@
 import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { readJsonl } from './headless-artifacts';
 
 type Row = Record<string, any>;
 
 const TREE_SHA = /^[0-9a-f]{40,64}$/;
 const RANGE_BASE_SHA = /^[0-9a-f]{7,64}$/i;
+const MAX_EMPTY_FINDINGS_BYTES = 1_048_576;
 const REVIEW_SCOPE_POLICIES = new Set(['frozen', 'diff-plus-blocking', 'all']);
 export const CLOSED_DERIVED_DISPOSITIONS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 const NON_BLOCKING_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
@@ -13,6 +13,7 @@ const ZERO_COUNTERS = [
   'issues_found',
   'critical',
   'findings_open',
+  'findings_resolved',
   'unresolved',
   'critical_gaps',
   'issues_open',
@@ -35,9 +36,9 @@ function isCleanClosureFinding(f: unknown): boolean {
   for (const k of ['action', 'status', 'disposition'] as const) {
     if (item[k] !== undefined && item[k] !== null && typeof item[k] !== 'string') return false;
   }
-  const act = typeof item.action === 'string' ? item.action.trim().toLowerCase() : '';
-  const fst = typeof item.status === 'string' ? item.status.trim().toLowerCase() : '';
-  const disp = typeof item.disposition === 'string' ? item.disposition.trim().toLowerCase() : '';
+  const act = typeof item.action === 'string' ? item.action : '';
+  const fst = typeof item.status === 'string' ? item.status : '';
+  const disp = typeof item.disposition === 'string' ? item.disposition : '';
   if (!act && !fst && !disp) return false;
   if (fst && !CLOSED_DERIVED_DISPOSITIONS.has(fst)) return false;
   if (disp && !CLOSED_DERIVED_DISPOSITIONS.has(disp)) return false;
@@ -46,22 +47,23 @@ function isCleanClosureFinding(f: unknown): boolean {
   }
   if (act === 'fixed' || act === 'auto-fixed') return true;
   if (NON_BLOCKING_ACTIONS.has(act)) return item.blocking === false && !isCriticalSeverity(item.severity);
-  return !act;
+  return !act && item.blocking !== true && !isCriticalSeverity(item.severity);
 }
 
 function verifyEmptyDerivedFindingsFile(r: Row): boolean {
+  if (r.status_source !== 'derived') return false;
   if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return false;
   try {
-    if (!fs.statSync(r.findings_file).isFile()) return false;
+    const st = fs.lstatSync(r.findings_file);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_EMPTY_FINDINGS_BYTES) return false;
+    const buf = fs.readFileSync(r.findings_file);
     if (r.findings_sha256 !== undefined && r.findings_sha256 !== null) {
       if (typeof r.findings_sha256 !== 'string') return false;
-      const actual = createHash('sha256').update(fs.readFileSync(r.findings_file)).digest('hex');
+      const actual = createHash('sha256').update(buf).digest('hex');
       if (actual !== r.findings_sha256) return false;
     }
-    const read = readJsonl(r.findings_file);
-    if (read.errors.length > 0) return false;
-    if (r.findings_total !== undefined && r.findings_total !== null && r.findings_total !== read.rows.length) return false;
-    if (read.rows.length !== 0) return false;
+    if (buf.toString('utf8').trim().length !== 0) return false;
+    if (r.findings_total !== undefined && r.findings_total !== null && r.findings_total !== 0) return false;
     if (Array.isArray(r.findings) && r.findings.length !== 0) return false;
     return true;
   } catch {
@@ -73,8 +75,7 @@ export function isVerifiedCleanPassRow(r: Row): boolean {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
   if (!isPositiveInt(r.pass) || !REVIEW_SCOPE_POLICIES.has(r.review_scope)) return false;
   if (r.completed !== true || r.converged !== true) return false;
-  const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
-  if (st !== 'clean') return false;
+  if (r.status !== 'clean') return false;
   for (const k of ZERO_COUNTERS) {
     if (r[k] !== undefined && r[k] !== null && r[k] !== 0) return false;
   }
@@ -91,11 +92,61 @@ export function isVerifiedCleanPassRow(r: Row): boolean {
   if (!tree) return false;
   if (r.wtree !== tree || r.review_binding?.start_wtree !== tree || r.review_binding?.end_wtree !== tree) return false;
   if (r.findings !== undefined && !Array.isArray(r.findings)) return false;
-  if (r.status_source === 'derived' || (r.findings_file !== undefined && r.findings_file !== null)) {
-    if (!verifyEmptyDerivedFindingsFile(r)) return false;
-  }
+  const hasDerivedArtifact =
+    r.status_source === 'derived' ||
+    (r.findings_file !== undefined && r.findings_file !== null) ||
+    (r.findings_sha256 !== undefined && r.findings_sha256 !== null);
+  if (hasDerivedArtifact && !verifyEmptyDerivedFindingsFile(r)) return false;
   if (Array.isArray(r.findings) && !r.findings.every(isCleanClosureFinding)) return false;
   return true;
+}
+
+export function exactRowDedupeKey(
+  r: Row,
+  findingId: (f: Row) => string,
+  includeStart = false,
+  includeAction = false,
+): string {
+  const findings = Array.isArray(r.findings)
+    ? r.findings.map((f: unknown) => {
+        if (!f || typeof f !== 'object' || Array.isArray(f)) return JSON.stringify(['non-object', f ?? null]);
+        const item = f as Row;
+        return JSON.stringify([
+          findingId(item),
+          includeAction ? (item.action ?? null) : null,
+          item.status ?? null,
+          item.disposition ?? null,
+          item.severity ?? null,
+          item.blocking ?? null,
+          item.gate ?? null,
+          item.gate_id ?? null,
+        ]);
+      }).sort()
+    : r.findings === undefined
+      ? null
+      : ['non-array', r.findings];
+  return JSON.stringify([
+    r.skill ?? null,
+    r.pass ?? null,
+    r.commit_full ?? r.commit ?? '',
+    includeStart ? (r.review_binding?.started_at ?? r.timestamp ?? '') : null,
+    r.status ?? null,
+    r.completed ?? null,
+    r.converged ?? null,
+    r.tree ?? null,
+    r.wtree ?? null,
+    r.dirty ?? null,
+    r.review_binding?.state ?? null,
+    r.review_binding?.branch_id ?? null,
+    r.review_scope ?? null,
+    r.scope ?? null,
+    r.read_only ?? null,
+    r.range_base ?? null,
+    r.status_source ?? null,
+    r.findings_file ?? null,
+    r.findings_sha256 ?? null,
+    findings,
+  ]);
 }
 
 function normalizedMetadataKey(r: Row): string | null {

@@ -7,7 +7,7 @@ import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
 import { rank, readLedger, verify } from './review-ledger';
-import { CLOSED_DERIVED_DISPOSITIONS, collapseVerifiedCleanPassRows } from './review-pass-dedupe';
+import { CLOSED_DERIVED_DISPOSITIONS, collapseVerifiedCleanPassRows, exactRowDedupeKey } from './review-pass-dedupe';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -67,18 +67,24 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | und
   }
 }
 
+const SHIP_LOOP_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'review-late-defer']);
+
 export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): void {
   if (row.via !== 'ship') return;
-  if (row.skill === 'review' || row.skill === 'review-fix-check' || row.skill === 'adversarial-review') {
+  if (SHIP_LOOP_SKILLS.has(row.skill)) {
     const problem = scalarProblem(row, derivedFindings);
     if (problem) throw new Error(problem);
-    if (row.status_source !== 'derived' && Array.isArray(row.findings)) {
+    if (row.status_source === 'derived' && Array.isArray(row.findings) && row.findings.length > 0) {
+      throw new Error('REVIEW_STATUS_MISMATCH: derived ship row cannot carry non-empty inline findings beside findings_file');
+    }
+    if (Array.isArray(row.findings)) {
       for (const f of row.findings) {
         if (!f || typeof f !== 'object' || Array.isArray(f)) continue;
-        if (f.gate !== undefined || f.gate_id !== undefined) continue;
+        const act = typeof f.action === 'string' ? f.action : '';
+        const isGateStub = typeof f.gate === 'string' && f.gate.trim().length > 0 && (act === 'kept' || act === 'open');
+        if (isGateStub) continue;
         if (f.disposition === undefined || f.disposition === null) continue;
-        const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
-        const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+        const disp = typeof f.disposition === 'string' ? f.disposition : '';
         if (!disp || (!CLOSED_DERIVED_DISPOSITIONS.has(disp) && act !== 'open')) {
           throw new Error(`REVIEW_STATUS_MISMATCH: inline finding carries non-closed or malformed disposition ${JSON.stringify(f.disposition)} beside action ${JSON.stringify(f.action ?? null)}`);
         }
@@ -307,11 +313,17 @@ function hardProblem(loop: Row): string | undefined {
   if (loop.refusal) return String(loop.refusal);
 }
 
+const dedupeFindingId = (f: Row): string => {
+  if (typeof f.ledger_id === 'string' && f.ledger_id) return f.ledger_id;
+  if (typeof f.fingerprint === 'string' && f.fingerprint) return f.fingerprint;
+  return `${String(f.path ?? '?')}:${String(f.line ?? '')}:${String(f.category ?? '')}`;
+};
+
 function dedupePassRows(rows: Row[]): Row[] {
   const byKey = new Map<string, Row>();
   rows.filter(r => r.skill === 'review').forEach((r, i) => {
     const head = r.commit_full ?? r.commit;
-    const key = head ? JSON.stringify([r.pass ?? null, head, r.review_binding?.started_at ?? r.timestamp ?? '']) : `#${i}`;
+    const key = head ? exactRowDedupeKey(r, dedupeFindingId, true, true) : `#${i}`;
     if (byKey.has(key)) byKey.delete(key);
     byKey.set(key, r);
   });
@@ -320,7 +332,7 @@ function dedupePassRows(rows: Row[]): Row[] {
 
 export function evaluateReviewRun(input: RunInput) {
   const { summary, rows } = input;
-  const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
+  const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review' || r.skill === 'edge-case-audit');
   const passes = dedupePassRows(rows);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
