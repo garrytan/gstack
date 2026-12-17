@@ -728,12 +728,47 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(rBadLedger).toContain('zero prompts or subagents dispatched');
       expect(hShim.stops).toEqual([]);
 
-      // Stage transient PR_HISTORY_UNAVAILABLE preserves running sibling subagent
-      const mfStage = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
-      mfStage.readers.find(x => x.stage === 'specialists')!.state = 'created';
-      mfStage.readers.find(x => x.stage === 'specialists')!.path = '1';
-      mfStage.readers.find(x => x.stage === 'red-team')!.state = 'planned';
-      fs.writeFileSync(mfPath7, JSON.stringify(mfStage));
+      // Multi-line PR_HISTORY_UNAVAILABLE stderr under PR_ROUND_CAP leaves active subagents running
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then printf "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh auth login\\nAlternatively set GH_TOKEN)\\n"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rMultiLine = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rMultiLine).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
+      expect(rMultiLine).toContain('existing active subagent(s) 1 left running');
+      expect(hShim.stops).toEqual([]);
+
+      // Unreadable ledger directory makes canonPath exit 1 (null) and fail closed in manifestOwned
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then printf "PR_ROUND_CAP: branch=fix/reason=PR_HISTORY_PERSIST_FAILED rounds=2/2 dirty=false (objective_cost_ceiling_reached)\\nSTOP_RECORD: branch=fix/reason=PR_HISTORY_PERSIST_FAILED head=abc tree=def rounds=2 cap=2 reason=PR_ROUND_CAP\\n"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      if (process.platform !== 'win32' && (!process.getuid || process.getuid() !== 0)) {
+        const locked = path.join(dir, '.state/locked-ledger');
+        fs.mkdirSync(locked, { recursive: true });
+        fs.chmodSync(locked, 0o000);
+        try {
+          const rLocked = await runPass(hShim, { base: 'main', out, ledger: path.join(locked, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+          expect(rLocked).toContain('STOP: PR_ROUND_CAP:');
+          expect(rLocked).toContain('zero prompts or subagents dispatched');
+          expect(hShim.stops).toEqual([]);
+        } finally {
+          fs.chmodSync(locked, 0o755);
+        }
+      }
+
+      // Symlinked ledger matches manifestOwned and branch containing reason=PR_HISTORY_PERSIST_FAILED still stops active subagent
+      const mfSym = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      mfSym.readers.find(x => x.stage === 'specialists')!.state = 'created';
+      mfSym.readers.find(x => x.stage === 'specialists')!.path = '1';
+      mfSym.readers.find(x => x.stage === 'red-team')!.state = 'planned';
+      fs.writeFileSync(mfPath7, JSON.stringify(mfSym));
       const symOut = path.join(dir, '.state/run/p1-link');
       fs.symlinkSync(out, symOut);
       await hShim.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: 'running' }], start: { machine: 'shared' } });
