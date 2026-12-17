@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { branchKey } from "./approval-record";
 import { findingId } from "./branch-review-starts";
-import { hasBlockingEscalation, isRank4Severity, isSafeNonBlockingNote, mapFindingSeverity, unwrapSeverityToken } from "./finding-state";
+import { hasBlockingEscalation, hasGateTag, isFindingRank4, isFlagSet, isRank4Severity, isSafeNonBlockingNote, mapFindingSeverity, unwrapSeverityToken } from "./finding-state";
 import { deriveReviewStatus } from "./headless-artifacts";
 import { stampGateFindings } from "./review-evidence";
 import { isVerifiedOutsideDeferred } from "./review-outside-defer";
@@ -462,8 +462,7 @@ function matchDerivedFindings(
   const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
   const stamped = findings.map((r) => {
     const copy = { ...r };
-    const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
-    if (hasG) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
+    if (hasGateTag(copy)) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
     return copy;
   });
   stampGateFindings(stamped, kind);
@@ -484,7 +483,7 @@ export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>)
   const mapped = mapSeverity(item.severity, item.severity_tier);
   if (mapped === "critical") return { isBlocking: true, severity: "critical" };
   const explicitBlocking = hasBlockingEscalation(item);
-  const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory" && !isSafeNonBlockingNote(item));
+  const isBlocking = explicitBlocking || mapped === null || (item.blocking !== false && mapped !== "advisory" && !isSafeNonBlockingNote(item));
   const severity: Severity | null = isLegacyUpperCritical && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
   return { isBlocking, severity };
 }
@@ -553,11 +552,11 @@ export function classifyFindingOpenState(item: Record<string, unknown>, outsideD
   const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
   const st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
   const disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
-  const isReopened = item.reopened === true || st === "reopened" || act === "reopened";
-  const isReg = item.is_regression === true || st === "new_regression";
+  const isReopened = isFlagSet(item.reopened) || st === "reopened" || act === "reopened";
+  const isReg = isFlagSet(item.is_regression) || st === "new_regression";
   const explicitOpen = st === "open" || act === "open" || disp === "open";
   const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
-  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
+  const hasGate = hasGateTag(item);
   const stClosed = st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed";
   const isRestoredGate = act === "restored" && typeof item.gate === "string" && item.gate.trim().length > 0 && item.actor === "interactive" && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!st || stClosed);
   if (hasGate) return { isOpen: !(!isReopened && !isReg && isRestoredGate), isClosed: !isReopened && !isReg && isRestoredGate, isReopened, isReg };
@@ -588,8 +587,7 @@ function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array
       || (typeof item.status === "string" && item.status.trim().length > 0);
     if (hasRec) recordedTotal += 1;
     const { isBlocking, severity } = resolveFindingBlockingAndSeverity(item);
-    const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
-    const isCrit = severity === "critical" || rawTrim === "CRITICAL" || rawTrim.toLowerCase() === "p0";
+    const isCrit = severity === "critical" || isFindingRank4(item);
     if (isCrit) allCrit += 1;
     if (!isOpen) continue;
     openTotal += 1;

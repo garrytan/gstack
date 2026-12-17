@@ -16,7 +16,7 @@
 export type MappedSeverity = 'critical' | 'high' | 'medium' | 'low' | 'advisory';
 export type ShadowSeverityBucket = 'critical' | 'high' | 'medium' | 'low' | 'cosmetic' | 'unknown';
 
-export const ADVISORY_NOTE_SEVERITIES: ReadonlySet<string> = new Set([
+const ADVISORY_NOTE_SEVERITIES: ReadonlySet<string> = new Set([
   'minor',
   'info',
   'informational',
@@ -26,13 +26,13 @@ export const ADVISORY_NOTE_SEVERITIES: ReadonlySet<string> = new Set([
   'non-blocking',
 ]);
 
-export const SAFE_NON_BLOCKING_SEVERITIES: ReadonlySet<string> = new Set([
+const SAFE_NON_BLOCKING_SEVERITIES: ReadonlySet<string> = new Set([
   ...ADVISORY_NOTE_SEVERITIES,
   'low',
   'p3',
 ]);
 
-export const BELOW_FLOOR_SEVERITIES: ReadonlySet<string> = new Set([
+const BELOW_FLOOR_SEVERITIES: ReadonlySet<string> = new Set([
   ...SAFE_NON_BLOCKING_SEVERITIES,
   'high',
   'medium',
@@ -40,15 +40,24 @@ export const BELOW_FLOOR_SEVERITIES: ReadonlySet<string> = new Set([
   'investigate',
 ]);
 
-export const NON_BLOCKING_ALLOWED_SEVERITIES: ReadonlySet<string> = new Set([
+const NON_BLOCKING_ALLOWED_SEVERITIES: ReadonlySet<string> = new Set([
   ...BELOW_FLOOR_SEVERITIES,
   'p1',
   'fixable',
 ]);
 
-export const SAFE_NOTE_ACTIONS: ReadonlySet<string> = new Set(['noted', 'skipped']);
+const SEVERITY_RANK: Record<MappedSeverity, number> = {
+  advisory: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
 
-const isFlagSet = (v: unknown): boolean => v !== undefined && v !== null && v !== false;
+const SAFE_NOTE_ACTIONS: ReadonlySet<string> = new Set(['noted', 'skipped']);
+const OPEN_STATE_TOKENS: ReadonlySet<string> = new Set(['open', 'reopened', 'new_regression']);
+
+export const isFlagSet = (v: unknown): boolean => v !== undefined && v !== null && v !== false;
 
 /** Unwrap at most one balanced outer bracket pair, preserving original case. */
 export function unwrapSeverityToken(raw: unknown): string | null {
@@ -59,15 +68,15 @@ export function unwrapSeverityToken(raw: unknown): string | null {
   return unwrapped.length > 0 ? unwrapped : null;
 }
 
-export function normalizeSeverityToken(raw: unknown): string | null {
+function normalizeSeverityToken(raw: unknown): string | null {
   const token = unwrapSeverityToken(raw);
   return token ? token.toLowerCase() : null;
 }
 
-/** Fail-closed rank-4 check: strips even unbalanced/nested brackets around CRITICAL or P0. */
+/** Fail-closed rank-4 check: strips unbalanced/nested brackets and inner whitespace around CRITICAL or P0. */
 export function isRank4Severity(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
-  const norm = raw.trim().replace(/^\[+|\]+$/g, '').trim().toLowerCase();
+  const norm = raw.replace(/^[\s\[]+|[\s\]]+$/g, '').toLowerCase();
   return norm === 'critical' || norm === 'p0';
 }
 
@@ -82,11 +91,11 @@ export function hasGateTag(f: Record<string, unknown>): boolean {
   );
 }
 
-export function hasMalformedBlocking(f: Record<string, unknown>): boolean {
+function hasMalformedBlocking(f: Record<string, unknown>): boolean {
   return f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean';
 }
 
-export function hasStatedBlocking(f: Record<string, unknown>): boolean {
+function hasStatedBlocking(f: Record<string, unknown>): boolean {
   const stated = f.stated;
   if (stated === undefined || stated === null) return false;
   if (typeof stated !== 'object' || Array.isArray(stated)) return true;
@@ -100,21 +109,33 @@ export function hasStatedBlocking(f: Record<string, unknown>): boolean {
   return true;
 }
 
-export function hasNonRank4Escalation(f: Record<string, unknown>): boolean {
+export function hasReopenedOrRegression(f: Record<string, unknown>): boolean {
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
+  return (
+    isFlagSet(f.reopened) ||
+    isFlagSet(f.is_regression) ||
+    act === 'reopened' ||
+    st === 'reopened' ||
+    st === 'new_regression'
+  );
+}
+
+export function hasOpenStateField(f: Record<string, unknown>): boolean {
+  const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
+  const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+  return OPEN_STATE_TOKENS.has(st) || OPEN_STATE_TOKENS.has(disp);
+}
+
+export function hasNonRank4Escalation(f: Record<string, unknown>): boolean {
   return (
     f.blocking === true ||
     hasMalformedBlocking(f) ||
     hasGateTag(f) ||
     hasStatedBlocking(f) ||
-    isFlagSet(f.reopened) ||
-    isFlagSet(f.is_regression) ||
+    hasReopenedOrRegression(f) ||
     isFlagSet(f.urgent) ||
-    isFlagSet(f.outside_plan) ||
-    act === 'reopened' ||
-    st === 'reopened' ||
-    st === 'new_regression'
+    isFlagSet(f.outside_plan)
   );
 }
 
@@ -143,17 +164,25 @@ function mapLowerSeverity(s: string): MappedSeverity | null {
 }
 
 export function mapFindingSeverity(raw: unknown, tierOverride?: unknown): MappedSeverity | null {
+  const hasRaw = raw !== undefined && raw !== null;
+  let rawMapped: MappedSeverity | null = null;
+  let isLegacyUpperCritical = false;
+  if (hasRaw) {
+    const unwrapped = unwrapSeverityToken(raw);
+    if (!unwrapped) return null;
+    isLegacyUpperCritical = unwrapped === 'CRITICAL';
+    rawMapped = isLegacyUpperCritical ? 'high' : mapLowerSeverity(unwrapped.toLowerCase());
+    if (!rawMapped) return null;
+  }
   if (tierOverride !== undefined && tierOverride !== null) {
     if (typeof tierOverride !== 'string') return null;
-    if (tierOverride.trim()) {
-      const tier = normalizeSeverityToken(tierOverride);
-      return tier ? mapLowerSeverity(tier) : null;
-    }
+    const tier = normalizeSeverityToken(tierOverride);
+    const tierMapped = tier ? mapLowerSeverity(tier) : null;
+    if (!tierMapped) return null;
+    if (!hasRaw || isLegacyUpperCritical) return tierMapped;
+    return SEVERITY_RANK[tierMapped] >= SEVERITY_RANK[rawMapped!] ? tierMapped : rawMapped;
   }
-  const unwrapped = unwrapSeverityToken(raw);
-  if (!unwrapped) return null;
-  if (unwrapped === 'CRITICAL') return 'high';
-  return mapLowerSeverity(unwrapped.toLowerCase());
+  return rawMapped;
 }
 
 export function shadowSeverityBucket(f: Record<string, unknown>): ShadowSeverityBucket {
@@ -174,6 +203,5 @@ export function isSafeNonBlockingNote(f: unknown): boolean {
     if (!tier || !SAFE_NON_BLOCKING_SEVERITIES.has(tier)) return false;
   }
   if (row.disposition !== undefined || row.status !== undefined) return false;
-  const act = typeof row.action === 'string' ? row.action.trim().toLowerCase() : '';
-  return SAFE_NOTE_ACTIONS.has(act);
+  return typeof row.action === 'string' && SAFE_NOTE_ACTIONS.has(row.action);
 }

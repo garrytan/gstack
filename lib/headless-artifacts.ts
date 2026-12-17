@@ -17,6 +17,7 @@ import type { ResultCodeName } from './result-codes';
 import type { BoundLaneException } from './test-lane-exception';
 import { withFileLock } from './spend-ledger';
 import { E2E_RECEIPT_SCHEMA } from './e2e-receipt';
+import { hasBlockingEscalation, hasGateTag, hasOpenStateField, hasReopenedOrRegression, isFindingRank4, isNonBlockingAllowedSeverity } from './finding-state';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
 export type Disposition = 'open' | 'accepted' | 'partially_accepted' | 'rejected' | 'deferred' | 'fixed';
@@ -616,19 +617,27 @@ export interface DerivedReviewStatus {
   findings_total: number; findings_open: number; findings_resolved: number;
 }
 export function isOpenFinding(row: Record<string, unknown>): boolean {
-  if (row.action === 'open') return true;
+  const act = typeof row.action === 'string' ? row.action.trim().toLowerCase() : '';
+  if (act === 'open' || hasOpenStateField(row) || hasReopenedOrRegression(row)) return true;
+  if (hasGateTag(row) && !(row.actor === 'interactive' && typeof row.gate === 'string' && row.gate.trim().length > 0 && (act === 'kept' || act === 'restored'))) return true;
   if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
   if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
   return isOpenByAction(row);
 }
-/** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
+/** A finding's `action` alone: fixed and auto-fixed resolve non-gate non-reopened items; deferred and noted resolve only allowed non-blocking below-floor items. */
 export function isOpenByAction(row: Record<string, unknown>): boolean {
+  if (hasReopenedOrRegression(row) || hasOpenStateField(row) || hasGateTag(row)) return true;
   if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
-  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
+  if (row.action === 'deferred' || row.action === 'noted') {
+    const tierOk = row.severity_tier === undefined || row.severity_tier === null
+      ? true
+      : isNonBlockingAllowedSeverity(row.severity_tier);
+    return row.blocking !== false || hasBlockingEscalation(row) || !isNonBlockingAllowedSeverity(row.severity) || !tierOk;
+  }
   return true;
 }
 export function isCriticalFinding(row: Record<string, unknown>): boolean {
-  return typeof row.severity === 'string' && row.severity.toLowerCase() === 'critical';
+  return isFindingRank4(row);
 }
 /** `clean` only when no finding is open; counts are over the whole file. */
 export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedReviewStatus {

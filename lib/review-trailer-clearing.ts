@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
-import { hasBlockingEscalation, hasGateTag, isFindingRank4, isKnownBelowFloorSeverity, isNonBlockingAllowedSeverity, isSafeNonBlockingNote } from './finding-state';
+import { hasBlockingEscalation, hasGateTag, hasReopenedOrRegression, isFindingRank4, isKnownBelowFloorSeverity, isNonBlockingAllowedSeverity, isSafeNonBlockingNote } from './finding-state';
 import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -262,7 +262,7 @@ function isOpenFindingItem(
     return true;
   }
   if (isRuledByOwner(f, ruledFps, derived)) return false;
-  if (act === 'open' || disp === 'open' || st === 'open') return true;
+  if (act === 'open' || disp === 'open' || st === 'open' || hasReopenedOrRegression(f)) return true;
   if (f.action === 'deferred' && f.locus === 'outside' && f.scope === 'defer'
     && (!disp || disp === 'deferred') && (!st || st === 'deferred') && getOutsideDiff) {
     if (isVerifiedOutsideDeferred(f, getOutsideDiff())) return false;

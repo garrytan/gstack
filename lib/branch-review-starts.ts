@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
-import { hasNonRank4Escalation, isFindingRank4 } from './finding-state';
+import { hasGateTag, hasNonRank4Escalation, isFlagSet, isNonBlockingAllowedSeverity, isRank4Severity, unwrapSeverityToken } from './finding-state';
 import { isOpenFinding } from './headless-artifacts';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -51,8 +51,12 @@ export function findingId(f: Record<string, any>): string {
 }
 
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (hasNonRank4Escalation(f)) return true;
-  if (isFindingRank4(f)) return String(f.stated?.blocks ?? '').trim().toLowerCase() !== 'no';
+  if (hasNonRank4Escalation(f) || isRank4Severity(f.severity_tier)) return true;
+  if (isRank4Severity(f.severity)) {
+    return unwrapSeverityToken(f.severity) !== 'CRITICAL' || String(f.stated?.blocks ?? '').trim().toLowerCase() !== 'no';
+  }
+  if (f.severity !== undefined && !isNonBlockingAllowedSeverity(f.severity)) return true;
+  if (f.severity_tier !== undefined && f.severity_tier !== null && !isNonBlockingAllowedSeverity(f.severity_tier)) return true;
   return false;
 }
 
@@ -71,8 +75,8 @@ function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) =>
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
-  if (f.reopened === true || f.is_regression === true || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
-  const hasGate = (typeof f.gate === 'string' && f.gate.trim().length > 0) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0);
+  if (isFlagSet(f.reopened) || isFlagSet(f.is_regression) || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
+  const hasGate = hasGateTag(f);
   if (hasGate) return !(act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (!disp || CLOSED_BLOCKER_TOKENS.has(disp)) && (!st || CLOSED_BLOCKER_TOKENS.has(st)));
   if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, outsideDiff)) return false;
   const present = [act, st, disp].filter(Boolean);
@@ -82,7 +86,8 @@ function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) =>
 
 export function rowHasOpenBlockingFinding(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
-    if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
+    if (!findingBlocks(f)) continue;
     if (isFindingOpenLocal(f, outsideDiff)) return true;
   }
   return false;
@@ -90,7 +95,8 @@ export function rowHasOpenBlockingFinding(row: Record<string, any>, outsideDiff?
 
 export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
-    if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
+    if (!findingBlocks(f)) continue;
     if (isFindingOpenLocal(f, outsideDiff) && !findingId(f)) return true;
   }
   return false;

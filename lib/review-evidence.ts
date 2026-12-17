@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { hasBlockingEscalation, isFindingRank4, isSafeNonBlockingNote } from './finding-state';
+import { hasBlockingEscalation, hasGateTag, hasOpenStateField, hasReopenedOrRegression, isFindingRank4, isNonBlockingAllowedSeverity, isSafeNonBlockingNote } from './finding-state';
 import { deriveReviewStatus, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
@@ -239,9 +239,9 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
   if (!Array.isArray(findings)) return;
   const actor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
   for (const finding of findings) {
-    if (!record(finding) || typeof finding.gate !== 'string' || finding.gate.length === 0) continue;
+    if (!record(finding) || !hasGateTag(finding)) continue;
     finding.actor = actor;
-    if (actor !== 'interactive' || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
+    if (actor !== 'interactive' || typeof finding.gate !== 'string' || !finding.gate.trim() || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
     if (finding.action === 'open') delete finding.reason;
   }
 }
@@ -347,8 +347,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
       Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
       rec.findings.filter(f => record(f) && isFindingRank4(f)).length >= Number(rec.critical ?? 0) &&
-      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f) &&
-        !((f.action === 'deferred' || f.action === 'noted') && hasBlockingEscalation(f)))) {
+      rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
     Object.assign(rec, { status: 'clean', issues_found: 0, critical: 0, informational: 0 });
   }
   if (!DIFF_REVIEWS.has(rec.skill)) {
@@ -412,10 +411,26 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   return rec;
 }
 
-export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
-  record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
-    ((f.action === 'deferred' || f.action === 'noted') && hasBlockingEscalation(f)) ||
-    (!f.gate && isFindingRank4(f) && isOpenByAction(f)));
+const isInteractiveGateClose = (f: Record<string, any>, act: string) =>
+  f.actor === 'interactive' && typeof f.gate === 'string' && f.gate.trim().length > 0 &&
+  (act === 'kept' || act === 'restored') && !hasReopenedOrRegression(f) && !hasOpenStateField(f);
+
+const isCleanFixed = (f: Record<string, any>, act: string) =>
+  (act === 'fixed' || act === 'auto-fixed') && !hasGateTag(f) && !hasReopenedOrRegression(f) && !hasOpenStateField(f);
+
+const nonNegCount = (v: unknown): number | null =>
+  v === undefined || v === null ? 0 : (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
+  if (!record(f) || isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
+  const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+  if (act === 'open' || hasOpenStateField(f) || hasReopenedOrRegression(f)) return true;
+  if (isInteractiveGateClose(f, act) || isCleanFixed(f, act)) return false;
+  if (hasBlockingEscalation(f)) return true;
+  if (f.severity !== undefined && !isNonBlockingAllowedSeverity(f.severity)) return true;
+  if (f.severity_tier !== undefined && f.severity_tier !== null && !isNonBlockingAllowedSeverity(f.severity_tier)) return true;
+  return false;
+};
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
  * What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking,
@@ -433,7 +448,9 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
-  (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+  (hasGateTag(f)
+    ? typeof f.gate === 'string' && f.gate.trim().length > 0 && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`)
+    : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   holdsOpen(f, hasEmptyPrDiff) ||
@@ -452,8 +469,9 @@ function withoutRuledNotes(
   const isRuled = isRuledBy(ruled, gated);
   const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
-  if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
-      rec.findings.filter(f => record(f) && isFindingRank4(f)).length < Number(rec.critical ?? 0) ||
+  const issues = nonNegCount(rec.issues_found), critical = nonNegCount(rec.critical);
+  if (issues === null || critical === null || !rec.findings.some(clearedFinding) || rec.findings.length < issues ||
+      rec.findings.filter(f => record(f) && isFindingRank4(f)).length < critical ||
       rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };
   const clearedByRuling = rec.findings.some(isRuled);
   return {
@@ -516,21 +534,21 @@ export function rulingGap(
 ): string | undefined {
   const binding = rec.review_binding;
   if (!DIFF_REVIEWS.has(rec.skill) || rec.skill === 'ship' || rec.skill === 'codex-review') return;
-  const issues = Number(rec.issues_found ?? 0), critical = Number(rec.critical ?? 0);
-  if (listsNone(rec) && (issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
+  const issues = nonNegCount(rec.issues_found), critical = nonNegCount(rec.critical);
+  if (listsNone(rec) && (issues === null || critical === null || issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
     return `it lists no findings (fcount 0) but claims ${rec.issues_found ?? 'unspecified'} issue(s) and ${rec.critical ?? 'unspecified'} CRITICAL, so no ruling can match it: ${rec.findings_unread
       ?? (isEdgeCaseAuditSkill(rec.skill) ? 'no review row of the same pass, commit and tree lists that pass\'s findings either' : 'its findings were logged neither inline nor with --findings')}`;
   }
   if (rec.scope === 'fix-range' || rec.completed !== true || rec.converged !== false || binding?.state !== 'incomplete' || !binding.start_wtree ||
       binding.start_wtree !== binding.end_wtree || !Array.isArray(rec.findings)) return;
   const listedCritical = rec.findings.filter(f => record(f) && isFindingRank4(f)).length;
-  if (rec.findings.length < issues || listedCritical < critical) {
-    return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${issues} issue(s) and ${critical} CRITICAL it claims, so no ruling can cover the rest`;
+  if (issues === null || critical === null || rec.findings.length < issues || listedCritical < critical) {
+    return `its findings list ${rec.findings.length} issue(s) and ${listedCritical} CRITICAL, fewer than the ${rec.issues_found ?? 'invalid'} issue(s) and ${rec.critical ?? 'invalid'} CRITICAL it claims, so no ruling can cover the rest`;
   }
   const isRuled = isRuledBy(ruled, gated);
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
-    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
+    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${hasGateTag(f) ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
   return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
 }
@@ -569,10 +587,11 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   // longer counts against it. Claimed rows keep the conservative reading of
   // issues_found, and the legacy `critical` and Codex counters stay as they were.
   rec = cleared;
-  const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
-  if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
+  const open = nonNegCount(rec.findings_open !== undefined && rec.findings_open !== null ? rec.findings_open : rec.issues_found);
+  const critCount = nonNegCount(rec.critical);
+  if (rec.status !== 'clean' || open === null || open > 0 || critCount === null || critCount > 0 ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
+      (Array.isArray(rec.findings) && rec.findings.some(f => !record(f) || unresolvedFinding(f, rowOutsideDiff)))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };

@@ -2,6 +2,7 @@
  * review-outside-defer: diff-verified locus=outside deferred CRITICAL finding checks.
  * Leaf module shared by lib/review-evidence.ts and lib/review-trailer-clearing.ts with zero cycle through review-eligibility.
  */
+import { hasGateTag, hasOpenStateField, hasReopenedOrRegression } from './finding-state';
 import { spawnSync } from './spawn-sync';
 
 const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -56,7 +57,7 @@ function findingOutsidePaths(f: Record<string, any>): string[] | null {
  */
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
   if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
+  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || hasGateTag(f) || hasReopenedOrRegression(f) || hasOpenStateField(f)) return false;
   const paths = findingOutsidePaths(f);
   return paths !== null && paths.every(p => hasEmptyPrDiff(p));
 }
