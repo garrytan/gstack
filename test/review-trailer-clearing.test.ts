@@ -2773,6 +2773,16 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, scopeAll], open: WHOLE_OPEN })).toEqual([
       { id: 'p1/specialist#1', commit: f.h2, review: f.h2 },
     ]);
+
+    // 4. Explicit scope: 'full' with abbreviated and uppercase commit OIDs
+    const shortUpper = mkCleanRow(f.h2, f.t2, {
+      scope: 'full',
+      range_base: f.h1.slice(0, 12),
+      diff_base: f.mergeBase.toUpperCase(),
+    });
+    expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, shortUpper], open: WHOLE_OPEN })).toEqual([
+      { id: 'p1/specialist#1', commit: f.h2, review: f.h2 },
+    ]);
   });
 
   test('positive + negative: post-review base merge and RANGE_BASE_MOVED keep exact review-commit merge-base matching', () => {
@@ -2835,6 +2845,11 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       ['scope=fix-range even with mergeBase diff_base', { scope: 'fix-range', review_scope: 'all', range_base: f.h1, diff_base: f.mergeBase }, f.h2],
       ['uppercase scope=SCOPED', { scope: 'SCOPED', range_base: null }, f.h2],
       ['non-null fix_base rejects clearing', { fix_base: f.h1, range_base: null }, f.h2],
+      ['empty string fix_base rejects clearing', { fix_base: '', range_base: null }, f.h2],
+      ['non-string scope rejects clearing', { scope: 123, range_base: null }, f.h2],
+      ['non-string review_scope rejects clearing', { review_scope: 123, range_base: null }, f.h2],
+      ['non-commit tree SHA as diff_base fails closed', { range_base: f.h1, diff_base: f.t2 }, f.h2],
+      ['non-commit tree SHA as range_base fails closed', { range_base: f.t2, review_scope: 'all' }, f.h2],
       ['empty string diff_base fails closed', { review_scope: 'all', range_base: null, diff_base: '' }, f.h2],
       ['whitespace diff_base fails closed', { review_scope: 'all', range_base: f.h1, diff_base: '   ' }, f.h2],
       ['empty string range_base fails closed', { review_scope: 'frozen', range_base: '', diff_base: f.mergeBase }, f.h2],
@@ -2926,6 +2941,9 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
       ['review_scope=fix-range', { review_scope: 'fix-range', range_base: null }],
       ['review_scope=SCOPED', { review_scope: 'SCOPED', range_base: null }],
       ['fix_base set', { fix_base: f.h1, range_base: null }],
+      ['fix_base empty string', { fix_base: '', range_base: null }],
+      ['diff_base === fix with branch range_base', { range_base: f.h1, diff_base: f.h2 }],
+      ['non-commit tree SHA diff_base', { range_base: f.h1, diff_base: f.t2 }],
     ];
     for (const [label, overrides] of badTrailerCases) {
       expect(
@@ -2933,6 +2951,200 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
         label,
       ).toEqual([]);
     }
+  });
+
+  test('negative: hex-named mutable tags/branches never resolve as commit OIDs in range bounds or sibling open-row checks', () => {
+    const f = mkWholePrRepo({ withTrailer: true });
+    const openRow = mkOpenRow(f.h1, f.t1);
+    const hexLongTag = 'a'.repeat(44);
+    git(f.dir, ['tag', '20261217', f.mergeBase]);
+    git(f.dir, ['branch', 'deadbeef', f.mergeBase]);
+    git(f.dir, ['branch', 'DEADBEEF', f.mergeBase]);
+    git(f.dir, ['tag', hexLongTag, f.mergeBase]);
+
+    for (const refName of ['20261217', 'deadbeef', 'DEADBEEF', hexLongTag]) {
+      expect(
+        clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: refName })], open: WHOLE_OPEN }),
+        `clearByReview diff_base=${refName}`,
+      ).toEqual([]);
+      expect(
+        clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, mkCleanRow(f.h2, f.t2, { range_base: refName, review_scope: 'all' })], open: WHOLE_OPEN }),
+        `clearByReview range_base=${refName}`,
+      ).toEqual([]);
+      expect(
+        clearByTrailer(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: refName })], open: WHOLE_OPEN }),
+        `clearByTrailer diff_base=${refName}`,
+      ).toEqual([]);
+      expect(
+        clearByTrailer(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, mkCleanRow(f.h2, f.t2, { range_base: refName })], open: WHOLE_OPEN }),
+        `clearByTrailer range_base=${refName}`,
+      ).toEqual([]);
+    }
+
+    // Later open voice row whose short commit matches a hex-named tag/branch stays unanchored (fail-closed), never dropped.
+    const cleanRow = mkCleanRow(f.h2, f.t2, { range_base: f.h1, diff_base: f.mergeBase });
+    for (const refName of ['20261217', 'deadbeef', 'DEADBEEF']) {
+      const laterOpenVoice = {
+        skill: 'codex-review',
+        via: 'ship',
+        completed: true,
+        timestamp: '2026-12-17T00:10:00Z',
+        commit: refName,
+        status: 'issues_found',
+        issues_found: 1,
+        critical: 1,
+        findings_open: 1,
+        findings: [{ fingerprint: 'src/sec.ts:1:security', path: 'src/sec.ts', line: 1, severity: 'CRITICAL', action: 'open', blocking: true }],
+      };
+      expect(
+        clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, cleanRow, laterOpenVoice], open: WHOLE_OPEN }),
+        `clearByReview laterOpenVoice commit=${refName}`,
+      ).toEqual([]);
+      expect(
+        clearByTrailer(f.dir, { head: f.h2, baseRef: 'main', rows: [openRow, cleanRow, laterOpenVoice], open: WHOLE_OPEN }),
+        `clearByTrailer laterOpenVoice commit=${refName}`,
+      ).toEqual([]);
+    }
+  });
+
+  test('negative: follow-up commits with reviewCommit > range_base >= fix fail closed in both clearByReview and clearByTrailer', () => {
+    const f = mkWholePrRepo({ withTrailer: true });
+    const openRow = mkOpenRow(f.h1, f.t1);
+
+    fs.writeFileSync(path.join(f.dir, 'src', 'extra1.ts'), 'export const e1 = 1;\n');
+    git(f.dir, ['add', '.']);
+    git(f.dir, ['commit', '-m', 'follow-up h3']);
+    const h3 = git(f.dir, ['rev-parse', 'HEAD']);
+    const t3 = git(f.dir, ['rev-parse', 'HEAD^{tree}']);
+
+    fs.writeFileSync(path.join(f.dir, 'src', 'extra2.ts'), 'export const e2 = 2;\n');
+    git(f.dir, ['add', '.']);
+    git(f.dir, ['commit', '-m', 'follow-up h4']);
+    const h4 = git(f.dir, ['rev-parse', 'HEAD']);
+    const t4 = git(f.dir, ['rev-parse', 'HEAD^{tree}']);
+
+    // Positive control: review at h4 with range_base=h1 (< fix) and diff_base=mergeBase clears.
+    expect(clearByReview(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: f.h1, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: h4 }]);
+
+    // reviewCommit (h3) > range_base (h2 === fix)
+    expect(clearByReview(f.dir, {
+      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: f.h2, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByTrailer(f.dir, {
+      head: h3, baseRef: 'main', rows: [openRow, mkCleanRow(h3, t3, { range_base: f.h2, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([]);
+
+    // reviewCommit (h4) > range_base (h3) > fix (h2)
+    expect(clearByReview(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByReview(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, review_scope: 'all' })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByTrailer(f.dir, {
+      head: h4, baseRef: 'main', rows: [openRow, mkCleanRow(h4, t4, { range_base: h3, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([]);
+  });
+
+  test('negative: side-branch merge omitting fix diff and criss-cross merge pre-merge-base ancestors fail closed', () => {
+    // 1. Side-branch merge M = merge(h2, s1) where s1 already has h2's app.ts state -> git diff s1..M is empty.
+    const f = mkWholePrRepo({ withTrailer: true });
+    const openRow = mkOpenRow(f.h1, f.t1);
+
+    git(f.dir, ['checkout', '-b', 'side-branch', f.h1]);
+    fs.writeFileSync(path.join(f.dir, 'src', 'app.ts'), 'export const value = 1;\nexport const other = 1;\n');
+    git(f.dir, ['add', '.']);
+    git(f.dir, ['commit', '-m', 'side commit matching fix state']);
+    const s1 = git(f.dir, ['rev-parse', 'HEAD']);
+
+    git(f.dir, ['checkout', 'feat/whole-pr-clearing']);
+    git(f.dir, ['merge', '--no-edit', 'side-branch']);
+    const mHead = git(f.dir, ['rev-parse', 'HEAD']);
+    const mTree = git(f.dir, ['rev-parse', 'HEAD^{tree}']);
+    expect(git(f.dir, ['diff', s1, mHead])).toBe('');
+
+    expect(clearByTrailer(f.dir, {
+      head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: s1 })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByReview(f.dir, {
+      head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: s1, review_scope: 'all' })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    expect(clearByReview(f.dir, {
+      head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: s1, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([]);
+    // Positive control on the merge commit with range_base=h1 (strict ancestor of fix) and diff_base=mergeBase.
+    expect(clearByReview(f.dir, {
+      head: mHead, baseRef: 'main', rows: [openRow, mkCleanRow(mHead, mTree, { range_base: f.h1, diff_base: f.mergeBase })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: f.h2, review: mHead }]);
+
+    // 2. Criss-cross merge with two merge-bases: pre-merge-base ancestors on main (via either merge-base) fail closed.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-crisscross-clearing-'));
+    ownedDirs.push(dir);
+    git(dir, ['init', '-b', 'main']);
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 1;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'root']);
+    const rootSha = git(dir, ['rev-parse', 'HEAD']);
+
+    fs.writeFileSync(path.join(dir, 'src', 'a.ts'), 'export const a = 1;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'a1']);
+    const a1 = git(dir, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'src', 'a.ts'), 'export const a = 2;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'c1']);
+    const c1 = git(dir, ['rev-parse', 'HEAD']);
+
+    git(dir, ['checkout', '-b', 'feat/cc', rootSha]);
+    fs.writeFileSync(path.join(dir, 'src', 'b.ts'), 'export const b = 1;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'b1']);
+    const b1 = git(dir, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(dir, 'src', 'b.ts'), 'export const b = 2;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'c2']);
+    const c2 = git(dir, ['rev-parse', 'HEAD']);
+
+    git(dir, ['checkout', 'main']);
+    git(dir, ['merge', '--no-edit', c2]);
+    git(dir, ['checkout', 'feat/cc']);
+    git(dir, ['merge', '--no-edit', c1]);
+
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 3;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'raise on cc branch']);
+    const ccH1 = git(dir, ['rev-parse', 'HEAD']);
+    const ccT1 = git(dir, ['rev-parse', 'HEAD^{tree}']);
+
+    fs.writeFileSync(path.join(dir, 'src', 'app.ts'), 'export const value = 4;\n');
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'fix on cc branch', '--trailer', 'Review-Finding: p1/specialist#1 reader=specialist']);
+    const ccH2 = git(dir, ['rev-parse', 'HEAD']);
+    const ccT2 = git(dir, ['rev-parse', 'HEAD^{tree}']);
+
+    const allMbs = git(dir, ['merge-base', '--all', 'main', ccH2]).split('\n').filter(Boolean);
+    expect(allMbs.length).toBe(2);
+    const primaryMb = git(dir, ['merge-base', 'main', ccH2]);
+    const ccOpen = mkOpenRow(ccH1, ccT1);
+
+    // Every ancestor already on main other than primaryMb (including the second merge-base and its parents) fails closed.
+    for (const staleBase of [rootSha, a1, b1, c1, c2].filter(sha => sha !== primaryMb)) {
+      expect(
+        clearByTrailer(dir, { head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: staleBase })], open: WHOLE_OPEN }),
+        `clearByTrailer crisscross staleBase=${staleBase}`,
+      ).toEqual([]);
+      expect(
+        clearByReview(dir, { head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: staleBase, review_scope: 'all' })], open: WHOLE_OPEN }),
+        `clearByReview crisscross staleBase=${staleBase}`,
+      ).toEqual([]);
+    }
+    // Positive control: range_base=ccH1 with diff_base=primaryMb clears.
+    expect(clearByReview(dir, {
+      head: ccH2, baseRef: 'main', rows: [ccOpen, mkCleanRow(ccH2, ccT2, { range_base: ccH1, diff_base: primaryMb })], open: WHOLE_OPEN,
+    })).toEqual([{ id: 'p1/specialist#1', commit: ccH2, review: ccH2 }]);
   });
 });
 

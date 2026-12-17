@@ -65,6 +65,13 @@ const safeBaseRef = (raw: unknown): string | undefined => {
 };
 const ancestor = (repoRoot: string, a: string, d: string) =>
   a.toLowerCase() === d.toLowerCase() || git(repoRoot, ['merge-base', '--is-ancestor', a, d]) !== null;
+const strictlyNotAncestor = (repoRoot: string, a: string, d: string): boolean => {
+  if (a.toLowerCase() === d.toLowerCase()) return false;
+  const r = spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', a, d], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  return r.status === 1;
+};
 const fileUnchanged = (repoRoot: string, from: string, to: string, file: string): boolean =>
   from.toLowerCase() === to.toLowerCase()
   || git(repoRoot, ['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--end-of-options', from, to, '--', file]) !== null;
@@ -448,34 +455,23 @@ function hasOpenRowAtOrAfterReview(
   outsideCheckerFor?: (commit?: string) => ((path: string) => boolean) | undefined,
   liveRulings: readonly RuledNote[] = [],
   liveGateDispositions: readonly GateDisposition[] = [],
+  resolveRef: (raw: unknown) => string | null = makeCommitRefResolver(repoRoot),
 ): boolean {
   const reviewCommit = String(review.commit_full).toLowerCase();
   const reviewTree = typeof review.tree === 'string' ? review.tree.toLowerCase() : '';
   const headLower = head.toLowerCase();
   const reviewAllowsOutside = review.review_scope === undefined || review.review_scope === 'frozen';
-  const commitCache = new Map<string, string | null>();
   const treeCache = new Map<string, string>();
   const cachedTree = (c: string): string => {
     if (!treeCache.has(c)) treeCache.set(c, treeOf(repoRoot, c) ?? '');
     return treeCache.get(c)!;
   };
   const headTree = cachedTree(headLower);
-  const resolveCommitSha = (raw: string): string | null => {
-    const key = raw.toLowerCase();
-    if (!commitCache.has(key)) {
-      const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${raw}^{commit}`])?.trim().toLowerCase() ?? null;
-      commitCache.set(key, resolved && SHA.test(resolved) ? resolved : null);
-    }
-    return commitCache.get(key)!;
-  };
   const resolveRowCommit = (r: Row): string | null => {
     if (r.commit_full !== undefined && r.commit_full !== null) {
-      return typeof r.commit_full === 'string' && SHA.test(r.commit_full) ? resolveCommitSha(r.commit_full) : null;
+      return typeof r.commit_full === 'string' && SHA.test(r.commit_full) ? resolveRef(r.commit_full) : null;
     }
-    if (typeof r.commit === 'string' && HEX_COMMIT.test(r.commit)) {
-      return resolveCommitSha(r.commit);
-    }
-    return null;
+    return typeof r.commit === 'string' && HEX_COMMIT.test(r.commit) ? resolveRef(r.commit) : null;
   };
   const resolveRowTree = (r: Row, commit: string | null): string => {
     if (typeof r.tree === 'string' && SHA.test(r.tree.trim())) return r.tree.trim().toLowerCase();
@@ -528,8 +524,8 @@ function makeCommitRefResolver(repoRoot: string): (raw: unknown) => string | nul
     if (!HEX_COMMIT.test(trimmed)) return null;
     const key = trimmed.toLowerCase();
     if (!cache.has(key)) {
-      const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${trimmed}^{commit}`])?.trim().toLowerCase() ?? null;
-      cache.set(key, resolved && SHA.test(resolved) ? resolved : null);
+      const resolved = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${key}^{commit}`])?.trim().toLowerCase() ?? null;
+      cache.set(key, resolved && SHA.test(resolved) && resolved.startsWith(key) ? resolved : null);
     }
     return cache.get(key)!;
   };
@@ -606,14 +602,16 @@ function cleanReviewOf(
   liveGateDispositions: readonly GateDisposition[] = [],
   mergeBaseFor?: (commit: string) => string | undefined,
   resolveRef: (raw: unknown) => string | null = makeCommitRefResolver(repoRoot),
+  baseRef?: string,
 ): Row | undefined {
+  const fixLower = fix.toLowerCase();
   const inRange = (r: Row, reviewCommit: string, mb: string | undefined): boolean => {
     const checkBound = (raw: unknown): boolean => {
       const b = resolveRef(raw);
-      if (!b || !mb) return false;
-      return ancestor(repoRoot, b, reviewCommit)
-        && !(b !== mb && ancestor(repoRoot, b, mb))
-        && !ancestor(repoRoot, fix, b);
+      if (!b || !mb || !baseRef) return false;
+      if (!ancestor(repoRoot, b, reviewCommit)) return false;
+      if (b === mb) return strictlyNotAncestor(repoRoot, fixLower, mb) && strictlyNotAncestor(repoRoot, fixLower, baseRef);
+      return b !== fixLower && ancestor(repoRoot, b, fixLower) && strictlyNotAncestor(repoRoot, b, baseRef);
     };
     if (r.range_base != null && !checkBound(r.range_base)) return false;
     if (hasExplicitDiffBase(r) && !checkBound(r.diff_base)) return false;
@@ -636,7 +634,7 @@ function cleanReviewOf(
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
     if (rowHasOpenBlocker(r, reviewOutsideDiff)) return false;
-    if (hasOpenRowAtOrAfterReview(repoRoot, rows, r, idx, head, outsideCheckerFor, liveRulings, liveGateDispositions)) return false;
+    if (hasOpenRowAtOrAfterReview(repoRoot, rows, r, idx, head, outsideCheckerFor, liveRulings, liveGateDispositions, resolveRef)) return false;
     return !extraCheck || extraCheck(r);
   });
 }
@@ -703,6 +701,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
         liveGateDispositions,
         mergeBaseFor,
         resolveRef,
+        baseRef,
       );
       if (review) return [{ id, commit: t.commit, review: review.commit_full as string }];
     }
@@ -777,6 +776,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
         liveGateDispositions,
         mergeBaseFor,
         resolveRef,
+        baseRef,
       );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }
