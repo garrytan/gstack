@@ -930,8 +930,76 @@ const collectedIds = (events: LedgerEvent[]) => {
 
 export interface VerifyRow { kind: 'BRIEF' | 'OUTPUT' | 'JUDGE' | 'FETCH' | 'VERDICT' | 'SLICE' | 'OUTSIDE'; reader: string; status: string; detail: string }
 
-type Episode = { at: number; next: number; reader: string; label: string };
+type Episode = { at: number; next: number; reader: string; label: string; retryOf?: string };
 const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
+const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const isCleanTreeOk = (v: unknown): boolean => v === undefined || v === true;
+
+function buildEpisodes(events: readonly LedgerEvent[]): Episode[] {
+  const renders = events.flatMap((e, i) => (e.event === 'rendered' && isNonEmptyStr(e.reader) ? [i] : []));
+  return renders.map((at, n) => {
+    const r = events[at]!;
+    const reader = String(r.reader);
+    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
+    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
+    const retryOf = isNonEmptyStr(r.retry_of) ? r.retry_of.trim() : undefined;
+    return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader, ...(retryOf ? { retryOf } : {}) };
+  });
+}
+
+function episodeSendOk(events: readonly LedgerEvent[], ep: Episode, idx: number, afterIdx = ep.at, requireSent = true): boolean {
+  const sha = events[ep.at]!.sha256;
+  const mustHaveSent = requireSent || typeof sha === 'string' || events.slice(ep.at + 1, ep.next).some(e => e.reader === ep.reader && e.event === 'sent');
+  if (!mustHaveSent) return true;
+  if (typeof sha !== 'string') return false;
+  let lastSha: unknown, found = false;
+  for (let k = afterIdx + 1; k < idx; k++) {
+    const e = events[k]!;
+    if (e.reader === ep.reader && e.event === 'sent') { lastSha = e.sha256; found = true; }
+  }
+  return found && lastSha === sha;
+}
+
+function episodeAbortedBefore(events: readonly LedgerEvent[], ep: Episode, idx: number, requireSha = true): boolean {
+  const epBefore = events.slice(ep.at + 1, idx).filter(e => e.reader === ep.reader);
+  if (epBefore.some(e => e.event === 'quarantined')) return true;
+  const sha = events[ep.at]!.sha256;
+  const strict = requireSha || typeof sha === 'string';
+  const matchSha = (field: unknown) => (strict ? field === sha : field === undefined || field === sha);
+  const hasReason = (e: LedgerEvent) => (strict ? isNonEmptyStr(e.reason) : e.reason === undefined || isNonEmptyStr(e.reason));
+  const blockedIdx = epBefore.findIndex(e => e.event === 'blocked' && e.kind === 'pre_dispatch_incompatible' && hasReason(e) && matchSha(e.brief_sha));
+  if (blockedIdx >= 0 && !epBefore.slice(0, blockedIdx).some(e => e.event === 'sent' || e.event === 'output' || e.event === 'quarantined' || e.event === 'cancelled')) return true;
+  const cancelIdx = epBefore.findIndex(e => e.event === 'cancelled' && hasReason(e) && matchSha(e.rendered));
+  return cancelIdx >= 0 && !epBefore.slice(0, cancelIdx).some(e => e.event === 'output' || e.event === 'quarantined');
+}
+
+function isLegitUnavailableOutput(reader: string, o: LedgerEvent): boolean {
+  return mayBeUnavailable(reader)
+    && isNonEmptyStr(o.unavailable)
+    && typeof o.incomplete_input !== 'string'
+    && o.blocked_kind !== 'returned_refusal'
+    && o.tree === undefined && o.reported_tree === undefined && o.tree_ok === undefined;
+}
+
+function isLegitReturnedRefusal(o: LedgerEvent): boolean {
+  if (o.blocked_kind !== 'returned_refusal') return false;
+  if (typeof o.incomplete_input === 'string' || typeof o.unavailable === 'string') return false;
+  if (o.tree === undefined) return o.reported_tree === undefined && o.tree_ok === undefined;
+  if (o.reported_tree === o.tree) return isCleanTreeOk(o.tree_ok);
+  return o.reported_tree === 'none' && (o.tree_ok === false || o.tree_ok === undefined);
+}
+
+function isStrictCleanOutputEvent(o: LedgerEvent, render: LedgerEvent | undefined): boolean {
+  return (o.tree_ok === undefined || o.tree_ok === true)
+    && (o.review === undefined || o.review === true)
+    && (o.ids === undefined || Array.isArray(o.ids))
+    && typeof o.incomplete_input !== 'string'
+    && typeof o.unavailable !== 'string'
+    && o.blocked_kind !== 'returned_refusal'
+    && typeof o.tree === 'string'
+    && o.reported_tree === o.tree
+    && compatibleTrees(render, o);
+}
 export function renderTreeSha(e: LedgerEvent | undefined): string | undefined {
   if (typeof e?.tree !== 'string') return undefined;
   const m = /^([0-9a-f]{40,64})(?:\s|$)/i.exec(e.tree.trim());
@@ -970,35 +1038,135 @@ export function hasMatchedEpisodeAtTree(events: readonly LedgerEvent[], rows: re
   return matchedEpisodeTrees(events, rows).some(t => /^([0-9a-f]{40,64})(?:\s|$)/i.exec(t)?.[1]?.toLowerCase() === want);
 }
 
-/** Completed clean episodes and episodes superseded by a later clean retry reader (explicit retry_of chain, or a later clean outside-voice on the same slice). */
-function analyzeCleanEpisodes(events: LedgerEvent[], episodes: Episode[]): { cleanAt: Set<number>; retriedClean: Set<number> } {
+/** Completed clean episodes and episodes superseded by a later clean retry reader (episode-ordered retry_of chain, or a later clean outside-voice on the same slice). */
+function analyzeCleanEpisodes(
+  events: readonly LedgerEvent[],
+  episodes: readonly Episode[],
+  opts: { checkFiles: boolean; requireSent: boolean } = { checkFiles: true, requireSent: true },
+): { cleanAt: Set<number>; retriedClean: Set<number>; resolvedAt: Set<number> } {
   const cleanAt = new Set<number>();
-  const retryOf = new Map<string, string>();
+  const byReader = new Map<string, Episode[]>();
   for (const q of episodes) {
+    const list = byReader.get(q.reader) ?? [];
+    list.push(q);
+    byReader.set(q.reader, list);
     const qr = events[q.at]!;
-    if (typeof qr.retry_of === 'string' && qr.retry_of.trim()) retryOf.set(q.reader, qr.retry_of.trim());
     const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > q.at && i < q.next && e.reader === q.reader);
     if (inside.some(({ e }) => e.event === 'quarantined')) continue;
-    const lastMatch = [...inside.filter(({ e }) => e.event === 'sent')].reverse().find(({ e }) => e.sha256 === qr.sha256);
-    if (lastMatch && inside.some(({ e, i }) => e.event === 'output' && i > lastMatch.i && reviewed(e, qr))) cleanAt.add(q.at);
+    const isClean = inside.some(({ e, i }) => e.event === 'output'
+      && !episodeAbortedBefore(events, q, i, opts.requireSent)
+      && episodeSendOk(events, q, i, q.at, opts.requireSent)
+      && (opts.checkFiles ? reviewed(e, qr) : isStrictCleanOutputEvent(e, qr)));
+    if (isClean) cleanAt.add(q.at);
   }
-  const chainsTo = (candidate: string, target: string): boolean => {
-    const seen = new Set<string>();
-    for (let cur: string | undefined = candidate; cur && !seen.has(cur); cur = retryOf.get(cur)) {
-      seen.add(cur);
-      if (retryOf.get(cur) === target) return true;
+  const latestBefore = (reader: string, beforeIdx: number): Episode | undefined => {
+    const list = byReader.get(reader) ?? [];
+    for (let k = list.length - 1; k >= 0; k--) if (list[k]!.at < beforeIdx) return list[k];
+  };
+  const chainsEpisodeTo = (startEp: Episode, targetReader: string, minAt: number): boolean => {
+    const seen = new Set<number>();
+    for (let cur: Episode | undefined = startEp; cur && !seen.has(cur.at) && cur.at > minAt; cur = latestBefore(cur.retryOf, cur.at)) {
+      seen.add(cur.at);
+      if (!cur.retryOf) return false;
+      if (cur.retryOf === targetReader) return true;
     }
     return false;
   };
   const retriedClean = new Set<number>();
+  const resolvedAt = new Set<number>(cleanAt);
   for (const p of episodes) {
     const role = roleOf(p.reader), suffix = sliceSuffix(p.reader);
     const hasRetry = episodes.some(q => q.at > p.at && q.reader !== p.reader && cleanAt.has(q.at)
       && compatibleTrees(events[p.at], events[q.at])
-      && (chainsTo(q.reader, p.reader) || (role === 'outside-voice' && roleOf(q.reader) === 'outside-voice' && sliceSuffix(q.reader) === suffix)));
-    if (hasRetry) retriedClean.add(p.at);
+      && (chainsEpisodeTo(q, p.reader, p.at) || (role === 'outside-voice' && roleOf(q.reader) === 'outside-voice' && sliceSuffix(q.reader) === suffix)));
+    if (!hasRetry) continue;
+    retriedClean.add(p.at);
+    const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > p.at && i < p.next && e.reader === p.reader);
+    const hasRetriableRefusal = inside.some(({ e, i }) => e.event === 'output'
+      && e.review === false && Array.isArray(e.ids) && e.ids.length === 0
+      && !episodeAbortedBefore(events, p, i, opts.requireSent)
+      && episodeSendOk(events, p, i, p.at, opts.requireSent)
+      && !events.slice(i + 1, p.next).some(ev => ev.event === 'quarantined' && ev.reader === p.reader)
+      && (isLegitReturnedRefusal(e) || isLegitUnavailableOutput(p.reader, e)));
+    if (hasRetriableRefusal) resolvedAt.add(p.at);
   }
-  return { cleanAt, retriedClean };
+  return { cleanAt, retriedClean, resolvedAt };
+}
+
+export interface VerifiedLedgerOutput {
+  index: number;
+  reader: string;
+  disposition: 'accepted' | 'voided' | 'unavailable' | 'incomplete' | 'mismatch';
+  omittedTreeOk: boolean;
+  cleanForLaterPass: boolean;
+  validRefusedForLaterPass: boolean;
+}
+
+/** Single authoritative ledger-output disposition check shared with verify() for evaluateReviewRun. */
+export function verifyLedgerOutputs(events: readonly LedgerEvent[]): VerifiedLedgerOutput[] {
+  const episodes = buildEpisodes(events);
+  const { retriedClean, resolvedAt } = analyzeCleanEpisodes(events, episodes, { checkFiles: false, requireSent: false });
+  const out: VerifiedLedgerOutput[] = [];
+  for (let i = 0; i < events.length; i++) {
+    const o = events[i]!;
+    if (o.event !== 'output') continue;
+    const reader = isNonEmptyStr(o.reader) ? o.reader : '';
+    const p = reader ? episodes.find(q => q.reader === reader && q.at < i && i < q.next) : undefined;
+    const render = p ? events[p.at]! : undefined;
+    const isRefusedShape = o.review === false && Array.isArray(o.ids) && o.ids.length === 0;
+    const unavail = !!reader && isRefusedShape && isLegitUnavailableOutput(reader, o);
+    const refusal = isRefusedShape && isLegitReturnedRefusal(o);
+    const omittedTreeOk = unavail || (refusal && o.tree === undefined);
+    const hasValidTreeFields = typeof o.tree === 'string' && o.reported_tree === o.tree && isCleanTreeOk(o.tree_ok);
+
+    if (!reader || !p || episodeAbortedBefore(events, p, i, false) || !episodeSendOk(events, p, i, p.at, false)) {
+      const disposition = (!hasValidTreeFields && !omittedTreeOk) || !reader ? 'mismatch' : 'incomplete';
+      out.push({ index: i, reader, disposition, omittedTreeOk: !!reader && omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: false });
+      continue;
+    }
+
+    const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
+    const sameReaderResolvedLater = episodes.some(q => q.at > p.at && q.reader === reader && resolvedAt.has(q.at) && compatibleTrees(render, events[q.at]));
+
+    if (isStrictCleanOutputEvent(o, render)) {
+      if (quarantinedAfter) {
+        out.push({ index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk: false, cleanForLaterPass: false, validRefusedForLaterPass: true });
+      } else {
+        out.push({ index: i, reader, disposition: 'accepted', omittedTreeOk: false, cleanForLaterPass: true, validRefusedForLaterPass: false });
+      }
+      continue;
+    }
+
+    if (!isRefusedShape) {
+      out.push({ index: i, reader, disposition: !hasValidTreeFields ? 'mismatch' : 'incomplete', omittedTreeOk: false, cleanForLaterPass: false, validRefusedForLaterPass: false });
+      continue;
+    }
+
+    if (quarantinedAfter) {
+      out.push({ index: i, reader, disposition: sameReaderResolvedLater ? 'voided' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: true });
+      continue;
+    }
+
+    const replacedInEp = events.slice(i + 1, p.next).some((e, off) => {
+      const laterIdx = i + 1 + off;
+      return e.event === 'output' && e.reader === reader
+        && !episodeAbortedBefore(events, p, laterIdx, false)
+        && episodeSendOk(events, p, laterIdx, i, false)
+        && isStrictCleanOutputEvent(e, render);
+    });
+    const replacedByRetry = (refusal || unavail) && retriedClean.has(p.at);
+    const replacedByResume = unavail && sameReaderResolvedLater;
+    if (replacedInEp || replacedByRetry || replacedByResume) {
+      out.push({ index: i, reader, disposition: 'voided', omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: true });
+      continue;
+    }
+    if (unavail) {
+      out.push({ index: i, reader, disposition: 'unavailable', omittedTreeOk: true, cleanForLaterPass: false, validRefusedForLaterPass: true });
+      continue;
+    }
+    out.push({ index: i, reader, disposition: (omittedTreeOk || hasValidTreeFields) ? 'incomplete' : 'mismatch', omittedTreeOk, cleanForLaterPass: false, validRefusedForLaterPass: true });
+  }
+  return out;
 }
 
 function outputRefusal(reader: string, o: LedgerEvent, text: string | undefined, explicitIncomplete: boolean, render?: LedgerEvent): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
@@ -1023,13 +1191,8 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
   const short = (s: unknown) => (typeof s === 'string' ? s.slice(0, 12) : '-');
   // Each render opens one dispatch of its reader (a pass); its sends and outputs run until that reader's next render.
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
-  const episodes: Episode[] = renders.map((at, n) => {
-    const reader = String(events[at]!.reader);
-    const next = renders.slice(n + 1).find(j => events[j]!.reader === reader) ?? events.length;
-    const nth = renders.slice(0, n + 1).filter(j => events[j]!.reader === reader).length;
-    return { at, next, reader, label: nth > 1 ? `${reader}@${nth}` : reader };
-  });
-  const { cleanAt, retriedClean } = analyzeCleanEpisodes(events, episodes);
+  const episodes = buildEpisodes(events);
+  const { cleanAt, retriedClean } = analyzeCleanEpisodes(events, episodes, { checkFiles: true, requireSent: true });
   let voided = 0, cancelled = 0;
   const differs: string[] = [];
   for (const p of episodes) {

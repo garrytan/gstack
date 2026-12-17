@@ -6,7 +6,7 @@ import { locate, readRecord } from './approval-record';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { rank, readLedger, verify } from './review-ledger';
+import { rank, readLedger, roleOf, verify, verifyLedgerOutputs } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -167,6 +167,39 @@ function hasJudgedBlockers(judgedFile: string): boolean {
 }
 
 const PASS_BEARING_EVENTS = new Set(['rendered', 'fetch-sweep', 'quarantined', 'stage-resumed', 'blocked']);
+
+function parseReaderCoverage(reader: string): { base: string; slice: { index: number; total: number } | null } | null {
+  const k = reader.indexOf('#');
+  const rawBase = k >= 0 ? reader.slice(0, k) : reader;
+  if (!rawBase.trim()) return null;
+  const base = roleOf(rawBase) === 'outside-voice' ? 'outside-voice' : rawBase;
+  if (k < 0) return { base, slice: null };
+  const m = /^#([1-9]\d*)\/([1-9]\d*)$/.exec(reader.slice(k));
+  if (!m) return null;
+  const index = Number(m[1]), total = Number(m[2]);
+  return index <= total ? { base, slice: { index, total } } : null;
+}
+
+function isCoveredInLaterPass(cleanByPass: ReadonlyMap<number, ReadonlySet<string>>, passNum: number, latest: number, targetReader: string): boolean {
+  const target = parseReaderCoverage(targetReader);
+  for (const [laterPass, covered] of cleanByPass) {
+    if (laterPass <= passNum || laterPass > latest) continue;
+    if (covered.has(targetReader)) return true;
+    if (!target) continue;
+    const slicesByTotal = new Map<number, Set<number>>();
+    for (const candidate of covered) {
+      const parsed = parseReaderCoverage(candidate);
+      if (!parsed || parsed.base !== target.base) continue;
+      if (parsed.slice === null) return true;
+      if (target.slice && parsed.slice.index === target.slice.index && parsed.slice.total === target.slice.total) return true;
+      const set = slicesByTotal.get(parsed.slice.total) ?? new Set<number>();
+      set.add(parsed.slice.index);
+      slicesByTotal.set(parsed.slice.total, set);
+    }
+    for (const [total, seen] of slicesByTotal) if (seen.size === total) return true;
+  }
+  return false;
+}
 
 function verifyLegacyLedger(
   ledgerPath: string,
@@ -346,21 +379,43 @@ export function evaluateReviewRun(input: RunInput) {
     if (gap) return { refusal: gap };
     const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
     const voidedDirs = new Set((summary.voided ?? []).map(v => /^pass ([^:]+):/.exec(v)?.[1]).filter((s): s is string => !!s));
+    const parsedLedgers: Array<{ passNum: number; validRowTree: boolean; events: Row[]; outputs: Map<number, ReturnType<typeof verifyLedgerOutputs>[number]>; treeMatches: (v: unknown) => boolean }> = [];
+    const cleanByPass = new Map<number, Set<string>>();
     for (const file of input.files) {
       const dirName = path.basename(path.dirname(path.resolve(file)));
       if (voidedDirs.has(dirName)) continue;
       const n = /^p(\d+)(?:-voices)?$/.exec(dirName)?.[1];
       if (!n) continue;
-      const matching = passes.filter(r => r.pass === Number(n));
+      const passNum = Number(n);
+      const matching = passes.filter(r => r.pass === passNum);
       if (matching.length !== 1) return { refusal: ambiguous };
-      const rowTree = matching[0]!.review_binding?.start_wtree;
-      for (const e of readLedger(file)) {
+      const rowTree = typeof matching[0]!.review_binding?.start_wtree === 'string' ? matching[0]!.review_binding.start_wtree : '';
+      const validRowTree = TREE_SHA.test(rowTree);
+      const events = readLedger(file);
+      const outputs = new Map(verifyLedgerOutputs(events).map(o => [o.index, o]));
+      const treeMatches = (v: unknown): boolean => {
+        const t = parseTreeSha(v);
+        return validRowTree && !!t && (t === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(t)));
+      };
+      parsedLedgers.push({ passNum, validRowTree, events, outputs, treeMatches });
+      const covered = cleanByPass.get(passNum) ?? new Set<string>();
+      for (const vo of outputs.values()) if (vo.cleanForLaterPass && treeMatches(events[vo.index]!.tree)) covered.add(vo.reader);
+      cleanByPass.set(passNum, covered);
+    }
+    for (const { passNum, validRowTree, events, outputs, treeMatches } of parsedLedgers) {
+      for (let i = 0; i < events.length; i++) {
+        const e = events[i]!;
         if (e.event !== 'rendered' && e.event !== 'output') continue;
-        const eventTree = parseTreeSha(e.tree);
-        const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
-          eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
-        );
-        if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
+        if (!validRowTree) return { refusal: mismatch };
+        if (e.event === 'rendered') {
+          if (!treeMatches(e.tree)) return { refusal: mismatch };
+          continue;
+        }
+        const vo = outputs.get(i)!;
+        if (!vo.omittedTreeOk && !treeMatches(e.tree)) return { refusal: mismatch };
+        if (vo.disposition === 'accepted' || vo.disposition === 'voided') continue;
+        if (passNum < latest && vo.validRefusedForLaterPass && isCoveredInLaterPass(cleanByPass, passNum, latest, vo.reader)) continue;
+        return { refusal: vo.disposition === 'mismatch' ? mismatch : incomplete };
       }
     }
   }
