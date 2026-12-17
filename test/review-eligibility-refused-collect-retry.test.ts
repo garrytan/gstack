@@ -336,4 +336,136 @@ describe('evaluateReviewRun refused review:false collect retry handling', () => 
     const p5C = writeLedger(path.join(runDir, 'c'), 'p5', makeCleanP5Events());
     expect(evaluateReviewRun(makeInput([p2Unavailable, p5C]))).toEqual({ mode: 'strict' });
   });
+
+  test('fails closed on malformed non-review outputs with matching trees and malformed omitted-tree records', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-malformed-'));
+    tempDirs.push(runDir);
+    const fullT2 = `${T2} ${ROOT}`;
+    const fullT5 = `${T5} ${ROOT}`;
+
+    // 1. Matching-tree malformed outputs falling through refused-retry branch must fail closed with REVIEW_STAGES_INCOMPLETE
+    for (const [label, badEvent] of [
+      ['review-false-non-empty-ids', { event: 'output', reader: 'outside-voice', ids: ['outside-voice#1'], review: false, tree: fullT5, reported_tree: fullT5, tree_ok: true }],
+      ['review-false-missing-ids', { event: 'output', reader: 'outside-voice', review: false, tree: fullT5, reported_tree: fullT5, tree_ok: true }],
+      ['non-array-ids', { event: 'output', reader: 'outside-voice', ids: 'outside-voice#1', review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true }],
+      ['unavailable-with-review-true', { event: 'output', reader: 'outside-voice', ids: [], review: true, unavailable: 'timeout', tree: fullT5, reported_tree: fullT5, tree_ok: true }],
+      ['incomplete-input-with-review-true', { event: 'output', reader: 'outside-voice', ids: [], review: true, incomplete_input: 'missing diff', tree: fullT5, reported_tree: fullT5, tree_ok: true }],
+      ['returned-refusal-with-review-true', { event: 'output', reader: 'outside-voice', ids: [], review: true, blocked_kind: 'returned_refusal', tree: fullT5, reported_tree: fullT5, tree_ok: true }],
+    ] as const) {
+      const p5 = writeLedger(path.join(runDir, `fallthrough-${label}`), 'p5', [
+        { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+        badEvent,
+      ]);
+      expect(evaluateReviewRun(makeInput([p5], [makeRow(5, H5, T5)])), label).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    }
+
+    // 2. Malformed omitted-tree review:false records fail closed even on superseded prior pass p2
+    for (const [label, badP2] of [
+      ['no-unavailable-or-refusal', { event: 'output', reader: 'outside-voice', ids: [], review: false }],
+      ['empty-unavailable', { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: '   ' }],
+      ['omitted-tree-with-reported-tree', { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: 'timeout', reported_tree: fullT5 }],
+      ['omitted-tree-with-tree-ok-false', { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: 'timeout', tree_ok: false }],
+      ['empty-reader-on-p2', { event: 'output', reader: '', ids: [], review: false, unavailable: 'timeout' }],
+    ] as const) {
+      const p2 = writeLedger(path.join(runDir, `omitted-${label}`), 'p2', [
+        { event: 'rendered', reader: 'outside-voice', tree: fullT2 },
+        badP2,
+      ]);
+      const p5 = writeLedger(path.join(runDir, `omitted-${label}`), 'p5', makeCleanP5Events());
+      expect(evaluateReviewRun(makeInput([p2, p5])), label).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    }
+
+    // 3. Prior-pass ledger with only tree-less refused output still validates rowTree
+    const p2OnlyOmitted = writeLedger(path.join(runDir, 'bad-row-tree'), 'p2', [
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, unavailable: 'timeout' },
+    ]);
+    const p5BadRow = writeLedger(path.join(runDir, 'bad-row-tree'), 'p5', makeCleanP5Events());
+    const badP2Row = makeRow(2, H2, T2, { review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: 'not-a-sha', end_wtree: T2 } });
+    expect(evaluateReviewRun(makeInput([p2OnlyOmitted, p5BadRow], [badP2Row, makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 4. Unreplaced final-pass real collect() --unavailable output refuses as REVIEW_STAGES_INCOMPLETE (not tree mismatch)
+    const unrepDir = path.join(runDir, 'unreplaced-unavail', 'p5-voices');
+    fs.mkdirSync(unrepDir, { recursive: true });
+    const unrepLedger = path.join(unrepDir, 'review-ledger.jsonl');
+    const unrepMerged = path.join(unrepDir, 'merged.jsonl');
+    appendEvent(unrepLedger, { event: 'rendered', reader: 'outside-voice', tree: fullT5 });
+    collect(unrepLedger, 'outside-voice', 'host unavailable', unrepMerged, undefined, 'cyber_policy_refused');
+    const p5Unrep = writeLedger(path.join(runDir, 'unreplaced-unavail'), 'p5', makeCleanP5Events());
+    expect(evaluateReviewRun(makeInput([p5Unrep, unrepLedger], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+  });
+
+  test('enforces episode-ordered retry_of, rejects quarantined or pre-rendered replacements, and supports reused retry reader keys', () => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-retry-episodes-'));
+    tempDirs.push(runDir);
+    const fullT5 = `${T5} ${ROOT}`;
+
+    // 1. Independent non-outside-voice multi-hop retry_of chain passes; omitting retry_of fails closed
+    const multiHop = writeLedger(path.join(runDir, 'multihop-ok'), 'p5', [
+      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/b', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist/c', retry_of: 'specialist/b', tree: fullT5 },
+      { event: 'output', reader: 'specialist/c', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([multiHop], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
+
+    const multiHopNoChain = writeLedger(path.join(runDir, 'multihop-nochain'), 'p5', [
+      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist/c', tree: fullT5 },
+      { event: 'output', reader: 'specialist/c', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([multiHopNoChain], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 2. Later uncollected retry_of render cannot retroactively credit an earlier unrelated output
+    const retro = writeLedger(path.join(runDir, 'retro'), 'p5', [
+      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist/b', tree: fullT5 },
+      { event: 'output', reader: 'specialist/b', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'specialist/b', retry_of: 'specialist/a', tree: fullT5 },
+    ]);
+    expect(evaluateReviewRun(makeInput([retro], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 3. Reusing a retry reader key across two targets in separate episodes preserves both mappings
+    const reusedKey = writeLedger(path.join(runDir, 'reused-key'), 'p5', [
+      { event: 'rendered', reader: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/a', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist/retry', retry_of: 'specialist/a', tree: fullT5 },
+      { event: 'output', reader: 'specialist/retry', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'rendered', reader: 'specialist/x', tree: fullT5 },
+      { event: 'output', reader: 'specialist/x', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'specialist/retry', retry_of: 'specialist/x', tree: fullT5 },
+      { event: 'output', reader: 'specialist/retry', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([reusedKey], [makeRow(5, H5, T5)]))).toEqual({ mode: 'strict' });
+
+    // 4. Output inside a quarantined episode cannot supersede an earlier refused output
+    const quarantined = writeLedger(path.join(runDir, 'quarantined'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', retry_of: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+      { event: 'quarantined', reader: 'outside-voice/opus-read-only', ids: [] },
+    ]);
+    expect(evaluateReviewRun(makeInput([quarantined], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 5. Cross-reader outside-voice rendered BEFORE the refused episode cannot supersede it
+    const preRendered = writeLedger(path.join(runDir, 'pre-rendered'), 'p5-voices', [
+      { event: 'rendered', reader: 'outside-voice/opus-read-only', tree: fullT5 },
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'output', reader: 'outside-voice/opus-read-only', ids: [], review: true, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([preRendered], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 6. Non-boolean review value (e.g. null) on replacement candidate is rejected
+    const nullReview = writeLedger(path.join(runDir, 'null-review'), 'p5', [
+      { event: 'rendered', reader: 'outside-voice', tree: fullT5 },
+      { event: 'output', reader: 'outside-voice', ids: [], review: false, tree: fullT5, reported_tree: 'none', tree_ok: false },
+      { event: 'output', reader: 'outside-voice', ids: [], review: null, tree: fullT5, reported_tree: fullT5, tree_ok: true },
+    ]);
+    expect(evaluateReviewRun(makeInput([nullReview], [makeRow(5, H5, T5)]))).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+  });
 });

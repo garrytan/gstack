@@ -169,25 +169,63 @@ function hasJudgedBlockers(judgedFile: string): boolean {
 const PASS_BEARING_EVENTS = new Set(['rendered', 'fetch-sweep', 'quarantined', 'stage-resumed', 'blocked']);
 const sliceSuffix = (reader: string) => { const k = reader.indexOf('#'); return k >= 0 ? reader.slice(k) : ''; };
 
-function buildRetryMatcher(events: readonly Row[]): (laterReader: unknown, targetReader: string) => boolean {
-  const retryOf = new Map<string, string>();
-  for (const ev of events) {
-    if (ev.event === 'rendered' && typeof ev.reader === 'string' && ev.reader.trim() && typeof ev.retry_of === 'string' && ev.retry_of.trim()) {
-      retryOf.set(ev.reader, ev.retry_of.trim());
-    }
+interface LedgerEpisode {
+  at: number;
+  next: number;
+  reader: string;
+  retryOf?: string;
+  quarantined: boolean;
+}
+
+function buildEpisodeMatcher(events: readonly Row[]) {
+  const renders: number[] = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]!;
+    if (ev.event === 'rendered' && typeof ev.reader === 'string' && ev.reader.trim()) renders.push(i);
   }
-  const chainsTo = (candidate: string, target: string): boolean => {
-    const seen = new Set<string>();
-    for (let cur: string | undefined = candidate; cur && !seen.has(cur); cur = retryOf.get(cur)) {
-      seen.add(cur);
-      if (retryOf.get(cur) === target) return true;
+  const byReader = new Map<string, LedgerEpisode[]>();
+  for (let n = 0; n < renders.length; n++) {
+    const at = renders[n]!;
+    const ev = events[at]!;
+    const reader = String(ev.reader);
+    const next = renders.slice(n + 1).find(j => String(events[j]!.reader) === reader) ?? events.length;
+    let quarantined = false;
+    for (let k = at + 1; k < next; k++) {
+      if (events[k]!.event === 'quarantined' && events[k]!.reader === reader) { quarantined = true; break; }
+    }
+    const retryOf = typeof ev.retry_of === 'string' && ev.retry_of.trim() ? ev.retry_of.trim() : undefined;
+    const list = byReader.get(reader) ?? [];
+    list.push({ at, next, reader, ...(retryOf ? { retryOf } : {}), quarantined });
+    byReader.set(reader, list);
+  }
+  const episodeOf = (idx: number, reader: string): LedgerEpisode | undefined =>
+    (byReader.get(reader) ?? []).find(ep => ep.at < idx && idx < ep.next);
+  const latestBefore = (reader: string, beforeIdx: number): LedgerEpisode | undefined => {
+    const list = byReader.get(reader) ?? [];
+    for (let k = list.length - 1; k >= 0; k--) {
+      if (list[k]!.at < beforeIdx) return list[k];
+    }
+  };
+  const chainsEpisodeTo = (startEp: LedgerEpisode, targetReader: string, minAt: number): boolean => {
+    const seen = new Set<number>();
+    let cur: LedgerEpisode | undefined = startEp;
+    while (cur && !seen.has(cur.at) && cur.at > minAt) {
+      seen.add(cur.at);
+      if (!cur.retryOf) return false;
+      if (cur.retryOf === targetReader) return true;
+      cur = latestBefore(cur.retryOf, cur.at);
     }
     return false;
   };
-  return (laterReader: unknown, targetReader: string): boolean => {
+  return (refusedIdx: number, targetReader: string, laterIdx: number, laterReader: unknown): boolean => {
     if (typeof laterReader !== 'string' || !laterReader.trim()) return false;
+    const laterEp = episodeOf(laterIdx, laterReader);
+    if (laterEp?.quarantined) return false;
     if (laterReader === targetReader) return true;
-    if (chainsTo(laterReader, targetReader)) return true;
+    const refusedEp = episodeOf(refusedIdx, targetReader);
+    const minAt = refusedEp ? refusedEp.at : refusedIdx;
+    if (!laterEp || laterEp.at <= minAt) return false;
+    if (chainsEpisodeTo(laterEp, targetReader, minAt)) return true;
     return roleOf(targetReader) === 'outside-voice'
       && roleOf(laterReader) === 'outside-voice'
       && sliceSuffix(laterReader) === sliceSuffix(targetReader);
@@ -381,38 +419,67 @@ export function evaluateReviewRun(input: RunInput) {
       const matching = passes.filter(r => r.pass === passNum);
       if (matching.length !== 1) return { refusal: ambiguous };
       const rowTree = matching[0]!.review_binding?.start_wtree;
+      const validRowTree = typeof rowTree === 'string' && TREE_SHA.test(rowTree);
       const events = readLedger(file);
-      const replacesReader = buildRetryMatcher(events);
+      const replacesRefused = buildEpisodeMatcher(events);
       const treeMatchesRow = (treeVal: unknown): boolean => {
         const eventTree = parseTreeSha(treeVal);
-        return typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
+        return validRowTree && !!eventTree && (
           eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
         );
       };
+      const isLegitOmittedTreeRefusal = (ev: Row): boolean =>
+        ev.tree === undefined
+        && ev.reported_tree === undefined
+        && ev.tree_ok === undefined
+        && ((typeof ev.unavailable === 'string' && ev.unavailable.trim().length > 0) || ev.blocked_kind === 'returned_refusal');
       for (let i = 0; i < events.length; i++) {
         const e = events[i]!;
         if (e.event !== 'rendered' && e.event !== 'output') continue;
+        if (!validRowTree) return { refusal: mismatch };
         if (e.event === 'output' && e.review === false && Array.isArray(e.ids) && e.ids.length === 0) {
-          if (e.tree !== undefined && !treeMatchesRow(e.tree)) return { refusal: mismatch };
-          if (passNum < latest) continue;
           const targetReader = typeof e.reader === 'string' && e.reader.trim().length > 0 ? e.reader : '';
-          const replacedLater = !!targetReader && events.slice(i + 1).some(later =>
-            later.event === 'output'
-            && replacesReader(later.reader, targetReader)
-            && later.review !== false
-            && later.tree_ok !== false
-            && typeof later.unavailable !== 'string'
-            && typeof later.incomplete_input !== 'string'
-            && later.blocked_kind !== 'returned_refusal'
-            && typeof later.tree === 'string'
-            && later.reported_tree === later.tree
-            && treeMatchesRow(later.tree)
-          );
+          if (!targetReader) return { refusal: mismatch };
+          const omittedTreeOk = isLegitOmittedTreeRefusal(e);
+          if (!omittedTreeOk && !treeMatchesRow(e.tree)) return { refusal: mismatch };
+          if (passNum < latest) continue;
+          let replacedLater = false;
+          for (let j = i + 1; j < events.length; j++) {
+            const later = events[j]!;
+            if (
+              later.event === 'output'
+              && replacesRefused(i, targetReader, j, later.reader)
+              && (later.review === true || later.review === undefined)
+              && (later.ids === undefined || Array.isArray(later.ids))
+              && later.tree_ok !== false
+              && typeof later.unavailable !== 'string'
+              && typeof later.incomplete_input !== 'string'
+              && later.blocked_kind !== 'returned_refusal'
+              && typeof later.tree === 'string'
+              && later.reported_tree === later.tree
+              && treeMatchesRow(later.tree)
+            ) {
+              replacedLater = true;
+              break;
+            }
+          }
           if (replacedLater) continue;
+          if (omittedTreeOk) return { refusal: incomplete };
           return { refusal: (!treeMatchesRow(e.tree) || e.reported_tree !== e.tree || e.tree_ok === false) ? mismatch : incomplete };
         }
         const treeOk = treeMatchesRow(e.tree);
         if (!treeOk || (e.event === 'output' && (e.reported_tree !== e.tree || e.tree_ok === false))) return { refusal: mismatch };
+        if (
+          e.event === 'output' && (
+            e.review === false
+            || typeof e.unavailable === 'string'
+            || typeof e.incomplete_input === 'string'
+            || e.blocked_kind === 'returned_refusal'
+            || (e.ids !== undefined && !Array.isArray(e.ids))
+          )
+        ) {
+          return { refusal: incomplete };
+        }
       }
     }
   }
