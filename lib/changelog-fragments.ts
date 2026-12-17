@@ -181,15 +181,52 @@ export function foldIntoUnreleased(text: string, fragments: readonly Fragment[])
 
 export interface MalformedBullet { bullet: string; reason: string }
 
+/** Advance past a CommonMark backslash escape or code-span delimiter run, updating openTicks. */
+function stepCodeSpan(text: string, i: number, openTicks: number): { next: number; openTicks: number } | null {
+  if (openTicks === 0 && text[i] === '\\' && i + 1 < text.length) {
+    return { next: i + 2, openTicks: 0 };
+  }
+  if (text[i] === '`') {
+    let run = 0;
+    while (i + run < text.length && text[i + run] === '`') run++;
+    const updated = openTicks === 0 ? run : run === openTicks ? 0 : openTicks;
+    return { next: i + run, openTicks: updated };
+  }
+  return null;
+}
+
+/** True when text leaves an inline Markdown code span unclosed (respecting backslash escapes and matching tick runs). */
+function hasUnclosedCodeSpan(text: string): boolean {
+  let i = 0;
+  let openTicks = 0;
+  while (i < text.length) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
+    i++;
+  }
+  return openTicks !== 0;
+}
+
 /** First sentence of prose, ignoring sentence punctuation inside inline code backticks. */
 export function firstReleaseSentence(text: string): string {
-  let code = false;
-  for (let i = 0; i < text.length; i++) {
+  let openTicks = 0;
+  for (let i = 0; i < text.length; ) {
+    const step = stepCodeSpan(text, i, openTicks);
+    if (step) {
+      i = step.next;
+      openTicks = step.openTicks;
+      continue;
+    }
     const c = text[i]!;
-    if (c === '`') code = !code;
-    if (code || !'.!?'.includes(c)) continue;
-    const rest = text.slice(i + 1);
-    if (/^["')*]*$/.test(rest) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(rest)) return text.slice(0, i + 1) + (/^["')*]+/.exec(rest)?.[0] ?? '');
+    if (openTicks === 0 && '.!?'.includes(c)) {
+      const rest = text.slice(i + 1);
+      if (/^["')*]*$/.test(rest) || /^["')*]*\s+["'(\[*`]*[A-Z0-9/@`]/.test(rest)) return text.slice(0, i + 1) + (/^["')*]+/.exec(rest)?.[0] ?? '');
+    }
+    i++;
   }
   return text;
 }
@@ -224,7 +261,7 @@ export function validateReleaseNoteBullet(bullet: string): string | null {
   if (/:$/.test(body)) return 'half-formed release note bullet ends with ":"';
   if (/(?:^|\s)[—–-]$/.test(body)) return 'half-formed release note bullet ends with a dangling dash';
   if (body.includes('**')) return 'half-formed release note bullet contains stray "**" markdown';
-  if ((body.match(/`/g)?.length ?? 0) % 2 !== 0) return 'half-formed release note bullet has an unclosed backtick';
+  if (hasUnclosedCodeSpan(body)) return 'half-formed release note bullet has an unclosed backtick';
   return null;
 }
 

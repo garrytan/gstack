@@ -1886,6 +1886,23 @@ describe('release-cut: notes', () => {
       expect(grouped.body).toContain('- Checklist routing: Route inline mode through Step 2.');
     }
 
+    // Valid escaped literal backticks and double-backtick code spans containing a literal backtick must pass.
+    const literalTicks = releaseNotes({
+      ...base,
+      version: '2.1.0.0',
+      entries: changelogEntries([
+        '## [2.1.0.0] - 2026-12-16', '',
+        '- Fix rendering of \\` in docs. More detail.',
+        '- Preserve `` ` `` inside double-backtick code spans. More detail.', '',
+        '## [2.0.0.0] - 2026-12-01', '', '- Old.',
+      ].join('\n')),
+    });
+    expect(literalTicks.ok, JSON.stringify(literalTicks)).toBe(true);
+    if (literalTicks.ok) {
+      expect(literalTicks.body).toContain('- Fix rendering of \\` in docs.');
+      expect(literalTicks.body).toContain('- Preserve `` ` `` inside double-backtick code spans.');
+    }
+
     // Empty bullets, bare dashes, colon-ending stubs, and unbalanced backticks fail closed.
     for (const [label, section] of [
       ['empty bullet', '-   \n- Valid follow-up change.'],
