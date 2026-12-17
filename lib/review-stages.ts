@@ -292,6 +292,19 @@ interface ClassifiedLedger {
   isVoicesPass: boolean;
 }
 
+function ledgerScopeFlags(events: readonly LedgerEvent[], manifestReaders: readonly PassReader[]): { fixCheck: boolean; targetedOnly: boolean } {
+  const activeManifest = manifestReaders.filter(r => !r.prompt_file);
+  const hasManifest = activeManifest.length > 0;
+  const readerEvents = events.filter(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
+  const allEventsFixCheck = readerEvents.length > 0 && readerEvents.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'fix-check');
+  const allManifestFixCheck = !hasManifest || activeManifest.every(r => r.role === 'fix-check' || roleOf(r.reader) === 'fix-check');
+  const fixCheck = (allEventsFixCheck && allManifestFixCheck) || (!readerEvents.length && hasManifest && allManifestFixCheck);
+  const allEventsTargeted = readerEvents.length > 0 && readerEvents.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'targeted');
+  const allManifestTargeted = !hasManifest || activeManifest.every(r => r.role === 'targeted' || roleOf(r.reader) === 'targeted');
+  const targetedOnly = (allEventsTargeted && allManifestTargeted) || (!readerEvents.length && hasManifest && allManifestTargeted);
+  return { fixCheck, targetedOnly };
+}
+
 function classifyLedgerForStages(file: string): ClassifiedLedger {
   const absFile = path.resolve(file);
   const dirName = path.basename(path.dirname(absFile));
@@ -302,12 +315,7 @@ function classifyLedgerForStages(file: string): ClassifiedLedger {
   const hasRenders = events.some(e => e.event === 'rendered');
   const hasManifestReaders = manifestReaders.length > 0;
   const hasActivity = hasRenders || hasManifestReaders || events.some(e => e.event === 'output' || e.event === 'sent');
-  const readerEvents = events.filter(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
-  const fixCheck = events.some(e => e.event === 'output' && e.reader === 'fix-check' && e.tree_ok !== false && ((Array.isArray(e.ids) && e.ids.length > 0) || e.review === true))
-    || (readerEvents.length > 0 && readerEvents.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'fix-check'))
-    || (!readerEvents.length && hasManifestReaders && manifestReaders.every(r => r.role === 'fix-check' || roleOf(r.reader) === 'fix-check'));
-  const targetedOnly = (readerEvents.length > 0 && readerEvents.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'targeted'))
-    || (!readerEvents.length && hasManifestReaders && manifestReaders.every(r => r.role === 'targeted' || roleOf(r.reader) === 'targeted'));
+  const { fixCheck, targetedOnly } = ledgerScopeFlags(events, manifestReaders);
   const isPrimaryPass = parsed !== null && !parsed.voices && !fixCheck && !targetedOnly;
   const isVoicesPass = parsed !== null && parsed.voices;
   return {
@@ -331,20 +339,21 @@ function latestPassGroup(files: readonly string[]): { active: string[]; orphanVo
   if (!stageActive.length) return { active: [], orphanVoices: [] };
   const primaryNums = stageActive.filter(c => c.isPrimaryPass).map(c => c.parsed!.pass);
   const voicesNums = stageActive.filter(c => c.isVoicesPass).map(c => c.parsed!.pass);
-  const allPassNums = stageActive.map(c => c.parsed?.pass ?? null).filter((n): n is number => n !== null);
-  if (!primaryNums.length && !voicesNums.length && !allPassNums.length) {
-    return { active: stageActive.map(c => c.file), orphanVoices: [] };
-  }
   const hasPrimary = primaryNums.length > 0;
-  const maxPass = Math.max(...(hasPrimary ? primaryNums : voicesNums.length ? voicesNums : allPassNums));
+  const maxPrimaryPass = hasPrimary ? Math.max(...primaryNums) : -1;
   const maxTargetedPass = stageActive.reduce(
-    (m, c) => (c.parsed !== null && c.targetedOnly && c.parsed.pass >= maxPass ? Math.max(m, c.parsed.pass) : m),
+    (m, c) => (c.parsed !== null && !c.isVoicesPass && c.targetedOnly && (!hasPrimary || c.parsed.pass >= maxPrimaryPass) ? Math.max(m, c.parsed.pass) : m),
     -1,
   );
   const maxFixCheckPass = stageActive.reduce(
-    (m, c) => (c.parsed !== null && c.fixCheck && c.parsed.pass >= maxPass ? Math.max(m, c.parsed.pass) : m),
+    (m, c) => (c.parsed !== null && !c.isVoicesPass && c.fixCheck && (!hasPrimary || c.parsed.pass >= maxPrimaryPass) ? Math.max(m, c.parsed.pass) : m),
     -1,
   );
+  const hasNonVoicePass = hasPrimary || maxTargetedPass >= 0 || maxFixCheckPass >= 0;
+  const maxVoicesOnlyPass = !hasNonVoicePass && voicesNums.length ? Math.max(...voicesNums) : -1;
+  if (!hasNonVoicePass && maxVoicesOnlyPass < 0) {
+    return { active: stageActive.map(c => c.file), orphanVoices: [] };
+  }
   const selectedCanonicals = new Set<string>();
   const active: string[] = [];
   const addActive = (c: ClassifiedLedger) => {
@@ -355,21 +364,25 @@ function latestPassGroup(files: readonly string[]): { active: string[]; orphanVo
   for (const c of stageActive) {
     if (
       c.parsed === null
-      || (c.targetedOnly && c.parsed.pass === maxTargetedPass)
-      || (c.fixCheck && c.parsed.pass === maxFixCheckPass)
-      || (!c.targetedOnly && !c.fixCheck && c.parsed.pass === maxPass)
+      || (!c.isVoicesPass && c.targetedOnly && c.parsed.pass === maxTargetedPass)
+      || (!c.isVoicesPass && c.fixCheck && c.parsed.pass === maxFixCheckPass)
+      || (hasPrimary && !c.targetedOnly && !c.fixCheck && c.parsed.pass === maxPrimaryPass)
+      || (hasPrimary && c.isVoicesPass && c.parsed.pass === maxPrimaryPass)
+      || (!hasNonVoicePass && c.isVoicesPass && c.parsed.pass === maxVoicesOnlyPass)
     ) addActive(c);
   }
   for (const c of classified) {
-    if (c.hasActivity && c.parsed !== null && (
-      c.parsed.pass === maxPass
-      || (maxTargetedPass > maxPass && !c.isVoicesPass && c.parsed.pass === maxTargetedPass)
-      || (maxFixCheckPass > maxPass && !c.isVoicesPass && c.parsed.pass === maxFixCheckPass)
-    )) addActive(c);
+    if (!c.hasActivity || c.parsed === null) continue;
+    if (hasPrimary && c.parsed.pass === maxPrimaryPass) addActive(c);
+    else if (!c.isVoicesPass && maxTargetedPass >= 0 && c.parsed.pass === maxTargetedPass && (!hasPrimary || maxTargetedPass > maxPrimaryPass)) addActive(c);
+    else if (!c.isVoicesPass && maxFixCheckPass >= 0 && c.parsed.pass === maxFixCheckPass && (!hasPrimary || maxFixCheckPass > maxPrimaryPass)) addActive(c);
+    else if (!hasNonVoicePass && c.isVoicesPass && c.parsed.pass === maxVoicesOnlyPass) addActive(c);
   }
   const orphanVoices = hasPrimary
-    ? stageActive.filter(c => c.isVoicesPass && c.parsed!.pass > maxPass).map(c => c.file)
-    : [];
+    ? stageActive.filter(c => c.isVoicesPass && c.parsed!.pass > maxPrimaryPass).map(c => c.file)
+    : hasNonVoicePass
+      ? stageActive.filter(c => c.isVoicesPass).map(c => c.file)
+      : [];
   return { active, orphanVoices };
 }
 
@@ -394,7 +407,48 @@ interface ReaderLedgerSource {
   dirName: string;
   pass: number | null;
   voicesDir: boolean;
+  targetedOnly: boolean;
   episodes: ReaderEvidence[];
+}
+
+function resolveSupersededTargetedSource(
+  reader: string,
+  sources: readonly ReaderLedgerSource[],
+  currentTree: string | null,
+): { winner: ReaderLedgerSource; superseded: ReaderLedgerSource } | null {
+  if (sources.length !== 2 || roleOf(reader) !== 'targeted') return null;
+  if (!sources.every(s => (typeof s.episodes.at(-1)?.render.role === 'string' ? s.episodes.at(-1)!.render.role : roleOf(reader)) === 'targeted')) return null;
+  const rechecks = sources.filter(s => s.targetedOnly && !s.voicesDir);
+  const priors = sources.filter(s => !s.targetedOnly || s.voicesDir);
+  if (rechecks.length !== 1 || priors.length !== 1) return null;
+  const recheck = rechecks[0]!;
+  const prior = priors[0]!;
+  if (prior.episodes.some(ep => Boolean(ep.blocked || ep.brief?.status === 'BLOCKED'))) return null;
+  const priorEv = prior.episodes.at(-1)!;
+  if (
+    priorEv.brief?.status !== 'MATCH'
+    || priorEv.output?.status !== 'MATCH'
+    || priorEv.fetchViolation
+    || priorEv.sameFamily
+    || priorEv.blocked
+    || priorEv.judgeBad
+    || priorEv.judgeMissing
+  ) return null;
+  const recheckEv = recheck.episodes.at(-1)!;
+  const priorMs = typeof priorEv.render.at === 'string' ? Date.parse(priorEv.render.at) : NaN;
+  const recheckMs = typeof recheckEv.render.at === 'string' ? Date.parse(recheckEv.render.at) : NaN;
+  const bothTimed = Number.isFinite(priorMs) && Number.isFinite(recheckMs);
+  if (recheck.pass !== null && prior.pass !== null) {
+    if (recheck.pass <= prior.pass) return null;
+    if (bothTimed && recheckMs < priorMs) return null;
+    return { winner: recheck, superseded: prior };
+  }
+  const newerByTime = bothTimed && recheckMs > priorMs;
+  const priorTree = typeof priorEv.render.tree === 'string' ? priorEv.render.tree : null;
+  const recheckTree = typeof recheckEv.render.tree === 'string' ? recheckEv.render.tree : null;
+  const newerByCurrentTree = (!bothTimed || recheckMs === priorMs) && Boolean(currentTree && recheckTree === currentTree && priorTree !== currentTree);
+  if (!newerByTime && !newerByCurrentTree) return null;
+  return { winner: recheck, superseded: prior };
 }
 
 function evaluateFromSources(opts: {
@@ -465,6 +519,14 @@ function evaluateFromSources(opts: {
     return { blocked, stale };
   };
 
+  const manifestReadersByLedger = new Map<string, PassReader[]>();
+  for (const m of opts.manifests) {
+    const key = canonicalPath(m.ledger);
+    const list = manifestReadersByLedger.get(key) ?? [];
+    list.push(...m.readers);
+    manifestReadersByLedger.set(key, list);
+  }
+
   const blockedSlotKeys = new Set<string>();
   let anyPassDir = duplicateSlots.length > 0;
   let anyJudgeBad = false;
@@ -486,12 +548,14 @@ function evaluateFromSources(opts: {
       }
       continue;
     }
-    const isPassDir = parsed !== null;
+    const rawEvents = readLedger(lf);
+    const scopeFlags = ledgerScopeFlags(rawEvents, manifestReadersByLedger.get(canonical) ?? readSiblingManifest(lf)?.readers ?? []);
+    const isPassDir = parsed !== null && !scopeFlags.targetedOnly && !scopeFlags.fixCheck;
     if (isPassDir) anyPassDir = true;
     const map = collectLedgerEvidence(lf, isPassDir);
     for (const [reader, episodes] of map) {
       const list = sourcesByReader.get(reader) ?? [];
-      list.push({ source: canonical, dirName, pass: parsed?.pass ?? null, voicesDir: Boolean(parsed?.voices), episodes });
+      list.push({ source: canonical, dirName, pass: parsed?.pass ?? null, voicesDir: Boolean(parsed?.voices), targetedOnly: scopeFlags.targetedOnly, episodes });
       sourcesByReader.set(reader, list);
       if (list.length === 1) episodesByReader.set(reader, episodes);
       const ev = episodes.at(-1)!;
@@ -501,10 +565,19 @@ function evaluateFromSources(opts: {
     }
   }
 
+  const supersededPriorSources = new Map<string, string>();
+  for (const [reader, sources] of sourcesByReader) {
+    if (sources.length <= 1) continue;
+    const resolved = resolveSupersededTargetedSource(reader, sources, opts.currentTree);
+    if (!resolved) continue;
+    sourcesByReader.set(reader, [resolved.winner]);
+    episodesByReader.set(reader, resolved.winner.episodes);
+    supersededPriorSources.set(reader, resolved.superseded.source);
+  }
+
   const byReader = new Map<string, PassReader>();
   const plannedByReader = new Map<string, PassReader>();
-  const plannedSourcesByReader = new Map<string, Set<string>>();
-  const plannedPassesByReader = new Map<string, Set<number>>();
+  const plannedManifestsByReader = new Map<string, Array<{ ledger: string; pass: number | null }>>();
   for (const m of opts.manifests) {
     const manifestLedger = canonicalPath(m.ledger);
     const manifestDirPath = path.dirname(path.resolve(m.ledger));
@@ -513,17 +586,14 @@ function evaluateFromSources(opts: {
     const manifestPass = parsePassDir(path.basename(manifestDirPath))?.pass ?? null;
     for (const r of m.readers) {
       if (r.prompt_file) continue;
+      const rerunBase = parseRerunReader(r.reader)?.base;
+      if (supersededPriorSources.get(r.reader) === manifestLedger || (rerunBase && supersededPriorSources.get(rerunBase) === manifestLedger)) continue;
       byReader.set(r.reader, r);
       if (r.quarantined || r.superseded_by) continue;
       plannedByReader.set(r.reader, r);
-      const srcs = plannedSourcesByReader.get(r.reader) ?? new Set<string>();
-      srcs.add(manifestLedger);
-      plannedSourcesByReader.set(r.reader, srcs);
-      if (manifestPass !== null) {
-        const ps = plannedPassesByReader.get(r.reader) ?? new Set<number>();
-        ps.add(manifestPass);
-        plannedPassesByReader.set(r.reader, ps);
-      }
+      const pms = plannedManifestsByReader.get(r.reader) ?? [];
+      pms.push({ ledger: manifestLedger, pass: manifestPass });
+      plannedManifestsByReader.set(r.reader, pms);
     }
   }
 
@@ -542,7 +612,9 @@ function evaluateFromSources(opts: {
   let passHasExact = false;
   for (const reader of allReaders) {
     const planned = plannedByReader.get(reader);
-    const sources = sourcesByReader.get(reader) ?? [];
+    const rerun = parseRerunReader(reader);
+    const sourceKey = sourcesByReader.has(reader) ? reader : (rerun ? rerun.base : reader);
+    const sources = sourcesByReader.get(sourceKey) ?? [];
     if (sources.length > 1) {
       let anyBlocked = false;
       for (const s of sources) {
@@ -571,13 +643,19 @@ function evaluateFromSources(opts: {
       });
       continue;
     }
-    const plannedSources = plannedSourcesByReader.get(reader);
-    const plannedPasses = plannedPassesByReader.get(reader);
     const onlySource = sources[0];
-    const sourceMatchesManifest = !plannedSources || !onlySource
-      || plannedSources.has(onlySource.source)
-      || (onlySource.pass !== null && Boolean(plannedPasses?.has(onlySource.pass)));
+    const plannedManifests = plannedManifestsByReader.get(reader);
+    const onlySourceRole = onlySource?.episodes.at(-1)?.render.role;
+    const preliminaryRole = planned?.role ?? (typeof onlySourceRole === 'string' ? onlySourceRole : roleOf(reader));
+    const sourceMatchesManifest = !plannedManifests || !onlySource
+      || plannedManifests.every(pm =>
+        pm.ledger === onlySource.source
+        || (pm.pass !== null && onlySource.pass === pm.pass && onlySource.voicesDir && stageOfRole(preliminaryRole) === 'voices'),
+      );
     const mismatchedManifestSource = !sourceMatchesManifest;
+    if (mismatchedManifestSource && onlySource) {
+      emitBlockedOrStale(reader, onlySource.episodes, planned);
+    }
     const ev = mismatchedManifestSource ? undefined : resolveReaderEvidence(reader, planned, byReader, episodesByReader);
     const role = (planned?.role ?? (typeof ev?.render.role === 'string' ? ev.render.role : roleOf(reader)));
     const hasTargeted = Boolean(planned?.classes?.length || (Array.isArray(ev?.render.classes) && ev.render.classes.length));
@@ -592,7 +670,6 @@ function evaluateFromSources(opts: {
       stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
       continue;
     }
-
     if (!opts.workdirClean) {
       const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'stale', tree: renderTree, reason: 'dirty_working_tree', ...(briefProfile ? { brief_profile: briefProfile } : {}), ...(renderedSha ? { rendered_sha256: renderedSha } : {}) };
       stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });

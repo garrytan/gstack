@@ -6,7 +6,7 @@ import { locate, readRecord } from './approval-record';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { rank, readLedger, verify } from './review-ledger';
+import { rank, readLedger, roleOf, verify } from './review-ledger';
 import { parsePassDir } from './review-ledger-id';
 import { ledgerPass, REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
@@ -313,23 +313,22 @@ export function evaluateReviewRun(input: RunInput) {
   const passes = dedupePassRows(rows);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
-  if (!passes.length) {
-    if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
-    if ((summary.fix_checks ?? 0) > 0 && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
-    return { refusal: missing };
-  }
-  const gaps = passes.filter(r => !positive(r.pass) || !validScope(r.review_scope));
-  if (gaps.length) {
-    if (passes.length !== 1 || gaps.some(r => (r.pass !== undefined && !positive(r.pass)) || (r.review_scope !== undefined && !validScope(r.review_scope)))) return { refusal: ambiguous };
-    try {
-      const proof = proveLegacy(input, gaps[0]!);
-      if (typeof proof === 'string') return { refusal: proof };
-      return input.allowLegacy ? { mode: legacy as 'legacy-unique-proof', proof } : { refusal: metadata };
-    } catch {
-      return { refusal: `${missing}: legacy proof files are missing or unreadable` };
+  const noPassAllowed = !passes.length && (Boolean(input.citationVerified) || (summary.fix_checks ?? 0) > 0) && !input.unlogged.length && !(summary.unbound?.length);
+  if (!passes.length && !noPassAllowed) return { refusal: missing };
+  if (passes.length) {
+    const gaps = passes.filter(r => !positive(r.pass) || !validScope(r.review_scope));
+    if (gaps.length) {
+      if (passes.length !== 1 || gaps.some(r => (r.pass !== undefined && !positive(r.pass)) || (r.review_scope !== undefined && !validScope(r.review_scope)))) return { refusal: ambiguous };
+      try {
+        const proof = proveLegacy(input, gaps[0]!);
+        if (typeof proof === 'string') return { refusal: proof };
+        return input.allowLegacy ? { mode: legacy as 'legacy-unique-proof', proof } : { refusal: metadata };
+      } catch {
+        return { refusal: `${missing}: legacy proof files are missing or unreadable` };
+      }
     }
+    if (input.unlogged.length || summary.unbound?.length || !validScope(summary.scope)) return { refusal: ambiguous };
   }
-  if (input.unlogged.length || summary.unbound?.length || !validScope(summary.scope)) return { refusal: ambiguous };
   const canonicalFile = (filePath: string): string => {
     const abs = path.resolve(filePath);
     try { return fs.realpathSync(abs); } catch { return abs; }
@@ -340,6 +339,7 @@ export function evaluateReviewRun(input: RunInput) {
   const primaryPassesSeen = new Set<number>();
   const voicesPassesSeen = new Set<number>();
   const activePassLedgers: { pass: number; events: ReturnType<typeof readLedger> }[] = [];
+  const auxPassLedgers: { kind: 'targeted' | 'fix-check' | 'voices'; pass: number; events: ReturnType<typeof readLedger> }[] = [];
   for (const file of input.files) {
     const canonical = canonicalFile(file);
     const dirName = path.basename(path.dirname(path.resolve(file)));
@@ -358,23 +358,31 @@ export function evaluateReviewRun(input: RunInput) {
     const prevFile = seenPassSlots.get(slotKey);
     if (prevFile && prevFile !== canonical) return { refusal: ambiguous };
     seenPassSlots.set(slotKey, canonical);
-    if (lp.targetedOnly || lp.fixCheck) continue;
+    const readerEvents = events.filter(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
+    const fixCheckOnly = lp.fixCheck && readerEvents.length > 0 && readerEvents.every(e => typeof e.reader === 'string' && roleOf(e.reader) === 'fix-check');
+    if (lp.targetedOnly || fixCheckOnly) {
+      if (parsed.voices) voicesPassesSeen.add(parsed.pass);
+      auxPassLedgers.push({ kind: lp.targetedOnly ? 'targeted' : 'fix-check', pass: parsed.pass, events });
+      continue;
+    }
     if (parsed.voices) voicesPassesSeen.add(parsed.pass);
     else primaryPassesSeen.add(parsed.pass);
+    if (!passes.length) {
+      if (!parsed.voices || !input.citationVerified) return { refusal: ambiguous };
+      auxPassLedgers.push({ kind: 'voices', pass: parsed.pass, events });
+      continue;
+    }
     const matching = passes.filter(r => r.pass === parsed.pass);
     if (matching.length !== 1) return { refusal: ambiguous };
     activePassLedgers.push({ pass: parsed.pass, events });
   }
-  const latestPass = Math.max(...passes.map(p => p.pass));
+  const latestPass = passes.length ? Math.max(...passes.map(p => p.pass)) : -1;
   if (!input.citationVerified) {
     for (const vp of voicesPassesSeen) {
-      if (!primaryPassesSeen.has(vp) && (vp >= latestPass || !primaryPassesSeen.has(latestPass))) return { refusal: ambiguous };
+      if (!passes.length || (!primaryPassesSeen.has(vp) && (vp >= latestPass || !primaryPassesSeen.has(latestPass)))) return { refusal: ambiguous };
     }
   }
   if (summary.review_complete) {
-    const latest = Math.max(...passes.map(p => p.pass));
-    const final = passes.filter(p => p.pass === latest);
-    if (final.length !== 1) return { refusal: ambiguous };
     const currentTree = parseTreeSha(summary.review_tree);
     const hasCarry = input.carriedFromTree !== undefined;
     const carriedTree = hasCarry && typeof input.carriedFromTree === 'string' && TREE_SHA.test(input.carriedFromTree)
@@ -385,18 +393,37 @@ export function evaluateReviewRun(input: RunInput) {
       : carriedTree && carriedTree !== currentTree
         ? [currentTree, carriedTree]
         : [currentTree];
-    const gap = bindingProblem(final[0]!, allowedTrees, Boolean(summary.open?.length));
-    if (gap) return { refusal: gap };
-    const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
-    for (const { pass, events } of activePassLedgers) {
-      const rowTree = passes.find(r => r.pass === pass)!.review_binding?.start_wtree;
-      for (const e of events) {
+    if (passes.length) {
+      const final = passes.filter(r => r.pass === latestPass);
+      if (final.length !== 1) return { refusal: ambiguous };
+      const gap = bindingProblem(final[0]!, allowedTrees, Boolean(summary.open?.length));
+      if (gap) return { refusal: gap };
+      const carriedPair = allowedTrees.length === 2 ? new Set(allowedTrees) : null;
+      for (const { pass, events } of activePassLedgers) {
+        const rowTree = passes.find(r => r.pass === pass)!.review_binding?.start_wtree;
+        for (const e of events) {
+          if (e.event !== 'rendered' && e.event !== 'output') continue;
+          const eventTree = parseTreeSha(e.tree);
+          const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
+            eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
+          );
+          if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
+        }
+      }
+    }
+    const maxAuxByKind = new Map<'targeted' | 'fix-check' | 'voices', number>();
+    for (const aux of auxPassLedgers) {
+      if (passes.length && aux.pass < latestPass) continue;
+      maxAuxByKind.set(aux.kind, Math.max(maxAuxByKind.get(aux.kind) ?? -1, aux.pass));
+    }
+    for (const aux of auxPassLedgers) {
+      if (aux.pass !== maxAuxByKind.get(aux.kind)) continue;
+      for (const e of aux.events) {
         if (e.event !== 'rendered' && e.event !== 'output') continue;
         const eventTree = parseTreeSha(e.tree);
-        const treeOk = typeof rowTree === 'string' && TREE_SHA.test(rowTree) && !!eventTree && (
-          eventTree === rowTree || (!!carriedPair && carriedPair.has(rowTree) && carriedPair.has(eventTree))
-        );
-        if (!treeOk || (e.event === 'output' && e.reported_tree !== e.tree)) return { refusal: mismatch };
+        if (!eventTree || !allowedTrees.includes(eventTree) || (e.event === 'output' && e.reported_tree !== e.tree)) {
+          return { refusal: mismatch };
+        }
       }
     }
   }

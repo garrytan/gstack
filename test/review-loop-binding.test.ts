@@ -10,10 +10,10 @@ import * as path from 'node:path';
 import { promptHash } from '../lib/review-brief-check';
 import { evaluateReviewRun } from '../lib/review-eligibility';
 import { bindReview } from '../lib/review-evidence';
-import { appendEvent, collect, recordJudgment, recordSent, type LedgerBlocker } from '../lib/review-ledger';
+import { appendEvent, collect, recordJudgment, recordSent, verify, type LedgerBlocker } from '../lib/review-ledger';
 import { bareLedgerIdMatchesPassDir, parsePassDir, parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from '../lib/review-ledger-id';
 import { writeManifest, type Manifest, type PassReader } from '../lib/review-pass';
-import { parseFixTrailers, reviewLoopLine, summarizeReviewLoop, type LedgerPass } from '../lib/review-scope';
+import { parseFixTrailers, reviewLoopLine, summarizeReviewLoop, voidedLedgerIndices, type LedgerPass } from '../lib/review-scope';
 import { evaluateRunStages, type StageTreeCarryChecker } from '../lib/review-stages';
 import { unruledOpenBlockers } from '../lib/ship-receipt';
 
@@ -1156,10 +1156,11 @@ describe('pass-pN and pass-pN-voices pass-directory matching across stages, scop
     ]);
     const secondLedger = path.join(path.dirname(samePrimary.ledger), 'clean.jsonl');
     const cleanPrompt = path.join(path.dirname(samePrimary.ledger), 'clean-red-team.md');
-    fs.writeFileSync(cleanPrompt, '# clean prompt\n');
-    const cleanSha = promptHash(cleanPrompt);
+    const cleanPromptText = '# clean prompt\n';
+    fs.writeFileSync(cleanPrompt, cleanPromptText);
+    const cleanSha = promptHash(cleanPromptText);
     appendEvent(secondLedger, { event: 'rendered', reader: 'red-team', role: 'red-team', stage: 'red-team', pass: 'p1', tree: TREE_1, sha256: cleanSha, file: cleanPrompt });
-    recordSent(secondLedger, 'red-team', cleanPrompt);
+    recordSent(secondLedger, 'red-team', cleanPromptText);
     const cleanMerged = path.join(path.dirname(samePrimary.ledger), 'clean-merged.jsonl');
     fs.writeFileSync(cleanMerged, '');
     const cleanOut = path.join(path.dirname(samePrimary.ledger), 'clean-red-team-out.md');
@@ -1168,7 +1169,8 @@ describe('pass-pN and pass-pN-voices pass-directory matching across stages, scop
     collect(secondLedger, 'red-team', cleanText, cleanMerged, cleanOut);
     const cleanJudged = path.join(path.dirname(samePrimary.ledger), 'clean-judged.jsonl');
     fs.writeFileSync(cleanJudged, '');
-    recordJudgment(secondLedger, [], [], cleanMerged, cleanJudged);
+    recordJudgment(secondLedger, [], [], cleanJudged, cleanMerged);
+    expect(verify(secondLedger).clean).toBe(true);
     const sameDirReport = evaluateRunStages({
       ledgers: [samePrimary.ledger, secondLedger],
       currentTree: TREE_1,
@@ -1513,6 +1515,293 @@ describe('pass-pN and pass-pN-voices pass-directory matching across stages, scop
       summary: baseSummary, rows: [loggedPass1Row, loggedPass2Row], files: [earlierP1Voices.ledger, latestP2Primary.ledger],
       run: rootEarlierVoice, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
     })).toEqual({ mode: 'strict' });
+  });
+
+  test('targeted rechecks supersede completed earlier targeted stages while rejecting blocked, duplicate, rerun, manifest-splice, and mixed-ledger bypasses', () => {
+    const ruledCarry: StageTreeCarryChecker = ({ recordedTree, expectedTree, readerRole }) =>
+      recordedTree === expectedTree
+        ? { ok: true, mode: 'exact' }
+        : readerRole === 'targeted'
+          ? { ok: false, reason: 'tree_changed' }
+          : { ok: true, mode: 'ruled_edits' };
+
+    // 1. Positive: completed pass-p1 (with targeted on TREE_1) + newer targeted/ recheck on TREE_2 succeeds with carried pass_from_tree.
+    const rootTargetedRecheck = mkRunRoot();
+    const p1WithTargeted = createPassDirFixture(rootTargetedRecheck, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const freshTargetedDir = createPassDirFixture(rootTargetedRecheck, 'targeted', [
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_2 },
+    ]);
+    const recheckRep = evaluateRunStages({
+      ledgers: [p1WithTargeted.ledger, freshTargetedDir.ledger],
+      currentTree: TREE_2,
+      workdirClean: true,
+      carryCheck: ruledCarry,
+      base: 'main',
+    });
+    expect(recheckRep!.review_complete).toBe(true);
+    expect(recheckRep!.stale).toEqual([]);
+    expect(recheckRep!.incomplete).toEqual([]);
+    expect(recheckRep!.bound.map(s => s.reader).sort()).toEqual(['specialist-batched', 'targeted']);
+    expect(recheckRep!.carried).toEqual({ from_tree: TREE_1, mode: 'ruled_edits', pass_from_tree: TREE_1 });
+
+    // 2. Positive: pass-p1 + pass-p1-voices (completed targeted on TREE_1) + higher-pass targetedOnly pass-p2 (TREE_2) succeeds and preserves carried pass_from_tree.
+    const rootVoicesRecheck = mkRunRoot();
+    const p1Core = createPassDirFixture(rootVoicesRecheck, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+    ]);
+    const p1VoicesT = createPassDirFixture(rootVoicesRecheck, 'pass-p1-voices', [
+      { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', tree: TREE_1 },
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const p2Targeted = createPassDirFixture(rootVoicesRecheck, 'pass-p2', [
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_2 },
+    ]);
+    const voicesRecheckRep = evaluateRunStages({
+      ledgers: [p1Core.ledger, p1VoicesT.ledger, p2Targeted.ledger],
+      currentTree: TREE_2,
+      workdirClean: true,
+      carryCheck: ruledCarry,
+      base: 'main',
+    });
+    expect(voicesRecheckRep!.review_complete).toBe(true);
+    expect(voicesRecheckRep!.stale).toEqual([]);
+    expect(voicesRecheckRep!.bound.map(s => s.reader).sort()).toEqual(['adversarial-native', 'specialist-batched', 'targeted']);
+    expect(voicesRecheckRep!.carried).toEqual({ from_tree: TREE_1, mode: 'ruled_edits', pass_from_tree: TREE_1 });
+
+    // 3. Negative: blocked targeted stage in pass-p1 cannot be hidden by a newer targeted/ recheck.
+    const rootBlockedRecheck = mkRunRoot();
+    const p1BlockedT = createPassDirFixture(rootBlockedRecheck, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_1, blockedReason: 'brief incompatible' },
+    ]);
+    const tryHideT = createPassDirFixture(rootBlockedRecheck, 'targeted', [
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_2 },
+    ]);
+    const blockedRecheckRep = evaluateRunStages({
+      ledgers: [p1BlockedT.ledger, tryHideT.ledger],
+      currentTree: TREE_2,
+      workdirClean: true,
+      carryCheck: ruledCarry,
+      base: 'main',
+    });
+    expect(blockedRecheckRep!.review_complete).toBe(false);
+    expect(blockedRecheckRep!.incomplete.some(s => s.reader === 'targeted' && s.reason === 'duplicate_reader_ledger' && s.owner === 'owner')).toBe(true);
+
+    // 4. Negative: same-pass targeted collision (pass-p1 + pass-p1-voices) and two targeted/ rechecks fail closed.
+    const rootDupTargeted = mkRunRoot();
+    const dupP1 = createPassDirFixture(rootDupTargeted, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const dupP1V = createPassDirFixture(rootDupTargeted, 'pass-p1-voices', [
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const samePassDupRep = evaluateRunStages({ ledgers: [dupP1.ledger, dupP1V.ledger], currentTree: TREE_1, workdirClean: true });
+    expect(samePassDupRep!.review_complete).toBe(false);
+    expect(samePassDupRep!.incomplete.some(s => s.reader === 'targeted' && s.reason === 'duplicate_reader_ledger')).toBe(true);
+
+    const dupTA = createPassDirFixture(rootDupTargeted, 'targeted-a', [{ reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_2 }]);
+    const dupTB = createPassDirFixture(rootDupTargeted, 'targeted-b', [{ reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_2 }]);
+    const twoRechecksRep = evaluateRunStages({ ledgers: [dupP1.ledger, dupTA.ledger, dupTB.ledger], currentTree: TREE_2, workdirClean: true, carryCheck: ruledCarry, base: 'main' });
+    expect(twoRechecksRep!.review_complete).toBe(false);
+    expect(twoRechecksRep!.incomplete.some(s => s.reader === 'targeted' && s.reason === 'duplicate_reader_ledger')).toBe(true);
+
+    // 5. Negative: unrendered targetedOnly pass-p2 manifest cannot silently bind from pass-p1's completed targeted stage,
+    // and non-pass splice/ manifest cannot satisfy unrendered specialist-batched in pass-p1.
+    const rootManifestScope = mkRunRoot();
+    const p1DoneT = createPassDirFixture(rootManifestScope, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+      { reader: 'targeted', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const p2UnrenderedDir = path.join(rootManifestScope, 'pass-p2');
+    fs.mkdirSync(p2UnrenderedDir, { recursive: true });
+    const p2UnrenderedLedger = path.join(p2UnrenderedDir, 'review-ledger.jsonl');
+    fs.writeFileSync(p2UnrenderedLedger, '');
+    writeManifest(path.join(p2UnrenderedDir, 'pass-manifest.json'), {
+      version: 1, pass: 'pass-p2', out: p2UnrenderedDir, ledger: p2UnrenderedLedger, merged: path.join(p2UnrenderedDir, 'merged.jsonl'),
+      base: 'main', diff_base: '0'.repeat(40), stack: 'ts', test_fw: 'bun', learnings: null, checklist_root: p2UnrenderedDir, next: 'targeted',
+      plan_lines: [], readers: [{ reader: 'targeted', stage: 'voices', role: 'targeted', state: 'planned', title: 't', effort: 'high' }],
+    });
+    const unrenderedT2Rep = evaluateRunStages({ ledgers: [p1DoneT.ledger, p2UnrenderedLedger], currentTree: TREE_1, workdirClean: true });
+    expect(unrenderedT2Rep!.review_complete).toBe(false);
+    expect(unrenderedT2Rep!.incomplete.some(s => s.reader === 'targeted' && s.reason === 'not_rendered')).toBe(true);
+
+    const rootSpliceMf = mkRunRoot();
+    const p1UnrenderedDir = path.join(rootSpliceMf, 'pass-p1');
+    fs.mkdirSync(p1UnrenderedDir, { recursive: true });
+    const p1UnrenderedLedger = path.join(p1UnrenderedDir, 'review-ledger.jsonl');
+    fs.writeFileSync(p1UnrenderedLedger, '');
+    writeManifest(path.join(p1UnrenderedDir, 'pass-manifest.json'), {
+      version: 1, pass: 'pass-p1', out: p1UnrenderedDir, ledger: p1UnrenderedLedger, merged: path.join(p1UnrenderedDir, 'merged.jsonl'),
+      base: 'main', diff_base: '0'.repeat(40), stack: 'ts', test_fw: 'bun', learnings: null, checklist_root: p1UnrenderedDir, next: 'full',
+      plan_lines: [], readers: [{ reader: 'specialist-batched', stage: 'specialists', role: 'specialist-batched', state: 'planned', title: 's', effort: 'high' }],
+    });
+    const spliceDir = createPassDirFixture(rootSpliceMf, 'splice', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+    ]);
+    const spliceMfRep = evaluateRunStages({ ledgers: [p1UnrenderedLedger, spliceDir.ledger], currentTree: TREE_1, workdirClean: true });
+    expect(spliceMfRep!.review_complete).toBe(false);
+    expect(spliceMfRep!.incomplete.some(s => s.reader === 'specialist-batched' && s.reason === 'not_rendered')).toBe(true);
+
+    // 6. Negative: partial pass-p2 planning [specialist-batched, targeted/auth] with only targeted/auth rendered cannot inherit p1's specialist-batched.
+    const rootPartialP2 = mkRunRoot();
+    const p1Full = createPassDirFixture(rootPartialP2, 'p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+    ]);
+    const p2Partial = createPassDirFixture(rootPartialP2, 'pass-p2', [
+      { reader: 'targeted/auth', role: 'targeted', stage: 'voices', tree: TREE_1 },
+    ]);
+    const p2MfPath = path.join(path.dirname(p2Partial.ledger), 'pass-manifest.json');
+    const p2Mf = JSON.parse(fs.readFileSync(p2MfPath, 'utf8')) as Manifest;
+    p2Mf.readers.push({ reader: 'specialist-batched', stage: 'specialists', role: 'specialist-batched', state: 'planned', title: 's', effort: 'high' });
+    writeManifest(p2MfPath, p2Mf);
+    const partialP2Rep = evaluateRunStages({ ledgers: [p1Full.ledger, p2Partial.ledger], currentTree: TREE_1, workdirClean: true });
+    expect(partialP2Rep!.review_complete).toBe(false);
+    expect(partialP2Rep!.incomplete.some(s => s.reader === 'specialist-batched' && s.reason === 'not_rendered')).toBe(true);
+
+    // 7. Negative: rerun reader red-team#2 enforces duplicate_reader_ledger, voices-dir, and owner-blocked checks on base key red-team.
+    const rootRerun = mkRunRoot();
+    const spliceRt = createPassDirFixture(rootRerun, 'splice', [
+      { reader: 'red-team', role: 'red-team', stage: 'red-team', tree: TREE_1 },
+    ]);
+    const p1Rerun = createPassDirFixture(rootRerun, 'p1', [
+      { reader: 'red-team', role: 'red-team', stage: 'red-team', tree: TREE_1, blockedReason: 'brief incompatible' },
+    ]);
+    const p1RerunMfPath = path.join(path.dirname(p1Rerun.ledger), 'pass-manifest.json');
+    const p1RerunMf = JSON.parse(fs.readFileSync(p1RerunMfPath, 'utf8')) as Manifest;
+    p1RerunMf.readers = [
+      { reader: 'red-team', stage: 'red-team', role: 'red-team', state: 'collected', quarantined: { at: at(1), file: p1Rerun.ledger }, superseded_by: 'red-team#2', title: 'rt', effort: 'high' },
+      { reader: 'red-team#2', stage: 'red-team', role: 'red-team', state: 'planned', attempt: 2, title: 'rt2', effort: 'high' },
+    ];
+    writeManifest(p1RerunMfPath, p1RerunMf);
+    const rerunDupRep = evaluateRunStages({ ledgers: [spliceRt.ledger, p1Rerun.ledger], currentTree: TREE_1, workdirClean: true });
+    expect(rerunDupRep!.review_complete).toBe(false);
+    expect(rerunDupRep!.incomplete.some(s => s.reader === 'red-team#2' && s.reason === 'duplicate_reader_ledger' && s.owner === 'owner')).toBe(true);
+
+    // 8. Negative: mismatched manifest source preserves stale/blocked status instead of hiding behind lane-resumable not_rendered.
+    const rootMismatchStale = mkRunRoot();
+    const p1PlanOnlyDir = path.join(rootMismatchStale, 'pass-p1');
+    fs.mkdirSync(p1PlanOnlyDir, { recursive: true });
+    const p1PlanOnlyLedger = path.join(p1PlanOnlyDir, 'review-ledger.jsonl');
+    fs.writeFileSync(p1PlanOnlyLedger, '');
+    writeManifest(path.join(p1PlanOnlyDir, 'pass-manifest.json'), {
+      version: 1, pass: 'pass-p1', out: p1PlanOnlyDir, ledger: p1PlanOnlyLedger, merged: path.join(p1PlanOnlyDir, 'merged.jsonl'),
+      base: 'main', diff_base: '0'.repeat(40), stack: 'ts', test_fw: 'bun', learnings: null, checklist_root: p1PlanOnlyDir, next: 'full',
+      plan_lines: [], readers: [{ reader: 'red-team', stage: 'red-team', role: 'red-team', state: 'planned', title: 'rt', effort: 'high' }],
+    });
+    const staleOther = createPassDirFixture(rootMismatchStale, 'other', [
+      { reader: 'red-team', role: 'red-team', stage: 'red-team', tree: TREE_1, blockedReason: 'brief incompatible' },
+    ]);
+    const mismatchRep = evaluateRunStages({ ledgers: [p1PlanOnlyLedger, staleOther.ledger], currentTree: TREE_2, workdirClean: true });
+    expect(mismatchRep!.review_complete).toBe(false);
+    expect(mismatchRep!.stale.some(s => s.reader === 'red-team')).toBe(true);
+    expect(mismatchRep!.incomplete.some(s => s.reader === 'red-team' && s.owner === 'owner')).toBe(true);
+
+    // 9. Positive & Negative: orphan pass-p3-voices holding only targeted stays orphan-only (never drops pass-p2 targeted),
+    // and carried primary pass-p2 + exact targetedOnly pass-p3 preserves carried.pass_from_tree.
+    const rootOrphanVoiceT = mkRunRoot();
+    const p2CarryPrimary = createPassDirFixture(rootOrphanVoiceT, 'pass-p2', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_1 },
+    ]);
+    const p3ExactT = createPassDirFixture(rootOrphanVoiceT, 'pass-p3', [
+      { reader: 'targeted/auth', role: 'targeted', stage: 'voices', tree: TREE_2 },
+    ]);
+    const carryT3Rep = evaluateRunStages({
+      ledgers: [p2CarryPrimary.ledger, p3ExactT.ledger],
+      currentTree: TREE_2,
+      workdirClean: true,
+      carryCheck: ruledCarry,
+      base: 'main',
+    });
+    expect(carryT3Rep!.review_complete).toBe(true);
+    expect(carryT3Rep!.carried).toEqual({ from_tree: TREE_1, mode: 'ruled_edits', pass_from_tree: TREE_1 });
+
+    const p4OrphanVoiceT = createPassDirFixture(rootOrphanVoiceT, 'pass-p4-voices', [
+      { reader: 'targeted/auth', role: 'targeted', stage: 'voices', tree: TREE_2 },
+    ]);
+    const orphanVoiceTRep = evaluateRunStages({
+      ledgers: [p2CarryPrimary.ledger, p3ExactT.ledger, p4OrphanVoiceT.ledger],
+      currentTree: TREE_2,
+      workdirClean: true,
+      carryCheck: ruledCarry,
+      base: 'main',
+    });
+    expect(orphanVoiceTRep!.review_complete).toBe(false);
+    expect(orphanVoiceTRep!.incomplete.some(s => s.reason === 'orphan_voices_dir' && s.reader === 'pass-dir/pass-p4-voices')).toBe(true);
+    expect(orphanVoiceTRep!.bound.some(s => s.reader === 'targeted/auth')).toBe(true);
+
+    // 10. Negative: no-primary fix-check pass with blocked pass-p1 and orphan pass-p2-voices fails closed in both stages and eligibility.
+    const rootNoPrimary = mkRunRoot();
+    const blockedFcP1 = createPassDirFixture(rootNoPrimary, 'pass-p1', [
+      { reader: 'fix-check', role: 'fix-check', stage: 'specialists', tree: TREE_2, blockedReason: 'brief incompatible' },
+    ]);
+    const orphanV2 = createPassDirFixture(rootNoPrimary, 'pass-p2-voices', [
+      { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', tree: TREE_2 },
+    ]);
+    const noPrimaryStages = evaluateRunStages({ ledgers: [blockedFcP1.ledger, orphanV2.ledger], currentTree: TREE_2, workdirClean: true });
+    expect(noPrimaryStages!.review_complete).toBe(false);
+    expect(noPrimaryStages!.incomplete.some(s => s.reader === 'fix-check' && s.owner === 'owner')).toBe(true);
+    expect(noPrimaryStages!.incomplete.some(s => s.reason === 'orphan_voices_dir' && s.reader === 'pass-dir/pass-p2-voices')).toBe(true);
+
+    const cleanFcP1 = createPassDirFixture(mkRunRoot(), 'pass-p1', [
+      { reader: 'fix-check', role: 'fix-check', stage: 'specialists', tree: TREE_2 },
+    ]);
+    expect(evaluateReviewRun({
+      summary: { passes: 0, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, fix_checks: 1, scope: 'unknown', review_complete: true, review_tree: TREE_2 },
+      rows: [],
+      files: [cleanFcP1.ledger, orphanV2.ledger],
+      run: rootNoPrimary, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+    })).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+
+    // 11. Negative: mixed pass+fix-check ledger on wrong tree and targetedOnly pass-p2 on wrong tree both refuse REVIEW_TREE_MISMATCH.
+    const rootWrongTree = mkRunRoot();
+    const mixedP1 = createPassDirFixture(rootWrongTree, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_3 },
+      { reader: 'fix-check', role: 'fix-check', stage: 'specialists', tree: TREE_2 },
+    ]);
+    const loggedP1T2 = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen',
+      status: 'clean', completed: true, converged: true, commit: '1111111',
+      review_binding: { state: 'verified', start_wtree: TREE_2, end_wtree: TREE_2, started_at: at(1) },
+      findings: [],
+    };
+    const sumT2 = { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen' as const, review_complete: true, review_tree: TREE_2 };
+    expect(evaluateReviewRun({
+      summary: sumT2, rows: [loggedP1T2], files: [mixedP1.ledger],
+      run: rootWrongTree, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+    })).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    const rootWrongTargeted = mkRunRoot();
+    const okP1T2 = createPassDirFixture(rootWrongTargeted, 'pass-p1', [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', tree: TREE_2 },
+    ]);
+    const wrongT2 = createPassDirFixture(rootWrongTargeted, 'pass-p2', [
+      { reader: 'targeted/auth', role: 'targeted', stage: 'voices', tree: TREE_3 },
+    ]);
+    expect(evaluateReviewRun({
+      summary: sumT2, rows: [loggedP1T2], files: [okP1T2.ledger, wrongT2.ledger],
+      run: rootWrongTargeted, since: SINCE, base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+    })).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+    // 12. Negative: unjudged targetedOnly pass-p2 holding an unrecorded security blocker is never voided by a later primary pass-p3.
+    const unjudgedTargetedPasses: LedgerPass[] = [
+      { ...pass(0, []), name: 'pass-p1', judged: true },
+      { ...pass(10, ['pass-p2/targeted#1']), name: 'pass-p2', judged: false, targetedOnly: true },
+      { ...pass(20, []), name: 'pass-p3', judged: true },
+    ];
+    const unjudgedRows = [row('review', 5, [], { pass: 1, commit: '1111111' }), row('review', 25, [], { pass: 3, commit: '3333333' })];
+    expect([...voidedLedgerIndices(unjudgedRows, SINCE, unjudgedTargetedPasses)]).toEqual([]);
+    const unjudgedSum = summarizeReviewLoop(
+      unjudgedRows,
+      SINCE,
+      [[], [blocker('pass-p2', 'targeted#1', 'src/auth.ts:10')], []],
+      unjudgedTargetedPasses,
+    );
+    expect(unjudgedSum.voided).toBeUndefined();
+    expect(unjudgedSum.unrecorded).toBe(1);
   });
 });
 

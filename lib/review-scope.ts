@@ -575,7 +575,7 @@ function voidedIndicesForRows(loopRows: readonly Record<string, any>[], allPasse
   const replaced = (n: number) => allPasses.some(q => (ledgerPassNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
   return new Set(allPasses.flatMap((p, i) => {
     const n = ledgerPassNo(p);
-    return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : [];
+    return n !== undefined && Number.isFinite(n) && !p.targetedOnly && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : [];
   }));
 }
 
