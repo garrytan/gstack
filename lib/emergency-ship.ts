@@ -11,7 +11,7 @@ import { ONE_LINE, openShipRunsOn } from './gate-dispositions';
 import { deriveReviewStatus, isOpenFinding, type ShipReceipt } from './headless-artifacts';
 import { scan } from './redact-engine';
 import type { ResultCodeName } from './result-codes';
-import { isPermanentConvergenceStop } from './review-convergence-types';
+import { isHardPermanentStopLock, isPermanentConvergenceStop } from './review-convergence-types';
 import { isGatePath } from './review-depth';
 import type { TargetedClass } from './review-targeted';
 import { INTERNAL_ID, isGstackActor } from './ruled-notes';
@@ -68,10 +68,27 @@ const HOME_PATH_RE = /(?<![\w.~-])(?:\/(?:home|Users)\/[^\s/\\"']+\/|\/root\/|[A
 const CRITICAL_SEV_RE = /^\[?(?:CRITICAL|P0)\]?$/i;
 
 const FORBIDDEN_EXACT = new Set([
-  '.github/codeowners', 'codeowners', 'docs/codeowners', 'package.json', 'bun.lock', 'bun.lockb', 'lib/emergency-ship.ts', 'lib/approval-record.ts', 'lib/approval-citations.ts', 'lib/gate-dispositions.ts', 'lib/sealed-guard.ts', 'lib/plan-record.ts', 'lib/headless-artifacts.ts', 'lib/run-evidence.ts', 'lib/ci-carry.ts', 'lib/squash-message.ts', 'lib/branch-review-rounds.ts', 'lib/branch-review-starts.ts', 'lib/pr-receipt-footer.ts', 'lib/pr-review-history.ts', 'lib/no-stop.ts', 'lib/breaker.ts', 'lib/ruled-notes.ts', 'lib/ship-run-record.ts', 'lib/ship-patch.ts', 'lib/land-docs-only.ts', 'lib/state-root.ts', 'lib/spawn-sync.ts', 'lib/bin-context.ts', 'lib/gh-poll.ts', 'lib/vorflux-guard.ts', 'lib/result-codes.ts', 'lib/result-codes-data.ts', 'lib/result-codes-train.ts', 'bin/gstack-approvals', 'bin/gstack-ship-receipt', 'bin/gstack-ship-queue', 'bin/gstack-ci-carry', 'bin/gstack-no-stop', 'bin/gstack-merge-queue',
+  '.github/codeowners', 'codeowners', 'docs/codeowners', 'package.json', 'bun.lock', 'bun.lockb',
+  'lib/emergency-ship.ts', 'lib/approval-record.ts', 'lib/approval-citations.ts', 'lib/approval-classes.ts',
+  'lib/agent-notes.ts', 'lib/autoplan-checkpoint.ts', 'lib/bun-isolation.ts', 'lib/docs-audit-read.ts',
+  'lib/gate-dispositions.ts', 'lib/sealed-guard.ts', 'lib/security-findings.ts', 'lib/script-invocation.ts',
+  'lib/plan-record.ts', 'lib/headless-artifacts.ts', 'lib/run-evidence.ts', 'lib/run-manifest.ts',
+  'lib/outside-voice-record.ts', 'lib/release-stamp.ts', 'lib/restamp.ts', 'lib/test-lane-exception.ts',
+  'lib/ci-carry.ts', 'lib/squash-message.ts', 'lib/branch-review-rounds.ts', 'lib/branch-review-starts.ts',
+  'lib/pr-receipt-footer.ts', 'lib/pr-review-history.ts', 'lib/no-stop.ts', 'lib/breaker.ts', 'lib/ruled-notes.ts',
+  'lib/ship-run-record.ts', 'lib/ship-patch.ts', 'lib/land-docs-only.ts', 'lib/state-root.ts', 'lib/spawn-sync.ts',
+  'lib/bin-context.ts', 'lib/gh-poll.ts', 'lib/vorflux-guard.ts', 'lib/result-codes.ts',
+  'bin/gstack-approvals', 'bin/gstack-ship-receipt', 'bin/gstack-ship-queue', 'bin/gstack-ship-policy',
+  'bin/gstack-ship-release', 'bin/gstack-ship-run', 'bin/gstack-diff-scope', 'bin/gstack-redact',
+  'bin/gstack-redact-prepush', 'bin/gstack-ci-carry', 'bin/gstack-no-stop', 'bin/gstack-merge-queue',
 ]);
 const FORBIDDEN_PREFIXES = [
-  '.github/workflows/', '.github/actions/', '.github/scripts/', '.github/docker/', '.gstack/', 'lib/pregate/', 'lib/gate-diff/', 'lib/merge-queue/', 'lib/merge-train/', 'lib/review-', 'lib/ship-policy', 'lib/ship-queue', 'lib/ship-receipt', 'lib/land-merged-', 'lib/redact-', 'scripts/ci-', 'scripts/e2e-shard-reuse', 'scripts/test-free-shards', 'crew/lib/ship-', 'bin/gstack-pregate', 'bin/gstack-gate', 'bin/gstack-ci-gate', 'bin/gstack-verify-gate', 'bin/gstack-review-', 'bin/gstack-state-root', 'bin/gstack-paths',
+  '.github/workflows/', '.github/actions/', '.github/scripts/', '.github/docker/', '.gstack/',
+  'lib/pregate/', 'lib/gate-diff/', 'lib/merge-queue/', 'lib/merge-train/', 'lib/review-', 'lib/result-codes-',
+  'lib/ship-policy', 'lib/ship-queue', 'lib/ship-receipt', 'lib/land-merged-', 'lib/redact-',
+  'scripts/ci-', 'scripts/e2e-shard-reuse', 'scripts/test-free-shards', 'crew/lib/ship-',
+  'bin/gstack-pregate', 'bin/gstack-gate', 'bin/gstack-ci-gate', 'bin/gstack-verify-gate',
+  'bin/gstack-review-', 'bin/gstack-state-root', 'bin/gstack-paths',
 ];
 const FORBIDDEN_DIRS = new Set(['.github/workflows', '.github/actions', '.github/scripts', '.github/docker', '.gstack', 'lib/pregate', 'lib/gate-diff']);
 const BROAD_WILDCARD_PREFIXES = new Set(['', '.', '.github', '.gstack', 'scripts', 'lib', 'bin', 'crew', 'crew/lib']);
@@ -103,15 +120,16 @@ export function isForbiddenEmergencyPath(rawPath: string): boolean {
   const norm = normalizeRepoPath(rawPath, false);
   if (!norm) return true;
   const lower = norm.toLowerCase();
-  return isGatePath(norm) || /(^|\/)\.github\/workflows(\/|$)/i.test(lower) || FORBIDDEN_EXACT.has(lower) || FORBIDDEN_DIRS.has(lower) || FORBIDDEN_PREFIXES.some(p => lower.startsWith(p));
+  return isGatePath(norm) || isGatePath(lower) || /(^|\/)\.github\/workflows(\/|$)/i.test(lower) || FORBIDDEN_EXACT.has(lower) || FORBIDDEN_DIRS.has(lower) || FORBIDDEN_PREFIXES.some(p => lower.startsWith(p));
 }
 
 function allowlistEntryValid(raw: unknown): string | null {
   const norm = normalizeRepoPath(raw, true);
   if (!norm || norm === '*' || norm === '**' || norm === '**/*' || isForbiddenEmergencyPath(norm)) return null;
   if (norm.includes('*')) {
-    const prefix = norm.slice(0, norm.indexOf('*')).replace(/\/+$/, '').toLowerCase();
-    if (!prefix || BROAD_WILDCARD_PREFIXES.has(prefix) || isGatePath(prefix + '/x')) return null;
+    const rawPrefix = norm.slice(0, norm.indexOf('*')).replace(/\/+$/, '');
+    const prefix = rawPrefix.toLowerCase();
+    if (!prefix || BROAD_WILDCARD_PREFIXES.has(prefix) || isGatePath(rawPrefix + '/x') || isGatePath(prefix + '/x')) return null;
     if (FORBIDDEN_PREFIXES.some(fp => prefix.startsWith(fp.replace(/\/+$/, '')) || fp.startsWith(prefix + '/'))) return null;
     if (!/^[A-Za-z0-9._/-]+\/(?:\*\*|\*(?:\.[A-Za-z0-9._-]+)?)$/.test(norm)) return null;
   }
@@ -281,15 +299,55 @@ export function writerShapedEmergency(row: unknown, branch: string, allowlist: r
   return sha256_digest === computed && r.digest === computed;
 }
 
-function nonceStorageFiles(cwd: string, env: Env, nonce: string, branch?: string): { primary: string; mirror?: string; readAlso: string[]; locError?: string } {
+const mirrorExpected = (env: Env): boolean =>
+  Boolean(env.GSTACK_APPROVALS_DIR) || (env.GSTACK_CAPY === '1' && env.GSTACK_APPROVALS_MIRROR !== '0');
+
+function ensureSafeContainedDir(rootDir: string, targetFile: string): string | null {
+  try {
+    const absRoot = path.resolve(rootDir);
+    const targetDir = path.dirname(path.resolve(targetFile));
+    const rel = path.relative(absRoot, targetDir);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return `refusing path outside root ${absRoot}: ${targetFile}`;
+    try {
+      const rst = fs.lstatSync(absRoot);
+      if (rst.isSymbolicLink() || !rst.isDirectory()) return `refusing symlink or non-directory root ${absRoot}`;
+    } catch (e: any) {
+      if (e?.code !== 'ENOENT') return `cannot inspect root ${absRoot}: ${e?.message ?? String(e)}`;
+      fs.mkdirSync(absRoot, { recursive: true, mode: 0o700 });
+      const rst = fs.lstatSync(absRoot);
+      if (rst.isSymbolicLink() || !rst.isDirectory()) return `refusing symlink or non-directory root ${absRoot}`;
+    }
+    let cur = absRoot;
+    for (const seg of rel ? rel.split(path.sep) : []) {
+      cur = path.join(cur, seg);
+      try {
+        const st = fs.lstatSync(cur);
+        if (st.isSymbolicLink() || !st.isDirectory()) return `refusing symlink or non-directory segment ${cur}`;
+      } catch (e: any) {
+        if (e?.code !== 'ENOENT') return `cannot inspect segment ${cur}: ${e?.message ?? String(e)}`;
+        try { fs.mkdirSync(cur, { mode: 0o700 }); } catch (me: any) { if (me?.code !== 'EEXIST') throw me; }
+        const st = fs.lstatSync(cur);
+        if (st.isSymbolicLink() || !st.isDirectory()) return `refusing symlink or non-directory segment ${cur}`;
+      }
+    }
+    const realRoot = fs.realpathSync(absRoot);
+    const realDir = fs.realpathSync(targetDir);
+    if (realDir !== realRoot && !realDir.startsWith(realRoot + path.sep)) return `refusing escaped directory ${realDir} outside ${realRoot}`;
+    return null;
+  } catch (e: any) { return `directory check failed for ${targetFile}: ${e?.message ?? String(e)}`; }
+}
+
+function nonceStorageFiles(cwd: string, env: Env, nonce: string, branch?: string): { primary: string; primaryRoot: string; mirror?: string; mirrorRoot?: string; readAlso: string[]; locError?: string } {
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
+  const stateRoot = resolveStateRoot(env);
   const slug = 'code' in loc ? branchRoundsPath(cwd, env, branch).slug : loc.slug;
   const hash = createHash('sha256').update(nonce).digest('hex');
-  const primary = path.join(resolveStateRoot(env), 'projects', slug, 'emergency-ship-nonces', `${hash}.json`);
-  if ('code' in loc) return { primary, readAlso: [], ...(env.GSTACK_APPROVALS_DIR ? { locError: loc.message } : {}) };
+  const primary = path.join(stateRoot, 'projects', slug, 'emergency-ship-nonces', `${hash}.json`);
+  if ('code' in loc) return { primary, primaryRoot: stateRoot, readAlso: [], ...(mirrorExpected(env) ? { locError: loc.message } : {}) };
   const mirror = loc.mirror && !loc.mirror_refused ? path.join(path.dirname(loc.mirror), 'emergency-ship-nonces', `${hash}.json`) : undefined;
+  const mirrorRoot = loc.mirror && !loc.mirror_refused ? path.dirname(path.dirname(loc.mirror)) : undefined;
   const readAlso = loc.read_also ? loc.read_also.map(f => path.join(path.dirname(f), 'emergency-ship-nonces', `${hash}.json`)) : [];
-  return { primary, ...(mirror ? { mirror } : {}), readAlso };
+  return { primary, primaryRoot: stateRoot, ...(mirror ? { mirror, mirrorRoot } : {}), readAlso };
 }
 
 export function isNonceConsumed(cwd: string, env: Env, nonce: string, branch?: string): boolean {
@@ -297,29 +355,38 @@ export function isNonceConsumed(cwd: string, env: Env, nonce: string, branch?: s
   return fs.existsSync(primary) || (mirror !== undefined && fs.existsSync(mirror)) || readAlso.some(f => fs.existsSync(f));
 }
 
-function writeExclusiveFile(file: string, body: string): 'created' | 'exists' | 'error' {
+function writeExclusiveFile(rootDir: string, file: string, body: string): 'created' | 'exists' | 'error' {
+  if (ensureSafeContainedDir(rootDir, file)) return 'error';
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const fd = fs.openSync(file, 'wx', 0o600);
-    try { fs.writeSync(fd, body, undefined, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    const existing = fs.lstatSync(file);
+    return existing.isSymbolicLink() || !existing.isFile() ? 'error' : 'exists';
+  } catch (e: any) { if (e?.code !== 'ENOENT') return 'error'; }
+  try {
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(file, flags, 0o600);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return 'error';
+      fs.writeSync(fd, body, undefined, 'utf8');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
     return 'created';
   } catch (e: any) { return e?.code === 'EEXIST' ? 'exists' : 'error'; }
 }
 
 /** Atomically consume a single-use nonce via O_CREAT|O_EXCL across local and mirror; fails closed on mirror errors. */
 export function consumeEmergencyNonce(cwd: string, env: Env, approvalId: string, pin: EmergencyShipPin, branch?: string, now: Date = new Date()): EmergencyOutcome<{ file: string; consumed_at: string }> {
-  const { primary, mirror, readAlso, locError } = nonceStorageFiles(cwd, env, pin.nonce, branch);
+  const { primary, primaryRoot, mirror, mirrorRoot, readAlso, locError } = nonceStorageFiles(cwd, env, pin.nonce, branch);
   if (locError) return fail('EMERGENCY_NONCE_USED', 'QUEUE_NOT_READY', `cannot resolve nonce mirror location: ${locError}`);
   if ((mirror && fs.existsSync(mirror)) || readAlso.some(f => fs.existsSync(f))) {
     return fail('EMERGENCY_NONCE_USED', 'QUEUE_NOT_READY', `emergency approval ${approvalId} nonce was already consumed in mirror`);
   }
   const consumed_at = now.toISOString();
   const payload = JSON.stringify({ approval_id: approvalId, repo: pin.repo, pr: pin.pr, head_sha: pin.head_sha, tree_sha: pin.tree_sha, base_sha: pin.base_sha, nonce_sha256: createHash('sha256').update(pin.nonce).digest('hex'), consumed_at }) + '\n';
-  const primaryRes = writeExclusiveFile(primary, payload);
+  const primaryRes = writeExclusiveFile(primaryRoot, primary, payload);
   if (primaryRes === 'exists') return fail('EMERGENCY_NONCE_USED', 'QUEUE_NOT_READY', `emergency approval ${approvalId} single-use nonce was already consumed`);
   if (primaryRes === 'error') return fail('EMERGENCY_NONCE_USED', 'QUEUE_NOT_READY', `cannot persist single-use nonce consumption at ${primary}`);
-  if (mirror) {
-    const mirrorRes = writeExclusiveFile(mirror, payload);
+  if (mirror && mirrorRoot) {
+    const mirrorRes = writeExclusiveFile(mirrorRoot, mirror, payload);
     if (mirrorRes === 'exists') return fail('EMERGENCY_NONCE_USED', 'QUEUE_NOT_READY', `emergency approval ${approvalId} single-use nonce was already consumed on mirror`);
     if (mirrorRes === 'error') {
       try { fs.rmSync(primary, { force: true }); } catch {}
@@ -329,27 +396,43 @@ export function consumeEmergencyNonce(cwd: string, env: Env, approvalId: string,
   return { ok: true, value: { file: primary, consumed_at } };
 }
 
-function auditFiles(cwd: string, env: Env, branch?: string): { primary: string; mirror?: string; locError?: string } {
+function auditFiles(cwd: string, env: Env, branch?: string): { primary: string; primaryRoot: string; mirror?: string; mirrorRoot?: string; locError?: string } {
   const loc = locate({ cwd, env, ...(branch ? { branch } : {}) });
+  const stateRoot = resolveStateRoot(env);
   const slug = 'code' in loc ? branchRoundsPath(cwd, env, branch).slug : loc.slug;
-  const primary = path.join(resolveStateRoot(env), 'projects', slug, 'emergency-ship-audit.jsonl');
-  if ('code' in loc) return { primary, ...(env.GSTACK_APPROVALS_DIR ? { locError: loc.message } : {}) };
+  const primary = path.join(stateRoot, 'projects', slug, 'emergency-ship-audit.jsonl');
+  if ('code' in loc) return { primary, primaryRoot: stateRoot, ...(mirrorExpected(env) ? { locError: loc.message } : {}) };
   const mirror = loc.mirror && !loc.mirror_refused ? path.join(path.dirname(loc.mirror), 'emergency-ship-audit', 'audit.jsonl') : undefined;
-  return { primary, ...(mirror ? { mirror } : {}) };
+  const mirrorRoot = loc.mirror && !loc.mirror_refused ? path.dirname(path.dirname(loc.mirror)) : undefined;
+  return { primary, primaryRoot: stateRoot, ...(mirror ? { mirror, mirrorRoot } : {}) };
 }
 
-function appendNoSymlink(file: string, line: string): string | null {
+function appendNoSymlink(rootDir: string, file: string, line: string): string | null {
+  const dirErr = ensureSafeContainedDir(rootDir, file);
+  if (dirErr) return dirErr;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    try { if (fs.lstatSync(file).isSymbolicLink()) return `refusing symlink audit target ${file}`; } catch {}
-    fs.appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 });
+    try {
+      const st = fs.lstatSync(file);
+      if (st.isSymbolicLink() || !st.isFile()) return `refusing symlink or non-regular audit target ${file}`;
+    } catch (e: any) { if (e?.code !== 'ENOENT') return `cannot inspect audit target ${file}: ${e?.message ?? String(e)}`; }
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const fd = fs.openSync(file, flags, 0o600);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return `refusing non-regular audit target ${file}`;
+      fs.writeSync(fd, line, undefined, 'utf8');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
     return null;
   } catch (e: any) { return `audit write failed at ${file}: ${e?.message ?? String(e)}`; }
 }
 
 function fileHasAudit(file: string, event: string, approvalId: string, mergeSha?: string, requireVerifyOk?: boolean): boolean {
   let raw: string;
-  try { raw = fs.readFileSync(file, 'utf8'); } catch { return false; }
+  try {
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    raw = fs.readFileSync(file, 'utf8');
+  } catch { return false; }
   for (const l of raw.split('\n').filter(Boolean)) {
     try {
       const e = JSON.parse(l) as Record<string, unknown>;
@@ -366,13 +449,14 @@ export function isEmergencyAuditRecorded(cwd: string, env: Env, event: 'approved
 }
 
 export function appendEmergencyAudit(cwd: string, env: Env, event: 'approved' | 'receipt_written' | 'landed', block: ReceiptEmergencyShip, extra: { branch?: string; merge_sha?: string; verify_ok?: boolean; now?: Date; idempotent?: boolean } = {}): { ok: true } | { ok: false; error: string } {
-  const { primary, mirror, locError } = auditFiles(cwd, env, extra.branch);
+  const { primary, primaryRoot, mirror, mirrorRoot, locError } = auditFiles(cwd, env, extra.branch);
   if (locError) return { ok: false, error: `cannot resolve audit mirror location: ${locError}` };
   const entry = { approval_id: block.approval_id, repo: block.repo, pr: block.pr, head_sha: block.head_sha, tree_sha: block.tree_sha, base_sha: block.base_sha, expires_at: block.expires_at, skipped_gates: [...block.skipped_gates], allow_skip_targeted_risk: block.allow_skip_targeted_risk, revert_owner: block.revert_owner, revert_sla_min: block.revert_sla_min, post_merge_audit_required: block.post_merge_audit_required, post_merge_audit_sla_min: block.post_merge_audit_sla_min, sha256_digest: block.sha256_digest, schema_version: 1, event, at: (extra.now ?? new Date()).toISOString(), ...(extra.merge_sha ? { merge_sha: extra.merge_sha } : {}), ...(extra.verify_ok !== undefined ? { verify_ok: extra.verify_ok } : {}) };
   const line = JSON.stringify(entry) + '\n';
-  for (const target of [primary, ...(mirror ? [mirror] : [])]) {
+  const targets: Array<[string, string]> = [[primaryRoot, primary], ...(mirror && mirrorRoot ? [[mirrorRoot, mirror] as [string, string]] : [])];
+  for (const [rootDir, target] of targets) {
     if (extra.idempotent && fileHasAudit(target, event, block.approval_id, extra.merge_sha, extra.verify_ok === true)) continue;
-    const err = appendNoSymlink(target, line);
+    const err = appendNoSymlink(rootDir, target, line);
     if (err) return { ok: false, error: err };
   }
   return { ok: true };
@@ -400,35 +484,39 @@ function readDerivedFindingsFile(filePath: string, commit: string, row: Record<s
 const cleanBlockerList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.trim() !== '?::') : [];
 
-function collectRoundsBlockers(roundsFile: string, headSha: string, headTree: string, baseSet: Set<string>, cleanAt: string | undefined, cleanTime: number, open: Map<string, string>, isAnc: (a: string, d: string) => boolean): void {
+function collectRoundsBlockers(roundsFile: string, headSha: string, headTree: string, baseSet: Set<string>, resolveCommit: (raw: string) => string, clearedByClean: (h: string) => boolean, open: Map<string, string>): void {
   if (!fs.existsSync(roundsFile)) return;
   let ledger: Record<string, any>;
   try { ledger = JSON.parse(fs.readFileSync(roundsFile, 'utf8')); } catch { open.set('rounds:corrupt', 'review-rounds ledger is corrupt or unreadable'); return; }
   if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) { open.set('rounds:invalid', 'review-rounds ledger is malformed'); return; }
-  const isCleared = (h: string, atIso?: string) => {
-    if (!cleanAt || h === cleanAt) return false;
-    if (SHA40_RE.test(h) && isAnc(h, cleanAt)) return true;
-    const t = typeof atIso === 'string' ? Date.parse(atIso) : NaN;
-    return Number.isFinite(cleanTime) && Number.isFinite(t) && t < cleanTime;
-  };
+  if (ledger.external_prior_hard_stop_locked === true) {
+    open.set('rounds:external-hard-stop', 'review-rounds ledger records a permanent external PR hard stop lock');
+  }
   for (const s of Array.isArray(ledger.stops) ? ledger.stops : []) {
-    const h = typeof s?.head === 'string' ? s.head.toLowerCase() : '';
+    const rawH = typeof s?.head === 'string' ? s.head.trim() : '';
+    const h = resolveCommit(rawH) || rawH.toLowerCase();
     const tr = typeof s?.tree === 'string' ? s.tree.toLowerCase() : '';
     const blockers = cleanBlockerList(s?.unresolved_blockers);
     const legacyCount = typeof s?.blocking_found === 'number' ? s.blocking_found : 0;
     const hasUnlocated = Array.isArray(s?.unresolved_blockers) && s.unresolved_blockers.includes('?::');
-    const permStop = isPermanentConvergenceStop(s ?? {});
+    const hardPerm = isHardPermanentStopLock(s ?? {});
+    const permStop = hardPerm || isPermanentConvergenceStop(s ?? {});
     if (!blockers.length && legacyCount <= 0 && !hasUnlocated && !permStop) continue;
-    if (h !== headSha && tr !== headTree && baseSet.has(h)) continue;
-    if (!isCleared(h, s?.at)) open.set(`rounds-stop:${h || 'unknown'}`, `unresolved stop with ${blockers.length || legacyCount || 1} blocker(s) at ${(h || 'branch').slice(0, 12)}`);
+    if (!hardPerm && SHA40_RE.test(h) && h !== headSha && tr !== headTree && baseSet.has(h)) continue;
+    if (permStop) {
+      open.set(`rounds-stop:${h || 'unknown'}`, `permanent stop lock (${String(s?.reason ?? 'stop')}) at ${(h || 'branch').slice(0, 12)}`);
+      continue;
+    }
+    if (!clearedByClean(h)) open.set(`rounds-stop:${h || 'unknown'}`, `unresolved stop with ${blockers.length || legacyCount || 1} blocker(s) at ${(h || 'branch').slice(0, 12)}`);
   }
   for (const r of Array.isArray(ledger.rounds) ? ledger.rounds : []) {
-    const h = typeof r?.head === 'string' ? r.head.toLowerCase() : '';
+    const rawH = typeof r?.head === 'string' ? r.head.trim() : '';
+    const h = resolveCommit(rawH) || rawH.toLowerCase();
     const tr = typeof r?.tree === 'string' ? r.tree.toLowerCase() : '';
     const blockers = cleanBlockerList(r?.blocking_open);
     if (!blockers.length && r?.unlocated_blocking !== true) continue;
-    if (h !== headSha && tr !== headTree && baseSet.has(h)) continue;
-    if (!isCleared(h, r?.completed_at ?? r?.started_at)) open.set(`rounds-open:${r.id ?? h}`, `unresolved round blocker(s) at ${(h || 'branch').slice(0, 12)}`);
+    if (SHA40_RE.test(h) && h !== headSha && tr !== headTree && baseSet.has(h)) continue;
+    if (!clearedByClean(h)) open.set(`rounds-open:${r.id ?? h}`, `unresolved round blocker(s) at ${(h || 'branch').slice(0, 12)}`);
   }
 }
 
@@ -454,8 +542,12 @@ export function findOpenCriticalFindings(cwd: string, headSha: string, baseSha: 
     return treeCache.get(sha)!;
   };
   const isAnc = (a: string, d: string) => a === d || isCommitAncestor(cwd, a, d);
-  let verifiedCleanFullAt: string | undefined;
-  let verifiedCleanTime = NaN;
+  const verifiedCleanCommits = new Set<string>();
+  const clearedByClean = (h: string): boolean => {
+    if (!SHA40_RE.test(h)) return false;
+    for (const c of verifiedCleanCommits) if (c !== h && isAnc(h, c)) return true;
+    return false;
+  };
   if (fs.existsSync(reviewLog)) {
     const openByCommit = new Map<string, { commit: string; label: string }>();
     for (const line of fs.readFileSync(reviewLog, 'utf8').split('\n').filter(Boolean)) {
@@ -481,12 +573,11 @@ export function findOpenCriticalFindings(cwd: string, headSha: string, baseSha: 
         && row.status === 'clean' && rowCrit === 0 && rowBlock === 0 && critGaps === 0 && openDerived === 0
         && Number(row.issues_found ?? 0) === 0 && findings.length === 0 && row.completed === true && row.converged === true;
       if (isVerifiedCleanFull) {
-        verifiedCleanFullAt = commit;
-        const ts = Date.parse(String(row.timestamp ?? ''));
-        if (Number.isFinite(ts)) verifiedCleanTime = ts;
-        for (const [k, v] of [...openByCommit.entries()]) if (v.commit !== commit) openByCommit.delete(k);
+        verifiedCleanCommits.add(commit);
+        for (const [k, v] of [...openByCommit.entries()]) if (v.commit !== commit && isAnc(v.commit, commit)) openByCommit.delete(k);
         continue;
       }
+      let addedOpen = false;
       let listedCrit = 0;
       for (const f of findings) {
         if (!f || typeof f !== 'object') continue;
@@ -495,36 +586,46 @@ export function findOpenCriticalFindings(cwd: string, headSha: string, baseSha: 
         listedCrit++;
         const key = String(f.fingerprint ?? f.id ?? `${f.file ?? 'unknown'}:${f.line ?? 0}:${f.title ?? 'critical'}`);
         if (f.action === 'fixed' || f.action === 'auto-fixed' || !isOpenFinding(f)) openByCommit.delete(key);
-        else openByCommit.set(key, { commit, label: `${key} (${sev || 'blocking'}, action=${String(f.action ?? 'open')})` });
+        else { openByCommit.set(key, { commit, label: `${key} (${sev || 'blocking'}, action=${String(f.action ?? 'open')})` }); addedOpen = true; }
       }
       const needCrit = Math.max(rowCrit, rowBlock);
-      if (needCrit > listedCrit) openByCommit.set(`unlisted-critical@${commit}`, { commit, label: `${needCrit - listedCrit} unlisted CRITICAL/blocking finding(s) at ${commit.slice(0, 12)}` });
+      if (needCrit > listedCrit) { openByCommit.set(`unlisted-critical@${commit}`, { commit, label: `${needCrit - listedCrit} unlisted CRITICAL/blocking finding(s) at ${commit.slice(0, 12)}` }); addedOpen = true; }
       if (row.status === 'issues_found' && findings.length === 0 && Number(row.issues_found ?? 0) > 0) {
         openByCommit.set(`issues-found@${commit}`, { commit, label: `${Number(row.issues_found)} unlisted issues_found at ${commit.slice(0, 12)}` });
+        addedOpen = true;
       }
-      if (critGaps > 0) openByCommit.set(`derived-gaps@${commit}`, { commit, label: `${critGaps} derived critical_gaps at ${commit.slice(0, 12)}` });
+      if (critGaps > 0) { openByCommit.set(`derived-gaps@${commit}`, { commit, label: `${critGaps} derived critical_gaps at ${commit.slice(0, 12)}` }); addedOpen = true; }
       if (row.status === 'issues_open' || openDerived > 0) {
         const fromFile = typeof row.findings_file === 'string' ? readDerivedFindingsFile(row.findings_file, commit, row) : null;
-        if (fromFile === null) openByCommit.set(`derived-open@${commit}`, { commit, label: `${openDerived || 1} unresolved derived finding(s) at ${commit.slice(0, 12)}` });
-        else for (const lbl of fromFile) openByCommit.set(`derived:${lbl}`, { commit, label: lbl });
+        if (fromFile === null) { openByCommit.set(`derived-open@${commit}`, { commit, label: `${openDerived || 1} unresolved derived finding(s) at ${commit.slice(0, 12)}` }); addedOpen = true; }
+        else for (const lbl of fromFile) { openByCommit.set(`derived:${lbl}`, { commit, label: lbl }); addedOpen = true; }
       }
       if (typeof row.findings === 'number' && row.findings > Number(row.findings_fixed ?? 0)) {
         openByCommit.set(`numeric-findings@${commit}`, { commit, label: `${row.findings - Number(row.findings_fixed ?? 0)} open ${String(row.skill ?? 'review')} finding(s) at ${commit.slice(0, 12)}` });
+        addedOpen = true;
       }
+      if (addedOpen) verifiedCleanCommits.delete(commit);
     }
     for (const [k, v] of openByCommit) open.set(k, v.label);
   }
-  collectRoundsBlockers(roundsFile, headSha, headTree, baseCommits, verifiedCleanFullAt, verifiedCleanTime, open, isAnc);
+  collectRoundsBlockers(roundsFile, headSha, headTree, baseCommits, resolveCommit, clearedByClean, open);
   if (opts.body) {
     for (const run of receiptRuns(opts.body)) {
+      if (run.mark !== 'stop') continue;
       const stopBlock = Math.max(Number(run.review_loop?.blocking_found ?? 0), Number((run as unknown as Record<string, unknown>).blocking_found ?? 0));
-      if (run.mark !== 'stop' || stopBlock <= 0) continue;
-      const h = typeof run.head === 'string' ? run.head.toLowerCase() : '';
+      const stopLike = { source: 'stop' as const, mark: run.mark, reason: run.reason, explicit_human_stop: run.explicit_human_stop, review_loop: run.review_loop };
+      const hardPerm = isHardPermanentStopLock(stopLike);
+      const permStop = hardPerm || isPermanentConvergenceStop(stopLike);
+      if (!permStop && stopBlock <= 0) continue;
+      const rawH = typeof run.head === 'string' ? run.head.trim() : '';
+      const h = resolveCommit(rawH) || rawH.toLowerCase();
       const tr = typeof (run as unknown as Record<string, unknown>).tree === 'string' ? String((run as unknown as Record<string, unknown>).tree).toLowerCase() : '';
-      if (!SHA40_RE.test(h)) continue;
-      if (h !== headSha && tr !== headTree && baseCommits.has(h)) continue;
-      const clearedByClean = Boolean(verifiedCleanFullAt && h !== verifiedCleanFullAt && (isAnc(h, verifiedCleanFullAt) || (tr && tr !== headTree)));
-      if (!clearedByClean) open.set(`body-stop:${h}`, `PR body gstack-receipt-runs stop records ${stopBlock} unresolved blocker(s) at ${h.slice(0, 12)}`);
+      if (!hardPerm && SHA40_RE.test(h) && h !== headSha && tr !== headTree && baseCommits.has(h)) continue;
+      if (permStop) {
+        open.set(`body-stop:${h || 'unknown'}`, `PR body gstack-receipt-runs records permanent stop lock (${run.reason ?? (run.explicit_human_stop ? 'explicit_human_stop' : 'stop')}) at ${(h || 'branch').slice(0, 12)}`);
+        continue;
+      }
+      if (!clearedByClean(h)) open.set(`body-stop:${h || 'unknown'}`, `PR body gstack-receipt-runs stop records ${stopBlock} unresolved blocker(s) at ${(h || 'branch').slice(0, 12)}`);
     }
   }
   const loop = opts.reviewLoopRaw;
@@ -667,17 +768,31 @@ export function activeEmergencyApprovals(cwd: string, env: Env, loc: StoreLocati
   );
 }
 
-/** Verify a post-merge PR-body emergency_ship block strictly against the lander's local approval store before trusting it for audit/parent verification. */
-export function verifyResumedEmergencyBlock(cwd: string, env: Env, recBlock: ReceiptEmergencyShip | undefined, branch: string): { pin: EmergencyShipPin; receiptBlock: ReceiptEmergencyShip } | null {
+const RECEIPT_EMERGENCY_KEYS = ['allow_skip_targeted_risk', 'approval_id', 'base_sha', 'expires_at', 'head_sha', 'post_merge_audit_required', 'post_merge_audit_sla_min', 'pr', 'repo', 'revert_owner', 'revert_sla_min', 'sha256_digest', 'skipped_gates', 'tree_sha'] as const;
+const sameReceiptEmergencyBlock = (a: ReceiptEmergencyShip, b: ReceiptEmergencyShip): boolean => {
+  const keysA = Object.keys(a).sort();
+  if (keysA.length !== RECEIPT_EMERGENCY_KEYS.length || keysA.some((k, i) => k !== RECEIPT_EMERGENCY_KEYS[i])) return false;
+  return RECEIPT_EMERGENCY_KEYS.every(k => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+};
+
+/** Verify a post-merge PR-body emergency_ship block strictly against the lander's local approval store and PR/head/repo before trusting it for audit/parent verification. */
+export function verifyResumedEmergencyBlock(cwd: string, env: Env, recBlock: ReceiptEmergencyShip | undefined, branch: string, bind: { pr: number; head: string; repo?: string }): { pin: EmergencyShipPin; receiptBlock: ReceiptEmergencyShip } | null {
   if (!recBlock || typeof recBlock.approval_id !== 'string' || !APPROVAL_ID_RE.test(recBlock.approval_id)) return null;
+  if (!Number.isInteger(bind.pr) || bind.pr < 1 || !SHA40_RE.test(bind.head)) return null;
+  if (recBlock.pr !== bind.pr || recBlock.head_sha !== bind.head) return null;
+  const hosted = resolveHostedRepo(cwd);
+  const effectiveRepo = hosted ?? bind.repo?.trim();
+  if (!effectiveRepo || effectiveRepo.toLowerCase() !== String(recBlock.repo ?? '').toLowerCase()) return null;
+  if (bind.repo && bind.repo.trim().toLowerCase() !== String(recBlock.repo ?? '').toLowerCase()) return null;
   const allowlist = loadOwnerAllowlist(env);
   if (!allowlist.length) return null;
   const loc = locate({ cwd, env, branch });
   if ('code' in loc) return null;
   const found = readRecord(emergencyStoreLocation(loc)).rows.find(r => r.id === recBlock.approval_id);
   if (!found || !writerShapedEmergency(found, loc.branch, allowlist)) return null;
+  if (found.emergency_ship.pr !== bind.pr || found.emergency_ship.head_sha !== bind.head || found.emergency_ship.repo.toLowerCase() !== effectiveRepo.toLowerCase()) return null;
   const expected = toReceiptEmergencyShip(found);
-  return JSON.stringify(recBlock) === JSON.stringify(expected) ? { pin: found.emergency_ship, receiptBlock: expected } : null;
+  return sameReceiptEmergencyBlock(recBlock, expected) ? { pin: found.emergency_ship, receiptBlock: expected } : null;
 }
 
 export interface VerifyEmergencyOptions {
@@ -756,17 +871,31 @@ export function assertSafeEmergencyMergeArgs(args: readonly string[], pr: string
   return { ok: true, value: true };
 }
 
+const isPlainBranchRef = (b: string): boolean =>
+  Boolean(b) && !b.startsWith('-') && !b.startsWith('+') && !b.startsWith('/') && !b.endsWith('/') && !b.endsWith('.lock')
+  && !b.includes(':') && !b.includes('..') && !b.includes('@{') && !b.includes('//') && !/[\s\0~^?*[\]\\]/.test(b);
+
 export function validateEmergencyPushArgs(args: readonly string[]): EmergencyOutcome<true> {
-  for (const a of args) {
-    const low = a.toLowerCase();
-    if (
-      low.startsWith('--force') || low === '-f' || low === '--mirror' || low === '--delete' || low === '-d' || low === '--prune'
-      || low === '--all' || low === '--tags' || low.startsWith('--exec') || low.startsWith('--receive-pack')
-      || /^-[a-z]*[fd][a-z]*$/.test(low) || /^[+:]/.test(a)
-      || (a.includes(':') && (a.split(':').length !== 2 || !a.split(':')[0] || a.split(':')[0] !== a.split(':')[1]))
-    ) {
-      return fail('PUSH_REJECTED', 'PUSH_REJECTED', `force or destructive push flag/refspec ${JSON.stringify(a)} is forbidden`);
+  if (args[0] !== 'push') return fail('PUSH_REJECTED', 'PUSH_REJECTED', 'emergency push argv must start with "push"');
+  let i = 1;
+  if (args[i] === '-u' || args[i] === '--set-upstream') i++;
+  if (args[i] === '--') i++;
+  if (args.length - i !== 2) {
+    return fail('PUSH_REJECTED', 'PUSH_REJECTED', `disallowed push flag or extra argument in ${JSON.stringify(args.slice(1))}`);
+  }
+  const remote = args[i]!, refspec = args[i + 1]!;
+  if (!remote || remote.startsWith('-') || remote.includes(':') || /[\s\0]/.test(remote)) {
+    return fail('PUSH_REJECTED', 'PUSH_REJECTED', `invalid remote ${JSON.stringify(remote)} in emergency push`);
+  }
+  if (refspec.includes(':')) {
+    const parts = refspec.split(':');
+    if (parts.length !== 2 || parts[0] !== parts[1] || !parts[0]!.startsWith('refs/heads/') || !isPlainBranchRef(parts[0]!.slice('refs/heads/'.length))) {
+      return fail('PUSH_REJECTED', 'PUSH_REJECTED', `disallowed push refspec ${JSON.stringify(refspec)}; expected refs/heads/<branch>:refs/heads/<branch>`);
     }
+    return { ok: true, value: true };
+  }
+  if (!isPlainBranchRef(refspec)) {
+    return fail('PUSH_REJECTED', 'PUSH_REJECTED', `disallowed push target ${JSON.stringify(refspec)}`);
   }
   return { ok: true, value: true };
 }

@@ -18,6 +18,7 @@ import { placeRunEntry } from '../lib/pr-review-history';
 import { extractReceipt, renderReceiptBlock } from '../lib/ship-receipt';
 import { bindShippedReceipt } from '../lib/ship-receipt-depth';
 import {
+  appendEmergencyAudit,
   assertSafeEmergencyMergeArgs,
   consumeEmergencyNonce,
   emergencySafePush,
@@ -29,6 +30,7 @@ import {
   validatePathAllowlist,
   validateSkippedGates,
   verifyEmergencyApproval,
+  verifyResumedEmergencyBlock,
   writerShapedEmergency,
   type EmergencyShipPin,
 } from '../lib/emergency-ship';
@@ -1319,7 +1321,7 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     const landEx = landEmergency(fxEx, '207', ex.head, idEx);
     expect(landEx.status, landEx.err).toBe(0);
 
-    // #3: Post-merge resume ignores malformed/forged PR-body emergency_ship without crashing or poisoning audit
+    // #3: Post-merge resume fails closed on malformed/forged PR-body emergency_ship without poisoning audit
     const bMal = 'fix/r3-malformed-resume';
     const ml = makePrBranch(fx, '208', bMal, { 'src/r3-ml.ts': 'export const m = 1;\n', 'changelog.d/r3-ml.md': '- ml\n' });
     const mergeTreeMl = fx.repo.git('merge-tree', '--write-tree', ml.base, ml.head).split('\n')[0];
@@ -1328,7 +1330,8 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     const malformedBody = 'Malformed.\n\n' + renderReceiptBlock({ schema_version: 1, pr: 208, head: ml.head, base: 'main', emergency_ship: { approval_id: 'a-deadbeef0000' } } as any);
     fx.writeShim(d => { d.prs['208'].state = 'MERGED'; d.prs['208'].mergeSha = sqMl; d.prs['208'].body = malformedBody; });
     const resMal = landEmergency(fx, '208', ml.head);
-    expect(resMal.status, resMal.err).toBe(0);
+    expect(resMal.status).not.toBe(0);
+    expect(resMal.err).toContain('EMERGENCY_AUTH_INVALID');
     const auditText = fs.existsSync(localAudit) ? fs.readFileSync(localAudit, 'utf8') : '';
     expect(auditText).not.toContain('a-deadbeef0000');
 
@@ -1494,7 +1497,11 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     fxPlan.writeShim(d => { d.prs['302'].body = fs.readFileSync(bodyPl, 'utf8'); });
     const landPl = landEmergency(fxPlan, '302', pl.head, idPl);
     expect(landPl.status).not.toBe(0);
-    expect(landPl.err).toContain('QUEUE_PLAN_MISMATCH');
+    expect(landPl.err).toContain('PLAN_RECORD_MISSING');
+    fxPlan.writeShim(d => { d.prs['302'].body = 'Plan: exempt: s1\n\n' + fs.readFileSync(bodyPl, 'utf8'); });
+    const landPlOk = landEmergency(fxPlan, '302', pl.head, idPl);
+    expect(landPlOk.status, landPlOk.err).toBe(0);
+    expect(landPlOk.out).toContain('PLAN: exempt s1');
 
     // Capy review #2: emergencySafePush succeeds on fast-forward push and reaches git rejection on non-fast-forward
     const bPush = 'fix/p2-safe-push';
@@ -1517,5 +1524,198 @@ describe.skipIf(process.platform === 'win32')('opt-in owner emergency-ship — 8
     for (const p of ['lib/review-convergence.ts', 'lib/pr-receipt-footer.ts', 'lib/pr-review-history.ts', 'lib/merge-queue/cli.ts', 'lib/merge-train/checks.ts', 'lib/no-stop.ts', 'lib/breaker.ts', 'bin/gstack-no-stop', 'bin/gstack-merge-queue']) {
       expect(isForbiddenEmergencyPath(p), p).toBe(true);
     }
+  });
+
+  test('Round-3 verification fixes: duplicate runs fence, ancestry/perm stop locks, bound resume, mirror symlink/FIFO containment, fail-closed test-only gate-diff, 1-hop forbidden paths, and strict push allowlist', () => {
+    const fx = setupFx();
+    const slug = branchRoundsPath(fx.repo.work, fx.env, 'main').slug;
+    const fence = '```';
+
+    // Fix 1: Live PR stop MUST block write even when --body already has a gstack-receipt-runs fence (no duplicate fence drop)
+    const bDup = 'fix/r4-dup-runs';
+    const dup = makePrBranch(fx, '401', bDup, { 'src/r4-dup.ts': 'export const d = 1;\n', 'changelog.d/r4-dup.md': '- dup\n' });
+    const recDup = mintApproval(fx, { pr: '401', head: dup.head, tree: dup.tree, base: dup.base, branch: bDup, paths: 'src/r4-dup.ts,changelog.d/r4-dup.md', skipGates: 'review_depth' });
+    expect(recDup.status, recDup.err).toBe(0);
+    const idDup = JSON.parse(recDup.out).added[0] as string;
+    const bodyDup = path.join(fx.repo.root, 'body-401.md');
+    const localStarted = JSON.stringify({ head: dup.head, run: 'ship-local-401', status: 'started' });
+    const liveStop = JSON.stringify({ head: dup.head, tree: dup.tree, run: 'ship-live-stop-401', mark: 'stop', review_loop: { passes: 2, blocking_found: 2, deferred: 0 } });
+    fs.writeFileSync(bodyDup, 'Local runs.\n\n<!-- gstack:agent-notes -->\n' + fence + 'gstack-receipt-runs\n' + localStarted + '\n' + fence + '\n');
+    fx.writeShim(d => {
+      d.prs['401'].body = 'Live stop.\n\n<!-- gstack:agent-notes -->\n' + fence + 'gstack-receipt-runs\n' + liveStop + '\n' + fence + '\n';
+    });
+    const wrDup = writeEmergencyReceipt(fx, '401', idDup, bodyDup);
+    expect(wrDup.status).not.toBe(0);
+    expect(wrDup.err).toMatch(/EMERGENCY_OPEN_CRITICAL|RECEIPT_BLOCKER_OPEN/);
+
+    // Fix 1b: Live prior non-stop runs are merged into ONE gstack-receipt-runs fence on write without erasing live runs
+    const livePrior = JSON.stringify({ head: 'b'.repeat(40), mark: 'prior', rounds: 1, full: 1 });
+    fx.writeShim(d => {
+      d.prs['401'].body = 'Live prior.\n\n<!-- gstack:agent-notes -->\n' + fence + 'gstack-receipt-runs\n' + livePrior + '\n' + fence + '\n';
+    });
+    const wrDupOk = writeEmergencyReceipt(fx, '401', idDup, bodyDup);
+    expect(wrDupOk.status, wrDupOk.err).toBe(0);
+    const mergedBody = fs.readFileSync(bodyDup, 'utf8');
+    expect(mergedBody.split(fence + 'gstack-receipt-runs').length - 1).toBe(1);
+    expect(mergedBody).toContain(livePrior);
+    expect(mergedBody).toContain(localStarted);
+
+    // Fix 2a & 2b: Earlier clean review C1 NEVER clears later stop C2 after unreviewed C3 changes tree; non-ancestor clean never clears openByCommit;
+    // permanent stops (explicit_human_stop / blocking_found=0 / short SHA / external_prior_hard_stop_locked) NEVER clear via clean review.
+    const bAnc = 'fix/r4-ancestry';
+    const c1 = makePrBranch(fx, '402', bAnc, { 'src/r4-anc.ts': 'export const v = 1;\n', 'changelog.d/r4-anc.md': '- c1\n' });
+    fs.writeFileSync(path.join(fx.repo.work, 'src/r4-anc.ts'), 'export const v = 2;\n');
+    fx.repo.git('add', 'src/r4-anc.ts');
+    fx.repo.git('commit', '-q', '-m', 'c2 introduces bug');
+    const c2 = fx.repo.git('rev-parse', 'HEAD');
+    const c2Tree = fx.repo.git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(path.join(fx.repo.work, 'src/r4-anc.ts'), 'export const v = 3;\n');
+    fx.repo.git('add', 'src/r4-anc.ts');
+    fx.repo.git('commit', '-q', '-m', 'c3 unreviewed commit');
+    const c3 = fx.repo.git('rev-parse', 'HEAD');
+    const c3Tree = fx.repo.git('rev-parse', 'HEAD^{tree}');
+    const { reviewLog: ancLog, file: ancRounds } = branchRoundsPath(fx.repo.work, fx.env, bAnc);
+    fs.mkdirSync(path.dirname(ancLog), { recursive: true });
+    const cleanC1Row = JSON.stringify({
+      skill: 'review', commit: c1.head, commit_full: c1.head, tree: c1.tree, wtree: c1.tree,
+      status: 'clean', critical: 0, blocking_found: 0, issues_found: 0, findings: [],
+      completed: true, converged: true, dirty: false,
+      review_binding: { state: 'verified', start_wtree: c1.tree, end_wtree: c1.tree },
+      timestamp: '2026-12-17T00:05:00Z',
+    });
+    fs.writeFileSync(ancLog, cleanC1Row + '\n');
+    const stopC2Body = 'Stop at c2.\n\n<!-- gstack:agent-notes -->\n' + fence + 'gstack-receipt-runs\n'
+      + JSON.stringify({ head: c2, tree: c2Tree, mark: 'stop', review_loop: { passes: 1, blocking_found: 2, deferred: 0 } })
+      + '\n' + fence + '\n';
+    expect(findOpenCriticalFindings(fx.repo.work, c3, c1.base, fx.env, { branch: bAnc, body: stopC2Body }).length).toBeGreaterThan(0);
+
+    // Non-ancestor clean review logged AFTER a CRITICAL on C2 must NOT delete C2's CRITICAL from openByCommit
+    fs.writeFileSync(ancLog, [
+      JSON.stringify({ skill: 'review', commit: c2, status: 'issues_found', critical: 1, findings: [{ fingerprint: 'src/r4-anc.ts:1:crit', severity: 'CRITICAL', action: 'open' }] }),
+      cleanC1Row,
+    ].join('\n') + '\n');
+    expect(findOpenCriticalFindings(fx.repo.work, c3, c1.base, fx.env, { branch: bAnc }).length).toBeGreaterThan(0);
+
+    // Permanent stop lock with blocking_found=0 and short head SHA in PR body blocks even after verified clean full review at C3
+    const cleanC3Row = JSON.stringify({
+      skill: 'review', commit: c3, commit_full: c3, tree: c3Tree, wtree: c3Tree,
+      status: 'clean', critical: 0, blocking_found: 0, issues_found: 0, findings: [],
+      completed: true, converged: true, dirty: false,
+      review_binding: { state: 'verified', start_wtree: c3Tree, end_wtree: c3Tree },
+      timestamp: '2026-12-17T00:10:00Z',
+    });
+    fs.writeFileSync(ancLog, cleanC3Row + '\n');
+    const permBodyShort = 'Human stop.\n\n<!-- gstack:agent-notes -->\n' + fence + 'gstack-receipt-runs\n'
+      + JSON.stringify({ head: c2.slice(0, 12), mark: 'stop', explicit_human_stop: true, reason: 'stop_critical_defect', review_loop: { passes: 1, blocking_found: 0, deferred: 0 } })
+      + '\n' + fence + '\n';
+    expect(findOpenCriticalFindings(fx.repo.work, c3, c1.base, fx.env, { branch: bAnc, body: permBodyShort }).length).toBeGreaterThan(0);
+
+    // external_prior_hard_stop_locked and permanent stop in rounds ledger stay blocked even after clean review at C3
+    fs.mkdirSync(path.dirname(ancRounds), { recursive: true });
+    fs.writeFileSync(ancRounds, JSON.stringify({
+      v: 1, branch: bAnc, slug, updated_at: new Date().toISOString(), rounds: [], stops: [], external_prior_hard_stop_locked: true,
+    }));
+    expect(findOpenCriticalFindings(fx.repo.work, c3, c1.base, fx.env, { branch: bAnc }).length).toBeGreaterThan(0);
+    fs.writeFileSync(ancRounds, JSON.stringify({
+      v: 1, branch: bAnc, slug, updated_at: new Date().toISOString(), rounds: [],
+      stops: [{ at: '2026-12-17T00:01:00Z', head: c2, tree: c2Tree, rounds: 2, cap: 2, reason: 'stop_churning', unresolved_blockers: [], source: 'stop' }],
+    }));
+    expect(findOpenCriticalFindings(fx.repo.work, c3, c1.base, fx.env, { branch: bAnc }).length).toBeGreaterThan(0);
+    fs.rmSync(ancRounds, { force: true });
+    fs.rmSync(ancLog, { force: true });
+
+    // Fix 4: verifyResumedEmergencyBlock enforces exact pr/head/repo binding and accepts reordered JSON keys
+    const bRes = 'fix/r4-resume-bind';
+    const rs = makePrBranch(fx, '403', bRes, { 'src/r4-rs.ts': 'export const r = 1;\n', 'changelog.d/r4-rs.md': '- rs\n' });
+    const recRs = mintApproval(fx, { pr: '403', head: rs.head, tree: rs.tree, base: rs.base, branch: bRes, paths: 'src/r4-rs.ts,changelog.d/r4-rs.md', skipGates: 'review_depth' });
+    expect(recRs.status, recRs.err).toBe(0);
+    const idRs = JSON.parse(recRs.out).added[0] as string;
+    const bodyRs = path.join(fx.repo.root, 'body-403.md');
+    fs.writeFileSync(bodyRs, 'Resume bind.\n');
+    expect(writeEmergencyReceipt(fx, '403', idRs, bodyRs).status).toBe(0);
+    const recBlockRs = (extractReceipt(fs.readFileSync(bodyRs, 'utf8')).receipt as any).emergency_ship;
+    const reorderedBlock = Object.fromEntries(Object.entries(recBlockRs).reverse()) as any;
+    expect(verifyResumedEmergencyBlock(fx.repo.work, fx.env, reorderedBlock, bRes, { pr: 403, head: rs.head, repo: REPO })).not.toBeNull();
+    expect(verifyResumedEmergencyBlock(fx.repo.work, fx.env, recBlockRs, bRes, { pr: 999, head: rs.head, repo: REPO })).toBeNull();
+    expect(verifyResumedEmergencyBlock(fx.repo.work, fx.env, recBlockRs, bRes, { pr: 403, head: 'f'.repeat(40), repo: REPO })).toBeNull();
+    expect(verifyResumedEmergencyBlock(fx.repo.work, fx.env, recBlockRs, bRes, { pr: 403, head: rs.head, repo: 'other/repo' })).toBeNull();
+
+    // Fix 5: Shared-mirror parent-directory symlink escape is blocked for BOTH audit and nonce writes
+    const mirrorBase = path.join(fx.repo.root, 'shared-mirror-escape');
+    const outsideDir = path.join(fx.repo.root, 'outside-target');
+    fs.mkdirSync(path.join(mirrorBase, slug), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(mirrorBase, slug, 'emergency-ship-audit'));
+    fs.symlinkSync(outsideDir, path.join(mirrorBase, slug, 'emergency-ship-nonces'));
+    const envMir = { ...fx.env, GSTACK_APPROVALS_DIR: mirrorBase };
+    const audEsc = appendEmergencyAudit(fx.repo.work, envMir, 'landed', recBlockRs, { branch: bRes });
+    expect(audEsc.ok).toBe(false);
+    const fakePin: EmergencyShipPin = {
+      ...recBlockRs, nonce: 'a'.repeat(40), issued_at: new Date().toISOString(),
+      path_allowlist: ['src/r4-rs.ts'], max_lines: 10, owner_user_id: OWNER_ID,
+      auth_channel: 'capy_native_approval', native_approval_key: 'card-403',
+    };
+    const nonceEsc = consumeEmergencyNonce(fx.repo.work, envMir, idRs, fakePin, bRes);
+    expect(nonceEsc.ok).toBe(false);
+    fs.rmSync(path.join(mirrorBase, slug, 'emergency-ship-audit'), { force: true });
+    fs.mkdirSync(path.join(mirrorBase, slug, 'emergency-ship-audit', 'audit.jsonl'), { recursive: true });
+    expect(appendEmergencyAudit(fx.repo.work, envMir, 'landed', recBlockRs, { branch: bRes }).ok).toBe(false);
+
+    // Fix 6: Fail-closed targeted review on test-only emergency PR when gstack-gate-diff fails
+    const bTst = 'fix/r4-test-only';
+    const tst = makePrBranch(fx, '404', bTst, { 'test/r4-only.test.ts': 'test.skip("x", () => {});\n', 'changelog.d/r4-tst.md': '- tst\n' });
+    const recTst = mintApproval(fx, { pr: '404', head: tst.head, tree: tst.tree, base: tst.base, branch: bTst, paths: 'test/r4-only.test.ts,changelog.d/r4-tst.md', skipGates: 'review_depth' });
+    expect(recTst.status, recTst.err).toBe(0);
+    const idTst = JSON.parse(recTst.out).added[0] as string;
+    const receiptNoDepth = renderReceiptBlock({
+      schema_version: 1, pr: 404, head: tst.head, head_tree: tst.tree, base: 'main',
+      emergency_ship: {
+        approval_id: idTst, repo: REPO, pr: 404, head_sha: tst.head, tree_sha: tst.tree, base_sha: tst.base,
+        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(), skipped_gates: ['review_depth'],
+        allow_skip_targeted_risk: false, revert_owner: 'owner-team', revert_sla_min: 15,
+        post_merge_audit_required: true, post_merge_audit_sla_min: 30, sha256_digest: 'sha256:' + '0'.repeat(64),
+      },
+    } as any);
+    const brokenBinEnv = { ...fx.env, PATH: '/nonexistent-bin-only' };
+    const boundFail = bindShippedReceipt(fx.repo.work, 'origin/main', 'Test-only.\n\n' + receiptNoDepth, '404', [tst.head], false, {
+      acceptEmergencyApproval: idTst, branch: bTst, repo: REPO, env: brokenBinEnv,
+    });
+    expect(boundFail.ok).toBe(false);
+    if (!boundFail.ok) expect(boundFail.message).toContain('EMERGENCY_TARGETED_REQUIRED');
+
+    // Fix 7: Missing 1-hop ship/receipt/security/redaction files + mixed-case isGatePath paths are forbidden
+    for (const p of [
+      'lib/agent-notes.ts', 'lib/security-findings.ts', 'lib/script-invocation.ts', 'lib/run-manifest.ts',
+      'lib/outside-voice-record.ts', 'lib/release-stamp.ts', 'lib/restamp.ts', 'lib/autoplan-checkpoint.ts',
+      'lib/test-lane-exception.ts', 'lib/docs-audit-read.ts', 'lib/approval-classes.ts', 'lib/bun-isolation.ts',
+      'lib/result-codes-pregate.ts', 'bin/gstack-ship-policy', 'bin/gstack-ship-release', 'bin/gstack-ship-run',
+      'bin/gstack-diff-scope', 'bin/gstack-redact', 'bin/gstack-redact-prepush', 'Lib/default-base.ts', 'LIB/REVIEW-DEPTH.TS',
+    ]) {
+      expect(isForbiddenEmergencyPath(p), p).toBe(true);
+    }
+
+    // Fix 8: validateEmergencyPushArgs strict allowlist rejects bypass flags & abbreviations
+    for (const bad of [
+      ['push', '--branches', 'origin'],
+      ['push', '--follow-tags', 'origin', 'fix/a'],
+      ['push', '--no-verify', 'origin', 'fix/a'],
+      ['push', '--repo=origin', 'fix/a'],
+      ['push', '-c', 'core.sshCommand=evil', 'origin', 'fix/a'],
+      ['push', '--del', 'origin', 'main'],
+      ['push', '--mir', 'origin'],
+      ['push', '--pru', 'origin'],
+      ['push', '--al', 'origin'],
+      ['push', '--ta', 'origin'],
+      ['push', '--ex=evil', 'origin', 'fix/a'],
+      ['push', '--rece=evil', 'origin', 'fix/a'],
+      ['push', 'origin', 'refs/heads/a:refs/heads/b'],
+      ['push', 'origin', ':refs/heads/main'],
+      ['push', '-u', '--', 'origin', 'fix/a', 'extra'],
+    ]) {
+      expect(validateEmergencyPushArgs(bad).ok, JSON.stringify(bad)).toBe(false);
+    }
+    expect(validateEmergencyPushArgs(['push', '-u', '--', 'origin', 'refs/heads/fix/a:refs/heads/fix/a']).ok).toBe(true);
+    expect(validateEmergencyPushArgs(['push', '-u', 'origin', 'fix/a']).ok).toBe(true);
+    expect(validateEmergencyPushArgs(['push', 'origin', 'fix/a']).ok).toBe(true);
   });
 });

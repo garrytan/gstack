@@ -63,7 +63,7 @@ import { approvalForReceipt } from '../lib/approval-citations';
 import {
   CARRY_NAMED_PATHS,
   bindReceipt, carryReceipt, recheckCarried, classifyCarryPath, computeCensus, extractReceipt, landedStackParent, missingIssueLines, orderReceipt, parseReviewLoop, placeReceipt, planCarry, planTreeCarry,
-  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr,
+  publicReceiptLeaks, RUNS_FENCE, receiptIssuesFrom, receiptRuns, receiptSummaryLine, renderCensus, renderReceiptBlock, runId, sameRun, sanitizePregateReceipt, syncPlainShipReceiptLine, unruledOpenBlockers, validateReceipt, type CensusPr, type ReceiptRun,
 } from '../lib/ship-receipt';
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
@@ -472,7 +472,20 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.usage;
   }
   const emergencyApprovalId = emergencyFlags[0];
+  const RUNS_FENCE_STRIP_RE = /```gstack-receipt-runs[ \t]*\r?\n[\s\S]*?```[ \t]*(?:\r?\n|$)/g;
+  const mergeRunsInBody = (src: string, extraRuns: readonly ReceiptRun[]): string => {
+    if (!extraRuns.length) return src;
+    const existing = receiptRuns(src);
+    const seen = new Set(existing.map(r => JSON.stringify(r)));
+    const combined = [...existing, ...extraRuns.filter(r => !seen.has(JSON.stringify(r)))];
+    const parts = splitAgentNotes(src);
+    const strippedNotes = (parts.notes ?? '').replace(RUNS_FENCE_STRIP_RE, '').trim();
+    const cleanedBase = parts.notes === null ? src.replace(RUNS_FENCE_STRIP_RE, '').trimEnd() : src;
+    const fence = '```' + RUNS_FENCE + '\n' + combined.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+    return withAgentNotes(cleanedBase, [strippedNotes, fence].filter(Boolean).join('\n\n'));
+  };
   let emergencyBodyForCheck = bodyText;
+  let emergencyLiveRuns: ReceiptRun[] = [];
   let earlyEmergencySkipsDepth = false;
   if (emergencyApprovalId !== undefined) {
     const earlyPr = flag(rest, '--pr');
@@ -486,10 +499,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `EMERGENCY_OPEN_CRITICAL: cannot fetch live PR #${earlyPrNum} body to check unresolved stop markers (${livePr.why}); nothing written`) + '\n');
       return EXIT.refused;
     }
-    const liveRuns = receiptRuns(livePr.body);
-    if (liveRuns.length) {
-      const mergedRuns = [...receiptRuns(bodyText), ...liveRuns];
-      emergencyBodyForCheck = withAgentNotes(bodyText, [(splitAgentNotes(bodyText).notes ?? '').trim(), '```' + RUNS_FENCE + '\n' + mergedRuns.map(r => JSON.stringify(r)).join('\n') + '\n```\n'].filter(Boolean).join('\n\n'));
+    emergencyLiveRuns = receiptRuns(livePr.body);
+    if (emergencyLiveRuns.length) {
+      emergencyBodyForCheck = mergeRunsInBody(bodyText, emergencyLiveRuns);
     }
     if (flag(rest, '--review-exclude') === undefined) {
       const earlyEv = verifyEmergencyApproval({
@@ -626,7 +638,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const capStop = unresolvedCapStopAt(repoRoot, process.env, {
       head: at,
       tree: product.head_tree,
-      body: bodyText,
+      body: emergencyBodyForCheck,
       base,
       reviewTargeted: targeted?.ok ? targeted.targeted : undefined,
       targetedReadHead: rawTargetedHead,
@@ -852,6 +864,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       const runs = live.ok ? receiptRuns(live.body) : [];
       if (!live.ok) process.stderr.write(`RECEIPT_RUNS: PR #${pr}'s earlier runs were not read (${live.why}), so ${body} keeps only this run; fix: ${live.fix}\n`);
       else if (prior || runs.length) text = withAgentNotes(text, [(splitAgentNotes(text).notes ?? '').trim(), prior ? renderReceiptBlock(prior) : '', runs.length ? '```' + RUNS_FENCE + '\n' + runs.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : ''].filter(Boolean).join('\n\n'));
+    }
+    if (emergencyApprovalId !== undefined && emergencyLiveRuns.length) {
+      text = mergeRunsInBody(text, emergencyLiveRuns);
     }
     const preWriteBranchForBody = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
     const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - preWriteBranchForBody.records.length) : 0;

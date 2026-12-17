@@ -578,6 +578,9 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const emergencyTargeted = acceptId && gateTagged === null
     ? targetedClassesAtHead(root, baseRef, b.head, at.x.state === 'active' ? at.x.excluded : undefined, opts?.env)
     : null;
+  if (acceptId && gateTagged === null && emergencyTargeted === null) {
+    return { ok: false, code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: 'EMERGENCY_TARGETED_REQUIRED: cannot determine required targeted review classes (gstack-gate-diff failed or timed out); failing closed', line: b.line, depthLine: d.line };
+  }
   const reqTargeted = emergencyTargeted ?? targetedAt(at, gateTagged).classes;
   const t = receiptTargetedVerdict(reqTargeted, b.receipt);
   if (acceptId) {

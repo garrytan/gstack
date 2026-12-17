@@ -20,7 +20,7 @@ import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
 import { landMergedCi } from './land-merged-ci';
 import { changedCheckouts, closeLandProc, formatChangedGitPaths, guardLandGitDir, killStrays, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
-import { landPlan } from './plan-record';
+import { landPlan, readyPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
 import type { ShipPolicy } from './ship-policy';
@@ -349,14 +349,18 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     takeover: (held: LandLock) => !held.train && held.pr === o.pr && held.journal.startsWith('land-pin:') ? `LOCK: taking over #${o.pr}'s land lock that an earlier land --pin run left (${held.journal}, since ${held.started_at})` : null,
   });
   if (info.state === 'MERGED' && info.headRefOid === o.pin && isSha(info.mergeCommit?.oid)) {
+    const hostedRepo = resolveHostedRepo(root, ctx.gh);
     if (o.acceptEmergencyApproval) {
-      const re = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: resolveHostedRepo(root, ctx.gh), body: info.body ?? '', env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
-      return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: re.ok ? `EMERGENCY_NONCE_USED: #${o.pr} is already merged; single-use emergency approval ${o.acceptEmergencyApproval} cannot be replayed` : re.message });
+      const re = verifyEmergencyApproval({ cwd: root, approvalId: o.acceptEmergencyApproval, pr: o.pr, head: o.pin, baseRef: `origin/${ctx.base}`, branch: info.headRefName, repo: hostedRepo, body: info.body ?? '', env: process.env, now: now(), resultCode: 'QUEUE_RECEIPT_EXCEPTION_INVALID' });
+      return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: re.ok ? `EMERGENCY_NONCE_USED: #${o.pr} is already merged; single-use emergency approval ${o.acceptEmergencyApproval} cannot be replayed (rerun without --accept-emergency-approval to verify the merged tree and record the landed audit)` : re.message });
     }
     lines.push(`#${o.pr} is already merged as ${info.mergeCommit!.oid.slice(0, 12)}; checking the tree`);
     if (o.dryRun) return { ok: true, run, lines: [...lines, 'DRY-RUN: nothing verified (a rerun without --dry-run runs the tree check and writes the land note)'] };
     const rawRecEm = receiptEmergencyShip(extractReceipt(info.body ?? '').receipt);
-    const resumedEm = verifyResumedEmergencyBlock(root, process.env, rawRecEm, info.headRefName);
+    const resumedEm = verifyResumedEmergencyBlock(root, process.env, rawRecEm, info.headRefName, { pr: Number(o.pr), head: o.pin, repo: hostedRepo });
+    if (rawRecEm && !resumedEm) {
+      return fail(lines, { code: 'QUEUE_RECEIPT_EXCEPTION_INVALID', message: `EMERGENCY_AUTH_INVALID: merged PR #${o.pr} carries an emergency_ship receipt block that cannot be verified against the local emergency approval store/owner allowlist for this PR/head; refusing unverified resume without pinnedBase/audit` });
+    }
     let out = verifyMerge(ctx, root, o.pr, o.pin, info.mergeCommit!.oid, lines, run, now(), RELEASE_BRANCH.test(info.headRefName) ? 'pin-parent' : undefined, { checks: mergedChecksFor(root, policy.land, `origin/${ctx.base}`, o.pin), allow: o.allowRepoCommands, ...(resumedEm ? { pinnedBase: resumedEm.pin.base_sha } : {}) });
     if (resumedEm && !isEmergencyAuditRecorded(root, process.env, 'landed', resumedEm.receiptBlock.approval_id, info.mergeCommit!.oid, info.headRefName, out.ok)) {
       const audited = appendEmergencyAudit(root, process.env, 'landed', resumedEm.receiptBlock, { branch: info.headRefName, merge_sha: info.mergeCommit!.oid, verify_ok: out.ok, now: now(), idempotent: true });
@@ -401,7 +405,15 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     emergency = accepted.emergency;
     const readyNote = loadReady(keys, o.pr, o.pin);
     if (!readyNote && !emergency) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY note for #${o.pr} at the pin ${o.pin.slice(0, 12)}`, fix: `the lane runs gstack-ship-queue ready --pr ${o.pr} --no-screen at the pin` });
-    const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote?.plan, body: info.body ?? '' });
+    let plan: ReturnType<typeof landPlan>;
+    if (emergency && !readyNote) {
+      const diffRes = git(root, ['diff', '--name-only', `${mergeBase}..${o.pin}`]);
+      if (!diffRes.ok) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot compute changed files between ${mergeBase.slice(0, 12)} and ${o.pin.slice(0, 12)} for plan check` });
+      const changed = diffRes.out.split('\n').filter(Boolean);
+      plan = readyPlan({ cwd: root, env: process.env, body: info.body ?? '', policyValue: policy.plan_record, changed, fragmentsDir: policy.changelog_fragments?.dir });
+    } else {
+      plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote?.plan, body: info.body ?? '' });
+    }
     if (plan.line) lines.push(plan.line);
     if (plan.failure) return fail(lines, plan.failure);
   }
