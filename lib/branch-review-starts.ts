@@ -357,10 +357,11 @@ export function readShipReviewRows(
         }
         continue;
       }
-      shipReviewCommits.add(commit);
-      shipReviewCommits.add(commit.slice(0, 7));
-      if (commitTree || tree) shipReviewTrees.add(commitTree || tree);
-      if (startWtree) shipReviewTrees.add(startWtree);
+      const chanPrefix = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
+      shipReviewCommits.add(chanPrefix + commit);
+      shipReviewCommits.add(chanPrefix + commit.slice(0, 7));
+      if (commitTree || tree) shipReviewTrees.add(chanPrefix + (commitTree || tree));
+      if (startWtree) shipReviewTrees.add(chanPrefix + startWtree);
       if (deduped.has(key)) {
         deduped.delete(key);
         coveringReviews.delete(key);
@@ -385,7 +386,8 @@ export function readShipReviewRows(
     }
   }
   for (const cand of legacyReviewCandidates) {
-    if (shipReviewCommits.has(cand.commit) || shipReviewCommits.has(cand.commit.slice(0, 7)) || (cand.tree && shipReviewTrees.has(cand.tree)) || (cand.startWtree && shipReviewTrees.has(cand.startWtree))) continue;
+    const chanPrefix = isLabOriginatedRecord(cand.row) ? 'lab:' : 'stable:';
+    if (shipReviewCommits.has(chanPrefix + cand.commit) || shipReviewCommits.has(chanPrefix + cand.commit.slice(0, 7)) || (cand.tree && shipReviewTrees.has(chanPrefix + cand.tree)) || (cand.startWtree && shipReviewTrees.has(chanPrefix + cand.startWtree))) continue;
     if (deduped.has(cand.key)) { deduped.delete(cand.key); coveringReviews.delete(cand.key); }
     deduped.set(cand.key, { idx: cand.idx, row: cand.row });
     if (!cand.incompleteOrStopped && !cand.movedCommit) {
@@ -399,7 +401,7 @@ export function readShipReviewRows(
   const mergedVoiceAnonBlocking = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
-    const sameChan = (c: CoveringReviewEntry) => isLabOriginatedRecord(deduped.get(c.key)) === isLabOriginatedRecord(v.row);
+    const sameChan = (c: CoveringReviewEntry) => isLabOriginatedRecord(deduped.get(c.key)?.row) === isLabOriginatedRecord(v.row);
     const cov = (v.pass !== undefined
       ? coveringList.findLast(c => c.pass === v.pass && sameChan(c) && reviewCoversVoice(c, v))
       : undefined)

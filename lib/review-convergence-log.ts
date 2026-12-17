@@ -549,7 +549,7 @@ function mergeMonotonicLineage(
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
   const elapsedPolicy = resolveElapsedCapPolicy(env, pData?.maxHours ?? null);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
-  const activeRoundsSec = computeActiveReviewSeconds(summary.records, nowMs);
+  const activeRoundsSec = computeActiveReviewSeconds(summary.records.filter((r) => isAuthoritativeForChannel(r, env)), nowMs);
   const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
   const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;

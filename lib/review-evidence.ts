@@ -8,7 +8,7 @@ import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isAuthoritativeForChannel, isLabOriginatedRecord, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { thisRunOwner } from './ship-run-record';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
@@ -153,7 +153,7 @@ export function checkSharedLibsReuse(finding: unknown, token: string, env = proc
   try {
     const start = JSON.parse(readFileSync(join(env.GSTACK_REVIEW_DIR, '.review-starts', `${token}.json`), 'utf8'));
     result.review_start = start;
-    if (start.skill !== 'review' || start.repo !== env.GSTACK_REVIEW_REPO ||
+    if (!isAuthoritativeForChannel(start, env) || start.skill !== 'review' || start.repo !== env.GSTACK_REVIEW_REPO ||
         start.branch !== env.GSTACK_REVIEW_BRANCH || start.wtree !== env.GSTACK_STAMP_WTREE) return result;
     const snapshot = {
       wtree: start.wtree, branch_id: sha256(start.branch),
@@ -363,10 +363,15 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     const file = join(env.GSTACK_REVIEW_DIR!, '.review-starts', `${token}.json`);
     try {
       const saved = readFileSync(file, 'utf8');
-      unlinkSync(file);
       const parsed = JSON.parse(saved);
-      if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
-          parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
+      if (isLabOriginatedRecord(parsed) !== isLabSession(env)) {
+        // Cross-channel start token: never bind a lab start into stable or unlink a stable start during lab.
+        console.error(`gstack-review-log: refusing cross-channel review start token ${token}`);
+      } else {
+        unlinkSync(file);
+        if (sameReviewSkill(parsed.skill, rec.skill) && parsed.repo === env.GSTACK_REVIEW_REPO &&
+            parsed.branch === env.GSTACK_REVIEW_BRANCH && parsed.wtree) start = parsed;
+      }
     } catch (error: any) {
       if (error.code !== 'ENOENT') console.error(`gstack-review-log: cannot consume review start: ${error.message}`);
     }

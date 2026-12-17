@@ -37,6 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isPermanentConvergenceStop, isTransientOrReversibleStop, isTransientOrReversibleStopReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
@@ -541,11 +542,12 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     let reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
     const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-    const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteBranch.records.length) : 0;
-    const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteBranch.records.filter(r => r.round_kind === 'full').length) : 0;
+    const preWriteAuthRecords = preWriteBranch ? preWriteBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+    const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteAuthRecords.filter(r => !r.read_only).length) : 0;
+    const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
     if (reviewLoop && preWriteBranch) {
       const existingRawBody = bodyFile && fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '';
-      const runVoices = countRunLocalVoicesForWrite(preWriteBranch.records, {
+      const runVoices = countRunLocalVoicesForWrite(preWriteAuthRecords, {
         run: flag(rest, '--run'), head: headSha ?? head, tree: product.head_tree,
         extR: preWriteExtR, otherPriors: otherPrPriorRounds(existingRawBody, flag(rest, '--run')),
       });
@@ -766,8 +768,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       else if (prior || runs.length) text = withAgentNotes(text, [(splitAgentNotes(text).notes ?? '').trim(), prior ? renderReceiptBlock(prior) : '', runs.length ? '```' + RUNS_FENCE + '\n' + runs.map(r => JSON.stringify(r)).join('\n') + '\n```\n' : ''].filter(Boolean).join('\n\n'));
     }
     const preWriteBranchForBody = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-    const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - preWriteBranchForBody.records.length) : 0;
-    const bodyExtF = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.full - preWriteBranchForBody.records.filter(r => r.round_kind === 'full').length) : 0;
+    const bodyAuthRecords = preWriteBranchForBody ? preWriteBranchForBody.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+    const bodyExtR = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.rounds - bodyAuthRecords.filter(r => !r.read_only).length) : 0;
+    const bodyExtF = preWriteBranchForBody ? Math.max(0, preWriteBranchForBody.full - bodyAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
     const bodyCliPriorR = flag(rest, '--prior-rounds') === undefined ? 0 : Number(flag(rest, '--prior-rounds'));
     const bodyCliPriorF = flag(rest, '--prior-full') === undefined ? 0 : Number(flag(rest, '--prior-full'));
     const thisReceiptRounds = receipt.review_loop
@@ -779,7 +782,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const otherPriorsForWrite = otherPrPriorRounds(text, receipt.run);
     const priorLocalForWrite = preWriteBranchForBody
-      ? priorLocalRecordsForWrite(preWriteBranchForBody.records, { run: receipt.run, thisReceiptRounds })
+      ? priorLocalRecordsForWrite(bodyAuthRecords, { run: receipt.run, thisReceiptRounds })
       : [];
     const priorNeed = resolvePriorMarkNeeds({
       run: receipt.run, extR: bodyExtR, extF: bodyExtF, cliPriorR: bodyCliPriorR, cliPriorF: bodyCliPriorF,
@@ -838,7 +841,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
 /** The branch's review-log rows as gstack-review-read prints them, or null when it fails. */
 function reviewRows(repoRoot: string, base?: string): Record<string, any>[] | null {
   const log = runScriptSync(path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), 'gstack-review-read'), base ? ['--base', base] : [], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
-  return log.status !== 0 ? null : (log.stdout ?? '').split('\n---CONFIG---')[0]!.split('\n').flatMap(l => { try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
+  return log.status !== 0 ? null : (log.stdout ?? '').split('\n---CONFIG---')[0]!.split('\n').flatMap(l => { try { const v = JSON.parse(l); return v && typeof v === 'object' && isAuthoritativeForChannel(v, process.env) ? [v] : []; } catch { return []; } });
 }
 
 function cmdRead(rest: string[], json: boolean): number {
@@ -1869,7 +1872,7 @@ function cmdHistory(rest: string[], json: boolean): number {
   const rawH = prReviewHistory(read.body);
   const prOnly = rest.includes('--pr-only');
   const branchSummary = !prOnly && repoRoot ? (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })() : null;
-  const fixRecords = branchSummary ? branchSummary.records.filter(r => !r.read_only) : [];
+  const fixRecords = branchSummary ? branchSummary.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, process.env)) : [];
   const prExt = branchSummary ? prExternalPriorRounds(read.body, { localRecords: fixRecords, isAncestor: repoRoot ? (a, d) => /^[0-9a-f]{40,64}$/i.test(a) && /^[0-9a-f]{40,64}$/i.test(d) && ancestorIn(repoRoot)(a, d) : undefined }) : null;
   const selfHealed = Boolean(prExt?.selfStubDeducted && fixRecords.length < (branchSummary?.cap ?? 2));
   const effBranchRounds = branchSummary ? (selfHealed ? fixRecords.length + (prExt?.unmatchedRounds ?? 0) : branchSummary.rounds) : 0;
@@ -1941,7 +1944,9 @@ function cmdStop(rest: string[]): number {
   if (!rows) { process.stderr.write('gstack-ship-receipt stop: gstack-review-read failed; nothing recorded\n'); return EXIT.fail; }
   const headNow = git(['rev-parse', 'HEAD'], repoRoot) ?? '';
   const preStopBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
-  const stopUpperMs = preStopBranch ? stopRunUpperBoundMs(preStopBranch.records, { run, since }) : null;
+  const preStopAuthRecords = preStopBranch ? preStopBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+  const preStopAuthStops = preStopBranch ? preStopBranch.stops.filter(s => isAuthoritativeForChannel(s, process.env)) : [];
+  const stopUpperMs = preStopBranch ? stopRunUpperBoundMs(preStopAuthRecords, { run, since }) : null;
   const stopRows = stopUpperMs === null
     ? rows
     : rows.filter(r => {
@@ -1957,12 +1962,12 @@ function cmdStop(rest: string[]): number {
     return EXIT.usage;
   }
   const rawStopLoop = stopReviewLoop(stopRows, since);
-  const stopExtR = preStopBranch ? Math.max(0, preStopBranch.rounds - preStopBranch.records.length) : 0;
-  const stopExtF = preStopBranch ? Math.max(0, preStopBranch.full - preStopBranch.records.filter(r => r.round_kind === 'full').length) : 0;
+  const stopExtR = preStopBranch ? Math.max(0, preStopBranch.rounds - preStopAuthRecords.filter(r => !r.read_only).length) : 0;
+  const stopExtF = preStopBranch ? Math.max(0, preStopBranch.full - preStopAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
   let nextStopBody = read?.ok ? read.body : '';
   const initialStopPriors = otherPrPriorRounds(nextStopBody, run);
   const initialStopPart = preStopBranch
-    ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: initialStopPriors })
+    ? partitionBranchRecordsForStop(preStopAuthRecords, { run, since, extR: stopExtR, otherPriors: initialStopPriors })
     : { runLocal: [], priorLocal: [] };
   const rawStopBase = Math.max(rawStopLoop.passes, Math.max(0, (rawStopLoop.rounds ?? 0) - (rawStopLoop.fix_checks ?? 0)));
   const runLocalStopRounds = Math.max(rawStopBase, initialStopPart.runLocal.length);
@@ -1972,7 +1977,7 @@ function cmdStop(rest: string[]): number {
   }
   const stopOtherPriors = otherPrPriorRounds(nextStopBody, run);
   const stopPart = preStopBranch
-    ? partitionBranchRecordsForStop(preStopBranch.records, { run, since, extR: stopExtR, otherPriors: stopOtherPriors })
+    ? partitionBranchRecordsForStop(preStopAuthRecords, { run, since, extR: stopExtR, otherPriors: stopOtherPriors })
     : { runLocal: [], priorLocal: [] };
   const loop = parseReviewLoop(runLocalStopRounds > rawStopBase ? { ...rawStopLoop, rounds: runLocalStopRounds + (rawStopLoop.fix_checks ?? 0) } : rawStopLoop);
   const stopPriorNeed = resolvePriorMarkNeeds({
@@ -1999,14 +2004,14 @@ function cmdStop(rest: string[]): number {
     }
     explicitStopReason = trimmedVal;
   }
-  const branchPermStop = preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
-  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
+  const branchPermStop = preStopAuthStops.findLast(s => isStopPermanentWithLedger(s, preStopAuthStops, preStopAuthRecords));
+  const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch ? preStopAuthStops : undefined, preStopBranch ? preStopAuthRecords : undefined)) : undefined;
   const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop);
   const priorExplicitHuman = Boolean(branchPermStop?.explicit_human_stop || bodyPermStop?.explicit_human_stop);
   const branchPermStopReason = branchPermStop?.reason?.trim() || bodyPermStop?.reason?.trim() || undefined;
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
-  const latestStopAtRev = preStopBranch?.stops.filter(s =>
+  const latestStopAtRev = preStopAuthStops.filter(s =>
     (s.head === found.head && s.tree === found.tree) || (Boolean(curHead && curTree) && s.head === curHead && s.tree === curTree),
   ).at(-1);
   const latestIsRev = Boolean(latestStopAtRev && isTransientOrReversibleStop(latestStopAtRev));

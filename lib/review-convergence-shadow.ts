@@ -15,7 +15,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { branchKey, type Env } from "./approval-record";
-import { isAuthoritativeForChannel } from "./lab-provenance";
+import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
 import { readVersionedSlugCache, sanitizeSlug } from "./bin-context";
 import {
   buildPilotPolicyConfig,
@@ -261,18 +261,19 @@ function estimateCurrentPrWallSeconds(
   priorShadow: ShadowClockSummary,
   reviewLogEarliestMs: number | null,
   nowMs: number,
+  env?: Env,
 ): number {
   const predWall = raw.lineage.predecessor_attempts.reduce((acc, p) => acc + Math.max(0, p.elapsed_wall_seconds), 0);
   const branchCandidates: number[] = [];
   for (const r of [...summary.records, ...ledger.rounds]) {
-    if (!r.read_only) { const ms = Date.parse(r.started_at); if (Number.isFinite(ms)) branchCandidates.push(ms); }
+    if (!r.read_only && isAuthoritativeForChannel(r, env)) { const ms = Date.parse(r.started_at); if (Number.isFinite(ms)) branchCandidates.push(ms); }
   }
   for (const r of raw.rounds) { const ms = Date.parse(r.evaluated_at_utc); if (Number.isFinite(ms)) branchCandidates.push(ms); }
   const branchWall = branchCandidates.length > 0 ? Math.max(0, Math.round((nowMs - Math.min(...branchCandidates, nowMs)) / 1000)) : 0;
   const objCandidates: number[] = [];
   if (priorShadow.earliestStartMs !== null) objCandidates.push(priorShadow.earliestStartMs);
   if (reviewLogEarliestMs !== null) objCandidates.push(reviewLogEarliestMs);
-  for (const s of [...summary.stops, ...ledger.stops]) { const ms = Date.parse(s.at); if (Number.isFinite(ms)) objCandidates.push(ms); }
+  for (const s of [...summary.stops, ...ledger.stops]) { if (!isAuthoritativeForChannel(s, env)) continue; const ms = Date.parse(s.at); if (Number.isFinite(ms)) objCandidates.push(ms); }
   const startMs = Date.parse(raw.lineage.objective_started_at_utc);
   if (Number.isFinite(startMs) && startMs <= nowMs) objCandidates.push(startMs);
   const residualWall = objCandidates.length > 0 ? Math.max(0, Math.round((nowMs - Math.min(...objCandidates, nowMs)) / 1000) - predWall) : 0;
@@ -518,20 +519,22 @@ export function computeObjectiveTiming(
   priorShadow: ShadowClockSummary,
   reviewLogEarliestMs: number | null,
   nowMs: number,
+  env?: Env,
 ): ShadowTimingTelemetry {
   const candidates: number[] = [];
   if (priorShadow.earliestStartMs !== null) candidates.push(priorShadow.earliestStartMs);
   if (reviewLogEarliestMs !== null) candidates.push(reviewLogEarliestMs);
-  for (const r of [...summary.records, ...ledger.rounds]) { const ms = Date.parse(r.started_at); if (Number.isFinite(ms)) candidates.push(ms); }
-  for (const s of [...summary.stops, ...ledger.stops]) { const ms = Date.parse(s.at); if (Number.isFinite(ms)) candidates.push(ms); }
+  for (const r of [...summary.records, ...ledger.rounds]) { if (!isAuthoritativeForChannel(r, env)) continue; const ms = Date.parse(r.started_at); if (Number.isFinite(ms)) candidates.push(ms); }
+  for (const s of [...summary.stops, ...ledger.stops]) { if (!isAuthoritativeForChannel(s, env)) continue; const ms = Date.parse(s.at); if (Number.isFinite(ms)) candidates.push(ms); }
   if (state?.lineage?.objective_started_at_utc) { const ms = Date.parse(state.lineage.objective_started_at_utc); if (Number.isFinite(ms)) candidates.push(ms); }
 
+  const authRecs = summary.records.filter((r) => isAuthoritativeForChannel(r, env));
   const intervals: Array<[number, number]> = [];
-  for (let i = 0; i < summary.records.length; i += 1) {
-    const r = summary.records[i]!;
+  for (let i = 0; i < authRecs.length; i += 1) {
+    const r = authRecs[i]!;
     const sMs = Date.parse(r.started_at);
     if (!Number.isFinite(sMs)) continue;
-    const eMs = r.completed_at ? Date.parse(r.completed_at) : (r.status === "in_progress" && i === summary.records.length - 1 ? nowMs : NaN);
+    const eMs = r.completed_at ? Date.parse(r.completed_at) : (r.status === "in_progress" && i === authRecs.length - 1 ? nowMs : NaN);
     if (Number.isFinite(eMs)) intervals.push([sMs, Math.max(sMs, eMs)]);
   }
   const activeCandidates = [intervals.length > 0 ? mergeActiveIntervalsMs(intervals) : null, priorShadow.maxActiveMs].filter(isFiniteNonNegative);
@@ -582,7 +585,7 @@ function evaluateShadowOnly(
     }
     const bound = bindShadowDecisionInput(cwd, raw, env, summary, ledger, {
       prBody: opts.prBody, nowMs: opts.nowMs,
-      liveWallSeconds: estimateCurrentPrWallSeconds(summary, ledger, raw, opts.priorShadow, opts.reviewLogEarliestMs, opts.nowMs),
+      liveWallSeconds: estimateCurrentPrWallSeconds(summary, ledger, raw, opts.priorShadow, opts.reviewLogEarliestMs, opts.nowMs, env),
       boundHeadSha: alignment.boundHead, boundTreeSha: alignment.boundTree,
       isSupersededStop: opts.isSupersededStop,
     });
@@ -717,7 +720,7 @@ export function recordShadowConvergenceTelemetry(
     const validatedState = raw && shadowEval.decision && !REJECTED_STATE_DECISIONS.has(shadowEval.decision.decision) ? raw : null;
     const priorLocked = authoritativePriorLocked || shadowEval.decision?.decision === "stop_retroactive_unlock_forbidden";
 
-    const timing = computeObjectiveTiming(summary, ledger, validatedState, priorShadow, logMeta.earliestTsMs, nowMs);
+    const timing = computeObjectiveTiming(summary, ledger, validatedState, priorShadow, logMeta.earliestTsMs, nowMs, env);
     const cost = computeShadowCost(env, validatedState);
     const predCount = validatedState?.lineage?.predecessor_attempts?.length ?? 0;
     const predRounds = (validatedState?.lineage?.predecessor_attempts ?? []).reduce((acc, p) => acc + p.rounds_used, 0);
@@ -776,6 +779,7 @@ export function recordShadowConvergenceTelemetry(
       shadow_evaluation: shadowEval.summary,
     };
 
+    if (isLabSession(env)) return entry;
     const finalKey = shadowLineageKey(lineage.objective_id, lineage.pr_number);
     if (!persistShadowLocked(shadowFile, stateRoot, entry, nowMs, finalKey)) return null;
     return entry;

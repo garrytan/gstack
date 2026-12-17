@@ -8,7 +8,6 @@
  * into shared $HOME/.gstack ledgers.
  */
 import * as fs from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
 
 export const LAB_ACTIVE_ENV = 'GSTACK_LAB_ACTIVE';
 export const LAB_HEAD_ENV = 'GSTACK_LAB_HEAD';
@@ -205,10 +204,6 @@ function stripAndStamp(target: Record<string, unknown>, prov: StampedProvenanceF
   Object.assign(target, prov);
 }
 
-function sameRetryIdentity(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  return a.out === b.out && a.pass_id === b.pass_id && a.started_at === b.started_at;
-}
-
 /**
  * Enforce two-way ledger safety before persisting a shared branch round ledger:
  *  1. Reject unsupported ledger schema versions (v !== 1) fail-closed.
@@ -253,20 +248,13 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
     }
   }
 
-  if (existing) {
-    if (existing.external_prior_stop_locked === true) {
-      nextLedger.external_prior_stop_locked = true;
-    }
-    if (existing.external_prior_hard_stop_locked === true) {
-      nextLedger.external_prior_hard_stop_locked = true;
-    }
-    if (typeof existing.external_prior_rounds === 'number' && existing.external_prior_rounds > 0) {
-      const nextR = typeof nextLedger.external_prior_rounds === 'number' ? nextLedger.external_prior_rounds : 0;
-      nextLedger.external_prior_rounds = Math.max(nextR, existing.external_prior_rounds);
-    }
-    if (typeof existing.external_prior_full === 'number' && existing.external_prior_full > 0) {
-      const nextF = typeof nextLedger.external_prior_full === 'number' ? nextLedger.external_prior_full : 0;
-      nextLedger.external_prior_full = Math.max(nextF, existing.external_prior_full);
+  // Keep shared external_prior_* fields strictly immutable from lab writes so lab runs
+  // can neither clear existing stable PR priors/locks nor poison stable with lab PR priors/locks.
+  for (const k of ['external_prior_stop_locked', 'external_prior_hard_stop_locked', 'external_prior_rounds', 'external_prior_full'] as const) {
+    if (existing && existing[k] !== undefined) {
+      (nextLedger as Record<string, unknown>)[k] = structuredClone(existing[k]);
+    } else {
+      delete (nextLedger as Record<string, unknown>)[k];
     }
   }
 
@@ -275,6 +263,9 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
   }
   if (nextLedger.rounds !== undefined && !Array.isArray(nextLedger.rounds)) {
     throw new Error(`LAB_LEDGER_INVALID: refusing to write non-array rounds to ${file}`);
+  }
+  if (nextLedger.voice_slots !== undefined && !Array.isArray(nextLedger.voice_slots)) {
+    throw new Error(`LAB_LEDGER_INVALID: refusing to write non-array voice_slots to ${file}`);
   }
 
   const preservedStableStops: Array<{ key: string; entry: Record<string, unknown> }> = [];
@@ -349,26 +340,17 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
       const round = nextLedger.rounds[i];
       if (!round || typeof round !== 'object' || Array.isArray(round)) continue;
       const rec = round as Record<string, unknown>;
-      if (typeof rec.id !== 'string') continue;
-      nextRoundIds.add(rec.id);
-      const stableOriginal = stableRoundById.get(rec.id);
-      if (stableOriginal && stableOriginal.status !== 'in_progress') {
-        nextLedger.rounds[i] = structuredClone(stableOriginal);
-        continue;
+      if (typeof rec.id === 'string') {
+        nextRoundIds.add(rec.id);
+        const stableOriginal = stableRoundById.get(rec.id);
+        if (stableOriginal) {
+          // Dispatched stable rounds stay status='in_progress' on disk, so restore EVERY
+          // existing stable round verbatim regardless of status.
+          nextLedger.rounds[i] = structuredClone(stableOriginal);
+          continue;
+        }
       }
-      const prev = existingRoundsById.get(rec.id);
-      if (
-        prev &&
-        !isLabOriginatedRecord(prev) &&
-        prev.status === 'in_progress' &&
-        rec.status === 'in_progress' &&
-        sameRetryIdentity(prev, rec) &&
-        isDeepStrictEqual(prev, rec)
-      ) {
-        nextLedger.rounds[i] = structuredClone(prev);
-        continue;
-      }
-      // Every new, updated, mutated-in-progress, or existing lab round is unconditionally stamped lab.
+      // Every non-stable round (new, updated, or malformed-id) is unconditionally stamped lab.
       stripAndStamp(rec, prov);
     }
     const missingRounds: Array<Record<string, unknown>> = [];
@@ -398,6 +380,9 @@ export function guardBranchLedgerWrite<T extends GuardedLedgerShape>(
       const rec = v as Record<string, unknown>;
       if (!isLabOriginatedRecord(rec)) preservedStableVoices.push({ key: voiceSlotKey(rec), entry: structuredClone(rec) });
     }
+  }
+  if (nextLedger.voice_slots === undefined && preservedStableVoices.length > 0) {
+    nextLedger.voice_slots = [];
   }
   if (Array.isArray(nextLedger.voice_slots)) {
     const stableVoiceByKey = new Map(preservedStableVoices.map(x => [x.key, x.entry]));

@@ -701,7 +701,9 @@ export function readBranchRoundSummary(
   const runIds = new Set(records.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
 
   const bodyRuns = opts.prBody ? receiptRuns(opts.prBody) : [];
-  const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, ledger.stops, records));
+  const authLedgerStops = ledger.stops.filter(s => isAuthoritativeForChannel(s, env));
+  const authRecords = records.filter(r => isAuthoritativeForChannel(r, env));
+  const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
@@ -1074,8 +1076,9 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     ? meta.ledger
     : path.join(mfDir, 'review-ledger.jsonl');
   const isRetiredZero = !meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta));
-  const matched = ledger.rounds.find(r => r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
-  const matchedRecord = matched ? summary.records.find(r => r.id === matched.id) : undefined;
+  const inLab = isLabSession(env);
+  const matched = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLab && r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
+  const matchedRecord = matched ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && r.id === matched.id) : undefined;
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at), env);
   const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
   const matchedFinalized = !!matched && ((!!matchedRecord && !!matchedRecord.completed_at && (!Number.isFinite(matchedStartMs) || Date.parse(matchedRecord.completed_at) >= matchedStartMs) && (matchedRecord.status === 'clean' || matchedRecord.status === 'issues_found' || matchedRecord.status === 'stopped')) || matchedVoiceLogged);
@@ -1351,7 +1354,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
           summary, ledger, prBody: effPrBody,
           isSupersededStop: s => isSupForActive(s as BranchRoundStop),
           effectiveRound: Math.max(summary.rounds, activeRenderRound.convergence_round ?? summary.rounds),
-          cleanUnchangedTree: cleanTree, externalStopLocked: isExternalStopLocked(summary, ledger, opts), hostedError: opts.hosted?.hostedError,
+          cleanUnchangedTree: cleanTree, externalStopLocked: isExternalStopLocked(summary, ledger, opts, false, env), hostedError: opts.hosted?.hostedError,
         });
         const renderCapBlocked = ledger.stops.some(s => isAuthoritativeForChannel(s, env) && s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && !isSupForActive(s));
         if (rGuard.allowed && !renderCapBlocked) return { allowed: true, mode: 'resume', summary, lines: [] };
@@ -1377,7 +1380,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const esc = formatCapEscalation(summary, why);
     return { allowed: false, mode: 'blocked', summary, reason: summary.rounds >= summary.cap ? esc[0]! : why, lines: summary.rounds >= summary.cap ? esc : [why, ...esc] };
   }
-  const failedSameRev = retryable.findLast(r => r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree));
+  const inLab = isLabSession(env);
+  const failedSameRev = retryable.findLast(r => isLabOriginatedRecord(r) === inLab && r.head === rev.head && r.tree === rev.tree && (!r.wtree || r.wtree === rev.wtree));
   const retryIsConv = Boolean(failedSameRev && isActiveConvergenceRoundRecord(failedSameRev));
   const isSupForRetry = (s: BranchRoundStop) => isSupersededCapRefusal(s, rev, summary, env) || (retryIsConv && isActiveConvergenceSupersedingStop(s, rev, summary, retryable, env));
   const finalizedHere = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !!r.completed_at)
@@ -1418,15 +1422,15 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const readOnlyAlreadyUsedHere = ledger.rounds.some(
     r => isAuthoritativeForChannel(r, env) && r.read_only === true && r.head === rev.head && r.tree === rev.tree && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
   );
-  const latestSubForReadOnly = summary.records.filter(r => r.status === 'clean' || r.status === 'issues_found').at(-1);
-  const priorBlockerRecs = summary.records.filter(r => r.blocking_open.some(b => b && b !== '?::'));
+  const latestSubForReadOnly = authHeadRecs.filter(r => r.status === 'clean' || r.status === 'issues_found').at(-1);
+  const priorBlockerRecs = authHeadRecs.filter(r => r.blocking_open.some(b => b && b !== '?::'));
   const priorRecordBlockers = new Set(
     priorBlockerRecs
       .filter(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
       .flatMap(r => r.blocking_open)
       .filter(b => b && b !== '?::'),
   );
-  const hasSameHeadStopBlocker = ledger.stops.some(s => {
+  const hasSameHeadStopBlocker = authHeadStops.some(s => {
     if (s.head !== rev.head && s.tree !== rev.tree) return false;
     const real = s.unresolved_blockers.filter(b => b && b !== '?::');
     if (real.length === 0) return false;
@@ -1439,7 +1443,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && latestSubForReadOnly.tree !== rev.tree
     && isAncestor(cwd, latestSubForReadOnly.head, rev.head)
     && priorBlockerRecs.every(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
-    && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx).length === 0
+    && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx, env).length === 0
     && !hasSameHeadStopBlocker,
   );
   if (
@@ -1774,7 +1778,8 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
     : 0;
   const passedInRun = openRun ? Math.min(rawPassed, localFullForOpenRun) : 0;
   // Single pass-scoped hosted PR sweep (--state all), ALWAYS outside withGateLock
-  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: fixRecords, localStops: ledger.stops });
+  const authStops = ledger.stops.filter(st => isAuthoritativeForChannel(st, env));
+  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: fixRecords, localStops: authStops });
   if (!found) return { summary: s, priorRounds: prR, priorFull: prF };
   if (found.hostedError) {
     return {
@@ -1808,7 +1813,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const effPriorF = Math.max(prF, found.unmatchedFull);
   const clearLegacyStopLock = Boolean(
     found.authoritative && !found.hasStopLock && !found.hasHardStopLock && ledger.external_prior_stop_locked === true && ledger.external_prior_hard_stop_locked !== true
-    && found.prBody && receiptRuns(found.prBody).some(r => r.mark === 'stop' && (isLegacyReasonlessCapStopReconciled(r, ledger.stops, fixRecords) || isTransientOrReversibleStop(r) || isAttemptScopedStopReason(r.reason))),
+    && found.prBody && receiptRuns(found.prBody).some(r => r.mark === 'stop' && (isLegacyReasonlessCapStopReconciled(r, authStops, fixRecords) || isTransientOrReversibleStop(r) || isAttemptScopedStopReason(r.reason))),
   );
   const persisted = (canAuthoritativelyReconcile || clearLegacyStopLock)
     ? setReconciledExternalPrior(cwd, env, { unmatchedRounds: canAuthoritativelyReconcile ? reconciledR : Math.max(prevExtR, found.unmatchedRounds), unmatchedFull: canAuthoritativelyReconcile ? reconciledF : Math.max(prevExtF, found.unmatchedFull), hasStopLock: found.hasStopLock, hasHardStopLock: found.hasHardStopLock, authoritativeHardStopCheck: found.authoritative, clearLegacyStopLock, branch: opts.branch })
@@ -1880,7 +1885,8 @@ export function recordDispatchedRound(
       if (opts.voicesOnly) {
         ledger.voice_slots ??= [];
         const outCanon = canonicalPath(opts.out);
-        const existingSlot = ledger.voice_slots.find(v => isAuthoritativeForChannel(v, env) && v.head === rev.head && v.tree === rev.tree);
+        const inLabSlot = isLabSession(env);
+        const existingSlot = ledger.voice_slots.find(v => isLabOriginatedRecord(v) === inLabSlot && v.head === rev.head && v.tree === rev.tree);
         if (!existingSlot) {
           ledger.voice_slots.push({ head: rev.head, tree: rev.tree, out: outCanon, pass_id: opts.passId, started_at: new Date().toISOString(), ...stampToolProvenance(env) });
           writeBranchRoundLedger(summary.file, ledger, env);
@@ -1902,7 +1908,8 @@ export function recordDispatchedRound(
     const evidence = [path.join(outCanon, 'pass-manifest.json'), ledgerCanon, mergedCanon];
 
     if (gate.mode === 'retry-incomplete' && gate.supersedes) {
-      const existing = ledger.rounds.find(r => r.id === gate.supersedes);
+      const inLabRetry = isLabSession(env);
+      const existing = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLabRetry && r.id === gate.supersedes);
       if (existing) {
         existing.superseded_attempts ??= [];
         existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, at: now, reason: 'incomplete_retry' });

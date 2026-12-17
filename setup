@@ -1049,19 +1049,33 @@ _gstack_canon_path() {
     esac
   done
   cur="$p"
-  while [ -n "$cur" ] && [ ! -e "$cur" ]; do
-    base="${cur##*/}"
-    parent="${cur%/*}"
-    [ "$parent" = "$cur" ] && break
-    [ -n "$parent" ] || parent="/"
-    if [ "$base" != "." ] && [ -n "$base" ]; then
-      tail="/$base$tail"
+  local _hops=0 _link=""
+  while :; do
+    while [ -n "$cur" ] && [ ! -e "$cur" ] && [ ! -L "$cur" ]; do
+      base="${cur##*/}"
+      parent="${cur%/*}"
+      [ "$parent" = "$cur" ] && break
+      [ -n "$parent" ] || parent="/"
+      if [ "$base" != "." ] && [ -n "$base" ]; then
+        tail="/$base$tail"
+      fi
+      cur="$parent"
+    done
+    if [ -L "$cur" ] && [ "$_hops" -lt 40 ]; then
+      _link="$(readlink "$cur" 2>/dev/null || true)"
+      [ -n "$_link" ] || break
+      case "$_link" in
+        /*) cur="$_link" ;;
+        *)  cur="$(dirname "$cur")/$_link" ;;
+      esac
+      _hops=$((_hops + 1))
+      continue
     fi
-    cur="$parent"
+    break
   done
   if [ -d "$cur" ]; then
     cur="$(cd "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
-  elif [ -e "$cur" ]; then
+  elif [ -e "$cur" ] || [ -L "$cur" ]; then
     parent="$(cd "$(dirname "$cur")" 2>/dev/null && pwd -P || dirname "$cur")"
     cur="${parent%/}/${cur##*/}"
   fi
@@ -1181,7 +1195,7 @@ if [ -f "$SOURCE_GSTACK_DIR/bin/gstack-skill-packs.sh" ] && [ -f "$_SKILL_PACKS_
 fi
 # _persist_skill_packs — save explicit --pack / --include / --add-include choices to gstack-config.
 _persist_skill_packs() {
-  if [ "$PACK_SET" -eq 1 ]; then
+  if [ "$PACK_SET" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
     if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_packs "$PACK_ARG" >/dev/null; then
       echo "Error: could not save skill_packs. Nothing was installed or changed." >&2
       exit 1
@@ -1200,7 +1214,7 @@ _persist_skill_packs() {
     fi
     INCLUDE_SET=1
   fi
-  if [ "$INCLUDE_SET" -eq 1 ]; then
+  if [ "$INCLUDE_SET" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
     if ! GSTACK_SETUP_RUNNING=1 "$SOURCE_GSTACK_DIR/bin/gstack-config" set skill_includes "$INCLUDE_ARG" >/dev/null; then
       echo "Error: could not save skill_includes. Nothing was installed or changed." >&2
       exit 1
@@ -1241,7 +1255,7 @@ _resolve_active_skill_packs() {
 }
 # _persist_claude_loadout — save the validated --loadout (lean clears it, as default).
 _persist_claude_loadout() {
-  [ "$LOADOUT_SET" -eq 1 ] || return 0
+  [ "$LOADOUT_SET" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ] || return 0
   if [ "$LOADOUT_ARG" = lean ]; then
     "$SOURCE_GSTACK_DIR/bin/gstack-config" unset claude_loadout >/dev/null 2>&1 || true
     log "Claude loadout: lean (claude_loadout cleared; default lean hot-path preamble)."
@@ -1256,7 +1270,7 @@ _persist_claude_loadout() {
 # _persist_claude_model — save the validated --claude-model value as given.
 _persist_claude_model() {
   local overlay generic
-  [ "$CLAUDE_MODEL_SET" -eq 1 ] || return 0
+  [ "$CLAUDE_MODEL_SET" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ] || return 0
   if ! "$SOURCE_GSTACK_DIR/bin/gstack-config" set claude_overlay_model "$CLAUDE_MODEL_ARG" >/dev/null; then
     echo "Error: could not save claude_overlay_model. Nothing was installed or changed." >&2
     exit 1
@@ -2285,10 +2299,17 @@ if [ "$LOCAL_INSTALL" -eq 0 ]; then
     _CODEX_PREFLIGHT_SELECTED=1
   fi
 fi
-bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/scripts/preflight-codex-overlap.ts")" \
-  --source "$(_bun_path "$SOURCE_GSTACK_DIR")" --namespace "$(_bun_path "$CODEX_SKILLS")" \
-  --selected "$_CODEX_PREFLIGHT_SELECTED" --local "$CODEX_REPO_LOCAL" \
-  --windows "$IS_WINDOWS" --relocation "$(_bun_path "$( [ "${LAB_MODE:-0}" -eq 1 ] && printf '%s' "$GSTACK_STATE_ROOT/repos/gstack" || printf '%s' "$HOME/.gstack/repos/gstack" )")" || exit 1
+if [ "${LAB_MODE:-0}" -eq 0 ]; then
+  bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/scripts/preflight-codex-overlap.ts")" \
+    --source "$(_bun_path "$SOURCE_GSTACK_DIR")" --namespace "$(_bun_path "$CODEX_SKILLS")" \
+    --selected "$_CODEX_PREFLIGHT_SELECTED" --local "$CODEX_REPO_LOCAL" \
+    --windows "$IS_WINDOWS" --relocation "$(_bun_path "$HOME/.gstack/repos/gstack")" || exit 1
+elif [ "$_CODEX_PREFLIGHT_SELECTED" -eq 1 ] && [ -n "${CODEX_HOME:-}" ] && ! _gstack_same_path "$CODEX_HOME" "$HOME/.codex"; then
+  bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$(_bun_path "$SOURCE_GSTACK_DIR/scripts/preflight-codex-overlap.ts")" \
+    --source "$(_bun_path "$SOURCE_GSTACK_DIR")" --namespace "$(_bun_path "$CODEX_SKILLS")" \
+    --selected "$_CODEX_PREFLIGHT_SELECTED" --local "$CODEX_REPO_LOCAL" \
+    --windows "$IS_WINDOWS" --relocation "$(_bun_path "$GSTACK_STATE_ROOT/repos/gstack")" || exit 1
+fi
 
 # ─── Resolve skill prefix preference ─────────────────────────
 # Priority: CLI flag > saved config > interactive prompt (or flat default for non-TTY)
@@ -2348,8 +2369,10 @@ elif [ "$SKILL_PREFIX_FLAG" -eq 0 ]; then
     "$GSTACK_CONFIG" set skill_prefix "$([ "$SKILL_PREFIX" -eq 1 ] && echo true || echo false)" 2>/dev/null || true
   fi
 else
-  # Flag was passed explicitly — persist the choice
-  "$GSTACK_CONFIG" set skill_prefix "$([ "$SKILL_PREFIX" -eq 1 ] && echo true || echo false)" 2>/dev/null || true
+  # Flag was passed explicitly — persist the choice (skip in --lab-mode to leave global config untouched)
+  if [ "${LAB_MODE:-0}" -eq 0 ]; then
+    "$GSTACK_CONFIG" set skill_prefix "$([ "$SKILL_PREFIX" -eq 1 ] && echo true || echo false)" 2>/dev/null || true
+  fi
 fi
 
 # ─── disabled_skills (gstack-config set disabled_skills a,b) ─────────────────
@@ -2974,20 +2997,22 @@ gstack_claude_overlay "$SOURCE_GSTACK_DIR" "$SOURCE_GSTACK_DIR/bin/gstack-config
 # Installed-hosts record (#1694): the build renders skills only for these
 # hosts, and step 7b prunes every other host's render from this checkout. The
 # record only grows; installs made before it existed are discovered first.
-gstack_render_hosts_seed "$SOURCE_GSTACK_DIR"
-_RENDER_HOSTS_SELECTED=""
-[ "$INSTALL_CLAUDE" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED claude"
-[ "$INSTALL_CODEX" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED codex"
-[ "$INSTALL_KIRO" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED kiro"
-[ "$INSTALL_FACTORY" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED factory"
-[ "$INSTALL_OPENCODE" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED opencode"
-[ "$INSTALL_CURSOR" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED cursor"
-[ "$INSTALL_COPILOT" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED copilot"
-[ "$INSTALL_AGY" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED agy"
-[ "$INSTALL_GEMINI" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED gemini"
-# shellcheck disable=SC2086 # the host list splits on purpose
-if ! gstack_render_hosts_add "$SOURCE_GSTACK_DIR" $_RENDER_HOSTS_SELECTED; then
-  echo "  warning: could not write $(gstack_render_hosts_file "$SOURCE_GSTACK_DIR"); this build renders every host and nothing is pruned" >&2
+if [ "$LAB_MODE" -eq 0 ]; then
+  gstack_render_hosts_seed "$SOURCE_GSTACK_DIR"
+  _RENDER_HOSTS_SELECTED=""
+  [ "$INSTALL_CLAUDE" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED claude"
+  [ "$INSTALL_CODEX" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED codex"
+  [ "$INSTALL_KIRO" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED kiro"
+  [ "$INSTALL_FACTORY" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED factory"
+  [ "$INSTALL_OPENCODE" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED opencode"
+  [ "$INSTALL_CURSOR" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED cursor"
+  [ "$INSTALL_COPILOT" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED copilot"
+  [ "$INSTALL_AGY" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED agy"
+  [ "$INSTALL_GEMINI" -eq 1 ] && _RENDER_HOSTS_SELECTED="$_RENDER_HOSTS_SELECTED gemini"
+  # shellcheck disable=SC2086 # the host list splits on purpose
+  if ! gstack_render_hosts_add "$SOURCE_GSTACK_DIR" $_RENDER_HOSTS_SELECTED; then
+    echo "  warning: could not write $(gstack_render_hosts_file "$SOURCE_GSTACK_DIR"); this build renders every host and nothing is pruned" >&2
+  fi
 fi
 
 # Migrate existing wrappers BEFORE build can regenerate/prune shared host trees.
@@ -3154,7 +3179,7 @@ _is_default_codex_root() {
 }
 AGENTS_DIR="$SOURCE_GSTACK_DIR/.agents/skills"
 NEEDS_AGENTS_GEN=0
-if [ "$INSTALL_CODEX" -eq 1 ] || gstack_render_hosts_has "$SOURCE_GSTACK_DIR" codex; then NEEDS_AGENTS_GEN=1; fi
+if [ "$LAB_MODE" -eq 0 ] && { [ "$INSTALL_CODEX" -eq 1 ] || gstack_render_hosts_has "$SOURCE_GSTACK_DIR" codex; }; then NEEDS_AGENTS_GEN=1; fi
 
 if [ "$NEEDS_AGENTS_GEN" -eq 1 ]; then
   _SHARED_AGENTS_MODEL="$CODEX_GENERATION_MODEL"
@@ -3623,8 +3648,12 @@ link_claude_skill_dirs() {
       dir_name=${skill_dir%/}; dir_name=${dir_name##*/}
       # Skip node_modules
       [ "$dir_name" = "node_modules" ] && continue
-      # Use frontmatter name: if present (e.g., run-tests/ with name: test → symlink as "test")
-      gstack_skill_md_name "$skill_dir/SKILL.md"; skill_name=$GSTACK_SKILL_NAME
+      # Use frontmatter name: if present (preferring the out-of-tree render when active)
+      local _name_src="$skill_dir/SKILL.md"
+      if [ -n "${_CLAUDE_INSTALL_RENDER:-}" ] && [ -f "$_CLAUDE_INSTALL_RENDER/$dir_name/SKILL.md" ]; then
+        _name_src="$_CLAUDE_INSTALL_RENDER/$dir_name/SKILL.md"
+      fi
+      gstack_skill_md_name "$_name_src"; skill_name=$GSTACK_SKILL_NAME
       [ -z "$skill_name" ] && skill_name="$dir_name"
       case "${_DISABLED_SKILLS:- }" in *" $skill_name "*|*" $dir_name "*) continue ;; esac
       if [ -n "${GSTACK_ENABLED_SKILLS:-}" ] && ! gstack_skill_is_enabled "$dir_name"; then
@@ -3787,6 +3816,9 @@ link_claude_root_skill_alias() {
   local gstack_dir="$1"
   local skills_dir="$2"
   local target="$skills_dir/_gstack-command"
+  if [ -n "${_CLAUDE_INSTALL_RENDER:-}" ] && [ -f "$_CLAUDE_INSTALL_RENDER/SKILL.md" ]; then
+    gstack_dir="$_CLAUDE_INSTALL_RENDER"
+  fi
 
   [ -f "$gstack_dir/SKILL.md" ] || return 0
   _install_alias_skill_md "$gstack_dir/SKILL.md" "$target" "_gstack-command"
@@ -4794,7 +4826,7 @@ EOF
       _render_claude_install "$INSTALL_GSTACK_DIR" || true
     fi
     link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
-    link_claude_root_skill_alias "${_CLAUDE_INSTALL_RENDER:-$SOURCE_GSTACK_DIR}" "$INSTALL_SKILLS_DIR"
+    link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
     _CLAUDE_SKILLS_LINKED=1
     # Self-healing: re-run gstack-relink to ensure name: fields and directory
     # names are consistent with the config. This catches cases where an interrupted
@@ -4917,7 +4949,7 @@ EOF
         "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$SOURCE_GSTACK_DIR" "$SKILL_PREFIX"
       fi
       link_claude_skill_dirs "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
-      link_claude_root_skill_alias "${_CLAUDE_INSTALL_RENDER:-$SOURCE_GSTACK_DIR}" "$INSTALL_SKILLS_DIR"
+      link_claude_root_skill_alias "$SOURCE_GSTACK_DIR" "$INSTALL_SKILLS_DIR"
       _CLAUDE_SKILLS_LINKED=1
       GSTACK_RELINK="$SOURCE_GSTACK_DIR/bin/gstack-relink"
       if [ "$LAB_MODE" -eq 0 ] && [ -x "$GSTACK_RELINK" ]; then
@@ -5362,11 +5394,22 @@ SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 if [ "$INSTALL_CLAUDE" -ne 1 ]; then
   SETTINGS_HOOK=""
 elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
-  _lab_claude_cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  if _gstack_same_path "$_lab_claude_cfg" "$HOME/.claude" \
-     || _gstack_same_path "$_lab_claude_cfg/settings.json" "$HOME/.claude/settings.json"; then
-    SETTINGS_HOOK=""
+  _lab_claude_cfg="${CLAUDE_CONFIG_DIR:-}"
+  _lab_cfg_isolated=0
+  if [ -n "$_lab_claude_cfg" ] \
+     && ! _gstack_same_path "$_lab_claude_cfg" "$HOME/.claude" \
+     && ! _gstack_same_path "$_lab_claude_cfg/settings.json" "$HOME/.claude/settings.json"; then
+    _lab_cfg_canon="$(_gstack_canon_path "$_lab_claude_cfg")"
+    _lab_sr_canon="$(_gstack_canon_path "$GSTACK_STATE_ROOT")"
+    if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && _gstack_same_path "$_lab_claude_cfg" "$(dirname "$GSTACK_CLAUDE_INSTALL_ROOT")"; then
+      _lab_cfg_isolated=1
+    else
+      case "$_lab_cfg_canon" in
+        "$_lab_sr_canon"|"$_lab_sr_canon"/*) _lab_cfg_isolated=1 ;;
+      esac
+    fi
   fi
+  [ "$_lab_cfg_isolated" -eq 1 ] || SETTINGS_HOOK=""
 fi
 
 # ─── Canonical hook paths + self-heal (phantom-hooks fix) ─────────────────────
@@ -5489,8 +5532,10 @@ if [ -n "$SESSION_UPDATE_CMD" ]; then
 fi
 
 if [ "$TEAM_MODE" -eq 1 ]; then
-  "$GSTACK_CONFIG" set auto_upgrade true 2>/dev/null || true
-  "$GSTACK_CONFIG" set team_mode true 2>/dev/null || true
+  if [ "${LAB_MODE:-0}" -eq 0 ]; then
+    "$GSTACK_CONFIG" set auto_upgrade true 2>/dev/null || true
+    "$GSTACK_CONFIG" set team_mode true 2>/dev/null || true
+  fi
 
   # Register SessionStart hook in Claude Code settings (schema-aware: the
   # legacy `add` action's substring dedupe bypasses the KNOWN_HOOKS identity
@@ -5521,8 +5566,10 @@ if [ "$TEAM_MODE" -eq 1 ]; then
 fi
 
 if [ "$NO_TEAM_MODE" -eq 1 ]; then
-  "$GSTACK_CONFIG" set auto_upgrade false 2>/dev/null || true
-  "$GSTACK_CONFIG" set team_mode false 2>/dev/null || true
+  if [ "${LAB_MODE:-0}" -eq 0 ]; then
+    "$GSTACK_CONFIG" set auto_upgrade false 2>/dev/null || true
+    "$GSTACK_CONFIG" set team_mode false 2>/dev/null || true
+  fi
 
   # Remove SessionStart hook from Claude Code settings
   if [ -x "$SETTINGS_HOOK" ]; then
@@ -5975,7 +6022,7 @@ case "$TL_DECISION" in
     log "  WARNING: unrecognized timeline-stop-hook value '$TL_DECISION' (from $TL_SOURCE) — using default 'yes' for this run, not persisting"
     TL_DECISION="yes"; TL_UNRECOGNIZED=1 ;;
 esac
-if [ -n "$TIMELINE_STOP_HOOK_MODE" ] && [ "$TL_UNRECOGNIZED" -eq 0 ]; then
+if [ -n "$TIMELINE_STOP_HOOK_MODE" ] && [ "$TL_UNRECOGNIZED" -eq 0 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
   "$GSTACK_CONFIG" set timeline_stop_hook "$TL_DECISION" >/dev/null 2>&1 || true
 fi
 if [ "$TL_DECISION" = "no" ] && [ -x "$SETTINGS_HOOK" ]; then
@@ -6049,7 +6096,7 @@ _skill_hook_gate() {
       log "  WARNING: unrecognized $key value '$decision' (from $src) — using default '$def' for this run, not persisting"
       decision="$def"; unrecognized=1 ;;
   esac
-  if [ -n "$mode" ] && [ "$unrecognized" -eq 0 ]; then
+  if [ -n "$mode" ] && [ "$unrecognized" -eq 0 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
     "$GSTACK_CONFIG" set "$key" "$decision" >/dev/null 2>&1 || true
   fi
   if [ -n "${CODEX_HOOKS_FILE:-}" ]; then _codex_hook_gate "$key" "$decision" "$src"; fi
@@ -6103,7 +6150,7 @@ CODEX_SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 _CODEX_HOOKS_CHANGED=0
 if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_SETTINGS_HOOK" ]; then
   _lab_cx_dir="$(dirname "$CODEX_SKILLS")"
-  if [ "$LAB_MODE" -eq 1 ] && _gstack_same_path "$_lab_cx_dir" "$HOME/.codex"; then
+  if [ "$LAB_MODE" -eq 1 ] && { _gstack_same_path "$_lab_cx_dir" "$HOME/.codex" || _gstack_same_path "$_lab_cx_dir/hooks.json" "$HOME/.codex/hooks.json"; }; then
     CODEX_HOOKS_FILE=""
   else
     CODEX_HOOKS_FILE="${_lab_cx_dir%/}/hooks.json"

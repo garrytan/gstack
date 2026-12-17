@@ -41,9 +41,10 @@ import { bindReview, reviewFreshness } from '../lib/review-evidence';
 import { appendTelemetryRunManifest, buildTelemetryRunManifestRecord } from '../lib/run-manifest';
 import { appendRows, buildRow, locate, readRecord, syncRecord } from '../lib/approval-record';
 import { verifyR4ApprovalMirror } from '../lib/review-convergence-approvals';
-import { isSupersededCapRefusal, writeLedgerFileJson } from '../lib/branch-review-starts';
+import { isSupersededCapRefusal, readShipReviewRows, writeLedgerFileJson } from '../lib/branch-review-starts';
 import {
   branchRoundsPath,
+  evaluateDispatchGate,
   readAuthorizedReadOnlyReview,
   readBranchRoundSummary,
   recordBranchStop,
@@ -208,7 +209,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
     // Caller tries to spoof tool_channel='stable' during a lab session.
     fs.writeFileSync(
       path.join(startsDir, `${token}.json`),
-      JSON.stringify({ skill: 'review', repo: dir, branch: 'feat/x', wtree, started_at: '2026-12-16T00:00:00Z' }),
+      JSON.stringify({ skill: 'review', repo: dir, branch: 'feat/x', wtree, started_at: '2026-12-16T00:00:00Z', tool_channel: 'lab', lab_name: 'exp-review', tool_sha: LAB_SHA }),
       'utf8',
     );
     const labEnv = {
@@ -581,7 +582,9 @@ describe('runtime state two-way provenance & rollback safety', () => {
       labEnv,
     );
     const saved4 = JSON.parse(fs.readFileSync(file4, 'utf8'));
-    expect(saved4.rounds.find((r: any) => r.id === 'stable-inprog').tool_channel).toBe('lab');
+    const restoredInProg = saved4.rounds.find((r: any) => r.id === 'stable-inprog');
+    expect(restoredInProg.tool_channel).toBeUndefined();
+    expect(restoredInProg.status).toBe('in_progress');
     expect(saved4.rounds.find((r: any) => r.id === 'lab-existing').tool_channel).toBe('lab');
     expect(saved4.stops.find((s: any) => s.reason === 'LAB_STOP').tool_channel).toBe('lab');
     // Chronological order: ss1 (20:05) stays before LAB_STOP (21:25).
@@ -736,6 +739,7 @@ describe('runtime state two-way provenance & rollback safety', () => {
     const loc4 = branchRoundsPath(repo4, stableEnv4, branch4);
     fs.mkdirSync(path.dirname(loc4.reviewLog), { recursive: true });
     // Stable clean pass AFTER stop clears the stop; then 2 lab passes run later.
+    const tAfterStop = Date.now() + 60_000;
     const stableClearRow = {
       ...stableClean3,
       pass: 1,
@@ -743,8 +747,8 @@ describe('runtime state two-way provenance & rollback safety', () => {
       commit_full: head4,
       tree: tree4,
       wtree: tree4,
-      timestamp: '2026-12-17T01:00:00Z',
-      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: '2026-12-17T00:59:00Z' },
+      timestamp: new Date(tAfterStop + 60_000).toISOString(),
+      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: new Date(tAfterStop).toISOString() },
     };
     const labPassA = {
       ...labRow,
@@ -753,8 +757,8 @@ describe('runtime state two-way provenance & rollback safety', () => {
       commit_full: head4,
       tree: tree4,
       wtree: tree4,
-      timestamp: '2026-12-17T02:00:00Z',
-      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: '2026-12-17T01:59:00Z' },
+      timestamp: new Date(tAfterStop + 180_000).toISOString(),
+      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: new Date(tAfterStop + 120_000).toISOString() },
     };
     const labPassB = {
       ...labRow,
@@ -763,8 +767,8 @@ describe('runtime state two-way provenance & rollback safety', () => {
       commit_full: head4,
       tree: tree4,
       wtree: tree4,
-      timestamp: '2026-12-17T03:00:00Z',
-      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: '2026-12-17T02:59:00Z' },
+      timestamp: new Date(tAfterStop + 300_000).toISOString(),
+      review_binding: { state: 'verified', start_wtree: tree4, end_wtree: tree4, started_at: new Date(tAfterStop + 240_000).toISOString() },
     };
     fs.writeFileSync(
       loc4.reviewLog,
@@ -1215,5 +1219,304 @@ describe.skipIf(process.platform === 'win32')('setup --lab-mode & --claude-insta
     );
     expect(resNoLab.status, resNoLab.stdout + '\n' + resNoLab.stderr).toBe(0);
     expect(tree(path.join(f.home, '.claude'))).toEqual(homeClaudeBefore);
+
+    // 8. --lab-mode with explicit --prefix / --no-team, non-default CLAUDE_CONFIG_DIR (~/.claude-work),
+    // symlinked settings.json -> $HOME/.claude/settings.json leaves $HOME/.claude, ~/.claude-work,
+    // $HOME/.codex, and $HOME/.gstack/config.yaml untouched.
+    const homeGstackBefore8 = tree(path.join(f.home, '.gstack'));
+    const workClaude = path.join(f.home, '.claude-work');
+    put(path.join(workClaude, 'settings.json'), '{"work":true}\n');
+    const workClaudeBefore = tree(workClaude);
+    const labHookTarget = path.join(f.dir, 'lab-hook-root', 'skills');
+    const labHookCfg = path.dirname(labHookTarget);
+    fs.mkdirSync(labHookCfg, { recursive: true });
+    fs.symlinkSync(path.join(f.home, '.claude', 'settings.json'), path.join(labHookCfg, 'settings.json'));
+    const labFlagsState = path.join(f.dir, 'lab-flags-state');
+    const resWorkCfg = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--claude-install-root', labHookTarget, '--host', 'claude', '--prefix', '--no-team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: labFlagsState, CLAUDE_CONFIG_DIR: workClaude }, encoding: 'utf8', timeout: 90_000, input: '' },
+    );
+    expect(resWorkCfg.status, resWorkCfg.stdout + '\n' + resWorkCfg.stderr).toBe(0);
+    expect(tree(workClaude)).toEqual(workClaudeBefore);
+    expect(tree(path.join(f.home, '.gstack'))).toEqual(homeGstackBefore8);
+    expect(tree(path.join(f.home, '.codex'))).toEqual(homeCodexBefore);
+    const resSymSettings = spawnSync(
+      'bash',
+      [path.join(source, 'setup'), '--lab-mode', '--claude-install-root', labHookTarget, '--host', 'claude', '--team', '--quiet'],
+      { cwd: f.home, env: { ...f.env, GSTACK_STATE_ROOT: labFlagsState, CLAUDE_CONFIG_DIR: labHookCfg }, encoding: 'utf8', timeout: 90_000, input: '' },
+    );
+    expect(resSymSettings.status, resSymSettings.stdout + '\n' + resSymSettings.stderr).toBe(0);
+    expect(tree(path.join(f.home, '.claude'))).toEqual(homeClaudeBefore);
+    expect(tree(path.join(f.home, '.gstack'))).toEqual(homeGstackBefore8);
   }, 240_000);
+});
+
+describe('Pass 3 cross-channel isolation regressions', () => {
+  test('readShipReviewRows keeps stable voice blockers out of lab rows and pairs lab voices cleanly', () => {
+    const dir = makeTmp('gstack-lab-voice-pair-');
+    const reviewLog = path.join(dir, 'reviews.jsonl');
+    const treeSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    fs.writeFileSync(
+      reviewLog,
+      [
+        JSON.stringify({
+          via: 'ship', skill: 'review', pass: 1, commit: HEAD_SHA.slice(0, 7), commit_full: HEAD_SHA,
+          tree: treeSha, wtree: treeSha, status: 'clean', completed: true, converged: true,
+          timestamp: '2026-12-17T01:00:00Z', findings: [],
+          tool_channel: 'lab', lab_name: 'exp-1',
+        }),
+        JSON.stringify({
+          via: 'ship', skill: 'codex-review', pass: 1, commit: HEAD_SHA.slice(0, 7), commit_full: HEAD_SHA,
+          tree: treeSha, wtree: treeSha, status: 'issues_found', completed: true, converged: false,
+          timestamp: '2026-12-17T01:01:00Z',
+          findings: [{ id: 'app.ts::stable-voice-blocker', severity: 'CRITICAL', blocking: true, action: 'open', path: 'app.ts' }],
+        }),
+        JSON.stringify({
+          via: 'ship', skill: 'codex-review', pass: 1, commit: HEAD_SHA.slice(0, 7), commit_full: HEAD_SHA,
+          tree: treeSha, wtree: treeSha, status: 'clean', completed: true, converged: true,
+          timestamp: '2026-12-17T01:02:00Z', findings: [],
+          tool_channel: 'lab', lab_name: 'exp-1',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const rows = readShipReviewRows(reviewLog);
+    const labRows = rows.filter(r => isLabOriginatedRecord(r));
+    const stableRows = rows.filter(r => !isLabOriginatedRecord(r));
+    expect(labRows.length).toBe(1);
+    expect(stableRows.length).toBe(1);
+    expect(stableRows[0]!.findings?.[0]?.id).toBe('app.ts::stable-voice-blocker');
+  });
+
+  test('guardBranchLedgerWrite preserves stable in_progress rounds, omitted voice_slots, and external_prior immutability', () => {
+    const dir = makeTmp('gstack-lab-guard-');
+    const file = path.join(dir, 'ledger.json');
+    const stableEnv = {};
+    const labEnv = { GSTACK_LAB_ACTIVE: 'exp-guard', GSTACK_LAB_HEAD: LAB_SHA };
+    writeLedgerFileJson(
+      file,
+      {
+        v: 1,
+        branch: 'feat/guard',
+        slug: 'example-repo',
+        updated_at: '2026-12-17T01:00:00Z',
+        external_prior_rounds: 1,
+        external_prior_full: 1,
+        external_prior_stop_locked: true,
+        external_prior_hard_stop_locked: true,
+        rounds: [{
+          id: 'dispatch:stable-in-progress',
+          round_kind: 'full',
+          source: 'dispatch',
+          head: HEAD_SHA,
+          tree: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          started_at: '2026-12-17T01:00:00Z',
+          status: 'in_progress',
+          blocking_open: [],
+          evidence_paths: [],
+        }],
+        stops: [],
+        voice_slots: [{
+          head: HEAD_SHA,
+          tree: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          out: '/tmp/stable-voices',
+          pass_id: 'p1',
+          started_at: '2026-12-17T01:00:00Z',
+        }],
+      },
+      stableEnv,
+    );
+    writeLedgerFileJson(
+      file,
+      {
+        v: 1,
+        branch: 'feat/guard',
+        slug: 'example-repo',
+        updated_at: '2026-12-17T01:05:00Z',
+        external_prior_rounds: 9,
+        external_prior_full: 9,
+        external_prior_stop_locked: false as unknown as true,
+        external_prior_hard_stop_locked: false,
+        rounds: [{
+          id: 'dispatch:stable-in-progress',
+          round_kind: 'full',
+          source: 'dispatch',
+          head: HEAD_SHA,
+          tree: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+          started_at: '2026-12-17T01:05:00Z',
+          status: 'in_progress',
+          blocking_open: [],
+          evidence_paths: ['/tmp/lab-hijack'],
+        }],
+        stops: [],
+      },
+      labEnv,
+    );
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(saved.external_prior_rounds).toBe(1);
+    expect(saved.external_prior_full).toBe(1);
+    expect(saved.external_prior_stop_locked).toBe(true);
+    expect(saved.external_prior_hard_stop_locked).toBe(true);
+    expect(saved.rounds.length).toBe(1);
+    expect(saved.rounds[0].tool_channel).toBeUndefined();
+    expect(saved.rounds[0].evidence_paths).toEqual([]);
+    expect(saved.voice_slots.length).toBe(1);
+    expect(saved.voice_slots[0].out).toBe('/tmp/stable-voices');
+    expect(saved.voice_slots[0].tool_channel).toBeUndefined();
+  });
+
+  test('bindReview refuses cross-channel .review-starts tokens and never unlinks stable starts in lab mode', () => {
+    const dir = makeTmp('gstack-lab-bind-');
+    const startsDir = path.join(dir, '.review-starts');
+    fs.mkdirSync(startsDir, { recursive: true });
+    const token = '11111111-2222-3333-4444-555555555555';
+    const tokenFile = path.join(startsDir, token + '.json');
+    const baseEnv = {
+      GSTACK_REVIEW_DIR: dir,
+      GSTACK_REVIEW_REPO: '/tmp/repo',
+      GSTACK_REVIEW_BRANCH: 'feat/test',
+      GSTACK_STAMP_WTREE: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      GSTACK_STAMP_COMMIT_FULL: HEAD_SHA,
+    };
+    fs.writeFileSync(
+      tokenFile,
+      JSON.stringify({ skill: 'review', repo: '/tmp/repo', branch: 'feat/test', wtree: baseEnv.GSTACK_STAMP_WTREE, started_at: '2026-12-17T01:00:00Z' }),
+      'utf8',
+    );
+    const labRec = bindReview(
+      { skill: 'review', via: 'ship', pass: 1, review_scope: 'all', status: 'clean', completed: true, converged: true, findings: [] },
+      token,
+      { ...baseEnv, GSTACK_LAB_ACTIVE: 'exp-1' },
+    );
+    expect(labRec.review_binding.state).toBe('uncaptured');
+    expect(fs.existsSync(tokenFile)).toBe(true);
+
+    const labToken = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const labTokenFile = path.join(startsDir, labToken + '.json');
+    fs.writeFileSync(
+      labTokenFile,
+      JSON.stringify({ skill: 'review', repo: '/tmp/repo', branch: 'feat/test', wtree: baseEnv.GSTACK_STAMP_WTREE, started_at: '2026-12-17T01:00:00Z', tool_channel: 'lab', lab_name: 'exp-1' }),
+      'utf8',
+    );
+    const stableRec = bindReview(
+      { skill: 'review', via: 'ship', pass: 1, review_scope: 'all', status: 'clean', completed: true, converged: true, findings: [] },
+      labToken,
+      baseEnv,
+    );
+    expect(stableRec.review_binding.state).toBe('uncaptured');
+    expect(fs.existsSync(labTokenFile)).toBe(true);
+  });
+
+  test('checkManifestGate and failedSameRev reject cross-channel resume and retry-incomplete', () => {
+    const repo = makeTmp('gstack-lab-gate-');
+    const stateRoot = makeTmp('gstack-lab-gate-sr-');
+    const branch = 'feat/cross-chan-gate';
+    git(repo, ['init', '-b', branch]);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/lab-gate.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const treeSha = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+    const stableEnv = { GSTACK_STATE_ROOT: stateRoot, HOME: stateRoot };
+    const loc = branchRoundsPath(repo, stableEnv, branch);
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    const labOut = makeTmp('gstack-lab-mf-');
+    const labMf = path.join(labOut, 'pass-manifest.json');
+    fs.writeFileSync(
+      labMf,
+      JSON.stringify({ version: 1, pass: 'p3', out: labOut, bound_head: head, bound_tree: treeSha, round_id: 'dispatch:lab-r3', convergence_mode: true, convergence_round: 3, readers: [] }),
+      'utf8',
+    );
+    writeLedgerFileJson(
+      loc.file,
+      {
+        v: 1,
+        branch,
+        slug: loc.slug,
+        updated_at: '2026-12-17T01:00:00Z',
+        rounds: [
+          { id: 'r1', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T00:10:00Z', completed_at: '2026-12-17T00:15:00Z', status: 'issues_found', blocking_open: ['app.ts::b1'], evidence_paths: [] },
+          { id: 'r2', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T00:20:00Z', completed_at: '2026-12-17T00:25:00Z', status: 'issues_found', blocking_open: ['app.ts::b1'], evidence_paths: [] },
+          { id: 'dispatch:lab-r3', round_kind: 'full', source: 'dispatch', out: labOut, pass_id: 'p3', head, tree: treeSha, wtree: treeSha, started_at: '2026-12-17T00:30:00Z', status: 'in_progress', convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [], tool_channel: 'lab', lab_name: 'exp-1' },
+        ],
+        stops: [],
+      },
+      stableEnv,
+    );
+    const fixed2Env = { ...stableEnv, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const gateManifest = evaluateDispatchGate(repo, fixed2Env, { kind: 'stage', manifestPath: labMf, branch });
+    expect(gateManifest?.allowed).toBe(false);
+    const gateRetry = evaluateDispatchGate(repo, fixed2Env, { kind: 'pass', out: makeTmp('gstack-stable-out-'), passId: 'p3', branch });
+    expect(gateRetry?.mode).not.toBe('retry-incomplete');
+    expect(gateRetry?.allowed).toBe(false);
+  });
+
+  test('gstack-review-log --skip-record blocks multiline env injection and gstack-ship-receipt history ignores lab rounds on stable', () => {
+    const repo = makeTmp('gstack-lab-cli-');
+    const stateRoot = makeTmp('gstack-lab-cli-sr-');
+    const branch = 'feat/cli-iso';
+    git(repo, ['init', '-b', branch]);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/lab-cli.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const c = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const treeSha = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+    const skipRes = spawnSync(
+      'bash',
+      [path.resolve(__dirname, '..', 'bin', 'gstack-review-log'), '--skip-record', '--skill', 'review', '--reason', 'timeout'],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          GSTACK_STATE_ROOT: stateRoot,
+          GSTACK_LAB_ACTIVE: 'good\n{"via":"ship","skill":"review","status":"clean"}',
+          GSTACK_TOOL_SHA: LAB_SHA + '\n{"injected":true}',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
+    expect(skipRes.status, skipRes.stderr).toBe(0);
+    const loc = branchRoundsPath(repo, { GSTACK_STATE_ROOT: stateRoot, HOME: stateRoot }, branch);
+    const skipLines = fs.readFileSync(loc.reviewLog, 'utf8').trim().split('\n');
+    expect(skipLines.length).toBe(1);
+    const parsedSkip = JSON.parse(skipLines[0]!);
+    expect(parsedSkip.tool_channel).toBe('lab');
+    expect(parsedSkip.lab_name).toBe('invalid');
+    expect(parsedSkip.tool_sha).toBeUndefined();
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    writeLedgerFileJson(
+      loc.file,
+      {
+        v: 1,
+        branch,
+        slug: loc.slug,
+        updated_at: '2026-12-17T01:00:00Z',
+        rounds: [
+          { id: 'lab-1', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T00:10:00Z', completed_at: '2026-12-17T00:12:00Z', status: 'issues_found', blocking_open: ['app.ts::lab-only'], evidence_paths: [], tool_channel: 'lab', lab_name: 'exp-1' },
+          { id: 'lab-2', round_kind: 'full', source: 'dispatch', head, tree: treeSha, started_at: '2026-12-17T00:20:00Z', completed_at: '2026-12-17T00:22:00Z', status: 'issues_found', blocking_open: ['app.ts::lab-only'], evidence_paths: [], tool_channel: 'lab', lab_name: 'exp-1' },
+        ],
+        stops: [],
+      },
+      { GSTACK_STATE_ROOT: stateRoot, HOME: stateRoot },
+    );
+    const bodyFile = path.join(repo, '.pr-body.md');
+    fs.writeFileSync(bodyFile, 'Plain PR body\n', 'utf8');
+    const histRes = spawnSync(
+      'bun',
+      ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-receipt'), 'history', '--body', bodyFile, '--json'],
+      { cwd: repo, env: { ...process.env, GSTACK_STATE_ROOT: stateRoot, HOME: stateRoot, GSTACK_LAB_ACTIVE: '' }, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(histRes.status, histRes.stderr).toBe(0);
+    const histJson = JSON.parse(histRes.stdout);
+    expect(histJson.rounds).toBe(0);
+    expect(histJson.full).toBe(0);
+  });
 });
