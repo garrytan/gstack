@@ -28,7 +28,6 @@ const SESSION_KIND_INVENTORY: Record<string, string> = {
   'bin/gstack-ship-receipt': 'records the kind (:143, :322)',
   'lib/autoplan-run.ts': 'records the kind (:110)',
   'lib/ship-docs-result.ts': 'prompt text: bounded Step 14.5 verify-prompt tells the spawned child to prefix gstack-skill-start with spawned',
-  'lib/ship-early-draft.ts': 'early draft PR push stays off in unattended or spawned sessions (:68)',
   'lib/ship-release.ts': 'an unattended push defers the pre-push guard offer (:203)',
   'bin/gstack-brain-enqueue': 'an unattended session never spools for sync (:38)',
   'hosts/claude/hooks/destructive-guard-hook.ts': 'an Agent SDK host that sets interactive keeps the destructive-command ask (:44)',

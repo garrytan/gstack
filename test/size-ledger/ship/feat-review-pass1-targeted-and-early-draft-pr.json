@@ -1,4 +1,4 @@
 {
-  "bytes": 3544,
-  "why": "Add opt-in Phase-2 early draft PR push via gstack-early-draft-pr detect/consent (fail-closed public-repo consent, distinct EARLY_DRAFT_PR tracking, --base on early push) and interactive + driver Pass-1 targeted security ordering guidance including Step 9.4 --targeted-ran"
+  "bytes": 816,
+  "why": "Promote targeted security reader into Pass 1 specialists stage, forward Step 9.4 --targeted-ran, and preserve .gstack/tmp/targeted.json across Pass 2 skips"
 }
