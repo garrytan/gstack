@@ -62,7 +62,12 @@ function setupConvergingBranch(branch: string) {
   };
   delete env.GSTACK_CONVERGENCE_DISABLED;
   delete env.GSTACK_REVIEW_CAP_MODE;
-  delete env.GSTACK_CONVERGENCE_ROLLBACK;
+  delete env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK;
+  delete env.GSTACK_REVIEW_CONVERGENCE_PILOT;
+  delete env.GSTACK_LAB_ACTIVE;
+  delete env.GSTACK_LAB_NAME;
+  delete env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS;
+  delete env.GSTACK_OBJECTIVE_ENFORCE_WALL_CLOCK;
   delete env.GSTACK_OBJECTIVE_COST_USD;
   delete env.GSTACK_OBJECTIVE_LIST_COST_USD;
   delete env.GSTACK_OBJECTIVE_CHARGED_COST_USD;
@@ -318,13 +323,13 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBe(3.83);
   }, 180_000);
 
-  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses $150.00', async () => {
+  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses $150.00 even with cost.tokens absent', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-midpass-stage');
     const h = host(fx.repoDir, fx.env);
     let call = 0;
     h.tools.thread.get = async () => {
       call++;
-      return { cost: { tokens: 200_000 + call * 10_000, dollars: call === 1 ? '$145.00' : '$152.50', charged_dollars: '$4.10' } } as never;
+      return { cost: { dollars: call === 1 ? '$145.00' : '$152.50', charged_dollars: '$4.10' } } as never;
     };
 
     const out = path.join(fx.root, 'out-p3');
@@ -338,7 +343,63 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(res).toContain('STOP:');
     expect(res).toContain('PR_ROUND_CAP:');
     expect(res).toContain('$152.50');
+    expect(call).toBeGreaterThanOrEqual(2);
     expect(h.creates.some(c => c.title.includes('specialist-batched'))).toBe(true);
     expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
+  }, 180_000);
+
+  test('Caller override: explicit GSTACK_OBJECTIVE_LIST_COST_USD=25 is not defeated by live charged_dollars=$180.00', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-caller-override');
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$180.00', charged_dollars: '$180.00' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+
+    expect(res).not.toContain('STOP:');
+    expect(res).toContain('CONVERGENCE_CONTINUE:');
+    expect(res).toContain('NEXT: judge (Phase 4)');
+    const shadow = fx.readShadow();
+    expect(shadow.length).toBeGreaterThanOrEqual(1);
+    expect(shadow.at(-1)!.cost.decision_point_cumulative_list_usd).toBe(25);
+    expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBeNull();
+  }, 180_000);
+
+  test('Poll-resume ceiling: when spend crosses $150 while Call 1 subagent is still running, Call 2 stops active subagents cleanly', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-poll-resume-stop');
+    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    let spend = '$145.00';
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
+
+    const out = path.join(fx.root, 'out-p3');
+    const res1 = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      budgetMs: 1,
+      tickMs: 1,
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res1).toContain('NEXT: poll');
+    expect(h.creates.length).toBeGreaterThanOrEqual(1);
+    expect(h.stops).toEqual([]);
+
+    spend = '$155.00';
+    const res2 = await runPass(h, {
+      base: 'main',
+      out,
+      pass: 'p3',
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+    });
+    expect(res2).toContain('STOP:');
+    expect(res2).toContain('PR_ROUND_CAP:');
+    expect(res2).toContain('stopped active subagent(s) 1');
+    expect(res2).not.toContain('zero prompts or subagents dispatched');
+    expect(h.stops).toEqual(['1']);
   }, 180_000);
 });

@@ -491,7 +491,7 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '12.34', charged: '0.50' });
     }
 
-    // 3. Fail-soft when tools.thread.get throws (non-Capy harness): pass still succeeds without crashing
+    // 3. Fail-soft when tools.thread.get throws without input.jam: pass succeeds and skips budget note
     {
       const { dir, env: rawEnv } = repo();
       const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'failsoft');
@@ -502,8 +502,90 @@ describe('Capy pass program (fake host, real bins)', () => {
       const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost3', planFlags: ['--depth-floor', 'full'], record: rec, step: '9' });
       expect(res).not.toContain('STOP:');
       expect(res).toContain('NEXT: judge (Phase 4)');
-      expect(res).toContain('BUDGET_NOTE: skipped (missing thread reading)');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing input.jam)');
       expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
     }
-  }, 240_000);
+
+    // 4. Omitting input.jam with record+step on a capped ledger never feeds thread_id='this' into ship-budget
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env } = makeDispatchSpy(dir, rawEnv, 'nojam-capped');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const started = spawnSync(path.join(BIN, 'gstack-ship-budget'), ['start', '--mode', 'observe', '--record', rec, '--token-cap', '5M', '--reading', '1000'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(started.status, started.stderr).toBe(0);
+      const h = host(dir, env);
+      h.tools.thread.get = async () => ({ cost: { tokens: 90_000_000, dollars: '$12.00', charged_dollars: '$1.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost4', planFlags: ['--depth-floor', 'full'], record: rec, step: '9' });
+      expect(res).not.toContain('STOP:');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing input.jam)');
+      expect(res).toContain('NEXT: judge (Phase 4)');
+    }
+
+    // 5a. Metered run (record+step+jam) still enforces --token-cap when initial reading fails transiently
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env } = makeDispatchSpy(dir, rawEnv, 'metered-transient');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const started = spawnSync(path.join(BIN, 'gstack-ship-budget'), ['start', '--mode', 'observe', '--record', rec, '--token-cap', '5M', '--reading', '1000'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(started.status, started.stderr).toBe(0);
+      const h = host(dir, env);
+      let calls = 0;
+      h.tools.thread.get = async () => {
+        calls++;
+        if (calls <= 3) throw new Error('transient thread error');
+        return { cost: { tokens: 20_000_000, dollars: '$20.00', charged_dollars: '$2.00' } } as never;
+      };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost5a', planFlags: ['--depth-floor', 'full'], record: rec, step: '9', jam: 'jam_metered' });
+      expect(res).toContain('STOP:');
+      expect(res).toContain('budget_exhausted');
+      expect(res).not.toContain('NEXT: judge');
+    }
+
+    // 5b. Metered run (record+step+jam) fails closed via BUDGET_READING_MISSING when reading fails at pass end
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env } = makeDispatchSpy(dir, rawEnv, 'metered-endfail');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const started = spawnSync(path.join(BIN, 'gstack-ship-budget'), ['start', '--mode', 'observe', '--record', rec, '--token-cap', '50M', '--reading', '1000'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(started.status, started.stderr).toBe(0);
+      const h = host(dir, env);
+      h.tools.thread.get = async () => { throw new Error('thread API down'); };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost5b', planFlags: ['--depth-floor', 'full'], record: rec, step: '9', jam: 'jam_metered' });
+      expect(res).toContain('BUDGET_READING_MISSING');
+      expect(res).toContain('STOP: gstack-ship-budget note exited 2');
+      expect(res).not.toContain('NEXT: judge');
+    }
+
+    // 6. Single-var overrides (LIST or legacy COST_USD) suppress live charged_dollars; $0.00 formats as '0' and negative dollars are omitted
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'single-override');
+      const h = host(dir, { ...env, GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$180.00', charged_dollars: '$180.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6a', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '25', charged: '' });
+    }
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'legacy-override');
+      const h = host(dir, { ...env, GSTACK_OBJECTIVE_COST_USD: '19.5' });
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$180.00', charged_dollars: '$180.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6b', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
+    }
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'zero-neg');
+      const h = host(dir, env);
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$0.00', charged_dollars: '-5.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6c', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '0', charged: '' });
+    }
+  }, 300_000);
 });
