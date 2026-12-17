@@ -2063,13 +2063,13 @@ describe('GST-7034 Pass-2 regressions (failing-first against f5a639ac, passing o
         {
           id: 'CS_OLD_JOBLESS_FAIL', status: 'COMPLETED', conclusion: 'STARTUP_FAILURE', createdAt: '2025-04-01T00:00:00Z',
           app: { slug: 'github-actions' },
-          workflowRun: { databaseId: 90, url: 'https://ci/runs/90', runNumber: 1, runAttempt: 1, createdAt: '2025-04-01T00:00:00Z', workflow: { id: 'WF_TESTS', name: 'Free Tests' } },
+          workflowRun: { databaseId: 90, url: 'https://ci/runs/90', runNumber: 1, runAttempt: 1, event: 'pull_request', createdAt: '2025-04-01T00:00:00Z', workflow: { id: 'WF_TESTS', name: 'Free Tests' } },
           checkRuns: { totalCount: 0 },
         },
         {
           id: 'CS_PASS', status: 'COMPLETED', conclusion: 'SUCCESS', createdAt: '2025-04-01T00:02:00Z',
           app: { slug: 'github-actions' },
-          workflowRun: { databaseId: 100, url: 'https://ci/runs/100', runNumber: 2, runAttempt: 1, createdAt: '2025-04-01T00:02:00Z', workflow: { id: 'WF_TESTS', name: 'Free Tests' } },
+          workflowRun: { databaseId: 100, url: 'https://ci/runs/100', runNumber: 2, runAttempt: 1, event: 'pull_request', createdAt: '2025-04-01T00:02:00Z', workflow: { id: 'WF_TESTS', name: 'Free Tests' } },
           checkRuns: { totalCount: 1 },
         },
       ],

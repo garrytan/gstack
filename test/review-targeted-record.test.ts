@@ -282,7 +282,7 @@ describe('/ship\'s receipt writes pass the targeted record (item 3, #3853)', () 
     const writeLine = section('pr-body').split('\n').find(l => l.includes('gstack-ship-receipt write --pr'))!;
     const optional = /\$\(\[ -s (\S+) \] && echo (--review-targeted @\S+)\)/.exec(writeLine);
     expect(optional?.slice(1)).toEqual([recordPath!, `--review-targeted @${recordPath}`]);
-    expect(section('handoff')).toContain(`When Step 11 saved \`${recordPath}\`, add \`--review-targeted @${recordPath}\` to that write.`);
+    expect(section('handoff')).toContain(`When Pass 1 or Step 11 saved \`${recordPath}\`, add \`--review-targeted @${recordPath}\` to that write.`);
     expect(fs.readFileSync(path.join(ROOT, 'ship', 'DRIVER.md'), 'utf8')).toContain('[--review-targeted @<f>] --body <body>');
 
     const { repo } = moneyBranch();

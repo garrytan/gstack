@@ -338,7 +338,8 @@
     { "file": "lib/review-convergence-approvals.ts", "movedFrom": "(new: authoritative Captain R4 approval-mirror verification across local and Drive approval ledgers)" },
     { "file": "lib/review-convergence-log.ts", "movedFrom": "(new: immutable review-log round derivation, persisted rollback detection, and monotonic successor lineage constraints)" },
     { "file": "lib/review-convergence-bridge.ts", "movedFrom": "(new: default-ON convergence dispatch gate bridge and reversible cap-mode opt-out resolution)" },
-    { "file": "lib/review-convergence-voices.ts", "movedFrom": "(new: canonical voice-class normalization and matched-voice panel-expansion trend comparison)" }
+    { "file": "lib/review-convergence-voices.ts", "movedFrom": "(new: canonical voice-class normalization and matched-voice panel-expansion trend comparison)" },
+    { "file": "lib/review-stop-policy.ts", "movedFrom": "lib/review-convergence-types.ts (unified stop-reason sanitization, stop-permanence classification, and active review elapsed-time accounting)" }
   ],
   "residualFiles": [
     { "file": "scripts/test-free-shards.ts", "maxLines": 2361, "reason": "free lane policy after the shard engine took spawn, sandbox, logs, seeds and flags" },

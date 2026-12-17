@@ -2,7 +2,7 @@
  * pregate/types — the shapes every pre-gate check shares (plan C8). One check
  * per file under lib/pregate/checks/, registered in lib/pregate/index.ts.
  */
-import type { PregateCheck } from '../headless-artifacts';
+import type { PregateCheck, PregateFile } from '../headless-artifacts';
 import type { Registry } from '../regen';
 import type { RunSource } from '../run-evidence';
 import type { PregateConfig } from './config';
@@ -66,8 +66,16 @@ export interface PregateContext {
   policyFrom: 'base' | 'head';
   /** `--from-run`: a Free Tests run whose tree.json files count as passed for this tree (lanes, lib/run-evidence.ts verifyFromRun), with the base branch's run check or why it could not be built. The CI carry sets `runs`, every profile's verified run at this tree (`ref` is the remote gate's, else the first), and their files count together. */
   fromRun?: { ref: string; check: RunSource | { error: string }; runs?: Array<{ ref: string; profile: string }> };
-  /** `--no-ci-carry`: false skips the tests stage's automatic --from-run (lib/ci-carry.ts findCarry at HEAD's clean tree). */
+  /** `--no-ci-carry`: false skips the tests stage's automatic --from-run and same-tree guard reuse (lib/ci-carry.ts). */
   ciCarry?: boolean;
+  /** Repo-local prior pregate records (current output, .gstack/tmp/pregate.json, .gstack/tmp/pregate-guards.json) eligible for strict same-tree guard reuse and failure veto. */
+  priorPregateFiles?: PregateFile[];
+  /** Veto-only prior pregate records (.git/gstack/pregate-*.json and the by-tree mirror); never grant reuse, only veto stale passes. */
+  vetoPregateFiles?: PregateFile[];
+  /** True when any existing prior/veto pregate file was unreadable or corrupt, disabling guard reuse fail-closed. */
+  guardReuseBlocked?: boolean;
+  /** Live loader called inside guardsCheck right before reuse lookup so concurrent writes during earlier stage-1 checks are visible. */
+  loadGuardReuseFiles?: () => { prior: PregateFile[]; veto: PregateFile[]; blocked: boolean };
   /** `--remote`: run the declared remote gate now, under this spend cap. */
   remote: { spendCapUsd: number } | null;
   env: NodeJS.ProcessEnv;
