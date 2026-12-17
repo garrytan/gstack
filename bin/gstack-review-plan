@@ -37,7 +37,7 @@ import { loadPolicyAt } from '../lib/ship-policy-at';
 import { loadReaders, readersLine } from '../lib/review-fetch';
 import { policySelection, selectFor } from '../lib/review-selection';
 import { effectiveReaders, READERS_POLICY_DEFAULT } from '../lib/ship-policy-readers';
-import { classifyDiff, diffCommand, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
+import { classifyDiff, diffCommand, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, FULL_PASS_CAP, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
 import { classList, targetedBriefSha, targetedClasses, targetedPatchId } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
@@ -48,7 +48,7 @@ import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
-import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, readAuthorizedReadOnlyReview, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
 import { isPersistedRollbackActive } from '../lib/review-convergence-log';
 
@@ -308,10 +308,23 @@ function main(): number {
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
-  if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
+  const statelessReadOnlyAuth = !hasBranchState
+    && !!branchSummary
+    && last === 'full'
+    && pass >= branchSummary.cap
+    && plan.next.step === 'full'
+    && !postReview
+    && !has('--blocking-open')
+    && Boolean(readAuthorizedReadOnlyReview(root, process.env, branchSummary.branch, head));
+  const gateSummary = hasBranchState
+    ? branchSummary
+    : statelessReadOnlyAuth
+      ? (readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, includeRunPasses: true }) ?? branchSummary)
+      : null;
+  if (gateSummary) {
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary });
     if (branchGate && !branchGate.allowed) {
-      if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
+      if (plan.next.step !== 'stop' || gateSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       }
       plan.dispatches = [];
@@ -327,6 +340,15 @@ function main(): number {
         ...plan.next,
         reason: `${plan.next.reason} (convergence-authorized round ${branchGate.convergenceRound}: ${branchGate.convergenceDecision?.decision ?? branchGate.mode})`,
       };
+    } else if (branchGate?.allowed && branchGate.mode === 'read-only-verify' && !plan.next.readOnly) {
+      const roHistory = last === 'none'
+        ? { ...planHistoryInput, priorRounds: Math.max(planHistoryInput.priorRounds ?? 0, FULL_PASS_CAP), priorFull: Math.max(planHistoryInput.priorFull ?? 0, FULL_PASS_CAP), fullPasses: 0 }
+        : { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: FULL_PASS_CAP, fixedBlocking: true, blockingOpen: false };
+      plan = planReview({
+        ...planBaseInput,
+        shape: { ...planBaseInput.shape, platform: 'off' },
+        history: roHistory,
+      });
     }
   } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
     const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
@@ -360,27 +382,27 @@ function main(): number {
     }
   }
   const gateScan = { tagged: gateTagged, head };
-  const branchCapJson = branchGate && hasBranchState ? {
+  const branchCapJson = branchGate && gateSummary ? {
     branch_round_cap: {
-      branch: branchSummary.branch,
-      rounds: branchSummary.rounds,
-      full: branchSummary.full,
-      cap: branchSummary.cap,
+      branch: gateSummary.branch,
+      rounds: gateSummary.rounds,
+      full: gateSummary.full,
+      cap: gateSummary.cap,
       blocked: !branchGate.allowed,
       mode: branchGate.mode,
       convergence_round: branchGate.convergenceRound ?? null,
       reversible_opt_out: branchGate.reversibleOptOut === true,
       reason: branchGate.reason ?? null,
-      head: branchSummary.revision.head,
-      tree: branchSummary.revision.tree,
-      wtree: branchSummary.revision.wtree,
-      dirty: branchSummary.revision.dirty,
-      preserved_evidence: branchSummary.preserved_evidence,
-      unresolved_blockers: branchSummary.unresolved_blockers,
-      unconsumed_starts: branchSummary.unconsumed_starts,
+      head: gateSummary.revision.head,
+      tree: gateSummary.revision.tree,
+      wtree: gateSummary.revision.wtree,
+      dirty: gateSummary.revision.dirty,
+      preserved_evidence: gateSummary.preserved_evidence,
+      unresolved_blockers: gateSummary.unresolved_blockers,
+      unconsumed_starts: gateSummary.unconsumed_starts,
       lines: branchGate.lines,
     },
-    review_evidence: branchSummary.evidence,
+    review_evidence: gateSummary.evidence,
   } : {};
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;

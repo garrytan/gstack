@@ -742,11 +742,21 @@ function pass(): number {
     process.stderr.write(`gstack-review-dispatch pass: ${preGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
+  if (preGate && ((preGate.mode === 'read-only-verify' && !p.next.readOnly) || (p.next.readOnly && preGate.mode !== 'read-only-verify' && preGate.mode !== 'resume'))) {
+    const why = preGate.mode === 'read-only-verify'
+      ? 'branch state transitioned to read-only-verify after planning (plan lacked read-only final-head readers); rerun pass to plan read-only verification'
+      : `plan staged read-only verification, but dispatch gate resolved ${preGate.mode}; rerun pass`;
+    emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: snapshotShadowSafe(preGate.summary), hosted: hydratedPass.hosted });
+    process.stdout.write(planLines.join('\n') + '\n');
+    process.stderr.write(`gstack-review-dispatch pass: ${why}\n`);
+    return EXIT.refused;
+  }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
   const mergeBase = mergeBaseWith(base);
-  const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
-  if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
+  const effectiveReadOnly = Boolean(p.next.readOnly);
+  const explicitBase = effectiveReadOnly ? undefined : flag('--diff-base');
+  if (effectiveReadOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
   const requested = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
@@ -772,7 +782,8 @@ function pass(): number {
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step,
+      readOnly: effectiveReadOnly, requireReadOnly: effectiveReadOnly, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
     });
     if (!admitted.ok) {
