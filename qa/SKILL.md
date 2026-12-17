@@ -124,7 +124,7 @@ Match nearby tests; run detected command before repair so failure proves defect,
 Minimal fix only.
 
 ### 8c. Re-test
-Rerun regression/probe/happy path; fail → 1 retry, else revert.
+Rerun; fail → diagnose impl/eval, fix/simplify, else revert.
 Browser only:
 > **STOP.** Before recheck, Read `sections/browser-verify.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.

@@ -305,8 +305,12 @@ error on such an arm ends the run (no retry, no new attempt; release unstarted a
 `pilot report` prints the spend table (`spent`, `reserved`, `unknown charges`, worst-case
 with one in-flight call/worker, worst-case overrun), `PILOT_ARM:` per money arm, and
 `PILOT_PROJECTION:` (summed cost/item, deviation, `--total` projection, 95% band). Reprint
-at every later gate. Stop without asking approval if the pilot missed a bar,
-`status=budget_exhausted`, or `verdict=exceeds`.
+at every later gate. Do not ask for full-run approval if the pilot missed a bar,
+`status=budget_exhausted`, or `verdict=exceeds`; on a missed bar, treat it as
+an engineering lead — preserve the failed pilot record and diagnose whether the
+implementation, grader, fixture, or assumption failed before deciding to repair
+and re-pilot (new preregistration if bars or arms change) or shelve
+(`docs/shelved-attempt.md`).
 
 ## Step 4: The approval ask
 

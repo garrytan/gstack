@@ -24,7 +24,7 @@ For each failing test:
 
 ### Step T2: Handle in-branch failures
 
-**STOP.** These are your failures. Show them and do not proceed. The developer must fix their own broken tests before shipping.
+Separate whether this version can ship from whether the goal is worth pursuing: do not ship while in-branch failures are red, and do not abandon the goal without diagnosis. Diagnose whether the implementation, test/evaluator, assumption, or missing evidence failed; preserve the original failure, take the smallest in-scope fix or simplification (avoiding unrelated work), never weaken a valid check to manufacture a pass, and re-run to green before continuing. Hold and escalate only if blocked by missing access, an unresolved premise, or an explicit user hold.
 
 ### Step T3: Handle pre-existing failures
 
@@ -35,7 +35,7 @@ Check \`REPO_MODE\` from the preamble output.
 Ask with AskUserQuestion in the AskUserQuestion Format. List each failure with file:line and a brief error description, say the failures appear pre-existing (not caused by this branch), and say that in a solo repo nobody else will fix them. Options, with A recommended because the context is fresh:
 - A) Investigate and fix now (human: ~2-4h / CC: ~15min) — Completeness 10/10
 - B) Add as P0 TODO — fix after this branch lands — Completeness 7/10
-- C) Skip — I know about this, ship anyway — Completeness 3/10
+- C) Explicitly waive this verified pre-existing failure (records unverified gap in PR body; never waives in-branch failures) — Completeness 3/10
 
 **If REPO_MODE is \`collaborative\` or \`unknown\`:**
 
@@ -43,7 +43,7 @@ Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the sa
 - A) Investigate and fix now anyway — Completeness 10/10
 - B) Blame + assign GitHub issue to the author — Completeness 9/10
 - C) Add as P0 TODO — Completeness 7/10
-- D) Skip — ship anyway — Completeness 3/10
+- D) Explicitly waive this verified pre-existing failure (records unverified gap in PR body; never waives in-branch failures) — Completeness 3/10
 
 ### Step T4: Execute the chosen action
 
@@ -103,8 +103,8 @@ esac && rm "$TITLE_FILE" "$BODY_FILE"
 - If neither CLI is available or \`--assignee\`/\`-a\` fails (user not in org, etc.), create the issue without assignee and note who should look at it in the body.
 - Continue with the workflow.
 
-**If "Skip":**
-- Continue with the workflow.
-- Note in output: "Pre-existing test failure skipped: <test-name>"`;
+**If "Explicitly waive this verified pre-existing failure":**
+- Confirm the failure is proven pre-existing (not in-branch) and cite that proof.
+- Continue with the workflow, recording an explicit unverified gap in output and PR body: "Unverified / waived pre-existing failure: <test-name> (proof: <base-red evidence>)"`;
 }
 
