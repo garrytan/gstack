@@ -822,6 +822,13 @@ describe('relayed channel provenance tokens in --source (#5523)', () => {
       'phone:14155552671:42',
       'sms:14155552671:42',
       'whatsapp:14155552671:42',
+      'imessage:14155552671:42',
+      'signal:14155552671:42',
+      'cellphone:14155552671:42',
+      'phone2:14155552671:42',
+      'whatsapp1:14155552671:42',
+      'contact:14155552671:42',
+      'a-14155552671:1:2',
     ];
     for (const source of refusedPhones) {
       const r = bin([
@@ -831,7 +838,13 @@ describe('relayed channel provenance tokens in --source (#5523)', () => {
       expect([source, r.status, r.err]).toEqual([source, 3, expect.stringContaining('field source: pii.phone.e164')]);
     }
 
-    for (const source of ['card:4111111111111111:123', 'card:-4111111111111111:123']) {
+    for (const source of [
+      'card:4111111111111111:123',
+      'card:-4111111111111111:123',
+      'card:-1001234567896:123',
+      'card:-100123456789014:123',
+      'telegram:-1001234567890:4111111111111111',
+    ]) {
       const refusedCard = bin([
         'add', '--outcome', 'standing', '--by', 'owner', '--source', source,
         '--ask', 'Approve', '--words', 'do it', '--scope', 'one merge',
