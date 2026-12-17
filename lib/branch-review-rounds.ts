@@ -367,7 +367,7 @@ function resolveCommit(cwd: string, commit: string, fallbackTree: string): { hea
   return { head, tree: resolvedTree && SHA40.test(resolvedTree) ? resolvedTree : fallbackTree };
 }
 
-function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string) {
+function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string, env: Env = process.env) {
   const baseRecords = ledger.rounds.map(r => ({
     ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths],
   }));
@@ -382,8 +382,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }
   const expectedBranchId = createHash('sha256').update(rev.branch).digest('hex');
   const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
-  const outsideDiff = makeLazyOutsideDiff(cwd, base);
-  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base })) {
+  const outsideDiff = makeLazyOutsideDiff(cwd, base, env);
+  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rowTree || rev.tree);
@@ -680,7 +680,7 @@ export function readBranchRoundSummary(
   if (!rev) return null;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base);
+  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
@@ -1328,7 +1328,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
-  const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev, resolveStateRoot(env), opts.base);
+  const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev, resolveStateRoot(env), opts.base, env);
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
 
@@ -2003,9 +2003,10 @@ export function retireCancelledZeroReaderRound(
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 
-export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
+export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = process.env, opts: { priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; branch?: string; summaryBase?: string | null } = {}): { summary: BranchRoundSummary | null; priorRounds: number; priorFull: number; persistError?: string; hosted?: HostedPrSnapshot } {
   const prR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0), prF = opts.priorFull ?? 0;
-  const s = readBranchRoundSummary(cwd, env, { ...opts, base });
+  const summaryBase = opts.summaryBase === null ? undefined : (opts.summaryBase ?? base);
+  const s = readBranchRoundSummary(cwd, env, { ...opts, base: summaryBase });
   if (!s) return { summary: s, priorRounds: prR, priorFull: prF };
   const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const ledger = readBranchRoundLedger(s.file, s.branch, s.slug);
@@ -2066,7 +2067,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const nextR = fixRecords.length > 0 ? Math.max(prR, found.unmatchedRounds) : Math.max(prR, found.priorRounds);
   const nextF = fixRecords.length > 0 ? Math.max(prF, found.unmatchedFull) : Math.max(prF, found.priorFull);
   const summary = readBranchRoundSummary(cwd, env, {
-    ...opts, base,
+    ...opts, base: summaryBase,
     ...(!persisted.ok || isLabSession(env)
       ? {
           prBody: found.prBody,
@@ -2082,10 +2083,10 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   return { summary, priorRounds: nextR, priorFull: nextF, hosted, ...(persisted.ok ? {} : { persistError: persisted.error }) };
 }
 
-export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; softStopOnly?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; lockOpts?: LedgerLockOptions } = {}): BranchRoundSummary | null {
+export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { run?: string; reason?: string; reversibleOptOut?: boolean; transientRefusal?: boolean; softStopOnly?: boolean; branch?: string; base?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; lockOpts?: LedgerLockOptions } = {}): BranchRoundSummary | null {
   try {
     const held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
-      const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last });
+      const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, base: opts.base, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last });
       if (!summary) return null;
       const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
       const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);

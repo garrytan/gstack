@@ -22,6 +22,10 @@ umask 077  # Restrict new files to owner-only (0o600 files, 0o700 dirs)
 # guard is per-script, and it survives `bash setup` call sites that bypass
 # the shebang.
 BASH_COMPAT=50
+# Clear BASH_ENV so child bash invocations (gstack-notes-init,
+# gstack-update-channel.sh, gstack-config, gstack-settings-hook,
+# gstack-hook-check, migrations) never source an ambient startup file.
+unset BASH_ENV
 
 usage() {
   cat <<'EOF'
@@ -6247,7 +6251,11 @@ _skill_hook_gate() {
   for ((i = 0; i < ${#regs[@]}; i += 3)); do
     event="${regs[i]}"; cmd="${regs[i+1]}"; matcher="${regs[i+2]}"
     [ -n "$cmd" ] || continue
-    if [ "$IS_WINDOWS" -eq 1 ]; then cmd="bash $cmd"; fi
+    if [ "$IS_WINDOWS" -eq 1 ]; then
+      cmd="bash $cmd"
+    elif [ "$key" = "destructive_guard" ]; then
+      cmd="env -u BASH_ENV bash $cmd"
+    fi
     if out=$("$SETTINGS_HOOK" ensure-event --event "$event" --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} 2>&1); then
       case "$out" in
         *unchanged*) : ;;
@@ -6438,6 +6446,10 @@ _codex_hook_gate() {
     windows_command="${windows_command%$'\r'}"
     windows_args=(--command-windows "$windows_command")
   fi
+  if [ "$key" = "destructive_guard" ] && [ "${IS_WINDOWS:-0}" -eq 1 ] && [ -n "${windows_command:-}" ]; then
+    windows_command="\$env:BASH_ENV = \$null; $windows_command"
+    windows_args=(--command-windows "$windows_command")
+  fi
   if out=$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" ensure-event --event "$event" \
         --command "$cmd" --source "$source" --timeout "$timeout" ${matcher:+--matcher "$matcher"} ${windows_args[@]+"${windows_args[@]}"} 2>&1); then
     case "$out" in
@@ -6481,10 +6493,12 @@ if [ "$CODEX_HOOKS_READY" -eq 1 ] && [ -f "$CODEX_HOOKS_FILE" ]; then
   _CODEX_UNTRUSTED="$(GSTACK_HOOKS_FORMAT=codex GSTACK_SETTINGS_FILE="$CODEX_HOOKS_FILE" "$CODEX_SETTINGS_HOOK" trust-status 2>/dev/null | grep -c 'untrusted$' || true)"
   if [ "${_CODEX_UNTRUSTED:-0}" -gt 0 ]; then
     if [ "$_CODEX_HOOKS_CHANGED" -eq 1 ]; then
-      log "gstack added $_CODEX_UNTRUSTED Codex hook(s); trust them at Codex's startup prompt or in /hooks (Codex skips them until you do)."
+      log "gstack added or updated Codex hook(s) ($_CODEX_UNTRUSTED untrusted); trust or re-trust them at Codex's startup prompt or in /hooks (Codex skips them until you do)."
     else
       log "gstack's $_CODEX_UNTRUSTED Codex hook(s) are not trusted yet; trust them at Codex's startup prompt or in /hooks (Codex skips them until you do)."
     fi
+  elif [ "$_CODEX_HOOKS_CHANGED" -eq 1 ]; then
+    log "gstack updated Codex hook(s) in $CODEX_HOOKS_FILE; re-trust them at Codex's startup prompt or in /hooks (Codex skips updated hooks until you do)."
   fi
 fi
 # One notice, the first time a default turns these hooks on (an install that

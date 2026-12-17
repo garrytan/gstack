@@ -111,6 +111,44 @@ describe('gstack-slug --get', () => {
     }
   });
 
+  test('slugFromEnvironment threads custom env.HOME into hasCompetingCacheEntry on empty unowned base bucket', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gslug-env-compete-'));
+    const home = path.join(tmp, 'home');
+    const repoA = path.join(tmp, 'repo-a');
+    const repoB = path.join(tmp, 'repo-b');
+    const state = path.join(tmp, 'state');
+    try {
+      fs.mkdirSync(home, { recursive: true });
+      fs.mkdirSync(repoA, { recursive: true });
+      fs.mkdirSync(repoB, { recursive: true });
+      const git = (cwd: string, ...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf-8', timeout: 30_000 });
+      expect(git(repoA, 'init', '-q', '-b', 'main').status).toBe(0);
+      expect(git(repoA, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init').status).toBe(0);
+      fs.writeFileSync(path.join(home, 'extra.gitconfig'), '[remote "origin"]\n\turl = https://github.com/acme/repo-one.git\n');
+      fs.appendFileSync(path.join(repoA, '.git', 'config'), '[include]\n\tpath = ~/extra.gitconfig\n');
+
+      const env = { ...process.env, HOME: home, USERPROFILE: home, GSTACK_HOME: state, GSTACK_STATE_ROOT: state };
+      expect(slugFromEnvironment(state, repoA, { scope: 'repository', env })).toBe('acme-repo-one');
+
+      // Leave the base bucket empty/unowned and drop v3 cache so inspectCompetingCacheEntries
+      // must re-read repoA's [include] ~/extra.gitconfig using the caller's custom env.HOME.
+      const idFile = path.join(state, 'projects', 'acme-repo-one', '.repo-identity');
+      expect(fs.existsSync(idFile)).toBe(true);
+      fs.rmSync(idFile);
+      fs.rmSync(path.join(state, 'slug-cache', 'v3'), { recursive: true, force: true });
+
+      expect(git(repoB, 'init', '-q', '-b', 'main').status).toBe(0);
+      expect(git(repoB, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init').status).toBe(0);
+      expect(git(repoB, 'remote', 'add', 'origin', 'https://github.com/acme/repo-one.git').status).toBe(0);
+
+      // Same remote identity as repoA -> must recognize repoA as same-identity and keep base slug 'acme-repo-one'.
+      const slugB = slugFromEnvironment(state, repoB, { scope: 'repository', env });
+      expect(slugB).toBe('acme-repo-one');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
   test('repoBranch handles detached HEAD, packed refs, unborn HEAD, linked worktrees, and non-repo dirs', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gslug-branch-'));
     const repo = path.join(tmp, 'repo');

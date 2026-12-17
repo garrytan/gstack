@@ -693,7 +693,7 @@ function buildAuthoritativeSnapshots(
       if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
-    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base));
+    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base, env));
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const recStartMs = earliestRecordStartMs([rec], earliestMs);
     if (recStartMs < earliestMs) earliestMs = recStartMs;

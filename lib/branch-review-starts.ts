@@ -23,7 +23,7 @@ import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './rev
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
-import { isOfflineEnv } from './default-base';
+import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { atomicWriteSync } from './fs-atomic';
 import { spawnSync } from './spawn-sync';
 import { withFileLock } from './spend-ledger';
@@ -60,12 +60,25 @@ export function findingBlocks(f: Record<string, any>): boolean {
   return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
-export function makeLazyOutsideDiff(cwd?: string, base?: string): ((p: string) => boolean) | undefined {
+export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p: string) => boolean) | undefined {
   if (!cwd) return undefined;
   let loaded = false;
   let fn: ((p: string) => boolean) | undefined;
   return (p: string) => {
-    if (!loaded) { loaded = true; fn = prOutsideDiffChecker(cwd, base || 'main'); }
+    if (!loaded) {
+      loaded = true;
+      const explicit = base?.trim();
+      if (explicit) {
+        fn = prOutsideDiffChecker(cwd, explicit);
+      } else {
+        const found = defaultBaseBranch(cwd, ['origin'], { ...(env ?? process.env), GSTACK_OFFLINE: '1' });
+        if (found.branch && (!found.skipped || found.skipped.branch === found.branch)) {
+          fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`);
+        } else if (!found.skipped) {
+          fn = prOutsideDiffChecker(cwd, 'main');
+        }
+      }
+    }
     return fn ? fn(p) : false;
   };
 }
@@ -465,10 +478,10 @@ function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean
 
 export function readShipReviewRows(
   reviewLogPath: string,
-  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string } = {},
+  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env } = {},
 ): Record<string, any>[] {
   const findingsCtx = opts.stateRoot && opts.cwd ? { stateRoot: opts.stateRoot, cwd: opts.cwd } : undefined;
-  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base);
+  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base, opts.env);
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
@@ -692,7 +705,7 @@ export function readVoiceOpenBlockersAt(
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base);
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
   const out = new Set<string>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -720,7 +733,7 @@ export function hasUnlocatedVoiceBlockerAt(
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base);
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
@@ -1196,7 +1209,10 @@ export function discoverOpenPrHistory(
   if (detectGitHost(cwd).host !== 'github') return null;
   const br = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv });
   const branch = String(br.stdout ?? '').trim();
-  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === base) return null;
+  const rawBase = base.trim();
+  const hadOrigin = rawBase.startsWith('origin/');
+  const bareBase = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
+  if (br.status !== 0 || !branch || branch === 'HEAD' || branch === bareBase) return null;
   if (isOfflineEnv(env)) {
     return {
       priorRounds: 0, priorFull: 0, unmatchedRounds: 0, unmatchedFull: 0,
@@ -1257,9 +1273,9 @@ export function discoverOpenPrHistory(
     return b.number - a.number;
   });
 
-  const baseRef = spawnSync('git', ['rev-parse', '--verify', '--quiet', `origin/${base}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
-    ? `origin/${base}`
-    : (spawnSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? base : null);
+  const baseRef = bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0
+    ? `refs/remotes/origin/${bareBase}`
+    : (!hadOrigin && bareBase && spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${bareBase}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000, env: gitEnv }).status === 0 ? `refs/heads/${bareBase}` : null);
   const isHistoricalClosedBody = (body: string): boolean => {
     if (!baseRef) return false;
     const heads: string[] = [];
