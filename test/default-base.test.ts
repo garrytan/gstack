@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { discoverOpenPrHistory } from '../lib/branch-review-starts';
 import { baseContainsHead, defaultBaseBranch } from '../lib/default-base';
 import { buildContext } from '../lib/pregate/context';
 import { runScriptSync } from '../lib/script-invocation';
@@ -326,6 +327,21 @@ describe('a remote HEAD naming the branch under another name is skipped; a real 
       expect(baseContainsHead(fx.alias, 'origin/pr-branch')).toContain('the real base is main');
       // Offline mode skips live remote HEAD lookup on trunk (where origin/HEAD equals checked-out trunk and no origin/main or origin/master exists).
       expect(defaultBaseBranch(fx.trunk)).toEqual({ branch: null, skipped: { remote: 'origin', branch: 'trunk' } });
+      // Local non-GitHub repo stays null offline.
+      expect(discoverOpenPrHistory(fx.control, 'main', { ...fx.env, GSTACK_OFFLINE: '1' })).toBeNull();
+      // GitHub-hosted feature branch fails closed with hostedError under GSTACK_OFFLINE=1 without invoking gh.
+      const ghTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-defbase-gh-'));
+      try {
+        const g = (...args: string[]) => spawnSync('git', args, { cwd: ghTmp, encoding: 'utf8', timeout: 15_000 });
+        expect(g('init', '-q', '-b', 'main').status).toBe(0);
+        expect(g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init').status).toBe(0);
+        expect(g('remote', 'add', 'origin', 'https://github.com/acme/demo.git').status).toBe(0);
+        expect(g('checkout', '-q', '-b', 'feat/offline-check').status).toBe(0);
+        const res = discoverOpenPrHistory(ghTmp, 'main', { ...fx.env, GSTACK_OFFLINE: '1' });
+        expect(res?.hostedError).toContain('GSTACK_OFFLINE');
+      } finally {
+        fs.rmSync(ghTmp, { recursive: true, force: true });
+      }
     });
   }, 60_000);
 });

@@ -1,0 +1,4 @@
+{
+  "replay": "review-risk-compiled-matchers",
+  "justification": "Deterministic no-loss replay for compiled line matchers and sound money-token pre-filter in lib/review-risk.ts. Every exported pattern array (SECRET_LINE, TOKEN_SECRET_LINE, PAID_MONEY_LINE, MONEY_USD, SECURITY_LINE, DATA_LINE, SWIFT_SECURITY_LINE, SWIFT_DATA_LINE), token list, and RISK_RULES hash (c0865cb1089a9dc8) is unchanged; compileAny groups flag-pure regexes by exact flags without altering semantics, and MONEY_LINE_HINT is a mathematically sound ASCII substring superset of tokens(line) matches so matchRisk produces identical verdicts while cutting 512 KB hostile-input runtime from ~633ms (Linux) / ~1046ms (Windows) to ~225ms."
+}

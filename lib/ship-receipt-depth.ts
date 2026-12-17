@@ -32,6 +32,7 @@ import { AGENT_SKILL_PROMPT_PATH, AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, DOC_SECR
 import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
+import { runDiffScope } from './diff-scope';
 import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides } from './stamp-only';
@@ -61,10 +62,21 @@ function git(root: string, args: string[]): { ok: boolean; out: string } {
 const baseCommit = (root: string, ref: string) => git(root, ['rev-parse', '--verify', '--quiet', `${/^origin\//.test(ref) ? `refs/remotes/${ref}` : ref}^{commit}`]);
 /** gstack-diff-scope on the committed range `base`...`head` (`--head`): the same signals at write, carry and the queue; `merged` (`--merged`) for a head GitHub already merged into the base. */
 function scopeOfRange(root: string, binDir: string, base: string, head: string, merged = false, env?: Env): Record<string, string> {
-  const sr = runScriptSync(path.join(binDir, 'gstack-diff-scope'), [base, '--head', head, ...(merged ? ['--merged'] : [])], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...(env ? { env } : {}) });
+  const args = [base, '--head', head, ...(merged ? ['--merged'] : [])];
+  let stdout = '';
+  let status: number | null = 0;
+  if (path.resolve(binDir) === path.resolve(BIN_DIR)) {
+    const r = runDiffScope(args, { cwd: root, env: env ?? process.env });
+    stdout = r.stdout;
+    status = r.exitCode;
+  } else {
+    const sr = runScriptSync(path.join(binDir, 'gstack-diff-scope'), args, { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...(env ? { env } : {}) });
+    stdout = sr.stdout ?? '';
+    status = sr.status;
+  }
   const scope: Record<string, string> = {};
-  for (const l of (sr.stdout ?? '').split('\n')) { const m = /^(SCOPE_[A-Z_]+)=(.*)$/.exec(l); if (m) scope[m[1]!] = m[2]!; }
-  if (sr.status !== 0 && !scope.SCOPE_ERROR) scope.SCOPE_ERROR = `exit ${sr.status}`;
+  for (const l of stdout.split('\n')) { const m = /^(SCOPE_[A-Z_]+)=(.*)$/.exec(l); if (m) scope[m[1]!] = m[2]!; }
+  if (status !== 0 && !scope.SCOPE_ERROR) scope.SCOPE_ERROR = `exit ${status}`;
   return scope;
 }
 

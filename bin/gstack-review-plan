@@ -26,7 +26,8 @@ import { baseContainsHead } from '../lib/default-base';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLine } from '../lib/result-codes';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
-import { runScriptSync } from '../lib/script-invocation';
+import { runDiffScope } from '../lib/diff-scope';
+import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, consumerScanCap, hydrateRemoved, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { excludeLines, fallbackLine, reviewExclude, type Exclusion } from '../lib/review-exclude';
@@ -185,10 +186,20 @@ function main(): number {
   if (self) { process.stderr.write(`${resultLine('gstack-review-plan', 'BASE_CONTAINS_HEAD', self)}; no plan is safer than a plan for a diff compared with itself\n`); return EXIT.fail; }
   const binDir = path.dirname(Bun.fileURLToPath(import.meta.url));
   const scopeOf = (args: string[]): Record<string, string> => {
-    const run = runScriptSync(path.join(binDir, 'gstack-diff-scope'), args, { encoding: 'utf8', timeout: 60_000 });
+    let stdout = '';
+    let status: number | null = 0;
+    if (path.resolve(binDir) === BIN_DIR) {
+      const r = runDiffScope(args, { cwd: process.cwd(), env: process.env });
+      stdout = r.stdout;
+      status = r.exitCode;
+    } else {
+      const run = runScriptSync(path.join(binDir, 'gstack-diff-scope'), args, { encoding: 'utf8', timeout: 60_000 });
+      stdout = run.stdout ?? '';
+      status = run.status;
+    }
     const s: Record<string, string> = {};
-    for (const l of (run.stdout ?? '').split('\n')) { const m = /^(SCOPE_[A-Z_]+)=(.*)$/.exec(l); if (m) s[m[1]!] = m[2]!; }
-    if (run.status !== 0 && !s.SCOPE_ERROR) s.SCOPE_ERROR = `exit ${run.status}`;
+    for (const l of stdout.split('\n')) { const m = /^(SCOPE_[A-Z_]+)=(.*)$/.exec(l); if (m) s[m[1]!] = m[2]!; }
+    if (status !== 0 && !s.SCOPE_ERROR) s.SCOPE_ERROR = `exit ${status}`;
     return s;
   };
   const runGateDiff = (args: string[]) => runScriptSync(path.join(binDir, 'gstack-gate-diff'), args, { encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
