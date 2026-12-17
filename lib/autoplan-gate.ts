@@ -26,7 +26,7 @@ import { driftLine, reviewHash } from './autoplan-plan-text';
 import { consensusRecord, reconcile, remedyKey, renderConsensus, sameProblem, SETTLEABLE_CHANGES, type ConsensusRecord, type ReconciliationOverride, type ReconciliationRow } from './autoplan-reconcile';
 import type { Phase } from './autoplan-prompts';
 import type { CrossfireCluster } from './autoplan-crossfire';
-import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, groupPhaseFindings, resolveFindingGroup } from './autoplan-gate-crossfire';
+import { applyCoverageHoldChoices, attachCrossfireConsensus, buildDisagreeItem, buildGateWhatChanged, crossfireCoverageItems, emitClusterChallenges, emitClusterDisagrees, groupPhaseFindings, resolveFindingGroup } from './autoplan-gate-crossfire';
 export { buildGateWhatChanged };
 import { FILES, RunError, allPhaseRows, journal as journalRow, now, readDecisions, seatState, seatsOf, syncSeatProjection, voiceRows, voiceTerminal, writeDecisions, type Amendment, type RunState, type Voice, type VoiceState } from './autoplan-state';
 import { applyCapChoices, pendingDeltas, releaseUndispatched, roundCap, roundOf } from './autoplan-budget';
@@ -287,6 +287,7 @@ export function buildGate(state: RunState, gateRev: number): GateList {
       const dis = buildDisagreeItem({ id: `d${++d}`, phase, row, n, o, clusterById, challenged });
       push(dis.item, dis.ids);
     }
+    emitClusterDisagrees(consensus.clusters, { phase, byId, challenged, nextD: () => `d${++d}`, push });
     const twinOf = (id: string) => twins.get(id) ?? [...twins].find(([, out]) => out === id)?.[0];
     for (const f of [...allRows, ...carried] as ChallengeRow[]) {
       if (challenged.has(f.id) || f.settled_by) continue;
@@ -319,12 +320,13 @@ export function buildGate(state: RunState, gateRev: number): GateList {
     const groups = groupPhaseFindings(allRows, byId, twins, clusterById);
     const stillOpen = '; raised in an earlier round and still open (the plan was revised before its gate was answered)';
     for (const g of carriedFindings(state, phase, allRows)) {
-      const n = g.rows.find(r => r.voice === 'native'), o = g.rows.find(r => r.voice === 'outside');
+      const n = g.rows.find(r => r.voice === 'native'), o = g.rows.find(r => r.voice === 'outside') ?? g.rows.find(r => r.voice === 'seat-2');
+      const s2 = o?.voice === 'outside' ? g.rows.find(r => r.voice === 'seat-2') : undefined;
       if (g.answered || g.rows.some(r => challenged.has(r.id))) continue;
       if (g.item_class !== 'disagree' || !n || !o) { groups.push({ rows: g.rows, earlier: true }); continue; }
-      push({ id: `d${++d}`, title: `${n.title} [${n.id} vs ${o.id}]`, kind: 'auto', recommended: 'a', phase, item_class: 'disagree',
-        why: `voices disagree: native ${n.severity}, outside ${o.severity}${stillOpen}`, cost: `b reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
-        options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `outside position (${o.severity})`, changes_plan: true }] }, `${n.id}+${o.id}`);
+      push({ id: `d${++d}`, title: `${n.title} [${n.id} vs ${o.id}${s2 ? ` vs ${s2.id}` : ''}]`, kind: 'auto', recommended: 'a', phase, item_class: 'disagree',
+        why: `voices disagree: native ${n.severity}, ${o.voice} ${o.severity}${s2 ? `, seat-2 ${s2.severity}` : ''}${stillOpen}`, cost: `${s2 ? 'b/c' : 'b'} reopens ${phase}${phase === 'eng' ? '' : ' and eng'}`,
+        options: [{ key: 'a', text: `native position (${n.severity})`, changes_plan: false }, { key: 'b', text: `${o.voice} position (${o.severity})`, changes_plan: true }, ...(s2 ? [{ key: 'c', text: `seat-2 position (${s2.severity})`, changes_plan: true }] : [])] }, s2 ? `${n.id}+${o.id}+${s2.id}` : `${n.id}+${o.id}`);
     }
     for (const { rows, earlier, cluster } of groups) {
       const open = (rows as Array<FindingRow & { user_challenge?: boolean; settled_by?: string }>).filter(g => !challenged.has(g.id) && !(g.user_challenge && directionIsOwners(owner, [g])) && !g.settled_by);

@@ -51,7 +51,7 @@ import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
 import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfirePlanLine, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
-import { captureDraft, FIX_LINES, KINDS, type AutoplanKind } from '../lib/autoplan-lean';
+import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
 import { pendingAmendments, seatState, seatsOf, type RunState, type Voice } from '../lib/autoplan-state';
 import { FILES, RunError, currentPhase, fitReservation, initRun, markOutside, markSeatOutcome, markSent, nextStep, readState, resumeRun, retireAttempt, statusLines, submitResult, withRunLock, writeState, type NextOptions } from '../lib/autoplan-run';
 import { driverFile, extractHeading, type Phase } from '../lib/autoplan-prompts';
@@ -154,7 +154,7 @@ ${exitTableHelp()}`;
 
 const KNOWN_FLAGS: Record<string, ReadonlySet<string>> = {
   next: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--classify-only', '--dry-run', '--json']),
-  classify: new Set(['--plan', '--base', '--plan-heading', '--ambition', '--crossfire', '--no-outside', '--docs-only', '--json']),
+  classify: new Set(['--plan', '--kind', '--full', '--ceo-only', '--base', '--plan-heading', '--ambition', '--crossfire', '--no-outside', '--docs-only', '--json']),
   submit: new Set(['--out', '--phase', '--voice', '--seat', '--result', '--record', '--attest', '--model', '--attempt', '--runner', '--usage-usd', '--reconcile', '--unavailable', '--failed', '--json']),
   revise: new Set(['--out', '--plan', '--incorporates', '--withdraw', '--settle', '--json']),
   run: new Set(['--out', '--plan', '--kind', '--full', '--base', '--plan-heading', '--scaffold', '--ui', '--no-ui', '--developer-tool', '--agent-primary', '--no-dx', '--docs-only', '--first-version', '--ceo-only', '--no-outside', '--light', '--spend-cap', '--max-rounds', '--estimate-usd', '--deadline', '--redispatch', '--no-carry-forward', '--carry-check-cap', '--ambition', '--crossfire', '--native-model', '--outside-model', '--seat2-model', '--runner', '--native-runner', '--max-tokens', '--json']),
@@ -349,10 +349,9 @@ function doClassify(rest: string[], json: boolean): number {
     }
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
   const ceoOnly = rest.includes('--ceo-only');
-  const kind = flag(rest, '--kind');
+  const kind = flag(rest, '--kind') as AutoplanKind | undefined;
   const full = rest.includes('--full');
-  const sessionKind = process.env.GSTACK_SESSION_KIND ?? 'unattended';
-  const leanClassify = kind === 'feature' || (!full && !ceoOnly && !kind && sessionKind === 'unattended' && process.env.GSTACK_CAPY === '1');
+  const leanClassify = Boolean(leanMode({ kind, full, ceoOnly, base: flag(rest, '--base'), env: process.env }));
   const cfExplicit = cfArgs.crossfireExplicit || marker?.crossfire !== undefined;
   let plan = planCrossfire({
     planText, goalText: extractOriginalGoal(planText), diffText, changedFiles,

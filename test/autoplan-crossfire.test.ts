@@ -1805,5 +1805,50 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
     expect(chItem).toBeDefined();
     expect(chItem.kind).toBe('approval');
     expect(gUc.items.some((i: any) => i.item_class === 'disagree')).toBe(false);
+
+    // 12. coverage_hold on high-risk --crossfire 1 / --no-outside promotes state.crossfire to 3 seats (no deadlock)
+    const { applyCoverageHoldChoices, buildDisagreeItem, emitClusterDisagrees } = await import('../lib/autoplan-gate-crossfire');
+    const holdState: any = {
+      out: dUc, phase_order: ['eng'], phases: { eng: { closed_at: '2026-12-17T00:00:00Z' } },
+      outside_enabled: false, max_rounds: 2, history: [],
+      crossfire: planCrossfire({ planText: 'Run DROP TABLE legacy_users.', mode: 'off', outsideEnabled: false }),
+    };
+    const holdReopen = new Set<any>();
+    const holdRes = applyCoverageHoldChoices(holdState, [{ item: { id: 'uc1', title: 'cov', kind: 'approval', recommended: 'a', phase: 'eng', item_class: 'coverage', options: [] }, chosen: 'b' }], holdReopen, 'human');
+    expect(holdRes.held).toBe(true);
+    expect(holdState.crossfire.planned_seats).toBe(3);
+    expect(holdState.crossfire.mode).toBe('auto');
+    expect(holdState.crossfire.disabled_reason).toBeUndefined();
+    expect(holdState.outside_enabled).toBe(true);
+
+    // 13. buildDisagreeItem never pulls unrelated native/outside verified winner from another cluster into option c
+    const nUnrel: any = { id: 'nu1', voice: 'native', severity: 'Medium', title: 'A', resolution: 'keep' };
+    const oUnrel: any = { id: 'ou1', voice: 'outside', severity: 'High', title: 'B', resolution: 'fix' };
+    const otherNative: any = { id: 'nu2', voice: 'native', severity: 'High', title: 'Other', resolution: 'other', evidence: { kind: 'file_line', ref: 'src/x.ts:1', verified: true } };
+    const clMapDis = new Map<string, any>([
+      ['nu1', { cluster_id: 'c1', members: [nUnrel, otherNative], seats: ['native'], families: ['anthropic'], disposition: 'single_seat', resolution_basis: 'verified_evidence', winner: otherNative, verified_count: 1, summary: '' }],
+      ['ou1', { cluster_id: 'c2', members: [oUnrel], seats: ['outside'], families: ['openai'], disposition: 'single_seat', resolution_basis: 'single_seat', winner: oUnrel, verified_count: 0, summary: '' }],
+    ]);
+    const chDis = new Set(['nu1', 'ou1']);
+    const disSafe = buildDisagreeItem({ id: 'd9', phase: 'eng', row: { native_id: 'nu1', outside_id: 'ou1', resolution: 'disagree', severity: { native: 'Medium', outside: 'High' } }, n: nUnrel, o: oUnrel, clusterById: clMapDis, challenged: chDis });
+    expect(disSafe.item.options.map(x => x.key)).toEqual(['a', 'b']);
+    expect(chDis.has('nu2')).toBe(false);
+
+    // 14. emitClusterDisagrees emits explicit disagree item for native vs seat-2 cluster (recommending verified winner)
+    const disPushed: any[] = [];
+    const nS2a: any = { id: 'na1', voice: 'native', model: 'anthropic/claude-opus-5-5', severity: 'Critical', title: 'Timeout', resolution: 'increase timeout' };
+    const s2Ver: any = { id: 's2a', voice: 'seat-2', model: 'google/gemini-4-neon', severity: 'Medium', title: 'Timeout', resolution: 'verified bounded retry', evidence: { kind: 'file_line', ref: 'src/retry.ts:4', verified: true } };
+    emitClusterDisagrees([{ cluster_id: 'cf-s2', members: [nS2a, s2Ver], seats: ['native', 'seat-2'], families: ['anthropic', 'google'], disposition: 'disagree', resolution_basis: 'verified_evidence', winner: s2Ver, verified_count: 1, summary: '' }], {
+      phase: 'eng', byId: new Map([['na1', nS2a], ['s2a', s2Ver]]), challenged: new Set(), nextD: () => 'd10', push: (it) => disPushed.push(it),
+    });
+    expect(disPushed.length).toBe(1);
+    expect(disPushed[0].item_class).toBe('disagree');
+    expect(disPushed[0].recommended).toBe('b');
+    expect(disPushed[0].recommended_basis).toContain('verified evidence');
+
+    // 15. classify accepts --full, --kind, --ceo-only
+    expect(autoplan(['classify', '--plan', pFlag, '--full'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['classify', '--plan', pFlag, '--kind', 'feature'], { env: isoEnv() }).status).toBe(0);
+    expect(autoplan(['classify', '--plan', pFlag, '--ceo-only'], { env: isoEnv() }).status).toBe(0);
   }, 30_000);
 });

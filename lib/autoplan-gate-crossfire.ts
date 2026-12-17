@@ -12,6 +12,7 @@ import {
   buildWhatChanged,
   evaluateCrossfireCoverage,
   reconcileCrossfire,
+  seatsForCount,
   type CrossfireCluster,
   type CrossfireCoverage,
   type WhatChangedSummary,
@@ -34,17 +35,16 @@ export function buildDisagreeItem(args: {
 }): { item: GateItem; ids: string } {
   const { id, phase, row, n, o, clusterById, challenged } = args;
   const nCluster = clusterById.get(n.id), oCluster = clusterById.get(o.id);
-  const cluster = nCluster?.resolution_basis === 'verified_evidence' ? nCluster
-    : oCluster?.resolution_basis === 'verified_evidence' ? oCluster
-    : nCluster && nCluster.members.length > 1 ? nCluster
-    : oCluster ?? nCluster;
-  const evWinner = cluster?.resolution_basis === 'verified_evidence' ? cluster.winner
-    : nCluster?.resolution_basis === 'verified_evidence' ? nCluster.winner
-    : oCluster?.resolution_basis === 'verified_evidence' ? oCluster.winner
-    : undefined;
-  const seat2 = (evWinner && evWinner.id !== n.id && evWinner.id !== o.id ? evWinner : undefined)
-    ?? cluster?.members.find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
+  const shared = nCluster && oCluster && nCluster.cluster_id === oCluster.cluster_id ? nCluster : undefined;
+  const cluster = shared ?? (nCluster?.resolution_basis === 'verified_evidence' ? nCluster : oCluster?.resolution_basis === 'verified_evidence' ? oCluster : nCluster ?? oCluster);
+  const seat2 = (shared ?? nCluster ?? oCluster)?.members.find(m => m.id !== n.id && m.id !== o.id && m.voice === 'seat-2' && !challenged.has(m.id));
   if (seat2) challenged.add(seat2.id);
+  const candidateIds = new Set([n.id, o.id, ...(seat2 ? [seat2.id] : [])]);
+  const verifiedMember = [nCluster, oCluster].flatMap(c => c?.members ?? []).find(m => candidateIds.has(m.id) && m.evidence?.verified);
+  const evWinner = verifiedMember
+    ?? (shared?.resolution_basis === 'verified_evidence' && candidateIds.has(shared.winner.id) ? shared.winner : undefined)
+    ?? (nCluster?.resolution_basis === 'verified_evidence' && candidateIds.has(nCluster.winner.id) ? nCluster.winner : undefined)
+    ?? (oCluster?.resolution_basis === 'verified_evidence' && candidateIds.has(oCluster.winner.id) ? oCluster.winner : undefined);
   const recOpt = seat2 && evWinner?.id === seat2.id ? 'c' : evWinner?.id === o.id ? 'b' : 'a';
   const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
   const dissentNote = cluster?.strongest_dissent ? `; strongest dissent (${cluster.strongest_dissent.seat}): ${cluster.strongest_dissent.position}` : '';
@@ -89,6 +89,46 @@ export function resolveFindingGroup(group: FindingRow[], cluster?: CrossfireClus
   }
   const fixes = [...new Set(group.map(g => g.resolution).filter((r): r is string => !!r))];
   return { primary: group[0]!, severity, fixes, dissentNote };
+}
+
+/** Emit explicit disagree items for multi-seat clusters (e.g. native vs seat-2 or verified lower-severity vs unverified High/Critical) not already emitted from consensus.rows. */
+export function emitClusterDisagrees(
+  clusters: CrossfireCluster[] | undefined,
+  ctx: { phase: string; byId: Map<string, FindingRow>; challenged: Set<string>; nextD: () => string; push: (item: GateItem, ids: string) => void },
+): void {
+  for (const c of clusters ?? []) {
+    if (c.disposition !== 'disagree' || c.members.length < 2) continue;
+    const live = c.members.filter(m => {
+      const row = ctx.byId.get(m.id) as (FindingRow & { settled_by?: string }) | undefined;
+      return Boolean(row && !row.settled_by && !ctx.challenged.has(m.id));
+    });
+    if (live.length < 2 || new Set(live.map(m => m.voice)).size < 2) continue;
+    const ordered = [
+      ...live.filter(m => m.voice === 'native'),
+      ...live.filter(m => m.voice === 'outside'),
+      ...live.filter(m => m.voice !== 'native' && m.voice !== 'outside'),
+    ].slice(0, 3);
+    ordered.forEach(m => ctx.challenged.add(m.id));
+    const optLetters = ['a', 'b', 'c'] as const;
+    const evWinner = c.resolution_basis === 'verified_evidence' && ordered.some(m => m.id === c.winner.id) ? c.winner : undefined;
+    const recIdx = evWinner ? Math.max(0, ordered.findIndex(m => m.id === evWinner.id)) : 0;
+    const basis = evWinner ? `verified evidence (${evWinner.evidence?.ref ?? evWinner.file ?? evWinner.voice})` : undefined;
+    const dissentNote = c.strongest_dissent ? `; strongest dissent (${c.strongest_dissent.seat}): ${c.strongest_dissent.position}` : '';
+    const options: GateOption[] = ordered.map((m, i) => {
+      const k = optLetters[i]!;
+      return { key: k, text: `${m.voice} position (${m.severity}${m.evidence?.verified ? `, verified evidence: ${m.resolution ?? m.title}` : m.resolution ? `: ${m.resolution}` : ''})`, changes_plan: i > 0 };
+    });
+    const reopenOpts = ordered.length > 2 ? 'b/c' : 'b';
+    ctx.push({
+      id: ctx.nextD(),
+      title: `${ordered[0]!.title} [${ordered.map(m => m.id).join(' vs ')}]`,
+      kind: 'auto', recommended: optLetters[recIdx]!, ...(basis ? { recommended_basis: basis } : {}),
+      phase: ctx.phase, item_class: 'disagree',
+      why: `voices disagree: ${ordered.map(m => `${m.voice} ${m.severity}`).join(', ')}${dissentNote}`,
+      cost: `${reopenOpts} reopens ${ctx.phase}${ctx.phase === 'eng' ? '' : ' and eng'}`,
+      options,
+    }, ordered.map(m => m.id).join('+'));
+  }
 }
 
 export interface ClusterChallengeCtx {
@@ -154,6 +194,12 @@ export function applyCoverageHoldChoices(
   for (const { item, chosen } of choices) {
     if (item.item_class !== 'coverage' || chosen !== 'b') continue;
     held = true;
+    if (state.crossfire?.size_risk === 'high_risk_irreversible' && (state.crossfire.planned_seats < 3 || state.crossfire.disabled_reason === 'crossfire_off' || state.crossfire.disabled_reason === 'no_outside')) {
+      const { disabled_reason: _dr, ...restCf } = state.crossfire;
+      state.crossfire = { ...restCf, mode: 'auto', planned_seats: 3, seats: seatsForCount(3) };
+      state.outside_enabled = true;
+      delete state.outside_not_run;
+    }
     const targets = (item.phase ?? '').split(',').map(p => p.trim()).filter((p): p is Phase => state.phase_order.includes(p as Phase));
     for (const phase of targets.length ? targets : state.phase_order) {
       if (!granted.has(phase)) {
