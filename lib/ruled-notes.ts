@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { branchKey, locate, readRecord, renderMode, repoVisibility, type ApprovalRow, type Env } from './approval-record';
 import { resolveStateRoot } from './state-root';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
+import { isDerivedCanonicalRulable, loadVerifiedDerivedFindings } from './review-derived-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
@@ -239,8 +240,18 @@ export function shiftedRulings(cwd: string, open: readonly unknown[], rows: read
     const id = typeof o === 'string' ? o : (o as any)?.id, fp = typeof o === 'string' ? o : (o as any)?.fingerprint;
     const m = typeof id === 'string' && typeof fp === 'string' ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(fp) : null;
     if (!m) continue;
-    const raisedAt = rows.filter(r => typeof r?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(r.commit_full) && Array.isArray(r.findings)
-      && r.findings.some((f: any) => f && f.action === 'open' && f.fingerprint === fp && rowFindingMatchesOpenId(r, f, id, fp))).at(-1)?.commit_full as string | undefined;
+    const raisedAt = rows.filter(r => {
+      if (typeof r?.commit_full !== 'string' || !/^[0-9a-f]{40}$/.test(r.commit_full)) return false;
+      let items: Record<string, any>[] = Array.isArray(r.findings) ? r.findings : [];
+      let derived = r.status_source === 'derived';
+      if (derived && (r.findings_file !== undefined || r.findings_unread)) {
+        if (r.findings_unread || typeof r.findings_file !== 'string') return false;
+        const loaded = loadVerifiedDerivedFindings(r, { cwd, repoRoot: cwd });
+        if (!loaded.ok) return false;
+        items = loaded.rows;
+      }
+      return items.some((f: any) => f && (f.action === 'open' || (derived && isDerivedCanonicalRulable(f))) && f.fingerprint === fp && rowFindingMatchesOpenId(r, f, id, fp));
+    }).at(-1)?.commit_full as string | undefined;
     const note = raisedAt && notes.find(n => n.finding !== fp && n.finding.startsWith(`${m[1]}:`) && n.finding.endsWith(`:${m[2]}`) && onHead(n.head) && shiftedFinding(cwd, n.finding, n.head, raisedAt) === fp);
     if (note) out.push({ finding: fp, head: note.head, line: `RULED_SHIFT: ${id} is ${note.finding} ruled at ${note.head.slice(0, 12)} (approval ${note.approval}); only lines above it changed by ${raisedAt!.slice(0, 12)}, so the ruling covers it` });
   }

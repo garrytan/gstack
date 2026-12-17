@@ -9,7 +9,8 @@ import { hasNonZeroDerivedCount, hydratedMatchesDiskRows, isDerivedContradictory
 import { evaluateReviewRun, validateShipRow } from '../lib/review-eligibility';
 import { ReviewLogError, bindReview, deriveFromFindings, isFileHydratedDerivedRow, reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 import { reviewRowKey, summarizeReviewLoop } from '../lib/review-scope';
-import { clearByReview } from '../lib/review-trailer-clearing';
+import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
+import { shiftedRulings } from '../lib/ruled-notes';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -1485,6 +1486,190 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
       const cleared = clearByReview(gitRepo, { head: fixSha, baseRef: 'main', rows: [raisedRow, cleanRow], open: ['app.ts:1:bug'] });
       expect(cleared.length).toBe(1);
       expect(cleared[0]!.id).toBe('app.ts:1:bug');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('post-v4 regression controls: rank-4 claimed rows, trimmed findings_file + resolveStateRoot, contradictory freshness, fail-closed trailer clearing, followedIds, and shiftedRulings', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-v4-'));
+    const repo = path.join(tmp, 'repo');
+    const stateRoot = path.join(tmp, 'state');
+    const altStateDir = path.join(tmp, 'alt-state-dir');
+    const opts = { cwd: repo, repoRoot: repo, stateRoot };
+    const fp1 = 'src/a.ts:10:bug';
+    const fp2 = 'src/b.ts:20:bug';
+    try {
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(altStateDir, { recursive: true });
+
+      // 1. Ruling one finding on a claimed row with an unruled P0 or [CRITICAL] finding stays UNVERIFIED
+      for (const sev of ['P0', '[CRITICAL]']) {
+        const claimedP0Row: Record<string, any> = {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_found', status_source: 'claimed',
+          issues_found: 2, critical: 2, completed: true, converged: false, wtree: WTREE,
+          findings: [
+            { fingerprint: fp1, severity: 'CRITICAL', action: 'deferred' },
+            { fingerprint: fp2, severity: sev, action: 'deferred' },
+          ],
+          review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+        };
+        expect(reviewFreshness(claimedP0Row, WTREE, new Set([fp1]))?.status, sev).toBe('UNVERIFIED');
+      }
+
+      // 2. deriveFromFindings persists trimmed resolved path, honors readOpts.cwd, and bindReview uses resolveStateRoot(env)
+      const relFile = path.join(repo, 'rel-derived.jsonl');
+      fs.writeFileSync(relFile, JSON.stringify({ fingerprint: fp1, severity: 'CRITICAL', blocking: true, disposition: 'fixed' }) + '\n');
+      const paddedDerived = deriveFromFindings({ skill: 'review', via: 'ship' }, `  ${relFile}  `, undefined, opts);
+      expect(paddedDerived.findings_file).toBe(relFile);
+      const relDerived = deriveFromFindings({ skill: 'review', via: 'ship' }, 'rel-derived.jsonl', undefined, opts);
+      expect(relDerived.findings_file).toBe(relFile);
+
+      const altFile = path.join(altStateDir, 'from-state-dir.jsonl');
+      fs.writeFileSync(altFile, JSON.stringify({ fingerprint: fp1, severity: 'INFORMATIONAL', blocking: false, action: 'noted' }) + '\n');
+      const startDir = path.join(altStateDir, 'starts');
+      const token = 'abcdef12-1234-1234-1234-1234567890ab';
+      fs.mkdirSync(path.join(startDir, '.review-starts'), { recursive: true });
+      fs.writeFileSync(path.join(startDir, '.review-starts', `${token}.json`), JSON.stringify({ skill: 'review', wtree: WTREE, started_at: '2026-12-16T00:00:00Z' }));
+      const boundAlt = bindReview(
+        { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true },
+        token,
+        { GSTACK_REVIEW_DIR: startDir, GSTACK_STATE_DIR: altStateDir, GSTACK_STAMP_WTREE: WTREE },
+        altFile,
+      );
+      expect(boundAlt.status).toBe('clean');
+      expect(boundAlt.findings_file).toBe(altFile);
+
+      // 3. reviewFreshness and rulings fail closed on contradictory derived findings
+      const contraHighFile = path.join(stateRoot, 'contra-high.jsonl');
+      const contraHighContent = JSON.stringify({ fingerprint: fp1, severity: 'High', disposition: 'fixed', status: 'open' }) + '\n';
+      fs.writeFileSync(contraHighFile, contraHighContent);
+      const contraHighRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        issues_found: 1, findings_total: 1, findings_open: 0, findings_resolved: 1, unresolved: 0, critical_gaps: 0,
+        findings_file: contraHighFile, findings_sha256: sha256(contraHighContent),
+        completed: true, converged: true, wtree: WTREE,
+        review_binding: { state: 'verified', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([contraHighRow], opts);
+      expect(reviewFreshness(contraHighRow, WTREE)?.status).toBe('UNVERIFIED');
+      expect(reviewFreshness(contraHighRow, WTREE, new Set([fp1]))?.status).toBe('UNVERIFIED');
+
+      // 4. Unlogged fix-check ledger (followedIds) cannot clear a contradictory derived blocker
+      const contraOpenFile = path.join(stateRoot, 'contra-open.jsonl');
+      const contraOpenContent = JSON.stringify({ fingerprint: fp1, severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'open', ledger_id: 'p1/rt#1' }) + '\n';
+      fs.writeFileSync(contraOpenFile, contraOpenContent);
+      const contraRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 1, findings_total: 1, findings_open: 1, findings_resolved: 0, unresolved: 1, critical_gaps: 1,
+        findings_file: contraOpenFile, findings_sha256: sha256(contraOpenContent), timestamp: '2026-12-16T00:01:00Z',
+      };
+      const followedSum = summarizeReviewLoop(
+        [contraRow],
+        '2026-12-16T00:00:00Z',
+        [[{ id: 'rt#1', key: 'p1/rt#1', locus: 'src/a.ts:10' }]],
+        [
+          { started: Date.parse('2026-12-16T00:00:30Z'), fixCheck: false, name: 'p1', ids: ['p1/rt#1'], judged: true },
+          { started: Date.parse('2026-12-16T00:02:00Z'), fixCheck: true, name: 'fc', ids: [] },
+        ],
+        [],
+        opts,
+      );
+      expect(followedSum.unrecorded).toBe(1);
+      expect(followedSum.fixed).toBe(0);
+
+      // 5. Git fixture for clearByTrailer, clearByReview, tampered raisedBy, escaped/tampered Pass 2, and shiftedRulings
+      const gitRepo = path.join(tmp, 'git-v4');
+      fs.mkdirSync(gitRepo, { recursive: true });
+      const gitRun = (...args: string[]) => spawnSync('git', args, { cwd: gitRepo, encoding: 'utf8', timeout: 15_000 });
+      expect(gitRun('init', '-b', 'main').status).toBe(0);
+      expect(gitRun('config', 'user.email', 'test@example.com').status).toBe(0);
+      expect(gitRun('config', 'user.name', 'Test').status).toBe(0);
+      fs.writeFileSync(path.join(gitRepo, 'app.ts'), 'export const a = 1;\nexport const b = 2;\n');
+      expect(gitRun('add', '.').status).toBe(0);
+      expect(gitRun('commit', '-m', 'base').status).toBe(0);
+      expect(gitRun('checkout', '-b', 'feat').status).toBe(0);
+      fs.writeFileSync(path.join(gitRepo, 'app.ts'), 'export const a = 10;\nexport const b = 2;\n');
+      expect(gitRun('add', '.').status).toBe(0);
+      expect(gitRun('commit', '-m', 'raise').status).toBe(0);
+      const raiseSha = gitRun('rev-parse', 'HEAD').stdout.trim();
+      const raiseTree = gitRun('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+      // Insert 2 lines above line 1 and modify line 1 so both shiftedRulings (on line 2 -> line 4) and clearByTrailer/clearByReview work
+      fs.writeFileSync(path.join(gitRepo, 'app.ts'), '// pad1\n// pad2\nexport const a = 11;\nexport const b = 2;\n');
+      expect(gitRun('add', '.').status).toBe(0);
+      expect(gitRun('commit', '-m', 'fix app', '--trailer', 'Review-Finding: p1/sp#1 reader=specialist-batched').status).toBe(0);
+      const fixSha = gitRun('rev-parse', 'HEAD').stdout.trim();
+      const fixTree = gitRun('rev-parse', 'HEAD^{tree}').stdout.trim();
+
+      // Canonical derived deferred blocker clears via BOTH clearByTrailer and clearByReview
+      const canonDefFile = path.join(stateRoot, 'canon-def.jsonl');
+      const canonDefContent = JSON.stringify({ ledger_id: 'p1/sp#1', fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', blocking: true, disposition: 'deferred', path: 'app.ts', line: 1 }) + '\n';
+      fs.writeFileSync(canonDefFile, canonDefContent);
+      const raisedDefRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        issues_found: 1, findings_total: 1, findings_open: 0, findings_resolved: 1, unresolved: 0, critical_gaps: 0,
+        commit_full: raiseSha, tree: raiseTree, wtree: raiseTree, completed: true, converged: false,
+        findings_file: canonDefFile, findings_sha256: sha256(canonDefContent), findings_from: canonDefFile,
+        findings: [{ ledger_id: 'p1/sp#1', fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', blocking: true, path: 'app.ts', line: 1 }],
+        timestamp: '2026-12-16T00:01:00Z',
+        review_binding: { state: 'incomplete', start_wtree: raiseTree, end_wtree: raiseTree, started_at: '2026-12-16T00:00:50Z' },
+      };
+      const cleanClaimedPass2: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', status_source: 'claimed',
+        issues_found: 0, critical: 0, findings: [],
+        commit_full: fixSha, tree: fixTree, wtree: fixTree, completed: true, converged: true,
+        timestamp: '2026-12-16T00:03:00Z',
+        review_binding: { state: 'verified', start_wtree: fixTree, end_wtree: fixTree, started_at: '2026-12-16T00:02:50Z' },
+      };
+      const openSpec = [{ id: 'p1/sp#1', fingerprint: 'app.ts:1:bug' }];
+      expect(clearByTrailer(gitRepo, { head: fixSha, baseRef: 'main', rows: [raisedDefRow, cleanClaimedPass2], open: openSpec })).toHaveLength(1);
+      expect(clearByReview(gitRepo, { head: fixSha, baseRef: 'main', rows: [raisedDefRow, cleanClaimedPass2], open: openSpec })).toHaveLength(1);
+
+      // Tampered derived raisedBy row (bad sha256) fails closed instead of falling back to unverified inline findings
+      const tamperedRaisedRow = {
+        ...raisedDefRow,
+        findings_sha256: '0'.repeat(64),
+        findings: [{ ledger_id: 'p1/sp#1', fingerprint: 'app.ts:1:bug', severity: 'CRITICAL', action: 'open', path: 'app.ts', line: 1 }],
+      };
+      expect(clearByTrailer(gitRepo, { head: fixSha, baseRef: 'main', rows: [tamperedRaisedRow, cleanClaimedPass2], open: openSpec })).toEqual([]);
+      expect(clearByReview(gitRepo, { head: fixSha, baseRef: 'main', rows: [tamperedRaisedRow, cleanClaimedPass2], open: openSpec })).toEqual([]);
+
+      // Pass 2 clean derived row with mismatched sha256 or hybrid inline findings fails closed in cleanReviewOf
+      const emptyFile = path.join(stateRoot, 'empty-pass2.jsonl');
+      fs.writeFileSync(emptyFile, '');
+      const badShaPass2 = {
+        ...cleanClaimedPass2, status_source: 'derived', findings_file: emptyFile, findings_sha256: 'f'.repeat(64),
+        findings_total: 0, findings_open: 0, findings_resolved: 0, unresolved: 0, critical_gaps: 0, findings: undefined,
+      };
+      expect(clearByTrailer(gitRepo, { head: fixSha, baseRef: 'main', rows: [raisedDefRow, badShaPass2], open: openSpec })).toEqual([]);
+      const hybridPass2 = {
+        ...cleanClaimedPass2, status_source: 'derived', findings_file: emptyFile, findings_sha256: sha256(''),
+        findings_total: 0, findings_open: 0, findings_resolved: 0, unresolved: 0, critical_gaps: 0,
+        findings: [{ fingerprint: 'app.ts:2:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+      };
+      expect(clearByTrailer(gitRepo, { head: fixSha, baseRef: 'main', rows: [raisedDefRow, hybridPass2], open: openSpec })).toEqual([]);
+
+      // shiftedRulings matches canonical derived blocker at shifted line 4 after review-read strips disposition
+      const shiftedFile = path.join(stateRoot, 'shifted-canon.jsonl');
+      const shiftedContent = JSON.stringify({ fingerprint: 'app.ts:4:bug', severity: 'CRITICAL', blocking: true, disposition: 'open', path: 'app.ts', line: 4 }) + '\n';
+      fs.writeFileSync(shiftedFile, shiftedContent);
+      const shiftedRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 1, findings_total: 1, findings_open: 1, findings_resolved: 0, unresolved: 1, critical_gaps: 1,
+        commit_full: fixSha, tree: fixTree, findings_file: shiftedFile, findings_sha256: sha256(shiftedContent),
+        findings: [{ fingerprint: 'app.ts:4:bug', severity: 'CRITICAL', blocking: true, path: 'app.ts', line: 4 }],
+      };
+      const shifted = shiftedRulings(
+        gitRepo,
+        ['app.ts:4:bug'],
+        [shiftedRow],
+        [{ finding: 'app.ts:2:bug', head: raiseSha, by: 'owner', reason: 'accepted note', at: '2026-12-16T00:01:00Z', approval: 'a-0123456789ab' }],
+        () => true,
+      );
+      expect(shifted).toHaveLength(1);
+      expect(shifted[0]!.finding).toBe('app.ts:4:bug');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -92,8 +92,9 @@ export function isDerivedContradictory(f: Record<string, any>): boolean {
       return (disp !== undefined && !CANONICAL_RULABLE_DISPOSITIONS.has(disp))
         || (st !== undefined && !CANONICAL_RULABLE_STATUSES.has(st));
     }
+    const allowClosedStatus = st === 'closed' && f.blocking !== true && !isRank4Severity(f.severity);
     return (disp !== undefined && !NON_FIXED_COMPAT_DISPOSITIONS.has(disp))
-      || (st !== undefined && !NON_FIXED_COMPAT_STATUSES.has(st));
+      || (st !== undefined && !NON_FIXED_COMPAT_STATUSES.has(st) && !allowClosedStatus);
   }
   if (disp !== undefined && !DERIVED_CLOSED_DISPOSITIONS.has(disp) && !CANONICAL_RULABLE_DISPOSITIONS.has(disp)) return true;
   if (st !== undefined && !DERIVED_CLOSED_STATUSES.has(st) && !CANONICAL_RULABLE_STATUSES.has(st)) return true;
@@ -309,7 +310,7 @@ export function loadVerifiedDerivedFindings(
   return { ok: true, rows: parsed.rows };
 }
 
-function sameJsonValue(a: unknown, b: unknown): boolean {
+export function sameJsonValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (Array.isArray(a) || Array.isArray(b)) {
@@ -322,7 +323,7 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
     && ka.every(k => Object.prototype.hasOwnProperty.call(b, k) && sameJsonValue(a[k], b[k]));
 }
 
-function hydratedMatchesDiskRow(inlineItem: unknown, diskItem: Record<string, any>): boolean {
+export function hydratedMatchesDiskRow(inlineItem: unknown, diskItem: Record<string, any>): boolean {
   if (!isPlainRecord(inlineItem) || !isPlainRecord(diskItem)) return false;
   const stripDispOk = (inlineItem.disposition === undefined || sameJsonValue(inlineItem.disposition, diskItem.disposition)) && (() => {
     const ki = Object.keys(inlineItem).filter(k => k !== 'disposition' && inlineItem[k] !== undefined);

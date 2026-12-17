@@ -11,6 +11,7 @@ import {
   isBorrowedDerivedFromString,
   isDerivedBlockingResolved,
   isDerivedCanonicalRulable,
+  isDerivedContradictory,
   isDerivedOutsideDeferredAllowed,
   isGateTaggedFinding,
   isRank4Severity,
@@ -25,6 +26,7 @@ import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { thisRunOwner } from './ship-run-record';
+import { resolveStateRoot } from './state-root';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker, stampGateFindings };
 
@@ -294,7 +296,9 @@ function deriveWithRows(
   readOpts?: DerivedFindingsReadOpts,
 ): { rec: Record<string, any>; rows: Record<string, any>[] } {
   const hasControl = /[\x00-\x1f\x7f]/.test(findingsPath);
-  const resolvedPath = !hasControl && findingsPath.trim() ? resolve(findingsPath.trim()) : findingsPath;
+  const trimmedPath = findingsPath.trim();
+  const baseCwd = readOpts?.cwd?.trim() || process.cwd();
+  const resolvedPath = !hasControl && trimmedPath ? resolve(baseCwd, trimmedPath) : findingsPath;
   const loaded = readContainedFindingsFile(resolvedPath, allowedDerivedFindingsRoots(readOpts));
   if (!loaded.ok) {
     if (loaded.reason.includes('escapes allowed roots') || loaded.reason.includes('symlink, non-file, or oversize') || loaded.reason.includes('is invalid')) {
@@ -318,7 +322,7 @@ function deriveWithRows(
   }
   const findingsSha = createHash('sha256').update(loaded.rawBuf).digest('hex');
   return {
-    rec: { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha },
+    rec: { ...rec, ...derived, status_source: 'derived', findings_file: resolvedPath, findings_sha256: findingsSha },
     rows: parsed.rows,
   };
 }
@@ -339,10 +343,11 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
-  const stateRoot = env.GSTACK_REVIEW_STATE_ROOT || env.GSTACK_STATE_ROOT || env.GSTACK_HOME;
-  const deriveReadOpts: DerivedFindingsReadOpts | undefined = (env.GSTACK_REVIEW_REPO || stateRoot)
-    ? { ...(env.GSTACK_REVIEW_REPO ? { repoRoot: env.GSTACK_REVIEW_REPO } : {}), ...(stateRoot ? { stateRoot } : {}) }
-    : undefined;
+  const stateRoot = env.GSTACK_REVIEW_STATE_ROOT || resolveStateRoot(env);
+  const deriveReadOpts: DerivedFindingsReadOpts = {
+    ...(env.GSTACK_REVIEW_REPO ? { repoRoot: env.GSTACK_REVIEW_REPO } : {}),
+    stateRoot,
+  };
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, deriveReadOpts) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
@@ -434,9 +439,9 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
 
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
-    ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || isGateTaggedFinding(f))) ||
+    ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isRank4Severity(f.severity) || isGateTaggedFinding(f))) ||
     (isGateTaggedFinding(f) && !(typeof f.gate === 'string' && f.gate.trim().length > 0 && (f.action === 'kept' || f.action === 'restored'))) ||
-    (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
+    (!f.gate && isRank4Severity(f.severity) && f.action !== 'fixed' && f.action !== 'auto-fixed'));
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
  * What a ruling must cover before rulings can clear a row: every unresolved finding and every one the reader marked blocking,
@@ -470,7 +475,7 @@ const isVerifiedOutsideDeferredForRow = (rec: Record<string, any>, f: unknown, h
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>, derived = false) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
   (isGateTaggedFinding(f)
     ? typeof f.gate === 'string' && f.gate.trim().length > 0 && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`)
-    : (RULABLE.has(f.action) || (derived && isDerivedCanonicalRulable(f))) && ruled.has(f.fingerprint));
+    : (!derived || !isDerivedContradictory(f)) && (RULABLE.has(f.action) || (derived && isDerivedCanonicalRulable(f))) && ruled.has(f.fingerprint));
 
 const isNonBlockingInformationalNote = (f: Record<string, any>) =>
   typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
@@ -480,14 +485,16 @@ const isNonBlockingInformationalNote = (f: Record<string, any>) =>
 
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
   const outsideDeferred = isVerifiedOutsideDeferredForRow(rec, f, hasEmptyPrDiff);
-  if (isDerivedSemanticsRow(rec) && isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && !outsideDeferred) return true;
-  if (isFileHydratedDerivedRow(rec) && record(f) && !outsideDeferred) {
-    if (isGateTaggedFinding(f)) return true;
+  const derivedRow = isDerivedSemanticsRow(rec);
+  if (derivedRow && isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && !outsideDeferred) return true;
+  if (derivedRow && record(f) && !outsideDeferred) {
+    if (isDerivedContradictory(f)) return true;
+    if (isFileHydratedDerivedRow(rec) && isGateTaggedFinding(f)) return true;
     if (isRank4Severity(f.severity) || f.blocking === true) return !isDerivedBlockingResolved(f);
     if (isDerivedBlockingResolved(f)) return false;
   }
   return holdsOpen(f, hasEmptyPrDiff) ||
-    (isDerivedSemanticsRow(rec) && record(f) && !outsideDeferred &&
+    (derivedRow && record(f) && !outsideDeferred &&
       isOpenFinding(f) && !isNonBlockingInformationalNote(f));
 };
 
@@ -649,14 +656,17 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   // issues_found, and the legacy `critical` and Codex counters stay as they were.
   rec = cleared;
   const isFileHydratedDerived = isFileHydratedDerivedRow(rec);
+  const isDerivedRow = isDerivedSemanticsRow(rec);
   const findingUnresolved = (f: unknown): boolean => {
     const outsideDeferred = isVerifiedOutsideDeferredForRow(rec, f, rowOutsideDiff);
-    if (isDerivedSemanticsRow(rec) && isVerifiedOutsideDeferred(f, rowOutsideDiff) && !outsideDeferred) return true;
-    if (isFileHydratedDerived && record(f) && !outsideDeferred) {
-      if (isGateTaggedFinding(f)) return true;
+    if (isDerivedRow && isVerifiedOutsideDeferred(f, rowOutsideDiff) && !outsideDeferred) return true;
+    if (isDerivedRow && record(f) && !outsideDeferred) {
+      if (isDerivedContradictory(f)) return true;
+      if (isFileHydratedDerived && isGateTaggedFinding(f)) return true;
       if (isRank4Severity(f.severity) || f.blocking === true) {
         return !isDerivedBlockingResolved(f);
       }
+      if (isDerivedBlockingResolved(f)) return false;
     }
     return unresolvedFinding(f, rowOutsideDiff);
   };
