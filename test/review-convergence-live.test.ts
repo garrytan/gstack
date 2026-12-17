@@ -2494,7 +2494,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(txt, rel).not.toContain("(<2/2; else stop)");
     }
 
-    // D4 stateful: 4-round converging repo + bin/gstack-review-plan --pass 4 --last full --blocking-open -> NEXT: full (R5), fixed2/disabled -> NEXT: stop
+    // D4 stateful: 4-round converging repo + bin/gstack-review-plan --pass 4 --last full: unfixed --blocking-open stays NEXT: stop, --fixed-blocking -> NEXT: full (R5), fixed2/disabled -> NEXT: stop
     const fx4 = makeLiveRepo("feat/rc2-d4-stateful-plan");
     const c1 = fx4.commitFile("s.ts", "export const s = 1;\n", "r1");
     const c2 = fx4.commitFile("s.ts", "export const s = 2;\n", "r2");
@@ -2525,14 +2525,19 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     }
     fx4.writeRoundsLedger(ledgerRounds);
 
-    const planConv = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 30_000 });
+    const planOpen = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 30_000 });
+    expect(planOpen.status).toBe(0);
+    expect(planOpen.stdout).toContain("NEXT: stop");
+    expect(planOpen.stdout).not.toContain("NEXT: full");
+
+    const planConv = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 30_000 });
     expect(planConv.status).toBe(0);
     expect(planConv.stdout).toContain("NEXT: full");
     expect(planConv.stdout).toContain("convergence-authorized round 5");
     expect(c5.head).toHaveLength(40);
 
     for (const optEnv of [{ GSTACK_REVIEW_CAP_MODE: "fixed2" }, { GSTACK_CONVERGENCE_DISABLED: "1" }, { GSTACK_REVIEW_CONVERGENCE_PILOT: "0" }, { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }]) {
-      const planStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...optEnv }, encoding: "utf8", timeout: 30_000 });
+      const planStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...optEnv }, encoding: "utf8", timeout: 30_000 });
       expect(planStop.stdout).toContain("NEXT: stop");
     }
 

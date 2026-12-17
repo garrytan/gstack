@@ -1,0 +1,2 @@
+### Fixed
+- **Review planner open-blocker safety guard:** `gstack-review-plan` now keeps unfixed `--blocking-open` queries on `NEXT: stop` under convergence continuation instead of clearing `blockingOpen` and planning a follow-up pass when no fix flag (`--fixed-blocking`, `--fixed-below`, or `--touched-gate`) was passed, while preserving open blocking findings until they are fixed and advancing cleanly once `--fixed-blocking` is supplied.
