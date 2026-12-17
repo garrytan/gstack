@@ -6,6 +6,12 @@ import { locate, readRecord } from './approval-record';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
+import {
+  hasNonZeroDerivedCount,
+  hydratedMatchesDiskRows,
+  loadVerifiedDerivedFindings,
+  type DerivedFindingsReadOpts,
+} from './review-derived-findings';
 import { rank, readLedger, verify } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
@@ -33,34 +39,46 @@ const hasRecordedDisposition = (f: Row, derived: boolean): boolean => {
   return derived && (typeof f.disposition === 'string' || typeof f.status === 'string');
 };
 
-function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows: readonly Row[]; derived: boolean } | { error: string } {
+function resolveRowFindings(
+  row: Row,
+  derivedFindings?: readonly Row[],
+  opts?: DerivedFindingsReadOpts,
+): { rows: readonly Row[]; derived: boolean } | { error: string } {
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
+  if (typeof row.findings_unread === 'string' && row.findings_unread.length > 0) {
+    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${row.findings_unread}` };
+  }
   const inline = Array.isArray(row.findings) ? row.findings : [];
-  const hydratedFromFile = inline.length > 0 && row.status_source === 'derived' &&
-    typeof row.findings_file === 'string' && row.findings_from === row.findings_file;
-  if ((inline.length > 0 && !hydratedFromFile) || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
+  const isDerivedWithFile = row.status_source === 'derived' && typeof row.findings_file === 'string';
+  const hydratedFromFile = inline.length > 0 && isDerivedWithFile && row.findings_from === row.findings_file;
+  if (isDerivedWithFile && inline.length > 0 && !hydratedFromFile) {
+    return { error: 'REVIEW_CRITICAL_WITHOUT_FINDINGS: hybrid derived row carries inline findings alongside findings_file' };
+  }
+  if (!isDerivedWithFile) {
     return { rows: inline, derived: row.status_source === 'derived' };
   }
-  try {
-    const read = readJsonl(row.findings_file);
-    if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
-    if (hydratedFromFile && read.rows.length !== inline.length) {
-      return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: hydrated findings count (${inline.length}) disagrees with findings_file ${row.findings_file} (${read.rows.length})` };
-    }
-    return { rows: read.rows, derived: true };
-  } catch {
-    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
+  const loaded = loadVerifiedDerivedFindings(row, opts);
+  if (!loaded.ok) {
+    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${loaded.reason}` };
   }
+  if (hydratedFromFile && !hydratedMatchesDiskRows(inline, loaded.rows)) {
+    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: hydrated findings disagree with findings_file ${row.findings_file}` };
+  }
+  return { rows: loaded.rows, derived: true };
 }
 
-function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {
+function scalarProblem(row: Row, derivedFindings?: readonly Row[], opts?: DerivedFindingsReadOpts): string | undefined {
   const hasClaim = (row.critical !== undefined && row.critical !== null) || (row.issues_found !== undefined && row.issues_found !== null);
-  if (!hasClaim) return;
-  const resolved = resolveRowFindings(row, derivedFindings);
+  const isDerivedWithFile = row.status_source === 'derived' && typeof row.findings_file === 'string';
+  const needsDerivedCheck = isDerivedWithFile &&
+    (Boolean(row.findings_unread) || hasNonZeroDerivedCount(row) || (Array.isArray(row.findings) && row.findings.length > 0));
+  if (!hasClaim && !needsDerivedCheck) return;
+  const resolved = resolveRowFindings(row, derivedFindings, opts);
   if ('error' in resolved) {
-    const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
+    const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0 || needsDerivedCheck;
     return claimed ? resolved.error : undefined;
   }
+  if (!hasClaim) return;
   const recorded = resolved.rows.filter(f => hasRecordedDisposition(f, resolved.derived));
   const critical = recorded.filter(f => rank(f.severity) === 4);
   for (const [field, count] of [['critical', critical.length], ['issues_found', recorded.length]] as const) {
@@ -128,6 +146,7 @@ interface RunInput {
   reviewedTree?: string;
   citationVerified?: boolean;
   carriedFromTree?: string;
+  repoRoot?: string;
 }
 
 const TREE_SHA = /^[0-9a-f]{40,64}$/;
@@ -314,7 +333,8 @@ export function evaluateReviewRun(input: RunInput) {
   const { summary, rows } = input;
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const passes = dedupePassRows(rows);
-  const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
+  const readOpts = input.repoRoot ? { repoRoot: input.repoRoot } : undefined;
+  const problem = loopRows.map(r => scalarProblem(r, undefined, readOpts)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
   if (!passes.length) {
     if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };

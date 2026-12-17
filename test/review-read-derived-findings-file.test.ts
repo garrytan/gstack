@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { validateShipRow } from '../lib/review-eligibility';
+import { evaluateReviewRun, validateShipRow } from '../lib/review-eligibility';
 import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
+import { summarizeReviewLoop } from '../lib/review-scope';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -502,5 +503,308 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  test('fails closed on contradictory resolution fields, gate dispositions, non-CRITICAL blocking/P0 deferred, hybrid rows, and null-byte path', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-neg-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const repoDir = path.join(tmp, 'repo');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(repoDir, { recursive: true });
+
+      const cases: Array<{ name: string; finding: Record<string, unknown> }> = [
+        { name: 'action fixed + disposition deferred', finding: { severity: 'Critical', action: 'fixed', disposition: 'deferred' } },
+        { name: 'disposition fixed + status open', finding: { severity: 'Critical', disposition: 'fixed', status: 'open' } },
+        { name: 'empty disposition string', finding: { severity: 'Critical', action: 'fixed', disposition: '   ' } },
+        { name: 'gate with disposition fixed', finding: { severity: 'Critical', gate: 'RH-1', gate_id: 'g1', disposition: 'fixed' } },
+        { name: 'gate_id-only with action fixed', finding: { severity: 'CRITICAL', gate_id: 'g1', action: 'fixed' } },
+        { name: 'non-string truthy gate with disposition deferred', finding: { severity: 'CRITICAL', gate: true, disposition: 'deferred' } },
+        { name: 'non-CRITICAL blocking deferred', finding: { severity: 'High', blocking: true, disposition: 'deferred' } },
+        { name: 'P0 deferred', finding: { severity: 'P0', disposition: 'deferred' } },
+        { name: '[CRITICAL] deferred', finding: { severity: '[CRITICAL]', disposition: 'deferred' } },
+      ];
+
+      for (const [idx, c] of cases.entries()) {
+        const file = path.join(stateRoot, `case-${idx}.jsonl`);
+        const content = JSON.stringify({ fingerprint: `src/a.ts:${idx + 1}:x`, ...c.finding }) + '\n';
+        fs.writeFileSync(file, content);
+        const row = baseCleanDerivedRow(file, sha256(content), 1);
+        withCollectedFindings([row], { stateRoot, cwd: repoDir });
+        expect(reviewFreshness(row, WTREE)?.status, c.name).toBe('UNVERIFIED');
+      }
+
+      // Null-byte path rejected
+      const nullRow = baseCleanDerivedRow(path.join(stateRoot, 'bad\0.jsonl'), undefined, 1);
+      withCollectedFindings([nullRow], { stateRoot, cwd: repoDir });
+      expect(nullRow.findings_unread).toContain('invalid');
+      expect(reviewFreshness(nullRow, WTREE)?.status).toBe('UNVERIFIED');
+
+      // Hybrid derived row carrying inline findings alongside findings_file fails closed everywhere
+      const hybridFile = path.join(stateRoot, 'hybrid.jsonl');
+      const hybridContent = JSON.stringify({ severity: 'Critical', disposition: 'deferred' }) + '\n';
+      fs.writeFileSync(hybridFile, hybridContent);
+      const hybridRow: Record<string, any> = {
+        ...baseCleanDerivedRow(hybridFile, sha256(hybridContent), 1),
+        findings: [{ fingerprint: 'src/a.ts:1:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+      };
+      // Direct reviewFreshness fails closed even before withCollectedFindings
+      expect(reviewFreshness({ ...hybridRow }, WTREE)?.status).toBe('UNVERIFIED');
+      withCollectedFindings([hybridRow], { stateRoot, cwd: repoDir });
+      expect(hybridRow.findings_unread).toContain('hybrid derived row');
+      expect(reviewFreshness(hybridRow, WTREE)?.status).toBe('UNVERIFIED');
+      expect(() => validateShipRow(hybridRow)).toThrow('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
+
+  test('stopped derived pass combining canonical fixed CRITICAL and owner-ruled CRITICAL clears in withoutRuledNotes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-ruled-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const repoDir = path.join(tmp, 'repo');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(repoDir, { recursive: true });
+
+      const fixedAndOpen = path.join(stateRoot, 'mixed.jsonl');
+      const content = [
+        JSON.stringify({ fingerprint: 'a.ts:1:bug', severity: 'Critical', disposition: 'fixed' }),
+        JSON.stringify({ fingerprint: 'b.ts:2:bug', severity: 'Critical', action: 'open' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(fixedAndOpen, content);
+
+      const stoppedRow: Record<string, any> = {
+        skill: 'review',
+        via: 'ship',
+        pass: 1,
+        review_scope: 'frozen',
+        status: 'issues_open',
+        status_source: 'derived',
+        issues_found: 2,
+        unresolved: 1,
+        critical_gaps: 1,
+        findings_total: 2,
+        findings_open: 1,
+        findings_resolved: 1,
+        critical: 0,
+        completed: true,
+        converged: false,
+        findings_file: fixedAndOpen,
+        findings_sha256: sha256(content),
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([stoppedRow], { stateRoot, cwd: repoDir });
+      expect(stoppedRow.findings_from).toBe(fixedAndOpen);
+      const ruled = new Set(['b.ts:2:bug']);
+      expect(reviewFreshness(stoppedRow, WTREE, ruled)).toEqual({
+        status: 'CURRENT',
+        reason: 'completed clean pass on unchanged content',
+      });
+      expect(rulingGap(stoppedRow, ruled, new Set())).toBeUndefined();
+
+      // Negative control: deferred (unfixed) CRITICAL beside owner-ruled CRITICAL stays UNVERIFIED
+      const deferredAndOpen = path.join(stateRoot, 'mixed-deferred.jsonl');
+      const deferredContent = [
+        JSON.stringify({ fingerprint: 'a.ts:1:bug', severity: 'Critical', disposition: 'deferred' }),
+        JSON.stringify({ fingerprint: 'b.ts:2:bug', severity: 'Critical', action: 'open' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(deferredAndOpen, deferredContent);
+      const blockedRow: Record<string, any> = {
+        ...stoppedRow,
+        findings: undefined,
+        findings_from: undefined,
+        findings_unread: undefined,
+        findings_file: deferredAndOpen,
+        findings_sha256: sha256(deferredContent),
+      };
+      withCollectedFindings([blockedRow], { stateRoot, cwd: repoDir });
+      expect(reviewFreshness(blockedRow, WTREE, ruled)?.status).toBe('UNVERIFIED');
+      expect(rulingGap(blockedRow, ruled, new Set())).toContain('a.ts:1:bug');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('gstack-review-scope summary accepts canonical fixed derived rows, resolves repo-root files from subdirs, and fails closed on escape/tamper/hybrid', () => {
+    const varTmpBase = fs.existsSync('/var/tmp') && fs.realpathSync('/var/tmp') !== fs.realpathSync(os.tmpdir())
+      ? '/var/tmp'
+      : os.tmpdir();
+    const outer = fs.mkdtempSync(path.join(varTmpBase, 'gstack-derived-scope-'));
+    try {
+      const repo = path.join(outer, 'repo');
+      const subDir = path.join(repo, 'sub');
+      const stateRoot = path.join(outer, 'state');
+      const escapedDir = path.join(outer, 'outside');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(escapedDir, { recursive: true });
+
+      const git = (...args: string[]) => {
+        const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 15_000 });
+        expect(res.status, res.stderr).toBe(0);
+        return res.stdout.trim();
+      };
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.name', 'Test User');
+      git('config', 'user.email', 'test@example.com');
+      fs.writeFileSync(path.join(repo, 'src.ts'), 'export const a = 1;\n');
+      git('add', 'src.ts');
+      git('commit', '-qm', 'init');
+      git('checkout', '-qb', 'feat/scope-derived');
+      fs.writeFileSync(path.join(repo, 'src.ts'), 'export const a = 2;\n');
+      git('add', 'src.ts');
+      git('commit', '-qm', 'change');
+
+      const env = {
+        ...process.env,
+        GSTACK_STATE_ROOT: stateRoot,
+        GSTACK_HOME: stateRoot,
+        GSTACK_APPROVALS_MIRROR: '0',
+      };
+      const runBin = (name: string, args: string[], cwd = repo) =>
+        spawnSync(path.join(BIN, name), args, { cwd, env, encoding: 'utf8', timeout: 30_000 });
+
+      // 1. Canonical disposition:'fixed' and status:'resolved' CRITICAL findings at repo root pass
+      //    gstack-review-read and gstack-review-scope summary even when invoked from a subdirectory
+      const repoFindings = path.join(repo, '.context-findings.jsonl');
+      const canonicalContent = [
+        JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', id: 'f-1', fingerprint: 'src.ts:1:bug', title: 'fixed crit', severity: 'Critical', disposition: 'fixed' }),
+        JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', id: 'f-2', fingerprint: 'src.ts:2:bug', title: 'resolved crit', severity: 'Critical', status: 'resolved' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(repoFindings, canonicalContent);
+      const start1 = runBin('gstack-review-log', ['--start', 'review']);
+      expect(start1.status, start1.stderr).toBe(0);
+      const log1 = runBin('gstack-review-log', [
+        JSON.stringify({
+          skill: 'review',
+          via: 'ship',
+          pass: 1,
+          review_scope: 'frozen',
+          completed: true,
+          converged: true,
+          critical: 0,
+          timestamp: '2026-12-16T00:01:00Z',
+        }),
+        '--finish',
+        start1.stdout.trim(),
+        '--findings',
+        repoFindings,
+      ]);
+      expect(log1.status, log1.stderr).toBe(0);
+
+      const readFromSub = runBin('gstack-review-read', [], subDir);
+      expect(readFromSub.status, readFromSub.stderr).toBe(0);
+      const subRows = readFromSub.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l));
+      expect(subRows[0].review_freshness.status).toBe('CURRENT');
+      expect(subRows[0].findings_from).toBe(repoFindings);
+
+      const scopeOk = runBin('gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-12-16T00:00:00Z', '--json'], subDir);
+      expect(scopeOk.status, scopeOk.stderr).toBe(0);
+      const scopeJson = JSON.parse(scopeOk.stdout);
+      expect(scopeJson.blocking_found).toBe(2);
+      expect(scopeJson.fixed).toBe(2);
+      expect(scopeJson.unrecorded ?? 0).toBe(0);
+
+      // Direct evaluateReviewRun refuses tampered hydrated findings content even when count matches
+      const tamperedHydrated = {
+        ...subRows[0],
+        findings: [
+          { ...subRows[0].findings[0], title: 'tampered title' },
+          subRows[0].findings[1],
+        ],
+      };
+      const evalTampered = evaluateReviewRun({
+        summary: summarizeReviewLoop([tamperedHydrated], '2026-12-16T00:00:00Z', [], [], [], { repoRoot: repo }),
+        rows: [tamperedHydrated],
+        files: [],
+        since: '2026-12-16T00:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+        repoRoot: repo,
+      });
+      expect(evalTampered.refusal).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      // 2. Post-log tamper of repoFindings from fixed -> open fails closed in gstack-review-scope summary
+      fs.writeFileSync(
+        repoFindings,
+        canonicalContent.replace('"disposition":"fixed"', '"disposition":"open"'),
+      );
+      const scopeTampered = runBin('gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-12-16T00:00:00Z', '--json']);
+      expect(scopeTampered.status).toBe(3);
+      expect(scopeTampered.stderr).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      // Restore clean file, then verify escaped-root findings_file fails closed in gstack-review-scope summary
+      fs.writeFileSync(repoFindings, canonicalContent);
+      if (varTmpBase === '/var/tmp') {
+        const escapedFile = path.join(escapedDir, 'escaped.jsonl');
+        fs.writeFileSync(
+          escapedFile,
+          JSON.stringify({ schema_version: 1, run: 'r1', phase: 'review', voice: 'native', id: 'f-e', fingerprint: 'src.ts:3:bug', severity: 'Critical', disposition: 'fixed' }) + '\n',
+        );
+        const startEsc = runBin('gstack-review-log', ['--start', 'review']);
+        expect(startEsc.status, startEsc.stderr).toBe(0);
+        const logEsc = runBin('gstack-review-log', [
+          JSON.stringify({
+            skill: 'review',
+            via: 'ship',
+            pass: 2,
+            review_scope: 'frozen',
+            completed: true,
+            converged: true,
+            critical: 0,
+            timestamp: '2026-12-16T00:02:00Z',
+          }),
+          '--finish',
+          startEsc.stdout.trim(),
+          '--findings',
+          escapedFile,
+        ]);
+        expect(logEsc.status, logEsc.stderr).toBe(0);
+        const scopeEsc = runBin('gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-12-16T00:01:30Z', '--json']);
+        expect(scopeEsc.status).toBe(3);
+        expect(scopeEsc.stderr).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+      }
+
+      // 3. Hybrid derived row (inline findings + --findings file, even after file deleted) fails closed
+      const hybridFile = path.join(stateRoot, 'crit-deferred.jsonl');
+      fs.writeFileSync(
+        hybridFile,
+        JSON.stringify({ fingerprint: 'src.ts:4:bug', severity: 'Critical', disposition: 'deferred' }) + '\n',
+      );
+      const startHyb = runBin('gstack-review-log', ['--start', 'review']);
+      expect(startHyb.status, startHyb.stderr).toBe(0);
+      const logHyb = runBin('gstack-review-log', [
+        JSON.stringify({
+          skill: 'review',
+          via: 'ship',
+          pass: 3,
+          review_scope: 'frozen',
+          completed: true,
+          converged: true,
+          critical: 0,
+          findings: [{ fingerprint: 'src.ts:4:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+          timestamp: '2026-12-16T00:03:00Z',
+        }),
+        '--finish',
+        startHyb.stdout.trim(),
+        '--findings',
+        hybridFile,
+      ]);
+      expect(logHyb.status, logHyb.stderr).toBe(0);
+      fs.unlinkSync(hybridFile);
+      const readHyb = runBin('gstack-review-read', []);
+      expect(readHyb.status, readHyb.stderr).toBe(0);
+      const hybRow = readHyb.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').map(l => JSON.parse(l)).at(-1)!;
+      expect(hybRow.findings_unread).toContain('hybrid derived row');
+      expect(hybRow.review_freshness.status).toBe('UNVERIFIED');
+      const scopeHyb = runBin('gstack-review-scope', ['summary', '--no-ledger', '--since', '2026-12-16T00:02:30Z', '--json']);
+      expect(scopeHyb.status).toBe(3);
+      expect(scopeHyb.stderr).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+    } finally {
+      fs.rmSync(outer, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

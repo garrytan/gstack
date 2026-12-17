@@ -45,10 +45,16 @@ fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
   REVIEW_STATE_ROOT="$GSTACK_HOME"
+  REVIEW_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && REVIEW_STATE_ROOT="$(cygpath -m "$REVIEW_STATE_ROOT")" ;;
+    MINGW*|MSYS*|CYGWIN*)
+      if command -v cygpath >/dev/null 2>&1; then
+        REVIEW_STATE_ROOT="$(cygpath -m "$REVIEW_STATE_ROOT")"
+        [ -n "$REVIEW_REPO_ROOT" ] && REVIEW_REPO_ROOT="$(cygpath -m "$REVIEW_REPO_ROOT")"
+      fi
+      ;;
   esac
-  GSTACK_REVIEW_STATE_ROOT="$REVIEW_STATE_ROOT" GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_STATE_ROOT="$REVIEW_STATE_ROOT" GSTACK_REVIEW_REPO_ROOT="$REVIEW_REPO_ROOT" GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
@@ -61,7 +67,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
     const recs = (await Bun.stdin.text()).split("\n").filter(Boolean).map(line => {
       try { const rec = JSON.parse(line); return rec && typeof rec === "object" && !Array.isArray(rec) ? rec : null; } catch { return null; }
     });
-    withCollectedFindings(recs.filter(Boolean), { stateRoot: process.env.GSTACK_REVIEW_STATE_ROOT, cwd: process.cwd() });
+    withCollectedFindings(recs.filter(Boolean), { stateRoot: process.env.GSTACK_REVIEW_STATE_ROOT, cwd: process.cwd(), repoRoot: process.env.GSTACK_REVIEW_REPO_ROOT });
     const now = process.env.GSTACK_REVIEW_WTREE;
     let resolvedBase;
     const getTargetBase = async () => {
@@ -103,8 +109,9 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
         const hydratedFromFile = rec.status_source === "derived" && typeof rec.findings_file === "string" && rec.findings_from === rec.findings_file;
+        const isGate = f => (f.gate !== undefined && f.gate !== null && f.gate !== "" && f.gate !== false) || (f.gate_id !== undefined && f.gate_id !== null && f.gate_id !== "" && f.gate_id !== false);
         for (const f of Array.isArray(rec.findings) ? rec.findings : []) {
-          if (f && typeof f === "object" && (!hydratedFromFile || f.gate || f.gate_id)) delete f.disposition;
+          if (f && typeof f === "object" && (!hydratedFromFile || isGate(f))) delete f.disposition;
         }
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
