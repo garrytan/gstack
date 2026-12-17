@@ -21,7 +21,7 @@ import { gateKey, readGateDispositions, type GateDisposition } from './gate-disp
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
-import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
+import { checkActiveConvergenceGuard, checkReadOnlyConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockEcho, isHardPermanentStopLock, isPermanentStopLock, type ConvergenceDecision } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
@@ -1432,6 +1432,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !hasUnlocatedAtHead
     && (!blockerCapRefusalAtHead || descendantOfPriorBlockerCommit)
   ) {
+    const roCeil = checkReadOnlyConvergenceCeilings(env, summary);
+    if (!roCeil.allowed) {
+      const lines = formatCapEscalation(summary, roCeil.reason);
+      return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+    }
     return {
       allowed: true,
       mode: 'read-only-verify',
@@ -1523,7 +1528,6 @@ function isExplicitReversibleOptOut(env: Env, reason?: string): boolean {
 }
 
 function appendCapRefusalStop(ledger: BranchRoundLedger, summary: BranchRoundSummary, run?: string, reason?: string, reversibleOptOut = false): boolean {
-  if (isDerivedRetroactiveUnlockEcho({ source: 'cap-refusal', reason })) return false;
   const rev = summary.revision;
   const last = ledger.stops.at(-1);
   const transientRefusal = !reversibleOptOut && isTransientOrReversibleStopReason(reason);
@@ -1857,10 +1861,14 @@ export function recordDispatchedRound(
       }
       return { ok: false as const, gate };
     }
-    if (opts.requireReadOnly && gate.mode !== 'read-only-verify' && gate.mode !== 'resume') {
-      const why = `read-only verification authorization changed before lock acquisition (resolved ${gate.mode}); rerun pass`;
-      const lines = formatCapEscalation(summary, why);
-      return { ok: false as const, gate: { allowed: false, mode: 'blocked' as const, summary, reason: lines[0], lines } };
+    if (opts.requireReadOnly) {
+      const existingMeta = gate.mode === 'resume' ? readManifestMeta(path.join(opts.out, 'pass-manifest.json')) : null;
+      const resumingVerifiedReadOnly = gate.mode === 'resume' && existingMeta?.read_only === true;
+      if (opts.voicesOnly || (gate.mode !== 'read-only-verify' && !resumingVerifiedReadOnly)) {
+        const why = `read-only verification authorization changed before lock acquisition (resolved ${gate.mode}); rerun pass`;
+        const lines = formatCapEscalation(summary, why);
+        return { ok: false as const, gate: { allowed: false, mode: 'blocked' as const, summary, reason: lines[0], lines } };
+      }
     }
     if (gate.mode === 'non-round') {
       if (opts.voicesOnly) {
@@ -1879,6 +1887,14 @@ export function recordDispatchedRound(
     }
     if (gate.mode === 'resume') return { ok: true as const, gate };
     absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last });
+    if (gate.mode === 'read-only-verify') {
+      const localFixRounds = summary.records.filter(r => !r.read_only).length;
+      const localFixFull = summary.records.filter(r => !r.read_only && r.round_kind === 'full').length;
+      const inferredPriorRounds = Math.max(0, summary.rounds - localFixRounds);
+      const inferredPriorFull = Math.max(0, summary.full - localFixFull);
+      if (inferredPriorRounds > (ledger.external_prior_rounds ?? 0)) ledger.external_prior_rounds = inferredPriorRounds;
+      if (inferredPriorFull > (ledger.external_prior_full ?? 0)) ledger.external_prior_full = inferredPriorFull;
+    }
 
     const outCanon = canonicalPath(opts.out);
     const ledgerCanon = canonicalPath(opts.ledger);

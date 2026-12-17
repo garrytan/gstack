@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isHardPermanentStopLock, isPermanentStopLock, isTransientOrReversibleStop, sanitizeStopReason, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { isDerivedRetroactiveUnlockEcho, isHardPermanentStopLock, isPermanentStopLock, isTransientOrReversibleStop, sanitizeStopReason, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -292,7 +292,16 @@ export function isStopPermanentWithLedger(
   localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
   if (!isPermanentStopLock(stop)) return false;
-  return !isLegacyReasonlessCapStopReconciled(stop, localStops, localRecords);
+  if (isLegacyReasonlessCapStopReconciled(stop, localStops, localRecords)) return false;
+  if (
+    isDerivedRetroactiveUnlockEcho(stop)
+    && !/prior PR stop lock/i.test(stop.reason ?? "")
+    && localStops?.some((s) => isLegacyReasonlessCapStopReconciled(s, localStops, localRecords))
+    && !localStops.some((s) => !isDerivedRetroactiveUnlockEcho(s) && isStopPermanentWithLedger(s, localStops, localRecords))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isReceiptStopPermanentWithLedger(

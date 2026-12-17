@@ -380,6 +380,44 @@ export function evaluateLiveConvergenceGate(
   };
 }
 
+function checkObjectiveBudgetCeilings(
+  env: Env,
+  summary: ShadowBranchSummary,
+  d: ReturnType<typeof validatePersistedConvergenceState> extends infer R ? (R extends { ok: true; data: infer D } ? D : never) | null : null,
+  nowMs: number,
+  action: string,
+): string | null {
+  const maxCost = d?.maxCost !== null && d?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, d.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD;
+  const elapsedPolicy = resolveElapsedCapPolicy(env, d?.maxHours ?? null);
+  if (!elapsedPolicy.ok) return `invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; ${action}`;
+  const maxHours = elapsedPolicy.maxHours;
+  let envCost = 0;
+  for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
+    const raw = env[k];
+    if (raw === undefined || raw.trim() === "") continue;
+    const n = Number(raw.trim());
+    if (!Number.isFinite(n) || n < 0) return `invalid ${k}; ${action}`;
+    if (n > envCost) envCost = n;
+  }
+  const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
+  const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
+  const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
+  if (totalCost >= maxCost) {
+    return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); ${action}`;
+  }
+  const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
+  const earliestRec = summary.records.reduce((min, r) => {
+    const ms = Date.parse(r.started_at);
+    return Number.isFinite(ms) && ms < min ? ms : min;
+  }, nowMs);
+  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(summary.records, nowMs);
+  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
+  if (totalWall >= maxHours * 3600) {
+    return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); ${action}`;
+  }
+  return null;
+}
+
 function checkActiveConvergenceCeilings(
   env: Env,
   summary: ShadowBranchSummary,
@@ -397,35 +435,29 @@ function checkActiveConvergenceCeilings(
     if (d.priorStopLocked) return "persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
     if (d.maxRounds !== null && effectiveRound > d.maxRounds) return `active convergence round ${effectiveRound} exceeds persisted max_rounds=${d.maxRounds}; halting active convergence round`;
   }
-  const maxCost = d?.maxCost !== null && d?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, d.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD;
-  const elapsedPolicy = resolveElapsedCapPolicy(env, d?.maxHours ?? null);
-  if (!elapsedPolicy.ok) return "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
-  const maxHours = elapsedPolicy.maxHours;
-  let envCost = 0;
-  for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
-    const raw = env[k];
-    if (raw === undefined || raw.trim() === "") continue;
-    const n = Number(raw.trim());
-    if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
-    if (n > envCost) envCost = n;
+  return checkObjectiveBudgetCeilings(env, summary, d, nowMs, "halting active convergence round");
+}
+
+export function checkReadOnlyConvergenceCeilings(
+  env: Env,
+  summary: ShadowBranchSummary,
+  nowMs = Date.now(),
+): ActiveConvergenceGuardResult {
+  const persisted = isPersistedRollbackActive(env, summary.slug, summary.branch, nowMs);
+  if (persisted.active) {
+    return { allowed: false, reason: `persisted convergence rollback/corrupt state (${persisted.reason ?? "persisted_rollback_active"}); refusing read-only verification` };
   }
-  const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
-  const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
-  const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
-  if (totalCost >= maxCost) {
-    return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
+  const val = persisted.state ? validatePersistedConvergenceState(persisted.state, nowMs) : null;
+  if (val && !val.ok) {
+    return { allowed: false, reason: `invalid persisted convergence state (${val.reason}); refusing read-only verification` };
   }
-  const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
-  const earliestRec = summary.records.reduce((min, r) => {
-    const ms = Date.parse(r.started_at);
-    return Number.isFinite(ms) && ms < min ? ms : min;
-  }, nowMs);
-  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(summary.records, nowMs);
-  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
-  if (totalWall >= maxHours * 3600) {
-    return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
+  const d = val ? val.data : null;
+  if (d?.priorStopLocked) {
+    return { allowed: false, reason: "persisted lineage.prior_r171_stop_locked=true prohibits read-only verification (stop_retroactive_unlock_forbidden)" };
   }
-  return null;
+  const budgetErr = checkObjectiveBudgetCeilings(env, summary, d, nowMs, "refusing read-only verification");
+  if (budgetErr) return { allowed: false, reason: budgetErr };
+  return { allowed: true };
 }
 
 export function checkActiveConvergenceGuard(

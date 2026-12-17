@@ -38,7 +38,7 @@ import { spawnSync } from '../lib/spawn-sync';
 import { gitPath } from '../lib/git-path';
 import { formatCapEscalation, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
-import { isAttemptScopedStopReason, isPermanentConvergenceStop, isTransientOrReversibleStop, isTransientOrReversibleStopReason, sanitizeStopReason } from '../lib/review-convergence-types';
+import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockEcho, isPermanentConvergenceStop, isTransientOrReversibleStop, isTransientOrReversibleStopReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
@@ -1999,11 +1999,14 @@ function cmdStop(rest: string[]): number {
     }
     explicitStopReason = trimmedVal;
   }
-  const branchPermStop = preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
+  const branchPermStop = preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records) && !isDerivedRetroactiveUnlockEcho(s))
+    ?? preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
   const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
   const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop);
   const priorExplicitHuman = Boolean(branchPermStop?.explicit_human_stop || bodyPermStop?.explicit_human_stop);
-  const branchPermStopReason = branchPermStop?.reason?.trim() || bodyPermStop?.reason?.trim() || undefined;
+  const branchPermStopReason = (branchPermStop && !isDerivedRetroactiveUnlockEcho(branchPermStop) ? branchPermStop.reason?.trim() : undefined)
+    || bodyPermStop?.reason?.trim()
+    || (branchPermStop ? 'PR_ROUND_CAP' : undefined);
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
   const latestStopAtRev = preStopBranch?.stops.filter(s =>

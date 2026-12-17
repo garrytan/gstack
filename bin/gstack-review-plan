@@ -308,21 +308,30 @@ function main(): number {
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.length > 0 || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
+  const isCapInducedFixStop = (plan.next.step === 'stop' || (plan.next.step === 'voices' && !plan.next.thenDone))
+    && !ruledAll
+    && !has('--blocking-open')
+    && (has('--fixed-blocking') || has('--fixed-below') || has('--touched-gate') || postReview);
+  const hasReadOnlyAuth = !!branchSummary && Boolean(readAuthorizedReadOnlyReview(root, process.env, branchSummary.branch, head));
   const statelessReadOnlyAuth = !hasBranchState
     && !!branchSummary
     && last === 'full'
     && pass >= branchSummary.cap
-    && plan.next.step === 'full'
-    && !postReview
+    && (plan.next.step === 'full' || isCapInducedFixStop)
+    && !ruledAll
     && !has('--blocking-open')
-    && Boolean(readAuthorizedReadOnlyReview(root, process.env, branchSummary.branch, head));
+    && hasReadOnlyAuth;
+  const needsRunPasses = last === 'full' && !!branchSummary && pass >= branchSummary.cap && branchSummary.rounds < pass;
   const gateSummary = hasBranchState
-    ? branchSummary
+    ? (needsRunPasses
+        ? (readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, includeRunPasses: true }) ?? branchSummary)
+        : branchSummary)
     : statelessReadOnlyAuth
       ? (readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, includeRunPasses: true }) ?? branchSummary)
       : null;
   if (gateSummary) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary });
+    const gateNextStep = isCapInducedFixStop && hasReadOnlyAuth ? 'full' : plan.next.step;
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: gateNextStep, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || gateSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
@@ -346,7 +355,6 @@ function main(): number {
         : { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: FULL_PASS_CAP, fixedBlocking: true, blockingOpen: false };
       plan = planReview({
         ...planBaseInput,
-        shape: { ...planBaseInput.shape, platform: 'off' },
         history: roHistory,
       });
     }

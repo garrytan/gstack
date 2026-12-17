@@ -7,7 +7,8 @@ export const sanitizeStopReason = (reason: string): string =>
   reason.replace(/\bbranch=\S+/gi, "branch=<redacted>").replace(/\bbranch\s+\S+/gi, "branch <redacted>").replace(/\bmanifest\s+\S+/gi, "manifest <redacted>").replace(/(?:\/Users\/|\/home\/|C:\\\\Users\\\\)[^\s"'\)\]]+/g, "<redacted-path>");
 
 const RETROACTIVE_UNLOCK_ECHO_RE = /stop_retroactive_unlock_forbidden/i;
-const NON_ECHO_PERMANENT_CONVERGENCE_STOP_RE = /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|persisted lineage\.prior_r171_stop_locked=true|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
+const DERIVED_RETROACTIVE_UNLOCK_ECHO_RE = /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+head=[0-9a-f]+\s+tree=[0-9a-f]+\s+wtree=[0-9a-f]+\s+dirty=(?:true|false))?\s+\()?)?(?:prior (?:PR|permanent|local\/PR) stop lock prohibits (?:further review rounds|continuing active convergence round)|convergence fail-closed: prior stop lock prohibits retroactive unlock)\s*\(stop_retroactive_unlock_forbidden\)\)?$/i;
+const NON_ECHO_PERMANENT_CONVERGENCE_STOP_RE = /(?:stop_objective_cost_ceiling|stop_objective_elapsed_ceiling|stop_critical_defect|stop_captain_rescope|stop_churning|stop_severe_regression|stop_scope_drift|persisted_rollback_active|persisted_state_unreadable|persisted_state_corrupt_json|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state|persisted lineage\.prior_r171_stop_locked=true|\bprior_r171_stop_locked\b|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling)/i;
 const PERMANENT_CONVERGENCE_STOP_RE = new RegExp(`(?:${NON_ECHO_PERMANENT_CONVERGENCE_STOP_RE.source}|${RETROACTIVE_UNLOCK_ECHO_RE.source})`, "i");
 
 export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE = /working_tree_dirty|(?<![a-z0-9_])dirty_tree\b|working tree changed during active convergence round|PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable|hosted PR history|unconsumed_review_starts|unconsumed unmatched review start\(s\)|AMBIGUOUS_REVIEW_START|(?<!pilot_config\.)review_cap_mode=fixed2|fixed2_opt_out|(?<![a-z0-9_.=])fixed2\b|(?<![a-z0-9_])rollback_active\b|convergence rollback is active|enforcing hard 2-round review cap|--blocking-open|PR_ROUND_CAP:[^\n]*?(?:reached the 2-round review cap\s*\(\d+\/2\)|already spent \d+\/2 review rounds\b[^\n]*?refusing a third automated review round)/i;
@@ -59,7 +60,7 @@ export function isDerivedRetroactiveUnlockEcho(stop: Pick<PermanentStopLike, "so
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   if (!raw) return false;
   const sanitized = sanitizeStopReason(raw);
-  return RETROACTIVE_UNLOCK_ECHO_RE.test(sanitized) && !NON_ECHO_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized);
+  return DERIVED_RETROACTIVE_UNLOCK_ECHO_RE.test(sanitized) && !NON_ECHO_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized);
 }
 
 export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {

@@ -60,6 +60,9 @@ import {
   isHardPermanentStopLock,
   isPermanentStopLock,
 } from '../lib/review-convergence-types';
+import { hasAuthoritativePriorStopLock } from '../lib/review-convergence-bridge';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
+import { isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
 
@@ -1275,23 +1278,46 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(movedHeadPass.status).toBe(EXIT.refused);
   }, 120_000);
 
-  test('8. Derived stop_retroactive_unlock_forbidden echoes never escalate bare stops, stateless read-only plans keep final-head readers, and lock-time readOnly mode drift fails closed', () => {
-    // 8a: derived cap-refusal echo classification and non-escalation of bare PR_ROUND_CAP stops
+  test('8. Derived stop_retroactive_unlock_forbidden echoes stay non-hard without laundering/drop regressions, stateful and stateless post-cap read-only plans align, and convergence/lock guards fail closed', () => {
+    // 8a: positive derived cap-refusal echo classification and fail-closed hard stops
     const echoCapRefusal = {
       source: 'cap-refusal',
       reason: 'PR_ROUND_CAP: branch=feat/x rounds=2/2 (prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden))',
     };
+    const fullFormatEcho = {
+      source: 'cap-refusal',
+      reason: `PR_ROUND_CAP: branch=feat/x rounds=2/2 head=${'a'.repeat(40)} tree=${'b'.repeat(40)} wtree=${'b'.repeat(40)} dirty=false (prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden))`,
+    };
     expect(isDerivedRetroactiveUnlockEcho(echoCapRefusal)).toBe(true);
+    expect(isDerivedRetroactiveUnlockEcho(fullFormatEcho)).toBe(true);
     expect(isPermanentStopLock(echoCapRefusal)).toBe(true);
     expect(isHardPermanentStopLock(echoCapRefusal)).toBe(false);
-    // True hard stops stay hard-locked even if they also mention stop_retroactive_unlock_forbidden
+    expect(isHardPermanentStopLock(fullFormatEcho)).toBe(false);
+    // True hard stops and bare/unknown stop_retroactive_unlock_forbidden fail closed as hard locks
+    expect(isDerivedRetroactiveUnlockEcho({ source: 'cap-refusal', reason: 'stop_retroactive_unlock_forbidden' })).toBe(false);
+    expect(isHardPermanentStopLock({ source: 'cap-refusal', reason: 'stop_retroactive_unlock_forbidden' })).toBe(true);
+    expect(isDerivedRetroactiveUnlockEcho({ source: 'cap-refusal', reason: 'PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_retroactive_unlock_forbidden: prior_r171_stop_locked))' })).toBe(false);
+    expect(isHardPermanentStopLock({ source: 'cap-refusal', reason: 'PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_retroactive_unlock_forbidden: prior_r171_stop_locked))' })).toBe(true);
     expect(isHardPermanentStopLock({ source: 'stop', reason: 'stop_retroactive_unlock_forbidden' })).toBe(true);
-    expect(isHardPermanentStopLock({ source: 'cap-refusal', explicit_human_stop: true, reason: 'stop_retroactive_unlock_forbidden' })).toBe(true);
+    expect(isHardPermanentStopLock({ source: 'cap-refusal', explicit_human_stop: true, reason: echoCapRefusal.reason })).toBe(true);
     expect(isHardPermanentStopLock({ source: 'cap-refusal', reason: 'stop_critical_defect (stop_retroactive_unlock_forbidden)' })).toBe(true);
     expect(isHardPermanentStopLock({ source: 'cap-refusal', reason: 'persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)' })).toBe(true);
 
-    // End-to-end CLI flow under bare PR_ROUND_CAP stop: a refused CLI pass BEFORE read_only_review approval
-    // must NOT write a hard permanent lock that bricks subsequent authorized read_only_review or later commits
+    // Reconciled legacy bare PR_ROUND_CAP stop + local derived echo must not poison isStopPermanentWithLedger/hasAuthoritativePriorStopLock
+    const recHead = 'c'.repeat(40);
+    const recTree = 'd'.repeat(40);
+    const reconciledStops = [
+      { at: '2026-12-01T00:00:00Z', head: recHead, tree: recTree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'stop' as const },
+      { at: '2026-12-01T00:00:05Z', head: recHead, tree: recTree, rounds: 2, cap: 2, reason: 'review_cap_mode=fixed2 (env:fixed2); enforcing hard 2-round review cap', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' as const, reversible_opt_out: true as const },
+      { at: '2026-12-01T00:00:10Z', head: recHead, tree: recTree, rounds: 2, cap: 2, reason: echoCapRefusal.reason, unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' as const },
+    ];
+    expect(isStopPermanentWithLedger(reconciledStops[0]!, reconciledStops)).toBe(false);
+    expect(isStopPermanentWithLedger(reconciledStops[2]!, reconciledStops)).toBe(false);
+    expect(hasAuthoritativePriorStopLock({ branch: 'feat/rec', slug: 'rec', rounds: [], stops: reconciledStops }, reconciledStops)).toBe(false);
+
+    // End-to-end CLI flow under bare PR_ROUND_CAP stop:
+    // refused unauthorized dispatch on unreviewed rev3 persists its cap-refusal (blocking unresolvedCapStopAt on unreviewed rev3),
+    // does not launder into a hard lock via gstack-ship-receipt stop, and still admits authorized read_only_review on rev3
     const f = makeFixture({ branch: 'feat/bare-stop-echo-safety', kind: 'money' });
     expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
@@ -1310,44 +1336,65 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     }];
     fs.writeFileSync(roundsFile, JSON.stringify(ledgerWithBare, null, 2) + '\n');
 
-    // Refused CLI pass BEFORE approval triggers stop_retroactive_unlock_forbidden
     const refusedBeforeAuth = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'refused-before-auth'), '--pass', 'p3-pre', '--', '--gate-tagged', '0',
     ]);
     expect(refusedBeforeAuth.status).toBe(EXIT.refused);
     expect(refusedBeforeAuth.out + refusedBeforeAuth.err).toContain('stop_retroactive_unlock_forbidden');
     const ledgerAfterRefusal = JSON.parse(fs.readFileSync(roundsFile, 'utf8'));
-    expect(ledgerAfterRefusal.stops.length).toBe(1);
-    expect(ledgerAfterRefusal.stops[0].source).toBe('stop');
+    expect(ledgerAfterRefusal.stops.length).toBe(2);
+    expect(ledgerAfterRefusal.stops[1].source).toBe('cap-refusal');
+    expect(isHardPermanentStopLock(ledgerAfterRefusal.stops[1])).toBe(false);
+    // Unreviewed rev3 remains fail-closed in unresolvedCapStopAt until reviewed
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head, tree: rev3.tree, base: 'main' }).blocked).toBe(true);
 
-    // Direct recordCapRefusal with a derived echo reason also skips persisting an echo row
-    recordCapRefusal(f.dir, f.env, { run: 'echo-test', reason: echoCapRefusal.reason });
-    expect(JSON.parse(fs.readFileSync(roundsFile, 'utf8')).stops.length).toBe(1);
+    // Running gstack-ship-receipt stop on [bare PR_ROUND_CAP stop, cap-refusal echo] must NOT launder echo into a hard stop
+    const stopDraft = path.join(f.workDir, 'stop-body.md');
+    fs.writeFileSync(stopDraft, '## Summary\n\nStop draft.\n');
+    const stopRes = runBin(f, 'gstack-ship-receipt', [
+      'stop', '--body', stopDraft, '--run', 'run-stop-nolaunder', '--since', '2026-01-01T00:00:00Z', '--base', 'main',
+    ]);
+    expect(stopRes.status, stopRes.out + stopRes.err).toBe(EXIT.ok);
+    const ledgerAfterStop = JSON.parse(fs.readFileSync(roundsFile, 'utf8'));
+    const latestStopRow = ledgerAfterStop.stops.at(-1);
+    expect(latestStopRow.source).toBe('stop');
+    expect(latestStopRow.reason).toBe('PR_ROUND_CAP');
+    expect(isHardPermanentStopLock(latestStopRow)).toBe(false);
 
-    // Even if a pre-existing legacy derived echo cap-refusal row IS present on disk, authorized read_only_review
-    // and unresolvedCapStopAt on a later commit must NOT be permanently bricked
-    const ledgerWithLegacyEcho = JSON.parse(fs.readFileSync(roundsFile, 'utf8'));
-    ledgerWithLegacyEcho.stops.push({
-      at: new Date().toISOString(), head: h1, tree: t1, rounds: 2, cap: 2,
-      reason: echoCapRefusal.reason, unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
-    });
-    fs.writeFileSync(roundsFile, JSON.stringify(ledgerWithLegacyEcho, null, 2) + '\n');
-    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head, tree: rev3.tree, base: 'main' }).blocked).toBe(false);
+    // Pre-existing legacy derived echo at h1 does NOT block a later commit rev4 without a rev4 stop
+    const rev4 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, Math.floor(cents * 100)); }\n', 'fix: r4');
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev4.head, tree: rev4.tree, base: 'main' }).blocked).toBe(false);
 
+    // Exact-HEAD read_only_review approval on rev4 is admitted cleanly despite earlier bare stops and derived echoes
     expect(runBin(f, 'gstack-approvals', [
-      'add', '--ask', `Authorize read-only verification at ${rev3.head}`,
-      '--scope', `read_only_review ${rev3.head}`,
+      'add', '--ask', `Authorize read-only verification at ${rev4.head}`,
+      '--scope', `read_only_review ${rev4.head}`,
       '--words', 'Approve read-only verification after bare stop refusal', '--by', 'Maintainer',
     ]).status).toBe(EXIT.ok);
+
+    // Stateful --pass 3 --last full --fixed-blocking (both --adversarial-ran and --gate-tagged 1) must plan read-only-verify
+    const statefulPass3 = JSON.parse(runBin(f, 'gstack-review-plan', [
+      '--base', 'main', '--gate-tagged', '0', '--pass', '3', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--json',
+    ]).out);
+    expect(statefulPass3.next.step).toBe('full');
+    expect(statefulPass3.next.readOnly).toBe(true);
+    expect(statefulPass3.branch_round_cap.mode).toBe('read-only-verify');
+    const statefulGatePass3 = JSON.parse(runBin(f, 'gstack-review-plan', [
+      '--base', 'main', '--gate-tagged', '1', '--pass', '3', '--last', 'full', '--fixed-blocking', '--json',
+    ]).out);
+    expect(statefulGatePass3.next.step).toBe('full');
+    expect(statefulGatePass3.next.readOnly).toBe(true);
+    expect(statefulGatePass3.branch_round_cap.mode).toBe('read-only-verify');
+
     const roAfterRefusalOut = path.join(f.workDir, 'ro-after-refusal');
     const roAfterRefusal = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', roAfterRefusalOut, '--pass', 'p3-ro', '--', '--gate-tagged', '0',
+      'pass', '--base', 'main', '--out', roAfterRefusalOut, '--pass', 'p3-ro',
+      '--', '--gate-tagged', '0', '--pass', '3', '--last', 'full', '--fixed-blocking', '--adversarial-ran',
     ]);
     expect(roAfterRefusal.status, roAfterRefusal.out + roAfterRefusal.err).toBe(EXIT.ok);
     expect(readManifest(path.join(roAfterRefusalOut, 'pass-manifest.json')).read_only).toBe(true);
 
-    // 8b: stateless checkout (hasBranchState === false) with --pass 2 --last full --fixed-blocking --adversarial-ran
-    // + exact-HEAD read_only_review must preserve readOnly: true and full final-head readers (adversarial-native + outside-voice)
+    // 8b: stateless checkout (hasBranchState === false) with --pass 2 and --pass 3 + negative controls + prior persistence
     const fStateless = makeFixture({ branch: 'feat/stateless-ro-readers', kind: 'money' });
     const sRev = fStateless.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, cents * 100); }\n', 'fix: stateless head');
     const noAuthStatelessPlan = JSON.parse(runBin(fStateless, 'gstack-review-plan', [
@@ -1361,22 +1408,40 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       '--scope', `read_only_review ${sRev.head}`,
       '--words', 'Approve final read-only verification on stateless head', '--by', 'Maintainer',
     ]).status).toBe(EXIT.ok);
-    const authStatelessPlanRes = runBin(fStateless, 'gstack-review-plan', [
+
+    // Negative controls on stateless checkout: dirty tree and --blocking-open must NOT admit read-only-verify
+    const savedStatelessBilling = fs.readFileSync(path.join(fStateless.dir, 'src/billing.ts'), 'utf8');
+    fs.writeFileSync(path.join(fStateless.dir, 'src/billing.ts'), savedStatelessBilling + '// dirty\n');
+    const dirtyStatelessPlan = JSON.parse(runBin(fStateless, 'gstack-review-plan', [
       '--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--json',
-    ]);
-    expect(authStatelessPlanRes.status, authStatelessPlanRes.err).toBe(EXIT.ok);
-    const authStatelessPlan = JSON.parse(authStatelessPlanRes.out);
-    expect(authStatelessPlan.next.step).toBe('full');
-    expect(authStatelessPlan.next.readOnly).toBe(true);
-    expect(authStatelessPlan.branch_round_cap.mode).toBe('read-only-verify');
-    const statelessPlanRoles = authStatelessPlan.dispatches.map((d: { role: string }) => d.role);
-    expect(statelessPlanRoles).toContain('adversarial-native');
-    expect(statelessPlanRoles).toContain('outside-voice');
+    ]).out);
+    expect(dirtyStatelessPlan.branch_round_cap?.mode).not.toBe('read-only-verify');
+    expect(dirtyStatelessPlan.next.step).toBe('stop');
+    fs.writeFileSync(path.join(fStateless.dir, 'src/billing.ts'), savedStatelessBilling);
+
+    const blockingOpenStateless = JSON.parse(runBin(fStateless, 'gstack-review-plan', [
+      '--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--blocking-open', '--adversarial-ran', '--json',
+    ]).out);
+    expect(blockingOpenStateless.branch_round_cap?.mode).not.toBe('read-only-verify');
+
+    for (const passNum of ['2', '3']) {
+      const authStatelessPlanRes = runBin(fStateless, 'gstack-review-plan', [
+        '--base', 'main', '--gate-tagged', '0', '--pass', passNum, '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--json',
+      ]);
+      expect(authStatelessPlanRes.status, authStatelessPlanRes.err).toBe(EXIT.ok);
+      const authStatelessPlan = JSON.parse(authStatelessPlanRes.out);
+      expect(authStatelessPlan.next.step).toBe('full');
+      expect(authStatelessPlan.next.readOnly).toBe(true);
+      expect(authStatelessPlan.branch_round_cap.mode).toBe('read-only-verify');
+      const statelessPlanRoles = authStatelessPlan.dispatches.map((d: { role: string }) => d.role);
+      expect(statelessPlanRoles).toContain('adversarial-native');
+      expect(statelessPlanRoles).toContain('outside-voice');
+    }
 
     const statelessOut = path.join(fStateless.workDir, 'stateless-ro');
     const statelessPass = runBin(fStateless, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', statelessOut, '--pass', 'p3-stateless',
-      '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran',
+      '--', '--gate-tagged', '0', '--pass', '3', '--last', 'full', '--fixed-blocking', '--adversarial-ran',
     ]);
     expect(statelessPass.status, statelessPass.out + statelessPass.err).toBe(EXIT.ok);
     const statelessMf = readManifest(path.join(statelessOut, 'pass-manifest.json'));
@@ -1386,7 +1451,31 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(statelessMfReaders).toContain('adversarial-native');
     expect(statelessMfReaders).toContain('outside-voice');
 
-    // 8c: lock-time mode consistency in recordDispatchedRound
+    // Stateless read-only-verify persisted prior rounds, so a follow-up pass without --pass cannot reopen 2 paid fix rounds
+    expect(readBranchRoundSummary(fStateless.dir, fStateless.env)!.rounds).toBeGreaterThanOrEqual(2);
+    const reopenAttempt = runBin(fStateless, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fStateless.workDir, 'stateless-reopen'), '--pass', 'p1-reopen', '--', '--gate-tagged', '0',
+    ]);
+    expect(reopenAttempt.status).toBe(EXIT.refused);
+
+    // Separate Step 11 pass --voices on a 2-round branch with exact-HEAD read_only_review approval succeeds as non-round
+    const fVoices = makeFixture({ branch: 'feat/step11-voices-ro-compat', kind: 'money' });
+    expect(runBin(fVoices, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fVoices.workDir, 'v-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    logReviewRow(fVoices, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:v1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
+    const vRev2 = fVoices.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, cents * 100); }\n', 'fix: v2');
+    expect(runBin(fVoices, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fVoices.workDir, 'v-p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    expect(runBin(fVoices, 'gstack-approvals', [
+      'add', '--ask', `Authorize voices-test read-only verification at ${vRev2.head}`,
+      '--scope', `read_only_review ${vRev2.head}`,
+      '--words', 'Approve read-only verification on vRev2', '--by', 'Maintainer',
+    ]).status).toBe(EXIT.ok);
+    const voicesPass = runBin(fVoices, 'gstack-review-dispatch', [
+      'pass', '--voices', '--base', 'main', '--out', path.join(fVoices.workDir, 'v-p2-voices'), '--pass', 'p2-voices',
+      '--', '--gate-tagged', '0', '--pass', '0', '--last', 'none', '--prior-rounds', '2', '--prior-full', '2',
+    ]);
+    expect(voicesPass.status, voicesPass.out + voicesPass.err).toBe(EXIT.ok);
+
+    // 8c: lock-time mode consistency, resume non-read-only rejection, and convergence/budget ceilings on read-only-verify
     const fLock = makeFixture({ branch: 'feat/lock-readonly-consistency', kind: 'money' });
     const lockRev = fLock.head();
     expect(runBin(fLock, 'gstack-approvals', [
@@ -1401,6 +1490,41 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       base: 'main', nextStep: 'full', readOnly: false, priorRounds: 2, priorFull: 2,
     });
     expect(refusedNonRo.ok).toBe(false);
+
+    // Live env cost ceiling ($150) and persisted convergence hard locks/rollback/corrupt state must block read-only-verify,
+    // while reversible GSTACK_REVIEW_CAP_MODE=fixed2 still allows read-only-verify
+    const fixed2Allowed = evaluateDispatchGate(fLock.dir, { ...fLock.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, {
+      kind: 'pass', nextStep: 'full', base: 'main', priorRounds: 2, priorFull: 2,
+    });
+    expect(fixed2Allowed?.allowed, fixed2Allowed?.reason).toBe(true);
+    expect(fixed2Allowed?.mode).toBe('read-only-verify');
+
+    const costBlocked = evaluateDispatchGate(fLock.dir, { ...fLock.env, GSTACK_OBJECTIVE_COST_USD: '200' }, {
+      kind: 'pass', nextStep: 'full', base: 'main', priorRounds: 2, priorFull: 2,
+    });
+    expect(costBlocked?.allowed).toBe(false);
+    expect(costBlocked?.reason).toContain('reached ceiling');
+
+    const lockSum = readBranchRoundSummary(fLock.dir, fLock.env)!;
+    const convFile = convergenceStatePath(fLock.env, lockSum.slug, lockSum.branch);
+    fs.mkdirSync(path.dirname(convFile), { recursive: true });
+    fs.writeFileSync(convFile, JSON.stringify({ pilot_config: { rollback_state: { active: true } } }));
+    const rbBlocked = evaluateDispatchGate(fLock.dir, fLock.env, { kind: 'pass', nextStep: 'full', base: 'main', priorRounds: 2, priorFull: 2 });
+    expect(rbBlocked?.allowed).toBe(false);
+    expect(rbBlocked?.reason).toContain('persisted_rollback_active');
+
+    fs.writeFileSync(convFile, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }));
+    const r171Blocked = evaluateDispatchGate(fLock.dir, fLock.env, { kind: 'pass', nextStep: 'full', base: 'main', priorRounds: 2, priorFull: 2 });
+    expect(r171Blocked?.allowed).toBe(false);
+    expect(r171Blocked?.reason).toContain('prior_r171_stop_locked');
+
+    fs.writeFileSync(convFile, '{corrupt-json');
+    const corruptBlocked = evaluateDispatchGate(fLock.dir, fLock.env, { kind: 'pass', nextStep: 'full', base: 'main', priorRounds: 2, priorFull: 2 });
+    expect(corruptBlocked?.allowed).toBe(false);
+    expect(corruptBlocked?.reason).toContain('persisted_state_corrupt_json');
+    fs.rmSync(convFile, { force: true });
+
+    // Lock-time requireReadOnly must reject normal mode, voicesOnly, AND resuming an existing non-read-only manifest
     const fDrift = makeFixture({ branch: 'feat/lock-readonly-drift', kind: 'money' });
     const driftBefore = readBranchRoundSummary(fDrift.dir, fDrift.env)!;
     const driftRes = recordDispatchedRound(fDrift.dir, fDrift.env, {
@@ -1414,5 +1538,24 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const driftAfter = readBranchRoundSummary(fDrift.dir, fDrift.env)!;
     expect(driftAfter.rounds).toBe(driftBefore.rounds);
     expect(driftAfter.stops.length).toBe(driftBefore.stops.length);
-  }, 120_000);
+
+    const normalOut = path.join(fDrift.workDir, 'normal-p1');
+    expect(runBin(fDrift, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', normalOut, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+    const resumeNonRo = recordDispatchedRound(fDrift.dir, fDrift.env, {
+      out: normalOut, passId: 'p1',
+      ledger: path.join(normalOut, 'review-ledger.jsonl'),
+      merged: path.join(normalOut, 'merged.jsonl'),
+      base: 'main', nextStep: 'full', readOnly: true, requireReadOnly: true,
+    });
+    expect(resumeNonRo.ok).toBe(false);
+    expect(resumeNonRo.gate.reason).toContain('changed before lock acquisition');
+
+    const voicesReqRo = recordDispatchedRound(fDrift.dir, fDrift.env, {
+      out: path.join(fDrift.workDir, 'voices-req-ro'), passId: 'p1-voices',
+      ledger: path.join(fDrift.workDir, 'voices-req-ro', 'review-ledger.jsonl'),
+      merged: path.join(fDrift.workDir, 'voices-req-ro', 'merged.jsonl'),
+      base: 'main', voicesOnly: true, nextStep: 'full', readOnly: true, requireReadOnly: true,
+    });
+    expect(voicesReqRo.ok).toBe(false);
+  }, 180_000);
 });
