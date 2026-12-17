@@ -21,6 +21,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from './headless-artifacts';
 import { GIT_SHA40_RE, isValidLabName, LAB_ACTIVE_ENV, LAB_HEAD_ENV, resolveToolProvenance } from './lab-provenance';
+import { runScriptSync } from './script-invocation';
 import { spawnSync } from './spawn-sync';
 import { readConfigKey, resolveStateRoot } from './state-root';
 
@@ -36,6 +37,7 @@ const LOCK_UNREADABLE_GRACE_MS = 2000;
 const SAFE_BUNDLE_REF_RE = /^refs\/[A-Za-z0-9._\/-]+$/;
 const PREV_ENV_PAIRS = [
   ['GSTACK_CAPY_ROOT', 'GSTACK_LAB_PREV_CAPY_ROOT'],
+  ['GSTACK_ROOT', 'GSTACK_LAB_PREV_ROOT'],
   ['GSTACK_CLAUDE_INSTALL_ROOT', 'GSTACK_LAB_PREV_CLAUDE_INSTALL_ROOT'],
   ['CODEX_HOME', 'GSTACK_LAB_PREV_CODEX_HOME'],
   ['CLAUDE_CONFIG_DIR', 'GSTACK_LAB_PREV_CLAUDE_CONFIG_DIR'],
@@ -486,6 +488,7 @@ export function renderLaunchEnv(opts: {
     `export ${LAB_ACTIVE_ENV}=${shq(paths.name)}`,
     `export ${LAB_HEAD_ENV}=${shq(headSha)}`,
     `export GSTACK_CAPY_ROOT=${shq(paths.repoDir)}`,
+    `export GSTACK_ROOT=${shq(paths.repoDir)}`,
     `export GSTACK_CLAUDE_INSTALL_ROOT=${shq(paths.claudeSkillsDir)}`,
     isolatedCodexHome
       ? `export CODEX_HOME=${shq(paths.codexHomeDir)}`
@@ -509,6 +512,7 @@ export function renderRollbackEnv(labsRoot = ''): string {
   const fallback = prefix ? [
     'else',
     `  case "\${GSTACK_CAPY_ROOT:-}" in ${shq(prefix)}*) unset GSTACK_CAPY_ROOT ;; esac`,
+    `  case "\${GSTACK_ROOT:-}" in ${shq(prefix)}*) unset GSTACK_ROOT ;; esac`,
     `  case "\${GSTACK_CLAUDE_INSTALL_ROOT:-}" in ${shq(prefix)}*) unset GSTACK_CLAUDE_INSTALL_ROOT ;; esac`,
     `  case "\${CODEX_HOME:-}" in ${shq(prefix)}*) unset CODEX_HOME ;; esac`,
     `  case "\${CLAUDE_CONFIG_DIR:-}" in ${shq(prefix)}*) unset CLAUDE_CONFIG_DIR ;; esac`,
@@ -552,6 +556,7 @@ function buildLabChildEnv(parentEnv: NodeJS.ProcessEnv, paths: LabPaths, headSha
   next[LAB_ACTIVE_ENV] = paths.name;
   next[LAB_HEAD_ENV] = headSha;
   next.GSTACK_CAPY_ROOT = paths.repoDir;
+  next.GSTACK_ROOT = paths.repoDir;
   next.GSTACK_CLAUDE_INSTALL_ROOT = paths.claudeSkillsDir;
   next.GSTACK_PIN_REASON = `gstack-lab:${paths.name}`;
   next.GSTACK_CAPY_AUTO_UPGRADE = '0';
@@ -623,7 +628,7 @@ function runIsolatedLabSetup(paths: LabPaths, headSha: string, host: string, env
   const setupScript = path.join(paths.repoDir, 'setup');
   if (!fs.existsSync(setupScript)) throw new LabError('LAB_SETUP_MISSING', `lab checkout lacks ./setup at ${setupScript}`);
   for (const d of [paths.setupStateDir, paths.claudeDir, paths.codexHomeDir]) fs.mkdirSync(d, { recursive: true });
-  const setupArgs = [setupScript, '--lab-mode', '--host', host, '--no-prefix', '--no-team', '--no-browser', '--no-harness-auto', '--quiet'];
+  const setupArgs = ['--lab-mode', '--host', host, '--no-prefix', '--no-team', '--no-browser', '--no-harness-auto', '--quiet'];
   if (host === 'claude' || host === 'auto') setupArgs.push('--claude-install-root', paths.claudeSkillsDir);
   const setupEnv: NodeJS.ProcessEnv = {
     ...cleanGitEnv(env), GSTACK_STATE_ROOT: paths.setupStateDir, CODEX_HOME: paths.codexHomeDir, GSTACK_LAB_SETUP: '1',
@@ -631,9 +636,10 @@ function runIsolatedLabSetup(paths: LabPaths, headSha: string, host: string, env
   };
   if (host === 'claude' || host === 'auto') setupEnv.GSTACK_CLAUDE_INSTALL_ROOT = paths.claudeSkillsDir;
   else delete setupEnv.GSTACK_CLAUDE_INSTALL_ROOT;
+  delete setupEnv.GSTACK_ROOT;
   delete setupEnv.GSTACK_SETTINGS_FILE;
   delete setupEnv.GSTACK_USER_RENDER_DIR;
-  const res = spawnSync('bash', setupArgs, { cwd: paths.repoDir, env: setupEnv, encoding: 'utf8', input: '', timeout: 180_000 });
+  const res = runScriptSync(setupScript, setupArgs, { cwd: paths.repoDir, env: setupEnv, encoding: 'utf8', input: '', timeout: 180_000 });
   if (res.status !== 0) {
     const detail = `${res.stderr ?? ''}\n${res.stdout ?? ''}`.trim().split(/\r?\n/).slice(-8).join(' | ');
     throw new LabError('LAB_SETUP_FAILED', `isolated ./setup --lab-mode failed (exit ${res.status ?? 1}): ${detail}`);

@@ -1166,4 +1166,65 @@ describe('Pass 3 containment, lock, list, and redact-loop regressions', () => {
     });
     expect(scanMissing.status).not.toBe(0);
   });
+
+  test('inherited GSTACK_ROOT is redirected to lab repo in launch.env and run, preserved across lab switch, and restored on rollback', () => {
+    const tmp = mkTmp('gstack-lab-gstack-root-');
+    const { stableDir } = makeFakeStableGstack(tmp);
+    const env = makeSandboxEnv(tmp, stableDir);
+    fs.mkdirSync(path.join(stableDir, 'lib'), { recursive: true });
+    const lab1 = JSON.parse(runLab(['init', 'exp-root-a', '--skip-setup', '--json'], env).stdout);
+    const lab2 = JSON.parse(runLab(['init', 'exp-root-b', '--skip-setup', '--json'], env).stdout);
+    fs.mkdirSync(path.join(lab1.repo, 'lib'), { recursive: true });
+
+    // 1. gstack-lab run redirects inherited stable GSTACK_ROOT to lab repo
+    const runOut = runLab(['run', 'exp-root-a', '--skip-setup', '--', 'bash', '-c', 'printf "%s|%s\n" "$GSTACK_ROOT" "$GSTACK_LAB_PREV_ROOT"'], {
+      ...env,
+      GSTACK_ROOT: stableDir,
+    });
+    expect(runOut.status).toBe(0);
+    expect(runOut.stdout.trim()).toBe(`${lab1.repo}|${stableDir}`);
+
+    // 2. launch.env redirects exported GSTACK_ROOT, lab1->lab2 switch preserves original stable GSTACK_ROOT, rollback restores it
+    const roundtrip = spawnSync('bash', ['-c', [
+      'set -euo pipefail',
+      `export GSTACK_ROOT="${stableDir}"`,
+      `. "${lab1.launch_file}"`,
+      'printf "L1:%s|%s\n" "$GSTACK_ROOT" "$GSTACK_LAB_PREV_ROOT"',
+      '[ -d "${GSTACK_ROOT:-/-}/bin" ] && [ -d "$GSTACK_ROOT/lib" ] && echo "PRELUDE:$GSTACK_ROOT"',
+      `. "${lab2.launch_file}"`,
+      'printf "L2:%s|%s\n" "$GSTACK_ROOT" "$GSTACK_LAB_PREV_ROOT"',
+      `. "${lab2.rollback_file}"`,
+      'printf "RB:%s|%s\n" "${GSTACK_ROOT:-<unset>}" "${GSTACK_LAB_PREV_ROOT:-<unset>}"',
+    ].join('\n')], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(roundtrip.status).toBe(0);
+    expect(roundtrip.stdout.trim().split('\n')).toEqual([
+      `L1:${lab1.repo}|${stableDir}`,
+      `PRELUDE:${lab1.repo}`,
+      `L2:${lab2.repo}|${stableDir}`,
+      `RB:${stableDir}|<unset>`,
+    ]);
+
+    // 3. When GSTACK_ROOT started unset, rollback leaves it unset; fallback rollback unsets lab root and keeps non-lab root
+    const unsetTrip = spawnSync('bash', ['-c', [
+      'set -euo pipefail',
+      'unset GSTACK_ROOT',
+      `. "${lab1.launch_file}"`,
+      'printf "ON:%s\n" "$GSTACK_ROOT"',
+      `. "${lab1.rollback_file}"`,
+      'printf "OFF:%s\n" "${GSTACK_ROOT-<unset>}"',
+      `export GSTACK_ROOT="${lab1.repo}"`,
+      `. "${lab1.rollback_file}"`,
+      'printf "FB_LAB:%s\n" "${GSTACK_ROOT-<unset>}"',
+      `export GSTACK_ROOT="${stableDir}"`,
+      `. "${lab1.rollback_file}"`,
+      'printf "FB_STABLE:%s\n" "${GSTACK_ROOT-<unset>}"',
+    ].join('\n')], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(unsetTrip.status).toBe(0);
+    expect(unsetTrip.stdout.trim().split('\n')).toEqual([
+      `ON:${lab1.repo}`,
+      'OFF:<unset>',
+      'FB_LAB:<unset>',
+      `FB_STABLE:${stableDir}`,
+    ]);
+  });
 });

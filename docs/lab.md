@@ -65,7 +65,7 @@ bin/gstack-lab off
 When you exit `gstack-lab run` or source `rollback.env`, three safeguards hold:
 
 1. **Your project files and git history stay intact.** `gstack-lab` never runs `git reset`, `git checkout`, or file deletions in your working repository.
-2. **Prior environment variables are restored cleanly.** The launch file snapshots pre-existing `GSTACK_CAPY_ROOT`, `GSTACK_CLAUDE_INSTALL_ROOT`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GSTACK_PIN_REASON`, upgrade flags, and `PATH` once, and `rollback.env` puts those exact values back instead of blindly unsetting them.
+2. **Prior environment variables are restored cleanly.** The launch file snapshots pre-existing `GSTACK_CAPY_ROOT`, `GSTACK_ROOT`, `GSTACK_CLAUDE_INSTALL_ROOT`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GSTACK_PIN_REASON`, upgrade flags, and `PATH` once, and `rollback.env` puts those exact values back instead of blindly unsetting them.
 3. **Stable review state stays authoritative.** After rollback, stable gstack still sees your branch review history and open critical blockers. A lab-originated clean review, stop clearance, approval, or pregate pass never overrides a stable blocker or authorizes stable publishing.
 
 Already-running shells or background tools keep the environment they started with until you restart them or source `rollback.env`.
