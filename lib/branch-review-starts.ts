@@ -72,8 +72,11 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p
         fn = prOutsideDiffChecker(cwd, explicit);
       } else {
         const found = defaultBaseBranch(cwd, ['origin'], { ...(env ?? process.env), GSTACK_OFFLINE: '1' });
-        if (found.branch) fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`);
-        else if (!found.skipped) fn = prOutsideDiffChecker(cwd, 'main');
+        if (found.branch && (!found.skipped || found.skipped.branch === found.branch)) {
+          fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`);
+        } else if (!found.skipped) {
+          fn = prOutsideDiffChecker(cwd, 'main');
+        }
       }
     }
     return fn ? fn(p) : false;
