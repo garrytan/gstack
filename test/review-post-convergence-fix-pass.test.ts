@@ -517,17 +517,28 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     expect(unfixedGate?.allowed).toBe(false);
     expect(unfixedGate?.reason).toContain("must be fixed in a new commit");
 
-    // 8a. On the same reviewed HEAD after prevOpen===0 -> 1, gstack-review-plan --blocking-open MUST authorize fix+continue (NEXT: full)
+    // 8a. On the same reviewed HEAD after prevOpen===0 -> 1, unfixed --blocking-open stays NEXT: stop while --fixed-blocking authorizes convergence-continue
     const planOpen = evaluateDispatchGate(unfixed.repo, unfixed.env, { kind: "plan", base: "main", blockingOpen: true });
-    expect(planOpen?.allowed).toBe(true);
-    expect(planOpen?.mode).toBe("convergence-continue");
-    const planCli = spawnSync(
+    expect(planOpen?.allowed).toBe(false);
+    expect(planOpen?.mode).toBe("blocked");
+    const planOpenCli = spawnSync(
       PLAN_BIN,
       ["--base", "main", "--pass", "2", "--last", "full", "--blocking-open", "--gate-tagged", "0"],
       { cwd: unfixed.repo, env: unfixed.env, encoding: "utf8", timeout: 30_000 },
     );
-    expect(planCli.status, planCli.stderr).toBe(0);
-    expect(planCli.stdout).toMatch(/^NEXT: full /m);
+    expect(planOpenCli.status, planOpenCli.stderr).toBe(0);
+    expect(planOpenCli.stdout).toMatch(/^NEXT: stop /m);
+
+    const planFixed = evaluateDispatchGate(unfixed.repo, unfixed.env, { kind: "plan", base: "main", blockingOpen: false });
+    expect(planFixed?.allowed).toBe(true);
+    expect(planFixed?.mode).toBe("convergence-continue");
+    const planFixedCli = spawnSync(
+      PLAN_BIN,
+      ["--base", "main", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"],
+      { cwd: unfixed.repo, env: unfixed.env, encoding: "utf8", timeout: 30_000 },
+    );
+    expect(planFixedCli.status, planFixedCli.stderr).toBe(0);
+    expect(planFixedCli.stdout).toMatch(/^NEXT: full /m);
 
     // 8b. Empty commit (new HEAD SHA, identical HEAD^{tree}) MUST NOT bypass sameUnfixedReviewedHead
     unfixed.git(["commit", "--allow-empty", "-m", "noop empty commit"]);

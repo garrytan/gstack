@@ -2494,7 +2494,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(txt, rel).not.toContain("(<2/2; else stop)");
     }
 
-    // D4 stateful: 4-round converging repo + bin/gstack-review-plan --pass 4 --last full --blocking-open -> NEXT: full (R5), fixed2/disabled -> NEXT: stop
+    // D4 stateful: 4-round converging repo + bin/gstack-review-plan --pass 4 --last full --fixed-blocking -> NEXT: full (R5), --blocking-open & fixed2/disabled -> NEXT: stop
     const fx4 = makeLiveRepo("feat/rc2-d4-stateful-plan");
     const c1 = fx4.commitFile("s.ts", "export const s = 1;\n", "r1");
     const c2 = fx4.commitFile("s.ts", "export const s = 2;\n", "r2");
@@ -2525,29 +2525,34 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     }
     fx4.writeRoundsLedger(ledgerRounds);
 
-    const planConv = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 30_000 });
+    const planConv = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 30_000 });
     expect(planConv.status).toBe(0);
     expect(planConv.stdout).toContain("NEXT: full");
     expect(planConv.stdout).toContain("convergence-authorized round 5");
     expect(c5.head).toHaveLength(40);
 
+    const planOpen = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: fx4.env, encoding: "utf8", timeout: 30_000 });
+    expect(planOpen.status).toBe(0);
+    expect(planOpen.stdout).toContain("NEXT: stop");
+
     for (const optEnv of [{ GSTACK_REVIEW_CAP_MODE: "fixed2" }, { GSTACK_CONVERGENCE_DISABLED: "1" }, { GSTACK_REVIEW_CONVERGENCE_PILOT: "0" }, { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" }]) {
-      const planStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...optEnv }, encoding: "utf8", timeout: 30_000 });
+      const planStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", "4", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fx4.repoDir, env: { ...fx4.env, ...optEnv }, encoding: "utf8", timeout: 30_000 });
       expect(planStop.stdout).toContain("NEXT: stop");
     }
 
-    // D4 stateless: --pass 2/4/7/12 with BOTH --fixed-blocking and --blocking-open continue (non-read-only) in convergence mode and stop under opt-out
+    // D4 stateless: --pass 2/4/7/12 with --fixed-blocking continue (non-read-only) in convergence mode and stop under opt-out; unfixed --blocking-open stays on NEXT: stop
     const fxStateless = makeLiveRepo("feat/rc2-d4-stateless");
     fxStateless.commitFile("st.ts", "export const st = 1;\n", "stateless edit");
     for (const pNum of ["2", "4", "7", "12"]) {
-      for (const fl of ["--fixed-blocking", "--blocking-open"]) {
-        const ok = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
-        expect(ok.status).toBe(0);
-        expect(ok.stdout, `pass=${pNum} ${fl}`).toContain("NEXT: full");
-        expect(ok.stdout, `pass=${pNum} ${fl} not read-only`).not.toContain("READ_ONLY:");
-        const off = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", fl, "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
-        expect(off.stdout, `disabled pass=${pNum} ${fl}`).toContain("NEXT: stop");
-      }
+      const ok = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
+      expect(ok.status).toBe(0);
+      expect(ok.stdout, `pass=${pNum} --fixed-blocking`).toContain("NEXT: full");
+      expect(ok.stdout, `pass=${pNum} --fixed-blocking not read-only`).not.toContain("READ_ONLY:");
+      const off = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: { ...fxStateless.env, GSTACK_CONVERGENCE_DISABLED: "1" }, encoding: "utf8", timeout: 30_000 });
+      expect(off.stdout, `disabled pass=${pNum} --fixed-blocking`).toContain("NEXT: stop");
+      const openStop = spawnSync(PLAN_BIN, ["--base", "main", "--pass", pNum, "--last", "full", "--blocking-open", "--gate-tagged", "0"], { cwd: fxStateless.repoDir, env: fxStateless.env, encoding: "utf8", timeout: 30_000 });
+      expect(openStop.status).toBe(0);
+      expect(openStop.stdout, `pass=${pNum} --blocking-open`).toContain("NEXT: stop");
     }
 
     // D5 breaker: convergence allows 5+ fix-rounds while fixed2 & explicit --max-fix-rounds 2 still halt at 3/2
@@ -3869,12 +3874,15 @@ EOF`);
     expect(resolveFindingBlockingAndSeverity({ severity: "critical", severity_tier: "medium", blocking: false })).toEqual({ isBlocking: true, severity: "critical" });
     expect(resolveFindingBlockingAndSeverity({ severity: "CRITICAL", severity_tier: "medium" })).toEqual({ isBlocking: true, severity: "medium" });
 
-    // 3 & 4 & 6. postReview skips convergence; gate-class nextStep=voices with blockingOpen evaluates convergence first
+    // 3 & 4 & 6. postReview skips convergence; gate-class nextStep=voices with blockingOpen stays blocked on an unreviewed head while fixed-blocking continues convergence
     const fxGate = make12To3Fixture("feat/post-review-and-voices");
     const sumGate = branchRounds.readBranchRoundSummary(fxGate.fx.repoDir, fxGate.fx.env, { base: "main" })!;
     const postRes = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, fxGate.fx.env, { kind: "plan", nextStep: "stop", postReview: true, pass: 2, last: "full", summary: sumGate });
     expect(postRes?.allowed).toBe(false);
-    const voicesConv = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, fxGate.fx.env, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 2, last: "full", summary: sumGate });
+    const voicesOpenBlocked = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, fxGate.fx.env, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 2, last: "full", summary: sumGate });
+    expect(voicesOpenBlocked?.allowed).toBe(false);
+    expect(voicesOpenBlocked?.mode).toBe("blocked");
+    const voicesConv = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, fxGate.fx.env, { kind: "plan", nextStep: "voices", blockingOpen: false, pass: 2, last: "full", summary: sumGate });
     expect(voicesConv?.allowed).toBe(true);
     expect(voicesConv?.mode).toBe("convergence-continue");
     const voicesOptOutMoved = branchRounds.evaluateDispatchGate(fxGate.fx.repoDir, { ...fxGate.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" }, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 2, last: "full", summary: sumGate });

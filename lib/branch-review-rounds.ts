@@ -111,6 +111,7 @@ export interface DispatchGateResult {
   reversibleOptOut?: boolean;
   transientRefusal?: boolean;
   softStopOnly?: boolean;
+  skipCapRefusalRecord?: true;
   lines: string[];
   reason?: string;
 }
@@ -1338,6 +1339,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   if (summary.unconsumed_starts.length > 0) {
     if (summary.rounds < summary.cap && isInFlightPass1Start(summary.records.filter(r => isAuthoritativeForChannel(r, env)).length, summary.stops.filter(s => isAuthoritativeForChannel(s, env)).length, summary.unconsumed_starts, rev.wtree, opts)) {
+      if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.blockingOpen) {
+        const lines = formatCapEscalation(summary, '--blocking-open: fix open blockers before dispatching another pass', env);
+        return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, transientRefusal: true, skipCapRefusalRecord: true };
+      }
       const s = summary.unconsumed_starts[0]!;
       return {
         allowed: true, mode: 'normal', summary,
@@ -1361,8 +1366,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (opts.kind === 'render' && opts.role === 'targeted' && (!activeCapRefusalAtHead || ruledEditsAllowed())) {
     return { allowed: true, mode: 'non-round', summary, lines: [] };
   }
-  const deferPlanVoicesToConv = opts.kind === 'plan' && opts.nextStep === 'voices' && opts.blockingOpen === true && !opts.postReview && summary.rounds >= summary.cap;
-  if ((opts.voicesOnly || (opts.nextStep === 'voices' && !deferPlanVoicesToConv)) && opts.kind !== 'stage') {
+  if ((opts.voicesOnly || opts.nextStep === 'voices') && opts.kind !== 'stage') {
     const authVoiceStops = ledger.stops.filter(s => isAuthoritativeForChannel(s, env));
     const authVoiceRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
     const authorizedReadOnlyVoices = !rev.dirty && rev.wtree === rev.tree
@@ -1398,7 +1402,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       });
       if (!guard.allowed) {
         const why = guard.reason ?? `active convergence round ${summary.rounds} blocked`;
-        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+        const vRevOptOut = isExplicitReversibleOptOut(env, why);
+        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env), ...(vRevOptOut ? { reversibleOptOut: true } : {}) };
       }
     }
     const hasStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
@@ -1449,7 +1454,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         const why = `an active Step-11 voices stage (${sharedStarted.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
         return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
       }
-      if (!activeVoice || !fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'))) return { allowed: true, mode: 'non-round', summary, lines: [] };
+      if (opts.kind === 'plan' || !activeVoice || !fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'))) return { allowed: true, mode: 'non-round', summary, lines: [] };
       if (opts.out && matchesAdmittedOut(opts.out, activeVoice.out)) return { allowed: true, mode: 'resume', summary, lines: [] };
       const why = `an active Step-11 voices pass (${activeVoice.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
@@ -1509,7 +1514,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     || ledger.stops.some(s => isAuthoritativeForChannel(s, env) && s.head === rev.head && s.tree === rev.tree && !isSupForRetry(s));
   const retryBlockerBlocked = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isAuthoritativeForChannel(s, env) && s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && !isSupForRetry(s) && s.unresolved_blockers.some(b => b && b !== '?::'));
-  if (failedSameRev && !finalizedHere && !retryBlockerBlocked && (opts.kind === 'pass' || opts.kind === 'plan')) {
+  if (failedSameRev && !finalizedHere && !retryBlockerBlocked && !opts.blockingOpen && (opts.kind === 'pass' || opts.kind === 'plan')) {
     if (retryIsConv) {
       const effectiveRound = Math.max(summary.rounds, failedSameRev.convergence_round ?? LEGACY_FIXED_ROUND_CAP + 1);
       const extraRecords = retryable
@@ -1539,7 +1544,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       return { allowed: true, mode: 'retry-incomplete', summary, supersedes: failedSameRev.id, lines: [`ROUND_RETRY: superseding incomplete pass ${failedSameRev.pass_id ?? failedSameRev.id} on exact ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} without consuming an extra round`] };
     }
   }
-  if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  if (summary.rounds < summary.cap && !blockerCapRefusalAtHead && !((opts.kind === 'plan' || opts.kind === 'pass') && opts.blockingOpen)) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
 
   const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const hasUnlocatedAtHead = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
@@ -1639,11 +1644,15 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   let convReason: string | undefined;
   let reversibleOptOut = false;
   let transientRefusal = false;
-  if (
+  let skipCapRefusalRecord = false;
+  if (opts.postReview && summary.rounds >= summary.cap) {
+    convReason = 'post-review scoped dispatch blocked at review cap';
+  } else if (
     !opts.postReview
     && !failedSameRev
-    && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen))
-    && !opts.voicesOnly
+    && (opts.kind === 'plan' || opts.kind === 'pass')
+    && (!opts.voicesOnly || opts.blockingOpen)
+    && summary.rounds >= summary.cap
   ) {
     const conv = evaluateLiveConvergenceGate(cwd, env, {
       summary,
@@ -1656,7 +1665,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       requireNewCommitForOpenBlockers: opts.kind !== 'plan',
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
     });
-    if (conv.allowed && conv.convergenceRound) {
+    if (!opts.blockingOpen && !opts.voicesOnly && conv.allowed && conv.convergenceRound) {
       return {
         allowed: true,
         mode: 'convergence-continue',
@@ -1667,40 +1676,39 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         lines: conv.lines,
       };
     }
-    if (deferPlanVoicesToConv) {
-      const hasConvStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
-      const hasAuthorizedReadOnlyStep9 = !hasConvStep9
-        && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
-        && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
-      if ((summary.rounds > summary.cap || hasConvStep9) && !hasAuthorizedReadOnlyStep9) {
-        const guard = checkActiveConvergenceGuard(cwd, env, {
-          summary, ledger, prBody: effPrBody,
-          isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
-          effectiveRound: summary.rounds, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
-          extraRecords: buildRetryExtraRecords(retryable),
-        });
-        if (!guard.allowed) {
-          const why = guard.reason ?? `active convergence round ${summary.rounds} blocked`;
-          return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env), ...(conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed' ? { reversibleOptOut: true } : {}) };
-        }
+    if (opts.blockingOpen) {
+      if (conv.capMode.resolved === 'invalid_fail_closed' || isPermanentStopLock({ source: 'cap-refusal', reason: conv.reason })) {
+        convReason = conv.reason;
+      } else {
+        convReason = '--blocking-open: fix open blockers before dispatching another pass';
+        transientRefusal = true;
+        skipCapRefusalRecord = true;
       }
-      const hasStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.pass_id !== 'codex-review');
-      const voiceDone = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && (r.voices_only || r.pass_id === 'codex-review')) || hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), undefined, env);
-      if (hasStep9 && !voiceDone && !activeCapRefusalAtHead) {
-        return { allowed: true, mode: 'non-round', summary, lines: [] };
+    } else {
+      if (conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed') reversibleOptOut = true;
+      if (conv.capMode.resolved === 'invalid_fail_closed' || !conv.optedOut) convReason = conv.reason;
+    }
+  } else if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.blockingOpen) {
+    if (!opts.postReview && failedSameRev && retryIsConv) {
+      const effectiveRound = Math.max(summary.rounds, failedSameRev.convergence_round ?? LEGACY_FIXED_ROUND_CAP + 1);
+      const extraRecords = retryable
+        .filter(r => isActiveConvergenceRoundRecord(r) || r.id === failedSameRev.id)
+        .map(r => ({ ...r, superseded: true as const }));
+      const guard = checkActiveConvergenceGuard(cwd, env, {
+        summary, ledger, prBody: effPrBody,
+        isSupersededStop: s => isSupForRetry(s as BranchRoundStop),
+        effectiveRound, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
+        extraRecords,
+      });
+      if (!guard.allowed && (isPermanentStopLock({ source: 'cap-refusal', reason: guard.reason }) || /invalid_fail_closed/i.test(guard.reason ?? ''))) {
+        convReason = guard.reason;
       }
     }
-    if (conv.optedOut && conv.capMode.resolved !== 'invalid_fail_closed') reversibleOptOut = true;
-    if (
-      conv.capMode.resolved === 'invalid_fail_closed'
-      || (!conv.optedOut && (!opts.blockingOpen || isPermanentStopLock({ source: 'cap-refusal', reason: conv.reason })))
-    ) {
-      convReason = conv.reason;
-    } else if (!conv.optedOut && opts.blockingOpen) {
+    if (!convReason) {
+      convReason = '--blocking-open: fix open blockers before dispatching another pass';
       transientRefusal = true;
+      skipCapRefusalRecord = true;
     }
-  } else if (opts.kind === 'pass' && opts.blockingOpen) {
-    convReason = '--blocking-open: fix open blockers before dispatching another pass';
   } else if (opts.postReview) {
     convReason = 'post-review scoped dispatch blocked at review cap';
   } else {
@@ -1727,7 +1735,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !authHeadStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env)),
   );
   const lines = formatCapEscalation(summary, convReason, env);
-  return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}), ...(transientRefusal ? { transientRefusal: true } : {}), ...(softStopOnly ? { softStopOnly: true } : {}) };
+  return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}), ...(transientRefusal ? { transientRefusal: true } : {}), ...(softStopOnly ? { softStopOnly: true } : {}), ...(skipCapRefusalRecord ? { skipCapRefusalRecord: true as const } : {}) };
 }
 
 export function activeRunId(cwd: string, env: Env = process.env): string | undefined {
@@ -2128,11 +2136,12 @@ export function recordDispatchedRound(
 
     if (!gate.allowed) {
       const extDirty = absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
-      const skipPoisonOnValidHead = summary.evidence.valid
-        && summary.evidence.head === rev.head
-        && summary.evidence.tree === rev.tree
-        && summary.unresolved_blockers.length === 0
-        && !rev.dirty;
+      const skipPoisonOnValidHead = gate.skipCapRefusalRecord === true
+        || (summary.evidence.valid
+          && summary.evidence.head === rev.head
+          && summary.evidence.tree === rev.tree
+          && summary.unresolved_blockers.length === 0
+          && !rev.dirty);
       const reversibleOptOut = gate.reversibleOptOut === true;
       if ((!skipPoisonOnValidHead && appendCapRefusalStop(ledger, summary, run, gate.reason, reversibleOptOut, gate.softStopOnly === true, gate.transientRefusal === true, env)) || extDirty) {
         writeBranchRoundLedger(summary.file, ledger, env);
