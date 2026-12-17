@@ -420,12 +420,14 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
-  (f.gate ? (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+  (isGateTaggedFinding(f)
+    ? typeof f.gate === 'string' && f.gate.trim().length > 0 && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`)
+    : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
 const isNonBlockingInformationalNote = (f: Record<string, any>) =>
   typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
   (f.action === 'skipped' || f.action === 'noted') &&
-  f.blocking !== true && !f.gate && !f.gate_id &&
+  f.blocking !== true && !isGateTaggedFinding(f) &&
   f.disposition === undefined && f.status === undefined;
 
 const isFileHydratedDerivedRow = (rec: Record<string, any>) =>
@@ -434,6 +436,7 @@ const isFileHydratedDerivedRow = (rec: Record<string, any>) =>
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) => {
   if (isFileHydratedDerivedRow(rec) && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) {
     if (isGateTaggedFinding(f)) return true;
+    if (isRank4Severity(f.severity) || f.blocking === true) return !isDerivedBlockingResolved(f);
     if (isDerivedBlockingResolved(f)) return false;
   }
   return holdsOpen(f, hasEmptyPrDiff) ||
@@ -532,7 +535,7 @@ export function rulingGap(
   const isRuled = isRuledBy(ruled, gated);
   const rowOutsideDiff = rec.review_scope !== undefined && rec.review_scope !== 'frozen' ? undefined : hasEmptyPrDiff;
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
-    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
+    .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${isGateTaggedFinding(f) ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
   return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
 }

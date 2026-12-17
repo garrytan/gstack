@@ -15,8 +15,10 @@
  * Pure functions here; bin/gstack-review-scope runs git.
  */
 import * as path from 'node:path';
+import { isOpenFinding } from './headless-artifacts';
 import { SPECIALISTS } from './review-depth';
 import {
+  hasNonZeroDerivedCount,
   hydratedMatchesDiskRows,
   isDerivedBlockingResolved,
   isGateTaggedFinding,
@@ -588,11 +590,25 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     const inlineFindings = Array.isArray(row.findings) ? row.findings : [];
     let rowFindings: any[] = inlineFindings;
     let fromVerifiedDerived = false;
-    if (row.status_source === 'derived' && typeof row.findings_file === 'string' && !row.findings_unread) {
+    if (row.status_source === 'derived' && typeof row.findings_file === 'string') {
       const hydratedFromFile = inlineFindings.length > 0 && row.findings_from === row.findings_file;
-      if (hydratedFromFile || inlineFindings.length === 0) {
+      const needsDerived = Boolean(row.findings_unread) || hasNonZeroDerivedCount(row) || inlineFindings.length > 0;
+      const rowLabel = `row ${String(row.skill)} pass=${String(row.pass ?? '?')}`;
+      if (typeof row.findings_unread === 'string' && row.findings_unread.length > 0) {
+        rowFindings = [];
+        unbound.push(`${rowLabel}: ${row.findings_unread}`);
+      } else if (inlineFindings.length > 0 && !hydratedFromFile) {
+        rowFindings = [];
+        unbound.push(`${rowLabel}: hybrid derived row carries inline findings alongside findings_file`);
+      } else if (needsDerived) {
         const loaded = loadVerifiedDerivedFindings(row, readOpts);
-        if (loaded.ok && (!hydratedFromFile || hydratedMatchesDiskRows(inlineFindings, loaded.rows))) {
+        if (!loaded.ok) {
+          rowFindings = [];
+          unbound.push(`${rowLabel}: ${loaded.reason}`);
+        } else if (hydratedFromFile && !hydratedMatchesDiskRows(inlineFindings, loaded.rows)) {
+          rowFindings = [];
+          unbound.push(`${rowLabel}: hydrated findings disagree with findings_file ${row.findings_file}`);
+        } else {
           rowFindings = hydratedFromFile
             ? loaded.rows.map((diskRow, idx) => (isGateTaggedFinding(diskRow) && inlineFindings[idx] && typeof inlineFindings[idx] === 'object' ? inlineFindings[idx] : diskRow))
             : loaded.rows;
@@ -628,25 +644,28 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp ?? (!unboundBareId ? findingIdentity(f) : undefined);
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
-      const derivedFixed = fromVerifiedDerived && isDerivedBlockingResolved(f);
+      const derivedContradictory = fromVerifiedDerived && !isGateTaggedFinding(f) &&
+        (isOpenFinding(f) || ((f.action === 'fixed' || f.action === 'auto-fixed') && !isDerivedBlockingResolved(f)));
+      const derivedFixed = fromVerifiedDerived && !derivedContradictory && isDerivedBlockingResolved(f);
+      const actionDisposed = !derivedContradictory && DISPOSITIONS.includes(f.action);
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
         classified: classified || !!prior?.classified,
         blocks: classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f),
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true,
-        disposed: !!prior?.disposed || DISPOSITIONS.includes(f.action) || derivedFixed,
+        disposed: !!prior?.disposed || actionDisposed || derivedFixed,
         action: typeof f.action === 'string' ? f.action : prior?.action,
-        gate: !!prior?.gate || f.gate !== undefined,
+        gate: !!prior?.gate || isGateTaggedFinding(f),
         ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),
         ...(fingerprint ? { fingerprint } : {}),
         ...(fallbackLabel ? { fallbackLabel } : {}),
         ...(legacy ? { legacy } : {}),
       });
-      if (f.action === 'deferred') deferred.add(id);
-      if (f.action === 'noted') noted.add(id);
-      if (f.action === 'fixed' || f.action === 'auto-fixed' || derivedFixed) fixed.add(id);
+      if (!derivedContradictory && f.action === 'deferred') deferred.add(id);
+      if (!derivedContradictory && f.action === 'noted') noted.add(id);
+      if (!derivedContradictory && (f.action === 'fixed' || f.action === 'auto-fixed' || derivedFixed)) fixed.add(id);
     }
   }
   for (const p of ledgerPasses) {

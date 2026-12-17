@@ -91,7 +91,8 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[], opts?: Derive
 
 export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): void {
   if (row.via !== 'ship') return;
-  if (row.skill === 'review' || row.skill === 'review-fix-check' || row.skill === 'adversarial-review') {
+  if (row.skill === 'review' || row.skill === 'review-fix-check' || row.skill === 'adversarial-review' || row.skill === 'edge-case-audit' ||
+      (row.skill === 'review-late-defer' && row.status_source === 'derived' && typeof row.findings_file === 'string')) {
     const problem = scalarProblem(row, derivedFindings);
     if (problem) throw new Error(problem);
   }
@@ -331,7 +332,8 @@ function dedupePassRows(rows: Row[]): Row[] {
 
 export function evaluateReviewRun(input: RunInput) {
   const { summary, rows } = input;
-  const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
+  const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review' || r.skill === 'edge-case-audit' ||
+    (r.skill === 'review-late-defer' && r.status_source === 'derived' && typeof r.findings_file === 'string'));
   const passes = dedupePassRows(rows);
   const readOpts = input.repoRoot ? { repoRoot: input.repoRoot } : undefined;
   const problem = loopRows.map(r => scalarProblem(r, undefined, readOpts)).find(Boolean) ?? hardProblem(summary);

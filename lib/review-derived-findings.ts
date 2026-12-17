@@ -38,8 +38,10 @@ export function isRank4Severity(severity: unknown): boolean {
 }
 
 export function hasNonZeroDerivedCount(rec: Record<string, any>): boolean {
-  return [rec.issues_found, rec.findings_total, rec.findings_resolved]
-    .some(v => v !== undefined && v !== null && Number(v) !== 0);
+  return DERIVED_COUNT_KEYS.some(key => {
+    const v = rec[key];
+    return v !== undefined && v !== null && Number(v) !== 0;
+  });
 }
 
 /**

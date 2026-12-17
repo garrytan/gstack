@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { ruledOn } from '../lib/gate-dispositions';
 import { evaluateReviewRun, validateShipRow } from '../lib/review-eligibility';
 import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 import { summarizeReviewLoop } from '../lib/review-scope';
@@ -830,4 +831,124 @@ describe('withCollectedFindings and reviewFreshness on clean derived rows', () =
       fs.rmSync(outer, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test('closes gate_id-only ruling bypass, contradictory scope fixed credit, hybrid edge-case-audit, non-zero unresolved/critical_gaps, rulingGap P0/fixed+deferred, blank/non-object JSONL, and cwd-relative tmpdir symlink', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-derived-sec-'));
+    try {
+      const stateRoot = path.join(tmp, 'state');
+      const repoDir = path.join(tmp, 'repo');
+      const tmpTarget = path.join(tmp, 'tmp-target');
+      fs.mkdirSync(stateRoot, { recursive: true });
+      fs.mkdirSync(repoDir, { recursive: true });
+      fs.mkdirSync(tmpTarget, { recursive: true });
+
+      // 1. gate_id-only derived finding cannot be cleared by a plain owner ruling (isRuledBy, ruledOn, rulingGap)
+      const gateIdFile = path.join(stateRoot, 'gate-id-only.jsonl');
+      const gateIdContent = JSON.stringify({ fingerprint: 'src/g.ts:1:gate', severity: 'CRITICAL', gate_id: 'g1', action: 'fixed' }) + '\n';
+      fs.writeFileSync(gateIdFile, gateIdContent);
+      const gateIdRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 1, unresolved: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+        critical: 0, completed: true, converged: false, findings_file: gateIdFile, findings_sha256: sha256(gateIdContent),
+        commit_full: 'a'.repeat(40),
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([gateIdRow], { stateRoot, cwd: repoDir });
+      expect(reviewFreshness(gateIdRow, WTREE, new Set(['src/g.ts:1:gate']), new Set())?.status).toBe('UNVERIFIED');
+      expect(rulingGap(gateIdRow, new Set(['src/g.ts:1:gate']), new Set())).toContain('needs a gate disposition, not a ruling');
+      expect(ruledOn(repoDir, gateIdRow, [{
+        finding: 'src/g.ts:1:gate', head: 'a'.repeat(40), by: 'owner', reason: 'r', at: '2026-12-16T00:00:00Z', approval: 'a-123456789abc',
+      }])).toEqual([]);
+
+      // 2. summarizeReviewLoop rejects contradictory derived action:fixed + disposition:deferred / status:open
+      const contraFile = path.join(stateRoot, 'contra.jsonl');
+      const contraContent = JSON.stringify({ fingerprint: 'src/c.ts:1:bug', severity: 'Critical', action: 'fixed', disposition: 'deferred' }) + '\n';
+      fs.writeFileSync(contraFile, contraContent);
+      const contraRow: Record<string, any> = {
+        ...baseCleanDerivedRow(contraFile, sha256(contraContent), 1),
+        pass: 1, review_scope: 'frozen', timestamp: '2026-12-16T00:01:00Z',
+      };
+      const contraSummary = summarizeReviewLoop([contraRow], '2026-12-16T00:00:00Z', [], [], [], { stateRoot, cwd: repoDir });
+      expect(contraSummary.fixed).toBe(0);
+      expect(contraSummary.unrecorded).toBe(1);
+
+      // 3. summarizeReviewLoop & evaluateReviewRun reject hybrid/tampered derived edge-case-audit rows
+      const passRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', completed: true, converged: true,
+        issues_found: 0, critical: 0, timestamp: '2026-12-16T00:01:00Z', findings: [],
+      };
+      const hybridEdgeRow: Record<string, any> = {
+        skill: 'edge-case-audit', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived',
+        completed: true, converged: true, issues_found: 1, findings_total: 1, findings_open: 0, findings_resolved: 1,
+        findings_file: contraFile, findings_sha256: sha256(contraContent), timestamp: '2026-12-16T00:02:00Z',
+        findings: [{ fingerprint: 'src/e.ts:1:bug', severity: 'Critical', action: 'fixed' }],
+      };
+      const edgeSummary = summarizeReviewLoop([passRow, hybridEdgeRow], '2026-12-16T00:00:00Z', [], [], [], { stateRoot, cwd: repoDir });
+      expect(edgeSummary.unbound?.some(u => u.includes('hybrid derived row'))).toBe(true);
+      expect(edgeSummary.fixed).toBe(0);
+      const edgeEval = evaluateReviewRun({
+        summary: edgeSummary, rows: [passRow, hybridEdgeRow], files: [], since: '2026-12-16T00:00:00Z',
+        base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+      });
+      expect(edgeEval.refusal).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      // 4. Non-zero unresolved/critical_gaps/findings_open forces findings_file verification even when issues_found=0
+      const zeroIssuesRow: Record<string, any> = {
+        ...baseCleanDerivedRow('/nonexistent/escaped.jsonl', '0'.repeat(64), 0),
+        pass: 1, review_scope: 'frozen', unresolved: 2, critical_gaps: 1, findings_open: 1,
+      };
+      withCollectedFindings([zeroIssuesRow], { stateRoot, cwd: repoDir });
+      expect(zeroIssuesRow.findings_unread).toBeDefined();
+      expect(reviewFreshness(zeroIssuesRow, WTREE)?.status).toBe('UNVERIFIED');
+      expect(() => validateShipRow(zeroIssuesRow)).toThrow('REVIEW_CRITICAL_WITHOUT_FINDINGS');
+
+      // 5. rulingGap names unfixed P0 deferred and action:fixed+disposition:deferred findings beside an owner-ruled finding
+      const p0MixedFile = path.join(stateRoot, 'p0-mixed.jsonl');
+      const p0MixedContent = [
+        JSON.stringify({ fingerprint: 'src/p0.ts:1:bug', severity: 'P0', disposition: 'deferred' }),
+        JSON.stringify({ fingerprint: 'src/fx.ts:2:bug', severity: 'Critical', action: 'fixed', disposition: 'deferred' }),
+        JSON.stringify({ fingerprint: 'src/op.ts:3:bug', severity: 'Critical', action: 'open' }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(p0MixedFile, p0MixedContent);
+      const p0StoppedRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'issues_open', status_source: 'derived',
+        issues_found: 3, unresolved: 1, critical_gaps: 1, findings_total: 3, findings_open: 1, findings_resolved: 2,
+        critical: 0, completed: true, converged: false, findings_file: p0MixedFile, findings_sha256: sha256(p0MixedContent),
+        review_binding: { state: 'incomplete', start_wtree: WTREE, end_wtree: WTREE },
+      };
+      withCollectedFindings([p0StoppedRow], { stateRoot, cwd: repoDir });
+      const p0Gap = rulingGap(p0StoppedRow, new Set(['src/op.ts:3:bug']), new Set());
+      expect(p0Gap).toContain('src/p0.ts:1:bug');
+      expect(p0Gap).toContain('src/fx.ts:2:bug');
+
+      // 6. Interior blank lines, non-object JSON lines, and cwd-relative symlink into os.tmpdir() fail closed
+      for (const [name, badBody] of [
+        ['blank-line', '{"severity":"INFORMATIONAL","action":"noted"}\n\n{"severity":"INFORMATIONAL","action":"noted"}\n'],
+        ['array-line', '[]\n'],
+        ['scalar-line', '123\n'],
+        ['null-line', 'null\n'],
+      ] as const) {
+        const badFile = path.join(stateRoot, `${name}.jsonl`);
+        fs.writeFileSync(badFile, badBody);
+        const badRow = baseCleanDerivedRow(badFile, sha256(badBody), 1);
+        withCollectedFindings([badRow], { stateRoot, cwd: repoDir });
+        expect(badRow.findings_unread, name).toContain('malformed');
+        expect(reviewFreshness(badRow, WTREE)?.status, name).toBe('UNVERIFIED');
+      }
+
+      if (process.platform !== 'win32') {
+        const tmpFile = path.join(tmpTarget, 'in-tmp.jsonl');
+        const okContent = notedFindingsJsonl(1);
+        fs.writeFileSync(tmpFile, okContent);
+        const relLink = path.join(repoDir, 'link-to-tmp');
+        fs.symlinkSync(tmpTarget, relLink);
+        const relRow = baseCleanDerivedRow('link-to-tmp/in-tmp.jsonl', sha256(okContent), 1);
+        withCollectedFindings([relRow], { stateRoot, cwd: repoDir });
+        expect(relRow.findings_unread).toContain('escapes allowed roots');
+        expect(reviewFreshness(relRow, WTREE)?.status).toBe('UNVERIFIED');
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
