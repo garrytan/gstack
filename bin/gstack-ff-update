@@ -207,7 +207,7 @@ g merge-base --is-ancestor "$HEAD_OID" "$TARGET" 2>/dev/null \
   || refuse 3 autostash-unrecoverable "$INDEX.lock exists (another git command is running in $DIR); nothing was changed"
 OWN_INDEX_LOCK="$INDEX.lock"
 
-is_footprint() { case "$1" in SKILL.md|*/SKILL.md|*/sections/*.md) return 0 ;; esac; return 1; }
+is_footprint() { case "$1" in SKILL.md|*/SKILL.md|*/sections/*.md|references/preamble.md|references/preamble-full.md) return 0 ;; esac; return 1; }
 # capture <index> — the working tree as-is into a private index; prints its tree.
 capture() {
   if [ -f "$INDEX" ]; then cp "$INDEX" "$1" || return 1; else GIT_INDEX_FILE=$1 g read-tree "$HEAD_OID" || return 1; fi

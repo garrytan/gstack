@@ -8,6 +8,8 @@
         "SKILL.md",
         "*/SKILL.md",
         "*/sections/*.md",
+        "references/preamble.md",
+        "references/preamble-full.md",
         "review/design-checklist.md",
         "qa/templates/functional-report-template.md",
         "openclaw/gstack-*-CLAUDE.md",

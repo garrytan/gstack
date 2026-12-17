@@ -10,8 +10,27 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 export const SHARED_POINTER_HEADING = '## Shared preamble (load first)';
-/** Mirrors SHARED_PREAMBLE_FILE in scripts/resolvers/preamble-hoist.ts without importing the resolvers. */
+/** Mirrors SHARED_PREAMBLE_FILE / SHARED_PREAMBLE_PATH in scripts/resolvers/preamble-hoist.ts without importing the resolvers. */
 export const SHARED_PREAMBLE_FILE = 'preamble.md';
+export const SHARED_PREAMBLE_PATH = 'references/preamble.md';
+
+/** Resolve a tier 2+ skill's shared preamble file (legacy per-skill sections/preamble.md or canonical references/preamble.md). */
+export function resolveSharedPreamblePath(skillMd: string): string {
+  const dir = path.dirname(skillMd);
+  let realDir = dir;
+  try { realDir = path.dirname(fs.realpathSync(skillMd)); } catch { /* ignore */ }
+  const candidates = [
+    path.join(dir, 'sections', SHARED_PREAMBLE_FILE),
+    path.join(realDir, '..', SHARED_PREAMBLE_PATH),
+    path.join(dir, '..', SHARED_PREAMBLE_PATH),
+    path.join(realDir, '..', 'gstack', SHARED_PREAMBLE_PATH),
+    path.join(dir, '..', 'gstack', SHARED_PREAMBLE_PATH),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dir, '..', SHARED_PREAMBLE_PATH);
+}
 
 export function readSkillStartup(skillMd: string): string {
   const skill = fs.readFileSync(skillMd, 'utf-8');
@@ -19,7 +38,7 @@ export function readSkillStartup(skillMd: string): string {
   if (pointer < 0) return skill;
   const next = skill.indexOf('\n## ', pointer + SHARED_POINTER_HEADING.length + 2);
   const at = next < 0 ? skill.length : next + 1;
-  const shared = fs.readFileSync(path.join(path.dirname(skillMd), 'sections', SHARED_PREAMBLE_FILE), 'utf-8');
+  const shared = fs.readFileSync(resolveSharedPreamblePath(skillMd), 'utf-8');
   return `${skill.slice(0, at)}${shared}\n${skill.slice(at)}`;
 }
 
@@ -52,7 +71,7 @@ const headingOf = (section: string) => section.split('\n', 1)[0]!;
 
 /** The shared file's `## ` sections, without its generated header and id heading. */
 export function readSharedSections(skillMd: string): string[] {
-  const shared = fs.readFileSync(path.join(path.dirname(skillMd), 'sections', SHARED_PREAMBLE_FILE), 'utf-8');
+  const shared = fs.readFileSync(resolveSharedPreamblePath(skillMd), 'utf-8');
   const title = /^# gstack shared preamble [0-9a-f]{12}\n/m.exec(shared);
   if (!title) throw new Error(`skill-startup: no shared preamble heading beside ${skillMd}`);
   return splitAt(shared.slice(title.index + title[0].length), '## ');

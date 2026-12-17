@@ -179,7 +179,7 @@ describe('v2 series identity', () => {
   test('a case owns its paid test file, its fixtures and its skills\' prompt files, not helpers or skill code', () => {
     const skills = skillDirs(tree());
     expect([...skills].sort()).toEqual(['qa', 'review']);
-    for (const file of ['test/skill-e2e-qa.test.ts', 'test/fixtures/qa-one.json', 'qa/SKILL.md.tmpl', 'qa/SKILL.md', 'qa/sections/run.md', 'SKILL.md.tmpl']) {
+    for (const file of ['test/skill-e2e-qa.test.ts', 'test/fixtures/qa-one.json', 'qa/SKILL.md.tmpl', 'qa/SKILL.md', 'qa/sections/run.md', 'SKILL.md.tmpl', 'references/preamble.md']) {
       expect(isCaseOwnedFile(file, skills), file).toBe(true);
     }
     for (const file of ['test/helpers/qa-helper.ts', 'test/helpers/x.unit.test.ts', 'lib/shared.ts', 'qa/bin/helper.ts', 'scripts/resolvers/preamble.ts']) {

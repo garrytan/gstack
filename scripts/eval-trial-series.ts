@@ -72,7 +72,7 @@ export function skillDirs(entries: TreeEntry[]): Set<string> {
 export function isCaseOwnedFile(file: string, skills: Set<string>): boolean {
   if (file.endsWith('.test.ts')) return !file.startsWith('test/helpers/');
   if (/(^|\/)fixtures\//.test(file)) return true;
-  if (file === 'SKILL.md' || file === 'SKILL.md.tmpl') return true;
+  if (file === 'SKILL.md' || file === 'SKILL.md.tmpl' || file === 'references/preamble.md') return true;
   return skills.has(file.split('/')[0]!) && /\.(md|tmpl|json)$/.test(file);
 }
 

@@ -198,7 +198,7 @@ _status_install_checks() {
       done <<EOF
 $(awk '{
   line = $0; stop = index(line, "**STOP.**") ? 1 : 0
-  while (match(line, /Read `[^` ]*(sections\/[A-Za-z0-9._-]+\.md|\/SKILL\.md)`( relative to the installed (`[^`]+`\/?)+)?/)) {
+  while (match(line, /Read `[^` ]*(sections\/[A-Za-z0-9._-]+\.md|references\/preamble\.md|\/SKILL\.md)`( relative to the installed (`[^`]+`\/?)+)?/)) {
     m = substr(line, RSTART + 6, RLENGTH - 6); line = substr(line, RSTART + RLENGTH)
     tok = m; sub(/`.*/, "", tok); names = ""
     if (index(m, " relative to the installed ")) { names = substr(m, index(m, " relative to the installed ") + 27); gsub(/[`\/]+/, " ", names) }
@@ -3423,6 +3423,25 @@ _link_skill_runtime_assets() {
       find "$dst_dir/$asset_name" -type d \( -name node_modules -o -name .build -o -name dist \) -prune -exec rm -rf {} + 2>/dev/null || true
     fi
   done
+  if [ ! -e "$src_dir/sections" ]; then
+    if [ -L "$dst_dir/sections" ]; then
+      if _gstack_target_is_ours "$(_gstack_link_target_abs "$dst_dir/sections")" "$SOURCE_GSTACK_DIR"; then
+        if [ ! -e "$dst_dir/sections" ] || { [ -d "$dst_dir/sections" ] && [ -f "$dst_dir/sections/preamble.md" ] && [ "$(find "$dst_dir/sections/" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" = "1" ] && grep -Fq '# gstack shared preamble ' "$dst_dir/sections/preamble.md" 2>/dev/null; }; then
+          rm -f "$dst_dir/sections"
+        fi
+      fi
+    elif [ "$replace_real" = "1" ] && [ -d "$dst_dir/sections" ] && [ ! -L "$dst_dir/sections" ]; then
+      if [ -L "$dst_dir/sections/preamble.md" ]; then
+        if _gstack_target_is_ours "$(_gstack_link_target_abs "$dst_dir/sections/preamble.md")" "$SOURCE_GSTACK_DIR"; then
+          rm -f "$dst_dir/sections/preamble.md"
+          rmdir "$dst_dir/sections" 2>/dev/null || true
+        fi
+      elif [ -f "$dst_dir/sections/preamble.md" ] && _gstack_generated_header "$dst_dir/sections/preamble.md" && grep -Fq '# gstack shared preamble ' "$dst_dir/sections/preamble.md" 2>/dev/null; then
+        rm -f "$dst_dir/sections/preamble.md"
+        rmdir "$dst_dir/sections" 2>/dev/null || true
+      fi
+    fi
+  fi
 }
 
 # ─── Helper: link Claude skill subdirectories into a skills parent directory ──

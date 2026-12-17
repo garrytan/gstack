@@ -33,14 +33,14 @@ describe('the handoff brief names only the segment\'s sections', () => {
     expect(read).toContain("ship/SKILL.md's step list");
     for (const s of ['review-army.md', 'adversarial.md', 'budget-handoff.md']) expect(read).toContain(s);
     for (const s of ['test-coverage.md', 'plan-completion.md', 'changelog.md', 'documentation.md', 'pr-body.md', 'capy-pr.md', 'tests.md']) expect(read).not.toContain(s);
-    expect(read).toMatch(/Never read ship\/sections\/preamble\.md in full or docs\/ship-budget\.md/);
+    expect(read).toMatch(/Never read references\/preamble\.md in full or docs\/ship-budget\.md/);
   });
 
   test('Steps 12-22: the step list plus changelog, documentation, pr-body and capy-pr', () => {
     const read = readSection(briefFor('12', '22'));
     for (const s of ['changelog.md', 'documentation.md', 'pr-body.md', 'capy-pr.md', 'budget-handoff.md']) expect(read).toContain(s);
     for (const s of ['test-coverage.md', 'plan-completion.md', 'review-army.md', 'adversarial.md']) expect(read).not.toContain(s);
-    expect(read).toMatch(/Never read ship\/sections\/preamble\.md in full or docs\/ship-budget\.md/);
+    expect(read).toMatch(/Never read references\/preamble\.md in full or docs\/ship-budget\.md/);
   });
 
   test('a grandchild segment names only the sections of its own steps', () => {

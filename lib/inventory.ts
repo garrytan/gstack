@@ -24,7 +24,7 @@ export const ROOT_KEY = 'gstack';
 export interface SharedPart { key: string; label: string; load: string; files: string[] }
 /** Shared parts: sized from their files (catalog from the bill's frontmatter). */
 export const SHARED_PARTS: SharedPart[] = [
-  { key: 'preamble', label: 'shared preamble (sections/preamble.md, identical in every tier 2+ skill)', load: 'every tier 2+ skill run, inside that skill\'s load', files: ['ship/sections/preamble.md'] },
+  { key: 'preamble', label: 'shared preamble (references/preamble.md, shared by every tier 2+ skill)', load: 'every tier 2+ skill run, inside that skill\'s load', files: ['references/preamble.md'] },
   { key: 'catalog', label: 'skill catalog (every skill\'s frontmatter)', load: 'every session', files: [] },
   { key: 'capy-skill', label: 'capy/skill/gstack/SKILL.md', load: 'every Capy session', files: ['capy/skill/gstack/SKILL.md'] },
   { key: 'capy-factory', label: 'capy/skill/gstack/factory.md', load: 'every Capy session', files: ['capy/skill/gstack/factory.md'] },
@@ -407,7 +407,7 @@ function renderMeasureNext(inv: Inventory): string[] {
 function renderShared(inv: Inventory): string[] {
   const out = ['## Shared parts and preamble tiers', '', '| Tier | Skills | What loads |', '|---|---|---|'];
   const what: Record<string, string> = { '1': 'a short preamble inline in SKILL.md', none: 'no preamble' };
-  for (const t of inv.tiers) out.push(`| ${t.tier} | ${t.skills.join(', ')} | ${what[t.tier] ?? 'the shared sections/preamble.md (row preamble), once per session'} |`);
+  for (const t of inv.tiers) out.push(`| ${t.tier} | ${t.skills.join(', ')} | ${what[t.tier] ?? 'the shared references/preamble.md (row preamble), once per session'} |`);
   out.push('', ...SHARED_PARTS.map(p => `- **${p.key}**: ${p.label}${p.files.length ? ` (${p.files.join(', ')})` : ''}; loads ${p.load}.`));
   return out;
 }

@@ -357,4 +357,9 @@ describe('the policy reader', () => {
     expect(own.docs_only).toBeUndefined();
     expect(own.land?.docs_only_skip).toBeUndefined();
   });
+
+  test('references/ is denied as agent instructions in docs_only allow patterns', () => {
+    expect(codes({ docs_only: { allow: ['references/**.md'] }, min_gstack_version: DOCS_ONLY_KEY_VERSION })).toEqual(['POLICY_INVALID:docs_only.allow[0]']);
+    expect(codes({ docs_only: { allow: ['wiki/references/*.md'] }, min_gstack_version: DOCS_ONLY_KEY_VERSION })).toEqual(['POLICY_INVALID:docs_only.allow[0]']);
+  });
 });

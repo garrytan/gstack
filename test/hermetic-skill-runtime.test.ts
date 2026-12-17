@@ -465,4 +465,20 @@ test('question companion allowances refuse substituted or missing source documen
   });
 });
 
+test('refreshHermeticSkillRuntime rewrites references/preamble.md and references/preamble-full.md instead of symlinking raw', () => {
+  fixture((source, privateDir) => {
+    write(path.join(source, 'references', 'preamble.md'), 'Run `~/.claude/skills/gstack/bin/gstack-paths` and read `~/.claude/skills/gstack/references/preamble-full.md`.\n');
+    write(path.join(source, 'references', 'preamble-full.md'), 'Full guide at `~/.claude/skills/gstack/bin/gstack-config`.\n');
+    refreshHermeticSkillRuntime(source, privateDir);
+    const runtime = path.join(privateDir, 'runtime');
+    for (const rel of ['references/preamble.md', 'references/preamble-full.md']) {
+      const dst = path.join(runtime, rel);
+      expect(fs.lstatSync(dst).isSymbolicLink(), rel).toBe(false);
+      const body = fs.readFileSync(dst, 'utf8');
+      expect(body, rel).toContain(runtime);
+      expect(body, rel).not.toContain('~/.claude/skills/gstack');
+    }
+  });
+});
+
 });

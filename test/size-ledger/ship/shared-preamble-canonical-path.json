@@ -1,0 +1,4 @@
+{
+  "bytes": -6,
+  "why": "Consolidate 44 identical per-skill sections/preamble.md files into canonical references/preamble.md (shortens ship/SKILL.md pointer by 6 bytes)"
+}

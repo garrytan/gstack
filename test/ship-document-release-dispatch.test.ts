@@ -246,8 +246,11 @@ describe('native docs fixture preflight', () => {
       fs.rmSync(path.join(withPreamble, 'ship/sections/preamble.md'), { force: true });
       const preamble = path.join(withPreamble, 'document-release/sections/preamble.md');
       fs.writeFileSync(preamble, '# Shared preamble\n\nFixture copy marker.\n');
+      const canonicalPreamble = path.join(withPreamble, 'references/preamble.md');
+      expect(fs.existsSync(canonicalPreamble)).toBe(true);
       const fixture = fixtureDocs('risky', withPreamble);
       try {
+        expect(fs.readFileSync(path.join(fixture.skills, 'references/preamble.md'), 'utf8')).toBe(fs.readFileSync(canonicalPreamble, 'utf8'));
         expect(fs.readFileSync(path.join(fixture.skills, 'document-release/sections/preamble.md'), 'utf8')).toBe(fs.readFileSync(preamble, 'utf8'));
         expect(fs.existsSync(path.join(fixture.skills, 'ship/sections/preamble.md'))).toBe(false);
         expect(fs.readdirSync(path.join(fixture.skills, 'document-release/sections')).sort()).toEqual(['audit-scope.md', 'preamble.md', 'release-body.md']);
@@ -257,8 +260,10 @@ describe('native docs fixture preflight', () => {
     try {
       fs.cpSync(generated, withoutPreamble, { recursive: true });
       fs.rmSync(path.join(withoutPreamble, 'document-release/sections/preamble.md'), { force: true });
+      fs.rmSync(path.join(withoutPreamble, 'references/preamble.md'), { force: true });
       const plain = fixtureDocs('risky', withoutPreamble);
       try {
+        expect(fs.existsSync(path.join(plain.skills, 'references/preamble.md'))).toBe(false);
         expect(fs.readdirSync(path.join(plain.skills, 'document-release/sections')).sort()).toEqual(['audit-scope.md', 'release-body.md']);
       } finally { plain.clean(); }
     } finally { fs.rmSync(withoutPreamble, { recursive: true, force: true }); }

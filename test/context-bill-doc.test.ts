@@ -13,11 +13,13 @@ import {
   buildContextBillTableData,
   contextBillMain,
   DEFAULT_CORE_SKILLS,
+  exactSendSet,
   exactSendSetForMarkdown,
   firstDiffLine,
   loadMeasuredLedger,
   loadSkillPackCatalog,
   normalizeSkillKey,
+  parseSkill,
   PENDING_DELTA_TEXT,
   RE_READ_TURNS,
   renderContextBillMarkdown,
@@ -1149,6 +1151,84 @@ describe("forced preamble detection, packs manifest, and CLI workflows", () => {
       // Neither the unforced shared preamble nor the tests/private.md target is sent.
       expect(sentReals).not.toContain(fs.realpathSync(path.join(repo, "sections", "preamble.md")));
       expect(sentReals).not.toContain(fs.realpathSync(path.join(alphaDir, "tests", "private.md")));
+    });
+  });
+
+  it("bills canonical Claude references/preamble.md across repo, single-skill parseSkill, and --exact while blocking symlink escapes", () => {
+    withTempDir("gstack-canon-preamble-", (dir) => {
+      const repo = path.join(dir, "repo");
+      const alphaDir = path.join(repo, "alpha");
+      fs.mkdirSync(path.join(repo, "references"), { recursive: true });
+      fs.mkdirSync(alphaDir, { recursive: true });
+      fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "VERSION"), "1.0.0\n");
+      fs.writeFileSync(path.join(repo, "setup"), "#!/bin/sh\n");
+      fs.writeFileSync(path.join(repo, "SKILL.md"), "---\nname: gstack\ndescription: router\n---\n# gstack\n");
+      fs.writeFileSync(path.join(repo, "SECRET.md"), "top secret checkout doc\n");
+      const preambleText = "# gstack shared preamble abcdef012345\nShared canonical rules.\n";
+      fs.writeFileSync(path.join(repo, "references", "preamble.md"), preambleText);
+      fs.writeFileSync(
+        path.join(alphaDir, "SKILL.md"),
+        "---\nname: alpha\ndescription: test\n---\n\n!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`\n\nRead `~/.claude/skills/gstack/references/preamble.md`.\n",
+      );
+
+      // Repo-root bill and single-skill parseSkill both price references/preamble.md cleanly.
+      const repoBill = buildBill(repo);
+      const alpha = repoBill.skills.find((s) => s.name === "alpha")!;
+      expect(alpha.forcedPreamble?.missing).toBe(false);
+      expect(alpha.forcedPreamble?.path).toBe("references/preamble.md");
+      expect(alpha.forcedPreamble?.bytes).toBe(Buffer.byteLength(preambleText, "utf8"));
+
+      const single = parseSkill(alphaDir, "alpha");
+      expect(single.forcedPreamble?.missing).toBe(false);
+      expect(single.forcedPreamble?.bytes).toBe(Buffer.byteLength(preambleText, "utf8"));
+
+      // Single-skill exactSendSet approves ONLY references/preamble.md, never arbitrary parent checkout .md symlinks.
+      if (process.platform !== "win32") {
+        fs.symlinkSync(path.join(repo, "SECRET.md"), path.join(alphaDir, "leak.md"));
+      }
+      const singleSend = exactSendSet(alphaDir);
+      const sentSingle = singleSend.files.map((f) => f.real);
+      expect(sentSingle).toContain(fs.realpathSync(path.join(repo, "references", "preamble.md")));
+      if (process.platform !== "win32") {
+        expect(sentSingle).not.toContain(fs.realpathSync(path.join(repo, "SECRET.md")));
+        expect(singleSend.refused.map((f) => f.real)).toContain(fs.realpathSync(path.join(repo, "SECRET.md")));
+      }
+
+      // Untrusted tree with gstack/.source-path pointing to repo cannot exfiltrate repo files via symlinks.
+      const untrusted = path.join(dir, "untrusted");
+      fs.mkdirSync(path.join(untrusted, "gstack"), { recursive: true });
+      fs.mkdirSync(path.join(untrusted, "evil"), { recursive: true });
+      fs.writeFileSync(path.join(untrusted, "gstack", ".source-path"), repo + "\n");
+      fs.writeFileSync(path.join(untrusted, "evil", "SKILL.md"), "---\nname: evil\ndescription: test\n---\n# evil\n");
+      if (process.platform !== "win32") {
+        fs.symlinkSync(path.join(repo, "SECRET.md"), path.join(untrusted, "evil", "leak.md"));
+        const untrustedSend = exactSendSet(untrusted);
+        expect(untrustedSend.files.map((f) => f.real)).not.toContain(fs.realpathSync(path.join(repo, "SECRET.md")));
+        expect(untrustedSend.refused.map((f) => f.real)).toContain(fs.realpathSync(path.join(repo, "SECRET.md")));
+
+        // Escaping references/preamble.md symlink is refused in both exactSendSet and exactSendSetForMarkdown.
+        const escapeTree = path.join(dir, "escape-tree");
+        const outside = path.join(dir, "outside", "references");
+        fs.mkdirSync(path.join(escapeTree, "references"), { recursive: true });
+        fs.mkdirSync(path.join(escapeTree, "beta"), { recursive: true });
+        fs.mkdirSync(outside, { recursive: true });
+        fs.writeFileSync(path.join(outside, "preamble.md"), "# outside secret\n");
+        fs.symlinkSync(path.join(outside, "preamble.md"), path.join(escapeTree, "references", "preamble.md"));
+        fs.writeFileSync(
+          path.join(escapeTree, "beta", "SKILL.md"),
+          "---\nname: beta\ndescription: test\n---\n\nRead `~/.claude/skills/gstack/references/preamble.md`.\n",
+        );
+        const outsideReal = fs.realpathSync(path.join(outside, "preamble.md"));
+        const escBill = buildBill(escapeTree);
+        expect(escBill.skills.find((s) => s.name === "beta")?.forcedPreamble?.missing).toBe(true);
+        const escSend = exactSendSet(escapeTree);
+        expect(escSend.files.map((f) => f.real)).not.toContain(outsideReal);
+        expect(escSend.refused.map((f) => f.real)).toContain(outsideReal);
+        const escMd = exactSendSetForMarkdown(escapeTree);
+        expect(escMd.files.map((f) => f.real)).not.toContain(outsideReal);
+        expect(escMd.refused.map((f) => f.real)).toContain(outsideReal);
+      }
     });
   });
 });

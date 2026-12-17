@@ -241,7 +241,7 @@ describe('gstack-modules render', () => {
     expect(fs.existsSync(path.join(out, 'office-hours/sections/second-opinion.md'))).toBe(false);
     expect(fs.existsSync(path.join(out, 'office-hours/sections/design-and-handoff.md'))).toBe(true);
     expect(skill).toContain(`${out}/office-hours/sections/design-and-handoff.md`);
-    const preamble = fs.readFileSync(path.join(out, 'office-hours/sections/preamble.md'), 'utf-8');
+    const preamble = fs.readFileSync(path.join(out, 'references/preamble.md'), 'utf-8');
     expect(preamble).not.toContain('## Writing Style');
     expect(preamble).not.toContain('Model-Specific Behavioral Patch');
     expect(preamble).toContain('## AskUserQuestion Format');

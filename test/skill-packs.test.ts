@@ -188,17 +188,27 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     }
   });
 
-  test('every committed sections/preamble.md stays within its emitted byte cap across Claude and all external hosts', () => {
-    const hostEntries: Array<{ base: string; cap: number }> = [
-      { base: ROOT, cap: HOT_PATH_PREAMBLE_MAX_BYTES },
-      ...ALL_HOST_CONFIGS.filter(h => h.name !== 'claude').map(h => ({
+  test('Claude canonical references/preamble.md and every external host sections/preamble.md stay within their emitted byte caps', () => {
+    const claudePreamble = path.join(ROOT, 'references', 'preamble.md');
+    expect(fs.existsSync(claudePreamble), claudePreamble).toBe(true);
+    const claudeContent = fs.readFileSync(claudePreamble, 'utf-8');
+    expect(Buffer.byteLength(claudeContent, 'utf-8'), claudePreamble).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
+    expect(claudeContent, claudePreamble).toContain(FULL_PREAMBLE_REFERENCE_PATH);
+    for (const entry of fs.readdirSync(ROOT, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === 'test') continue;
+      const legacy = path.join(ROOT, entry.name, 'sections', 'preamble.md');
+      expect(fs.existsSync(legacy), `duplicate Claude legacy ${legacy}`).toBe(false);
+    }
+    const hostEntries: Array<{ base: string; cap: number }> = ALL_HOST_CONFIGS
+      .filter(h => h.name !== 'claude')
+      .map(h => ({
         base: path.join(ROOT, h.hostSubdir, 'skills'),
         cap: HOT_PATH_PREAMBLE_MAX_BYTES + (h.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0) + (h.name === 'gemini' ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0),
-      })),
-    ];
-    let checked = 0;
+      }));
+    let checked = 1;
     for (const { base, cap } of hostEntries) {
       if (!fs.existsSync(base)) continue;
+      let hostChecked = 0;
       for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         const preambleFile = path.join(base, entry.name, 'sections', 'preamble.md');
@@ -207,9 +217,11 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
         expect(Buffer.byteLength(content, 'utf-8'), preambleFile).toBeLessThanOrEqual(cap);
         expect(content, preambleFile).toContain(FULL_PREAMBLE_REFERENCE_PATH);
         checked++;
+        hostChecked++;
       }
+      expect(hostChecked, `rendered host ${base} must contain per-skill sections/preamble.md`).toBeGreaterThan(0);
     }
-    expect(checked).toBeGreaterThan(200);
+    expect(checked).toBeGreaterThanOrEqual(40);
   });
 
   test('env-var host sections/preamble.md completion command runs self-contained in a fresh shell (env -i, set -u)', () => {
@@ -277,7 +289,7 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
   });
 
   test('lean preamble emits real telemetry enum + --used-browse, unquoted opt-in descriptions, and host-rewritten preamble-full.md', () => {
-    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
+    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'references', 'preamble.md'), 'utf8');
     expect(reviewPreamble).toContain('gstack-skill-end');
     expect(reviewPreamble).toContain('--outcome success|error|abort|unknown');
     expect(reviewPreamble).toContain('--used-browse yes|no');

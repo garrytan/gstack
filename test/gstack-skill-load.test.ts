@@ -615,7 +615,7 @@ describe('load-time injection in renders', () => {
       expect(fm, skill).toContain('\n  - Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)');
       const injected = text.split('\n').filter(l => INJECTED.test(l));
       expect(injected.length, skill).toBeGreaterThan(0);
-      for (const l of injected) expect(l, skill).toMatch(/^!`~\/\.claude\/skills\/gstack\/bin\/gstack-skill-load (?:start --skill "[a-z0-9-]+" --model "[a-z0-9.-]+"|preamble ~\/\.claude\/skills\/gstack\/[a-z0-9-]+\/sections\/preamble\.md)`$/);
+      for (const l of injected) expect(l, skill).toMatch(/^!`~\/\.claude\/skills\/gstack\/bin\/gstack-skill-load (?:start --skill "[a-z0-9-]+" --model "[a-z0-9.-]+"|preamble ~\/\.claude\/skills\/gstack\/references\/preamble\.md)`$/);
       const gated = skill === 'plan-design-review' || skill === 'plan-eng-review';
       expect(injected.some(l => l.includes(' start ')), skill).toBe(!gated);
     }
@@ -627,13 +627,14 @@ describe('load-time injection in renders', () => {
       expect(text, skill).toMatch(/^preamble-tier:\s*0$/m);
       expect(text, skill).not.toContain('gstack-skill-load');
       expect(text, skill).not.toContain('Shared preamble (load first)');
+      expect(text, skill).not.toContain('references/preamble.md');
       expect(fs.existsSync(path.join(ROOT, skill, 'sections', 'preamble.md')), skill).toBe(false);
     }
   });
 
   test('/autoplan loads its start and shared preamble; the plain start command stays as the fallback', () => {
     const text = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf-8');
-    expect(text).toContain('!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/autoplan/sections/preamble.md`');
+    expect(text).toContain('!`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/references/preamble.md`');
     expect(text).toContain('!`~/.claude/skills/gstack/bin/gstack-skill-load start --skill "autoplan" --model "claude"`');
     expect(text).toContain('```bash\n~/.claude/skills/gstack/bin/gstack-skill-start --skill "autoplan" --model "claude"\n```');
   });

@@ -232,4 +232,12 @@ describe('skill-bin-drift: fixtures', () => {
     expect(run('--skill', 'missing').code).toBe(2);
     expect(run('--help').code).toBe(0);
   });
+
+  test('top-level references/*.md files such as canonical references/preamble.md are scanned', () => {
+    const root = fixture({
+      'bin/gstack-notes-search': BASH_BIN,
+      'references/preamble.md': '<!-- AUTO-GENERATED -->\n' + fence('bin/gstack-notes-search --bad-flag') + '\n',
+    });
+    expect(scanRepo(root).findings.map(f => f.key)).toEqual(['references/preamble.md:gstack-notes-search:--bad-flag']);
+  });
 });

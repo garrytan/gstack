@@ -1,0 +1,4 @@
+{
+  "replay": "cut-b3-references-agent-prose",
+  "justification": "CUT-B3 deterministic no-loss replay (no paid run): lib/review-depth.ts adds /(^|\\/)references\\// to AGENT_PROSE so the canonical references/preamble.md (and every other references/ agent-prose file) classifies as code and agent prose exactly as */sections/preamble.md did on main. Deterministic replay comparing origin/main 7c20d31de against HEAD across 5898 paths (all tracked files plus deleted */sections/preamble.md stand-ins) on classifyPath, isGatePath, isAgentProse, and gateScanNeeded: 0 lighter, 5884 identical, 14 heavier — every heavier path is a tracked references/*.md agent-instruction file moving from docs (isAgentProse=false, gateScanNeeded=false) to code (isAgentProse=true, gateScanNeeded=true). No reviewer brief, checklist, depth tier, or transition rule changes (test/review-depth.test.ts and test/review-packets-removed.test.ts pass)."
+}

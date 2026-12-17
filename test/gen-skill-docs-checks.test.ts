@@ -81,13 +81,17 @@ describe('generator artifact and dry-run contract', () => {
   //   fails_when=a post-hash host rewrite or skill-dependent render gives two skills different shared files under one id, or a pointer or file is orphaned;
   //   why_new=the all-host validation above checks commands only; goldens pin ship's SKILL.md, never the shared files across skills;
   //   seam=none; no_claim=that installs copy the file (host-conformance checks installed pointers resolve)
-  test('each host renders one shared preamble, beside every pointer and named by its id', () => {
+  test('Claude renders one canonical references/preamble.md and external hosts render one shared preamble per skill, each matching every pointer id', () => {
     const pointerId = /^## Shared preamble \(load first\)\n\nThis skill follows gstack shared preamble `([0-9a-f]{12})`/m;
     const preambles = generated.artifacts.filter(a => a.kind === 'preamble');
     const skills = generated.artifacts.filter(a => a.kind === 'skill' && pointerId.test(fs.readFileSync(path.join(render, a.relativePath), 'utf-8')));
     expect(skills.length).toBeGreaterThan(40 * ALL_HOST_NAMES.length);
-    expect(preambles.map(a => `${a.host}:${path.dirname(path.dirname(a.relativePath))}`).sort())
-      .toEqual([...new Set(skills.map(a => `${a.host}:${path.dirname(a.relativePath)}`))].sort());
+    const claudePreambles = preambles.filter(a => a.host === 'claude');
+    expect(claudePreambles.map(a => a.relativePath)).toEqual(['references/preamble.md']);
+    const externalPreambles = preambles.filter(a => a.host !== 'claude');
+    const externalSkills = skills.filter(a => a.host !== 'claude');
+    expect(externalPreambles.map(a => `${a.host}:${path.dirname(path.dirname(a.relativePath))}`).sort())
+      .toEqual([...new Set(externalSkills.map(a => `${a.host}:${path.dirname(a.relativePath)}`))].sort());
     for (const host of ALL_HOST_NAMES) {
       const bodies = new Set(preambles.filter(a => a.host === host).map(a => fs.readFileSync(path.join(render, a.relativePath), 'utf-8')));
       expect(bodies.size, host).toBe(1);

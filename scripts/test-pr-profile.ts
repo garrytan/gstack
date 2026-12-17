@@ -327,7 +327,7 @@ export const PR_FULL_GATE_FILES = [
   'setup', 'scripts/build.sh', '.github/workflows/evals.yml', '.github/actions/**',
   'test-setup.ts', 'bunfig.toml', 'tsconfig.json', '.gitattributes',
   'scripts/gen-skill-docs.ts', 'scripts/resolvers/index.ts', 'scripts/resolvers/types.ts',
-  'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/**', 'scripts/resolvers/runtime-root.ts',
+  'scripts/resolvers/preamble.ts', 'scripts/resolvers/preamble/**', 'references/preamble.md', 'scripts/resolvers/runtime-root.ts',
   'test/helpers/periodic-exclude-data.ts',
 ] as const;
 
@@ -394,7 +394,8 @@ export function packageChangeOnlyVersion(before: string, after: string): boolean
 function isPromptFile(file: string): boolean {
   if (FREE_ONLY_PR_FILES.some(pattern => matchGlob(file, pattern))) return false;
   return file.endsWith('.tmpl') || /(?:^|\/)SKILL\.md$/.test(file)
-    || /^[^/]+\/sections\/.+\.md$/.test(file);
+    || /^[^/]+\/sections\/.+\.md$/.test(file)
+    || file === 'references/preamble.md';
 }
 
 /**

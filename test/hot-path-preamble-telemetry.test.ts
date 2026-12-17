@@ -120,17 +120,20 @@ describe('hot-path preamble gstack-skill-end telemetry parity', () => {
       }
       expect(stub, `${host.name} missing Conductor prose+STOP rule`).toContain(conductorProseStopRule);
     }
-    const ceoPreamble = fs.readFileSync(path.join(ROOT, 'plan-ceo-review', 'sections', 'preamble.md'), 'utf8');
-    for (const token of requiredAuqTokens) {
-      expect(ceoPreamble, `plan-ceo-review/sections/preamble.md missing literal AUQ token ${token}`).toContain(token);
+    const sharedPreamble = fs.readFileSync(path.join(ROOT, 'references', 'preamble.md'), 'utf8');
+    for (const skill of ['plan-ceo-review', 'review']) {
+      expect(fs.readFileSync(path.join(ROOT, skill, 'SKILL.md'), 'utf8')).toContain('references/preamble.md');
     }
-    expect(ceoPreamble, 'plan-ceo-review/sections/preamble.md missing Conductor prose+STOP rule').toContain(
+    for (const token of requiredAuqTokens) {
+      expect(sharedPreamble, `references/preamble.md missing literal AUQ token ${token}`).toContain(token);
+    }
+    expect(sharedPreamble, 'references/preamble.md missing Conductor prose+STOP rule').toContain(
       conductorProseStopRule,
     );
   });
 
-  test('committed review/sections/preamble.md and tier-1 browse/SKILL.md keep all telemetry flags within byte budgets', () => {
-    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'preamble.md'), 'utf8');
+  test('committed references/preamble.md and tier-1 browse/SKILL.md keep all telemetry flags within byte budgets', () => {
+    const reviewPreamble = fs.readFileSync(path.join(ROOT, 'references', 'preamble.md'), 'utf8');
     expect(Buffer.byteLength(reviewPreamble, 'utf8')).toBeLessThanOrEqual(HOT_PATH_PREAMBLE_MAX_BYTES);
     const reviewFence = extractSkillEndFence(reviewPreamble);
     expect(extractSkillEndFlags(reviewFence)).toEqual(canonicalFlags);

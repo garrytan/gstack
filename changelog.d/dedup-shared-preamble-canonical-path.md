@@ -1,0 +1,1 @@
+- Deduplicate the 44 identical tier 2+ Claude `*/sections/preamble.md` copies into one canonical `references/preamble.md`, prune obsolete Claude per-skill preamble links during `./setup` and `gstack-relink`, and preserve agent-prose/eval/hermetic-runtime gate coverage on `references/preamble.md` (external hosts keep per-skill `sections/preamble.md`).

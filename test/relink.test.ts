@@ -1341,4 +1341,101 @@ describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () =
     const saved = fs.readdirSync(root).map((ts) => path.join(root, ts, 'gstack-connect-chrome', 'SKILL.md')).filter((f) => fs.existsSync(f));
     expect(saved.map((f) => fs.readFileSync(f, 'utf-8'))).toEqual([expect.stringContaining('my edit')]);
   });
+
+  // Value: protects=gstack-relink removes obsolete owned sections/preamble.md links in mixed/removed sections dirs without traversing foreign sections symlinks; fails_when=foreign sections symlink is traversed or mixed real sections dir strands owned preamble symlink; why_new=prior test used wrong env var GSTACK_RENDER_DIR; seam=none
+  test('relink removes obsolete owned sections/preamble.md symlinks from rendered skills and preserves foreign sections symlinks', () => {
+    if (process.platform === 'win32') return;
+    const renderedDir = path.join(tmpDir, 'rendered-claude');
+    // Skill 1 (carved): qa has installDir/qa/sections/scope.md AND real target/sections with user note + owned preamble symlink
+    fs.mkdirSync(path.join(renderedDir, 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(renderedDir, 'qa', 'SKILL.md'), '---\nname: qa\ndescription: test\n---\n# qa\n');
+    fs.mkdirSync(path.join(installDir, 'qa', 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'qa', 'sections', 'scope.md'), '# scope\n');
+    const qaSections = path.join(skillsDir, 'qa', 'sections');
+    fs.mkdirSync(qaSections, { recursive: true });
+    fs.writeFileSync(path.join(qaSections, 'user-note.md'), 'keep me\n');
+    fs.symlinkSync(path.join(installDir, 'qa', 'sections', 'scope.md'), path.join(qaSections, 'scope.md'));
+    fs.symlinkSync(path.join(installDir, 'qa', 'sections', 'preamble.md'), path.join(qaSections, 'preamble.md'));
+
+    // Skill 2 (non-carved): review has NO installDir/review/sections, mixed real target/sections with user file + dangling owned preamble symlink
+    fs.mkdirSync(path.join(renderedDir, 'review'), { recursive: true });
+    fs.writeFileSync(path.join(renderedDir, 'review', 'SKILL.md'), '---\nname: review\ndescription: test\n---\n# review\n');
+    fs.mkdirSync(path.join(installDir, 'review'), { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'review', 'SKILL.md'), '---\nname: review\ndescription: test\n---\n# review\n');
+    const reviewSections = path.join(skillsDir, 'review', 'sections');
+    fs.mkdirSync(reviewSections, { recursive: true });
+    fs.writeFileSync(path.join(reviewSections, 'user-note.md'), 'keep review note\n');
+    fs.symlinkSync(path.join(installDir, 'review', 'sections', 'preamble.md'), path.join(reviewSections, 'preamble.md'));
+
+    // Skill 3 (negative control): ship has carved sections/ AND foreign symlinked target/sections -> userDir containing preamble.md link
+    fs.mkdirSync(path.join(renderedDir, 'ship'), { recursive: true });
+    fs.writeFileSync(path.join(renderedDir, 'ship', 'SKILL.md'), '---\nname: ship\ndescription: test\n---\n# ship\n');
+    fs.mkdirSync(path.join(installDir, 'ship', 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'ship', 'sections', 'tests.md'), '# tests\n');
+    const foreignDir = path.join(tmpDir, 'foreign-user-sections');
+    fs.mkdirSync(foreignDir, { recursive: true });
+    fs.symlinkSync(path.join(installDir, 'ship', 'sections', 'preamble.md'), path.join(foreignDir, 'preamble.md'));
+    fs.mkdirSync(path.join(skillsDir, 'ship'), { recursive: true });
+    fs.symlinkSync(foreignDir, path.join(skillsDir, 'ship', 'sections'));
+
+    run('bash "' + path.join(installDir, 'bin', 'gstack-relink') + '"', {
+      GSTACK_SKILLS_DIR: skillsDir,
+      GSTACK_INSTALL_DIR: installDir,
+      GSTACK_USER_RENDER_DIR: renderedDir,
+      HOME: path.join(tmpDir, 'home'),
+    });
+    expect(() => fs.lstatSync(path.join(qaSections, 'preamble.md'))).toThrow();
+    expect(fs.readFileSync(path.join(qaSections, 'user-note.md'), 'utf-8')).toBe('keep me\n');
+    expect(fs.existsSync(path.join(qaSections, 'scope.md'))).toBe(true);
+    expect(() => fs.lstatSync(path.join(reviewSections, 'preamble.md'))).toThrow();
+    expect(fs.readFileSync(path.join(reviewSections, 'user-note.md'), 'utf-8')).toBe('keep review note\n');
+    expect(fs.lstatSync(path.join(skillsDir, 'ship', 'sections')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(foreignDir, 'preamble.md')).isSymbolicLink()).toBe(true);
+  });
+
+  test('setup _link_skill_runtime_assets prunes obsolete gstack-owned Claude sections/preamble.md and preserves foreign links', () => {
+    if (process.platform === 'win32') return;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-setup-prune-'));
+    try {
+      const sourceDir = path.join(tmpDir, 'source');
+      const dstOwned = path.join(tmpDir, 'dst-owned');
+      const dstForeign = path.join(tmpDir, 'dst-foreign');
+      const foreignDir = path.join(tmpDir, 'foreign-sections');
+      fs.mkdirSync(path.join(sourceDir, 'retro'), { recursive: true });
+      fs.mkdirSync(path.join(dstOwned, 'sections'), { recursive: true });
+      fs.mkdirSync(dstForeign, { recursive: true });
+      fs.mkdirSync(foreignDir, { recursive: true });
+      fs.writeFileSync(path.join(dstOwned, 'sections', 'preamble.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble abcdef012345\n');
+      fs.writeFileSync(path.join(foreignDir, 'preamble.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n# gstack shared preamble abcdef012345\n');
+      fs.symlinkSync(foreignDir, path.join(dstForeign, 'sections'));
+
+      const setupText = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
+      const helperScript = path.join(tmpDir, 'run-helper.sh');
+      const fnBody = setupText.slice(
+        setupText.indexOf('_link_skill_runtime_assets() {'),
+        setupText.indexOf('# ─── Helper: link Claude skill subdirectories'),
+      );
+      fs.writeFileSync(helperScript, [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'IS_WINDOWS=0',
+        'SOURCE_GSTACK_DIR="' + sourceDir + '"',
+        '_gstack_link_target_abs() { readlink -f "$1" 2>/dev/null || true; }',
+        '_gstack_target_is_ours() { case "$1" in "$2"|"$2"/*) return 0 ;; esac; return 1; }',
+        '_gstack_generated_header() { head -n 5 "$1" 2>/dev/null | grep -Fq "AUTO-GENERATED"; }',
+        '_link_or_copy() { ln -snf "$1" "$2"; }',
+        fnBody,
+        '_link_skill_runtime_assets "$1" "$2" 1 ""',
+      ].join('\n'), { mode: 0o755 });
+
+      run('bash "' + helperScript + '" "' + path.join(sourceDir, 'retro') + '" "' + dstOwned + '"', {});
+      expect(fs.existsSync(path.join(dstOwned, 'sections', 'preamble.md'))).toBe(false);
+
+      run('bash "' + helperScript + '" "' + path.join(sourceDir, 'retro') + '" "' + dstForeign + '"', {});
+      expect(fs.lstatSync(path.join(dstForeign, 'sections')).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(foreignDir, 'preamble.md'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
