@@ -2175,6 +2175,37 @@ describe('complexity-killer fail-closed backstop, pure-lint YAML, and monorepo s
     expect(classifyWorkflowHarm(nonMappingWithUnknown).tier).toBe('unknown');
     expect(detectWorkflowBackstops(cleanLint, [nonMappingWithUnknown, cleanLint])).toEqual([]);
 
+    // UPPER_SNAKE_CASE env keys, secrets.* names, and underscore-delimited with/container values classify as tier1_irreversible
+    const upperSnakeEnv = parseWorkflowYaml('.github/workflows/upper-snake-env.yml', [
+      'name: Lint', 'on: [pull_request]', 'env:', '  GITLEAKS_LICENSE: "1"',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(upperSnakeEnv).tier).toBe('tier1_irreversible');
+
+    const secretWithCheckout = parseWorkflowYaml('.github/workflows/secret-with.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: actions/checkout@v4',
+      '        with:', '          token: ${{ secrets.DEPLOY_TOKEN }}', '          repository: org/production_config',
+      '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(secretWithCheckout).tier).toBe('tier1_irreversible');
+
+    const underscoreContainer = parseWorkflowYaml('.github/workflows/underscore-container.yml', [
+      'name: Lint', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    container: ghcr.io/org/deploy_runner:v1',
+      '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(underscoreContainer).tier).toBe('tier1_irreversible');
+
+    // Non-Tier-1 substring like "redeploy" must not false-positive as Tier-1
+    const nonTier1Substring = parseWorkflowYaml('.github/workflows/redeploy-name.yml', [
+      'name: Redeployment Note', 'on: [pull_request]',
+      'jobs:', '  lint:', '    runs-on: ubuntu-latest', '    steps:', '      - run: eslint .',
+    ].join('\n'));
+    expect(classifyWorkflowHarm(nonTier1Substring).tier).toBe('tier2_reversible');
+
     // Tier-1 container and services images classify directly as tier1_irreversible
     const tier1Container = parseWorkflowYaml('.github/workflows/t1-container.yml', [
       'name: Lint', 'on: [pull_request]',

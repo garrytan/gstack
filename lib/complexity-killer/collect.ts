@@ -329,7 +329,7 @@ function collectGitHistory(repoRoot: string, gitDays: number, today: string): Gi
     .toISOString()
     .slice(0, 10);
   const log = runGit(repoRoot, [
-    'log', '--no-relative', '--since=' + sinceIso, '--until=' + today + 'T23:59:59Z',
+    'log', '--since=' + sinceIso, '--until=' + today + 'T23:59:59Z',
     '--max-count=300', '--name-only', '--format=__COMMIT__%H%x09%s',
     ...(prefix ? ['--', '.'] : []),
   ], false);

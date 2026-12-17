@@ -47,11 +47,11 @@ const TIER1_TRIGGER_EVENTS = new Set(['release', 'deployment', 'deployment_statu
 const HANDLED_TRIGGER_KEYS = new Set(['paths', 'branches', 'paths-ignore', 'branches-ignore', 'tags', 'tags-ignore', 'types', 'workflows', 'inputs', 'secrets']);
 
 const TIER1_PATTERNS: ReadonlyArray<{ re: RegExp; failureClass: FailureClass; label: string }> = [
-  { re: /\b(?:gitleaks|trufflehog|gstack-redact|secret[-_ ]?scan|credential[-_ ]?scan|pii|privacy|redact|detect-secrets|talisman)\b/i, failureClass: 'secret_pii_leak', label: 'secret or privacy scanning' },
-  { re: /\b(?:codeql|dependency-review|scorecard|trivy|snyk|cosign|slsa|sbom|osv-scanner|npm\s+audit|bun\s+audit|pip-audit|cargo-audit|security-events)\b/i, failureClass: 'supply_chain', label: 'security or supply-chain verification' },
-  { re: /\b(?:backup|restore|pg_dump|mysqldump|snapshot|disaster[-_ ]?recovery|dr[-_ ]?drill|db[-_ ]?migrat|migration[-_ ]?check|data[-_ ]?retention|erasure)\b/i, failureClass: 'data_durability', label: 'data durability, backup, or migration guard' },
-  { re: /\b(?:branch[-_ ]?protect|ruleset|human[-_ ]?approv|manual[-_ ]?approv|require[-_ ]?approv|careful|freeze|guard|force[-_ ]?push|destructive|write-all)\b/i, failureClass: 'gate_integrity', label: 'destructive-op or human-approval protection' },
-  { re: /\b(?:deploy|release|publish|rollback|canary|production|prod[-_ ]?smoke)\b|(?:["']?(?:id-token|deployments|contents|packages|attestations)["']?\s*:\s*["']?write["']?)/i, failureClass: 'prod_reliability', label: 'production deploy, release, OIDC, write-permission, or rollback control' },
+  { re: /(?<![A-Za-z0-9])(?:gitleaks|trufflehog|gstack-redact|secret[-_ ]?scan|credential[-_ ]?scan|pii|privacy|redact|detect-secrets|talisman)(?![A-Za-z0-9])/i, failureClass: 'secret_pii_leak', label: 'secret or privacy scanning' },
+  { re: /(?<![A-Za-z0-9])(?:codeql|dependency-review|scorecard|trivy|snyk|cosign|slsa|sbom|osv-scanner|npm\s+audit|bun\s+audit|pip-audit|cargo-audit|security-events)(?![A-Za-z0-9])/i, failureClass: 'supply_chain', label: 'security or supply-chain verification' },
+  { re: /(?<![A-Za-z0-9])(?:backup|restore|pg_dump|mysqldump|snapshot|disaster[-_ ]?recovery|dr[-_ ]?drill|db[-_ ]?migrat|migration[-_ ]?check|data[-_ ]?retention|erasure)(?![A-Za-z0-9])/i, failureClass: 'data_durability', label: 'data durability, backup, or migration guard' },
+  { re: /(?<![A-Za-z0-9])(?:branch[-_ ]?protect|ruleset|human[-_ ]?approv|manual[-_ ]?approv|require[-_ ]?approv|careful|freeze|guard|force[-_ ]?push|destructive|write-all)(?![A-Za-z0-9])/i, failureClass: 'gate_integrity', label: 'destructive-op or human-approval protection' },
+  { re: /(?<![A-Za-z0-9])(?:deploy|release|publish|rollback|canary|production|prod[-_ ]?smoke)(?![A-Za-z0-9])|(?:["']?(?:id-token|deployments|contents|packages|attestations)["']?\s*:\s*["']?write["']?)/i, failureClass: 'prod_reliability', label: 'production deploy, release, OIDC, write-permission, or rollback control' },
 ];
 
 export interface HarmClassification {
