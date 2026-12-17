@@ -25,7 +25,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { agentNotesOrBody } from './agent-notes';
 import { locate, type ApprovalRow, type Env } from './approval-record';
-import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabSession, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import type { ResultCodeName } from './result-codes';
 import { isUnavailable, loadPolicyFromBase, type ShipPolicy } from './ship-policy';
 import { readConfigKeyWithRoot, resolveStateRoot } from './state-root';
@@ -39,7 +39,7 @@ export type PlanDecl =
   | { kind: 'required'; line: string }
   | { kind: 'approved'; line: string; token: string; unquotedSpaced?: true; fallbackToken?: string; syntaxError?: string }
   | { kind: 'exempt'; line: string; reason: string };
-export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: string; row_id?: string; row_sha256?: string; reason?: string; resolver: number; from?: 'finish' }
+export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: string; row_id?: string; row_sha256?: string; reason?: string; resolver: number; from?: 'finish'; tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string }
 export interface PlanFailure { code: ResultCodeName; message: string; fix: string }
 export type PlanResolution = { ok: true; record: PlanRecord; summary: string } | { ok: false; failure: PlanFailure };
 
@@ -361,11 +361,11 @@ export function readyPlan(o: { cwd: string; env: Env; body: string; policyValue?
     const note = offNote(mode);
     const line = note ? { line: note } : {};
     if (!decl) return line;
-    try { const res = mark(resolvePlan(decl, { cwd: o.cwd, env: o.env, changed: o.changed, fragmentsDir: o.fragmentsDir })); return res.ok ? { ...line, record: res.record } : line; } catch { return line; }
+    try { const res = mark(resolvePlan(decl, { cwd: o.cwd, env: o.env, changed: o.changed, fragmentsDir: o.fragmentsDir })); return res.ok ? { ...line, record: { ...res.record, ...stampToolProvenance(o.env) } } : line; } catch { return line; }
   }
   const res = mark(resolvePlan(decl, { cwd: o.cwd, env: o.env, changed: o.changed, fragmentsDir: o.fragmentsDir }));
   const line = planLine(res, mode);
-  if (res.ok) return { line, record: res.record };
+  if (res.ok) return { line, record: { ...res.record, ...stampToolProvenance(o.env) } };
   return mode.mode === 'require' ? { line, failure: res.failure } : { line };
 }
 
@@ -375,6 +375,7 @@ export function landPlan(o: { env: Env; policyValue?: PlanMode; record?: PlanRec
   if (mode.mode === 'off') { const note = offNote(mode); return note ? { line: note } : {}; }
   const current = parsePlanLine(o.body)?.line ?? null;
   const why = !o.record ? 'the READY note carries no plan record'
+    : !isAuthoritativeForChannel(o.record, o.env) ? 'the READY note carries a lab-originated plan record, which cannot authorize a stable land'
     : (current ?? 'Plan: exempt: changelog-only') !== o.record.line && !(current === null && (o.record.reason === 'changelog-only' || o.record.from === 'finish')) ? `the READY note recorded "${o.record.line}" but the PR body now says "${current ?? 'no Plan: line'}"` : null;
   if (!why) return { line: `PLAN: ${o.record!.state} ${o.record!.ref ?? o.record!.reason}${o.record!.row_id ? ` row=${o.record!.row_id}` : ''} (from the READY note)` };
   const failure: PlanFailure = { code: 'QUEUE_PLAN_MISMATCH', message: why, fix: 'the lane puts the brief\'s Plan line in the PR body (gstack-approvals render --plan) and reruns gstack-ship-queue ready --pr <n> at the pin, which records any line that resolves whatever its own mode' };

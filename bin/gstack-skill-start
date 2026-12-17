@@ -496,9 +496,13 @@ if [ -f "$_BRAIN_REMOTE_FILE" ] && [ ! -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE"
   fi
 fi
 
-# Privacy at the sync entrypoint (plan B1): an unattended session neither pulls
+_SS_LAB_ACTIVE=0
+if [ -r "$_BIN/gstack-lab-env.sh" ]; then
+  . "$_BIN/gstack-lab-env.sh" 2>/dev/null && gstack_lab_active && _SS_LAB_ACTIVE=1
+fi
+# Privacy at the sync entrypoint (plan B1): an unattended or lab session neither pulls
 # nor pushes the artifacts repo, whatever the inherited mode or queue depth.
-if [ "$_SESSION_KIND" = "unattended" ]; then
+if [ "$_SESSION_KIND" = "unattended" ] || [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
   :
 elif [ -d "$_GH/.git" ] && [ "$_BRAIN_SYNC_MODE" != "off" ]; then
   _BRAIN_LAST_PULL_FILE="$_GH/.brain-last-pull"
@@ -542,6 +546,8 @@ if [ "$_SESSION_KIND" = "unattended" ]; then
   [ -d "$_GH/.brain-queue.d" ] && _BRAIN_QUEUE_DEPTH=$(find "$_GH/.brain-queue.d" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
   [ -f "$_GH/.brain-queue.jsonl" ] && _BRAIN_QUEUE_DEPTH=$(( _BRAIN_QUEUE_DEPTH + $(wc -l < "$_GH/.brain-queue.jsonl" | tr -d ' ') ))
   echo "ARTIFACTS_SYNC: skipped (unattended session; mode=$_BRAIN_SYNC_MODE queue=$_BRAIN_QUEUE_DEPTH retained)"
+elif [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
+  echo "ARTIFACTS_SYNC: skipped (lab session; mode=$_BRAIN_SYNC_MODE)"
 elif [ "$_GBRAIN_MCP_MODE" = "remote-http" ]; then
   # Remote-MCP mode: local artifacts sync is a no-op by design (the brain
   # admin's server pulls from GitHub/GitLab).

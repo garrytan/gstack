@@ -40,15 +40,17 @@ gstack_validate_claude_install_root() {
     return 1
   fi
   norm=""
-  local _old_ifs="$IFS" _seg
-  IFS='/'
-  for _seg in $raw; do
+  local _rest="${raw#/}" _seg
+  while [ -n "$_rest" ]; do
+    case "$_rest" in
+      */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+      *)   _seg="$_rest"; _rest="" ;;
+    esac
     case "$_seg" in
       ''|'.') continue ;;
       *) norm="${norm}/${_seg}" ;;
     esac
   done
-  IFS="$_old_ifs"
   if [ -z "$norm" ]; then
     echo "gstack: --claude-install-root / GSTACK_CLAUDE_INSTALL_ROOT must not be filesystem root '/': $raw" >&2
     return 1

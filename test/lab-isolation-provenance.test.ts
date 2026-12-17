@@ -64,10 +64,10 @@ import { readRuledNotes, ruledNoteRow, shiftedRulings } from '../lib/ruled-notes
 import { appliedGateDispositions, gateDispositions, gateDispositionRow, readGateDispositions, recordGateDisposition } from '../lib/gate-dispositions';
 import { readTestLaneExceptions, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { approvalGrants } from '../lib/pregate/flaky-exception';
-import { finishPlanLine, readStore, recordFinishPlan } from '../lib/plan-record';
+import { finishPlanLine, landPlan, readStore, readyPlan, recordFinishPlan } from '../lib/plan-record';
 import { mirrorRun, mutateLedger, recordBlock, restoreRun, reviewPaths, unreservedDispatches, writeRecordBlock } from '../lib/ship-budget';
 import { cmdResume, cmdStart } from '../lib/ship-budget-cli';
-import { mirrorPregateFile, pregateMirrorPath } from '../lib/pregate/index';
+import { mirrorPregateFile, pregateMirrorPath, verifyPregate, writePregateFile } from '../lib/pregate/index';
 import { changeRunRecord, readRunRecord, runRecordPath } from '../lib/ship-run-record';
 import { bindPreflightLedger, endClosedRun, liveRun } from '../lib/ship-run-live';
 import { stopReviewLoop } from '../lib/pr-review-history';
@@ -2876,5 +2876,179 @@ describe('Pass 3 cross-channel isolation regressions', () => {
       expect(isLabOriginatedRecord(apLab[0]!)).toBe(true);
       expect(isLabOriginatedRecord(apStable[0]!)).toBe(false);
     }
+  });
+
+  test('Pass 10 hardening: approvals CLI, glob/root path guards, config/memorable/setup/upgrade/brain-sync/ship-queue/pregate/relink isolation', () => {
+    const repo = makeTmp('gstack-p10-repo-');
+    git(repo, ['init', '-b', 'feat/p10-guard']);
+    git(repo, ['remote', 'add', 'origin', 'https://github.com/example/p10guard.git']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init']);
+    const head = git(repo, ['rev-parse', 'HEAD']).toLowerCase();
+    const headTree = git(repo, ['rev-parse', 'HEAD^{tree}']).toLowerCase();
+
+    const stableHome = makeTmp('gstack-p10-stable-home-');
+    const stableSr = path.join(stableHome, '.gstack');
+    const labSr = makeTmp('gstack-p10-lab-sr-');
+    fs.mkdirSync(stableSr, { recursive: true });
+    const stableEnv = { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: stableSr, GSTACK_LAB_ACTIVE: '' };
+    const labEnv = { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: labSr, GSTACK_LAB_ACTIVE: 'exp-p10', GSTACK_LAB_HEAD: LAB_SHA };
+
+    // 1. bin/gstack-approvals list & render succeed in lab mode against a demoted Drive read_also mirror with no local file (no ReferenceError: fs)
+    const driveHome = makeTmp('gstack-p10-drive-home-');
+    const driveAppr = path.join(driveHome, '.capy', 'drive', 'captain-test', 'approvals');
+    fs.mkdirSync(driveAppr, { recursive: true });
+    const seedStableEnv = { ...process.env, HOME: driveHome, GSTACK_CAPY: '1', GSTACK_STATE_ROOT: path.join(driveHome, '.gstack'), GSTACK_APPROVALS_MIRROR: '1', GSTACK_LAB_ACTIVE: '' };
+    const seedLoc = locate({ cwd: repo, env: seedStableEnv });
+    expect('code' in seedLoc).toBe(false);
+    if (!('code' in seedLoc)) {
+      const sRow = buildRow({ ask: 'Approve plan', words: 'do it', by: 'Owner', scope: 'p10', pending: 'none', outcome: 'approved', date: '2026-12-16', source: 'autoplan:r1@gate_rev=1' }, 'feat/p10-guard', new Date('2026-12-16T00:00:00Z'), undefined, seedStableEnv);
+      expect('code' in sRow).toBe(false);
+      if (!('code' in sRow)) appendRows(seedLoc, [sRow], seedStableEnv);
+    }
+    const labDriveEnv = { ...process.env, HOME: driveHome, GSTACK_CAPY: '1', GSTACK_STATE_ROOT: labSr, GSTACK_APPROVALS_MIRROR: '1', GSTACK_LAB_ACTIVE: 'exp-p10' };
+    const apprList = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-approvals'), 'list', '--json'], { cwd: repo, env: labDriveEnv, encoding: 'utf8', timeout: 15_000 });
+    expect(apprList.status, apprList.stderr).toBe(0);
+    expect(apprList.stderr).not.toContain('ReferenceError');
+    expect(apprList.stderr).not.toContain('undefined');
+    expect(JSON.parse(apprList.stdout).rows.length).toBeGreaterThan(0);
+    const apprRender = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-approvals'), 'render', '--redacted'], { cwd: repo, env: labDriveEnv, encoding: 'utf8', timeout: 15_000 });
+    expect(apprRender.status, apprRender.stderr).toBe(0);
+    expect(apprRender.stderr).not.toContain('ReferenceError');
+
+    // 2. Glob-free & IFS-safe path validation/canonicalization + root '/' overlap rejection
+    const globDir = makeTmp('gstack-p10-glob-');
+    fs.writeFileSync(path.join(globDir, 'secret1'), 'x', 'utf8');
+    fs.writeFileSync(path.join(globDir, 'secret2'), 'x', 'utf8');
+    const crCheck = spawnSync(
+      'bash',
+      ['-euo', 'pipefail', '-c', 'unset IFS; . "$1"; gstack_validate_claude_install_root "/tmp/lab/*/skills"', '_', path.resolve(__dirname, '..', 'bin', 'gstack-claude-root.sh')],
+      { cwd: globDir, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(crCheck.status, crCheck.stderr).toBe(0);
+    expect(crCheck.stdout.trim()).toBe('/tmp/lab/*/skills');
+
+    // Root '/' and dot-star '.*' overlap checks in gstack-config (including resolve-user-slug!)
+    const cfgSlugRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-config'), 'resolve-user-slug'], {
+      cwd: stableHome, env: { ...process.env, HOME: stableHome, USER: 'labtester', GSTACK_STATE_ROOT: '', GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_LAB_ACTIVE: 'exp-p10' }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(cfgSlugRes.status).toBe(1);
+    expect(fs.existsSync(path.join(stableSr, 'config.yaml'))).toBe(false);
+    for (const badRoot of ['/', path.join(stableHome, '.gstack', '.*')]) {
+      const setBad = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-config'), 'set', 'skill_prefix', 'true'], {
+        cwd: globDir, env: { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: badRoot, GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_LAB_ACTIVE: 'exp-p10' }, encoding: 'utf8', timeout: 15_000,
+      });
+      expect(setBad.status).toBe(1);
+    }
+
+    // 3. bin/gstack-memorable rejects nested GSTACK_STATE_ROOT=$HOME/.gstack/sub in lab mode
+    const memIso = makeTmp('gstack-p10-mem-iso-');
+    const memRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-memorable'), 'disable'], {
+      cwd: stableHome,
+      env: { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: path.join(stableHome, '.gstack', 'sub'), CLAUDE_CONFIG_DIR: memIso, GSTACK_CLAUDE_INSTALL_ROOT: path.join(memIso, 'skills'), GSTACK_LAB_ACTIVE: 'exp-p10' },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(memRes.status).not.toBe(0);
+    expect(fs.existsSync(path.join(stableHome, '.gstack', 'sub', 'locks'))).toBe(false);
+
+    // 4. cmdStart --ledger refuses outside-state-root and existing stable ledgers in lab mode
+    const existingStableLedgerDir = path.join(stableSr, 'ship-runs', 'r-existing-p10');
+    const existingStableLedger = path.join(existingStableLedgerDir, 'budget.json');
+    fs.mkdirSync(existingStableLedgerDir, { recursive: true });
+    const origLedgerJson = JSON.stringify({
+      schema_version: 1, kind: 'gstack-ship-budget', run: 'r-existing-p10', dir: existingStableLedgerDir, file: existingStableLedger,
+      created_at: '2026-01-01T00:00:00.000Z', cap: 50000, tail: 1000, stop_overhead: 1000, delegate: 'auto', role: 'parent',
+      meter: { contract: { meter: 'estimate', unit: 'tokens' }, epoch: 1, baseline: 0, last: 100 },
+      epochs: [], carried_used: 0, estimate_used: 0, unknown: 0, next_id: 1, reservations: [], handoffs: [], cap_raises: [], tool_channel: 'stable',
+    });
+    fs.writeFileSync(existingStableLedger, origLedgerJson, 'utf8');
+    const freshLabRec = path.join(labSr, 'fresh-lab-rec.md');
+    expect(() => cmdStart(['--record', freshLabRec, '--ledger', existingStableLedger, '--meter', 'estimate'], { cwd: repo, env: labEnv })).toThrow(/outside isolated GSTACK_STATE_ROOT|path already exists/);
+    expect(fs.readFileSync(existingStableLedger, 'utf8')).toBe(origLedgerJson);
+
+    // 5. setup activates LAB_MODE on GSTACK_LAB_ACTIVE without --lab-mode, and bin/gstack-upgrade refuses in lab mode
+    const setupLabEnvRes = spawnSync('bash', [path.resolve(__dirname, '..', 'setup'), '--refresh-registered', '--quiet'], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: stableSr, GSTACK_HOME: '', GSTACK_STATE_DIR: '', GSTACK_LAB_ACTIVE: 'exp-p10', GSTACK_LAB_SETUP: '' },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(setupLabEnvRes.status).not.toBe(0);
+    expect(setupLabEnvRes.stderr).toContain('--refresh-registered');
+    const upgLabRes = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-upgrade')], {
+      cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(upgLabRes.status).toBe(3);
+    expect(upgLabRes.stderr).toContain('UPGRADE_REFUSED');
+
+    // 6. bin/gstack-brain-enqueue and bin/gstack-brain-sync skip spooling/pushing in lab mode
+    const syncHome = makeTmp('gstack-p10-sync-');
+    const syncRemote = makeTmp('gstack-p10-remote-');
+    git(syncRemote, ['init', '--bare']);
+    git(syncHome, ['init', '-b', 'main']);
+    git(syncHome, ['config', 'user.name', 'Test']);
+    git(syncHome, ['config', 'user.email', 'test@example.com']);
+    git(syncHome, ['remote', 'add', 'origin', syncRemote]);
+    fs.writeFileSync(path.join(syncHome, 'config.yaml'), 'artifacts_sync_mode: full\n', 'utf8');
+    fs.writeFileSync(path.join(syncHome, 'seed.txt'), 'ok\n', 'utf8');
+    git(syncHome, ['add', '.']);
+    git(syncHome, ['commit', '-m', 'seed']);
+    git(syncHome, ['push', '-u', 'origin', 'main']);
+    const beforeRemoteHead = git(syncRemote, ['rev-parse', 'HEAD']);
+    fs.mkdirSync(path.join(syncHome, 'projects', 'example-p10guard'), { recursive: true });
+    fs.writeFileSync(path.join(syncHome, 'projects', 'example-p10guard', 'feat-reviews.jsonl'), '{"tool_channel":"lab"}\n', 'utf8');
+    const enqLab = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-enqueue'), 'projects/example-p10guard/feat-reviews.jsonl'], {
+      cwd: repo, env: { ...process.env, HOME: syncHome, GSTACK_STATE_ROOT: syncHome, GSTACK_LAB_ACTIVE: 'exp-p10' }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(enqLab.status).toBe(0);
+    expect(fs.existsSync(path.join(syncHome, '.brain-queue.d'))).toBe(false);
+    const syncLab = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-sync'), '--discover-new'], {
+      cwd: repo, env: { ...process.env, HOME: syncHome, GSTACK_STATE_ROOT: syncHome, GSTACK_LAB_ACTIVE: 'exp-p10' }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(syncLab.status).toBe(0);
+    const onceLab = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-brain-sync'), '--once'], {
+      cwd: repo, env: { ...process.env, HOME: syncHome, GSTACK_STATE_ROOT: syncHome, GSTACK_LAB_ACTIVE: 'exp-p10' }, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(onceLab.status).toBe(0);
+    expect(git(syncRemote, ['rev-parse', 'HEAD'])).toBe(beforeRemoteHead);
+
+    // 7. bin/gstack-ship-queue refuses remote-mutating ops under lab; PlanRecord carries tool_channel and stable landPlan rejects lab PlanRecord
+    const sqLab = spawnSync('bun', ['--no-env-file', '--config=/dev/null', path.resolve(__dirname, '..', 'bin', 'gstack-ship-queue'), 'ready', '--pr', '5545'], {
+      cwd: repo, env: labEnv, encoding: 'utf8', timeout: 15_000,
+    });
+    expect(sqLab.status).toBe(3);
+    expect(sqLab.stderr).toContain('LAB_PR_MUTATION_REFUSED');
+    const labPlanRec = readyPlan({ cwd: repo, env: labEnv, body: 'Plan: exempt: bug fix', policyValue: 'require', changed: ['a.ts'] });
+    expect(labPlanRec.record?.tool_channel).toBe('lab');
+    const stableLandCheck = landPlan({ env: stableEnv, policyValue: 'require', record: labPlanRec.record, body: 'Plan: exempt: bug fix' });
+    expect(stableLandCheck.failure?.code).toBe('QUEUE_PLAN_MISMATCH');
+
+    // 8. writePregateFile stamps tool_channel='lab' and stable verifyPregate rejects lab pregate.json
+    const pregateOut = writePregateFile(repo, '.gstack/tmp/pregate-p10-lab.json', {
+      schema_version: 1, tree: headTree, checks: [], head, base: 'origin/main',
+    }, { mirror: false, env: labEnv });
+    const writtenPregate = JSON.parse(fs.readFileSync(pregateOut, 'utf8'));
+    expect(writtenPregate.tool_channel).toBe('lab');
+    const stableVerify = verifyPregate(repo, writtenPregate, { tree: headTree }, 'main', stableEnv);
+    expect(stableVerify.ok).toBe(false);
+    expect(stableVerify.code).toBe('PREGATE_STALE');
+    expect(stableVerify.message).toContain('lab session');
+
+    // 9. bin/gstack-relink rejects shared GSTACK_STATE_ROOT under lab even with isolated GSTACK_USER_RENDER_DIR
+    const rlSkills = makeTmp('gstack-p10-rl-skills-');
+    const rlRender = makeTmp('gstack-p10-rl-render-');
+    fs.mkdirSync(path.join(rlSkills, 'gstack'), { recursive: true });
+    const rlBadSr = spawnSync('bash', [path.resolve(__dirname, '..', 'bin', 'gstack-relink')], {
+      cwd: stableHome,
+      env: { ...process.env, HOME: stableHome, GSTACK_STATE_ROOT: stableSr, GSTACK_CLAUDE_INSTALL_ROOT: rlSkills, GSTACK_USER_RENDER_DIR: rlRender, GSTACK_LAB_ACTIVE: 'exp-p10' },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(rlBadSr.status).toBe(1);
+    expect(rlBadSr.stderr).toContain('refusing GSTACK_STATE_ROOT overlapping');
   });
 });

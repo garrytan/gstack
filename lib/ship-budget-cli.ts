@@ -318,6 +318,16 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     }
     const ledgerOpt = str(o, 'ledger');
     if (prior && ledgerOpt !== undefined && sameFile(ledgerOpt, prior.file)) throw usageError(`--ledger ${ledgerOpt} is the earlier run ${prior.run}'s ledger (${prior.file}); a new run never writes over it: pass a new path, or omit --ledger`);
+    if (ledgerOpt !== undefined) {
+      if (isLabSession(ctx.env)) assertPathInsideStateRoot(ledgerOpt, ctx.env, '--ledger');
+      if (fs.existsSync(ledgerOpt)) {
+        let existing: Ledger | undefined;
+        try { existing = readLedger(ledgerOpt); } catch { existing = undefined; }
+        if (!existing || isLabOriginatedRecord(existing) !== isLabSession(ctx.env) || existing.run) {
+          throw budgetError('BUDGET_LEDGER_INVALID', `refusing --ledger ${ledgerOpt}: path already exists (${existing ? `run ${existing.run}, channel ${isLabOriginatedRecord(existing) ? 'lab' : 'stable'}` : 'unreadable file'}); pass a new path, or omit --ledger`);
+        }
+      }
+    }
     const meter = pickMeter(o);
     if (!meter) {
       if (cap !== null) throw budgetError('BUDGET_METER_UNAVAILABLE', 'tried --reading (absent), a Claude Code session (--session/--nonce absent) and --meter estimate (not passed)');
@@ -696,27 +706,7 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
   if ((blockChannel !== 'lab' && blockChannel !== 'stable') || (blockChannel === 'lab') !== isLabSession(ctx.env)) {
     throw budgetError('BUDGET_LEDGER_INVALID', `refusing cross-channel --rebuild-from-record on ${record ?? file} (record channel=${blockChannel}, session=${isLabSession(ctx.env) ? 'lab' : 'stable'})`);
   }
-  if (isLabSession(ctx.env)) {
-    const canonExisting = (p: string): string => {
-      const abs = path.resolve(p);
-      const tail: string[] = [];
-      let cur = abs;
-      while (!fs.existsSync(cur)) {
-        const parent = path.dirname(cur);
-        if (parent === cur) break;
-        tail.unshift(path.basename(cur));
-        cur = parent;
-      }
-      try { cur = fs.realpathSync(cur); } catch {}
-      return path.join(cur, ...tail);
-    };
-    const rootCanon = canonExisting(resolveStateRoot(ctx.env));
-    const fileCanon = canonExisting(file);
-    const rel = path.relative(rootCanon, fileCanon);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw budgetError('BUDGET_LEDGER_INVALID', `refusing lab --rebuild-from-record writing outside isolated GSTACK_STATE_ROOT (${file} not under ${rootCanon})`);
-    }
-  }
+  if (isLabSession(ctx.env)) assertPathInsideStateRoot(file, ctx.env, '--rebuild-from-record');
   const meter = b.meter as MeterKind;
   const reading = tokensOpt(o, 'reading');
   if (meter === 'capy' && reading === undefined) throw budgetError('BUDGET_READING_MISSING', 'resume --rebuild-from-record on meter=capy');
@@ -737,6 +727,28 @@ function rebuildLedger(file: string, record: string | undefined, ctx: Ctx, o: Op
   if (meter === 'estimate') l.estimate_used = 0;
   fs.mkdirSync(l.dir, { recursive: true, mode: 0o700 });
   writeLedger(l, ctx.env);
+}
+
+function assertPathInsideStateRoot(target: string, env: NodeJS.ProcessEnv, label: string): void {
+  const canonExisting = (p: string): string => {
+    const abs = path.resolve(p);
+    const tail: string[] = [];
+    let cur = abs;
+    while (!fs.existsSync(cur)) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+    try { cur = fs.realpathSync(cur); } catch {}
+    return path.join(cur, ...tail);
+  };
+  const rootCanon = canonExisting(resolveStateRoot(env));
+  const fileCanon = canonExisting(target);
+  const rel = path.relative(rootCanon, fileCanon);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw budgetError('BUDGET_LEDGER_INVALID', `refusing lab ${label} writing outside isolated GSTACK_STATE_ROOT (${target} not under ${rootCanon})`);
+  }
 }
 
 export { SHIP_STEPS, stepProjection, BudgetError };

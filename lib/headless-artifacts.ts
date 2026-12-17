@@ -99,6 +99,9 @@ export interface PregateFile {
   scratch?: string;
   /** Obligations cleared from runs with failures under an owner's grant (`clear --flaky-exception`). */
   exceptions?: PregateException[];
+  tool_channel?: 'stable' | 'lab';
+  lab_name?: string;
+  tool_sha?: string;
 }
 export interface ShipReceipt {
   schema_version: 1; head: string; base: string; pr?: number; version?: string; gated_tree?: string;
@@ -272,6 +275,7 @@ export const ARTIFACT_SCHEMAS = {
       requires_remote: { type: 'array', items: { type: 'object', required: ['lane', 'platform', 'tests', 'receipt'], properties: { lane: str, platform: str, workflow: str, job: str, tests: strList, receipt: nullableStr, cleared_by: str, command: str,
         substitution: { type: 'object', required: ['gated_tree', 'accepted_for', 'policy', 'files'], properties: { gated_tree: str, accepted_for: str, policy: str, files: { type: 'array', items: { type: 'object', required: ['path', 'rule'], properties: { path: str, rule: str } } } } } } } },
       exceptions: { type: 'array', items: { type: 'object', required: ['lane', 'repo', 'pr', 'head', 'tree', 'runs', 'cases', 'grant', 'by', 'words', 'binding'], properties: { lane: str, repo: str, pr: { type: 'integer' }, head: str, tree: str, runs: strList, cases: strList, grant: str, by: str, words: str, binding: str } } },
+      tool_channel: { enum: ['stable', 'lab'] }, lab_name: str, tool_sha: str,
     },
   },
   'ship-receipt': {

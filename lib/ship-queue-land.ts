@@ -12,6 +12,7 @@
  */
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
+import { isLabSession } from './lab-provenance';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { mergeChangelogs, parseChangelog } from './changelog-check';
@@ -321,6 +322,9 @@ function repair(ctx: QueueContext, policy: ShipPolicy, j: LandJournal | null, fi
 
 /** `gstack-ship-queue land --pr <n>`: one resumable pass of the merge step. */
 export function land(ctx: QueueContext, o: LandOptions): StepOutput {
+  if (!o.dryRun && isLabSession(process.env)) {
+    return fail([], { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue land from an experimental lab session; roll back to stable gstack before merging' }, landJournalRel(o.pr));
+  }
   const root = ctx.repoRoot;
   const run = landJournalRel(o.pr);
   const file = path.join(root, run);

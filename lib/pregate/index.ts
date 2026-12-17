@@ -13,7 +13,7 @@
 import { spawnSync } from '../spawn-sync';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import { isLabSession } from '../lab-provenance';
+import { isAuthoritativeForChannel, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lab-provenance';
 import * as path from 'node:path';
 import { ARTIFACT_SCHEMAS, checkSchema, type PregateException, type PregateFile, type PregateReceiptSubstitution, type PregateRemote, type ValidationError } from '../headless-artifacts';
 import { wtreeFingerprint, type WtreeResult } from '../script-invocation';
@@ -216,11 +216,14 @@ export function mirrorPregateFile(tree: string, json: string, env: NodeJS.Proces
  * verdict for its tree through `gstack-ship-queue ready`. The mirror is best
  * effort: a failure to write it never fails the record.
  */
-export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean }): string {
+export function writePregateFile(repoRoot: string, rel: string, file: PregateFile, opts?: { mirror?: boolean; env?: NodeJS.ProcessEnv }): string {
+  const env = opts?.env ?? process.env;
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const errors: ValidationError[] = [];
   const plain = JSON.parse(JSON.stringify(file));
+  for (const k of PROVENANCE_SPOOF_KEYS) delete plain[k];
+  Object.assign(plain, stampToolProvenance(env));
   checkSchema(plain, ARTIFACT_SCHEMAS.pregate, '', errors, rel);
   if (errors.length) throw new Error(`pregate.json does not validate: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   const json = JSON.stringify(plain, null, 2) + '\n';
@@ -242,7 +245,7 @@ export function writePregateFile(repoRoot: string, rel: string, file: PregateFil
     throw e;
   }
   if (opts?.mirror !== false) {
-    mirrorPregateFile(file.tree, json);
+    mirrorPregateFile(file.tree, json, env);
   }
   return abs;
 }
@@ -274,8 +277,11 @@ export interface Verification { ok: boolean; code?: 'PREGATE_STALE' | 'PREGATE_R
  * user-owned policy behind the run (or its absence, under the defaults) must
  * still hold, since it lives outside the tree.
  */
-export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: WtreeResult = wtreeFingerprint({ cwd: repoRoot }), base?: string): Verification {
+export function verifyPregate(repoRoot: string, file: PregateFile, treeNow: WtreeResult = wtreeFingerprint({ cwd: repoRoot }), base?: string, env: NodeJS.ProcessEnv = process.env): Verification {
   const uncleared = (file.requires_remote ?? []).filter(r => !r.receipt);
+  if (!isAuthoritativeForChannel(file, env)) {
+    return { ok: false, code: 'PREGATE_STALE', message: 'pregate.json was recorded in an experimental lab session and cannot certify a stable checkout; rerun gstack-pregate under stable gstack', current: false, uncleared };
+  }
   const treeCurrent = 'tree' in treeNow && treeNow.tree === file.tree;
   if (!treeCurrent) return { ok: false, code: 'PREGATE_STALE', message: `pregate.json was recorded against tree ${file.tree.slice(0, 12)}; ${'tree' in treeNow ? `the tree is now ${treeNow.tree.slice(0, 12)}` : `the tree cannot be fingerprinted now (${treeNow.error})`}`, current: false, uncleared };
   const recordedBase = base === undefined ? null : baseBranchOf(file.base);

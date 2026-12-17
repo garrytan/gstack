@@ -596,6 +596,7 @@ CONFIG_LOCK="$STATE_DIR/.config-yaml.lock"
 _config_locked=""
 
 config_lock() {
+  _gstack_config_guard_lab_state_write "$(cd "$(dirname "$0")" && pwd)"
   mkdir -p "$STATE_DIR"
   . "$(dirname "$0")/gstack-lock.sh" 2>/dev/null || { echo "Error: $(dirname "$0")/gstack-lock.sh is missing. Existing value left unchanged. fix: reinstall with ./setup or /gstack-upgrade" >&2; exit 1; }
   local waited=0 held pid ts stale
@@ -917,16 +918,18 @@ _gstack_config_canon_path() {
   [ -n "$full" ] || full="/"
   case "$full" in
     /*)
-      local _norm="" _old_ifs="$IFS" _seg
-      IFS='/'
-      for _seg in $full; do
+      local _norm="" _rest="${full#/}" _seg
+      while [ -n "$_rest" ]; do
+        case "$_rest" in
+          */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+          *)   _seg="$_rest"; _rest="" ;;
+        esac
         case "$_seg" in
           ''|'.') continue ;;
           '..') _norm="${_norm%/*}" ;;
           *) _norm="${_norm}/${_seg}" ;;
         esac
       done
-      IFS="$_old_ifs"
       full="${_norm:-/}" ;;
   esac
   printf '%s\n' "$full"
@@ -937,7 +940,7 @@ _gstack_config_paths_overlap() {
   a="$(_gstack_config_canon_path "$1")"
   b="$(_gstack_config_canon_path "$2")"
   [ -n "$a" ] && [ -n "$b" ] || return 1
-  if [ "$a" = "$b" ]; then return 0; fi
+  if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
   case "$a" in "$b"/*) return 0 ;; esac
   case "$b" in "$a"/*) return 0 ;; esac
   return 1
@@ -1011,10 +1014,9 @@ _gstack_config_gbrain_resolve() {
     if ! _gstack_config_paths_overlap "$_GBRAIN_INSTALL_DIR" "$HOME/.claude/skills/gstack"; then
       _GBRAIN_PER_INSTALL=1
     fi
-    if [ -z "${GSTACK_USER_RENDER_DIR:-}" ] && [ -r "$sdir/gstack-install-registry.sh" ]; then
+    if [ "$_GBRAIN_PER_INSTALL" -eq 1 ] && [ -z "${GSTACK_USER_RENDER_DIR:-}" ] && [ -r "$sdir/gstack-install-registry.sh" ]; then
       . "$sdir/gstack-install-registry.sh"
       _GBRAIN_RENDER_DIR="$(GSTACK_STATE_ROOT="$STATE_DIR" gstack_install_render_dir claude "$_GBRAIN_INSTALL_DIR")"
-      _GBRAIN_PER_INSTALL=1
     fi
   fi
   if [ "$_lab_on" -eq 1 ]; then

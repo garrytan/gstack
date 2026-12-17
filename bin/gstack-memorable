@@ -213,12 +213,27 @@ _guard_isolated_install_settings() {
   home_claude="$(_mem_canon_path "$HOME/.claude")"
   local _guard_why="GSTACK_LAB_ACTIVE"
   [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && _guard_why="GSTACK_CLAUDE_INSTALL_ROOT=$GSTACK_CLAUDE_INSTALL_ROOT"
+  _mem_paths_overlap() {
+    local a b
+    a="$(_mem_canon_path "$1")"
+    b="$(_mem_canon_path "$2")"
+    [ -n "$a" ] && [ -n "$b" ] || return 1
+    if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
+    case "$a" in "$b"/*) return 0 ;; esac
+    case "$b" in "$a"/*) return 0 ;; esac
+    return 1
+  }
+  case "/$STATE_DIR/" in
+    */../*)
+      _err "refusing GSTACK_STATE_ROOT containing '..' segments in isolated/lab mode ($_guard_why): $STATE_DIR"
+      return 1 ;;
+  esac
   sr_canon="$(_mem_canon_path "$STATE_DIR")"
-  if [ "$sr_canon" = "$(_mem_canon_path "$HOME/.gstack")" ] || _mem_is_broad_dir "$sr_canon"; then
+  if _mem_paths_overlap "$STATE_DIR" "$HOME/.gstack" || _mem_is_broad_dir "$sr_canon"; then
     _err "refusing to modify shared $HOME/.gstack/config.yaml in isolated/lab mode ($_guard_why). Set GSTACK_STATE_ROOT to an isolated directory."
     return 1
   fi
-  if [ "$eff_canon" = "$home_settings" ] || [ "$(dirname -- "$eff_canon")" = "$home_claude" ]; then
+  if [ "$eff_canon" = "$home_settings" ] || _mem_paths_overlap "$SETTINGS_FILE" "$HOME/.claude"; then
     _err "refusing to modify default $HOME/.claude/settings.json in isolated/lab mode ($_guard_why). Set CLAUDE_CONFIG_DIR or GSTACK_SETTINGS_FILE inside the isolated install or state root."
     return 1
   fi

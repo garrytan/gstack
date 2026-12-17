@@ -269,6 +269,11 @@ YES_INSTALL_BUN=0
 INIT_NOTES_DIR=""; INIT_NOTES_SET=0; NO_BROWSER_SET=0; HARNESS_AUTO_FLAG_SET=0
 HARNESS_AUTO=1; [ "${GSTACK_HARNESS_AUTO:-1}" = 0 ] && HARNESS_AUTO=0
 LAB_MODE=0; [ "${GSTACK_LAB_SETUP:-0}" = 1 ] && LAB_MODE=1
+_setup_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || dirname "$0")"
+if [ -r "$_setup_self_dir/bin/gstack-lab-env.sh" ]; then
+  . "$_setup_self_dir/bin/gstack-lab-env.sh"
+  if gstack_lab_active; then LAB_MODE=1; export GSTACK_LAB_SETUP=1; fi
+fi
 CLAUDE_INSTALL_ROOT_ARG="${GSTACK_CLAUDE_INSTALL_ROOT:-}"
 # Reject unknown options before anything is written, with the closest flag.
 _setup_unknown_option() {
@@ -1117,7 +1122,7 @@ _gstack_paths_overlap() {
   a="$(_gstack_canon_path "$1")"
   b="$(_gstack_canon_path "$2")"
   [ -n "$a" ] && [ -n "$b" ] || return 1
-  if [ "$a" = "$b" ]; then return 0; fi
+  if [ "$a" = "$b" ] || [ "$a" = "/" ] || [ "$b" = "/" ]; then return 0; fi
   case "$a" in "$b"/*) return 0 ;; esac
   case "$b" in "$a"/*) return 0 ;; esac
   return 1
@@ -5511,8 +5516,7 @@ elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
   case "/$_lab_claude_cfg/" in */../*) _lab_has_dotdot=1 ;; esac
   case "/$_lab_eff_settings/" in */../*) _lab_has_dotdot=1 ;; esac
   if [ "$_lab_has_dotdot" -eq 0 ] && [ -n "$_lab_eff_settings" ] \
-     && ! _gstack_same_path "$_lab_eff_settings" "$HOME/.claude/settings.json" \
-     && ! _gstack_same_path "$(dirname "$_lab_eff_settings")" "$HOME/.claude"; then
+     && ! _gstack_paths_overlap "$_lab_eff_settings" "$HOME/.claude"; then
     _lab_eff_canon="$(_gstack_canon_path "$_lab_eff_settings")"
     _lab_sr_canon="$(_gstack_canon_path "$GSTACK_STATE_ROOT")"
     if [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ] && [ "$(basename -- "$GSTACK_CLAUDE_INSTALL_ROOT")" = "skills" ]; then
@@ -5523,7 +5527,7 @@ elif [ "$LAB_MODE" -eq 1 ] || [ -n "${GSTACK_CLAUDE_INSTALL_ROOT:-}" ]; then
       fi
     fi
     if [ "$_lab_cfg_isolated" -eq 0 ] \
-       && ! _gstack_same_path "$GSTACK_STATE_ROOT" "$HOME/.gstack" \
+       && ! _gstack_paths_overlap "$GSTACK_STATE_ROOT" "$HOME/.gstack" \
        && ! _gstack_is_broad_dir "$_lab_sr_canon"; then
       case "$_lab_eff_canon" in
         "$_lab_sr_canon"/*) _lab_cfg_isolated=1 ;;
@@ -6275,7 +6279,7 @@ CODEX_SETTINGS_HOOK="$SOURCE_GSTACK_DIR/bin/gstack-settings-hook"
 _CODEX_HOOKS_CHANGED=0
 if [ "$INSTALL_CODEX" -eq 1 ] && [ "$CODEX_REPO_LOCAL" -eq 0 ] && [ -x "$CODEX_SETTINGS_HOOK" ]; then
   _lab_cx_dir="$(dirname "$CODEX_SKILLS")"
-  if [ "$LAB_MODE" -eq 1 ] && { _gstack_same_path "$_lab_cx_dir" "$HOME/.codex" || _gstack_same_path "$_lab_cx_dir/hooks.json" "$HOME/.codex/hooks.json"; }; then
+  if [ "$LAB_MODE" -eq 1 ] && _gstack_paths_overlap "$_lab_cx_dir" "$HOME/.codex"; then
     CODEX_HOOKS_FILE=""
   else
     CODEX_HOOKS_FILE="${_lab_cx_dir%/}/hooks.json"
