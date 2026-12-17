@@ -1471,6 +1471,20 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(postRoGateVoices.dispatches.length).toBeGreaterThan(0);
     expect(postRoGateVoices.branch_round_cap?.blocked).toBe(false);
 
+    // Separate voices_only manifest after read-only Step 9 must still enforce read-only convergence/budget ceilings
+    const sepVoicesOut = path.join(f.workDir, 'ro-sep-voices');
+    const sepVoicesPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--voices', '--base', 'main', '--out', sepVoicesOut, '--pass', 'p3-voices',
+      '--', '--gate-tagged', '1', '--pass', '3', '--last', 'full', '--fixed-blocking',
+    ]);
+    expect(sepVoicesPass.status, sepVoicesPass.out + sepVoicesPass.err).toBe(EXIT.ok);
+    const sepVoicesMf = path.join(sepVoicesOut, 'pass-manifest.json');
+    const sepVoicesCeilBlocked = evaluateDispatchGate(f.dir, { ...f.env, GSTACK_OBJECTIVE_COST_USD: '200' }, {
+      kind: 'stage', stage: 'voices', manifestPath: sepVoicesMf, base: 'main',
+    });
+    expect(sepVoicesCeilBlocked?.allowed).toBe(false);
+    expect(sepVoicesCeilBlocked?.reason).toMatch(/cumulative objective cost/i);
+
     // Second read-only-verify pass in same run on rev5 must NOT fabricate phantom external_prior_rounds
     const rev5 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, Math.ceil(cents * 100)); }\n', 'fix: r5');
     expect(runBin(f, 'gstack-approvals', [
@@ -1478,6 +1492,13 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       '--scope', `read_only_review ${rev5.head}`,
       '--words', 'Approve read-only verification on rev5', '--by', 'Maintainer',
     ]).status).toBe(EXIT.ok);
+    // Gate-class --pass 3 on a new HEAD without Step 9 must stay NEXT: stop when read-only admission is blocked (never fall back to NEXT: voices)
+    const rev5CostPlan = JSON.parse(runBin(f, 'gstack-review-plan', [
+      '--base', 'main', '--gate-tagged', '1', '--pass', '3', '--last', 'full', '--fixed-blocking', '--json',
+    ], { ...f.env, GSTACK_OBJECTIVE_COST_USD: '200' }).out);
+    expect(rev5CostPlan.next.step).toBe('stop');
+    expect(rev5CostPlan.dispatches).toEqual([]);
+    expect(rev5CostPlan.branch_round_cap?.blocked).toBe(true);
     const ledBeforeRev5 = JSON.parse(fs.readFileSync(roundsFile, 'utf8'));
     delete ledBeforeRev5.external_prior_rounds;
     delete ledBeforeRev5.external_prior_full;
@@ -1490,30 +1511,59 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(roRev5.status, roRev5.out + roRev5.err).toBe(EXIT.ok);
     expect(JSON.parse(fs.readFileSync(roundsFile, 'utf8')).external_prior_rounds ?? 0).toBe(0);
 
-    // External PR stop lock preservation: unresolvedCapStopAt fails closed on unproven external_prior_stop_locked,
-    // and gstack-ship-receipt stop preserves external_prior_hard_stop_locked when bodyPermStop is absent
+    // External PR stop lock preservation: unresolvedCapStopAt fails closed on unproven external_prior_stop_locked
+    // even with a non-empty fresh PR body containing zero stop rows, and gstack-ship-receipt stop preserves
+    // unproven external_prior_stop_locked AND external_prior_hard_stop_locked ahead of a local bare PR_ROUND_CAP stop
     const fExtStop = makeFixture({ branch: 'feat/ext-hard-stop-preserve', kind: 'money' });
     const extHead = fExtStop.head();
     const extTree = fExtStop.tree();
-    const extRoundsFile = branchRoundsPath(fExtStop.dir, fExtStop.env).file;
+    logReviewRow(fExtStop, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:1:ext', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    const extBp = branchRoundsPath(fExtStop.dir, fExtStop.env);
+    const extRoundsFile = extBp.file;
     fs.mkdirSync(path.dirname(extRoundsFile), { recursive: true });
     fs.writeFileSync(extRoundsFile, JSON.stringify({
-      v: 1, branch: 'feat/ext-hard-stop-preserve', slug: branchRoundsPath(fExtStop.dir, fExtStop.env).slug,
+      v: 1, branch: 'feat/ext-hard-stop-preserve', slug: extBp.slug,
       updated_at: new Date().toISOString(), external_prior_stop_locked: true,
-      rounds: [], stops: [{ at: new Date().toISOString(), head: extHead, tree: extTree, rounds: 2, cap: 2, reason: externalPrEcho.reason, unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal' }],
+      rounds: [], stops: [],
     }, null, 2) + '\n');
-    expect(unresolvedCapStopAt(fExtStop.dir, fExtStop.env, { head: extHead, tree: extTree, base: 'main' }).blocked).toBe(true);
-    const extLedHard = JSON.parse(fs.readFileSync(extRoundsFile, 'utf8'));
-    extLedHard.external_prior_hard_stop_locked = true;
-    fs.writeFileSync(extRoundsFile, JSON.stringify(extLedHard, null, 2) + '\n');
-    logReviewRow(fExtStop, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:1:ext', severity: 'CRITICAL', action: 'open', blocking: true }] });
+    const freshPrBody = '## Summary\n\nFresh body with zero stop rows.\n';
+    expect(unresolvedCapStopAt(fExtStop.dir, fExtStop.env, { head: extHead, tree: extTree, body: freshPrBody, base: 'main' }).blocked).toBe(true);
+    // Negative control: explicitly proven non-hard external stop with empty local stops does not trigger hard external lock
+    fs.writeFileSync(extRoundsFile, JSON.stringify({
+      v: 1, branch: 'feat/ext-hard-stop-preserve', slug: extBp.slug,
+      updated_at: new Date().toISOString(), external_prior_stop_locked: true, external_prior_hard_stop_locked: false,
+      rounds: [], stops: [],
+    }, null, 2) + '\n');
+    expect(unresolvedCapStopAt(fExtStop.dir, fExtStop.env, { head: extHead, tree: extTree, body: freshPrBody, base: 'main' }).blocked).toBe(false);
+    // Unproven external_prior_stop_locked + local bare PR_ROUND_CAP stop: gstack-ship-receipt stop must keep hard lock
+    fs.writeFileSync(extRoundsFile, JSON.stringify({
+      v: 1, branch: 'feat/ext-hard-stop-preserve', slug: extBp.slug,
+      updated_at: new Date().toISOString(), external_prior_stop_locked: true,
+      rounds: [], stops: [{ at: new Date().toISOString(), head: extHead, tree: extTree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'stop' }],
+    }, null, 2) + '\n');
     const extStopBody = path.join(fExtStop.workDir, 'ext-stop-body.md');
-    fs.writeFileSync(extStopBody, '## Summary\n\nFresh body.\n');
+    fs.writeFileSync(extStopBody, freshPrBody);
+    const extUnprovenRes = runBin(fExtStop, 'gstack-ship-receipt', [
+      'stop', '--body', extStopBody, '--run', 'run-ext-unproven', '--since', '2026-01-01T00:00:00Z', '--base', 'main',
+    ]);
+    expect(extUnprovenRes.status, extUnprovenRes.out + extUnprovenRes.err).toBe(EXIT.ok);
+    const extUnprovenRow = JSON.parse(fs.readFileSync(extRoundsFile, 'utf8')).stops.at(-1);
+    expect(extUnprovenRow.run).toBe('run-ext-unproven');
+    expect(extUnprovenRow.reason).toContain('stop_retroactive_unlock_forbidden');
+    expect(isHardPermanentStopLock(extUnprovenRow)).toBe(true);
+    // Explicit external_prior_hard_stop_locked + local bare PR_ROUND_CAP stop also stays hard-locked
+    fs.writeFileSync(extStopBody, freshPrBody);
+    fs.writeFileSync(extRoundsFile, JSON.stringify({
+      v: 1, branch: 'feat/ext-hard-stop-preserve', slug: extBp.slug,
+      updated_at: new Date().toISOString(), external_prior_stop_locked: true, external_prior_hard_stop_locked: true,
+      rounds: [], stops: [{ at: new Date().toISOString(), head: extHead, tree: extTree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'stop' }],
+    }, null, 2) + '\n');
     const extStopRes = runBin(fExtStop, 'gstack-ship-receipt', [
       'stop', '--body', extStopBody, '--run', 'run-ext-hard', '--since', '2026-01-01T00:00:00Z', '--base', 'main',
     ]);
     expect(extStopRes.status, extStopRes.out + extStopRes.err).toBe(EXIT.ok);
     const extStopRow = JSON.parse(fs.readFileSync(extRoundsFile, 'utf8')).stops.at(-1);
+    expect(extStopRow.run).toBe('run-ext-hard');
     expect(extStopRow.reason).toContain('stop_retroactive_unlock_forbidden');
     expect(isHardPermanentStopLock(extStopRow)).toBe(true);
 

@@ -334,11 +334,17 @@ function main(): number {
       : null;
   if (gateSummary) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: gateNextStep, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary });
-    if (probeVoicesAsFull && !(branchGate?.allowed && branchGate.mode === 'read-only-verify')) {
-      gateSummary = branchSummary;
-      branchGate = gateSummary
-        ? evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary })
-        : null;
+    const revHead = branchSummary?.revision.head;
+    const revTree = branchSummary?.revision.tree;
+    const canFallbackToVoices = Boolean(
+      branchSummary
+      && !branchSummary.revision.dirty
+      && branchSummary.revision.wtree === revTree
+      && branchSummary.records.some(r => r.head === revHead && r.tree === revTree && !r.voices_only && r.pass_id !== 'codex-review')
+      && !branchSummary.records.some(r => r.head === revHead && r.tree === revTree && (r.voices_only || r.pass_id === 'codex-review')),
+    );
+    if (probeVoicesAsFull && !(branchGate?.allowed && branchGate.mode === 'read-only-verify') && canFallbackToVoices) {
+      branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary });
     }
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || gateSummary.unconsumed_starts.length > 0) {
@@ -408,6 +414,8 @@ function main(): number {
       mode: branchGate.mode,
       convergence_round: branchGate.convergenceRound ?? null,
       reversible_opt_out: branchGate.reversibleOptOut === true,
+      transient_refusal: branchGate.transientRefusal === true,
+      soft_stop_only: branchGate.softStopOnly === true,
       reason: branchGate.reason ?? null,
       head: gateSummary.revision.head,
       tree: gateSummary.revision.tree,

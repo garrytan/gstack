@@ -22,7 +22,7 @@ import {
   DEFAULT_MAX_CUMULATIVE_COST_USD,
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
-
+  earliestRecordStartMs,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
@@ -30,6 +30,7 @@ import {
   type ResolvedCapMode,
   type ShadowBranchLedger,
   type ShadowBranchStop,
+  type ShadowBranchRound,
   type ShadowBranchSummary,
 } from "./review-convergence-types";
 import { receiptRuns } from "./ship-receipt";
@@ -386,6 +387,7 @@ function checkObjectiveBudgetCeilings(
   d: ReturnType<typeof validatePersistedConvergenceState> extends infer R ? (R extends { ok: true; data: infer D } ? D : never) | null : null,
   nowMs: number,
   action: string,
+  extraRecords?: readonly ShadowBranchRound[],
 ): string | null {
   const maxCost = d?.maxCost !== null && d?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, d.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD;
   const elapsedPolicy = resolveElapsedCapPolicy(env, d?.maxHours ?? null);
@@ -406,11 +408,9 @@ function checkObjectiveBudgetCeilings(
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); ${action}`;
   }
   const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
-  const earliestRec = summary.records.reduce((min, r) => {
-    const ms = Date.parse(r.started_at);
-    return Number.isFinite(ms) && ms < min ? ms : min;
-  }, nowMs);
-  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(summary.records, nowMs);
+  const allRecords = extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records;
+  const earliestRec = earliestRecordStartMs(allRecords, nowMs);
+  const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
   const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); ${action}`;
@@ -424,6 +424,7 @@ function checkActiveConvergenceCeilings(
   persistedState: Record<string, unknown> | null,
   effectiveRound: number,
   nowMs: number,
+  extraRecords?: readonly ShadowBranchRound[],
 ): string | null {
   const val = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (val && !val.ok) return `invalid persisted convergence state (${val.reason}); halting active convergence round`;
@@ -435,13 +436,14 @@ function checkActiveConvergenceCeilings(
     if (d.priorStopLocked) return "persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
     if (d.maxRounds !== null && effectiveRound > d.maxRounds) return `active convergence round ${effectiveRound} exceeds persisted max_rounds=${d.maxRounds}; halting active convergence round`;
   }
-  return checkObjectiveBudgetCeilings(env, summary, d, nowMs, "halting active convergence round");
+  return checkObjectiveBudgetCeilings(env, summary, d, nowMs, "halting active convergence round", extraRecords);
 }
 
 export function checkReadOnlyConvergenceCeilings(
   env: Env,
   summary: ShadowBranchSummary,
   nowMs = Date.now(),
+  extraRecords?: readonly ShadowBranchRound[],
 ): ActiveConvergenceGuardResult {
   const persisted = isPersistedRollbackActive(env, summary.slug, summary.branch, nowMs);
   if (persisted.active) {
@@ -455,7 +457,7 @@ export function checkReadOnlyConvergenceCeilings(
   if (d?.priorStopLocked) {
     return { allowed: false, reason: "persisted lineage.prior_r171_stop_locked=true prohibits read-only verification (stop_retroactive_unlock_forbidden)" };
   }
-  const budgetErr = checkObjectiveBudgetCeilings(env, summary, d, nowMs, "refusing read-only verification");
+  const budgetErr = checkObjectiveBudgetCeilings(env, summary, d, nowMs, "refusing read-only verification", extraRecords);
   if (budgetErr) return { allowed: false, reason: budgetErr };
   return { allowed: true };
 }
@@ -472,6 +474,7 @@ export function checkActiveConvergenceGuard(
     cleanUnchangedTree: boolean;
     externalStopLocked?: boolean;
     hostedError?: string;
+    extraRecords?: readonly ShadowBranchRound[];
     nowMs?: number;
   },
 ): ActiveConvergenceGuardResult {
@@ -511,7 +514,7 @@ export function checkActiveConvergenceGuard(
     };
   }
 
-  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.effectiveRound, args.nowMs ?? Date.now());
+  const ceilingErr = checkActiveConvergenceCeilings(env, args.summary, persisted.state, args.effectiveRound, args.nowMs ?? Date.now(), args.extraRecords);
   if (ceilingErr) {
     return { allowed: false, reason: ceilingErr };
   }

@@ -272,7 +272,7 @@ function render(): number {
   const renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, base: resolveBaseBranch(renderRoot, flag('--base')), ...renderPrior });
   if (renderGate && !renderGate.allowed) {
     if (!shouldSkipCapRefusalRecord(renderGate)) {
-      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
+      recordCapRefusal(renderRoot, process.env, { run: activeRunId(renderRoot), reason: renderGate.reason, reversibleOptOut: renderGate.reversibleOptOut === true, transientRefusal: renderGate.transientRefusal === true, softStopOnly: renderGate.softStopOnly === true, ...(renderPrior.priorRounds || renderPrior.priorFull ? { priorRounds: renderPrior.priorRounds, priorFull: renderPrior.priorFull } : {}) });
     }
     process.stdout.write(renderGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
@@ -290,7 +290,7 @@ function render(): number {
     const mb = mergeBaseWith(base);
     const full = diffBase ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`], { encoding: 'utf8', timeout: 30_000 }).stdout?.trim() : undefined;
     if (!full || full !== mb) throw new BriefError(`the targeted reader reads the whole diff on every pass: --diff-base must be the merge base with ${base} (${mb ?? 'unresolved'}), got ${diffBase ?? 'none'}`);
-    if (!flag('--disclosure') && ceilingContext(process.cwd(), base).state === 'active') throw new BriefError(`${base}'s review_exclude_paths is active, so the targeted reader renders in the pass manifest's voices stage (gstack-review-dispatch stage --manifest <f> --stage voices), which carries the exclusion and its disclosure line`);
+    if (!flag('--disclosure') && ceilingContext(process.cwd(), base).state === 'active') throw new BriefError(merged ? `${base}'s review_exclude_paths is active, so merged adversarial-native --classes renders in the pass manifest's voices stage (gstack-review-dispatch pass --voices ...), which carries the exclusion and its disclosure line` : `${base}'s review_exclude_paths is active, so the targeted reader renders in the pass manifest's specialists stage (gstack-review-dispatch pass ..., or stage --manifest <f> --stage voices on NEXT: targeted / NEXT: voices), which carries the exclusion and its disclosure line`);
   }
   const rawChecklists = flag('--checklists');
   const checklists = rawChecklists !== undefined ? rawChecklists.split(',').map(s => s.trim()).filter(Boolean).map(c => (c.includes('/') || c.includes('\\') ? resolveLegacyChecklistPath(c) : checklistFile(ROOT, c))) : undefined;
@@ -638,6 +638,7 @@ function pass(): number {
     assertPassLedgerDir(out, m.ledger);
     if (explicitLedger && canonicalPath(explicitLedger) !== canonicalPath(m.ledger)) throw new BriefError(`${file} uses ledger ${m.ledger}, not ${explicitLedger}`);
     if (m.voices_only && !own.includes('--voices')) throw new BriefError(`${file} holds only Step 11's voices (pass --voices); a reviewer pass needs its own --out`);
+    if (m.next === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
     if (own.includes('--audit-only') && m.next !== 'audit') throw new BriefError(`${file} is a ${m.next} pass, not an audit-only pass; drop --audit-only`);
     const resumeRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
     const isAudit = m.next === 'audit';
@@ -650,7 +651,7 @@ function pass(): number {
     if (resumeGate && !resumeGate.allowed) {
       let resumeRefused: BranchRoundSummary | null = null;
       if (!shouldSkipCapRefusalRecord(resumeGate)) {
-        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
+        resumeRefused = recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, ...(hydratedResume ? { priorRounds: hydratedResume.priorRounds, priorFull: hydratedResume.priorFull } : {}) });
       }
       const resumeSnap = resumeRefused ? snapshotShadowSafe(resumeRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(resumeGate.summary);
       emitShadowTelemetrySafe(resumeRoot, 'stop', { nextStep: m.next, standingAllowed: false, standingMode: resumeGate.mode, snap: resumeSnap, hosted: hydratedResume?.hosted });
@@ -695,7 +696,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[] }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -714,7 +715,7 @@ function pass(): number {
     );
     let capRefused: BranchRoundSummary | null = null;
     if (!planValidEvidence) {
-      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, ...planHistory });
+      capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, transientRefusal: p.branch_round_cap.transient_refusal === true, softStopOnly: p.branch_round_cap.soft_stop_only === true, ...planHistory });
     }
     const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: 'blocked', snap: capSnap, hosted: hydratedPass.hosted });
@@ -722,6 +723,7 @@ function pass(): number {
     process.stderr.write(`gstack-review-dispatch pass: ${p.branch_round_cap.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
+  if (step === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { emitShadowTelemetrySafe(root, step === 'stop' ? 'stop' : 'pass', { nextStep: step, standingAllowed: step !== 'stop', standingMode: step === 'stop' ? 'blocked' : 'non-round', snap: snapshotShadowSafe(hydratedPass.summary), hosted: hydratedPass.hosted }); process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
@@ -734,7 +736,7 @@ function pass(): number {
   if (preGate && !preGate.allowed) {
     let preRefused: BranchRoundSummary | null = null;
     if (!shouldSkipCapRefusalRecord(preGate)) {
-      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, ...planHistory });
+      preRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: preGate.reason, reversibleOptOut: preGate.reversibleOptOut === true, transientRefusal: preGate.transientRefusal === true, softStopOnly: preGate.softStopOnly === true, ...planHistory });
     }
     const preSnap = preRefused ? snapshotShadowSafe(preRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(preGate.summary);
     emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: preGate.mode, snap: preSnap, hosted: hydratedPass.hosted });
@@ -856,7 +858,7 @@ function passStep(cmd: string): number {
     });
     if (stageGate && !stageGate.allowed) {
       if (!shouldSkipCapRefusalRecord(stageGate)) {
-        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
       }
       process.stdout.write(stageGate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
@@ -997,7 +999,7 @@ function resumeStage(): number {
   });
   if (resumeGate && !resumeGate.allowed) {
     if (!shouldSkipCapRefusalRecord(resumeGate)) {
-      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
+      recordCapRefusal(resumeRoot, process.env, { run: activeRunId(resumeRoot), reason: resumeGate.reason, reversibleOptOut: resumeGate.reversibleOptOut === true, transientRefusal: resumeGate.transientRefusal === true, softStopOnly: resumeGate.softStopOnly === true, priorRounds: hydrated.priorRounds, priorFull: hydrated.priorFull });
     }
     process.stdout.write(resumeGate.lines.join('\n') + '\n');
     process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);

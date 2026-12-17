@@ -60,6 +60,7 @@ import { generateQAScope, generateQAExploratory, generateQAFunctional, generateQ
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
+import { generateRecoverableSpeed } from './reversibility';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
   AUTOPLAN_PUBLICATION_HOOK: generateAutoplanPublicationHook,
@@ -210,4 +211,5 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   TRANSCRIPT_SOURCES: generateTranscriptSources,
   TRANSCRIPT_DISCOVERY: generateTranscriptDiscovery,
   CONTRACT_DONE_MEANS: generateContractDoneMeans,
+  RECOVERABLE_SPEED: generateRecoverableSpeed,
 };

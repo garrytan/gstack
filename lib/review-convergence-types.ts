@@ -11,23 +11,11 @@ export const TELEMETRY_CUTOVER = "pr-b-v2" as const;
 export const CONVERGENCE_TOGGLE_ENV = "GSTACK_REVIEW_CONVERGENCE_PILOT" as const;
 export const CONVERGENCE_DISABLED_ENV = "GSTACK_CONVERGENCE_DISABLED" as const;
 export const CONVERGENCE_ROLLBACK_ENV = "GSTACK_REVIEW_CONVERGENCE_ROLLBACK" as const;
+export * from "./review-stop-policy";
+
 export const FUTURE_CLOCK_SKEW_MS = 5_000;
-export {
-  sanitizeStopReason,
-  TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
-  isTransientOrReversibleStopReason,
-  isTransientOrReversibleStop,
-  isAttemptScopedStopReason,
-  isPermanentStopLock,
-  isDerivedRetroactiveUnlockEcho,
-  isHardPermanentStopLock,
-  isPermanentConvergenceStop,
-  isPermanentReceiptStop,
-  type PermanentStopLike,
-} from "./review-convergence-stop-locks";
 export const DEFAULT_MAX_ROUNDS = 4 as const;
 export const DEFAULT_MAX_CUMULATIVE_COST_USD = 150;
-export const DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS = 24;
 export const DEFAULT_MAX_COST_RATIO_WITHOUT_COMPLETION_GAIN = 1.25;
 export const DEFAULT_MAX_LATENCY_RATIO_WITHOUT_COMPLETION_GAIN = 1.2;
 
@@ -269,10 +257,12 @@ export interface ShadowBranchRound {
   id: string; round_kind: "full" | "scoped"; head: string; tree: string; started_at: string; completed_at?: string;
   status: "in_progress" | "clean" | "issues_found" | "stopped"; blocking_open: string[];
   unlocated_blocking?: true; read_only?: true; convergence_mode?: true; convergence_round?: number;
+  out?: string; ledger?: string; last_activity_at?: string; superseded?: true;
+  superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
 }
 export interface ShadowBranchStop {
   at: string; run?: string; head: string; tree: string; rounds: number; cap: number; reason: string;
-  unresolved_blockers: string[]; source: "stop" | "cap-refusal"; reversible_opt_out?: true; transient_refusal?: true;
+  unresolved_blockers: string[]; source: "stop" | "cap-refusal"; reversible_opt_out?: true; transient_refusal?: true; soft_stop_refusal?: true;
 }
 export interface ShadowBranchLedger {
   branch: string; slug: string; rounds: ShadowBranchRound[]; stops: ShadowBranchStop[];
@@ -616,41 +606,6 @@ export function computeShadowCost(env: Record<string, string | undefined>, state
     round_implementation_cost_usd: null,
     parse_errors: parseErrors,
   };
-}
-
-export function mergeActiveIntervalsMs(intervals: Array<[number, number]>): number {
-  const sorted = intervals.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a).sort((x, y) => x[0] - y[0]);
-  if (sorted.length === 0) return 0;
-  let total = 0;
-  let [curStart, curEnd] = sorted[0]!;
-  for (let i = 1; i < sorted.length; i += 1) {
-    const [nextStart, nextEnd] = sorted[i]!;
-    if (nextStart <= curEnd) {
-      if (nextEnd > curEnd) curEnd = nextEnd;
-    } else {
-      total += curEnd - curStart;
-      curStart = nextStart;
-      curEnd = nextEnd;
-    }
-  }
-  return Math.max(0, Math.round(total + (curEnd - curStart)));
-}
-
-export function computeActiveReviewSeconds(records: readonly ShadowBranchRound[], nowMs: number): number {
-  const intervals: Array<[number, number]> = [];
-  for (let i = 0; i < records.length; i += 1) {
-    const r = records[i]!, sMs = Date.parse(r.started_at);
-    if (!Number.isFinite(sMs)) continue;
-    const eMs = r.completed_at ? Date.parse(r.completed_at) : (r.status === "in_progress" ? nowMs : NaN);
-    if (Number.isFinite(eMs)) intervals.push([sMs, Math.max(sMs, eMs)]);
-  }
-  return Math.max(0, Math.round(mergeActiveIntervalsMs(intervals) / 1000));
-}
-export function resolveElapsedCapPolicy(env: NodeJS.ProcessEnv, persistedMaxHours: number | null): { ok: true; maxHours: number; enforceRawWallClock: boolean } | { ok: false; reason: string } {
-  const rawEnv = typeof env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS === "string" && env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS.trim() !== "" ? Number(env.GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS.trim()) : null;
-  if (rawEnv !== null && (!Number.isFinite(rawEnv) || rawEnv <= 0)) return { ok: false, reason: "invalid_elapsed_hours_env" };
-  const baseMax = persistedMaxHours !== null ? Math.min(DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, persistedMaxHours) : DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS;
-  return { ok: true, maxHours: rawEnv !== null ? Math.min(baseMax, rawEnv) : baseMax, enforceRawWallClock: rawEnv !== null || env.GSTACK_OBJECTIVE_ENFORCE_WALL_CLOCK === "1" || persistedMaxHours !== null };
 }
 
 export function parsePrNumber(ref: string | null | undefined, explicit?: number | null): number | null {

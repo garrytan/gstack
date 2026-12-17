@@ -316,7 +316,7 @@ function completeStep11Voices(f: Fixture, mfPath: string, tree: string, customEn
   const judge = runBin(f, 'gstack-review-dispatch', ['judge', '--ledger', mV.ledger, '--merged', mV.merged, '--judged', judged], customEnv);
   expect(judge.status, judge.out + judge.err).toBe(EXIT.ok);
   const stagesOut = path.join(out, 'stages-complete.json');
-  const hasTargeted = voiceReaders.some(r => r.role === 'targeted');
+  const hasTargeted = mV.readers.some(r => r.role === 'targeted');
   const targetedOut = hasTargeted ? path.join(out, 'targeted-record.json') : undefined;
   const verArgs = ['verify', '--ledger', mV.ledger, '--manifest', mfPath, '--stages-out', stagesOut];
   if (targetedOut) verArgs.push('--targeted-out', targetedOut);

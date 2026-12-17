@@ -69,6 +69,13 @@ raises it). Pass 1 reads the diff, later passes the range; repeats are convergen
 (unbounded while root causes fall; `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` adds no pass). `NO FINDINGS` is complete. `ship: review_scope` (Step 3)
 is the knob.
 
+**Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
+- **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
+- **Irreversible protection:** Prevent catastrophic data loss, privacy, or security harm before shipping — a fast patch cannot unpublish a document or recover erased history.
+- **Epistemic discipline:** Unknown reversibility is not evidence (unproven != reversible); verify rollback, backups, and external side effects before treating harm as reversible.
+- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
+- **In shipping:** Keep every required test, review, and approval gate intact; state user-harm reversibility in plain English whenever surfacing release risks, trade-offs, or unresolved choices.
+
 **Auto-escalation** (docs/model-policy.md#auto-escalation): run `~/.claude/skills/gstack/bin/gstack-models classify --git-diff --base origin/<base>`
 with `--builder-provider <provider>` and mid-flight signals (`--ci-failures`, `--review-bounces`, `--first-use-failures`, `--tokens`, `--hours`, `--hops <next_hops>`, `--eval-subject`).
 When `escalate: true`: use `review_model_id` for the review plan's cross-family voice when `review_cross_family: true` without adding extra rounds (otherwise keep the review plan's outside voice and report unavailable only when that voice is unavailable); on Tier 2 stuck signals escalate in place to bounded `build_model_id` (plus `review_model_id` when `review_cross_family: true`) with the failure log (`gemini-4-carbon` audit-only),

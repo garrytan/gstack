@@ -786,8 +786,8 @@ whether a check passes, code that decides who gets in, and code that handles
 secrets. When a diff touches one of these, `gstack-review-plan` dispatches one
 more reader, `targeted`, at every depth, light included. It reads the whole
 diff, fixtures and tests included, with the blocks of
-`review/specialists/targeted.md` for the classes that hit, and it runs in Step
-11 beside the native adversarial pass and the outside voice (GST-257).
+`review/specialists/targeted.md` for the classes that hit, and it runs in the pass's `specialists` stage alongside specialist readers on the merge base (and in Step
+11's `voices` stage on `NEXT: targeted` or `NEXT: voices`, GST-257).
 
 `lib/review-targeted.ts` decides the classes from added and deleted lines, so
 removing a cap, a check or a redaction counts. Docs and tests paths never count,
@@ -844,9 +844,9 @@ the version file, manifests, lockfiles and the CHANGELOG re-heading or fragment 
 the tree receipt uses) is left out of that change (GST-1689). A docs-only change after the read
 (TODOS.md included) carries the record only
 when it changes no binary file, adds or modifies no numeric claim (unchanged pre-existing numeric claims kept in exact order per claim-bearing sentence within the same diff change block—line-by-line or across a single reflowed prose paragraph, preserving qualifying context across semicolons and whole-line checks on data files and tables while ignoring edits to unrelated non-claim sibling sentences—do not count as new claims; currency-bearing lines still count as claims), touches no results, prereg or eval path,
-and names no money, security, secret or auth topic (GST-1195). Every verify
+and names no money, security, secret or auth topic (GST-1195). Every `verify --targeted-out`
 removes `--targeted-out` before it writes a record, so an earlier run's record never reaches
-Step 19. `write` and `carry` (which rescans the gate at the new head) also
+Step 19 (omit `--targeted-out` only on a separate Step 11 voices-only verify or a Pass 2+ verify where the plan printed `SKIP: targeted (already read this product patch)`). `write` and `carry` (which rescans the gate at the new head) also
 refuse a receipt whose head needs a class no `done` record covers (`RECEIPT_INVALID`,
 `RECEIPT_CARRY_REFUSED`). The queue refuses the same receipts at `ready` (#3859).
 `gstack-ship-queue ready`, `train build` and `land` print
