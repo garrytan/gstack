@@ -2002,11 +2002,14 @@ function cmdStop(rest: string[]): number {
   const branchPermStop = preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records) && !isDerivedRetroactiveUnlockEcho(s))
     ?? preStopBranch?.stops.findLast(s => isStopPermanentWithLedger(s, preStopBranch.stops, preStopBranch.records));
   const bodyPermStop = read?.ok ? receiptRuns(read.body).findLast(r => isReceiptStopPermanentWithLedger(r, preStopBranch?.stops, preStopBranch?.records)) : undefined;
-  const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop);
+  const hasExternalHardStop = preStopBranch?.external_prior_hard_stop_locked === true;
+  const hasBranchPermStop = Boolean(branchPermStop || bodyPermStop || hasExternalHardStop);
   const priorExplicitHuman = Boolean(branchPermStop?.explicit_human_stop || bodyPermStop?.explicit_human_stop);
+  const hasLocalBareCapStop = Boolean(preStopBranch?.stops.some(s => s.source === 'stop' && /^PR_ROUND_CAP$/i.test((s.reason ?? '').trim())));
   const branchPermStopReason = (branchPermStop && !isDerivedRetroactiveUnlockEcho(branchPermStop) ? branchPermStop.reason?.trim() : undefined)
     || bodyPermStop?.reason?.trim()
-    || (branchPermStop ? 'PR_ROUND_CAP' : undefined);
+    || (hasExternalHardStop ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)' : undefined)
+    || (branchPermStop && isDerivedRetroactiveUnlockEcho(branchPermStop) && hasLocalBareCapStop ? 'PR_ROUND_CAP' : branchPermStop?.reason?.trim());
   const curHead = preStopBranch?.revision.head;
   const curTree = preStopBranch?.revision.tree;
   const latestStopAtRev = preStopBranch?.stops.filter(s =>

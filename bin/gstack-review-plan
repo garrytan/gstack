@@ -321,8 +321,11 @@ function main(): number {
     && !ruledAll
     && !has('--blocking-open')
     && hasReadOnlyAuth;
-  const needsRunPasses = last === 'full' && !!branchSummary && pass >= branchSummary.cap && branchSummary.rounds < pass;
-  const gateSummary = hasBranchState
+  const probeVoicesAsFull = plan.next.step === 'voices' && isCapInducedFixStop && hasReadOnlyAuth;
+  const gateNextStep = isCapInducedFixStop && hasReadOnlyAuth ? 'full' : plan.next.step;
+  const needsRunPasses = last === 'full' && !!branchSummary && pass >= branchSummary.cap && branchSummary.rounds < pass
+    && gateNextStep !== 'voices' && gateNextStep !== 'done' && gateNextStep !== 'targeted';
+  let gateSummary = hasBranchState
     ? (needsRunPasses
         ? (readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, includeRunPasses: true }) ?? branchSummary)
         : branchSummary)
@@ -330,8 +333,13 @@ function main(): number {
       ? (readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, includeRunPasses: true }) ?? branchSummary)
       : null;
   if (gateSummary) {
-    const gateNextStep = isCapInducedFixStop && hasReadOnlyAuth ? 'full' : plan.next.step;
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: gateNextStep, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary });
+    if (probeVoicesAsFull && !(branchGate?.allowed && branchGate.mode === 'read-only-verify')) {
+      gateSummary = branchSummary;
+      branchGate = gateSummary
+        ? evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: gateSummary })
+        : null;
+    }
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || gateSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };

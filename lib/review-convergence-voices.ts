@@ -295,7 +295,7 @@ export function isStopPermanentWithLedger(
   if (isLegacyReasonlessCapStopReconciled(stop, localStops, localRecords)) return false;
   if (
     isDerivedRetroactiveUnlockEcho(stop)
-    && !/prior PR stop lock/i.test(stop.reason ?? "")
+    && /prior permanent stop lock prohibits further review rounds/i.test(stop.reason ?? "")
     && localStops?.some((s) => isLegacyReasonlessCapStopReconciled(s, localStops, localRecords))
     && !localStops.some((s) => !isDerivedRetroactiveUnlockEcho(s) && isStopPermanentWithLedger(s, localStops, localRecords))
   ) {
