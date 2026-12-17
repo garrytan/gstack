@@ -697,18 +697,24 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         if (failGet) throw new Error('transient billing outage');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
       };
-      const outP3 = path.join(fx.root, 'out-p3');
-      // Outage during --blocking-open also classifies as COST_SENSOR_UNAVAILABLE without poisoning stops
-      const resBlock = await runPass(h, {
+      const outP3Outage = path.join(fx.root, 'out-p3-outage');
+      // Outage on fresh Pass 3 convergence entry stops with COST_SENSOR_UNAVAILABLE, retires the 0-reader round, and writes ZERO stops
+      const resEntryOutage = await runPass(h, {
         base: 'main',
-        out: outP3,
+        out: outP3Outage,
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--blocking-open', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
       });
-      expect(resBlock).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resEntryOutage).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(h.creates).toHaveLength(0);
+      const roundsDir0 = path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
+      const roundFiles0 = fs.readdirSync(roundsDir0).filter(f => f.endsWith('.json'));
+      const ledger0 = JSON.parse(fs.readFileSync(path.join(roundsDir0, roundFiles0[0]!), 'utf8')) as { stops?: unknown[]; rounds?: unknown[] };
+      expect(ledger0.stops ?? []).toHaveLength(0);
+      expect(ledger0.rounds ?? []).toHaveLength(2);
 
       // Recover -> Pass 3 Step 9 completes normally on a gate-class diff (has Step 11 voices in manifest)
+      const outP3 = path.join(fx.root, 'out-p3');
       failGet = false;
       const resP3 = await runPass(h, {
         base: 'main',
@@ -1016,6 +1022,21 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         expect(resVO, JSON.stringify(flags)).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
         expect(hV.creates.length, JSON.stringify(flags)).toBe(createsBefore);
       }
+      // Even with GSTACK_REVIEW_PLAN_TIMEOUT_MS=1 (plan would time out), voices_only Pass 3+ still fails closed deterministically via read-only evaluateDispatchGate
+      const hVTimeout = host(fx.repoDir, { ...fx.env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' });
+      hVTimeout.tools.thread.get = async () => { throw new Error('thread billing outage + plan timeout'); };
+      const resVTimeout = await runPass(hVTimeout, {
+        base: 'main',
+        out: outVoicesOnly,
+        pass: 'p3v',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: [],
+      });
+      expect(resVTimeout).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hVTimeout.creates).toHaveLength(0);
+
       // Recovery: once thread.get returns, separate voices_only manifest dispatches cleanly
       failVoices = false;
       const resVOk = await runPass(hV, {
@@ -1029,6 +1050,202 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       });
       expect(resVOk).not.toContain('STOP:');
       expect(resVOk).toContain('NEXT: judge');
+    }
+
+    // 3e. Non-convergence dispatches at rounds === 2 (rounds === cap) succeed when thread.get throws (no false COST_SENSOR_UNAVAILABLE)
+    {
+      const fx = setupConvergingBranch('feat/round2-nonconv-cost-outage');
+      // Finish round 2 cleanly on current HEAD so branch is at rounds=2/2 with clean Step 9 on HEAD
+      const headSha = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const headFull = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const treeFull = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const roundsDir = path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
+      const rFile = path.join(roundsDir, fs.readdirSync(roundsDir).find(f => f.endsWith('.json'))!);
+      const ledger = JSON.parse(fs.readFileSync(rFile, 'utf8')) as { rounds: Array<Record<string, unknown>> };
+      // Trim both review-rounds ledger and reviews.jsonl back to 1 prior round so Pass 2 is truly Round 2 (rounds=1->2, non-convergence)
+      const outP2 = path.join(fx.root, 'out-p2');
+      ledger.rounds = ledger.rounds.slice(0, 1);
+      fs.writeFileSync(rFile, JSON.stringify(ledger, null, 2));
+      const logFile2 = path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'feat-round2-nonconv-cost-outage-reviews.jsonl');
+      const logLines2 = fs.readFileSync(logFile2, 'utf8').trim().split('\n');
+      fs.writeFileSync(logFile2, logLines2.slice(0, 1).join('\n') + '\n');
+      const h2 = host(fx.repoDir, fx.env);
+      h2.tools.thread.get = async () => { throw new Error('thread billing outage on round 2'); };
+      const resP2 = await runPass(h2, {
+        base: 'main',
+        out: outP2,
+        pass: 'p2',
+        logStart: ['review'],
+        planFlags: ['--pass', '1', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resP2).not.toContain('STOP:');
+      expect(resP2).toContain('NEXT: judge');
+      const tok2 = /REVIEW_LOG_START: review token=(\S+)/.exec(resP2)![1]!;
+      const cleanR2 = JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+        issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 2,
+        review_scope: 'frozen', commit: headSha, findings: [],
+      });
+      expect(spawnSync(path.join(BIN, 'gstack-review-log'), [cleanR2, '--finish', tok2], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      // (a) Same-manifest Round 2 Step 11 voices succeeds despite thread.get outage
+      const resP2Voices = await runPass(h2, {
+        base: 'main',
+        out: outP2,
+        pass: 'p2',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '1'],
+      });
+      expect(resP2Voices).not.toContain('STOP:');
+      expect(resP2Voices).toContain('NEXT: judge');
+      // (b) Clean rounds === 2 NEXT: done returns PASS: none next=done despite thread.get outage
+      const resDone = await runPass(h2, {
+        base: 'main',
+        out: path.join(fx.root, 'out-done'),
+        pass: 'p3done',
+        planFlags: ['--pass', '2', '--last', 'full', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resDone).not.toContain('STOP:');
+      expect(resDone).toContain('PASS: none next=done');
+      // (c) Separate p2-voices manifest at rounds === 2 succeeds despite thread.get outage (fresh branch at rounds=2/2 with no shared voices started)
+      const fxV2 = setupConvergingBranch('feat/round2-separate-voices-outage');
+      const rDirV2 = path.join(fxV2.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
+      const rFileV2 = path.join(rDirV2, fs.readdirSync(rDirV2).find(f => f.endsWith('.json'))!);
+      const lV2 = JSON.parse(fs.readFileSync(rFileV2, 'utf8')) as { rounds: Array<Record<string, unknown>> };
+      const hShaV2 = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fxV2.repoDir, env: fxV2.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const hFullV2 = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fxV2.repoDir, env: fxV2.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const tFullV2 = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: fxV2.repoDir, env: fxV2.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      lV2.rounds[1] = { ...lV2.rounds[1], head: hFullV2, tree: tFullV2, wtree: tFullV2, status: 'clean', completed_at: new Date().toISOString() };
+      fs.writeFileSync(rFileV2, JSON.stringify(lV2, null, 2));
+      const logV2 = path.join(fxV2.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'feat-round2-separate-voices-outage-reviews.jsonl');
+      const existingLogV2 = fs.readFileSync(logV2, 'utf8').trim().split('\n');
+      fs.writeFileSync(logV2, existingLogV2.slice(0, 1).join('\n') + '\n' + JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+        issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 2,
+        review_scope: 'frozen', commit: hShaV2, commit_full: hFullV2, tree: tFullV2, dirty: false, findings: [],
+        review_binding: { state: 'exact', start_wtree: tFullV2, end_wtree: tFullV2, started_at: new Date().toISOString(), branch_id: 'test' },
+      }) + '\n');
+      const hSepV2 = host(fxV2.repoDir, fxV2.env);
+      hSepV2.tools.thread.get = async () => { throw new Error('thread billing outage on separate p2-voices'); };
+      const resSepV2 = await runPass(hSepV2, {
+        base: 'main',
+        out: path.join(fxV2.root, 'out-p2-voices'),
+        pass: 'p2v',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '1'],
+      });
+      expect(resSepV2).not.toContain('STOP:');
+      expect(resSepV2).toContain('NEXT: judge');
+      // (d) Captain-authorized read-only verification pass at rounds === 2 succeeds despite thread.get outage
+      const fxRo = setupConvergingBranch('feat/round2-readonly-outage');
+      const roHead = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: fxRo.repoDir, env: fxRo.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const roApprove = spawnSync(
+        path.join(BIN, 'gstack-approvals'),
+        ['grant', '--scope', 'branch', '--branch', 'feat/round2-readonly-outage', '--kind', 'review-read-only', '--head', roHead, '--by', 'captain', '--reason', 'final verify'],
+        { cwd: fxRo.repoDir, env: fxRo.env, encoding: 'utf8', timeout: 30_000 },
+      );
+      if (roApprove.status === 0) {
+        const hRo = host(fxRo.repoDir, fxRo.env);
+        hRo.tools.thread.get = async () => { throw new Error('thread billing outage on read-only verify'); };
+        const resRo = await runPass(hRo, {
+          base: 'main',
+          out: path.join(fxRo.root, 'out-ro'),
+          pass: 'p3ro',
+          planFlags: ['--pass', '2', '--last', 'full', '--gate-tagged', '0'],
+        });
+        expect(resRo).not.toContain('COST_SENSOR_UNAVAILABLE');
+      }
+      void headFull; void treeFull;
+    }
+
+    // 3f. Kill switches (fixed2, ROLLBACK=1, PILOT=0, persisted rollback) at rounds > cap win over COST_SENSOR_UNAVAILABLE and stop active subagents
+    {
+      for (const [label, extraEnv] of [
+        ['fixed2', { GSTACK_REVIEW_CAP_MODE: 'fixed2' }],
+        ['rollback', { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }],
+        ['pilot-off', { GSTACK_REVIEW_CONVERGENCE_PILOT: '0' }],
+      ] as const) {
+        const fx = setupConvergingBranch('feat/killswitch-' + label);
+        const hK = host(fx.repoDir, { ...fx.env, ...extraEnv });
+        hK.tools.thread.get = async () => { throw new Error('billing outage during killswitch'); };
+        const resK = await runPass(hK, {
+          base: 'main',
+          out: path.join(fx.root, 'out-p3'),
+          pass: 'p3',
+          planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        });
+        expect(resK, label).toContain('STOP: PR_ROUND_CAP:');
+        expect(resK, label).not.toContain('COST_SENSOR_UNAVAILABLE');
+        expect(hK.creates, label).toHaveLength(0);
+      }
+
+      // Persisted rollback_state.active=true at rounds > cap wins over COST_SENSOR_UNAVAILABLE
+      {
+        const fxP = setupConvergingBranch('feat/killswitch-persisted-rollback');
+        const convDir = path.join(fxP.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-convergence');
+        fs.mkdirSync(convDir, { recursive: true });
+        const branchSlug = 'feat-killswitch-persisted-rollback';
+        const convFiles = fs.readdirSync(path.join(fxP.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds')).filter(f => f.endsWith('.json'));
+        const keyBase = convFiles[0] ? convFiles[0].replace(/\.json$/, '') : branchSlug;
+        fs.writeFileSync(path.join(convDir, keyBase + '.json'), JSON.stringify({
+          pilot_config: { rollback_state: { active: true, triggered_reasons: ['operator emergency rollback'] } },
+        }, null, 2) + '\n');
+        const hP = host(fxP.repoDir, fxP.env);
+        hP.tools.thread.get = async () => { throw new Error('billing outage during persisted rollback'); };
+        const resP = await runPass(hP, {
+          base: 'main',
+          out: path.join(fxP.root, 'out-p3'),
+          pass: 'p3',
+          planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        });
+        expect(resP).toContain('STOP: PR_ROUND_CAP:');
+        expect(resP).not.toContain('COST_SENSOR_UNAVAILABLE');
+        expect(hP.creates).toHaveLength(0);
+      }
+
+      // Active Pass 3 manifest resume with running subagent + ROLLBACK=1 + throwing thread.get stops the active subagent via PR_ROUND_CAP
+      const fxAct = setupConvergingBranch('feat/killswitch-active-p3');
+      let failAct = false;
+      const hAct = host(fxAct.repoDir, fxAct.env, { hang: () => true });
+      hAct.tools.thread.get = async () => {
+        if (failAct) throw new Error('billing outage during active rollback');
+        return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
+      };
+      const outAct = path.join(fxAct.root, 'out-p3');
+      const r1 = await runPass(hAct, {
+        base: 'main',
+        out: outAct,
+        pass: 'p3',
+        budgetMs: 1,
+        tickMs: 1,
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(r1).toContain('NEXT: poll');
+      failAct = true;
+      const hActRollback = {
+        ...hAct,
+        tools: {
+          ...hAct.tools,
+          capy: {
+            bash: async ({ command }: { command: string }) => {
+              const r = spawnSync('bash', ['-c', command], { cwd: fxAct.repoDir, env: { ...fxAct.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }, encoding: 'utf8', timeout: 60_000 });
+              return { exit_code: r.status ?? 1, output: (r.stdout ?? '') + (r.stderr ?? '') };
+            },
+          },
+        },
+      } as typeof hAct;
+      const r2 = await runPass(hActRollback, {
+        base: 'main',
+        out: outAct,
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(r2).toContain('STOP: PR_ROUND_CAP:');
+      expect(r2).not.toContain('COST_SENSOR_UNAVAILABLE');
+      expect(hAct.stops).toEqual(['1']);
     }
 
     // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
