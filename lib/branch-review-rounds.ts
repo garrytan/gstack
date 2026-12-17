@@ -1336,6 +1336,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
   );
   const readOnlyAuth = (opts.kind === 'plan' || opts.kind === 'pass')
+    && !opts.voicesOnly
     && opts.readOnly !== false
     && opts.nextStep === 'full'
     && summary.rounds >= summary.cap

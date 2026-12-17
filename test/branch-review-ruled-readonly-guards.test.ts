@@ -1108,33 +1108,90 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
     fs.writeFileSync(billingFile, savedBilling);
 
-    // Positive 7d: real CLI gstack-review-plan and gstack-review-dispatch pass without --prior-rounds (plan.next.readOnly === undefined)
+    // Negative 7c-voices: --voices pass must not enter read-only-verify or burn the single-use read_only_review slot
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', voicesOnly: true, base: 'main' })?.allowed).toBe(false);
+    const voicesRoPass = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--voices', '--base', 'main', '--out', path.join(f.workDir, 'voices-ro-blocked'), '--pass', 'p3-voices', '--', '--gate-tagged', '0',
+    ]);
+    expect(voicesRoPass.status).toBe(EXIT.refused);
+    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.mode).toBe('read-only-verify');
+
+    // Positive 7d: real CLI gstack-review-plan normalizes readOnly: true and full final-head voices on both fresh and repeat (--adversarial-ran) invocations
     const cliPlanRes = runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']);
     expect(cliPlanRes.status, cliPlanRes.err).toBe(EXIT.ok);
     const cliPlan = JSON.parse(cliPlanRes.out);
     expect(cliPlan.next.step).toBe('full');
-    expect(cliPlan.next.readOnly).toBeUndefined();
+    expect(cliPlan.next.readOnly).toBe(true);
     expect(cliPlan.branch_round_cap.blocked).toBe(false);
     expect(cliPlan.branch_round_cap.mode).toBe('read-only-verify');
     expect(cliPlan.dispatches.length).toBeGreaterThan(0);
 
-    // Positive 7d-stop: bare PR_ROUND_CAP stop admits read-only-verify when readOnly is unset; hard stop stays locked
+    const repeatPlanRes = runBin(f, 'gstack-review-plan', [
+      '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', h2Head, '--json',
+    ]);
+    expect(repeatPlanRes.status, repeatPlanRes.err).toBe(EXIT.ok);
+    const repeatPlan = JSON.parse(repeatPlanRes.out);
+    expect(repeatPlan.next.step).toBe('full');
+    expect(repeatPlan.next.readOnly).toBe(true);
+    expect(repeatPlan.branch_round_cap.mode).toBe('read-only-verify');
+    const repeatRoles = repeatPlan.dispatches.map((d: { role: string }) => d.role);
+    expect(repeatRoles).toContain('adversarial-native');
+    expect(repeatRoles).toContain('outside-voice');
+
+    // Positive & Negative 7d-stop: bare PR_ROUND_CAP stop admits clean read-only-verify when readOnly is unset,
+    // stays locked when readOnlyAuth fails same-head blockers or incomplete retryable rounds, and hard stop stays locked
     const savedLedgerRaw = fs.readFileSync(roundsFile, 'utf8');
     const withBareStop = JSON.parse(savedLedgerRaw);
-    withBareStop.stops.push({
+    withBareStop.stops = [{
       at: new Date().toISOString(), head: rev3.head, tree: rev3.tree, rounds: 2, cap: 2,
       reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'stop',
-    });
+    }];
     fs.writeFileSync(roundsFile, JSON.stringify(withBareStop, null, 2) + '\n');
     const bareStopGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
     expect(bareStopGate?.allowed, bareStopGate?.reason).toBe(true);
     expect(bareStopGate?.mode).toBe('read-only-verify');
-    expect(evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', readOnly: false, base: 'main' })?.allowed).toBe(false);
+    const bareStopExplicitFalse = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', readOnly: false, base: 'main' });
+    expect(bareStopExplicitFalse?.allowed).toBe(false);
+    expect(bareStopExplicitFalse?.reason).toContain('stop_retroactive_unlock_forbidden');
+
+    // Fallback rejection under bare PR_ROUND_CAP stop when read-only blocker guard fails on same-head open blocker
+    const withBareAndBlocker = JSON.parse(savedLedgerRaw);
+    withBareAndBlocker.rounds.push({
+      id: 'same-head-blocker', round_kind: 'full', source: 'dispatch', head: rev3.head, tree: rev3.tree, wtree: rev3.tree,
+      started_at: new Date().toISOString(), completed_at: new Date().toISOString(), status: 'issues_found',
+      blocking_open: ['src/billing.ts:2:h3-open'], evidence_paths: [],
+    });
+    withBareAndBlocker.stops = [{
+      at: new Date().toISOString(), head: rev3.head, tree: rev3.tree, rounds: 2, cap: 2,
+      reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/billing.ts:2:h3-open'], evidence_paths: [], source: 'stop',
+    }];
+    fs.writeFileSync(roundsFile, JSON.stringify(withBareAndBlocker, null, 2) + '\n');
+    const bareBlockerGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
+    expect(bareBlockerGate?.allowed).toBe(false);
+    expect(bareBlockerGate?.reason).toContain('stop_retroactive_unlock_forbidden');
+
+    // Fallback rejection under bare PR_ROUND_CAP stop when an incomplete retryable convergence round exists on rev3
+    const withBareAndRetry = JSON.parse(savedLedgerRaw);
+    withBareAndRetry.rounds.push({
+      id: 'incomplete-conv-r3', round_kind: 'full', source: 'dispatch', convergence_mode: true, convergence_round: 3,
+      head: rev3.head, tree: rev3.tree, wtree: rev3.tree,
+      out: path.join(f.workDir, 'missing-retry-out'),
+      started_at: new Date(Date.now() - 10_000).toISOString(), status: 'in_progress',
+      blocking_open: [], evidence_paths: [],
+    });
+    withBareAndRetry.stops = [{
+      at: new Date(Date.now() - 20_000).toISOString(), head: h2Head, tree: rev3.tree, rounds: 2, cap: 2,
+      reason: 'PR_ROUND_CAP', unresolved_blockers: [], evidence_paths: [], source: 'stop',
+    }];
+    fs.writeFileSync(roundsFile, JSON.stringify(withBareAndRetry, null, 2) + '\n');
+    const bareRetryGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
+    expect(bareRetryGate?.mode).toBe('read-only-verify');
+
     const withHardStop = JSON.parse(savedLedgerRaw);
-    withHardStop.stops.push({
+    withHardStop.stops = [{
       at: new Date().toISOString(), head: rev3.head, tree: rev3.tree, rounds: 2, cap: 2,
       reason: 'Human stop: rejected', explicit_human_stop: true, unresolved_blockers: [], evidence_paths: [], source: 'stop',
-    });
+    }];
     fs.writeFileSync(roundsFile, JSON.stringify(withHardStop, null, 2) + '\n');
     const hardStopGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', nextStep: 'full', base: 'main' });
     expect(hardStopGate?.allowed).toBe(false);

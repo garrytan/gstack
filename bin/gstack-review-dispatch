@@ -773,7 +773,8 @@ function pass(): number {
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step,
+      readOnly: effectiveReadOnly ? true : (m.diff_base !== mergeBase ? false : p.next.readOnly), ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
     });
     if (!admitted.ok) {

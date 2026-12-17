@@ -327,6 +327,14 @@ function main(): number {
         ...plan.next,
         reason: `${plan.next.reason} (convergence-authorized round ${branchGate.convergenceRound}: ${branchGate.convergenceDecision?.decision ?? branchGate.mode})`,
       };
+    } else if (branchGate?.allowed && branchGate.mode === 'read-only-verify' && !plan.next.readOnly && !ruledAll) {
+      const roHistory = last === 'none'
+        ? { ...planHistoryInput, priorRounds: Math.max(planHistoryInput.priorRounds ?? 0, branchSummary.cap), priorFull: Math.max(planHistoryInput.priorFull ?? 0, branchSummary.cap), fullPasses: 0 }
+        : { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: branchSummary.cap, fixedBlocking: true, blockingOpen: false };
+      plan = planReview({
+        ...planBaseInput,
+        history: roHistory,
+      });
     }
   } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
     const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
