@@ -22,7 +22,7 @@ The README shows only the Core and Sprint tiers. Removed skills, such as `/inves
 | Tier | What it covers | Skills |
 |------|----------------|--------|
 | **Core** | Start here; enough to know if gstack is for you | `/office-hours`, `/review`, `/qa`, `/gstack-ship` |
-| **Sprint** | The rest of a plan-build-ship sprint | `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/build-check`, `/careful`, `/land-and-deploy`, `/retro` |
+| **Sprint** | The rest of a plan-build-ship sprint | `/autoplan`, `/plan-ceo-review`, `/plan-eng-review`, `/plan-design-review`, `/implement`, `/build-check`, `/careful`, `/land-and-deploy`, `/retro` |
 | **Review, test and safety** | Deeper reviews, second opinions, guards and post-ship checks | `/plan-devex-review`, `/devex-review`, `/qa-only`, `/digital-twin`, `/codex`, `/claude-code`, `/guard`, `/freeze`, `/unfreeze`, `/canary`, `/benchmark`, `/setup-deploy`, `/document-release`, `/spec` |
 | **Design** | Design systems, mockups, HTML, taste specimens and motion | `/design-consultation`, `/design-shotgun`, `/design-taste`, `/design-html`, `/design-review`, `/design-motion` |
 | **Browser** | The browser every other browser skill stands on | `/browse`, `/open-gstack-browser`, `/setup-browser-cookies`, `/scrape`, `/skillify`, `/pair-agent` |
@@ -52,7 +52,7 @@ The Evidence column says what gstack's own tests found for each skill: helps, no
 | [`/plan-eng-review`](#plan-eng-review) | untested | **Eng Manager** | Lock in architecture, data flow, diagrams, edge cases, and tests. Forces hidden assumptions into the open. |
 | [`/plan-design-review`](#plan-design-review) | untested | **Senior Designer** | Interactive plan-mode design review. Rates each dimension 0-10, explains what a 10 looks like, fixes the plan. Works in plan mode. |
 | [`/design-consultation`](#design-consultation) | untested | **Design Partner** | Build a complete design system from scratch. Knows the landscape, proposes creative risks, generates realistic product mockups. Design at the heart of all other phases. |
-| [`/implement`](../implement/SKILL.md) | untested | **Plan Executor** | Execute an approved plan into verified, slop-free code: freeze a test from each task's acceptance criteria before any code, implement against deterministic gates (typecheck, slop:diff, tests), prove the test bites with a negative control, and commit atomically with a re-checkable receipt. |
+| [`/implement`](#implement) | untested | **Plan Executor** | Execute an approved plan into verified, slop-free code: freeze a test from each task's acceptance criteria before any code, implement against deterministic gates (typecheck, slop:diff, tests), prove the test bites with a negative control, and commit atomically with a re-checkable receipt. |
 | [`/review`](#review) | helps | **Staff Engineer** | Looks for the bugs that pass CI but blow up in production. Auto-fixes the obvious ones. Flags completeness gaps. Runs single-pass inline by default (0 native subagents) plus Codex second-model review when ready; pass `--army` for multi-agent specialists and Red Team. |
 | [`/build-check`](#build-check) | untested | **Build Loop** | Run the repo's checks and the tests `/gstack-ship`'s pre-gate would pick for your change, fix, repeat until green, then hand off to `/gstack-ship`. Never green on an unmapped change. |
 | [`/design-review`](#design-review) | untested | **Designer Who Codes** | Live-site visual audit + fix loop. 80-item audit, then fixes what it finds. Atomic commits, before/after screenshots. |
@@ -646,6 +646,31 @@ Claude: Found approved mockup: variant-B.png (analytics bento, 1440×990)
 ```
 
 ---
+
+## `/implement`
+
+The middle of the loop. `/office-hours` and `/plan-eng-review` make the plan; `/implement` turns it into code that is **proven, not assumed**; `/review`, `/qa` and `/gstack-ship` ship it.
+
+### What it is for
+
+You approve a plan. You kick off `/implement`. You come back to a branch that tells a clean story: every task ran through a strict cycle, every task ended in a green test plus an atomic commit, and every task carries a **receipt** anyone can re-check — failing-test commit, passing commit, gate results, negative-control proof. If reality diverges from the plan, the skill halts and shows you the exact task and the deviation instead of quietly compounding a forty-step mess.
+
+The floor is mechanical, not aspirational — deterministic checks a small model cannot argue with, so the same discipline holds on a big model and a small one alike:
+
+1. **SPEC freezes a failing test** from the task's acceptance criteria before any implementation exists, and commits it as the RED commit — checkout-able and failing on its own. Every criterion must map to a test that fails *if the criterion is broken* (the criterion-fidelity check, the dual of the negative control), and "each/all/every" criteria are enforced by completeness assertions, never thresholds: a silently skipped input fails the run instead of passing it.
+2. **IMPL implements to green** behind the target project's own deterministic gates — typecheck, tests, lint — resolved at preflight and recorded `n/a` with the reason when the project genuinely lacks one. A test-edit gate rejects any implementation diff that touches frozen tests.
+3. **CONTROL proves the test bites**: a spec-authored mutation recipe breaks the contract, the frozen test goes RED, the code is restored.
+4. **COMMIT lands the atomic GREEN commit with a validated receipt** before the next task starts. Shas that don't exist, tests missing from the red commit, criteria without a fidelity entry — the receipt fails validation and blocks the run.
+
+The two hats never overlap: the spec phase never sees implementation code, the impl phase never edits tests. On hosts with a sub-agent mechanism, the run can dispatch each hat into a **fresh context** — `gstack-implement-brief` renders the child's brief from allowlisted state fields, so the SPEC brief cannot carry implementation context by construction, not by discipline. Where the host has no sub-agent mechanism, one session runs the cycle with aggressive pruning and the same mechanical gates. Either way the separation is enforced — structurally where the host allows it, mechanically everywhere.
+
+### When to use it
+
+After a plan is approved — the canonical path is `/office-hours` → `/plan-eng-review` → `/implement` — and before `/review`. The full lifecycle: `office-hours → plan → implement → review → QA → ship → retro`. `/implement` lives in the **dev-tools** pack (opt-in): `./setup --pack dev-tools`.
+
+### Evidence
+
+Dogfooded through five end-to-end rounds — each round's real failures became mechanical contract fixes (a silently skipped golden fixture produced the criterion-fidelity check; a red/green topology divergence produced the receipt's ls-tree validation). Then proven at production scale on a real trading-platform codebase: 13 tasks over a dependency graph, 13/13 receipts validated, 4,000+ tests green across four suites, mid-run decomposition repair, and a proof-discipline catch of a genuine pre-existing production defect. The formal eval plan is preregistered in [`docs/evals/implement-prereg.md`](../evals/implement-prereg.md).
 
 ## `/review`
 
