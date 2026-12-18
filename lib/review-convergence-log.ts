@@ -481,9 +481,10 @@ export function collectMergedPredecessorAttempts(
   requireRoundsUsed = true,
 ): { ok: true; preds: PredecessorAttempt[] } | { ok: false; reason: string } {
   const byKey = new Map<string, PredecessorAttempt>();
-  for (const st of states) {
-    const rawLin = st && isPlainObj(st.lineage) ? st.lineage : null;
+  for (let stateIdx = 0; stateIdx < states.length; stateIdx++) {
+    const st = states[stateIdx], rawLin = st && isPlainObj(st.lineage) ? st.lineage : null;
     const rawPreds = Array.isArray(rawLin?.predecessor_attempts) ? rawLin!.predecessor_attempts : [];
+    const stateOcc = new Map<string, number>();
     for (let idx = 0; idx < rawPreds.length; idx++) {
       const item = rawPreds[idx];
       if (!isPlainObj(item)) return { ok: false, reason: "invalid_predecessor_attempt" };
@@ -492,7 +493,8 @@ export function collectMergedPredecessorAttempts(
       const revUsd = typeof item.review_cost_usd === "number" ? item.review_cost_usd : typeof item.cumulative_cost_usd === "number" ? item.cumulative_cost_usd : 0;
       const implUsd = typeof item.implementation_cost_usd === "number" ? item.implementation_cost_usd : 0;
       if (!Number.isInteger(rawR) || rawR < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) return { ok: false, reason: "invalid_predecessor_metrics" };
-      const prRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : `pred-${idx + 1}`;
+      const explicitRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : null;
+      const prRef = explicitRef ?? `pred-${byKey.size + 1}`;
       const preserved = Array.isArray(item.preserved_reproducers) ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
       const predHead = typeof item.head_sha === "string" && item.head_sha.trim() ? item.head_sha.trim().toLowerCase() : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim() ? item.terminal_head_sha.trim().toLowerCase() : "0".repeat(40);
       const rawDisp = typeof item.disposition === "string" ? item.disposition.trim() : "implementation_rejected";
@@ -500,7 +502,10 @@ export function collectMergedPredecessorAttempts(
       const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null ? item.stopped_at_utc.trim() : defaultStoppedAtIso;
       const closedIds = Array.isArray(item.closed_root_cause_ids) ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
       const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop) ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
-      const key = `${prRef}:${predHead}`, prev = byKey.get(key);
+      const baseKey = explicitRef ? `${explicitRef}:${predHead}` : null;
+      const occ = baseKey ? (stateOcc.get(baseKey) ?? 0) + 1 : 0;
+      if (baseKey) stateOcc.set(baseKey, occ);
+      const key = baseKey ? `${baseKey}#${occ}` : `anon:${stateIdx}:${idx}`, prev = byKey.get(key);
       if (prev) {
         prev.rounds_used = Math.max(prev.rounds_used, rawR); prev.elapsed_wall_seconds = Math.max(prev.elapsed_wall_seconds, elapsedSec);
         prev.review_cost_usd = Math.max(prev.review_cost_usd, revUsd); prev.implementation_cost_usd = Math.max(prev.implementation_cost_usd, implUsd);
@@ -561,24 +566,24 @@ function mergeMonotonicLineage(
   const residualWallSec = Math.max(0, liveElapsedSec - predWall), envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
   const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
   const allLins = [...(rawLin ? [rawLin] : []), ...predLins];
-  const minNum = (k: string) => { const vs = allLins.map((l) => l[k]).filter((v): v is number => typeof v === "number" && Number.isFinite(v)); return vs.length ? Math.min(...vs) : undefined; };
   const firstStr = (k: string) => { for (const l of allLins) if (typeof l[k] === "string" && (l[k] as string).trim()) return (l[k] as string).trim(); return null; };
-  const claimedCost = minNum("claimed_cumulative_cost_usd"), claimedWall = minNum("claimed_cumulative_elapsed_wall_seconds"), claimedRounds = minNum("claimed_cumulative_rounds");
+  const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd) ? rawLin.claimed_cumulative_cost_usd : undefined;
+  const claimedWall = typeof rawLin?.claimed_cumulative_elapsed_wall_seconds === "number" && Number.isFinite(rawLin.claimed_cumulative_elapsed_wall_seconds) ? rawLin.claimed_cumulative_elapsed_wall_seconds : undefined;
   const lineage: ObjectiveLineage = {
     objective_id: firstStr("objective_id") ?? `${summary.slug}:${summary.branch}`,
     owner_captain: firstStr("owner_captain") ?? "captain",
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
-    supersedes_ref: firstStr("supersedes_ref"),
+    supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
     current_pr_elapsed_wall_seconds: Math.max(residualWallSec, branchWallSec, Math.max(rawElapsedSec, localActiveSec) + carriedWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
-    material_redesign_declared: allLins.some((l) => l.material_redesign_declared === true),
-    material_redesign_rationale: firstStr("material_redesign_rationale"),
-    architectural_delta_summary: firstStr("architectural_delta_summary"),
+    material_redesign_declared: rawLin?.material_redesign_declared === true,
+    material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
+    architectural_delta_summary: typeof rawLin?.architectural_delta_summary === "string" ? rawLin.architectural_delta_summary : null,
     inherited_reproducers: inheritedReproducers,
     prior_r171_stop_locked: priorStopLocked || allLins.some((l) => l.prior_r171_stop_locked === true) || ledger.external_prior_stop_locked === true,
     prior_stopped_attempt_exists: allLins.some((l) => l.prior_stopped_attempt_exists === true) || undefined,
-    claimed_cumulative_rounds: claimedRounds,
+    claimed_cumulative_rounds: typeof rawLin?.claimed_cumulative_rounds === "number" ? rawLin.claimed_cumulative_rounds : undefined,
     ...(claimedCost !== undefined ? { claimed_cumulative_cost_usd: claimedCost } : {}), ...(claimedWall !== undefined ? { claimed_cumulative_elapsed_wall_seconds: claimedWall } : {}),
   };
   return { ok: true, lineage };

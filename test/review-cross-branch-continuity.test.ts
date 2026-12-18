@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
-import { deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
+import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
 import {
   continuityPaths,
   evaluateTaskContinuity,
@@ -931,5 +931,62 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     fxRO.logReview({ pass: 1, status: 'clean', converged: true, read_only: true, findings: [] });
     const sumRO = readBranchRoundSummary(fxRO.dir, fxRO.env, { base: 'main' })!;
     expect(sumRO.evidence.valid).toBe(true);
-  }, 90_000);
+
+    // 7j: Local codex-review status='issues_found' with empty findings:[] MUST block unchanged reuse & ship
+    const fxEF = makeFixture('feat/empty-issues-v1');
+    fxEF.commitFile('src/ef.ts', 'export const ef = 1;\n', 'feat: ef');
+    seedThreeCleanRounds(fxEF, true);
+    expect(recordTaskSnapshot(fxEF.dir, fxEF.env, { taskId: 'TASK-EF', base: 'main' }).ok).toBe(true);
+    fxEF.git('checkout', '-qb', 'feat/empty-issues-v2');
+    expect(recordTaskBranchTransition(fxEF.dir, fxEF.env, { taskId: 'TASK-EF', fromBranch: 'feat/empty-issues-v1', toBranch: 'feat/empty-issues-v2', base: 'main' }).ok).toBe(true);
+    fxEF.logReview({ pass: 1, status: 'issues_found', converged: true, issues_found: 1, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    const sumEF = readBranchRoundSummary(fxEF.dir, fxEF.env, { base: 'main' })!;
+    expect(sumEF.evidence.valid).toBe(false);
+    expect(sumEF.task_continuity?.active_holds.blocking_ship).toBe(true);
+    expect(JSON.parse(String(fxEF.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).not.toBe('done');
+    expect(unresolvedCapStopAt(fxEF.dir, fxEF.env, { branch: 'feat/empty-issues-v2', head: fxEF.head(), base: 'main' }).blocked).toBe(true);
+
+    // 7k: collectMergedPredecessorAttempts preserves same-state duplicate refs and anonymous cross-state spend without collapsing
+    const mergedDup = collectMergedPredecessorAttempts([
+      { lineage: { predecessor_attempts: [{ pr_ref: 'pr#5', rounds_used: 1, review_cost_usd: 60 }, { pr_ref: 'pr#5', rounds_used: 1, review_cost_usd: 50 }, { rounds_used: 1, review_cost_usd: 20 }] } },
+      { lineage: { predecessor_attempts: [{ rounds_used: 1, review_cost_usd: 30 }] } },
+    ], new Date().toISOString(), true);
+    expect(mergedDup.ok).toBe(true);
+    if (mergedDup.ok) {
+      expect(mergedDup.preds).toHaveLength(4);
+      expect(mergedDup.preds.reduce((a, p) => a + p.review_cost_usd, 0)).toBe(160);
+    }
+
+    // 7l: Predecessor claimed_cumulative_* and supersedes_ref do NOT leak into successor lineage
+    const fxLn = makeFixture('feat/lin-leak-v1');
+    seedThreeCleanRounds(fxLn);
+    const lnSlug = branchRoundsPath(fxLn.dir, fxLn.env).slug;
+    const lnConv = path.join(continuityPaths(fxLn.env, lnSlug).projectDir, 'review-convergence', path.basename(branchRoundsPath(fxLn.dir, fxLn.env, 'feat/lin-leak-v1').file));
+    fs.mkdirSync(path.dirname(lnConv), { recursive: true });
+    fs.writeFileSync(lnConv, JSON.stringify({
+      lineage: { current_pr_review_cost_usd: 10, claimed_cumulative_cost_usd: 10, claimed_cumulative_rounds: 1, supersedes_ref: '#4000', material_redesign_declared: true },
+    }));
+    expect(recordTaskSnapshot(fxLn.dir, fxLn.env, { taskId: 'TASK-LN', base: 'main' }).ok).toBe(true);
+    fxLn.git('checkout', '-qb', 'feat/lin-leak-v2');
+    expect(recordTaskBranchTransition(fxLn.dir, fxLn.env, { taskId: 'TASK-LN', fromBranch: 'feat/lin-leak-v1', toBranch: 'feat/lin-leak-v2', base: 'main' }).ok).toBe(true);
+    const sumLn = readBranchRoundSummary(fxLn.dir, fxLn.env, { base: 'main' })!;
+    const derLn = deriveAuthoritativeConvergenceInput(fxLn.dir, fxLn.env, {
+      summary: sumLn, ledger: { branch: sumLn.branch, slug: sumLn.slug, rounds: sumLn.records, stops: sumLn.stops }, base: 'main',
+      persistedState: { lineage: { current_pr_review_cost_usd: 50, claimed_cumulative_cost_usd: 60 } }, priorStopLocked: false,
+    });
+    expect(derLn.ok).toBe(true);
+    expect(derLn.input?.lineage.claimed_cumulative_cost_usd).toBe(60);
+    expect(derLn.input?.lineage.claimed_cumulative_rounds).toBeUndefined();
+    expect(derLn.input?.lineage.supersedes_ref).toBeNull();
+    expect(derLn.input?.lineage.material_redesign_declared).toBe(false);
+
+    // 7m: Mismatched --task on origin branch NEVER loads itself as carried predecessor
+    const fxOr = makeFixture('feat/origin-self-v1');
+    fxOr.commitFile('src/or.ts', 'export const orv = 1;\n', 'feat: or');
+    fxOr.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', reviewCostUsd: 60 }).ok).toBe(true);
+    const sumOr = readBranchRoundSummary(fxOr.dir, fxOr.env, { base: 'main', claimedTaskId: 'OTHER-TASK' })!;
+    expect(sumOr.carried_costs).toBeUndefined();
+    expect(sumOr.rounds).toBe(1);
+  }, 120_000);
 });

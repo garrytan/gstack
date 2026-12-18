@@ -409,7 +409,7 @@ function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, 
   if (!isAuthoritativeForChannel(b, env)) return { ok: false as const, reason: 'lab_binding_non_authoritative', taskId: b.task_id ?? null, tamper: !bindFile.endsWith('.lab.json'), task: null, snap: null };
   const tRes = b.slug === rev.slug && b.branch === rev.branch && isValidTaskId(b.task_id) ? readSafeJson<TaskContinuityRecord>(paths.stateRoot, readableFile(paths.taskFile(b.task_id), paths.stableTaskFile(b.task_id), env)) : null;
   const task = tRes?.ok && isAuthoritativeForChannel(tRes.data, env) && tRes.data.v === 1 && tRes.data.task_id === b.task_id && tRes.data.slug === rev.slug ? tRes.data : null;
-  const snap = task ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.slug === rev.slug && s.branch?.trim() && isAuthoritativeForChannel(s, env)) ?? null : null;
+  const snap = task && b.origin !== true ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.slug === rev.slug && s.branch?.trim() && s.branch !== rev.branch && isAuthoritativeForChannel(s, env)) ?? null : null;
   const { binding_sha256, ...bRest } = b;
   if (b.v !== 1 || b.slug !== rev.slug || b.branch !== rev.branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return { ok: false as const, reason: 'branch_binding_digest_mismatch', taskId: b.task_id ?? null, tamper: true, task, snap };
   if (claimedTask && claimedTask !== b.task_id) return { ok: false as const, reason: `claimed_task_mismatch: expected ${b.task_id}, got ${claimedTask}`, taskId: claimedTask, tamper: false, task, snap };
@@ -468,7 +468,7 @@ export function evaluateTaskContinuity(
   const { task, snap, gov } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree);
   carried.test_receipts = gov.receipts;
   const holds = activeHoldsOf(gov.holds);
-  const localOpen = opts.localHasOpen ?? (() => { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); return Boolean(ls && (ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.records.some(r => isAuthoritativeForChannel(r, env) && (r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0))))); })();
+  const localOpen = opts.localHasOpen ?? (() => { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); return Boolean(ls && (ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && (r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0))))); })();
   const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked;
   const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || localOpen || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
   const exactContent = !rev.dirty && rev.tree === snap.tree && mb === snap.merge_base && dsha === snap.diff_sha256;
