@@ -1914,6 +1914,39 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(rCleanConflict.status).not.toBe(0);
       expect(rCleanConflict.stdout + rCleanConflict.stderr).toContain('REVIEW_STATUS_MISMATCH');
 
+      // Interactive gate + action='kept' + disposition='accepted' (omitting blocking:true) must NOT certify clean/converged
+      const tokKept = runBin(fe.repo, 'gstack-review-log', ['--start', 'review'], { ...fe.env, CLAUDE_CODE_ENTRYPOINT: 'cli' }).stdout.trim();
+      const qualId = 'p1/' + eCol.lines[0].id;
+      const rKeptClean = runBin(fe.repo, 'gstack-review-log', ['--finish', tokKept, '--manifest', eMfPath, '--payload', JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', status: 'clean',
+        findings: [{ ledger_id: qualId, severity: 'CRITICAL', gate: 'g1', action: 'kept', disposition: 'accepted', path: 'src/e.ts', line: 1, category: 'bug' }],
+      })], { ...fe.env, CLAUDE_CODE_ENTRYPOINT: 'cli' });
+      expect(rKeptClean.status).not.toBe(0);
+      expect(rKeptClean.stdout + rKeptClean.stderr).toContain('REVIEW_STATUS_MISMATCH');
+
+      // --findings <file> + --manifest succeeds with derived status='issues_open' for open blocker and status='clean' for fixed blocker on a changed tree
+      const fOpenFile = path.join(eOut, 'derived-open.jsonl');
+      fs.writeFileSync(fOpenFile, JSON.stringify({ ledger_id: qualId, severity: 'CRITICAL', blocking: true, action: 'open', path: 'src/e.ts', line: 1, category: 'bug' }) + '\n');
+      const tokDerOpen = runBin(fe.repo, 'gstack-review-log', ['--start', 'review'], fe.env).stdout.trim();
+      const rDerOpen = runBin(fe.repo, 'gstack-review-log', ['--finish', tokDerOpen, '--manifest', eMfPath, '--findings', fOpenFile, '--payload', JSON.stringify({ skill: 'review' })], fe.env);
+      expect(rDerOpen.status, rDerOpen.stdout + rDerOpen.stderr).toBe(0);
+
+      const fFixFile = path.join(eOut, 'derived-fixed.jsonl');
+      fs.writeFileSync(fFixFile, JSON.stringify({ ledger_id: qualId, severity: 'CRITICAL', blocking: true, action: 'fixed', path: 'src/e.ts', line: 1, category: 'bug' }) + '\n');
+      const tokDerFix = runBin(fe.repo, 'gstack-review-log', ['--start', 'review'], fe.env).stdout.trim();
+      fs.writeFileSync(path.join(fe.repo, 'src/e.ts'), 'export const e = 2;\n');
+      const rDerFix = runBin(fe.repo, 'gstack-review-log', ['--finish', tokDerFix, '--manifest', eMfPath, '--findings', fFixFile, '--payload', JSON.stringify({ skill: 'review' })], fe.env);
+      expect(rDerFix.status, rDerFix.stdout + rDerFix.stderr).toBe(0);
+      git(fe.repo, ['checkout', '--', 'src/e.ts']);
+
+      // --findings <file> with gate + kept + disposition='accepted' fails closed even when deriveReviewStatus derives 'clean'
+      const fKeptBypass = path.join(eOut, 'derived-kept-bypass.jsonl');
+      fs.writeFileSync(fKeptBypass, JSON.stringify({ ledger_id: qualId, severity: 'CRITICAL', gate: 'g1', action: 'kept', disposition: 'accepted', path: 'src/e.ts', line: 1, category: 'bug' }) + '\n');
+      const tokDerKept = runBin(fe.repo, 'gstack-review-log', ['--start', 'review'], { ...fe.env, CLAUDE_CODE_ENTRYPOINT: 'cli' }).stdout.trim();
+      const rDerKept = runBin(fe.repo, 'gstack-review-log', ['--finish', tokDerKept, '--manifest', eMfPath, '--findings', fKeptBypass, '--payload', JSON.stringify({ skill: 'review' })], { ...fe.env, CLAUDE_CODE_ENTRYPOINT: 'cli' });
+      expect(rDerKept.status).not.toBe(0);
+      expect(rDerKept.stdout + rDerKept.stderr).toContain('REVIEW_STATUS_MISMATCH');
+
       const mfObj = JSON.parse(fs.readFileSync(eMfPath, 'utf8'));
       mfObj.tool_channel = 'lab';
       fs.writeFileSync(eMfPath, JSON.stringify(mfObj));

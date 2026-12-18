@@ -598,10 +598,23 @@ function deriveFromVerifiedManifest(
   const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
   stampGateFindings(stampedRows, env.GSTACK_STAMP_SESSION_KIND);
   const CLOSED_CLAIM_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed', 'restored']);
+  const CLOSED_NON_GATE_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed']);
   const normTok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const isInfoNotedOrDeferred = (f: unknown): boolean =>
     record(f) && (f.action === 'noted' || f.action === 'deferred') && f.blocking !== true && !isCriticalFinding(f) && !f.gate && !f.gate_id;
-  const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && !isInfoNotedOrDeferred(f) && isOpenFinding(f));
+  const isRowOpenStrict = (f: Record<string, any>): boolean => {
+    const act = normTok(f.action);
+    const st = normTok(f.status);
+    const disp = normTok(f.disposition);
+    if (f.reopened === true || f.is_regression === true || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
+    const hasGate = (typeof f.gate === 'string' && f.gate.trim().length > 0) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0);
+    if (hasGate) return !(act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (!disp || CLOSED_NON_GATE_TOKENS.has(disp)) && (!st || CLOSED_NON_GATE_TOKENS.has(st)));
+    if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f)) return false;
+    const present = [act, st, disp].filter(Boolean);
+    if (present.length > 0) return !present.every(t => CLOSED_NON_GATE_TOKENS.has(t));
+    return isOpenFinding(f);
+  };
+  const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && !isInfoNotedOrDeferred(f) && (isOpenFinding(f) || isRowOpenStrict(f)));
   const isRowFixed = (f: unknown): boolean =>
     record(f) && (CLOSED_CLAIM_TOKENS.has(normTok(f.action)) || CLOSED_CLAIM_TOKENS.has(normTok(f.status)) || CLOSED_CLAIM_TOKENS.has(normTok(f.disposition)));
   const isSubstantiveAccountRow = (f: unknown): boolean => {
@@ -669,7 +682,11 @@ function deriveFromVerifiedManifest(
     if (out[k] !== undefined && out[k] !== val) conflicts.push(`${k} claimed=${JSON.stringify(out[k])} verified=${JSON.stringify(val)}`);
     else out[k] = val;
   }
-  if (out.status !== undefined && out.status !== expectedStatus) {
+  if (derivedRows) {
+    if (openBlocking && out.status !== 'issues_open') {
+      conflicts.push(`status claimed=${JSON.stringify(out.status)} verified="issues_open"`);
+    }
+  } else if (out.status !== undefined && out.status !== expectedStatus) {
     conflicts.push(`status claimed=${JSON.stringify(out.status)} verified=${JSON.stringify(expectedStatus)}`);
   }
   if (conflicts.length > 0) {
@@ -816,6 +833,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
     ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
+    (Boolean(f.gate) && f.action === 'kept' && isCriticalFinding(f)) ||
     (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**
