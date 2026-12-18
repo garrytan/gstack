@@ -1681,7 +1681,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       { id: 'specialist/security#2', key: 'p1/specialist/security#2', locus: 'src/outside.ts:1' },
     ]).clearedPassNumbers]).toEqual([1]);
 
-    // 6. Direct bin/gstack-review-read test: falsy gate preserves raw open/reopened/regression disposition while stripping spoofed approvals and active gate dispositions
+    // 6. Direct bin/gstack-review-read test: verifies main's unconditional strip contract on all finding dispositions
     if (process.platform !== 'win32') {
       const fakeHome = path.join(baseDir, 'gstack-home');
       const slugRes = spawnSync(path.resolve('bin/gstack-slug'), ['--get', 'SLUG'], {
@@ -2135,5 +2135,191 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(twoPassCat.blocking_found).toBe(2);
     expect(twoPassCat.fixed).toBe(1);
     expect(twoPassCat.open?.length).toBe(1);
+  });
+
+  test('delta hardening: FindingRow file: reopen under byExact/byFix + open filenames, #occ preserved in summary.open, literal #N key isolation, and 1-to-1 hydrated judged.jsonl ledger binding', () => {
+    const tmp = mkTmp('delta-scope-');
+    const p1Dir = path.join(tmp, 'p1');
+    const p2Dir = path.join(tmp, 'p2');
+    fs.mkdirSync(p1Dir, { recursive: true });
+    fs.mkdirSync(p2Dir, { recursive: true });
+    const p1Judged = path.join(p1Dir, 'judged.jsonl');
+    const p2Judged = path.join(p2Dir, 'judged.jsonl');
+    fs.writeFileSync(p1Judged, '');
+    fs.writeFileSync(p2Judged, '');
+    const c1 = 'a'.repeat(40), c2 = 'b'.repeat(40), c3 = 'c'.repeat(40);
+    const t1 = '1'.repeat(40), t2 = '2'.repeat(40), t3 = '3'.repeat(40);
+
+    // 1a (AN-DELTA-1 / RT-b7dcd50-1): file:-based FindingRow reopened in derived p2/judged.jsonl (disposition stripped) or inline refuses byExact AND byFix
+    const fileReopenByExact = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ file: 'src/auth.ts', line: 42, category: 'security', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+          commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:00Z',
+          status_source: 'derived', findings_file: p2Judged, findings_from: p2Judged,
+          findings: [{ id: 'red-team#1', file: 'src/auth.ts', line: 42, category: 'security', severity: 'CRITICAL', blocking: true, status: 'unresolved' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 3, review_scope: 'all', completed: true, converged: true, status: 'clean',
+          commit_full: c3, tree: t3, wtree: t3, timestamp: '2026-12-17T00:03:00Z', findings: [],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[], [{ id: 'red-team#1', key: 'p2/red-team#1', locus: 'src/auth.ts:42' }], []],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, ids: [] },
+        { name: 'p2', started: 2000, fixCheck: false, judged: true, ids: ['p2/red-team#1'] },
+        { name: 'p3', started: 3000, fixCheck: false, judged: true, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([0, 1]), clearedFindingFiles: new Set([fs.realpathSync(p2Judged)]), clearedPassNumbers: new Set([1, 2]), runDirReal: fs.realpathSync(tmp) },
+    );
+    expect(fileReopenByExact.unrecorded).toBe(1);
+    expect(fileReopenByExact.open).toEqual([{ id: 'p2/red-team#1', fingerprint: 'src/auth.ts:42:security' }]);
+
+    const fileReopenByFix = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c1, tree: t1, timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ file: 'worker.ts', line: 1, severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+          commit_full: c2, tree: t2, timestamp: '2026-12-17T00:02:00Z',
+          findings: [{ file: 'worker.ts', line: 1, severity: 'CRITICAL', blocking: true }],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[], [{ id: 'red-team#1', key: 'p2/red-team#1', locus: 'worker.ts:1' }], []],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, ids: [] },
+        { name: 'p2', started: 2000, fixCheck: false, judged: true, ids: ['p2/red-team#1'] },
+        { name: 'fix-check', started: 3000, fixCheck: true, judged: true, ids: [] },
+      ],
+    );
+    expect(fileReopenByFix.unrecorded).toBe(1);
+    expect(fileReopenByFix.open).toEqual(['worker.ts:1:']);
+
+    // 1b (AN-DELTA-1): Distinct file: blockers emit full filenames in summary.open (never '?:42:logic')
+    const crossFileOpen = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c1, tree: t1, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { file: 'src/auth.ts', line: 42, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { file: 'src/billing.ts', line: 42, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(crossFileOpen.open).toEqual(['src/auth.ts:42:logic', 'src/billing.ts:42:logic']);
+
+    // 2 (AN-DELTA-2): Duplicate same-row anonymous blockers preserve '#2' in summary.open so one ruling never clears both
+    const dupAnonOpen = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c1, tree: t1, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(dupAnonOpen.open).toEqual(['?::logic', '?::logic#2']);
+
+    // 3 (AN-DELTA-3): Literal '#2' category never collides with generated '#2' suffix in either order
+    const litFirst = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c1, tree: t1, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { category: 'bug#2', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { category: 'bug', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+          { category: 'bug', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(litFirst.blocking_found).toBe(3);
+    expect(litFirst.fixed).toBe(2);
+    expect(litFirst.open).toEqual(['?::bug#2']);
+
+    const dupFirst = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c1, tree: t1, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { category: 'bug', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+          { category: 'bug', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { category: 'bug#2', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(dupFirst.blocking_found).toBe(3);
+    expect(dupFirst.fixed).toBe(2);
+    expect(dupFirst.open).toEqual(['?::bug#2']);
+
+    // 4 (AN-DELTA-4): Derived p1/judged.jsonl binds 1-to-1 to ledgerKeys (exact count 3, clears cleanly via trailers + fix-check), while cross-pass p2Borrow and duplicate same-file f.id stay isolated
+    const derivedTrailers = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+          status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+          findings: [
+            { id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open' },
+            { id: 'specialist-batched#2', severity: 'CRITICAL', status: 'open' },
+            { id: 'red-team#1', severity: 'CRITICAL', status: 'open' },
+          ],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[
+        { id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'a.ts:1' },
+        { id: 'specialist-batched#2', key: 'p1/specialist-batched#2', locus: 'a.ts:2' },
+        { id: 'red-team#1', key: 'p1/red-team#1', locus: 'b.ts:1' },
+      ], []],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, ids: ['p1/specialist-batched#1', 'p1/specialist-batched#2', 'p1/red-team#1'] },
+        { name: 'fix-check', started: 2000, fixCheck: true, judged: true, ids: [] },
+      ],
+      [
+        { finding: 'p1/specialist-batched#1', reader: 'specialist-batched', commit: c2 },
+        { finding: 'p1/specialist-batched#2', reader: 'specialist-batched', commit: c2 },
+        { finding: 'p1/red-team#1', reader: 'red-team', commit: c2 },
+      ],
+      { runDirReal: fs.realpathSync(tmp) },
+    );
+    expect(derivedTrailers.blocking_found).toBe(3);
+    expect(derivedTrailers.fixed).toBe(3);
+    expect(derivedTrailers.unrecorded).toBeUndefined();
+    expect(derivedTrailers.unbound).toBeUndefined();
+
+    // Duplicate same-id inside one p1/judged.jsonl (open then fixed) cannot overwrite the open entry
+    const dupIdInJudged = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+          status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+          findings: [
+            { id: 'red-team#1', severity: 'CRITICAL', blocking: true, action: 'open' },
+            { id: 'red-team#1', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+          ],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'b.ts:1' }]],
+      [{ name: 'p1', started: 1000, fixCheck: false, judged: true, ids: ['p1/red-team#1'] }],
+      [],
+      { runDirReal: fs.realpathSync(tmp) },
+    );
+    expect(dupIdInJudged.blocking_found).toBe(2);
+    expect(dupIdInJudged.fixed).toBe(1);
+    expect(dupIdInJudged.open).toEqual(['p1/red-team#1']);
   });
 });

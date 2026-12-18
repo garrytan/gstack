@@ -79,13 +79,13 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export function run(n: number) { return n + 99; }\n');
     const dirty = f.summarize();
     expect(dirty.status).toBe(EXIT.refused);
-    expect(JSON.parse(dirty.out).unrecorded).toBe(4);
+    expect(JSON.parse(dirty.out).unrecorded).toBe(2);
 
     restoreBaseline();
     f.commitChange('worker.ts', 'export function run(n: number) { return n + 42; }\n', 'post-review edit');
     const moved = f.summarize();
     expect(moved.status).toBe(EXIT.refused);
-    expect(JSON.parse(moved.out).unrecorded).toBe(4);
+    expect(JSON.parse(moved.out).unrecorded).toBe(2);
   });
 
   test('conflicting duplicate review rows fail closed and refuse REVIEW_EVIDENCE_AMBIGUOUS when unrecorded=0', () => {
@@ -103,7 +103,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     }));
     const res = f.summarize();
     expect(res.status).toBe(EXIT.refused);
-    expect(JSON.parse(res.out).unrecorded).toBe(4);
+    expect(JSON.parse(res.out).unrecorded).toBe(2);
 
     const cleanRepo = makeMultiPassRepo('feat-conflict-dup-clean', repos);
     cleanRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, logMode: 'derived', converged: true });
@@ -128,26 +128,26 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const rows = readJsonlLines(f.log);
     rows[rows.length - 1].review_scope = 'frozen';
     writeJsonl(f.log, rows);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     const m2Path = path.join(f.run, 'p2', 'pass-manifest.json');
     restoreBaseline();
     const m2 = readJson(m2Path);
     m2.readers = m2.readers.filter((r: any) => r.role !== 'red-team');
     writeJson(m2Path, m2);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     const m2Docs = readJson(m2Path);
     for (const r of m2Docs.readers) if (r.role === 'outside-voice') r.docs_only = true;
     writeJson(m2Path, m2Docs);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     const m2Light = readJson(m2Path);
     for (const r of m2Light.readers) if (r.role === 'red-team') r.brief_profile = 'light-reliability';
     writeJson(m2Path, m2Light);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
   });
 
   test('changed exclusions, targeted next, narrowed diff_base, and missing prior manifest fail closed', () => {
@@ -157,24 +157,24 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const m2Ex = readJson(m2Path);
     m2Ex.review_exclude = { digest: 'sha256:different-exclusions' };
     writeJson(m2Path, m2Ex);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     const m2Tgt = readJson(m2Path);
     m2Tgt.next = 'targeted';
     writeJson(m2Path, m2Tgt);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     const m2Base = readJson(m2Path);
     m2Base.diff_base = p1Head;
     for (const r of m2Base.readers) if (r.diff_base) r.diff_base = p1Head;
     writeJson(m2Path, m2Base);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     fs.rmSync(path.join(f.run, 'p1', 'pass-manifest.json'));
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
   });
 
   test('gate or reopened finding in prior judged.jsonl, tampered latest judged.jsonl, and open sibling row fail closed', () => {
@@ -186,11 +186,11 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     jRows[0].reopened = true;
     writeJsonl(p1Judged, jRows);
     f.ok('review-dispatch', 'judge', '--ledger', p1Ledger, '--merged', p1Merged, '--judged', p1Judged);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     fs.appendFileSync(path.join(f.run, 'p2', 'judged.jsonl'), ' ');
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     // Prior merged.jsonl holding raw category:"gate" (even with clean {id,severity} judged.jsonl) fails closed
     restoreBaseline();
@@ -198,7 +198,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const mRows = readJsonlLines(p1MergedPath);
     mRows[0].raw = JSON.stringify({ severity: 'CRITICAL', category: 'gate', path: 'worker.ts', line: 1, summary: 'gate rule broken' });
     writeJsonl(p1MergedPath, mRows);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     // Latest pass-bearing ledger event missing pass field fails closed
     restoreBaseline();
@@ -207,7 +207,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const renderedIdx = l2Rows.findIndex((e: any) => e.event === 'rendered');
     delete l2Rows[renderedIdx].pass;
     writeJsonl(p2LedgerPath, l2Rows);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     restoreBaseline();
     const rows = readJsonlLines(f.log);
@@ -221,14 +221,14 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       timestamp: new Date(Date.now() + 1_000).toISOString(),
     });
     writeJsonl(f.log, rows);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
   });
 
   test('same-tree rerun, pure base merge, and doc-only commit fail closed (no real PR code fix)', () => {
     const sameRepo = makeMultiPassRepo('feat-same-tree', repos);
     sameRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false });
     sameRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
-    expect(JSON.parse(sameRepo.summarize().out).unrecorded).toBe(2);
+    expect(JSON.parse(sameRepo.summarize().out).unrecorded).toBe(1);
 
     const mergeRepo = makeMultiPassRepo('feat-pure-merge', repos);
     mergeRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false });
@@ -240,7 +240,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     mergeRepo.git('checkout', '-q', 'feat-pure-merge');
     mergeRepo.git('merge', '--no-edit', '-q', 'origin/main');
     mergeRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
-    expect(JSON.parse(mergeRepo.summarize().out).unrecorded).toBe(2);
+    expect(JSON.parse(mergeRepo.summarize().out).unrecorded).toBe(1);
 
     const docRepo = makeMultiPassRepo('feat-doc-tweak', repos);
     docRepo.dispatchPass({
@@ -256,7 +256,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       },
     });
     docRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
-    expect(JSON.parse(docRepo.summarize().out).unrecorded).toBe(2);
+    expect(JSON.parse(docRepo.summarize().out).unrecorded).toBe(1);
   });
 
   test('Pass 3 CLI controls: unrelated-file edit (outside-voice#1), unledgered later pass, ledger rendered downgrade, split delegated voice omission, malformed manifest, and post-merge fix vs revert', () => {
@@ -270,7 +270,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true }],
     });
     writeJsonl(f.log, rows);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     // 2. Ledger rendered brief_scope:"docs" / brief_profile:"light-reliability" omitted from pass-manifest.json fails closed (specialist-batched#3)
     restoreBaseline();
@@ -279,7 +279,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const ovRender = l2Rows.find((e: any) => e.event === 'rendered' && e.reader === 'outside-voice');
     ovRender.brief_scope = 'docs';
     writeJsonl(p2LedgerPath, l2Rows);
-    expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
+    expect(JSON.parse(f.summarize().out).unrecorded).toBe(2);
 
     // 3. Malformed null prior pass-manifest.json fails closed gracefully without crashing summary (outside-voice#5)
     restoreBaseline();
@@ -288,7 +288,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     fs.writeFileSync(p1ManifestPath, 'null\n');
     const malformed = f.summarize();
     expect(malformed.status).toBe(EXIT.refused);
-    expect(JSON.parse(malformed.out).unrecorded).toBe(4);
+    expect(JSON.parse(malformed.out).unrecorded).toBe(2);
     fs.writeFileSync(p1ManifestPath, p1ManifestOrig);
 
     // 4. Editing only an unrelated file while leaving the prior blocker's file untouched fails closed (outside-voice#1)
@@ -298,7 +298,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
       commitFixBeforeFinish: { file: 'unrelated.ts', content: 'export const u = 1;\n', message: 'edit unrelated file only' },
     });
     unrelRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
-    expect(JSON.parse(unrelRepo.summarize().out).unrecorded).toBe(2);
+    expect(JSON.parse(unrelRepo.summarize().out).unrecorded).toBe(1);
 
     // 5. Real buildManifest split layout fails closed when p2-voices omits a delegated planned voice from p2/pass-manifest.json (red-team#1)
     const splitDropRepo = makeMultiPassRepo('feat-split-missing-voice', repos);
@@ -311,7 +311,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const p2vManifest = readJson(p2vManifestPath);
     p2vManifest.readers = p2vManifest.readers.filter((r: any) => r.reader !== 'outside-voice');
     writeJson(p2vManifestPath, p2vManifest);
-    expect(JSON.parse(splitDropRepo.summarize().out).unrecorded).toBe(2);
+    expect(JSON.parse(splitDropRepo.summarize().out).unrecorded).toBe(1);
   });
 
   test('--reviewed-tree preserves clearing after metadata-only commit and refuses mismatched tree', () => {
