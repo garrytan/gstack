@@ -11,6 +11,10 @@ import {
   evaluateStatelessContinuationPolicy,
 } from "../lib/review-convergence-bridge.ts";
 import {
+  resolveExplicitCostCap,
+  resolveExplicitElapsedCap,
+} from "../lib/review-convergence-types.ts";
+import {
   buildPilotPolicyConfig,
   CONVERGENCE_SCHEMA_VERSION_V2,
   CONVERGENCE_TOGGLE_ENV,
@@ -859,6 +863,30 @@ describe("Convergence default ceiling ablation, explicit owner caps, advisory de
       const disabledCall = evaluateLiveConvergenceGate(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "5000" }, { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs });
       expect(disabledCall.allowed).toBe(true);
       expect(disabledCall.asyncAuditSignal).toBeNull();
+
+      // 3f. Dual-cap tightening (Math.min of env & persisted) and non-positive persisted elapsed fail closed
+      expect(resolveExplicitCostCap({ GSTACK_OBJECTIVE_MAX_COST_USD: "500" }, 200)).toEqual({ ok: true, maxCostUsd: 200 });
+      expect(resolveExplicitCostCap({ GSTACK_OBJECTIVE_MAX_COST_USD: "100" }, 200)).toEqual({ ok: true, maxCostUsd: 100 });
+      expect(resolveExplicitElapsedCap({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "12" }, 4)).toEqual({ ok: true, maxHours: 4, enforceRawWallClock: true });
+      expect(resolveExplicitElapsedCap({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "2" }, 8)).toEqual({ ok: true, maxHours: 2, enforceRawWallClock: true });
+      expect(resolveExplicitElapsedCap({}, 0)).toEqual({ ok: false, reason: "invalid_persisted_policy" });
+      expect(resolveExplicitElapsedCap({}, -1)).toEqual({ ok: false, reason: "invalid_persisted_policy" });
+
+      // 3g. Symlinked convergence-audit dir or marker path never follows/overwrites outside target
+      const auditDir = path.join(fx.stateRoot, "projects", fx.slug, "convergence-audit");
+      const outsideTarget = path.join(fx.root, "outside-audit-dir");
+      fs.mkdirSync(outsideTarget, { recursive: true });
+      fs.rmSync(auditDir, { recursive: true, force: true });
+      fs.symlinkSync(outsideTarget, auditDir);
+      fs.writeFileSync(stateFile, JSON.stringify({ lineage: { objective_id: "obj-symlink-dir" } }) + "\n");
+      const symlinkDirCall = evaluateLiveConvergenceGate(
+        fx.repoDir,
+        { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "1050" },
+        { summary: fx.readSummary(), ledger: fx.readLedger(), nowMs },
+      );
+      expect(symlinkDirCall.allowed).toBe(true);
+      expect(fs.readdirSync(outsideTarget)).toEqual([]);
+      fs.unlinkSync(auditDir);
     } finally {
       fx.cleanup();
     }
