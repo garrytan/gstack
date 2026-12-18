@@ -15,7 +15,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { SUBAGENT_DEFAULT_CAP } from '../lib/ship-budget';
 import { changeRunRecord } from '../lib/ship-run-record';
 import { budgetHarness, type Harness } from './helpers/ship-budget-harness';
 
@@ -97,7 +96,7 @@ describe('budget-prompting guidance alignment', () => {
     }
   });
 
-  test('sizes one upfront budget, audits existing valid evidence first, and routes routine cost to Captain/orchestrator', () => {
+  test('audits existing valid evidence first, removes default agent caps from wrappers/driver, and avoids owner pickers for routine cost', () => {
     const core = [
       'capy/skill/gstack/SKILL.md',
       'capy/skill/gstack/captain.md',
@@ -107,16 +106,14 @@ describe('budget-prompting guidance alignment', () => {
     ];
     for (const rel of core) {
       const text = flat(rel);
-      expect(text, rel).toMatch(/one total upfront budget/i);
       expect(text, rel).toMatch(/receipts, prior findings/i);
       expect(text, rel).toMatch(/triaged notes/i);
-      expect(text, rel).toMatch(/orchestrator/i);
-      expect(text, rel).toMatch(/never an owner picker/i);
+      expect(text, rel).toMatch(/never (?:raise )?an owner picker/i);
     }
 
     for (const rel of ['capy/skill/gstack/factory.md', 'capy/skill/gstack/lane-card.md']) {
       const text = flat(rel);
-      expect(text, rel).toMatch(/one upfront budget/i);
+      expect(text, rel).toMatch(/no agent-imposed dollar\/token/i);
       expect(text, rel).toMatch(/audit receipts, prior findings, and CI/i);
       expect(text, rel).toMatch(/never an owner picker/i);
     }
@@ -124,18 +121,22 @@ describe('budget-prompting guidance alignment', () => {
     for (const rel of ['ship/sections/budget-handoff.md', 'docs/ship-budget.md', 'crew/docs/troubleshooting.md']) {
       const text = flat(rel);
       expect(text, rel).toMatch(/receipts, prior findings/i);
-      expect(text, rel).toMatch(/never an owner picker/i);
+      expect(text, rel).toMatch(/never (?:raise )?an owner picker/i);
       expect(text, rel).toContain('--approved-by <who> --words "<their words>"');
     }
 
-    expect(flat('ship/DRIVER.md')).toMatch(/Size one upfront cap; on stop audit evidence and route routine caps to Captain/i);
+    expect(flat('ship/DRIVER.md')).toMatch(/No default cap;.*under explicit `--token-cap`, `verdict=stop`: the one stop check/i);
     expect(flat('docs/ship-policy.md')).toContain('explicit owner-set caps and external spend');
     expect(flat('docs/review-policy.md')).toContain('audit existing receipts, prior findings (including triaged or dismissed notes)');
   });
 
-  test('preserves genuine owner-only holds and the untouched 50M public default', () => {
-    expect(SUBAGENT_DEFAULT_CAP).toBe(50_000_000);
-    expect(read('docs/ship-budget.md')).toContain('BUDGET_DEFAULT_CAP: 50M');
+  test('preserves genuine owner-only holds and removes default 50M cap from docs/ship-budget.md', () => {
+    expect(read('docs/ship-budget.md')).toContain('no default token cap');
+    expect(read('docs/ship-budget.md')).not.toContain('BUDGET_DEFAULT_CAP: 50M');
+    expect(read('capy/skill/gstack/SKILL.md')).toContain('no default token cap');
+    expect(read('capy/skill/gstack/SKILL.md')).not.toContain('STOP: past 100 minutes');
+    expect(read('capy/skill/gstack/SKILL.md')).not.toContain('<=$250, <=3 threads');
+    expect(read('capy/skill/gstack/SKILL.md')).not.toContain('Size one total upfront budget');
 
     for (const rel of ['capy/skill/gstack/SKILL.md', 'capy/skill/gstack/captain.md', 'crew/docs/captain.md', 'captain/SKILL.md']) {
       const text = flat(rel);
@@ -149,18 +150,30 @@ describe('budget-prompting guidance alignment', () => {
 });
 
 describe('verification scenarios: real cap stop vs non-budget owner-hold control', () => {
-  test('real routine-cost cap stop: blocks silent bypass, enforces resume flags, and resumes cleanly on Captain authorization', () => {
+  test('default observe run does not exit-3 stop, while explicit caller-supplied cap still blocks bypass and enforces resume authorization', () => {
+    // 1. Default execution without --token-cap never exits 3 past 50M or 150M tokens
+    const hDefault = budgetHarness();
+    harnesses.push(hDefault);
+    const recDefault = hDefault.record();
+    const sDefault = hDefault.sb(['start', '--record', recDefault, '--mode', 'observe', '--reading', '1000000', '--credits', '100']);
+    expect(sDefault.code, sDefault.out + sDefault.err).toBe(0);
+    expect(sDefault.out).not.toContain('BUDGET_DEFAULT_CAP');
+    expect(hDefault.field(sDefault.out, 'BUDGET', 'admission_cap')).toBe('none');
+    const ok52 = hDefault.sb(['note', '--record', recDefault, '--step', '9', '--reading', '52000000', '--credits', '520']);
+    expect(ok52.code, ok52.out + ok52.err).toBe(0);
+    const ok150 = hDefault.sb(['note', '--record', recDefault, '--step', '11', '--reading', '155000000', '--credits', '1550']);
+    expect(ok150.code, ok150.out + ok150.err).toBe(0);
+
+    // 2. Explicit caller-supplied --token-cap 50M is still strictly enforced
     const h = budgetHarness();
     harnesses.push(h);
     const rec = h.record();
-
-    // Start observe-mode /gstack-ship using the untouched 50M public default.
-    const started = h.sb(['start', '--record', rec, '--mode', 'observe', '--reading', '1000000', '--credits', '100']);
+    const started = h.sb(['start', '--record', rec, '--mode', 'observe', '--token-cap', '50M', '--reading', '1000000', '--credits', '100']);
     expect(started.code, started.out + started.err).toBe(0);
-    expect(started.out).toContain('BUDGET_DEFAULT_CAP: 50M');
+    expect(h.field(started.out, 'BUDGET', 'admission_cap')).toBe('50000000');
     const ledgerFile = h.field(started.out, 'BUDGET_RUN', 'ledger');
 
-    // Hit the cap during review pass (Step 9).
+    // Hit the explicit cap during review pass (Step 9).
     const stopped = h.sb(['note', '--record', rec, '--step', '9', '--reading', '52000000', '--credits', '520']);
     expect(stopped.code, stopped.out + stopped.err).toBe(3);
     expect(stopped.out).toContain('STOP: reason=budget_exhausted');

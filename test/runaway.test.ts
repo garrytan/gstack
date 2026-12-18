@@ -36,19 +36,18 @@ const FOUN4 = {
 const FOUN4_STANDING = { ...FOUN4, standing: true, pull_requests: [], pull_requests_total: 0 };
 
 describe('gstack-runaway scan', () => {
-  test('FOUN-4: own tokens and age rotate, the reused /ship subagent is flagged, review rounds counted per PR', () => {
+  test('FOUN-4: observational telemetry reports own tokens, age, and review rounds without default stop/rotate/check-in flags', () => {
     const crew = run('scan', '--thread', write('foun4-crew.json', FOUN4), '--now', NOW).out;
-    expect(crew).not.toContain('ROTATE');
-    expect(crew).toContain('FLAG: CHECK_IN own_tokens 6.06B > 500M (upper bound)');
+    expect(crew).toContain('RUNAWAY: thread=FOUN-4 verdict=OK');
+    expect(crew).not.toContain('FLAG:');
     const r = run('scan', '--thread', write('foun4.json', FOUN4_STANDING), '--now', NOW);
     expect(r.code).toBe(0);
-    expect(r.out).toContain('RUNAWAY: thread=FOUN-4 verdict=ROTATE');
+    expect(r.out).toContain('RUNAWAY: thread=FOUN-4 verdict=OK');
     expect(r.out).toMatch(/own=6\.06B\(upper\)/);
-    expect(r.out).toContain('FLAG: ROTATE own_tokens 6.06B > 250M (upper bound)');
-    expect(r.out).toMatch(/FLAG: ROTATE age 13\.1d > 3d and active/);
-    expect(r.out).toContain('FLAG: LOOK subagent 40 "Run /ship on PR #442 (careless margin)" 485M > 50M (done)');
-    expect(r.out).toContain('FLAG: WARN review_rounds 5 on #501 > 2');
-    expect(r.out).toContain('review_subagents=5(unattributed 0)');
+    expect(r.out).toContain('age_days=13.1 active=yes');
+    expect(r.out).toContain('max_rounds=5(#501) review_subagents=5(unattributed 0)');
+    expect(r.out).not.toContain('FLAG:');
+    expect(r.out).not.toContain('DEFER:');
   });
 
   test('review titles without a PR number are counted but never attributed; @<sha> names a head', () => {
@@ -57,49 +56,43 @@ describe('gstack-runaway scan', () => {
       task(90, 'cold read A m6 w3m6c', 1e5), task(91, 'cold read B m6 w3m6c', 1e5), task(89, 'ship docs audit w3', 1e5)] };
     const r = run('scan', '--thread', write('unattr.json', doc), '--now', NOW);
     expect(r.out).toContain('max_rounds=2(#526) review_subagents=4(unattributed 2)');
-    expect(r.out).not.toContain('review_rounds');
   });
 
-  test('DEFER holds a rotation and a stop of the mid-/ship subagent itself; stopping another subagent goes ahead', () => {
+  test('high-token subagents and standing threads emit observational metrics only (no default STOP/ROTATE/DEFER flags)', () => {
     const doc = { code: 'GSTA-9', status: 'working', created_at: '2026-11-03T10:00:00Z', cost: { tokens: 300e6 }, standing: true, pull_requests: [],
       tasks: [task(3, 'gate fix lane', 150e6, 'idle'), task(4, 'ship 1 outside-voice (#535)', 2e6, 'working')] };
     const other = run('scan', '--thread', write('defer.json', doc), '--now', NOW);
-    expect(other.out).toContain('verdict=STOP');
-    expect(other.out).toContain('FLAG: STOP subagent 3 "gate fix lane" 150M > 50M (idle)');
+    expect(other.code).toBe(0);
+    expect(other.out).toContain('verdict=OK');
+    expect(other.out).toContain('own=148M(exact)');
+    expect(other.out).not.toContain('FLAG:');
     expect(other.out).not.toContain('DEFER:');
-    const self = { ...doc, tasks: [task(5, 'ship #4001 at abc1234 q7x2', 140e6, 'working')] };
-    const s = run('scan', '--thread', write('defer-self.json', self), '--now', NOW);
-    expect(s.out).toContain('verdict=DEFER');
-    expect(s.out).toContain('DEFER: mid-ship or mid-merge: 5 "ship #4001 at abc1234 q7x2" working');
     const rot = { ...doc, created_at: '2026-10-25T00:00:00Z', tasks: [task(4, 'ship 1 outside-voice (#535)', 2e6, 'working')] };
-    expect(run('scan', '--thread', write('defer-rot.json', rot), '--now', NOW).out).toContain('verdict=DEFER');
-    const watcher = { ...rot, tasks: [task(6, 'pregate watcher', 1e6, 'waiting')] };
-    expect(run('scan', '--thread', write('defer-wait.json', watcher), '--now', NOW).out).toContain('verdict=ROTATE');
-    const waitingShip = { ...doc, tasks: [task(7, 'ship #4001 at abc1234 q7x2', 150e6, 'waiting')] };
-    expect(run('scan', '--thread', write('defer-wship.json', waitingShip), '--now', NOW).out).toContain('verdict=DEFER');
-    const parent = { ...doc, tasks: [{ path: '1', title: 'Implement feature', status: 'working', cost: { tokens: 150e6 } }, { path: '1.1', title: 'ship #4001', status: 'working', cost: { tokens: 10e6 } }] };
-    expect(run('scan', '--thread', write('defer-parent.json', parent), '--now', NOW).out).toContain('verdict=DEFER');
+    const rotOut = run('scan', '--thread', write('defer-rot.json', rot), '--now', NOW).out;
+    expect(rotOut).toContain('verdict=OK');
+    expect(rotOut).not.toContain('FLAG:');
   });
 
-  test('active means working, waiting, or a turn in the last 24 hours; an old quiet thread is not rotated', () => {
+  test('active means working, waiting, or a turn in the last 24 hours; no default age rotation flag', () => {
     const base = { code: 'HARN-11', created_at: '2026-10-25T00:00:00Z', cost: { tokens: 10e6 }, tasks: [], standing: true, pull_requests: [] };
     const idleRecent = run('scan', '--thread', write('idle-recent.json', { ...base, status: 'idle', updated_at: '2026-11-03T21:50:00Z' }), '--now', NOW);
+    expect(idleRecent.out).toContain('verdict=OK');
     expect(idleRecent.out).toContain('active=yes');
-    expect(idleRecent.out).toContain('FLAG: ROTATE age 9.9d > 3d and active');
+    expect(idleRecent.out).toContain('age_days=9.9');
+    expect(idleRecent.out).not.toContain('FLAG:');
     const quiet = run('scan', '--thread', write('quiet.json', { ...base, status: 'idle', updated_at: '2026-10-30T00:00:00Z' }), '--now', NOW);
     expect(quiet.out).toContain('verdict=OK');
     expect(quiet.out).toContain('active=no');
   });
 
-  test('a Captain is measured with the same numbers and reported, never rotated', () => {
+  test('a Captain is measured with the same observational numbers and never flagged for rotation', () => {
     const cap = { code: 'GSTA-36', status: 'waiting', created_at: '2026-10-16T00:00:00Z', cost: { tokens: 3.9e9 }, tasks: [], captain_thread: {} };
     const r = run('scan', '--thread', write('captain.json', cap), '--now', NOW);
-    expect(r.out).toContain('verdict=REPORT captain=yes');
-    expect(r.out).not.toContain('FLAG: ROTATE');
-    expect(r.out).toContain('FLAG: REPORT own_tokens 3.90B > 250M');
+    expect(r.out).toContain('verdict=OK captain=yes own=3.90B(exact)');
+    expect(r.out).not.toContain('FLAG:');
   });
 
-  test('empty-wake rate: turns whose only calls are status reads, waits and end_turn', () => {
+  test('empty-wake rate: turns whose only calls are status reads, waits and end_turn are measured observationally', () => {
     const at = (m: number) => new Date(Date.parse('2026-11-03T12:00:00Z') + m * 60_000).toISOString();
     const items: unknown[] = [];
     for (let k = 0; k < 30; k++) {
@@ -112,8 +105,9 @@ describe('gstack-runaway scan', () => {
     items.push({ source: 'tool', tool: 'message_agent', input: { text: '{"state":"final","text":"done"}' }, createdAt: at(401) });
     const doc = { code: 'FOUN-71', status: 'idle', created_at: '2026-11-03T02:00:00Z', updated_at: at(401), cost: { tokens: 50e6 }, tasks: [] };
     const r = run('scan', '--thread', write('ew.json', doc), '--events', write('ew.events.json', { items, cursor: null }), '--now', NOW);
+    expect(r.out).toContain('verdict=OK');
     expect(r.out).toContain('empty_wake=65%/31');
-    expect(r.out).toContain('FLAG: WARN empty_wake 65% of 31 turns > 25%');
+    expect(r.out).not.toContain('FLAG:');
   });
 
   // Value: protects=each wake carries its price and cache state, so the report says what cold starts and empty wakes cost (GST-2770);
@@ -180,7 +174,7 @@ describe('gstack-runaway scan', () => {
     expect(scan(reads, 'reads')).toContain('empty_wake=50%/40');
     const chain: unknown[] = [work(0), wait(1, { operation_ids: ['op'], duration_seconds: 240 })];
     for (let c = 1; c <= 60; c++) chain.push(wait(1 + c * 240, { operation_ids: ['op'], duration_seconds: 240 }));
-    expect(scan(chain, 'chain')).toContain('FLAG: WARN empty_wake 100% of 40 turns > 25%');
+    expect(scan(chain, 'chain')).toContain('empty_wake=100%/40');
   });
 
   // Value: protects=a 240 s timer chains only on the run's operations or none, and a counted turn that re-waits on the run's operation
@@ -201,7 +195,7 @@ describe('gstack-runaway scan', () => {
       if (c % 7 === 0) polled.push({ source: 'tool', tool: 'execute', calls: [{ tool: 'subagent_list' }], createdAt: at(c * 240) });
       polled.push(wait(1 + c * 240, { operation_ids: ['op'], duration_seconds: 240 }));
     }
-    expect(scan(polled, 'polled')).toContain('FLAG: WARN empty_wake 100% of 40 turns > 25%');
+    expect(scan(polled, 'polled')).toContain('empty_wake=100%/40');
   });
 
   test('a subagent.list file replaces thread.get tasks: own sums top-level paths only, truncation makes it an upper bound', () => {
@@ -212,9 +206,9 @@ describe('gstack-runaway scan', () => {
       { path: '2', title: 'docs', status: 'done', cost: { tokens: 60e6, credits: 1 } },
     ] };
     const r = run('scan', '--thread', write('sl.json', doc), '--subagents', write('sl.subagents.json', subs), '--now', NOW);
+    expect(r.out).toContain('verdict=OK');
     expect(r.out).toContain('own=215M(exact)');
-    expect(r.out).toContain('FLAG: WARN own_tokens 215M > 200M warn line');
-    expect(r.out).toContain('FLAG: LOOK subagent 1 "build" 75M > 50M (done)');
+    expect(r.out).not.toContain('FLAG:');
     const t = run('scan', '--thread', write('sl2.json', doc), '--subagents', write('sl2.subagents.json', { ...subs, truncated: true }), '--now', NOW);
     expect(t.out).toContain('own=215M(upper)');
   });
@@ -226,7 +220,7 @@ describe('gstack-runaway scan', () => {
     fs.writeFileSync(path.join(d, 'GSTA-1.thread.json'), JSON.stringify({ code: 'GSTA-1', status: 'idle', created_at: '2026-11-03T20:00:00Z', cost: { tokens: 1e6 }, tasks: [] }));
     const r = run('scan', '--dir', d, '--now', NOW);
     expect(r.out.indexOf('thread=FOUN-4')).toBeLessThan(r.out.indexOf('thread=GSTA-1'));
-    expect(r.out).toContain('SWEEP: threads=2 rotate=1 stop=0 defer=0 report=0 warn=0 check_in=0 look=0 ok=1 unreadable=0');
+    expect(r.out).toContain('SWEEP: threads=2 rotate=0 stop=0 defer=0 report=0 warn=0 check_in=0 look=0 ok=2 unreadable=0');
     expect(r.code).toBe(0);
   });
 
@@ -259,14 +253,14 @@ describe('gstack-runaway scan', () => {
     fs.writeFileSync(path.join(d, 'BAD-5.thread.json'), '[]');
     const r = run('scan', '--dir', d, '--now', NOW);
     expect(r.code).toBe(1);
-    expect(r.out).toContain('thread=FOUN-4 verdict=ROTATE');
+    expect(r.out).toContain('thread=FOUN-4 verdict=OK');
     expect(r.out).toMatch(/RUNAWAY_INPUT: file=\S*BAD-1\.thread\.json /);
     expect(r.out).toMatch(/RUNAWAY_INPUT: file=\S*BAD-2\.thread\.json field=cost\.tokens expected=number/);
     expect(r.out).toMatch(/BAD-3\.thread\.json field=created_at expected=ISO time/);
     expect(r.out).toMatch(/BAD-4\.thread\.json field=tasks\[\]\.cost\.tokens expected=number/);
     expect(r.out).toMatch(/BAD-5\.thread\.json expected a tools\.thread\.get object/);
     expect(r.out).not.toContain('thread=BAD-2');
-    expect(r.out).toContain('rotate=1 stop=0 defer=0 report=0 warn=0 check_in=0 look=0 ok=0 unreadable=5');
+    expect(r.out).toContain('rotate=0 stop=0 defer=0 report=0 warn=0 check_in=0 look=0 ok=1 unreadable=5');
   });
 
   test('a malformed --subagents file is named as RUNAWAY_INPUT, not scanned as exact', () => {
@@ -285,9 +279,12 @@ describe('gstack-runaway scan', () => {
       expect(run('scan', '--thread', write('e.json', doc), '--events', write('e.events.json', shape), '--now', NOW).out).toContain('empty_wake=100%/20');
   });
 
-  test('a finished subagent past 50M makes the verdict LOOK, not OK', () => {
+  test('a finished subagent past 50M stays observational OK with no LOOK/STOP flag', () => {
     const doc = { code: 'GSTA-245', status: 'idle', created_at: '2026-11-03T10:00:00Z', cost: { tokens: 200e6 }, tasks: [task(1, '/ship #3749', 150e6)] };
-    expect(run('scan', '--thread', write('look.json', doc), '--now', NOW).out).toContain('verdict=LOOK');
+    const out = run('scan', '--thread', write('look.json', doc), '--now', NOW).out;
+    expect(out).toContain('verdict=OK');
+    expect(out).toContain('own=50M(exact)');
+    expect(out).not.toContain('FLAG:');
   });
 
   test('events embedded in the thread file: an inbound message starts a turn, and a "working" report is not action', () => {
@@ -314,39 +311,21 @@ describe('gstack-runaway scan', () => {
     expect(run('scan', '--dir', path.join(tmp, 'nope')).err).toContain('RUNAWAY_USAGE: no directory');
     expect(run('scan', '--thread', write('ok4.json', FOUN4), '--event', 'x.json').err).toContain('RUNAWAY_USAGE: unknown argument "--event"');
   });
-  // Value: protects=R70 as amended 2026-11-09 (token lines halved 2026-11-15) and R91: a crew thread keeps its PR to the end and checks in once at 500M own tokens; only a
-  //   standing thread with no open PR rotates; unknown PR data counts as holding one; fails_when=scan tells a Captain to rotate a crew
-  //   thread that holds an open PR (GST-2226); seam=assess via gstack-runaway scan; no_claim=whether a thread is standing (the Captain says so)
-  test('a crew thread holding a PR never rotates, checks in at 500M, and only a standing thread with no open PR rotates', () => {
+  test('high-token crew and standing threads emit purely observational OK telemetry without default ROTATE/CHECK_IN/WARN flags', () => {
     const pr = (state: string) => ({ repo: 'garrytan/gstack', number: 4300, title: 'x', state, relation: 'owner' });
     const base = { code: 'GSTA-500', status: 'working', created_at: '2026-11-03T10:00:00Z', tasks: [] };
-    const crew = run('scan', '--thread', write('crew-pr.json', { ...base, cost: { tokens: 300e6 }, pull_requests: [pr('open')], pull_requests_total: 1 }), '--now', NOW).out;
-    expect(crew).not.toContain('ROTATE');
-    expect(crew).not.toContain('FLAG: WARN');
-    expect(crew).toContain('verdict=OK');
-    const big = run('scan', '--thread', write('crew-big.json', { ...base, cost: { tokens: 550e6 }, pull_requests: [pr('open')], pull_requests_total: 1 }), '--now', NOW).out;
-    expect(big).toContain('verdict=CHECK_IN');
-    expect(big.match(/^FLAG: /gm)).toEqual(['FLAG: ']);
-    expect(big).toContain('FLAG: CHECK_IN own_tokens 550M > 500M');
-    const old = run('scan', '--thread', write('crew-old.json', { ...base, created_at: '2026-10-25T00:00:00Z', cost: { tokens: 10e6 }, pull_requests: [] }), '--now', NOW).out;
-    expect(old).toContain('verdict=OK');
-    const standing = { ...base, cost: { tokens: 300e6 }, standing: true, pull_requests: [pr('merged'), pr('closed')], pull_requests_total: 2 };
-    const s = run('scan', '--thread', write('standing.json', standing), '--now', NOW).out;
-    expect(s).toContain('verdict=ROTATE');
-    expect(s).toContain('FLAG: ROTATE own_tokens 300M > 250M');
-    const aged = run('scan', '--thread', write('standing-aged.json', { ...standing, cost: { tokens: 10e6 }, created_at: '2026-10-25T00:00:00Z' }), '--now', NOW).out;
-    expect(aged).toContain('FLAG: ROTATE age 9.9d > 3d and active');
-    expect(run('scan', '--thread', write('standing-warn.json', { ...standing, cost: { tokens: 225e6 } }), '--now', NOW).out).toContain('FLAG: WARN own_tokens 225M > 200M warn line');
-    for (const [name, prs] of [['open', { pull_requests: [pr('open')], pull_requests_total: 1 }], ['draft', { pull_requests: [pr('draft')] }],
-      ['unlisted', { pull_requests: [pr('merged')], pull_requests_total: 2 }], ['unknown', { pull_requests: undefined }]] as const) {
-      const held = run('scan', '--thread', write('standing-' + name + '.json', { ...standing, ...prs }), '--now', NOW).out;
-      expect(held).not.toContain('ROTATE');
-      expect(held).not.toContain('FLAG: WARN own_tokens');
-      expect(held).toContain('verdict=DEFER');
-      expect(held).toMatch(/DEFER: holds (an open PR|PRs it can't see); rotate after every PR merges or closes \(R91\)/);
+    for (const [name, doc] of [
+      ['crew-pr', { ...base, cost: { tokens: 300e6 }, pull_requests: [pr('open')], pull_requests_total: 1 }],
+      ['crew-big', { ...base, cost: { tokens: 550e6 }, pull_requests: [pr('open')], pull_requests_total: 1 }],
+      ['standing', { ...base, cost: { tokens: 300e6 }, standing: true, pull_requests: [pr('merged'), pr('closed')], pull_requests_total: 2 }],
+      ['standing-aged', { ...base, cost: { tokens: 10e6 }, created_at: '2026-10-25T00:00:00Z', standing: true, pull_requests: [] }],
+      ['standing-open', { ...base, cost: { tokens: 300e6 }, standing: true, pull_requests: [pr('open')], pull_requests_total: 1 }],
+    ] as const) {
+      const out = run('scan', '--thread', write(name + '.json', doc), '--now', NOW).out;
+      expect(out, name).toContain('verdict=OK');
+      expect(out, name).not.toContain('FLAG:');
+      expect(out, name).not.toContain('DEFER:');
     }
-    const unknownCrew = run('scan', '--thread', write('crew-unknown.json', { ...base, cost: { tokens: 300e6 } }), '--now', NOW).out;
-    expect(unknownCrew).not.toContain('ROTATE');
   });
 
   test('parses cost.dollars when cost.credits is absent, keeps $0.00 and credits=0 as 0, and prints credits=unknown when absent or unparseable', () => {
@@ -416,7 +395,7 @@ describe('/runaway-stopper skill', () => {
     const doc = { code: 'GSTA-998', status: 'idle', created_at: '2026-11-06T02:00:00Z', cost: { tokens: 1e6 }, tasks: [], events: page.map(project) };
     const out = run('scan', '--thread', write('skill-warm.thread.json', doc), '--now', NOW).out;
     expect(out).toContain('empty_wake=0%/20');
-    expect(out).not.toContain('FLAG: WARN empty_wake');
+    expect(out).toContain('empty_spend=0%');
   });
   // Value: protects=a Captain's sends to its crew are action, so its empty-wake share is not inflated (four Captains measured 46%, 46%,
   //   53% and 35% empty with sends counted as reports, against a hand count of 34%, 36%, 43% and 31%); fails_when=the projection drops
@@ -437,16 +416,22 @@ describe('/runaway-stopper skill', () => {
     const cut = (project({ id: 'm', source: 'tool', tool: 'message_agent', text: 'GSTA-12', createdAt: at(0), input: { text: '{"state":"working","text":"a long brief', chars: 9000 } }) as { to?: boolean }).to;
     expect(cut).toBe(true);
   });
-  test('the fetch program marks standing threads, and only a standing thread with no open PR is rotated', () => {
+  test('the skill is observational-only with no default numeric stop/rotate/check-in ceilings and preserves open-PR protection', () => {
     expect(skill).toContain('content: JSON.stringify({ ...doc, events, standing: standing.includes(doc.code) })');
-    expect(skill).toContain('| `FLAG: ROTATE` | A standing thread: Step 3. |');
-    expect(skill).toContain('| `FLAG: CHECK_IN` |');
-    expect(skill).toContain('Open or unknown PRs block rotation\n(R91)');
+    expect(skill).toContain('observational telemetry only (`verdict=OK`)');
+    expect(skill).not.toContain('FLAG: ROTATE');
+    expect(skill).not.toContain('FLAG: CHECK_IN');
+    expect(skill).not.toContain('FLAG: STOP');
+    expect(skill).not.toContain('past 250M');
+    expect(skill).not.toContain('past 500M');
+    expect(skill).not.toContain('past 50M');
+    expect(skill).not.toContain('stop at 2 per PR');
+    expect(skill).toContain('no open or unknown PRs');
   });
-  test('rotation stops or lists live subagents, the successor subscribes to open PRs, and archiving waits for it', () => {
+  test('manual rotation stops or lists live subagents, the successor subscribes to open PRs, and archiving waits for it', () => {
     expect(skill).toContain('stop your working and waiting subagents, or list each with its run');
     expect(skill).toContain('subscribes to each open PR in the handoff');
-    expect(skill).toContain('Leave the old thread unarchived while it holds an open PR (R91)');
+    expect(skill).toContain('Leave the old thread unarchived while it holds an open PR');
     expect(fs.readFileSync(path.resolve(import.meta.dir, '..', 'runaway-stopper', 'templates', 'successor-brief.md'), 'utf8')).toContain('subscribe to every open PR');
   });
 });

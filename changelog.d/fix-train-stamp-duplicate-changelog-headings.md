@@ -1,2 +1,0 @@
-### Fixed
-- **Release verification with repeated CHANGELOG version headings:** Verify inherited release entries in exact section order (aligned per version copy from the end for diagnostics) instead of deduplicating by version string in a map, so release verification succeeds on repositories whose historical `CHANGELOG.md` carries duplicate version headings while still rejecting any rewritten, dropped, or reordered earlier copy (Fixes #5594, reported by @kozkozkoz).
