@@ -781,7 +781,7 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
       { id: 'flake-single-rerun-no-loosen', re: /Single rerun only[\s\S]*never loosen a test/i },
       { id: 'flake-ledger-daily-pass', re: /flake ledger[\s\S]*daily fix ownership[\s\S]*The daily flaky pass/i },
       { id: 'visual-gate-platforms', re: /gstack-first-use visual-gate[\s\S]*Appllama[\s\S]*>=2 distinct non-builder visual judge families[\s\S]*gemini-4-carbon[\s\S]*gpt-6\.3-astra[\s\S]*for Anthropic UI[\s\S]*non-builder families for Google\/OpenAI UI[\s\S]*zero open P0\/P1/i },
-      { id: 'weekly-share-stop', re: /at weekly share limit finish open PRs and start no new threads \(hotfix exception\)[\s\S]*Captains audit top spenders and stalls daily/i },
+      { id: 'observational-spend', re: /no agent-imposed dollar\/token stops or weekly-share pauses; preserve explicit owner-set caps[\s\S]*Captains audit top spenders and stalls daily/i },
       { id: 'measurement-live-check', re: /Smoke\/hand-check live inputs, counts, and denominators[\s\S]*actual outputs, not just green exit codes[\s\S]*Separate measured actuals from projections/i },
       { id: 'eval-sanity-controls', re: /Preregister bars, cap, and stop rule[\s\S]*cheap deterministic proof first[\s\S]*no-skill, placebo, and clean-decoy controls/i },
       { id: 'blocking-floor', re: /would fail a test, break production, or lose data or secrets/i },
@@ -797,7 +797,7 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     expect(missing(text.replace(/Failed or skipped:/g, 'Summary:'))).toContain('ready-report-headers');
     expect(missing(text.replace(/Separate measured actuals from projections/g, 'Share estimates'))).toContain('measurement-live-check');
     expect(missing(text.replace(/exact commit\/tree\/head SHAs/g, 'branch name'))).toContain('exact-head-sha');
-    expect(missing(text.replace(/start no new threads \(hotfix exception\)/g, 'keep going'))).toContain('weekly-share-stop');
+    expect(missing(text.replace(/preserve explicit owner-set caps/g, 'ignore owner caps'))).toContain('observational-spend');
     expect(missing(text.replace(/for Anthropic UI/g, ''))).toContain('visual-gate-platforms');
   });
 
