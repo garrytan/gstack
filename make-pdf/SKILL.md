@@ -53,17 +53,30 @@ P=""
 [ -n "$MAKE_PDF_BIN" ] && [ -x "$MAKE_PDF_BIN" ] && P="$MAKE_PDF_BIN"
 [ -z "$P" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/make-pdf/dist/pdf" ] && P="$_ROOT/.claude/skills/gstack/make-pdf/dist/pdf"
 [ -z "$P" ] && P="$HOME/.claude/skills/gstack/make-pdf/dist/pdf"
-if [ -x "$P" ]; then
-  echo "MAKE_PDF_READY: $P"
-  alias _p_="$P"   # shellcheck alias helper (not exported)
-  export P   # env-var hosts re-derive $P in every later block (runtime prelude)
+_pt() { if command -v gtimeout >/dev/null 2>&1; then gtimeout 10 "$@"; elif command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; elif command -v perl >/dev/null 2>&1; then perl -e 'no warnings "exec";alarm(shift);exec(@ARGV);print STDERR "$!\n";exit($!{ENOENT}?127:126)' 10 "$@"; else "$@"; fi; }
+_RC=0; _ERR=""; _D=""; _F="run './setup' in the gstack repo to build the standalone binary"
+if [ ! -x "$P" ] || [ -d "$P" ]; then _RC=missing
 else
-  echo "MAKE_PDF_NOT_AVAILABLE (run './setup' in the gstack repo to build it)"
+  _ERR=$(_pt "$P" --version </dev/null 2>&1) || _RC=$?
+  if [ "$_RC" -ne 0 ]; then
+    while IFS= read -r _l; do _l=${_l%$'\r'}; case "$_l" in (*[![:space:]]*) _D="${_l:0:200}"; break ;; esac; done <<< "$_ERR"
+  fi
 fi
+case "$_RC" in
+  0) echo "MAKE_PDF_READY: $P"; alias _p_="$P"; export P ;;
+  missing) echo "MAKE_PDF_NOT_AVAILABLE: $P is not built or not executable ($_F)" ;;
+  124|142) echo "MAKE_PDF_NOT_AVAILABLE: $P --version timed out after 10s${_D:+ ($_D)} ($_F)" ;;
+  127) echo "MAKE_PDF_NOT_AVAILABLE: $P cannot launch (exit 127${_D:+: $_D}); ensure its interpreter (such as bun) is on PATH or $_F" ;;
+  126) echo "MAKE_PDF_NOT_AVAILABLE: $P cannot launch (exit 126${_D:+: $_D}); check permissions or application-control policy, or $_F" ;;
+  137) echo "MAKE_PDF_NOT_AVAILABLE: $P --version exited 137 (killed at launch; on macOS usually an invalid code signature; $_F)" ;;
+  *) echo "MAKE_PDF_NOT_AVAILABLE: $P --version exited $_RC${_D:+ ($_D)} ($_F)" ;;
+esac
 ```
 
-If `MAKE_PDF_NOT_AVAILABLE` is printed: tell the user the binary is not
-built. Have them run `./setup` from the gstack repo, then retry.
+When `MAKE_PDF_NOT_AVAILABLE` is printed, stop before running `generate` or
+`preview`, report the printed reason to the user, and have them put the
+missing interpreter (such as `bun`) on `PATH` or run `./setup` from the
+gstack repo to build the standalone binary, then retry.
 
 If `MAKE_PDF_READY` is printed: `$P` is the binary path for the rest of
 the skill. Use `$P` (not an explicit path) so the skill body stays portable.
