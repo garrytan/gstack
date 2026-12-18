@@ -449,7 +449,8 @@ fi
 # Caller values for the binding keys are dropped before stamping. A binding or
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
-STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" GSTACK_REVIEW_LOG_TARGET="$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+const fs = await import('node:fs');
 const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
@@ -457,13 +458,12 @@ if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gsta
 let bound;
 try {
   bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);
-  console.log(JSON.stringify(bound));
 } catch (e) { console.error(e.message); process.exit(1); }
 const crossChan = isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env);
 if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd(), process.env); } catch {}
-") || exit 1
-
-echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
+fs.appendFileSync(process.env.GSTACK_REVIEW_LOG_TARGET, JSON.stringify(bound) + '\n');
+if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'review-task-continuity.ts'))).autoCaptureBranchSnapshot(process.cwd(), process.env); } catch {}
+" || exit 1
 
 # A finished pass settles the budget reservation its start consumed (its
 # completion receipt) and every other dispatch reservation started in the same

@@ -34,6 +34,7 @@ import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
+import { autoCaptureBranchSnapshot, evaluateTaskContinuity, formatTaskContinuityLine, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -98,6 +99,7 @@ export interface BranchRoundSummary {
   preserved_evidence: string[]; unresolved_blockers: string[];
   unconsumed_starts: UnconsumedReviewStart[];
   evidence: ExactRevisionEvidence;
+  task_continuity?: TaskContinuityEvaluation;
 }
 
 export interface DispatchGateResult {
@@ -772,13 +774,28 @@ export function readBranchRoundSummary(
   const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
+  const taskContinuity = evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev }) ?? undefined;
+  const carried = taskContinuity && (taskContinuity.status === 'verified_unchanged' || taskContinuity.status === 'verified_changed') ? taskContinuity.carried_history : null;
+  const localHasCleanDescendant = authCompleted.some(r => r.status === 'clean' && r.head === targetHead);
+  const effRounds = carried ? Math.max(rounds, carried.rounds + fixRecords.length) : rounds;
+  const effFull = carried ? Math.max(full, carried.full + fixRecords.filter(r => r.round_kind === 'full').length) : full;
+  const effScoped = carried ? Math.max(scoped, carried.scoped + fixRecords.filter(r => r.round_kind === 'scoped').length) : scoped;
+  const effRecords = carried ? (records.length > 0 ? [...carried.records, ...records] : [...carried.records]) : records;
+  const effPreserved = carried ? [...new Set([...preserved_evidence, carried.review_log_path, carried.ledger_path])].sort() : preserved_evidence;
+  const effBlockers = carried && !localHasCleanDescendant
+    ? [...new Set([...carried.unresolved_blockers, ...unresolved_blockers])].sort()
+    : unresolved_blockers;
+  const effEvidence: ExactRevisionEvidence = carried && taskContinuity!.status === 'verified_unchanged' && taskContinuity!.decision.review_action === 'reuse_verified_review' && records.length === 0
+    ? { valid: true, reason: taskContinuity!.reason, head: evidenceRev.head, tree: evidenceRev.tree, wtree: evidenceRev.wtree, dirty: evidenceRev.dirty, reviewed_head: taskContinuity!.predecessor_head, reviewed_tree: taskContinuity!.predecessor_tree, round_count: effRounds, matching_round: effRounds, preserved_paths: effPreserved, invalidated_by_tree_change: false }
+    : evidence;
   return {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
-    cap: BRANCH_ROUND_CAP, rounds, full, scoped, runs: runIds.size || (authRecords.length > 0 ? 1 : 0),
+    cap: BRANCH_ROUND_CAP, rounds: effRounds, full: effFull, scoped: effScoped, runs: runIds.size || (effRecords.length > 0 ? 1 : 0),
     external_prior_rounds: effExtR, external_prior_full: effExtF,
-    ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked ? { external_prior_stop_locked: true as const } : {}),
+    ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
-    records, stops: ledger.stops, preserved_evidence, unresolved_blockers, unconsumed_starts, evidence,
+    records: effRecords, stops: ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers, unconsumed_starts, evidence: effEvidence,
+    ...(taskContinuity && taskContinuity.status !== 'none' ? { task_continuity: taskContinuity } : {}),
   };
 }
 
@@ -1331,6 +1348,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const { retryable } = reconcileRounds(cwd, ledger, summary.review_log, rev, resolveStateRoot(env), opts.base, env);
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
+  if (summary.task_continuity?.active_holds.blocking_dispatch) {
+    const why = `TASK_CONTINUITY_HOLD: ${summary.task_continuity.reason}`;
+    return { allowed: false, mode: 'blocked', summary, reason: why, lines: [formatTaskContinuityLine(summary.task_continuity), ...formatCapEscalation(summary, why, env)] };
+  }
+  if (summary.task_continuity?.status === 'verified_unchanged' && summary.task_continuity.decision.review_action === 'reuse_verified_review' && (opts.kind === 'plan' || opts.kind === 'pass') && (opts.nextStep === 'done' || opts.nextStep === 'full')) {
+    return { allowed: true, mode: 'non-round', summary, lines: [formatTaskContinuityLine(summary.task_continuity)] };
+  }
 
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
@@ -1540,6 +1564,24 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     }
   }
   if (summary.rounds < summary.cap && !blockerCapRefusalAtHead) return { allowed: true, mode: 'normal', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
+  if (
+    summary.task_continuity?.status === 'verified_changed'
+    && summary.task_continuity.decision.review_action === 'verify_delta'
+    && !summary.task_continuity.active_holds.blocking_dispatch
+    && !externalStopLocked
+    && !localPermanentStopLocked
+    && !opts.blockingOpen
+    && (opts.kind === 'plan' || opts.kind === 'pass')
+    && resolveReviewCapMode(env).mode === 'convergence'
+  ) {
+    return {
+      allowed: true,
+      mode: 'convergence-continue',
+      summary,
+      convergenceRound: summary.rounds + 1,
+      lines: [formatTaskContinuityLine(summary.task_continuity)],
+    };
+  }
 
   const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const hasUnlocatedAtHead = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
@@ -2236,6 +2278,7 @@ export function recordBranchStop(
       }
       ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
       writeBranchRoundLedger(summary.file, ledger, env);
+      autoCaptureBranchSnapshot(cwd, env, { branch: summary.branch });
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     }));
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;

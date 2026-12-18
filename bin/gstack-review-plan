@@ -52,6 +52,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
+import { evaluateTaskContinuity, formatTaskContinuityLine } from '../lib/review-task-continuity';
 import { isPersistedRollbackActive } from '../lib/review-convergence-log';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
@@ -152,6 +153,8 @@ function main(): number {
   if (list('--force').includes('targeted')) { process.stderr.write('gstack-review-plan: --force targeted: the targeted reader is no specialist; the plan dispatches it whenever the diff has a targeted class, and after a finished loop for a docs claim added since its read: pass --range-base <the commit it read> --targeted-ran <the targeted_patch_id it read> (docs/review-policy.md#targeted-only-read-after-the-loop)\n'); return EXIT.usage; }
   const declared = list('--declare-risk');
   if (has('--declare-risk') && (!declared.length || declared.some(c => !(RISK_CLASSES as readonly string[]).includes(c)))) { process.stderr.write(`gstack-review-plan: --declare-risk ${flag('--declare-risk') ?? ''}: each class is one of ${RISK_CLASSES.join(', ')} (a declaration only raises the depth)\n`); return EXIT.usage; }
+  const claimedTaskId = flag('--task');
+  if (has('--task') && (!claimedTaskId || claimedTaskId.startsWith('-'))) { process.stderr.write('gstack-review-plan: --task needs a work-item id\n'); return EXIT.usage; }
   const jsonOut = flag('--json-out');
   if (has('--json-out') && (!jsonOut || jsonOut.startsWith('-'))) { process.stderr.write('gstack-review-plan: --json-out needs a file path\n'); return EXIT.usage; }
   const jsonOutPath = jsonOut ? path.resolve(jsonOut) : undefined;
@@ -353,6 +356,29 @@ function main(): number {
       plan.dispatches = [];
     }
   }
+  const taskContinuity = evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  if (taskContinuity) {
+    if (taskContinuity.decision.review_action === 'blocked_by_hold') {
+      plan.next = { step: 'stop', reason: `TASK_CONTINUITY_HOLD: ${taskContinuity.reason}` };
+      plan.dispatches = [];
+    } else if (taskContinuity.status === 'verified_unchanged' && taskContinuity.decision.review_action === 'reuse_verified_review' && !postReview && (!branchGate || branchGate.allowed)) {
+      plan.next = { step: 'done', reason: taskContinuity.reason };
+      plan.dispatches = [];
+    } else if (taskContinuity.status === 'verified_changed' && taskContinuity.decision.review_action === 'verify_delta' && (!branchGate || branchGate.allowed) && !postReview && taskContinuity.predecessor_head && taskContinuity.delta) {
+      if (!fixRange) fixRange = { base: taskContinuity.predecessor_head, runtime_lines: taskContinuity.delta.delta_lines };
+      if (!plan.dispatches.length) {
+        plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
+      }
+      const deltaKeep = [...new Set([...taskContinuity.delta.changed_files, ...taskContinuity.delta.affected_dependencies])];
+      for (const d of plan.dispatches) {
+        d.keep = [...new Set([...(d.keep ?? []), ...deltaKeep])];
+      }
+      plan.next = { step: 'scoped', reason: taskContinuity.reason };
+    } else if (taskContinuity.status === 'ambiguous_fail_closed' && plan.next.step === 'done') {
+      plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
+      plan.next = { ...plan.next, reason: `${plan.next.reason} (continuity fail-closed: ${taskContinuity.reason})` };
+    }
+  }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
   plan.dispatches.forEach((d, i) => { plan.dispatches[i] = selectFor(d, selection); });
@@ -399,7 +425,7 @@ function main(): number {
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const payload = JSON.stringify({ ...rest, ...branchCapJson, ...(taskContinuity ? { task_continuity: taskContinuity } : {}), review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -427,6 +453,10 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
+  if (taskContinuity && taskContinuity.status !== 'none') {
+    const tcLine = formatTaskContinuityLine(taskContinuity);
+    if (!branchGate?.lines.includes(tcLine)) out.push(tcLine);
+  }
   if (branchGate?.lines.length) out.push(...branchGate.lines);
   if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
   out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
