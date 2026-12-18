@@ -40,7 +40,7 @@ export interface RenderResult {
   status: string;
 }
 
-const WIDTHS = [320, 375, 414, 768, 1024, 1280, 1920];
+const WIDTHS = [320, 375, 414, 768, 1024, 1280, 1440, 1920];
 const LAPTOP = { width: 1440, height: 900 };
 /** The viewport of the contrast walk and of the pixel pass that confirms it. */
 const CONTRAST_VIEW = { width: 1280, height: 800 };

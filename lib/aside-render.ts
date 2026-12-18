@@ -32,8 +32,9 @@
  *
  * How the browse path works: the same loopback server (so relative fetches
  * and assets behave identically), then one daemon CLI call per action —
- * `newtab --json`, `goto`, `js` polling for readiness, `pdf --from-file`,
- * `viewport` + `screenshot`, `js --out` (the daemon decodes data: URLs), and
+ * `newtab --json`, `goto`, `js` (or `eval <file>` past MAX_INLINE_JS_CHARS)
+ * polling for readiness, `pdf --from-file`, `viewport` + `screenshot`,
+ * `js`/`eval --out` (the daemon decodes data: URLs), and
  * `closetab` in a finally. Artifacts are written under /tmp (the daemon's
  * safe-dirs policy) and copied to the caller's paths. The console-error
  * bookkeeping is best-effort: after a `cookie-import` the daemon refuses `js`
@@ -481,6 +482,8 @@ const BROWSE_ROOTS = [
 ];
 /** The daemon only reads/writes under its safe dirs; /tmp is always one of them. */
 export const SAFE_TMP_DIR = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+/** Expressions longer than this route through `browse eval <file>` instead of `browse js <expr>` to stay below Windows' 32,767-char CreateProcess (and 8,191-char .cmd) argv limits. */
+export const MAX_INLINE_JS_CHARS = 4_000;
 
 /** A regular, executable file — probing .exe/.cmd/.bat on Windows, where X_OK degrades to an existence check. */
 function executable(p: string): string | null {
@@ -674,11 +677,24 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   let srv: { url: string; stop: () => void } | undefined;
   let tab: number | undefined;
   try {
-    work = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
+    const workDir = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
+    work = workDir;
     srv = openTarget(target);
     tab = await openBrowseTab(bin, b, log);
     const T = ['--tab-id', String(tab)];
-    const js = async (expr: string, extra: string[] = []) => (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
+    let evalSeq = 0;
+    const js = async (expr: string, extra: string[] = []) => {
+      if (expr.length <= MAX_INLINE_JS_CHARS) {
+        return (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
+      }
+      const scriptFile = path.join(workDir, `eval-${evalSeq++}.js`);
+      try {
+        fs.writeFileSync(scriptFile, expr, 'utf8');
+        return (await run(['eval', scriptFile, ...extra, ...T])).replace(/\n$/, '');
+      } finally {
+        fs.rmSync(scriptFile, { force: true });
+      }
+    };
     // Poll until truthy. A throw inside the page (e.g. `window.later.ok` before
     // `later` exists) is "not yet", exactly as the Aside script treats it —
     // never a render failure. `run` still throws when the daemon itself refuses.
