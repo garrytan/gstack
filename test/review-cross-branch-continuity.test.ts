@@ -771,7 +771,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
 
   }, 45_000);
 
-  test('Case 7: unconsumed starts, dirty voices, stopped full passes, shared-log collisions, cost-fail transitions, and local Step 11 blockers', () => {
+  test('Case 7: unconsumed starts, dirty voices, stopped full passes, shared-log collisions, cost-fail transitions, and local Step 11 blockers', async () => {
     // 7a: Unconsumed review start token on predecessor MUST block continuity reuse with AMBIGUOUS_REVIEW_START until reconciled
     const fxUS = makeFixture('feat/unconsumed-v1');
     fxUS.commitFile('src/us.ts', 'export const us = 1;\n', 'feat: us');
@@ -991,6 +991,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(sumOr.carried_costs).toBeUndefined();
     expect(sumOr.rounds).toBe(1);
 
+  }, 120_000);
+
+  test('Case 8: tamper-before-claim, rejected ship holds, rollback carry, outside-repo digests, symlink ancestors, and lab merges', async () => {
     // 7n: Passing wrong --task MUST NOT bypass tamper holds when task record or predecessor artifacts are corrupted/deleted
     const fxTm = makeFixture('feat/tamper-claim-v1');
     fxTm.commitFile('src/tm.ts', 'export const tm = 1;\n', 'feat: tm');
@@ -1007,9 +1010,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evTm.decision.review_action).toBe('blocked_by_hold');
 
     // 7o: Non-finite or negative cost/elapsed hints MUST be rejected by recordTaskSnapshot
-    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', reviewCostUsd: Number.NaN }).ok).toBe(false);
-    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', implCostUsd: Number.POSITIVE_INFINITY }).ok).toBe(false);
-    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', elapsedWallSeconds: -1 }).ok).toBe(false);
+    expect(recordTaskSnapshot(fxTm.dir, fxTm.env, { taskId: 'TASK-TM-FIN', base: 'main', reviewCostUsd: Number.NaN }).ok).toBe(false);
+    expect(recordTaskSnapshot(fxTm.dir, fxTm.env, { taskId: 'TASK-TM-FIN', base: 'main', implCostUsd: Number.POSITIVE_INFINITY }).ok).toBe(false);
+    expect(recordTaskSnapshot(fxTm.dir, fxTm.env, { taskId: 'TASK-TM-FIN', base: 'main', elapsedWallSeconds: -1 }).ok).toBe(false);
 
     // 7p: Predecessor #5620 rejected_ship_holds carry across continuity transition (even with no local approvals file on renamed branch) and clear on later human approval
     const fxRh = makeFixture('feat/rej-hold-v1');
@@ -1208,21 +1211,43 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evCor.active_holds.blocking_dispatch).toBe(true);
     expect(evCor.active_holds.blocking_ship).toBe(true);
 
-    // 7z2: Lab reader MUST enforce stable holds added AFTER lab task file was written
+    // 7z2: Lab reader (GSTACK_LAB_ACTIVE) MUST enforce later stable holds, later stable fail receipts, and fail closed on conflicting dual .lab.json/.json bindings
     const fxLabH = makeFixture('feat/lab-hold-v1');
     fxLabH.commitFile('src/lh.ts', 'export const lh = 1;\n', 'feat: lh');
     seedThreeCleanRounds(fxLabH, true);
     expect(recordTaskSnapshot(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', base: 'main' }).ok).toBe(true);
     fxLabH.git('checkout', '-qb', 'feat/lab-hold-v2');
     expect(recordTaskBranchTransition(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', fromBranch: 'feat/lab-hold-v1', toBranch: 'feat/lab-hold-v2', base: 'main' }).ok).toBe(true);
-    const labEnvH: NodeJS.ProcessEnv = { ...fxLabH.env, GSTACK_TOOL_CHANNEL: 'lab' };
+    const labEnvH: NodeJS.ProcessEnv = { ...fxLabH.env, GSTACK_LAB_ACTIVE: 'sandbox-test' };
+    const lhSlug = branchRoundsPath(fxLabH.dir, fxLabH.env).slug;
     expect(recordTaskTestReceipt(fxLabH.dir, labEnvH, { taskId: 'TASK-LH', base: 'main', command: 'bun test', status: 'pass' }).ok).toBe(true);
+    expect(fs.existsSync(continuityPaths(labEnvH, lhSlug).taskFile('TASK-LH'))).toBe(true);
+    expect(continuityPaths(labEnvH, lhSlug).taskFile('TASK-LH').endsWith('.lab.json')).toBe(true);
+    // Later stable fail receipt MUST override older lab pass receipt in lab evaluation
+    await new Promise(r => setTimeout(r, 15));
+    expect(recordTaskTestReceipt(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', base: 'main', command: 'bun test', status: 'fail' }).ok).toBe(true);
+    const evLabFail = evaluateTaskContinuity(fxLabH.dir, labEnvH, { base: 'main' })!;
+    expect(evLabFail.mandatory_fresh_checks.test_receipts_fresh).toBe(false);
+    expect(evLabFail.decision.ship_allowed).toBe(false);
+    // Later stable stop_owner_hold MUST block lab evaluation and outside-repo inspection
     expect(recordTaskHold(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', kind: 'stop_owner_hold', reason: 'Stable freeze', by: 'Garry Tan' }).ok).toBe(true);
     const evLabH = evaluateTaskContinuity(fxLabH.dir, labEnvH, { base: 'main' })!;
     expect(evLabH.active_holds.blocking_dispatch).toBe(true);
     expect(evLabH.active_holds.blocking_ship).toBe(true);
     expect(evLabH.decision.review_action).toBe('blocked_by_hold');
-    const lhSlug = branchRoundsPath(fxLabH.dir, fxLabH.env).slug;
     expect(inspectBoundContinuityOutsideRepo(labEnvH, lhSlug, 'feat/lab-hold-v2').holdReason).toContain('stop_owner_hold');
+    // Conflicting dual .lab.json + .json branch bindings MUST fail closed in lab mode
+    const fxDual = makeFixture('feat/dual-v1');
+    fxDual.commitFile('src/dual.ts', 'export const d = 1;\n', 'feat: dual');
+    seedThreeCleanRounds(fxDual, true);
+    const labEnvD: NodeJS.ProcessEnv = { ...fxDual.env, GSTACK_LAB_ACTIVE: 'sandbox-test' };
+    expect(recordTaskSnapshot(fxDual.dir, labEnvD, { taskId: 'TASK-LAB-ONLY', base: 'main' }).ok).toBe(true);
+    expect(recordTaskSnapshot(fxDual.dir, fxDual.env, { taskId: 'TASK-STABLE-REAL', base: 'main' }).ok).toBe(true);
+    const dualSlug = branchRoundsPath(fxDual.dir, fxDual.env).slug;
+    const evDual = evaluateTaskContinuity(fxDual.dir, labEnvD, { base: 'main' })!;
+    expect(evDual.status).toBe('ambiguous_fail_closed');
+    expect(evDual.active_holds.blocking_dispatch).toBe(true);
+    expect(evDual.active_holds.blocking_ship).toBe(true);
+    expect(inspectBoundContinuityOutsideRepo(labEnvD, dualSlug, 'feat/dual-v1').error).toContain('lab_stable_binding_conflict');
   }, 120_000);
 });

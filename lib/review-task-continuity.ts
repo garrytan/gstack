@@ -123,13 +123,24 @@ function fileShaOrNull(rootDir: string, filePath: string, env: Env, opts: { filt
 }
 const hashTagged = (tag: string, p: unknown) => sha256(`gstack-continuity-${tag}:v1\0${canonicalJson(p)}`);
 const hashGov = (kind: string, tid: string, p: unknown) => sha256(`gstack-continuity-${kind}:v1\0${tid}\0${canonicalJson(p)}`);
-const readableFile = (labPath: string, stablePath: string, env: Env) => { if (!isLabSession(env)) return labPath; const ls = lstatSafe(labPath); return !ls.exists && ls.enoent ? stablePath : labPath; };
 const mergeBy = <T>(a: readonly T[] | undefined, b: readonly T[] | undefined, key: (x: T) => string): T[] => { const seen = new Set<string>(), out: T[] = []; for (const x of [...(a ?? []), ...(b ?? [])]) { const k = key(x); if (!seen.has(k)) { seen.add(k); out.push(x); } } return out; };
+const tsOf = (s?: string) => { const t = Date.parse(s ?? ''); return Number.isFinite(t) ? t : 0; };
 const mergeTasks = (st: TaskContinuityRecord, lab: TaskContinuityRecord): TaskContinuityRecord => ({
   ...lab, created_at: st.created_at || lab.created_at, snapshots: mergeBy(st.snapshots, lab.snapshots, s => s?.snapshot_digest ?? canonicalJson(s)), transitions: mergeBy(st.transitions, lab.transitions, t => t?.lineage_digest ?? canonicalJson(t)),
-  test_receipts: mergeBy(st.test_receipts, lab.test_receipts, r => r?.receipt_sha256 ?? canonicalJson(r)), exact_head_approvals: mergeBy(st.exact_head_approvals, lab.exact_head_approvals, a => a?.approval_sha256 ?? canonicalJson(a)),
-  holds: mergeBy(st.holds, lab.holds, h => h?.hold_sha256 ?? canonicalJson(h)).sort((a, b) => { const ta = Date.parse(a?.cleared_at ?? a?.set_at ?? '') || 0, tb = Date.parse(b?.cleared_at ?? b?.set_at ?? '') || 0; return ta !== tb ? ta - tb : (a?.active ? 1 : 0) - (b?.active ? 1 : 0); }),
+  test_receipts: mergeBy(st.test_receipts, lab.test_receipts, r => r?.receipt_sha256 ?? canonicalJson(r)).sort((a, b) => { const d = tsOf(a?.recorded_at) - tsOf(b?.recorded_at); return d !== 0 ? d : (a?.status === 'fail' ? 1 : 0) - (b?.status === 'fail' ? 1 : 0); }),
+  exact_head_approvals: mergeBy(st.exact_head_approvals, lab.exact_head_approvals, a => a?.approval_sha256 ?? canonicalJson(a)).sort((a, b) => tsOf(a?.approved_at) - tsOf(b?.approved_at)),
+  holds: mergeBy(st.holds, lab.holds, h => h?.hold_sha256 ?? canonicalJson(h)).sort((a, b) => { const d = tsOf(a?.cleared_at ?? a?.set_at) - tsOf(b?.cleared_at ?? b?.set_at); return d !== 0 ? d : (a?.active ? 1 : 0) - (b?.active ? 1 : 0); }),
 });
+function resolveBindingFile(paths: ReturnType<typeof continuityPaths>, branch: string, env: Env): { state: 'none' } | { state: 'file'; file: string } | { state: 'error'; reason: string } {
+  const labF = paths.branchFile(branch), stF = paths.stableBranchFile(branch);
+  if (!isLabSession(env)) { if (!isSafeUnderRoot(paths.stateRoot, labF)) return { state: 'error', reason: 'unsafe_or_symlink_path' }; const ls = lstatSafe(labF); return !ls.exists && ls.enoent ? { state: 'none' } : { state: 'file', file: labF }; }
+  if (!isSafeUnderRoot(paths.stateRoot, labF) || !isSafeUnderRoot(paths.stateRoot, stF)) return { state: 'error', reason: 'unsafe_or_symlink_path' };
+  const lLs = lstatSafe(labF), sLs = lstatSafe(stF), lMiss = !lLs.exists && lLs.enoent, sMiss = !sLs.exists && sLs.enoent;
+  if (lMiss && sMiss) return { state: 'none' }; if (lMiss) return { state: 'file', file: stF }; if (sMiss) return { state: 'file', file: labF };
+  const lr = readSafeJson<BranchContinuityBinding>(paths.stateRoot, labF), sr = readSafeJson<BranchContinuityBinding>(paths.stateRoot, stF);
+  if (!sr.ok) return { state: 'error', reason: sr.reason }; if (!lr.ok) return { state: 'error', reason: lr.reason };
+  const lb = lr.data, sb = sr.data; return lb.task_id === sb.task_id && lb.transition_id === sb.transition_id && lb.snapshot_id === sb.snapshot_id && lb.lineage_digest === sb.lineage_digest && Boolean(lb.origin) === Boolean(sb.origin) ? { state: 'file', file: stF } : { state: 'error', reason: 'lab_stable_binding_conflict' };
+}
 function loadTaskRecord(paths: ReturnType<typeof continuityPaths>, taskId: string, slug: string, env: Env): { ok: true; data: TaskContinuityRecord } | { ok: false; reason: string } {
   const valid = (d: TaskContinuityRecord) => isAuthoritativeForChannel(d, env) && d.v === 1 && d.task_id === taskId && d.slug === slug;
   const r = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.taskFile(taskId));
@@ -194,13 +205,9 @@ function buildSnapshot(cwd: string, env: Env, branch: string, base: string | und
   return { ok: true, slug, snapshot: { ...payload, snapshot_id: `snap-${d.slice(0, 16)}`, snapshot_digest: d } };
 }
 function readOwnerBinding(paths: ReturnType<typeof continuityPaths>, branch: string, env: Env): { state: 'none' } | { state: 'error' } | { state: 'bound'; binding: BranchContinuityBinding } {
-  for (const bf of isLabSession(env) ? [paths.branchFile(branch), paths.stableBranchFile(branch)] : [paths.branchFile(branch)]) {
-    const r = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf);
-    if (!r.ok) { if (r.reason !== 'missing') return { state: 'error' }; continue; }
-    if (!isAuthoritativeForChannel(r.data, env)) { if (!bf.endsWith('.lab.json')) return { state: 'error' }; continue; }
-    return { state: 'bound', binding: r.data };
-  }
-  return { state: 'none' };
+  const rb = resolveBindingFile(paths, branch, env); if (rb.state !== 'file') return rb.state === 'none' ? { state: 'none' } : { state: 'error' };
+  const r = readSafeJson<BranchContinuityBinding>(paths.stateRoot, rb.file); if (!r.ok) return { state: 'error' };
+  return isAuthoritativeForChannel(r.data, env) ? { state: 'bound', binding: r.data } : rb.file.endsWith('.lab.json') ? { state: 'none' } : { state: 'error' };
 }
 function ensureOriginBinding(paths: ReturnType<typeof continuityPaths>, slug: string, taskId: string, branch: string, snapId: string, env: Env): void {
   const bf = paths.branchFile(branch), ls = lstatSafe(bf);
@@ -279,22 +286,18 @@ export function recordTaskTestReceipt(cwd: string, env: Env = process.env, opts:
   const rev = readExactRevision(cwd, env), baseRef = resolveBaseBranch(cwd, opts.base), mb = rev ? resolveMergeBase(cwd, baseRef, rev.head) : null, dsha = rev && mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
   if (!rev || (opts.status === 'pass' && rev.dirty) || !mb || !dsha) return { ok: false as const, error: rev && opts.status === 'pass' && rev.dirty ? 'cannot record a passing test receipt on a dirty working tree' : `unable to resolve git revision or merge-base against ${baseRef}` };
   const now = new Date().toISOString(), p: Omit<TaskTestReceipt, 'receipt_sha256'> = { id: opts.id?.trim() || `receipt-${sha256(`${opts.command}:${rev.head}:${now}`).slice(0, 12)}`, command: opts.command.trim(), status: opts.status, head: rev.head, tree: rev.tree, merge_base: mb, diff_sha256: dsha, recorded_at: now, ...stampToolProvenance(env) };
-  const mut = mutateTask(cwd, env, opts.taskId, t => { const r: TaskTestReceipt = { ...p, receipt_sha256: hashGov('receipt', opts.taskId, p) }; t.test_receipts.push(r); return r; });
-  return mut.ok ? { ok: true as const, receipt: mut.value } : mut;
+  const mut = mutateTask(cwd, env, opts.taskId, t => { const r: TaskTestReceipt = { ...p, receipt_sha256: hashGov('receipt', opts.taskId, p) }; t.test_receipts.push(r); return r; }); return mut.ok ? { ok: true as const, receipt: mut.value } : mut;
 }
 export function recordTaskHold(cwd: string, env: Env = process.env, opts: { taskId: string; kind: TaskHoldKind; reason: string; by: string; clear?: boolean }) {
   if ((opts.kind !== 'ship_hold' && opts.kind !== 'stop_owner_hold') || !opts.reason.trim() || !opts.by.trim() || !isValidActor(opts.by) || hasSecret(opts.reason, env) || hasSecret(opts.by, env)) return { ok: false as const, error: 'invalid hold parameters or disallowed actor' };
   const now = new Date().toISOString(), p: Omit<TaskHoldRecord, 'hold_sha256'> = { kind: opts.kind, active: !opts.clear, reason: opts.reason.trim(), set_by: opts.by.trim(), set_at: now, ...(opts.clear ? { cleared_at: now, cleared_by: opts.by.trim() } : {}), ...stampToolProvenance(env) };
-  const mut = mutateTask(cwd, env, opts.taskId, t => { const h: TaskHoldRecord = { ...p, hold_sha256: hashGov('hold', opts.taskId, p) }; t.holds.push(h); return h; });
-  return mut.ok ? { ok: true as const, hold: mut.value } : mut;
+  const mut = mutateTask(cwd, env, opts.taskId, t => { const h: TaskHoldRecord = { ...p, hold_sha256: hashGov('hold', opts.taskId, p) }; t.holds.push(h); return h; }); return mut.ok ? { ok: true as const, hold: mut.value } : mut;
 }
 export function recordExactHeadApproval(cwd: string, env: Env = process.env, opts: { taskId: string; approvalId?: string; scope: string; by: string }) {
   if (!opts.scope.trim() || !opts.by.trim() || !isValidActor(opts.by) || hasSecret(opts.scope, env) || hasSecret(opts.by, env) || (opts.approvalId && hasSecret(opts.approvalId, env))) return { ok: false as const, error: 'invalid approval parameters or disallowed actor' };
-  const rev = readExactRevision(cwd, env);
-  if (!rev || rev.dirty) return { ok: false as const, error: 'exact-head approval requires a clean working tree' };
+  const rev = readExactRevision(cwd, env); if (!rev || rev.dirty) return { ok: false as const, error: 'exact-head approval requires a clean working tree' };
   const now = new Date().toISOString(), p: Omit<ExactHeadApprovalRecord, 'approval_sha256'> = { approval_id: opts.approvalId?.trim() || `appr-${sha256(`${opts.taskId}:${rev.head}:${now}`).slice(0, 12)}`, scope: opts.scope.trim(), approved_head: rev.head, approved_tree: rev.tree, approved_by: opts.by.trim(), approved_at: now, ...stampToolProvenance(env) };
-  const mut = mutateTask(cwd, env, opts.taskId, t => { const a: ExactHeadApprovalRecord = { ...p, approval_sha256: hashGov('approval', opts.taskId, p) }; t.exact_head_approvals.push(a); return a; });
-  return mut.ok ? { ok: true as const, approval: mut.value } : mut;
+  const mut = mutateTask(cwd, env, opts.taskId, t => { const a: ExactHeadApprovalRecord = { ...p, approval_sha256: hashGov('approval', opts.taskId, p) }; t.exact_head_approvals.push(a); return a; }); return mut.ok ? { ok: true as const, approval: mut.value } : mut;
 }
 function verifyGovList<T extends StampedProvenanceFields>(arr: unknown, env: Env, kind: string, tid: string, shaKey: keyof T, checkActor?: (item: T) => boolean): T[] | null {
   if (!Array.isArray(arr)) return null;
@@ -421,11 +424,11 @@ export function evaluateTaskContinuity(
   const rev = opts.rev ?? readTargetRev(cwd, env, opts.branch, !opts.rev && opts.branch?.trim() && opts.branch.trim() !== curBranch ? `refs/heads/${opts.branch.trim()}` : undefined);
   if (!rev) return null;
   const claimedTask = opts.claimedTaskId?.trim() || (env.GSTACK_REVIEW_TASK_ID || '').trim() || undefined;
-  const paths = continuityPaths(env, rev.slug), bindFile = readableFile(paths.branchFile(rev.branch), paths.stableBranchFile(rev.branch), env), bindLs = lstatSafe(bindFile);
-  if (!isSafeUnderRoot(paths.stateRoot, bindFile)) return emptyEval(rev, 'ambiguous_fail_closed', 'branch_binding_unreadable: unsafe_or_symlink_path', { task_id: claimedTask ?? null, active_holds: { ship_hold: null, stop_owner_hold: null, blocking_dispatch: true, blocking_ship: true }, decision: { review_action: 'blocked_by_hold', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false } });
-  if (!bindLs.exists && bindLs.enoent) return claimedTask ? emptyEval(rev, 'ambiguous_fail_closed', `unbound_branch_for_claimed_task (${claimedTask}): task name alone never transfers review continuity or approval`, { task_id: claimedTask }) : emptyEval(rev, 'none', 'no cross-branch task continuity binding for this branch');
+  const paths = continuityPaths(env, rev.slug), rb = resolveBindingFile(paths, rev.branch, env);
+  if (rb.state === 'error') return emptyEval(rev, 'ambiguous_fail_closed', `branch_binding_unreadable: ${rb.reason}`, { task_id: claimedTask ?? null, active_holds: { ship_hold: null, stop_owner_hold: null, blocking_dispatch: true, blocking_ship: true }, decision: { review_action: 'blocked_by_hold', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false } });
+  if (rb.state === 'none') return claimedTask ? emptyEval(rev, 'ambiguous_fail_closed', `unbound_branch_for_claimed_task (${claimedTask}): task name alone never transfers review continuity or approval`, { task_id: claimedTask }) : emptyEval(rev, 'none', 'no cross-branch task continuity binding for this branch');
   const baseRef = resolveBaseBranch(cwd, opts.base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
-  const v = loadBound(cwd, env, rev, bindFile, claimedTask);
+  const v = loadBound(cwd, env, rev, rb.file, claimedTask);
   if (v.ok && v.origin) {
     const ah = activeHoldsOf(v.gov.holds);
     return emptyEval(rev, 'none', ah.blocking_dispatch ? 'stop_owner_hold active' : ah.blocking_ship ? 'ship_hold active' : 'origin branch owned by task continuity', {
@@ -474,10 +477,10 @@ export function evaluateTaskContinuity(
 }
 export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string): { predecessorBranch: string | null; holdReason: string | null; error?: string } {
   if (!slug || !branch.trim()) return { predecessorBranch: null, holdReason: null };
-  const paths = continuityPaths(env, slug), bf = readableFile(paths.branchFile(branch), paths.stableBranchFile(branch), env), ls = lstatSafe(bf);
-  if (!isSafeUnderRoot(paths.stateRoot, bf)) return { predecessorBranch: null, holdReason: null, error: 'continuity_binding_unreadable: unsafe_or_symlink_path' };
-  if (!ls.exists && ls.enoent) return { predecessorBranch: null, holdReason: null };
-  const bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf); if (!bRes.ok) return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${bRes.reason}` };
+  const paths = continuityPaths(env, slug), rb = resolveBindingFile(paths, branch, env);
+  if (rb.state === 'error') return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${rb.reason}` };
+  if (rb.state === 'none') return { predecessorBranch: null, holdReason: null };
+  const bf = rb.file, bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf); if (!bRes.ok) return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${bRes.reason}` };
   const b = bRes.data, { binding_sha256, ...bRest } = b;
   if (!isAuthoritativeForChannel(b, env)) return bf.endsWith('.lab.json') ? { predecessorBranch: null, holdReason: null } : { predecessorBranch: null, holdReason: null, error: 'continuity_binding_non_authoritative' };
   if (b.v !== 1 || b.slug !== slug || b.branch !== branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return { predecessorBranch: null, holdReason: null, error: 'continuity_binding_digest_mismatch' };
