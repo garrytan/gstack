@@ -437,12 +437,14 @@ function discoverManifestFromBranchRounds(
   for (const { r, mfPath, mf } of loaded) {
     if (normTreeSha(r.tree) !== targetTree && normTreeSha(mf.bound_tree) !== targetTree) continue;
     const mfVoicesOnly = mf.voices_only === true;
+    const active = Array.isArray(mf.readers) ? mf.readers.filter((x: any) => record(x) && !x.quarantined && !x.superseded_by && !x.prompt_file) : [];
+    const reqReaders = active.filter((x: any) => wantsVoices ? x.stage === 'voices' : (x.stage !== 'voices' || x.state !== 'planned'));
     if (wantsVoices) {
-      const hasCollectedVoices = Array.isArray(mf.readers) && mf.readers.some((x: any) => record(x) && !x.quarantined && !x.superseded_by && x.stage === 'voices' && x.state === 'collected');
-      if (!mfVoicesOnly && !hasCollectedVoices) continue;
+      if (!mfVoicesOnly && !reqReaders.some((x: any) => x.state === 'collected')) continue;
     } else if (mfVoicesOnly) {
       continue;
     }
+    if (reqReaders.length === 0 || !reqReaders.every((x: any) => x.state === 'collected')) continue;
     return { mfPath, boundByToken: false };
   }
   return null;
@@ -543,6 +545,7 @@ function deriveFromVerifiedManifest(
   if (requiredReaders.length === 0) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: no active readers for ${skillName}`));
   }
+  let renderedTree: string | null = null;
   for (const r of requiredReaders) {
     if (r.state !== 'collected') {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} is ${String(r.state)} (incomplete)`));
@@ -555,6 +558,7 @@ function deriveFromVerifiedManifest(
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`));
     }
     const rTree = normTreeSha(rend.tree) ?? normTreeSha(r.tree);
+    if (!renderedTree && rTree) renderedTree = rTree;
     if (expectedTree && (!rTree || rTree !== expectedTree)) {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} tree ${rTree ? rTree.slice(0, 12) : 'missing'} does not match checkout ${expectedTree.slice(0, 12)}`));
     }
@@ -599,11 +603,14 @@ function deriveFromVerifiedManifest(
   const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
   const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
   stampGateFindings(stampedRows, env.GSTACK_STAMP_SESSION_KIND);
+  const hasEmptyPrDiff = (env.GSTACK_REVIEW_REPO && typeof mf.base === 'string' && mf.base.trim())
+    ? prOutsideDiffChecker(env.GSTACK_REVIEW_REPO, mf.base.trim())
+    : undefined;
   const CLOSED_CLAIM_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed', 'restored']);
   const CLOSED_NON_GATE_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed']);
   const normTok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const isInfoNotedOrDeferred = (f: unknown): boolean =>
-    record(f) && (f.action === 'noted' || f.action === 'deferred') && f.blocking !== true && !isCriticalFinding(f) && !f.gate && !f.gate_id;
+    record(f) && (f.action === 'noted' || f.action === 'deferred' || (f.action === 'skipped' && f.advisory === true)) && f.blocking !== true && !isCriticalFinding(f) && !f.gate && !f.gate_id;
   const isRowOpenStrict = (f: Record<string, any>): boolean => {
     const act = normTok(f.action);
     const st = normTok(f.status);
@@ -611,12 +618,13 @@ function deriveFromVerifiedManifest(
     if (f.reopened === true || f.is_regression === true || act === 'open' || act === 'reopened' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open') return true;
     const hasGate = (typeof f.gate === 'string' && f.gate.trim().length > 0) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0);
     if (hasGate) return !(act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && (!disp || CLOSED_NON_GATE_TOKENS.has(disp)) && (!st || CLOSED_NON_GATE_TOKENS.has(st)));
-    if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f)) return false;
+    if (derivedRows && f.blocking !== true && !isCriticalFinding(f)) return isOpenFinding(f);
+    if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return false;
     const present = [act, st, disp].filter(Boolean);
     if (present.length > 0) return !present.every(t => CLOSED_NON_GATE_TOKENS.has(t));
     return isOpenFinding(f);
   };
-  const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && !isInfoNotedOrDeferred(f) && (isOpenFinding(f) || isRowOpenStrict(f)));
+  const isRowOpen = (f: unknown): boolean => holdsOpen(f, hasEmptyPrDiff) || (record(f) && !isInfoNotedOrDeferred(f) && (isOpenFinding(f) || isRowOpenStrict(f)));
   const isRowFixed = (f: unknown): boolean =>
     record(f) && (CLOSED_CLAIM_TOKENS.has(normTok(f.action)) || CLOSED_CLAIM_TOKENS.has(normTok(f.status)) || CLOSED_CLAIM_TOKENS.has(normTok(f.disposition)));
   const isSubstantiveAccountRow = (f: unknown): boolean => {
@@ -624,7 +632,7 @@ function deriveFromVerifiedManifest(
     const sev = normTok(f.severity);
     const isInfoOnly = (sev === 'informational' || sev === 'info' || sev === 'low') && f.blocking !== true;
     if (isInfoOnly) return false;
-    return isRowOpen(f) || f.blocking === true || isCriticalFinding(f) || isRowFixed(f) || isVerifiedOutsideDeferred(f);
+    return isRowOpen(f) || f.blocking === true || isCriticalFinding(f) || isRowFixed(f) || isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   };
   const matchesLedgerBlocker = (f: unknown, b: { id: string; locus: string | null }): boolean => {
     if (!isSubstantiveAccountRow(f) || !record(f)) return false;
@@ -665,9 +673,11 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${ledgerOpenBlockers.length} blocker(s), but findings only match ${matchedBlockers} by ledger_id or locus`));
   }
   const hasAnyFixed = fixedBlockers > 0 || stampedRows.some(r => isSubstantiveAccountRow(r) && isRowFixed(r));
-  const unchangedTree = Boolean(start?.wtree && env.GSTACK_STAMP_WTREE && start.wtree === env.GSTACK_STAMP_WTREE);
+  const baseTreeForFix = normTreeSha(start?.wtree) ?? normTreeSha(mf.bound_tree) ?? renderedTree;
+  const liveTreeForFix = normTreeSha(env.GSTACK_STAMP_WTREE) ?? normTreeSha(env.GSTACK_STAMP_TREE);
+  const unchangedTree = Boolean(baseTreeForFix && liveTreeForFix && baseTreeForFix === liveTreeForFix);
   if (hasAnyFixed && unchangedTree) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed/resolved/restored on an unchanged working tree (${String(start!.wtree).slice(0, 12)})`));
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed/resolved/restored on an unchanged working tree (${String(baseTreeForFix).slice(0, 12)})`));
   }
   const providedOpenCount = stampedRows.filter(isRowOpen).length;
   const openBlocking = providedOpenCount > 0;

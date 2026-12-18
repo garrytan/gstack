@@ -385,10 +385,11 @@ export function evaluateLiveConvergenceGate(
     }
   }
   const auditLines = formatAuditAdvisoryLines(decision);
-  return finalizeLiveConvergenceDecision(env, capMode, summary, derived.input, decision, ancestorBlockers.entries, persisted.state, auditLines, args);
+  return finalizeLiveConvergenceDecision(cwd, env, capMode, summary, derived.input, decision, ancestorBlockers.entries, persisted.state, auditLines, args);
 }
 
 function finalizeLiveConvergenceDecision(
+  cwd: string,
   env: Env,
   capMode: ReviewCapModeResolution,
   summary: ShadowBranchSummary,
@@ -404,7 +405,7 @@ function finalizeLiveConvergenceDecision(
     return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unresolved ancestor blockers remain (${remainingBlockers.join(", ")})`, lines: auditLines };
   }
   if (isConvergenceContinuationDecision(decision)) {
-    const unaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds);
+    const unaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds, { cwd, env });
     if (unaccounted.length > 0) {
       return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unaccounted ancestor unresolved_blockers (${unaccounted.join(", ")})`, lines: auditLines };
     }

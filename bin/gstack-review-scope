@@ -38,7 +38,7 @@ import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines, isWorkdirClean } from '../lib/review-stages';
 import { DOC_SECRET_LINE, SECRET_LINE, TOKEN_SECRET_LINE } from '../lib/review-risk';
 import { scan } from '../lib/redact-engine';
-import { isSafeChangelogFragmentContent } from '../lib/ship-receipt-patch';
+import { AUTO_CARRY_DOC_UNSAFE_LINE, isSafeChangelogFragmentContent, isSafeChangelogFragmentPath } from '../lib/ship-receipt-patch';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
@@ -196,7 +196,7 @@ function cmdRender(rest: string[]): number {
 
 const MAX_RELEASE_META_BYTES = 2 * 1024 * 1024;
 const MAX_RELEASE_FRAGMENT_BYTES = 64 * 1024;
-const RELEASE_META_RE = /^(?:VERSION|CHANGELOG\.md|changelog\.d\/[^/]+\.md)$/;
+const VERSION_LINE_RE = /^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 function hasSecretInText(rel: string, text: string): boolean {
   const lines = text.split('\n');
@@ -205,11 +205,18 @@ function hasSecretInText(rel: string, text: string): boolean {
   return scan(text, { processEnv: {}, sourcePath: rel }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW');
 }
 
-function isSafeReleaseMetaBuffer(rel: string, buf: Buffer, cap: number, policyAbsent: boolean): boolean {
+function isSafeReleaseMetaBuffer(rel: string, buf: Buffer, cap: number, policyAbsent: boolean, fragmentsDir: string | undefined): boolean {
   if (buf.length > cap || buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return false;
   const text = buf.toString('utf8');
   if (hasSecretInText(rel, text)) return false;
-  if (rel.startsWith('changelog.d/') && !isSafeChangelogFragmentContent(rel, text, policyAbsent)) return false;
+  if (rel === 'VERSION') {
+    const trimmed = text.replace(/\r\n/g, '\n').trim();
+    if (!trimmed || trimmed.includes('\n') || !VERSION_LINE_RE.test(trimmed)) return false;
+  } else if (rel === 'CHANGELOG.md') {
+    if (text.replace(/\r\n/g, '\n').split('\n').some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) return false;
+  } else if (fragmentsDir && rel.startsWith(`${fragmentsDir}/`) && !isSafeChangelogFragmentContent(rel, text, policyAbsent)) {
+    return false;
+  }
   return true;
 }
 
@@ -244,29 +251,32 @@ function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string |
     const allowed = new Set([' ', 'M', 'A', '?']);
     if (!allowed.has(x) || !allowed.has(y) || (x === ' ' && y === ' ')) return false;
     const rel = entry.slice(3);
-    if (!RELEASE_META_RE.test(rel) || rel.toLowerCase() === 'changelog.d/readme.md') return false;
     dirtyPaths.push(rel);
     if (!(x === '?' && y === '?')) trackedPaths.push(rel);
     if (x === 'M' || x === 'A') stagedPaths.push(rel);
   }
   if (!dirtyPaths.length) return false;
-  let policyAbsent = true;
-  if (dirtyPaths.some(p => p.startsWith('changelog.d/'))) {
-    const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
-    if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
-    policyAbsent = !policyLoad.present;
-  }
+  const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
+  if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
+  const policyAbsent = !policyLoad.present;
+  const fragmentsDir = policyLoad.policy.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
+  const bookkeeping = policyLoad.policy.bookkeeping ?? [];
+  const baseRefs = policyLoad.source.sha ? [policyLoad.source.sha] : [];
   for (const rel of dirtyPaths) {
+    const isFragment = Boolean(fragmentsDir && rel.startsWith(`${fragmentsDir}/`));
+    if (rel !== 'VERSION' && rel !== 'CHANGELOG.md') {
+      if (!isFragment || !isSafeChangelogFragmentPath(scopeRoot, rel, fragmentsDir, bookkeeping, 'HEAD', baseRefs, true)) return false;
+    }
     const abs = path.join(scopeRoot, rel);
     try {
       const st = fs.lstatSync(abs);
-      const cap = rel.startsWith('changelog.d/') ? MAX_RELEASE_FRAGMENT_BYTES : MAX_RELEASE_META_BYTES;
+      const cap = isFragment ? MAX_RELEASE_FRAGMENT_BYTES : MAX_RELEASE_META_BYTES;
       if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o111) !== 0 || st.size > cap) return false;
-      if (!isSafeReleaseMetaBuffer(rel, fs.readFileSync(abs), cap, policyAbsent)) return false;
+      if (!isSafeReleaseMetaBuffer(rel, fs.readFileSync(abs), cap, policyAbsent, fragmentsDir)) return false;
     } catch { return false; }
   }
   for (const rel of stagedPaths) {
-    const cap = rel.startsWith('changelog.d/') ? MAX_RELEASE_FRAGMENT_BYTES : MAX_RELEASE_META_BYTES;
+    const cap = fragmentsDir && rel.startsWith(`${fragmentsDir}/`) ? MAX_RELEASE_FRAGMENT_BYTES : MAX_RELEASE_META_BYTES;
     const stageRes = git(['-c', 'core.quotePath=false', '--literal-pathspecs', 'ls-files', '-s', '-z', '--', rel], scopeRoot);
     if (!stageRes.ok) return false;
     const stageEntries = stageRes.out.split('\0').filter(Boolean);
@@ -276,7 +286,7 @@ function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string |
     const sizeRes = git(['cat-file', '-s', sm[1]!], scopeRoot);
     if (!sizeRes.ok || !/^\d+$/.test(sizeRes.out.trim()) || Number(sizeRes.out.trim()) > cap) return false;
     const rawBlob = spawnSync('git', ['cat-file', 'blob', sm[1]!], { cwd: scopeRoot, timeout: 30_000, maxBuffer: cap + 1024 });
-    if (rawBlob.status !== 0 || !rawBlob.stdout || !isSafeReleaseMetaBuffer(rel, rawBlob.stdout, cap, policyAbsent)) return false;
+    if (rawBlob.status !== 0 || !rawBlob.stdout || !isSafeReleaseMetaBuffer(rel, rawBlob.stdout, cap, policyAbsent, fragmentsDir)) return false;
   }
   if (trackedPaths.length && !scanDiffAddedSecrets(scopeRoot, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'HEAD', '--', ...trackedPaths], trackedPaths[0]!)) return false;
   if (stagedPaths.length && !scanDiffAddedSecrets(scopeRoot, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'HEAD', '--', ...stagedPaths], stagedPaths[0]!)) return false;

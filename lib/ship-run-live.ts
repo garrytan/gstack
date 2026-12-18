@@ -19,7 +19,7 @@ import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
 import { updateLedgerFileJson, type BranchLedgerFileBase } from './branch-review-starts';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { remoteSlug } from './remote-identity';
-import { ledgerBlockers } from './review-ledger';
+import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
 import { spawnSync } from './spawn-sync';
 import { mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
@@ -162,15 +162,19 @@ function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>):
   const ledger = typeof mf.ledger === 'string' && mf.ledger ? mf.ledger : path.join(outDir, 'review-ledger.jsonl');
   if (!fs.existsSync(ledger)) return false;
   try {
+    const verified = verifyReviewLedger(ledger);
+    if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.unavailable > 0) return false;
+    if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || row.status === 'UNAVAILABLE'))) return false;
     const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
     let lastJudgeIdx = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
     const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
     const outputAfter = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e?.event === 'output');
+    if (outputAfter) return false;
     if (lastJudge && lastJudge.ok !== true) return false;
     const blockers = ledgerBlockers(ledger);
     if (blockers.length > 0) return false;
-    if (lastJudge && lastJudge.ok === true && !outputAfter) return true;
+    if (lastJudge && lastJudge.ok === true) return true;
     return mergedEmpty;
   } catch {
     return false;
@@ -182,14 +186,17 @@ function startHasActiveReadersAt(projectDir: string, token: string, stHead: stri
   for (const file of files(path.join(projectDir, 'review-rounds'), '.json')) {
     const ledger = json(file);
     if (!ledger) return true;
-    const rounds: any[] = Array.isArray(ledger.rounds) ? ledger.rounds : [];
-    for (const r of rounds) {
+    const candidates: any[] = [
+      ...(Array.isArray(ledger.rounds) ? ledger.rounds : []),
+      ...(Array.isArray(ledger.voice_slots) ? ledger.voice_slots : []),
+    ];
+    for (const r of candidates) {
       if (typeof r?.out !== 'string' || !r.out) continue;
       const mf = json(path.join(r.out, 'pass-manifest.json'));
       if (mf?.log_starts && typeof mf.log_starts === 'object' && Object.values(mf.log_starts).includes(token)) return true;
       const sameRev = (typeof r.head === 'string' && r.head.toLowerCase() === stHead)
         || (typeof r.tree === 'string' && r.tree.toLowerCase() === stTree);
-      if (sameRev && manifestHasActiveDispatch(r.out, r.ledger)) return true;
+      if (sameRev && manifestHasActiveDispatch(r.out, r.ledger ?? mf?.ledger)) return true;
     }
   }
   return false;

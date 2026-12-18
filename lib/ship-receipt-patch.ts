@@ -95,7 +95,7 @@ export const AUTO_CARRY_GENERATED_DOC_PATHS = ['docs/context-bill.md', 'docs/inv
 const AUTO_CARRY_GENERATED_DOC_SET = new Set<string>(AUTO_CARRY_GENERATED_DOC_PATHS);
 const MAX_AUTO_CARRY_DOC_BYTES = 2 * 1024 * 1024;
 const MAX_AUTO_CARRY_FRAGMENT_BYTES = 64 * 1024;
-const AUTO_CARRY_DOC_UNSAFE_LINE = [
+export const AUTO_CARRY_DOC_UNSAFE_LINE = [
   /\b(?:ignore\s+(?:all\s+)?previous|system\s+prompt|disable-model-invocation|allowed-tools\s*:|pretooluse|posttooluse|bypass\s+(?:review|gate|security)|skip\s+(?:review|security))\b/i,
   /^\s*(?:(?:curl|wget)\b.*\|\s*(?:sh|bash|zsh)\b|(?:bash|sh|zsh|python3?|node|bun)\s+-c\b|eval\s+|rm\s+-rf\b)/i,
   /<(?:script|iframe|object|embed|style|link|meta|svg|img)\b|javascript\s*:/i,
@@ -192,14 +192,14 @@ export function isSafeChangelogFragmentContent(p: string, text: string, policyAb
   return true;
 }
 
-function isSafeAutoCarryChangelogFragment(
+export function isSafeChangelogFragmentPath(
   repoRoot: string,
-  from: string,
-  to: string,
   p: string,
   fragmentsDir: string | undefined,
   bookkeeping: readonly string[],
-  opts: { policyAbsent: boolean; baseRefs: readonly string[] },
+  refToCheck: string,
+  baseRefs: readonly string[],
+  checkWorktreeSiblings = false,
 ): boolean {
   if (!fragmentsDir) return false;
   const prefix = `${fragmentsDir}/`;
@@ -209,13 +209,27 @@ function isSafeAutoCarryChangelogFragment(
   if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
   if (classifyPath(p, repoRoot) !== 'docs' || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) return false;
   for (const sibling of [`${prefix}SKILL.md`, `${prefix}SKILL.md.tmpl`]) {
-    const sibEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', sibling], repoRoot);
+    const sibEntry = git(['--literal-pathspecs', 'ls-tree', refToCheck, '--', sibling], repoRoot);
     if (sibEntry === undefined || sibEntry !== '') return false;
+    if (checkWorktreeSiblings && fs.existsSync(path.join(repoRoot, sibling))) return false;
   }
-  for (const baseRef of opts.baseRefs) {
+  for (const baseRef of baseRefs) {
     const baseEntry = git(['--literal-pathspecs', 'ls-tree', baseRef, '--', p], repoRoot);
     if (baseEntry === undefined || baseEntry !== '') return false;
   }
+  return true;
+}
+
+function isSafeAutoCarryChangelogFragment(
+  repoRoot: string,
+  from: string,
+  to: string,
+  p: string,
+  fragmentsDir: string | undefined,
+  bookkeeping: readonly string[],
+  opts: { policyAbsent: boolean; baseRefs: readonly string[] },
+): boolean {
+  if (!isSafeChangelogFragmentPath(repoRoot, p, fragmentsDir, bookkeeping, to, opts.baseRefs)) return false;
   const toEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', p], repoRoot);
   if (toEntry === undefined) return false;
   if (toEntry === '') {

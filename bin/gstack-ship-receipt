@@ -2356,7 +2356,8 @@ function cmdStop(rest: string[]): number {
     if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
-    const rowTree = typeof row.tree === 'string' && row.tree.trim() ? row.tree.trim().toLowerCase() : '';
+    const rawRowTree = row.tree ?? row.wtree ?? row.review_binding?.start_wtree;
+    const rowTree = typeof rawRowTree === 'string' && rawRowTree.trim() ? rawRowTree.trim().toLowerCase() : '';
     const rowVerified = row.review_binding?.state === 'verified';
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
@@ -2366,7 +2367,7 @@ function cmdStop(rest: string[]): number {
       const openNow = isFindingOpenLocal(f as Record<string, any>);
       if (!openNow) {
         const openedTree = stopOpen.get(fid);
-        if (rowVerified && openedTree !== undefined && (!openedTree || (rowTree && rowTree !== openedTree))) {
+        if (rowVerified && openedTree && rowTree && rowTree !== openedTree) {
           stopOpen.delete(fid);
         }
       } else if (blocks) {
@@ -2595,7 +2596,18 @@ function cmdVerify(rest: string[], json: boolean): number {
   const treeRoot = (argRoot && rawRecHead && git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], argRoot))
     ? argRoot
     : (cwdRoot ?? argRoot);
-  const verifyRoot = cwdRoot ?? argRoot;
+  const verifyRoots = [...new Set([argRoot, cwdRoot].filter((x): x is string => Boolean(x)))];
+  const checkCapStopsAtVerifyRoots = () => {
+    const capOpts = { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined };
+    if (verifyRoots.length > 0 && recHeadStr) {
+      for (const root of verifyRoots) {
+        const check = unresolvedCapStopAt(root, process.env, capOpts);
+        if (check.blocked) return check;
+      }
+      return { blocked: false, reason: '', blockers: [] as string[], head: recHeadStr, tree: recTreeStr ?? '', evidence_paths: [] as string[] };
+    }
+    return checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
+  };
   if (headArg !== undefined) {
     const resolvedArg = (treeRoot && headArg.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${headArg}^{commit}`], treeRoot)?.toLowerCase() : null) ?? headArg.toLowerCase();
     const resolvedRec = (treeRoot && rawRecHead && rawRecHead.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() : null) ?? rawRecHead;
@@ -2616,14 +2628,21 @@ function cmdVerify(rest: string[], json: boolean): number {
         ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() ?? rawRecHead)
         : rawRecHead);
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-  if (treeRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
+  const requireHeadTree = Boolean(headArg)
+    || receiptObj.head_tree !== undefined
+    || receiptObj.review_loop !== undefined
+    || receiptObj.review_depth !== undefined
+    || receiptObj.pregate !== undefined;
+  if (requireHeadTree && !recTreeStr) {
+    liveHeadMismatch.push({
+      field: 'head_tree',
+      expected: '40-64 hex tree sha',
+      actual: receiptObj.head_tree,
+      reason: `receipt is missing head_tree for commit ${(recHeadStr || 'unknown').slice(0, 12)}`,
+    });
+  } else if (treeRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
     const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], treeRoot)?.toLowerCase() ?? null;
-    const requireHeadTree = Boolean(headArg)
-      || receiptObj.head_tree !== undefined
-      || receiptObj.review_loop !== undefined
-      || receiptObj.review_depth !== undefined
-      || receiptObj.pregate !== undefined;
-    if (actualTree && (recTreeStr ? recTreeStr !== actualTree : requireHeadTree)) {
+    if (actualTree && recTreeStr && recTreeStr !== actualTree) {
       liveHeadMismatch.push({
         field: 'head_tree',
         expected: actualTree,
@@ -2652,9 +2671,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (skillFile !== undefined) {
       legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
     }
-    const capStopLegacy = verifyRoot && recHeadStr
-      ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
-      : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
+    const capStopLegacy = checkCapStopsAtVerifyRoots();
     if (capStopLegacy.blocked) {
       legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
     }
@@ -2668,9 +2685,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
   const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
-  const capStopManifest = verifyRoot && recHeadStr
-    ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
-    : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
+  const capStopManifest = checkCapStopsAtVerifyRoots();
   const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;

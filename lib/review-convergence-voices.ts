@@ -457,6 +457,7 @@ export function findUnaccountedAncestorBlockers(
   summary: ShadowBranchSummary,
   entries: readonly UnclearedAncestorBlockerEntry[],
   rounds: readonly DecisionPointInput["rounds"][number][],
+  gitOpts?: { cwd?: string; env?: NodeJS.ProcessEnv },
 ): string[] {
   const latest = rounds.at(-1);
   const openIds = new Set<string>();
@@ -466,7 +467,9 @@ export function findUnaccountedAncestorBlockers(
     for (const id of findingIdentifiers(f)) openIds.add(id);
   }
   const isOpenAccounted = (b: string): boolean => openIds.has(b.trim().toLowerCase());
-  const isVerifiedClosedFor = (norm: string, stopHead?: string, _stopTree?: string, stopAtMs?: number): boolean => {
+  const isVerifiedClosedFor = (norm: string, stopHead?: string, stopTree?: string, stopAtMs?: number, isStrictAncestor?: boolean): boolean => {
+    const sTree = typeof stopTree === "string" && stopTree.trim() ? stopTree.trim().toLowerCase() : "";
+    const sHead = typeof stopHead === "string" && stopHead.trim() ? stopHead.trim().toLowerCase() : "";
     for (let i = rounds.length - 1; i >= 0; i -= 1) {
       const r = rounds[i]!;
       const rMs = Date.parse(r.evaluated_at_utc);
@@ -476,8 +479,22 @@ export function findUnaccountedAncestorBlockers(
         later.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed" && findingIdentifiers(f).has(norm)),
       );
       if (reopenedLater) continue;
-      if (!stopHead && stopAtMs === undefined) return true;
-      if (Number.isFinite(stopAtMs) && Number.isFinite(rMs) && rMs >= stopAtMs!) return true;
+      if (!sHead && !sTree && stopAtMs === undefined) return true;
+      if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
+      const rTree = typeof r.evaluated_tree_sha === "string" ? r.evaluated_tree_sha.trim().toLowerCase() : "";
+      if (sTree && (!rTree || rTree === sTree)) continue;
+      if (sHead) {
+        const rHead = typeof r.evaluated_head_sha === "string" ? r.evaluated_head_sha.trim().toLowerCase() : "";
+        if (!rHead) continue;
+        if (isStrictAncestor) {
+          if (rHead === sHead) continue;
+          if (gitOpts?.cwd) {
+            const anc = isGitAncestorStrict(gitOpts.cwd, sHead, rHead, gitOpts.env ?? process.env);
+            if (!anc.ok || !anc.isAncestor) continue;
+          }
+        }
+      }
+      return true;
     }
     return false;
   };
@@ -495,13 +512,13 @@ export function findUnaccountedAncestorBlockers(
     const norm = trimmed.toLowerCase();
     const matchingStops = entryByNorm.get(norm);
     const closedAll = matchingStops?.length
-      ? matchingStops.every((e) => isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs))
+      ? matchingStops.every((e) => isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs, e.isStrictAncestor))
       : isVerifiedClosedFor(norm);
     if (!closedAll) unaccounted.add(trimmed);
   }
   for (const e of entries) {
     if (isOpenAccounted(e.blocker)) continue;
-    if (!isVerifiedClosedFor(e.blocker.toLowerCase(), e.stopHead, e.stopTree, e.stopAtMs)) unaccounted.add(e.blocker);
+    if (!isVerifiedClosedFor(e.blocker.toLowerCase(), e.stopHead, e.stopTree, e.stopAtMs, e.isStrictAncestor)) unaccounted.add(e.blocker);
   }
   return [...unaccounted].sort();
 }
