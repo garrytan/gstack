@@ -34,7 +34,7 @@ import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { autoCaptureBranchSnapshot, evaluateTaskContinuity, formatTaskContinuityLine, isSameTreeEdgeReachable, type TaskContinuityEvaluation } from './review-task-continuity';
+import { evaluateTaskContinuity, formatTaskContinuityLine, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -101,7 +101,6 @@ export interface BranchRoundSummary {
   evidence: ExactRevisionEvidence;
   task_continuity?: TaskContinuityEvaluation;
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
-  carried_transition_edges?: ReadonlyArray<{ from_head: string; to_head: string; from_tree: string; to_tree: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
 }
 
@@ -130,7 +129,6 @@ export interface DispatchGateOptions {
   prBody?: string;
   hosted?: HostedPrSnapshot;
   claimedTaskId?: string;
-  skipDepScan?: boolean;
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -351,7 +349,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const expectedBranchId = createHash('sha256').update(rev.branch).digest('hex');
   const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
   const outsideDiff = makeLazyOutsideDiff(cwd, base, env);
-  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env })) {
+  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env, branchId: expectedBranchId })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rowTree || rev.tree);
@@ -644,7 +642,7 @@ function buildExactEvidence(
 
 export function readBranchRoundSummary(
   cwd: string, env: Env = process.env,
-  opts: { branch?: string; head?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; externalStopLocked?: boolean; externalHardStopLocked?: boolean; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean; claimedTaskId?: string; skipDepScan?: boolean } = {},
+  opts: { branch?: string; head?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; externalStopLocked?: boolean; externalHardStopLocked?: boolean; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean; claimedTaskId?: string; skipContinuity?: boolean } = {},
 ): BranchRoundSummary | null {
   const rev = readExactRevision(cwd, env, opts.branch);
   if (!rev) return null;
@@ -754,7 +752,7 @@ export function readBranchRoundSummary(
   };
   const preContLocalSub = authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r));
   const preContClean = isLocalSubstantiveCleanAtHead(preContLocalSub);
-  const taskContinuity = evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, skipDepScan: opts.skipDepScan, localCleanAtHead: preContClean.clean, localFullCleanAtHead: preContClean.fullClean }) ?? undefined;
+  const taskContinuity = opts.skipContinuity ? undefined : (evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, localFullCleanAtHead: preContClean.fullClean }) ?? undefined);
   const verifiedCarried = taskContinuity && (taskContinuity.status === 'verified_unchanged' || taskContinuity.status === 'verified_changed') ? taskContinuity.carried_history : null;
   const carried = verifiedCarried ?? (taskContinuity?.status === 'ambiguous_fail_closed' ? taskContinuity.carried_history : null);
   const carriedStep9Keys = new Set((carried?.records ?? []).filter(r => !r.read_only && !r.voices_only).map(r => `${r.head}:${r.tree}`));
@@ -830,7 +828,6 @@ export function readBranchRoundSummary(
     ...(carried?.lineage_logs?.length ? { carried_lineage_logs: carried.lineage_logs } : {}),
     ...(carried?.costs ? { carried_costs: carried.costs } : {}),
     ...(carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
-    ...(carried?.transition_edges?.length ? { carried_transition_edges: carried.transition_edges } : {}),
   };
 }
 
@@ -1378,7 +1375,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
   const includeRunPasses = opts.kind === 'pass' && !opts.voicesOnly && opts.nextStep !== 'voices' && opts.nextStep !== 'done' && opts.nextStep !== 'targeted';
   const effPrBody = opts.prBody ?? opts.hosted?.prBody;
-  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch, prBody: effPrBody, base: opts.base, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last, includeRunPasses, claimedTaskId: opts.claimedTaskId, skipDepScan: opts.skipDepScan });
+  const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch, prBody: effPrBody, base: opts.base, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last, includeRunPasses, claimedTaskId: opts.claimedTaskId });
   if (!summary) return null;
   const rev = summary.revision;
   const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
@@ -1715,8 +1712,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && lastCompletedRound.head !== rev.head
     && lastCompletedRound.tree !== rev.tree
     && cleanTail.every(r => r.tree !== rev.tree)
-    && (isAncestor(cwd, lastCompletedRound.head, rev.head) || Boolean(summary.carried_transition_edges?.some(e => e.from_tree === lastCompletedRound.tree && e.to_tree === lastCompletedRound.tree && isSameTreeEdgeReachable(lastCompletedRound.head, e.to_head, lastCompletedRound.tree, summary.carried_transition_edges!) && isAncestor(cwd, e.to_head, rev.head))))
-    && (isAncestor(cwd, latestCleanTail.head, rev.head) || Boolean(summary.carried_transition_edges?.some(e => e.from_tree === latestCleanTail.tree && e.to_tree === latestCleanTail.tree && isSameTreeEdgeReachable(latestCleanTail.head, e.to_head, latestCleanTail.tree, summary.carried_transition_edges!) && isAncestor(cwd, e.to_head, rev.head)))),
+    && isAncestor(cwd, lastCompletedRound.head, rev.head)
+    && isAncestor(cwd, latestCleanTail.head, rev.head),
   );
 
   let convReason: string | undefined;
@@ -2202,7 +2199,7 @@ export function recordDispatchedRound(
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, postReview: opts.postReview, nextStep: opts.nextStep, readOnly: opts.readOnly, blockingOpen: opts.blockingOpen, branch: opts.branch, base: opts.base,
       priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last,
-      hosted: opts.hosted, prBody: opts.prBody, claimedTaskId: opts.claimedTaskId, skipDepScan: true,
+      hosted: opts.hosted, prBody: opts.prBody, claimedTaskId: opts.claimedTaskId,
     });
     if (!gate) return null;
     const summary = gate.summary;
@@ -2276,7 +2273,7 @@ export function recordDispatchedRound(
     const idPrefix = isLabSession(env) ? 'lab:dispatch' : 'dispatch';
     const round: BranchReviewRound = {
       id: `${idPrefix}:${rev.head.slice(0, 12)}:${rev.tree.slice(0, 12)}:${ledger.rounds.length + 1}:${randomUUID().slice(0, 8)}`,
-      round_kind: opts.nextStep === 'scoped' ? 'scoped' : 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
+      round_kind: 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
       ...(gate.mode === 'read-only-verify' ? { read_only: true as const, ...(readOnlyAuth ? { read_only_approval: readOnlyAuth.id } : {}) } : {}),
       ...(gate.mode === 'convergence-continue' && gate.convergenceRound ? { convergence_mode: true as const, convergence_round: gate.convergenceRound, ...(gate.convergenceApprovalId ? { convergence_r4_approval: gate.convergenceApprovalId } : {}) } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,
@@ -2320,7 +2317,6 @@ export function recordBranchStop(
       }
       ledger.stops.push({ at: now, run: opts.run, head, tree, rounds: totalRounds, cap: BRANCH_ROUND_CAP, reason: opts.reason ?? 'PR_ROUND_CAP', unresolved_blockers: [...new Set(opts.unresolvedBlockers)], evidence_paths: paths, source: 'stop', ...(opts.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(opts.transientRefusal ? { transient_refusal: true as const } : {}), ...(opts.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...prov });
       writeBranchRoundLedger(summary.file, ledger, env);
-      autoCaptureBranchSnapshot(cwd, env, { branch: summary.branch });
       return { ok: true as const, summary: readBranchRoundSummary(cwd, env, { branch: opts.branch }) ?? summary };
     }));
     return 'code' in held ? { ok: false, error: `${held.code}: ${held.message}` } : held;
@@ -2363,7 +2359,7 @@ export function unresolvedCapStopAt(
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
-  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base, skipDepScan: true });
+  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base });
   const effectiveBranch = summary?.branch ?? opts.branch;
   const canReadApprovals = summary
     ? hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env)

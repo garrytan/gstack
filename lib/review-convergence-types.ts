@@ -112,7 +112,6 @@ export interface ObjectiveLineage {
   claimed_cumulative_elapsed_wall_seconds?: number | null;
   prior_r171_stop_locked: boolean;
   prior_stopped_attempt_exists?: boolean;
-  carried_branch_costs?: { review_cost_usd: number; implementation_cost_usd: number; elapsed_wall_seconds: number };
 }
 
 export interface CaptainRoundAuthorization {
@@ -287,7 +286,6 @@ export interface ShadowBranchSummary {
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
   carried_record_ids?: readonly string[];
-  carried_transition_edges?: ReadonlyArray<{ from_head: string; to_head: string; from_tree: string; to_tree: string }>;
 }
 
 export interface ShadowTimingTelemetry {

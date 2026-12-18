@@ -794,7 +794,7 @@ function pass(): number {
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
-  const requested = explicitBase ?? ((planArgs.includes('--adversarial-ran') || p.task_continuity?.decision?.review_action === 'verify_delta') ? rangeBase : undefined);
+  const requested = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
   const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
@@ -802,14 +802,8 @@ function pass(): number {
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
-  const baseLearnings = readFile(flag('--learnings-file'), 'learnings') ?? null;
-  const affectedDeps: string[] = Array.isArray(p.task_continuity?.delta?.affected_dependencies) ? p.task_continuity.delta.affected_dependencies : [];
-  const continuityLearnings = affectedDeps.length > 0 && p.task_continuity?.decision?.review_action === 'verify_delta'
-    ? `Cross-branch verify_delta affected reverse-import callers to inspect (unchanged in delta diff): ${affectedDeps.join(', ')}`
-    : null;
-  const mergedLearnings = [continuityLearnings, baseLearnings].filter(Boolean).join('\n\n') || null;
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
-    dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: mergedLearnings, extras,
+    dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,

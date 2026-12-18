@@ -476,10 +476,16 @@ function reviewCoversVoice(cov: CoveringReviewEntry, v: ParsedVoiceRow): boolean
   return false;
 }
 
+const rowBranchIdOf = (r: Record<string, any>): string => (
+  typeof r?.review_binding?.branch_id === 'string' ? r.review_binding.branch_id.trim().toLowerCase()
+    : (typeof r?.logged_branch_id === 'string' ? r.logged_branch_id.trim().toLowerCase() : '')
+);
+
 export function readShipReviewRows(
   reviewLogPath: string,
-  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env } = {},
+  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env; branchId?: string } = {},
 ): Record<string, any>[] {
+  const expectedBranchId = opts.branchId?.trim().toLowerCase();
   const findingsCtx = opts.stateRoot && opts.cwd ? { stateRoot: opts.stateRoot, cwd: opts.cwd } : undefined;
   const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base, opts.env);
   if (!fs.existsSync(reviewLogPath)) return [];
@@ -518,6 +524,8 @@ export function readShipReviewRows(
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.event === 'start') continue;
+    const rowBranchIdKey = rowBranchIdOf(r);
+    if (expectedBranchId && rowBranchIdKey && rowBranchIdKey !== expectedBranchId) continue;
     const isShipVia = r.via === 'ship';
     const rawStatus0 = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
     const hasBindingObj = Boolean(r.review_binding && typeof r.review_binding === 'object' && !Array.isArray(r.review_binding));
@@ -538,7 +546,6 @@ export function readShipReviewRows(
       const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
       const incompleteOrStopped = rawStatus0 === 'stopped' || r.completed === false;
-      const rowBranchIdKey = typeof r.review_binding?.branch_id === 'string' ? r.review_binding.branch_id.trim().toLowerCase() : '';
       const key = JSON.stringify([rowBranchIdKey, r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, isLabOriginatedRecord(r), typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       const rowChanPrefix = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
       if (!isShipVia) {
@@ -588,7 +595,13 @@ export function readShipReviewRows(
   const mergedVoiceAnonBlocking = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
-    const sameChan = (c: CoveringReviewEntry) => isLabOriginatedRecord(deduped.get(c.key)?.row) === isLabOriginatedRecord(v.row);
+    const vBid = rowBranchIdOf(v.row);
+    const sameChan = (c: CoveringReviewEntry) => {
+      const cRow = deduped.get(c.key)?.row;
+      if (isLabOriginatedRecord(cRow) !== isLabOriginatedRecord(v.row)) return false;
+      const cBid = cRow ? rowBranchIdOf(cRow) : '';
+      return !vBid || !cBid || vBid === cBid;
+    };
     const cov = (v.pass !== undefined
       ? coveringList.findLast(c => c.pass === v.pass && sameChan(c) && reviewCoversVoice(c, v))
       : undefined)
@@ -615,7 +628,7 @@ export function readShipReviewRows(
       continue;
     }
     if (!v.standaloneEligible) continue;
-    const baseKey = `${isLabOriginatedRecord(v.row) ? 'lab' : 'stable'}:${v.tree || v.commit.slice(0, 12)}`;
+    const baseKey = `${isLabOriginatedRecord(v.row) ? 'lab' : 'stable'}:${vBid}:${v.tree || v.commit.slice(0, 12)}`;
     let gKey = baseKey;
     const existingGroup = voiceGroups.get(baseKey);
     if (existingGroup && v.pass !== undefined) {

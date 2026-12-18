@@ -47,27 +47,14 @@ function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolea
   return spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } }).status === 0;
 }
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
-type MonotonicEdge = { from_head: string; to_head: string; from_tree: string; to_tree: string };
-function isMonotonicAcrossEdges(cwd: string, env: Env, fromHead: string, toHead: string, edges: readonly MonotonicEdge[]): boolean {
-  if (gitIsAncestor(cwd, fromHead, toHead, env)) return true;
-  const valid = edges.filter((e) => e.from_tree === e.to_tree || gitIsAncestor(cwd, e.from_head, e.to_head, env));
-  for (const seen = new Set([fromHead]), q = [fromHead]; q.length;) {
-    const cur = q.shift()!;
-    for (const e of valid) if (!seen.has(e.to_head) && gitIsAncestor(cwd, cur, e.from_head, env)) {
-      if (gitIsAncestor(cwd, e.to_head, toHead, env)) return true;
-      seen.add(e.to_head); q.push(e.to_head);
-    }
-  }
-  return false;
-}
-function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env, edges: readonly MonotonicEdge[] = []): Set<string> | null {
+function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env): Set<string> | null {
   const f = fromRef.trim();
   if (!HEX_SHA_RE.test(f) || !SHA40_RE.test(toSha)) return null;
   const gEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
   const rev = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${f}^{commit}`], { cwd, encoding: "utf8", timeout: 10_000, env: gEnv });
   const fromCommit = String(rev.stdout ?? "").trim().toLowerCase();
   if (rev.status !== 0 || !SHA40_RE.test(fromCommit)) return null;
-  if (!isMonotonicAcrossEdges(cwd, env, prevHead, fromCommit, edges) || !isMonotonicAcrossEdges(cwd, env, fromCommit, toSha, edges)) return null;
+  if (!gitIsAncestor(cwd, prevHead, fromCommit, env) || !gitIsAncestor(cwd, fromCommit, toSha, env)) return null;
   const r = spawnSync("git", ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", fromCommit, toSha.toLowerCase(), "--"], { cwd, encoding: "utf8", timeout: 10_000, env: gEnv });
   if (r.status !== 0) return null;
   const files = new Set<string>();
@@ -80,7 +67,7 @@ export interface ValidatedPersistedState {
   maxRounds: number | null; maxCost: number | null; maxHours: number | null;
   startedMs: number | null; priorStopLocked: boolean;
   predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number;
-  roundsRevUsd: number; roundsImplUsd: number; carriedRev: number; carriedImpl: number; carriedWall: number;
+  roundsRevUsd: number; roundsImplUsd: number;
 }
 const optNonNeg = (v: unknown): number | null =>
   v === undefined || v === null ? 0 : (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -129,7 +116,6 @@ export function validatePersistedConvergenceState(
   const lin = isPlainObj(state.lineage) ? state.lineage : null;
   let startedMs: number | null = null; let priorStopLocked = false;
   let predCost = 0; let predWall = 0; let curRev = 0; let curImpl = 0; let curWall = 0;
-  let carriedRev = 0; let carriedImpl = 0; let carriedWall = 0;
   if (lin) {
     if (lin.prior_r171_stop_locked !== undefined && typeof lin.prior_r171_stop_locked !== "boolean") return { ok: false, reason: "invalid_persisted_lineage" };
     priorStopLocked = lin.prior_r171_stop_locked === true;
@@ -142,12 +128,6 @@ export function validatePersistedConvergenceState(
     const r0 = optNonNeg(lin.current_pr_review_cost_usd); const i0 = optNonNeg(lin.current_pr_implementation_cost_usd); const w0 = optNonNeg(lin.current_pr_elapsed_wall_seconds);
     if (r0 === null || i0 === null || w0 === null) return { ok: false, reason: "invalid_lineage_metrics" };
     curRev = r0; curImpl = i0; curWall = w0;
-    if (lin.carried_branch_costs !== undefined && lin.carried_branch_costs !== null) {
-      if (!isPlainObj(lin.carried_branch_costs)) return { ok: false, reason: "invalid_lineage_metrics" };
-      const cr = optNonNeg(lin.carried_branch_costs.review_cost_usd), ci = optNonNeg(lin.carried_branch_costs.implementation_cost_usd), cw = optNonNeg(lin.carried_branch_costs.elapsed_wall_seconds);
-      if (cr === null || ci === null || cw === null) return { ok: false, reason: "invalid_lineage_metrics" };
-      carriedRev = cr; carriedImpl = ci; carriedWall = cw;
-    }
     if (lin.predecessor_attempts !== undefined && lin.predecessor_attempts !== null) {
       if (!Array.isArray(lin.predecessor_attempts)) return { ok: false, reason: "invalid_predecessor_attempt" };
       for (const item of lin.predecessor_attempts) {
@@ -174,7 +154,7 @@ export function validatePersistedConvergenceState(
       roundsRevUsd += rr; roundsImplUsd += ri;
     }
   }
-  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, roundsRevUsd, roundsImplUsd, carriedRev, carriedImpl, carriedWall } };
+  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, roundsRevUsd, roundsImplUsd } };
 }
 
 export function isPersistedRollbackActive(env: Env, slug: string, branch: string, nowMs = Date.now()): PersistedRollbackCheck {
@@ -557,11 +537,8 @@ function mergeMonotonicLineage(
   const envCost = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors)].filter((v): v is number => v !== null);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
   const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
-  const ownCurRev = Math.max(0, (pData?.curRev ?? 0) - Math.min(pData?.carriedRev ?? 0, cRev));
-  const ownCurImpl = Math.max(0, (pData?.curImpl ?? 0) - Math.min(pData?.carriedImpl ?? 0, cImpl));
-  const ownCurWall = Math.max(0, rawElapsedSec - Math.min(pData?.carriedWall ?? 0, carriedWallSec));
-  const rawRevUsd = Math.max(pData?.curRev ?? 0, Math.max(ownCurRev, pData?.roundsRevUsd ?? 0) + cRev);
-  const rawImplUsd = Math.max(pData?.curImpl ?? 0, Math.max(ownCurImpl, pData?.roundsImplUsd ?? 0) + cImpl);
+  const rawRevUsd = Math.max(pData?.curRev ?? 0, (pData?.roundsRevUsd ?? 0) + cRev);
+  const rawImplUsd = Math.max(pData?.curImpl ?? 0, (pData?.roundsImplUsd ?? 0) + cImpl);
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
   const residualWallSec = Math.max(0, liveElapsedSec - predWall), envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
   const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
@@ -573,9 +550,8 @@ function mergeMonotonicLineage(
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
     supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
-    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec, Math.max(ownCurWall, localActiveSec) + carriedWallSec),
+    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec, localActiveSec + carriedWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
-    ...(cRev > 0 || cImpl > 0 || carriedWallSec > 0 ? { carried_branch_costs: { review_cost_usd: cRev, implementation_cost_usd: cImpl, elapsed_wall_seconds: carriedWallSec } } : {}),
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
     architectural_delta_summary: typeof rawLin?.architectural_delta_summary === "string" ? rawLin.architectural_delta_summary : null,
@@ -591,7 +567,6 @@ function mergeMonotonicLineage(
 function buildAuthoritativeSnapshots(
   cwd: string, env: Env, fixRecords: ShadowBranchRound[], scannedRounds: ScannedReviewRound[],
   initEarliestMs: number, nowMs: number, prRef: string, liveHead: string, base?: string,
-  carriedEdges: readonly MonotonicEdge[] = [],
 ): { ok: true; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
   const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
     const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
@@ -668,13 +643,13 @@ function buildAuthoritativeSnapshots(
     const rowGitTree = gitTreeOf(cwd, row.head, env);
     if (!rowGitTree || rowGitTree !== row.tree) return { ok: false, reason: "git_tree_mismatch" };
     if (isStep94CommitThenLog && gitTreeOf(cwd, evalHead, env) !== evalTree) return { ok: false, reason: "git_tree_mismatch" };
-    if (i > 0 && !isMonotonicAcrossEdges(cwd, env, prevHead, evalHead, carriedEdges)) return { ok: false, reason: "non_monotonic_git_ancestry" };
+    if (i > 0 && !gitIsAncestor(cwd, prevHead, evalHead, env)) return { ok: false, reason: "non_monotonic_git_ancestry" };
     const roundNumber = i + 1;
     const treeChanged = i > 0 && evalTree !== prevTree && evalHead !== prevHead;
     const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "frozen" || row.reviewScope === "diff-plus-blocking");
     let allowedImplicitFiles: Set<string> | null = null;
     if (needsRangeFiles) {
-      const diffFiles = gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, prevHead, env, carriedEdges);
+      const diffFiles = gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, prevHead, env);
       if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
@@ -695,7 +670,7 @@ function buildAuthoritativeSnapshots(
     prevTree = evalTree;
     lastRowHead = row.head;
   }
-  if (!isMonotonicAcrossEdges(cwd, env, prevHead, liveHead, carriedEdges) || (lastRowHead && !isMonotonicAcrossEdges(cwd, env, lastRowHead, liveHead, carriedEdges))) return { ok: false, reason: "live_head_not_descendant_of_reviewed_head" };
+  if (!gitIsAncestor(cwd, prevHead, liveHead, env) || (lastRowHead && !gitIsAncestor(cwd, lastRowHead, liveHead, env))) return { ok: false, reason: "live_head_not_descendant_of_reviewed_head" };
   return { ok: true, snapshots, prevHead, prevTree, earliestMs };
 }
 
@@ -739,14 +714,7 @@ export function deriveAuthoritativeConvergenceInput(
     scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
-  const eqHeads = new Set<string>(), adjByTree = new Map<string, Map<string, Set<string>>>();
-  for (const e of summary.carried_transition_edges ?? []) if (e.from_tree === e.to_tree) {
-    const g = adjByTree.get(e.from_tree) ?? adjByTree.set(e.from_tree, new Map()).get(e.from_tree)!;
-    (g.get(e.from_head) ?? g.set(e.from_head, new Set()).get(e.from_head)!).add(e.to_head);
-    (g.get(e.to_head) ?? g.set(e.to_head, new Set()).get(e.to_head)!).add(e.from_head);
-  }
-  for (const g of adjByTree.values()) for (const s of g.keys()) for (const seen = new Set([s]), q = [s]; q.length;) for (const n of g.get(q.shift()!) ?? []) if (!seen.has(n)) { seen.add(n); eqHeads.add(`${s}:${n}`); q.push(n); }
-  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, eqHeads.size ? { equivalentSameTreeHeads: eqHeads } : undefined);
+  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable);
   if (!recon.ok) return { ok: false, reason: recon.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;
@@ -754,7 +722,7 @@ export function deriveAuthoritativeConvergenceInput(
     const legacyOk = i < fixRecords.length - 1 && scan.rounds.some((sr) => sr.legacyPreUpgrade === true && sr.completed && sr.head === r.head.toLowerCase() && sr.tree === r.tree.toLowerCase());
     if (!legacyOk) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
   }
-  const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base, summary.carried_transition_edges ?? []);
+  const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;

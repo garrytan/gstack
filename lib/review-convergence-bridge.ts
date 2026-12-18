@@ -540,11 +540,8 @@ function checkActiveConvergenceCeilings(
     if (n > envCost) envCost = n;
   }
   const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
-  const ownCurRev = Math.max(0, (d?.curRev ?? 0) - Math.min(d?.carriedRev ?? 0, cRev));
-  const ownCurImpl = Math.max(0, (d?.curImpl ?? 0) - Math.min(d?.carriedImpl ?? 0, cImpl));
-  const ownCurWall = Math.max(0, (d?.curWall ?? 0) - Math.min(d?.carriedWall ?? 0, cWall));
-  const curRev = Math.max(d?.curRev ?? 0, Math.max(ownCurRev, d?.roundsRevUsd ?? 0) + cRev);
-  const curImpl = Math.max(d?.curImpl ?? 0, Math.max(ownCurImpl, d?.roundsImplUsd ?? 0) + cImpl);
+  const curRev = Math.max(d?.curRev ?? 0, (d?.roundsRevUsd ?? 0) + cRev);
+  const curImpl = Math.max(d?.curImpl ?? 0, (d?.roundsImplUsd ?? 0) + cImpl);
   const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
   if (totalCost >= maxCost) {
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
@@ -557,7 +554,7 @@ function checkActiveConvergenceCeilings(
   const earliestRec = earliestRecordStartMs(allRecords, nowMs);
   const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
   const localRecWall = computeActiveReviewSeconds(localRecords, nowMs);
-  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall, Math.max(ownCurWall, localRecWall) + cWall));
+  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall, localRecWall + cWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
   }
