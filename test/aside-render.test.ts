@@ -1002,6 +1002,76 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
     expect(readLines(log).at(-1)).toBe('closetab 7');
   });
 
+  test('transient or persisting EBUSY cleanup errors on eval-*.js or workDir never reject renderWithBrowse or mask eval results/errors', async () => {
+    const bigExpr = `"${'z'.repeat(MAX_INLINE_JS_CHARS + 50)}"`;
+    const realRm = fs.rmSync;
+    const leakedDirs = new Set<string>();
+
+    // Case 1: transient EBUSY on per-call eval-*.js only (workDir cleanup succeeds).
+    {
+      const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
+        if (/[\\/]eval-\d+\.js$/.test(String(p))) {
+          throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const r = await renderWithBrowse({ file: doc, steps: [{ kind: 'eval', expression: bigExpr }] }, fake({ eval: 'echo "Locked Script OK"' }));
+        expectOk(r);
+        expect(r.evals).toEqual({ 0: 'Locked Script OK' });
+        expect(r.stdout).toContain('eval script cleanup deferred: EBUSY: resource busy');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    // Case 2: persisting EBUSY on both eval-*.js and outer workDir — must still resolve with ok:true and result.
+    {
+      const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
+        const s = String(p);
+        if (s.includes('gstack-render-browse-')) {
+          if (!/[\\/]eval-\d+\.js$/.test(s)) leakedDirs.add(s);
+          throw Object.assign(new Error('EBUSY: dir locked'), { code: 'EBUSY' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const r = await renderWithBrowse({ file: doc, steps: [{ kind: 'eval', expression: bigExpr }] }, fake({ eval: 'echo "Persisted Lock OK"' }));
+        expectOk(r);
+        expect(r.evals).toEqual({ 0: 'Persisted Lock OK' });
+        expect(r.stdout).toContain('eval script cleanup deferred: EBUSY: dir locked');
+        expect(r.stdout).toContain('workDir cleanup failed: EBUSY: dir locked');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    // Case 3: failing eval + persisting EBUSY on workDir — must preserve the original browse eval error.
+    {
+      const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
+        const s = String(p);
+        if (s.includes('gstack-render-browse-')) {
+          if (!/[\\/]eval-\d+\.js$/.test(s)) leakedDirs.add(s);
+          throw Object.assign(new Error('EPERM: dir locked'), { code: 'EPERM' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const r = await renderWithBrowse(
+          { file: doc, steps: [{ kind: 'eval', expression: bigExpr }] },
+          fake({ eval: 'echo "JS execution blocked: cookies were imported for another origin" >&2; exit 1' }),
+        );
+        expect(r.ok).toBe(false);
+        expect(r.error!.startsWith('browse eval refused:')).toBe(true);
+        expect(r.stdout).toContain('workDir cleanup failed: EPERM: dir locked');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    for (const d of leakedDirs) realRm(d, { recursive: true, force: true });
+  });
+
   test('"JS execution blocked" from the daemon → the cookie-import explanation with the $B stop remedy; the console hook degrades quietly', async () => {
     const r = await renderWithBrowse({ file: doc, steps: [{ kind: 'eval', expression: 'document.title' }] }, fake({ js: 'echo "JS execution blocked: cookies were imported for another origin" >&2; exit 1' }));
     expect(r.ok).toBe(false);

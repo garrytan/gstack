@@ -479,27 +479,22 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
   window.scrollTo(0, 0);
   const vw = innerWidth;
   const key = Symbol.for('gstack.designLint.savedStyles');
-  const g = window as unknown as Record<symbol, WeakMap<Element, Map<string, [string, string, string]>>>;
+  const g = window as unknown as Record<symbol, WeakMap<Element, { raw: string | null; text: boolean; ring: boolean }>>;
   const store = g[key] || (g[key] = new WeakMap());
-  const shorthands: Record<string, string> = { '-webkit-text-stroke-width': '-webkit-text-stroke', 'text-decoration-color': 'text-decoration', 'outline-style': 'outline' };
   const els = items.map((item) => document.querySelector(item.path) as HTMLElement | null);
   els.forEach((el, i) => {
     if (!el || !el.style) return;
-    let saved = store.get(el);
-    if (!saved) { saved = new Map(); store.set(el, saved); }
-    const props: Array<[string, string]> = items[i].kind === 'text'
+    let entry = store.get(el);
+    if (!entry) {
+      entry = { raw: el.getAttribute('style'), text: false, ring: false };
+      store.set(el, entry);
+    }
+    const kind = items[i].kind === 'text' ? 'text' : 'ring';
+    entry[kind] = true;
+    const props: Array<[string, string]> = kind === 'text'
       ? [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']]
       : [['outline-style', 'none'], ['box-shadow', 'none']];
-    for (const [k, v] of props) {
-      if (!saved.has(k)) {
-        const val = el.style.getPropertyValue(k);
-        const sh = !val ? shorthands[k] : '';
-        const shVal = sh ? el.style.getPropertyValue(sh) : '';
-        if (sh && shVal) saved.set(k, [sh, shVal, el.style.getPropertyPriority(sh)]);
-        else saved.set(k, [k, val, el.style.getPropertyPriority(k)]);
-      }
-      el.style.setProperty(k, v, 'important');
-    }
+    for (const [k, v] of props) el.style.setProperty(k, v, 'important');
   });
   return items.map((item, i) => {
     const el = els[i];
@@ -518,31 +513,29 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
 // sloplint-render pixelBehind's restore
 export function glRestore(P: Probes, items: PixelItem[]): number {
   const key = Symbol.for('gstack.designLint.savedStyles');
-  const g = window as unknown as Record<symbol, WeakMap<Element, Map<string, [string, string, string]>>>;
+  const g = window as unknown as Record<symbol, WeakMap<Element, { raw: string | null; text: boolean; ring: boolean }>>;
   const store = g[key];
   let n = 0;
   for (const item of items) {
     const el = document.querySelector(item.path) as HTMLElement | null;
     if (!el || !el.style) continue;
-    const saved = store?.get(el);
-    if (saved) {
-      const keys = item.kind === 'text'
-        ? ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color']
-        : ['outline-style', 'box-shadow'];
-      for (const k of keys) {
-        const prev = saved.get(k);
-        if (!prev) continue;
-        saved.delete(k);
-        if (prev[0] !== k) {
-          el.style.removeProperty(k);
-          el.style.setProperty(prev[0], prev[1], prev[2]);
-        } else if (prev[1]) {
-          el.style.setProperty(k, prev[1], prev[2]);
-        } else {
-          el.style.removeProperty(k);
+    const entry = store?.get(el);
+    const kind = item.kind === 'text' ? 'text' : 'ring';
+    if (entry && entry[kind]) {
+      entry[kind] = false;
+      if (entry.raw === null) el.removeAttribute('style');
+      else el.setAttribute('style', entry.raw);
+      if (entry.text) {
+        for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']] as const) {
+          el.style.setProperty(k, v, 'important');
         }
       }
-      if (saved.size === 0) store.delete(el);
+      if (entry.ring) {
+        for (const [k, v] of [['outline-style', 'none'], ['box-shadow', 'none']] as const) {
+          el.style.setProperty(k, v, 'important');
+        }
+      }
+      if (!entry.text && !entry.ring) store.delete(el);
     }
     n++;
   }

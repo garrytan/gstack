@@ -676,6 +676,7 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   let work: string | undefined;
   let srv: { url: string; stop: () => void } | undefined;
   let tab: number | undefined;
+  let result: RenderResult | undefined;
   try {
     const workDir = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
     work = workDir;
@@ -769,13 +770,20 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
     await viewport(null);
     const errs = await bestEffortJs('JSON.stringify(window.__gstackErrs || [])', 'PAGE_ERRORS');
     if (errs !== null) log.push(`PAGE_ERRORS=${errs}`);
-    return { ok: true, engine: 'browse', outputs, evals, stdout: log.join('\n') };
+    return (result = { ok: true, engine: 'browse', outputs, evals, stdout: log.join('\n') });
   } catch (e) {
-    return fail((e as Error).message);
+    return (result = fail((e as Error).message));
   } finally {
     if (tab !== undefined) await runProc(bin, ['closetab', String(tab)], 15_000, b.browseEnv);
     srv?.stop();
-    if (work) fs.rmSync(work, { recursive: true, force: true });
+    if (work) {
+      try {
+        fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+      } catch (cleanupErr) {
+        log.push(`workDir cleanup failed: ${(cleanupErr as Error).message}`);
+        if (result) result.stdout = log.join('\n');
+      }
+    }
   }
 }
 

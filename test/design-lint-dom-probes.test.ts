@@ -105,202 +105,138 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     expect(() => new Function('window', 'return ' + appProbeScript('P.clipped(P, document.body)'))).not.toThrow();
   });
 
-  test('glHide/glRestore preserves inline style values, !important priorities, and -webkit-text-stroke colors across browser CSSOM and JSDOM', () => {
-    type Entry = { value: string; priority: string };
-    const makeStyle = (initial: Record<string, [string, string]>, decomposeStroke: boolean) => {
-      const map = new Map<string, Entry>();
-      const setProp = (prop: string, value: string, priority = '') => {
-        if (decomposeStroke && prop === '-webkit-text-stroke') {
-          const parts = value.trim().split(/\s+/);
-          map.set('-webkit-text-stroke-width', { value: parts[0] || '0', priority });
-          map.set('-webkit-text-stroke-color', { value: parts.slice(1).join(' ') || 'initial', priority });
-          return;
+  test('glHide/glRestore preserves raw inline styles, !important priorities, var() shorthands with sibling longhands, concurrent hides, and unstyled elements', () => {
+    type Decl = { value: string; priority: string };
+    const makeEl = (initialStyle: string | null) => {
+      let rawAttr: string | null = initialStyle;
+      const map = new Map<string, Decl>();
+      const parseAttr = (raw: string | null) => {
+        map.clear();
+        if (!raw) return;
+        for (const part of raw.split(';')) {
+          const idx = part.indexOf(':');
+          if (idx < 0) continue;
+          const prop = part.slice(0, idx).trim();
+          let val = part.slice(idx + 1).trim();
+          let priority = '';
+          if (/!important\s*$/i.test(val)) {
+            priority = 'important';
+            val = val.replace(/!important\s*$/i, '').trim();
+          }
+          if (prop) map.set(prop, { value: val, priority });
         }
-        map.set(prop, { value, priority });
       };
-      for (const [k, [v, p]] of Object.entries(initial)) setProp(k, v, p);
+      const syncAttr = () => {
+        rawAttr = [...map.entries()].map(([k, d]) => `${k}: ${d.value}${d.priority ? ' !' + d.priority : ''};`).join(' ');
+      };
+      parseAttr(rawAttr);
       return {
-        getPropertyValue: (prop: string) => {
-          if (decomposeStroke && prop === '-webkit-text-stroke') {
-            const w = map.get('-webkit-text-stroke-width');
-            const c = map.get('-webkit-text-stroke-color');
-            return w && c && w.priority === c.priority ? `${w.value} ${c.value}` : '';
+        getAttribute: (name: string) => (name === 'style' ? rawAttr : null),
+        hasAttribute: (name: string) => (name === 'style' ? rawAttr !== null : false),
+        setAttribute: (name: string, value: string) => {
+          if (name === 'style') {
+            rawAttr = value;
+            parseAttr(rawAttr);
           }
-          return map.get(prop)?.value ?? '';
         },
-        getPropertyPriority: (prop: string) => {
-          if (decomposeStroke && prop === '-webkit-text-stroke') {
-            const wp = map.get('-webkit-text-stroke-width')?.priority ?? '';
-            const cp = map.get('-webkit-text-stroke-color')?.priority ?? '';
-            return wp && wp === cp ? wp : '';
+        removeAttribute: (name: string) => {
+          if (name === 'style') {
+            rawAttr = null;
+            map.clear();
           }
-          return map.get(prop)?.priority ?? '';
         },
-        setProperty: setProp,
-        removeProperty: (prop: string) => {
-          if (decomposeStroke && prop === '-webkit-text-stroke') {
-            map.delete('-webkit-text-stroke-width');
-            map.delete('-webkit-text-stroke-color');
-            return '';
-          }
-          const prev = map.get(prop)?.value ?? '';
-          map.delete(prop);
-          return prev;
-        },
-      };
-    };
-    const makeEl = (initial: Record<string, [string, string]>, decomposeStroke: boolean) => ({
-      style: makeStyle(initial, decomposeStroke),
-      getBoundingClientRect: () => ({ left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }),
-    });
-
-    const textEl = makeEl({
-      color: ['#777', 'important'],
-      'text-shadow': ['0 1px 2px rgba(0, 0, 0, 0.4)', ''],
-      '-webkit-text-stroke': ['2px rgb(255, 0, 0)', 'important'],
-      'text-decoration-color': ['#336699', 'important'],
-      'outline-style': ['solid', ''],
-      'box-shadow': ['0 0 0 2px #0055ff', 'important'],
-    }, true);
-    const strokeColorOnlyEl = makeEl({ '-webkit-text-stroke-color': ['crimson', ''] }, true);
-    const jsdomEl = makeEl({ color: ['#555', 'important'], '-webkit-text-stroke': ['2px red', 'important'] }, false);
-    const plainEl = makeEl({}, true);
-    const ringEl = makeEl({
-      color: ['#222', 'important'],
-      'outline-style': ['dashed', 'important'],
-      'box-shadow': ['0 2px 4px black', ''],
-    }, true);
-    // Simulate CSS Custom Properties Level 1 §3.1 pending-substitution shorthands:
-    // longhands return "" while shorthand holds var(...), and mutating a longhand clears the shorthand.
-    const makeVarShorthandEl = (initial: Record<string, [string, string]>) => {
-      const map = new Map<string, Entry>();
-      const shorthands: Record<string, string> = {
-        '-webkit-text-stroke-width': '-webkit-text-stroke',
-        'text-decoration-color': 'text-decoration',
-        'outline-style': 'outline',
-      };
-      for (const [k, [v, p]] of Object.entries(initial)) map.set(k, { value: v, priority: p });
-      return {
         style: {
           getPropertyValue: (prop: string) => map.get(prop)?.value ?? '',
           getPropertyPriority: (prop: string) => map.get(prop)?.priority ?? '',
           setProperty: (prop: string, value: string, priority = '') => {
-            if (shorthands[prop]) map.delete(shorthands[prop]);
             map.set(prop, { value, priority });
+            syncAttr();
           },
-          removeProperty: (prop: string) => { const prev = map.get(prop)?.value ?? ''; map.delete(prop); return prev; },
+          removeProperty: (prop: string) => {
+            const prev = map.get(prop)?.value ?? '';
+            map.delete(prop);
+            syncAttr();
+            return prev;
+          },
         },
         getBoundingClientRect: () => ({ left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }),
       };
     };
-    const varEl = makeVarShorthandEl({
-      '-webkit-text-stroke': ['var(--stroke)', 'important'],
-      'text-decoration': ['var(--dec)', ''],
-      outline: ['var(--ring)', 'important'],
-    });
+
+    const textStyle = 'color: #777 !important; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); -webkit-text-stroke: 2px rgb(255, 0, 0) !important; text-decoration-color: #336699 !important; outline-style: solid; box-shadow: 0 0 0 2px #0055ff !important;';
+    const textEl = makeEl(textStyle);
+    const strokeColorOnlyEl = makeEl('-webkit-text-stroke-color: crimson;');
+    const plainEl = makeEl(null);
+    const emptyStyleEl = makeEl('');
+    const varSiblingStyle = '-webkit-text-stroke: var(--s); -webkit-text-stroke-color: orange; text-decoration: var(--d); text-decoration-thickness: 4px; outline: var(--r); outline-color: blue;';
+    const varSiblingEl = makeEl(varSiblingStyle);
+    const bothStyle = 'color: #222 !important; outline-style: dashed !important; box-shadow: 0 2px 4px black;';
+    const bothEl = makeEl(bothStyle);
     const stylelessEl = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 50, bottom: 20, width: 50, height: 20 }) };
 
     const nodes: Record<string, unknown> = {
       '#text': textEl,
       '#stroke-color': strokeColorOnlyEl,
-      '#jsdom': jsdomEl,
       '#plain': plainEl,
-      '#ring': ringEl,
-      '#var': varEl,
+      '#empty': emptyStyleEl,
+      '#var-sibling': varSiblingEl,
+      '#both': bothEl,
       '#nostyle': stylelessEl,
     };
-    const fakeWin = {
-      scrollTo: () => {},
-      __gstackLint: undefined as unknown,
-    };
+    const fakeWin = { scrollTo: () => {}, __gstackLint: undefined as unknown };
     const fakeDoc = {
       createElement: () => ({ width: 0, height: 0, getContext: () => ({ clearRect() {}, fillRect() {}, getImageData: () => ({ data: [0, 0, 0, 0] }), fillStyle: '' }) }),
       querySelector: (sel: string) => nodes[sel] ?? null,
     };
     const P = new Function('window', 'document', 'innerWidth', 'scrollY', 'return ' + installScript())(fakeWin, fakeDoc, 1280, 0);
 
-    // Calling restore before hide must not wipe existing inline styles, and missing/styleless elements yield null rects.
+    // Restoring before hide must not touch styles; missing/styleless elements yield null rects.
     expect(P.restore(P, [{ path: '#text', kind: 'text' }, { path: '#missing', kind: 'text' }, { path: '#nostyle', kind: 'text' }])).toBe(1);
-    expect(textEl.style.getPropertyValue('color')).toBe('#777');
+    expect(textEl.getAttribute('style')).toBe(textStyle);
     expect(P.hide(P, [{ path: '#missing', kind: 'text' }, { path: '#nostyle', kind: 'text' }])).toEqual([null, null]);
 
+    // Duplicate hide entries in one batch + idempotent restore.
     const textItems = [
       { path: '#text', kind: 'text' },
       { path: '#text', kind: 'text' },
       { path: '#stroke-color', kind: 'text' },
-      { path: '#jsdom', kind: 'text' },
       { path: '#plain', kind: 'text' },
-      { path: '#var', kind: 'text' },
+      { path: '#empty', kind: 'text' },
+      { path: '#var-sibling', kind: 'text' },
     ];
     P.hide(P, textItems);
-
     expect(textEl.style.getPropertyValue('color')).toBe('transparent');
     expect(textEl.style.getPropertyPriority('color')).toBe('important');
-    expect(textEl.style.getPropertyValue('-webkit-text-stroke-width')).toMatch(/^0(?:px)?$/);
-    expect(textEl.style.getPropertyPriority('-webkit-text-stroke-width')).toBe('important');
-    expect(textEl.style.getPropertyValue('-webkit-text-stroke-color')).toBe('rgb(255, 0, 0)');
-    expect(textEl.style.getPropertyPriority('-webkit-text-stroke-color')).toBe('important');
-    expect(strokeColorOnlyEl.style.getPropertyValue('-webkit-text-stroke-color')).toBe('crimson');
-    expect(textEl.style.getPropertyValue('outline-style')).toBe('solid');
-    expect(textEl.style.getPropertyValue('box-shadow')).toBe('0 0 0 2px #0055ff');
+    expect(textEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('0px');
+    expect(plainEl.hasAttribute('style')).toBe(true);
 
     P.restore(P, textItems);
     P.restore(P, textItems);
+    expect(textEl.getAttribute('style')).toBe(textStyle);
+    expect(strokeColorOnlyEl.getAttribute('style')).toBe('-webkit-text-stroke-color: crimson;');
+    expect(plainEl.hasAttribute('style')).toBe(false);
+    expect(plainEl.getAttribute('style')).toBeNull();
+    expect(emptyStyleEl.hasAttribute('style')).toBe(true);
+    expect(emptyStyleEl.getAttribute('style')).toBe('');
+    expect(varSiblingEl.getAttribute('style')).toBe(varSiblingStyle);
 
-    expect(textEl.style.getPropertyValue('color')).toBe('#777');
-    expect(textEl.style.getPropertyPriority('color')).toBe('important');
-    expect(textEl.style.getPropertyValue('text-shadow')).toBe('0 1px 2px rgba(0, 0, 0, 0.4)');
-    expect(textEl.style.getPropertyPriority('text-shadow')).toBe('');
-    expect(textEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('2px');
-    expect(textEl.style.getPropertyPriority('-webkit-text-stroke-width')).toBe('important');
-    expect(textEl.style.getPropertyValue('-webkit-text-stroke-color')).toBe('rgb(255, 0, 0)');
-    expect(textEl.style.getPropertyPriority('-webkit-text-stroke-color')).toBe('important');
-    expect(textEl.style.getPropertyValue('text-decoration-color')).toBe('#336699');
-    expect(textEl.style.getPropertyPriority('text-decoration-color')).toBe('important');
-    expect(textEl.style.getPropertyValue('outline-style')).toBe('solid');
-    expect(textEl.style.getPropertyValue('box-shadow')).toBe('0 0 0 2px #0055ff');
-    expect(textEl.style.getPropertyPriority('box-shadow')).toBe('important');
+    // Concurrent text + ring hides: restoring text keeps ring hidden; restoring ring restores raw style verbatim.
+    P.hide(P, [{ path: '#both', kind: 'text' }, { path: '#var-sibling', kind: 'ring', pad: 4 }]);
+    P.hide(P, [{ path: '#both', kind: 'ring', pad: 4 }]);
+    expect(bothEl.style.getPropertyValue('color')).toBe('transparent');
+    expect(bothEl.style.getPropertyValue('outline-style')).toBe('none');
+    expect(bothEl.style.getPropertyValue('box-shadow')).toBe('none');
 
-    expect(strokeColorOnlyEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('');
-    expect(strokeColorOnlyEl.style.getPropertyValue('-webkit-text-stroke-color')).toBe('crimson');
+    P.restore(P, [{ path: '#both', kind: 'text' }]);
+    expect(bothEl.style.getPropertyValue('color')).toBe('#222');
+    expect(bothEl.style.getPropertyPriority('color')).toBe('important');
+    expect(bothEl.style.getPropertyValue('outline-style')).toBe('none');
+    expect(bothEl.style.getPropertyPriority('outline-style')).toBe('important');
+    expect(bothEl.style.getPropertyValue('box-shadow')).toBe('none');
 
-    expect(jsdomEl.style.getPropertyValue('color')).toBe('#555');
-    expect(jsdomEl.style.getPropertyPriority('color')).toBe('important');
-    expect(jsdomEl.style.getPropertyValue('-webkit-text-stroke')).toBe('2px red');
-    expect(jsdomEl.style.getPropertyPriority('-webkit-text-stroke')).toBe('important');
-    expect(jsdomEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('');
-
-    for (const k of ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color']) {
-      expect(plainEl.style.getPropertyValue(k)).toBe('');
-      expect(plainEl.style.getPropertyPriority(k)).toBe('');
-    }
-
-    expect(varEl.style.getPropertyValue('-webkit-text-stroke')).toBe('var(--stroke)');
-    expect(varEl.style.getPropertyPriority('-webkit-text-stroke')).toBe('important');
-    expect(varEl.style.getPropertyValue('text-decoration')).toBe('var(--dec)');
-    expect(varEl.style.getPropertyPriority('text-decoration')).toBe('');
-    expect(varEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('');
-    expect(varEl.style.getPropertyValue('text-decoration-color')).toBe('');
-    expect(varEl.style.getPropertyValue('outline')).toBe('var(--ring)');
-
-    const ringItems = [{ path: '#ring', kind: 'ring', pad: 4 }, { path: '#var', kind: 'ring', pad: 4 }];
-    P.hide(P, ringItems);
-    expect(ringEl.style.getPropertyValue('outline-style')).toBe('none');
-    expect(ringEl.style.getPropertyPriority('outline-style')).toBe('important');
-    expect(ringEl.style.getPropertyValue('box-shadow')).toBe('none');
-    expect(ringEl.style.getPropertyPriority('box-shadow')).toBe('important');
-    expect(ringEl.style.getPropertyValue('color')).toBe('#222');
-
-    P.restore(P, ringItems);
-    expect(ringEl.style.getPropertyValue('outline-style')).toBe('dashed');
-    expect(ringEl.style.getPropertyPriority('outline-style')).toBe('important');
-    expect(ringEl.style.getPropertyValue('box-shadow')).toBe('0 2px 4px black');
-    expect(ringEl.style.getPropertyPriority('box-shadow')).toBe('');
-    expect(ringEl.style.getPropertyValue('color')).toBe('#222');
-    expect(ringEl.style.getPropertyPriority('color')).toBe('important');
-    expect(varEl.style.getPropertyValue('outline')).toBe('var(--ring)');
-    expect(varEl.style.getPropertyPriority('outline')).toBe('important');
-    expect(varEl.style.getPropertyValue('outline-style')).toBe('');
+    P.restore(P, [{ path: '#both', kind: 'ring', pad: 4 }, { path: '#var-sibling', kind: 'ring', pad: 4 }]);
+    expect(bothEl.getAttribute('style')).toBe(bothStyle);
+    expect(varSiblingEl.getAttribute('style')).toBe(varSiblingStyle);
   });
 });
 
@@ -527,38 +463,71 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     expect([unrelatedLive.status, unrelatedLive.exitCode, unrelatedLive.broken]).toEqual(['fail', 2, 1]);
   }, 90_000);
 
-  test('glHide/glRestore preserves inline color, !important priority, and -webkit-text-stroke in a real browser', async () => {
+  test('glHide/glRestore preserves literal styles, var() shorthands with sibling longhands, ring hides, and unstyled elements in a real browser', async () => {
     const file = writeFixture(
       'glhide-restore.html',
-      '<!doctype html><html><body><p id="p" style="color: rgb(120, 120, 120) !important; text-shadow: 1px 1px 0px rgb(0, 0, 0); -webkit-text-stroke: 2px rgb(255, 0, 0) !important; text-decoration-color: rgb(10, 20, 30) !important; box-shadow: 0px 0px 0px 2px rgb(0, 85, 255) !important;">Sample</p></body></html>',
+      `<!doctype html><html><head><style>:root { --s: 2px red; --d: underline rgb(0, 0, 255); --r: 3px solid rgb(0, 128, 0); }</style></head><body>
+        <p id="p" style="color: rgb(120, 120, 120) !important; text-shadow: 1px 1px 0px rgb(0, 0, 0); -webkit-text-stroke: 2px rgb(255, 0, 0) !important; text-decoration-color: rgb(10, 20, 30) !important; box-shadow: 0px 0px 0px 2px rgb(0, 85, 255) !important;">Sample</p>
+        <p id="v" style="-webkit-text-stroke: var(--s); -webkit-text-stroke-color: orange; text-decoration: var(--d); text-decoration-thickness: 4px; outline: var(--r); outline-color: blue;">VarSibling</p>
+        <p id="u">Unstyled</p>
+        <p id="b" style="color: rgb(10, 20, 30) !important; outline: 2px dashed rgb(40, 50, 60) !important;">Both</p>
+      </body></html>`,
     );
     const choice = engine();
     if (!choice.engine) throw new Error('expected browser engine: ' + choice.error);
     const runner = choice.engine === 'browse' ? (s: RenderSpec) => renderWithBrowse(s, choice.bin) : render;
+    const snap = `(() => {
+      const p = document.getElementById("p"), v = document.getElementById("v"), u = document.getElementById("u"), b = document.getElementById("b");
+      const cv = getComputedStyle(v), cb = getComputedStyle(b);
+      return JSON.stringify({
+        pColor: [p.style.getPropertyValue("color"), p.style.getPropertyPriority("color")],
+        pTextShadow: [p.style.getPropertyValue("text-shadow"), p.style.getPropertyPriority("text-shadow")],
+        pStrokeW: [p.style.getPropertyValue("-webkit-text-stroke-width"), p.style.getPropertyPriority("-webkit-text-stroke-width")],
+        pStrokeC: [p.style.getPropertyValue("-webkit-text-stroke-color"), p.style.getPropertyPriority("-webkit-text-stroke-color")],
+        pDeco: [p.style.getPropertyValue("text-decoration-color"), p.style.getPropertyPriority("text-decoration-color")],
+        pBoxShadow: [p.style.getPropertyValue("box-shadow"), p.style.getPropertyPriority("box-shadow")],
+        vStrokeW: cv.webkitTextStrokeWidth,
+        vStrokeC: cv.webkitTextStrokeColor,
+        vDecoC: cv.textDecorationColor,
+        vOutlineStyle: cv.outlineStyle,
+        vOutlineColor: cv.outlineColor,
+        uHasStyle: u.hasAttribute("style"),
+        bColor: [b.style.getPropertyValue("color"), b.style.getPropertyPriority("color")],
+        bOutlineStyle: cb.outlineStyle,
+      });
+    })()`;
     const res = await runner({
       file,
       steps: [
         { kind: 'eval', expression: installScript(), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
-        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#p", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: '(() => { const p = document.getElementById("p"); return JSON.stringify({ color: p.style.getPropertyValue("color"), strokeW: p.style.getPropertyValue("-webkit-text-stroke-width"), strokeC: p.style.getPropertyValue("-webkit-text-stroke-color"), shadow: p.style.getPropertyValue("box-shadow") }); })()', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#p", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: '(() => { const p = document.getElementById("p"); return JSON.stringify({ color: [p.style.getPropertyValue("color"), p.style.getPropertyPriority("color")], textShadow: [p.style.getPropertyValue("text-shadow"), p.style.getPropertyPriority("text-shadow")], strokeW: [p.style.getPropertyValue("-webkit-text-stroke-width"), p.style.getPropertyPriority("-webkit-text-stroke-width")], strokeC: [p.style.getPropertyValue("-webkit-text-stroke-color"), p.style.getPropertyPriority("-webkit-text-stroke-color")], deco: [p.style.getPropertyValue("text-decoration-color"), p.style.getPropertyPriority("text-decoration-color")], boxShadow: [p.style.getPropertyValue("box-shadow"), p.style.getPropertyPriority("box-shadow")] }); })()', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
       ],
     });
     expect(res.ok, res.error).toBe(true);
-    const hidden = JSON.parse(res.evals[2]);
-    expect(hidden.color).toBe('transparent');
-    expect(hidden.strokeW).toBe('0px');
-    expect(hidden.strokeC).toBe('rgb(255, 0, 0)');
-    expect(hidden.shadow).toContain('rgb(0, 85, 255)');
-    const restored = JSON.parse(res.evals[4]);
-    expect(restored.color).toEqual(['rgb(120, 120, 120)', 'important']);
-    expect(restored.textShadow[1]).toBe('');
-    expect(restored.textShadow[0]).toContain('1px');
-    expect(restored.strokeW).toEqual(['2px', 'important']);
-    expect(restored.strokeC).toEqual(['rgb(255, 0, 0)', 'important']);
-    expect(restored.deco).toEqual(['rgb(10, 20, 30)', 'important']);
-    expect(restored.boxShadow[1]).toBe('important');
-    expect(restored.boxShadow[0]).toContain('rgb(0, 85, 255)');
+    const before = JSON.parse(res.evals[1]);
+    const hidden = JSON.parse(res.evals[4]);
+    const afterText = JSON.parse(res.evals[6]);
+    const afterAll = JSON.parse(res.evals[8]);
+    expect(before.uHasStyle).toBe(false);
+    expect(before.vOutlineStyle).toBe('solid');
+    expect(before.vStrokeW).toBe('2px');
+    expect(hidden.pColor[0]).toBe('transparent');
+    expect(hidden.pStrokeW[0]).toBe('0px');
+    expect(hidden.vOutlineStyle).toBe('none');
+    expect(hidden.bOutlineStyle).toBe('none');
+    expect(hidden.uHasStyle).toBe(true);
+    // After restoring text only: #b color is back while its ring stays hidden.
+    expect(afterText.bColor).toEqual(['rgb(10, 20, 30)', 'important']);
+    expect(afterText.bOutlineStyle).toBe('none');
+    expect(afterText.uHasStyle).toBe(false);
+    // After restoring all: every element matches its exact pre-hide state.
+    expect(afterAll).toEqual(before);
   }, 60_000);
 });
