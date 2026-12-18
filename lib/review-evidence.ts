@@ -337,7 +337,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
     throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
   }
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only']) delete rec[key];
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only', 'targeted_classes', 'logged_branch_id']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
     throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');
   }
@@ -418,6 +418,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   const state = !start || !end ? 'uncaptured'
     : start.wtree !== end ? 'changed'
     : rec.completed !== true || rec.converged !== true ? 'incomplete' : 'verified';
+  if (typeof env.GSTACK_REVIEW_BRANCH === 'string' && env.GSTACK_REVIEW_BRANCH.length > 0) rec.logged_branch_id = sha256(env.GSTACK_REVIEW_BRANCH);
   const branchId = typeof start?.branch === 'string' && start.branch.length > 0 ? { branch_id: sha256(start.branch) } : {};
   const narrowed = start?.scope === 'fix-range' || start?.fix_base !== undefined;
   if (narrowed) {

@@ -11,58 +11,48 @@ import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { validatePersistedConvergenceState } from './review-convergence-log';
 import { isStopPermanentWithLedger } from './review-convergence-voices';
-import { isGatePath } from './review-depth';
-import { matchRisk } from './review-risk';
 import { isHardPermanentStopLock } from './review-stop-policy';
 import { readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { resolveBaseBranch } from './ship-policy';
 import type { BranchReviewRound, BranchRoundLedger } from './branch-review-rounds';
 import {
+  collectVerifiedTargetedClasses, computeDeltaAndAffectedDependencies, hasAncestorBranch, isSafeScopedPromotion,
+  isSameTreeEdgeReachable, parsePorcelainZ, parseUnifiedZeroLines, resolveRowHexCommit,
+} from './review-task-continuity-delta';
+import {
   activeHoldState, branchSourceRels, captureBranchReviewSnapshot, claimSlugForWrite, computeCanonicalDiffSha256,
-  continuityPaths, findConflictingBranchOwner, gitIsAncestor, gitOut, gitRawOut, hasAncestorBranch, hashBindingPayload, hashTransitionPayload, isSafeUnderRoot,
-  isValidTaskId, lstatOrMissing, mutateTask, parsePorcelainZ, parseUnifiedZeroLines, priorBranchCostFloor, readGitRev, readSafeJson, readTreeOrWorkFile, resolveBranchName, resolveRowHexCommit,
+  continuityPaths, findConflictingBranchOwner, gitIsAncestor, gitOut, hashBindingPayload, hashTransitionPayload, hasRedactedSecret, isSafeUnderRoot,
+  isValidTaskId, lstatOrMissing, mutateTask, priorBranchCostFloor, readGitRev, readSafeJson, resolveBranchName,
   resolveMergeBase, sha256, SHA40_RE, SHA64_RE, verifyGovernanceRecords, verifySnapshotIntegrity, writeSafeJsonAtomic,
   type BranchContinuityBinding, type CarriedLineageLogEntry, type CarriedPredecessorHistory, type Env,
-  type GitRevSnapshot, type TaskBranchTransition, type TaskContinuityDelta,
+  type GitRevSnapshot, type TaskBranchTransition,
   type TaskContinuityEvaluation, type TaskContinuityRecord, type TaskSnapshotPointer,
   type TaskTestReceipt,
 } from './review-task-continuity-store';
 
 export * from './review-task-continuity-store';
+export * from './review-task-continuity-delta';
 
-const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|sh|bash|py)$/i;
-const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
-const MAX_DEP_SCAN_FILES = 4000;
-const MAX_DEP_FILE_BYTES = 256 * 1024;
 const MAX_VOICE_LOG_BYTES = 8 * 1024 * 1024;
 const NATIVE_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
-const OUTSIDE_VOICE_SKILLS = new Set(['codex-review', 'outside-voice']);
-const ALL_VOICE_SKILLS = new Set([...NATIVE_VOICE_SKILLS, ...OUTSIDE_VOICE_SKILLS]);
-const NATIVE_SOURCES = new Set(['in-host', 'claude', 'none']);
-
-function isSafeScopedPromotion(cwd: string, fromHead: string, toHead: string): boolean {
-  if (!SHA40_RE.test(fromHead) || !SHA40_RE.test(toHead) || !gitIsAncestor(cwd, fromHead, toHead)) return false;
-  const ns = gitOut(cwd, ['diff', '--numstat', '--no-renames', fromHead, toHead]);
-  const ud = gitOut(cwd, ['diff', '--unified=0', '--no-ext-diff', '--no-renames', fromHead, toHead]);
-  if (ns === null || ud === null) return false;
-  let lines = 0; const files: string[] = [];
-  for (const l of ns.split('\n')) { if (!l.trim()) continue; const [a, d, f] = l.split('\t'); if (a === '-' || d === '-' || !f) return false; lines += Number(a) + Number(d); files.push(f); }
-  if (lines > 500 || files.some(f => isGatePath(f))) return false;
-  const { added, removed } = parseUnifiedZeroLines(ud);
-  return matchRisk({ codePaths: files, added, removed, executables: files.filter(f => f.startsWith('bin/')), scopeAuth: files.some(f => /auth|login|session|token|oauth|jwt|cred/i.test(f)) }).size === 0;
-}
+const ALL_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
+const NATIVE_SOURCES = new Set(['in-host', 'claude']);
 
 function isFindingClosedByApprovals(cwd: string, head: string, blocker: string, ruled: readonly RuledNote[], gated: readonly GateDisposition[]): boolean {
   const b = blocker.trim();
   if (!b || b === '?::') return false;
-  const matchHead = (h: string, f: string) => h === head || (gitIsAncestor(cwd, h, head) && shiftedFinding(cwd, f, h, head) === b);
-  for (const n of ruled) if (n.finding === b && matchHead(n.head, n.finding)) return true;
-  for (const g of gated) if ((g.finding === b || gateKey(g.finding, g.gate_id) === b) && matchHead(g.head, g.finding)) return true;
+  const sameLineOrShift = (h: string, f: string, directMatch: boolean) => {
+    if (h === head) return directMatch;
+    if (!gitIsAncestor(cwd, h, head)) return false;
+    return directMatch || shiftedFinding(cwd, f, h, head) === b;
+  };
+  for (const n of ruled) if (sameLineOrShift(n.head, n.finding, n.finding === b)) return true;
+  for (const g of gated) if (sameLineOrShift(g.head, g.finding, g.finding === b || gateKey(g.finding, g.gate_id) === b)) return true;
   return false;
 }
 
 interface PersistedConvSummary {
-  ownRevUsd: number; ownImplUsd: number; predCostUsd: number; ownWallSec: number; predWallSec: number;
+  curRevUsd: number; roundsRevUsd: number; curImplUsd: number; roundsImplUsd: number; predCostUsd: number; ownWallSec: number; predWallSec: number;
   carriedRevUsd: number; carriedImplUsd: number; carriedWallSec: number;
   corrupt: boolean; rollback: boolean; pilotDisabled: boolean; capMode: 'convergence' | 'fixed2' | null;
   maxRounds: number | null; maxCostUsd: number | null; maxHours: number | null; priorStopLocked: boolean;
@@ -70,7 +60,7 @@ interface PersistedConvSummary {
 
 function readPersistedConvergence(stateRoot: string, convAbs: string): PersistedConvSummary {
   const out: PersistedConvSummary = {
-    ownRevUsd: 0, ownImplUsd: 0, predCostUsd: 0, ownWallSec: 0, predWallSec: 0,
+    curRevUsd: 0, roundsRevUsd: 0, curImplUsd: 0, roundsImplUsd: 0, predCostUsd: 0, ownWallSec: 0, predWallSec: 0,
     carriedRevUsd: 0, carriedImplUsd: 0, carriedWallSec: 0,
     corrupt: false, rollback: false, pilotDisabled: false, capMode: null, maxRounds: null, maxCostUsd: null, maxHours: null, priorStopLocked: false,
   };
@@ -86,10 +76,11 @@ function readPersistedConvergence(stateRoot: string, convAbs: string): Persisted
   out.rollback = vd.rollbackActive; out.pilotDisabled = !vd.pilotEnabled; out.capMode = vd.capMode;
   out.maxRounds = vd.maxRounds; out.maxCostUsd = vd.maxCost; out.maxHours = vd.maxHours; out.priorStopLocked = vd.priorStopLocked;
   const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
-  out.ownImplUsd = Math.max(vd.curImpl, vd.roundsImplUsd);
-  const baseRev = Math.max(vd.curRev, vd.roundsRevUsd);
-  const cumTotal = num(d.cumulative_cost_usd);
-  out.ownRevUsd = cumTotal > baseRev + out.ownImplUsd ? Math.max(baseRev, cumTotal - out.ownImplUsd) : baseRev;
+  out.curImplUsd = vd.curImpl; out.roundsImplUsd = vd.roundsImplUsd;
+  out.roundsRevUsd = vd.roundsRevUsd;
+  const cumNoPred = Math.max(0, num(d.cumulative_cost_usd) - vd.predCost);
+  const implMax = Math.max(vd.curImpl, vd.roundsImplUsd);
+  out.curRevUsd = cumNoPred > vd.curRev + implMax ? Math.max(vd.curRev, cumNoPred - implMax) : vd.curRev;
   out.predCostUsd = vd.predCost;
   out.ownWallSec = Math.max(vd.curWall, num(d.wall_time_seconds));
   out.predWallSec = vd.predWall;
@@ -97,7 +88,7 @@ function readPersistedConvergence(stateRoot: string, convAbs: string): Persisted
   return out;
 }
 
-interface LineageHop { branch: string; head: string; tree: string; costHints?: TaskSnapshotPointer['cost_hints'] }
+interface LineageHop { branch: string; head: string; tree: string; merge_base: string; diff_sha256: string; costHints?: TaskSnapshotPointer['cost_hints'] }
 interface TransitionEdge { from_head: string; to_head: string; from_tree: string; to_tree: string }
 
 function collectLineageHops(task: TaskContinuityRecord | null, env: Env, leafSnap: TaskSnapshotPointer, excludeBranch?: string): { hops: LineageHop[]; edges: TransitionEdge[] } {
@@ -108,7 +99,7 @@ function collectLineageHops(task: TaskContinuityRecord | null, env: Env, leafSna
   const snList = Array.isArray(task?.snapshots) ? task!.snapshots : [];
   while (curSnap && typeof curSnap.branch === 'string' && curSnap.branch.trim() && !visited.has(curSnap.branch)) {
     visited.add(curSnap.branch);
-    hops.push({ branch: curSnap.branch, head: curSnap.head, tree: curSnap.tree, costHints: curSnap.cost_hints });
+    hops.push({ branch: curSnap.branch, head: curSnap.head, tree: curSnap.tree, merge_base: curSnap.merge_base, diff_sha256: curSnap.diff_sha256, costHints: curSnap.cost_hints });
     if (!task) break;
     const prevTr = [...trList].reverse().find(t => t && typeof t === 'object' && !Array.isArray(t) && t.to_branch === curSnap!.branch && isAuthoritativeForChannel(t, env));
     if (!prevTr) break;
@@ -136,7 +127,8 @@ function scanBranchVoiceAndTargeted(cwd: string, env: Env, stateRoot: string, re
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
       if (!isAuthoritativeForChannel(parsed, env) || parsed.completed !== true || parsed.via !== 'ship') continue;
       const rb = parsed.review_binding && typeof parsed.review_binding === 'object' ? parsed.review_binding as Record<string, unknown> : undefined;
-      if (typeof rb?.branch_id === 'string' && rb.branch_id.toLowerCase() !== expectedBid) continue;
+      const rowBid = typeof rb?.branch_id === 'string' ? rb.branch_id : typeof parsed.logged_branch_id === 'string' ? parsed.logged_branch_id : undefined;
+      if (rowBid && rowBid.toLowerCase() !== expectedBid) continue;
       const rh = resolveRowHexCommit(cwd, parsed);
       if (!rh || rh !== targetHead) continue;
       const st = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
@@ -147,14 +139,12 @@ function scanBranchVoiceAndTargeted(cwd: string, env: Env, stateRoot: string, re
       const vOutSt = typeof parsed.outside_status === 'string' ? parsed.outside_status.trim().toLowerCase() : '';
       const scopeVal = typeof parsed.scope === 'string' ? parsed.scope : typeof parsed.review_scope === 'string' ? parsed.review_scope : '';
       if (verified && st === 'clean') {
-        if (NATIVE_VOICE_SKILLS.has(sk)) {
-          nativeVoice = true;
-        } else if (OUTSIDE_VOICE_SKILLS.has(sk)) {
-          const nonNative = !NATIVE_SOURCES.has(vSource) && (Boolean(vSource) || Boolean(vOutProv) || parsed.outside_voice === true);
-          if (nonNative && vOutSt === 'completed') outsideVoice = true;
-        }
-        if (scopeVal !== 'scoped' && scopeVal !== 'fix-range' && Array.isArray(parsed.targeted_classes)) {
-          for (const c of parsed.targeted_classes) if (typeof c === 'string' && c.trim()) targeted.add(c.trim());
+        const isNativeSrc = NATIVE_SOURCES.has(vSource);
+        const isOutside = !isNativeSrc && (sk === 'codex-review' || Boolean(vSource) || Boolean(vOutProv) || Boolean(vOutSt) || parsed.outside_voice === true);
+        if (isOutside) {
+          if (vSource !== 'none' && vOutSt === 'completed') outsideVoice = true;
+        } else if (NATIVE_VOICE_SKILLS.has(sk)) {
+          if (vSource !== 'none' && vOutSt !== 'unavailable' && vOutSt !== 'failed' && vOutSt !== 'skipped') nativeVoice = true;
         }
       }
   }
@@ -162,7 +152,7 @@ function scanBranchVoiceAndTargeted(cwd: string, env: Env, stateRoot: string, re
 }
 
 function readSingleBranchEvidence(
-  cwd: string, env: Env, stateRoot: string, projectDir: string, branch: string, baseRef: string, targetHead: string,
+  cwd: string, env: Env, stateRoot: string, projectDir: string, branch: string, baseRef: string, targetHead: string, targetTree: string,
 ) {
   const rels = branchSourceRels(branch), expectedBid = sha256(branch);
   const reviewLogAbs = path.join(projectDir, rels.review_log_rel);
@@ -191,7 +181,8 @@ function readSingleBranchEvidence(
   for (const row of logRows) {
     if (!isAuthoritativeForChannel(row, env)) continue;
     const rb = row.review_binding as Record<string, unknown> | undefined;
-    if (typeof rb?.branch_id === 'string' && rb.branch_id.toLowerCase() !== expectedBid) continue;
+    const rowBid = typeof rb?.branch_id === 'string' ? rb.branch_id : typeof (row as Record<string, unknown>).logged_branch_id === 'string' ? String((row as Record<string, unknown>).logged_branch_id) : undefined;
+    if (rowBid && rowBid.toLowerCase() !== expectedBid) continue;
     const skill = typeof row.skill === 'string' ? row.skill : '';
     const head = resolveRowHexCommit(cwd, row as Record<string, unknown>) || '0'.repeat(40);
     const tree = typeof row.tree === 'string' && SHA40_RE.test(row.tree) ? row.tree.toLowerCase() : (head !== '0'.repeat(40) ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`])?.toLowerCase() ?? '0'.repeat(40) : '0'.repeat(40));
@@ -276,6 +267,7 @@ function readSingleBranchEvidence(
     });
   }
   const records = recordsList.sort((a, b) => (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0));
+  for (const c of collectVerifiedTargetedClasses(stateRoot, records, targetHead, targetTree, env)) vt.targeted.add(c);
   const conv = readPersistedConvergence(stateRoot, convAbs);
   return {
     records, findingsClosed, ledgerCorrupt, permanentStop: permanentStop || conv.priorStopLocked, hardStop: hardStop || conv.priorStopLocked,
@@ -301,7 +293,7 @@ export function readLivePredecessorEvidence(
   const targetedSet = new Set<string>();
   const ruledNotes: RuledNote[] = [], gateDisps: GateDisposition[] = [];
   for (const hop of hops) {
-    const b = readSingleBranchEvidence(cwd, env, paths.stateRoot, paths.projectDir, hop.branch, baseRef, hop.head);
+    const b = readSingleBranchEvidence(cwd, env, paths.stateRoot, paths.projectDir, hop.branch, baseRef, hop.head, hop.tree);
     allRecords.push(...b.records);
     findingsClosed += b.findingsClosed;
     extPriorRounds = Math.max(extPriorRounds, b.extPriorRounds);
@@ -310,7 +302,7 @@ export function readLivePredecessorEvidence(
     if (b.permanentStop) permanentStop = true;
     if (b.hardStop) hardStop = true;
     if (b.ledgerCorrupt) ledgerCorruptAny = true;
-    if (hop.tree === leafSnap.tree) {
+    if (hop.tree === leafSnap.tree && hop.merge_base === leafSnap.merge_base && hop.diff_sha256 === leafSnap.diff_sha256) {
       if (b.nativeVoice) nativeVoice = true;
       if (b.outsideVoice) outsideVoice = true;
       for (const c of b.targetedClasses) targetedSet.add(c);
@@ -322,13 +314,16 @@ export function readLivePredecessorEvidence(
     if (b.conv.maxRounds !== null) persistedMaxRounds = persistedMaxRounds === null ? b.conv.maxRounds : Math.min(persistedMaxRounds, b.conv.maxRounds);
     if (b.conv.maxCostUsd !== null) persistedMaxCost = persistedMaxCost === null ? b.conv.maxCostUsd : Math.min(persistedMaxCost, b.conv.maxCostUsd);
     if (b.conv.maxHours !== null) persistedMaxHours = persistedMaxHours === null ? b.conv.maxHours : Math.min(persistedMaxHours, b.conv.maxHours);
-    const hopOwnRev = Math.max(0, b.conv.ownRevUsd - Math.min(b.conv.carriedRevUsd, ownRevSum));
-    const hopOwnImpl = Math.max(0, b.conv.ownImplUsd - Math.min(b.conv.carriedImplUsd, ownImplSum));
-    const hopOwnWall = Math.max(0, b.conv.ownWallSec - Math.min(b.conv.carriedWallSec, ownWallSum));
-    ownRevSum = Math.max(b.conv.ownRevUsd, ownRevSum + Math.max(hopOwnRev, hop.costHints?.review_cost_usd ?? 0));
-    ownImplSum = Math.max(b.conv.ownImplUsd, ownImplSum + Math.max(hopOwnImpl, hop.costHints?.implementation_cost_usd ?? 0));
+    const deductRev = Math.min(b.conv.carriedRevUsd, ownRevSum + maxPredCost);
+    const deductImpl = Math.min(b.conv.carriedImplUsd, ownImplSum);
+    const deductWall = Math.min(b.conv.carriedWallSec, ownWallSum + maxPredWall);
+    const hopOwnRev = Math.max(Math.max(0, b.conv.curRevUsd - deductRev), b.conv.roundsRevUsd, hop.costHints?.review_cost_usd ?? 0);
+    const hopOwnImpl = Math.max(Math.max(0, b.conv.curImplUsd - deductImpl), b.conv.roundsImplUsd, hop.costHints?.implementation_cost_usd ?? 0);
+    const hopOwnWall = Math.max(Math.max(0, b.conv.ownWallSec - deductWall), hop.costHints?.elapsed_wall_seconds ?? 0);
+    ownRevSum = Math.max(Math.max(0, b.conv.curRevUsd - maxPredCost), ownRevSum + hopOwnRev);
+    ownImplSum = Math.max(b.conv.curImplUsd, ownImplSum + hopOwnImpl);
     maxPredCost = Math.max(maxPredCost, b.conv.predCostUsd);
-    ownWallSum = Math.max(b.conv.ownWallSec, ownWallSum + Math.max(hopOwnWall, hop.costHints?.elapsed_wall_seconds ?? 0));
+    ownWallSum = Math.max(Math.max(0, b.conv.ownWallSec - maxPredWall), ownWallSum + hopOwnWall);
     maxPredWall = Math.max(maxPredWall, b.conv.predWallSec);
     try { ruledNotes.push(...readRuledNotes(cwd, env, hop.branch)); } catch {}
     try { gateDisps.push(...readGateDispositions(cwd, env, hop.branch)); } catch {}
@@ -338,7 +333,12 @@ export function readLivePredecessorEvidence(
     try { ruledNotes.push(...readRuledNotes(cwd, env, currentBranch)); } catch {}
     try { gateDisps.push(...readGateDispositions(cwd, env, currentBranch)); } catch {}
     const curRels = branchSourceRels(currentBranch);
-    const curVt = scanBranchVoiceAndTargeted(cwd, env, paths.stateRoot, path.join(paths.projectDir, curRels.review_log_rel), currentBranch, currentHead ?? leafSnap.head);
+    const curHeadEff = currentHead ?? leafSnap.head, curTreeEff = currentTree ?? leafSnap.tree;
+    const curVt = scanBranchVoiceAndTargeted(cwd, env, paths.stateRoot, path.join(paths.projectDir, curRels.review_log_rel), currentBranch, curHeadEff);
+    const curLedRes = readSafeJson<BranchRoundLedger>(paths.stateRoot, path.join(paths.projectDir, curRels.ledger_rel));
+    if (curLedRes.ok && Array.isArray(curLedRes.data.rounds)) {
+      for (const c of collectVerifiedTargetedClasses(paths.stateRoot, curLedRes.data.rounds, curHeadEff, curTreeEff, env)) curVt.targeted.add(c);
+    }
     if (curVt.nativeVoice) nativeVoice = true;
     if (curVt.outsideVoice) outsideVoice = true;
     for (const c of curVt.targeted) targetedSet.add(c);
@@ -358,17 +358,18 @@ export function readLivePredecessorEvidence(
   const openSet = new Set<string>();
   let unlocatedBlocking = ledgerCorruptAny;
   let hasPriorFullClean = false;
+  let lastFullCleanHead: string | null = null;
   let latestCertRec: BranchReviewRound | null = null;
   const checkCurHead = currentHead && gitIsAncestor(cwd, leafSnap.head, currentHead) ? currentHead : null;
   for (const r of substantive) {
     if (r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0) {
       if (r.round_kind !== 'scoped') {
-        openSet.clear(); unlocatedBlocking = ledgerCorruptAny; hasPriorFullClean = true; latestCertRec = r; continue;
+        openSet.clear(); unlocatedBlocking = ledgerCorruptAny; hasPriorFullClean = true; lastFullCleanHead = r.head; latestCertRec = r; continue;
       }
-      if (hasPriorFullClean && openSet.size === 0 && !unlocatedBlocking && latestCertRec && (r.tree === latestCertRec.tree || isSafeScopedPromotion(cwd, latestCertRec.head, r.head))) { latestCertRec = r; continue; }
+      if (hasPriorFullClean && lastFullCleanHead && openSet.size === 0 && !unlocatedBlocking && latestCertRec && (r.tree === latestCertRec.tree || isSafeScopedPromotion(cwd, lastFullCleanHead, r.head, baseRef))) { latestCertRec = r; continue; }
       continue;
     }
-    if (r.round_kind !== 'scoped') latestCertRec = r;
+    if (r.round_kind !== 'scoped') { hasPriorFullClean = false; lastFullCleanHead = null; latestCertRec = null; }
     if (r.unlocated_blocking) unlocatedBlocking = true;
     for (const b of r.blocking_open) {
       if (b && b !== '?::' && !isFindingClosedByApprovals(cwd, leafSnap.head, b, ruledNotes, gateDisps) && !(checkCurHead && isFindingClosedByApprovals(cwd, checkCurHead, b, ruledNotes, gateDisps))) openSet.add(b);
@@ -380,13 +381,14 @@ export function readLivePredecessorEvidence(
     latestFullSub && latestFullSub.status === 'issues_found' && latestFullSub.ruled_certifiable === true
     && !latestFullSub.unlocated_blocking && !unlocatedBlocking && latestRealOpen.length > 0 && openSet.size === 0,
   );
+  const certRec = latestCertRec ?? (ruledDispositioned ? latestFullSub ?? null : null);
   const leafRels = branchSourceRels(leafSnap.branch);
   return {
     predecessor_branch: leafSnap.branch, rounds: countedFix.length, full: countedFix.filter(r => r.round_kind === 'full').length, scoped: countedFix.filter(r => r.round_kind === 'scoped').length,
     ...(extPriorRounds > 0 ? { external_prior_rounds: extPriorRounds } : {}), ...(extPriorFull > 0 ? { external_prior_full: extPriorFull } : {}),
     records: allRecords, findings_closed: findingsClosed, test_receipts: [], unresolved_blockers: [...openSet].sort(), unlocated_blocking: unlocatedBlocking,
     permanent_stop_locked: permanentStop, hard_stop_locked: hardStop, ruled_dispositioned: ruledDispositioned, voice_covered: nativeVoice && outsideVoice, native_voice_covered: nativeVoice, outside_voice_covered: outsideVoice,
-    targeted_covered: targetedSet.size > 0, covered_targeted_classes: [...targetedSet].sort(), latest_reviewed_head: latestCertRec?.head ?? latestFullSub?.head ?? null, latest_reviewed_tree: latestCertRec?.tree ?? latestFullSub?.tree ?? null,
+    targeted_covered: targetedSet.size > 0, covered_targeted_classes: [...targetedSet].sort(), latest_reviewed_head: certRec?.head ?? latestFullSub?.head ?? null, latest_reviewed_tree: certRec?.tree ?? latestFullSub?.tree ?? null, latest_certified: Boolean(certRec),
     persisted_convergence_rollback: persistedRollback, persisted_convergence_pilot_disabled: persistedPilotDisabled, persisted_convergence_cap_mode: persistedCapMode, persisted_convergence_max_rounds: persistedMaxRounds,
     persisted_convergence_max_cost_usd: persistedMaxCost, persisted_convergence_max_hours: persistedMaxHours,
     costs: { review_cost_usd: reviewUsd, implementation_cost_usd: implUsd, total_cost_usd: Number((reviewUsd + implUsd).toFixed(4)), elapsed_wall_seconds: wallSec },
@@ -439,7 +441,7 @@ export function recordTaskBranchTransition(
 ): { ok: true; transition: TaskBranchTransition; binding: BranchContinuityBinding } | { ok: false; error: string } {
   const fromBranch = opts.fromBranch.trim(), toBranch = resolveBranchName(cwd, opts.toBranch);
   if (!fromBranch || !toBranch || fromBranch === toBranch) return { ok: false, error: 'transition requires distinct non-empty --from and --to branches' };
-  if (!isValidTaskId(opts.taskId)) return { ok: false, error: `invalid task_id: ${opts.taskId}` };
+  if (!isValidTaskId(opts.taskId) || hasRedactedSecret(opts.taskId, env)) return { ok: false, error: 'invalid or secret-like task_id' };
   const curBranch = resolveBranchName(cwd);
   const targetRef = toBranch !== curBranch ? `refs/heads/${toBranch}` : undefined;
   const targetRev = readGitRev(cwd, env, toBranch, targetRef);
@@ -454,9 +456,12 @@ export function recordTaskBranchTransition(
   if (!isSafeUnderRoot(paths.stateRoot, bindingFile) || !isSafeUnderRoot(paths.stateRoot, paths.projectLockFile)) return { ok: false, error: `unsafe continuity binding path: ${bindingFile}` };
   try {
     return withLedgerFileLock(paths.projectLockFile, () => {
-      const existingBinding = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bindingFile);
-      if (existingBinding.ok) return { ok: false as const, error: `branch ${toBranch} is already bound to task ${existingBinding.data.task_id}; rebinding is prohibited` };
-      if (existingBinding.reason !== 'missing') return { ok: false as const, error: `existing binding for ${toBranch} is unreadable or corrupt (${existingBinding.reason})` };
+      const checkBindFiles = isLabSession(env) ? [bindingFile, paths.stableBranchFile(toBranch)] : [bindingFile];
+      for (const bf of checkBindFiles) {
+        const existingBinding = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf);
+        if (existingBinding.ok) return { ok: false as const, error: `branch ${toBranch} is already bound to task ${existingBinding.data.task_id}; rebinding is prohibited` };
+        if (existingBinding.reason !== 'missing') return { ok: false as const, error: `existing binding for ${toBranch} is unreadable or corrupt (${existingBinding.reason})` };
+      }
       const fromOwner = findConflictingBranchOwner(paths.stateRoot, paths, fromBranch, opts.taskId, env);
       if (fromOwner) return { ok: false as const, error: `predecessor branch ${fromBranch} is owned by another task (${fromOwner}); cross-task branch split is prohibited` };
       const toOwner = findConflictingBranchOwner(paths.stateRoot, paths, toBranch, opts.taskId, env);
@@ -495,81 +500,6 @@ export function recordTaskBranchTransition(
 }
 
 
-
-function computeDeltaAndAffectedDependencies(cwd: string, snap: TaskSnapshotPointer, rev: GitRevSnapshot, currentMergeBase: string, skipDepScan = false): TaskContinuityDelta {
-  const baseMoved = currentMergeBase !== snap.merge_base, predIsAncestor = gitIsAncestor(cwd, snap.head, rev.head);
-  const [diffFrom, diffTo] = predIsAncestor && !baseMoved ? [snap.head, rev.head] : [snap.tree, rev.tree];
-  const changedSet = new Set<string>();
-  const nameOnlyRaw = gitOut(cwd, ['diff', '--name-only', '--no-renames', diffFrom, diffTo]);
-  for (const line of (nameOnlyRaw ?? '').split('\n')) if (line.trim()) changedSet.add(line.trim());
-  if (rev.dirty) for (const p of parsePorcelainZ(gitRawOut(cwd, ['status', '--porcelain', '-z', '--untracked-files=normal']))) changedSet.add(p);
-  const numstatRaw = gitOut(cwd, ['diff', '--numstat', '--no-renames', diffFrom, diffTo]);
-  let scanIncomplete = nameOnlyRaw === null || numstatRaw === null, hasBinaryDelta = false, deltaLines = 0;
-  for (const line of (numstatRaw ?? '').split('\n')) {
-    if (!line.trim()) continue;
-    const [a, d] = line.split('\t');
-    if (a === '-' || d === '-') { hasBinaryDelta = true; continue; }
-    if (Number.isFinite(Number(a))) deltaLines += Number(a);
-    if (Number.isFinite(Number(d))) deltaLines += Number(d);
-  }
-  if (rev.dirty && deltaLines === 0) deltaLines = Math.max(1, changedSet.size);
-  const changedFiles = [...changedSet].sort();
-  const depSet = new Set<string>(), testSet = new Set<string>(changedFiles.filter(f => TEST_PATH_RE.test(f)));
-  if (!skipDepScan) {
-    const cwdHead = gitOut(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])?.toLowerCase();
-    const useWorkTree = rev.dirty || (cwdHead === rev.head && gitOut(cwd, ['status', '--porcelain']) === '');
-    const lsRaw = useWorkTree ? gitOut(cwd, ['ls-files']) : gitOut(cwd, ['ls-tree', '-r', '--name-only', rev.tree]);
-    if (lsRaw === null) { scanIncomplete = true; } else {
-      const trackedFiles = lsRaw.split('\n').map(s => s.trim()).filter(Boolean), trackedSet = new Set(trackedFiles);
-      const reverseGraph = new Map<string, Set<string>>();
-      const resolveImport = (importer: string, spec: string): string | null => {
-        if (!spec.startsWith('.')) return null;
-        const j = path.posix.normalize(path.posix.join(path.posix.dirname(importer), spec));
-        const stem = j.replace(/\.(?:[cm]?js)$/i, '');
-        for (const c of [j, `${j}.ts`, `${j}.tsx`, `${j}.js`, `${j}.jsx`, `${j}.mjs`, `${j}.cjs`, `${j}.mts`, `${j}/index.ts`, `${j}/index.tsx`, `${j}/index.js`, ...(stem !== j ? [`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`] : [])]) if (trackedSet.has(c)) return c;
-        return null;
-      };
-      let scanned = 0;
-      for (const rel of trackedFiles) {
-        const isBinNoExt = rel.startsWith('bin/') && !path.posix.extname(rel);
-        if (!CODE_EXT_RE.test(rel) && !isBinNoExt) continue;
-        if (scanned >= MAX_DEP_SCAN_FILES) { scanIncomplete = true; break; }
-        const readRes = readTreeOrWorkFile(cwd, rev, rel, useWorkTree, MAX_DEP_FILE_BYTES);
-        if (!readRes.ok) { if (readRes.oversize || !isBinNoExt) scanIncomplete = true; continue; }
-        if (isBinNoExt && !readRes.content.startsWith('#!')) continue;
-        scanned++;
-        for (const re of [/(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]/g, /\b(?:require|import)\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g]) {
-          for (const m of readRes.content.matchAll(re)) {
-            const target = m[1] ? resolveImport(rel, m[1]) : null;
-            if (!target) continue;
-            (reverseGraph.get(target) ?? reverseGraph.set(target, new Set()).get(target)!).add(rel);
-          }
-        }
-      }
-      const visited = new Set<string>(changedFiles), queue = [...changedFiles];
-      while (queue.length > 0) {
-        for (const caller of reverseGraph.get(queue.shift()!) ?? []) {
-          if (visited.has(caller)) continue;
-          visited.add(caller);
-          if (TEST_PATH_RE.test(caller)) testSet.add(caller); else depSet.add(caller);
-          queue.push(caller);
-        }
-      }
-    }
-  }
-  const affectedDeps = [...depSet].sort(), allAffected = [...changedFiles, ...affectedDeps];
-  const unifiedDiff = gitOut(cwd, ['diff', '--unified=0', '--no-ext-diff', '--no-renames', diffFrom, diffTo]);
-  if (unifiedDiff === null) scanIncomplete = true;
-  const { added, removed } = parseUnifiedZeroLines(unifiedDiff ?? '');
-  const executables = allAffected.filter(f => f.startsWith('bin/'));
-  const riskHits = matchRisk({ codePaths: allAffected, added, removed, executables, scopeAuth: allAffected.some(f => /auth|login|session|token|oauth|jwt|cred/i.test(f)) });
-  const touchedGateOrRisk = hasBinaryDelta || allAffected.some(f => isGatePath(f)) || riskHits.size > 0;
-  return {
-    base_moved: baseMoved, predecessor_is_ancestor: predIsAncestor, changed_files: changedFiles,
-    affected_dependencies: affectedDeps, affected_tests: [...testSet].sort(), delta_lines: deltaLines,
-    touched_gate_or_risk: touchedGateOrRisk, ...(scanIncomplete ? { scan_incomplete: true } : {}),
-  };
-}
 
 function failClosedWithHolds(
   rev: GitRevSnapshot, status: 'none' | 'ambiguous_fail_closed', reason: string,
@@ -724,8 +654,11 @@ export function evaluateTaskContinuity(
     if (claimedTask) {
       return failClosedWithHolds(rev, 'ambiguous_fail_closed', `unbound_branch_for_claimed_task (${claimedTask}): task name alone never transfers review continuity or approval`, { taskId: claimedTask, holds: direct.holds });
     }
-    if (direct.holds.blocking_dispatch || direct.holds.blocking_ship) {
-      return failClosedWithHolds(rev, 'ambiguous_fail_closed', direct.holds.stop_owner_hold ? 'stop_owner_hold active on task branch' : direct.holds.ship_hold ? 'ship_hold active on task branch' : 'corrupt_task_governance_on_branch', { taskId: direct.taskId, holds: direct.holds });
+    if (direct.holds.blocking_dispatch) {
+      return failClosedWithHolds(rev, 'ambiguous_fail_closed', direct.holds.stop_owner_hold ? 'stop_owner_hold active on task branch' : 'corrupt_task_governance_on_branch', { taskId: direct.taskId, holds: direct.holds });
+    }
+    if (direct.holds.blocking_ship) {
+      return failClosedWithHolds(rev, 'none', 'ship_hold active on task branch', { taskId: direct.taskId, holds: direct.holds });
     }
     return failClosedWithHolds(rev, 'none', 'no cross-branch task continuity binding for this branch');
   }
@@ -761,16 +694,18 @@ export function evaluateTaskContinuity(
   const apprMatchesExactHead = Boolean(latestAppr && !rev.dirty && latestAppr.approved_head === rev.head && latestAppr.approved_tree === rev.tree);
   const apprValid = apprMatchesExactHead && !blockingShip && !blockingDispatch;
   const apprReason = !latestAppr ? 'no exact-head approval recorded' : rev.dirty ? 'working tree is dirty; exact-head approval requires clean tree' : latestAppr.approved_head !== rev.head ? `approval bound to ${latestAppr.approved_head.slice(0, 12)}, current HEAD is ${rev.head.slice(0, 12)}; approval does not transfer across changed commits` : latestAppr.approved_tree !== rev.tree ? 'approved tree differs from current tree' : blockingShip ? 'active hold, stop lock, or open blocker prevents shipping approval' : 'exact-head approval verified for HEAD+tree';
-  const predReviewedExactSnap = !snap.dirty && carried.latest_reviewed_head === snap.head && carried.latest_reviewed_tree === snap.tree;
-  const latestCertRec = [...carried.records].reverse().find(r => !r.read_only && r.status !== 'in_progress' && r.head === carried.latest_reviewed_head && r.tree === carried.latest_reviewed_tree);
-  const predClean = carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && predReviewedExactSnap && (carried.ruled_dispositioned || latestCertRec?.status === 'clean');
+  const predReviewedExactSnap = Boolean(
+    !snap.dirty && carried.latest_reviewed_head && carried.latest_reviewed_tree === snap.tree
+    && (carried.latest_reviewed_head === snap.head || isSameTreeEdgeReachable(carried.latest_reviewed_head, snap.head, snap.tree, carried.transition_edges ?? [])),
+  );
+  const predClean = carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && predReviewedExactSnap && carried.latest_certified === true;
   const activeHolds = { ship_hold: holds.ship_hold, stop_owner_hold: holds.stop_owner_hold, blocking_dispatch: blockingDispatch, blocking_ship: blockingShip };
   const exactApproval = { present: Boolean(latestAppr), valid: apprValid, approved_head: latestAppr?.approved_head ?? null, approved_tree: latestAppr?.approved_tree ?? null, approval_id: latestAppr?.approval_id ?? null, requires_refresh: Boolean(latestAppr && !apprValid), reason: apprReason };
   if (exactContentMatches) {
     const action: TaskContinuityEvaluation['decision']['review_action'] = blockingDispatch ? 'blocked_by_hold' : predClean ? 'reuse_verified_review' : 'full_review_required';
     return {
       status: 'verified_unchanged',
-      reason: blockingDispatch ? (holds.stop_owner_hold && !carried.permanent_stop_locked ? 'stop_owner_hold active' : 'carried permanent stop lock active') : predClean ? `verified identical task ${task.task_id} (${snap.branch} -> ${rev.branch}): ${carried.rounds} verified round(s) retained on unchanged tree+diff` : `verified task ${task.task_id} unchanged on ${rev.branch} but predecessor has unreviewed head, open blockers, or unverified status`,
+      reason: blockingDispatch ? (holds.stop_owner_hold && !carried.permanent_stop_locked ? 'stop_owner_hold active' : 'carried permanent stop lock active (stop_retroactive_unlock_forbidden)') : predClean ? `verified identical task ${task.task_id} (${snap.branch} -> ${rev.branch}): ${carried.rounds} verified round(s) retained on unchanged tree+diff` : `verified task ${task.task_id} unchanged on ${rev.branch} but predecessor has unreviewed head, open blockers, or unverified status`,
       task_id: task.task_id, predecessor_branch: snap.branch, predecessor_head: snap.head, predecessor_tree: snap.tree, predecessor_merge_base: snap.merge_base,
       current_branch: rev.branch, current_head: rev.head, current_tree: rev.tree, current_merge_base: currentMergeBase, current_diff_sha256: currentDiffSha,
       exact_head_matches: exactHeadMatches, exact_content_matches: true, carried_history: carried, delta: null, active_holds: activeHolds, exact_head_approval: exactApproval,
@@ -784,7 +719,7 @@ export function evaluateTaskContinuity(
   const reqChecks = [action === 'verify_delta' ? 'delta_review' : 'full_review', ...(delta.affected_dependencies.length ? ['affected_dependency_review'] : []), 'tests', ...(exactApproval.present && !apprValid ? ['refresh_exact_head_approval'] : [])];
   return {
     status: 'verified_changed',
-    reason: blockingDispatch ? (holds.stop_owner_hold && !carried.permanent_stop_locked ? 'stop_owner_hold active' : 'carried permanent stop lock active') : action === 'verify_delta' ? `verified task ${task.task_id} changed (${delta.changed_files.length} file(s), ${delta.affected_dependencies.length} affected dep(s)): retain ${carried.rounds} prior round(s), verify delta + deps, refresh tests/approval` : `verified task ${task.task_id} changed requiring full review (pred_clean=${predClean}, base_moved=${delta.base_moved}, gate_or_risk=${delta.touched_gate_or_risk}, scan_incomplete=${Boolean(delta.scan_incomplete)}, delta_lines=${delta.delta_lines})`,
+    reason: blockingDispatch ? (holds.stop_owner_hold && !carried.permanent_stop_locked ? 'stop_owner_hold active' : 'carried permanent stop lock active (stop_retroactive_unlock_forbidden)') : action === 'verify_delta' ? `verified task ${task.task_id} changed (${delta.changed_files.length} file(s), ${delta.affected_dependencies.length} affected dep(s)): retain ${carried.rounds} prior round(s), verify delta + deps, refresh tests/approval` : `verified task ${task.task_id} changed requiring full review (pred_clean=${predClean}, base_moved=${delta.base_moved}, gate_or_risk=${delta.touched_gate_or_risk}, scan_incomplete=${Boolean(delta.scan_incomplete)}, delta_lines=${delta.delta_lines})`,
     task_id: task.task_id, predecessor_branch: snap.branch, predecessor_head: snap.head, predecessor_tree: snap.tree, predecessor_merge_base: snap.merge_base,
     current_branch: rev.branch, current_head: rev.head, current_tree: rev.tree, current_merge_base: currentMergeBase, current_diff_sha256: currentDiffSha,
     exact_head_matches: false, exact_content_matches: false, carried_history: carried, delta, active_holds: activeHolds, exact_head_approval: exactApproval,

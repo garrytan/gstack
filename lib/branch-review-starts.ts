@@ -675,15 +675,19 @@ export function hasVoiceRowAt(
   resolveCommitFn: (commit: string) => { head: string; tree: string },
   afterMs?: number,
   env: Env = process.env,
+  branchId?: string,
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
+  const expBid = branchId?.toLowerCase();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
+    const rowBid = typeof r.review_binding?.branch_id === 'string' ? r.review_binding.branch_id.toLowerCase() : (typeof r.logged_branch_id === 'string' ? r.logged_branch_id.toLowerCase() : '');
+    if (expBid && rowBid && rowBid !== expBid) continue;
     if (afterMs !== undefined && Number.isFinite(afterMs)) {
       const rowMs = Date.parse(String(r.timestamp ?? r.review_binding?.started_at ?? ''));
       if (Number.isFinite(rowMs) && rowMs < afterMs) continue;

@@ -47,14 +47,27 @@ function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolea
   return spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } }).status === 0;
 }
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
-function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env): Set<string> | null {
+type MonotonicEdge = { from_head: string; to_head: string; from_tree: string; to_tree: string };
+function isMonotonicAcrossEdges(cwd: string, env: Env, fromHead: string, toHead: string, edges: readonly MonotonicEdge[]): boolean {
+  if (gitIsAncestor(cwd, fromHead, toHead, env)) return true;
+  const valid = edges.filter((e) => e.from_tree === e.to_tree || gitIsAncestor(cwd, e.from_head, e.to_head, env));
+  for (const seen = new Set([fromHead]), q = [fromHead]; q.length;) {
+    const cur = q.shift()!;
+    for (const e of valid) if (!seen.has(e.to_head) && gitIsAncestor(cwd, cur, e.from_head, env)) {
+      if (gitIsAncestor(cwd, e.to_head, toHead, env)) return true;
+      seen.add(e.to_head); q.push(e.to_head);
+    }
+  }
+  return false;
+}
+function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env, edges: readonly MonotonicEdge[] = []): Set<string> | null {
   const f = fromRef.trim();
   if (!HEX_SHA_RE.test(f) || !SHA40_RE.test(toSha)) return null;
   const gEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
   const rev = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${f}^{commit}`], { cwd, encoding: "utf8", timeout: 10_000, env: gEnv });
   const fromCommit = String(rev.stdout ?? "").trim().toLowerCase();
   if (rev.status !== 0 || !SHA40_RE.test(fromCommit)) return null;
-  if (!gitIsAncestor(cwd, prevHead, fromCommit, env) || !gitIsAncestor(cwd, fromCommit, toSha, env)) return null;
+  if (!isMonotonicAcrossEdges(cwd, env, prevHead, fromCommit, edges) || !isMonotonicAcrossEdges(cwd, env, fromCommit, toSha, edges)) return null;
   const r = spawnSync("git", ["-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", fromCommit, toSha.toLowerCase(), "--"], { cwd, encoding: "utf8", timeout: 10_000, env: gEnv });
   if (r.status !== 0) return null;
   const files = new Set<string>();
@@ -255,7 +268,7 @@ export function scanAuthoritativeReviewLog(
     if (skill !== "review" && !VOICE_SKILLS.has(skill)) continue;
 
     const binding = isPlainObj(parsed.review_binding) ? parsed.review_binding : null;
-    const rowBranchId = typeof binding?.branch_id === "string" ? binding.branch_id.trim().toLowerCase() : "";
+    const rowBranchId = typeof binding?.branch_id === "string" ? binding.branch_id.trim().toLowerCase() : (typeof parsed.logged_branch_id === "string" ? parsed.logged_branch_id.trim().toLowerCase() : "");
     if (rowBranchId && (opts?.allowedBranchIds ? !opts.allowedBranchIds.has(rowBranchId) : (opts?.expectedBranchId && rowBranchId !== opts.expectedBranchId))) continue;
 
     const ts = typeof parsed.timestamp === "string" ? parsed.timestamp.trim() : "";
@@ -575,25 +588,10 @@ function mergeMonotonicLineage(
   return { ok: true, lineage };
 }
 
-function isMonotonicAcrossEdges(cwd: string, env: Env, fromHead: string, toHead: string, edges: ReadonlyArray<{ from_head: string; to_head: string }>): boolean {
-  if (gitIsAncestor(cwd, fromHead, toHead, env)) return true;
-  if (!edges.length) return false;
-  const seen = new Set<string>([fromHead]), q = [fromHead];
-  while (q.length > 0) {
-    const cur = q.shift()!;
-    for (const e of edges) {
-      if (seen.has(e.to_head) || !gitIsAncestor(cwd, cur, e.from_head, env)) continue;
-      if (gitIsAncestor(cwd, e.to_head, toHead, env)) return true;
-      seen.add(e.to_head); q.push(e.to_head);
-    }
-  }
-  return false;
-}
-
 function buildAuthoritativeSnapshots(
   cwd: string, env: Env, fixRecords: ShadowBranchRound[], scannedRounds: ScannedReviewRound[],
   initEarliestMs: number, nowMs: number, prRef: string, liveHead: string, base?: string,
-  carriedEdges: ReadonlyArray<{ from_head: string; to_head: string }> = [],
+  carriedEdges: readonly MonotonicEdge[] = [],
 ): { ok: true; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
   const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
     const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
@@ -676,7 +674,7 @@ function buildAuthoritativeSnapshots(
     const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "frozen" || row.reviewScope === "diff-plus-blocking");
     let allowedImplicitFiles: Set<string> | null = null;
     if (needsRangeFiles) {
-      const diffFiles = gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, prevHead, env);
+      const diffFiles = gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, prevHead, env, carriedEdges);
       if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
@@ -741,10 +739,13 @@ export function deriveAuthoritativeConvergenceInput(
     scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
-  const eqHeads = new Set<string>();
-  const sameTreeEdges = (summary.carried_transition_edges ?? []).filter((e) => e.from_tree === e.to_tree);
-  for (const e of sameTreeEdges) { eqHeads.add(`${e.from_head}:${e.to_head}`); eqHeads.add(`${e.to_head}:${e.from_head}`); }
-  for (const a of sameTreeEdges) for (const b of sameTreeEdges) if (a.to_head === b.from_head && a.from_tree === b.to_tree) { eqHeads.add(`${a.from_head}:${b.to_head}`); eqHeads.add(`${b.to_head}:${a.from_head}`); }
+  const eqHeads = new Set<string>(), adjByTree = new Map<string, Map<string, Set<string>>>();
+  for (const e of summary.carried_transition_edges ?? []) if (e.from_tree === e.to_tree) {
+    const g = adjByTree.get(e.from_tree) ?? adjByTree.set(e.from_tree, new Map()).get(e.from_tree)!;
+    (g.get(e.from_head) ?? g.set(e.from_head, new Set()).get(e.from_head)!).add(e.to_head);
+    (g.get(e.to_head) ?? g.set(e.to_head, new Set()).get(e.to_head)!).add(e.from_head);
+  }
+  for (const g of adjByTree.values()) for (const s of g.keys()) for (const seen = new Set([s]), q = [s]; q.length;) for (const n of g.get(q.shift()!) ?? []) if (!seen.has(n)) { seen.add(n); eqHeads.add(`${s}:${n}`); q.push(n); }
   const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, eqHeads.size ? { equivalentSameTreeHeads: eqHeads } : undefined);
   if (!recon.ok) return { ok: false, reason: recon.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {

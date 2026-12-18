@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { withLedgerFileLock } from './branch-review-starts';
-import { isAuthoritativeForChannel, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { remoteSlug } from './remote-identity';
 import { isGstackActor } from './ruled-notes';
@@ -27,7 +27,7 @@ export const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const MAX_CONTINUITY_FILE_BYTES = 2 * 1024 * 1024;
 export { BIN_DIR };
 export const GIT_ENV: Env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
-const DISALLOWED_ACTORS = new Set(['agent', 'bot', 'self', 'gstack', 'claude', 'codex', 'assistant', 'ai', 'automation', 'auto']);
+const DISALLOWED_ACTORS = new Set(['agent', 'bot', 'self', 'gstack', 'claude', 'codex', 'gemini', 'assistant', 'ai', 'llm', 'automation', 'auto']);
 
 export interface TaskSnapshotSourceDigests {
   review_log_rel: string;
@@ -160,6 +160,7 @@ export interface CarriedPredecessorHistory {
   covered_targeted_classes: string[];
   latest_reviewed_head: string | null;
   latest_reviewed_tree: string | null;
+  latest_certified?: boolean;
   persisted_convergence_rollback: boolean;
   persisted_convergence_pilot_disabled: boolean;
   persisted_convergence_cap_mode: 'convergence' | 'fixed2' | null;
@@ -228,9 +229,10 @@ export const canonicalJson = (v: unknown): string => {
 };
 export const isValidGovernanceActor = (by: string): boolean => {
   const trimmed = by.trim();
-  if (!trimmed) return false;
-  if (DISALLOWED_ACTORS.has(trimmed.toLowerCase())) return false;
-  return !isGstackActor(trimmed);
+  if (!trimmed || isGstackActor(trimmed)) return false;
+  const tokens = trimmed.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!tokens.length) return false;
+  return !tokens.some(t => t !== 'gstack' ? DISALLOWED_ACTORS.has(t) : false);
 };
 export { branchKey };
 export const hasRedactedSecret = (val: string, env?: Env): boolean => scanSecrets(val, env ? { processEnv: env } : undefined).findings.some(f => f.severity !== 'WARN');
@@ -385,7 +387,7 @@ export function writeSafeJsonAtomic(rootDir: string, filePath: string, value: un
 }
 export function computeFileShaOrNull(
   rootDir: string, filePath: string, env?: Env,
-  opts: { filterJsonlAuthoritative?: boolean; branchFilterId?: string; filterLedgerAuthoritative?: boolean } = {},
+  opts: { filterJsonlAuthoritative?: boolean; branchFilterId?: string; filterLedgerAuthoritative?: boolean; filterAsStable?: boolean } = {},
 ): { ok: true; sha: string | null } | { ok: false; reason: string } {
   if (!isSafeUnderRoot(rootDir, filePath)) return { ok: false, reason: 'unsafe_or_symlink_path' };
   const ls = lstatOrMissing(filePath);
@@ -394,11 +396,13 @@ export function computeFileShaOrNull(
   if (ls.stat.size > MAX_CONTINUITY_FILE_BYTES * 4) return { ok: false, reason: 'oversize_file' };
   try {
     const buf = fs.readFileSync(filePath);
-    if (opts.filterLedgerAuthoritative && env && !isLabSession(env)) {
+    const stableMode = opts.filterAsStable !== undefined ? opts.filterAsStable : Boolean(env && !isLabSession(env));
+    const checkAuth = (rec: StampedProvenanceFields) => stableMode ? !isLabOriginatedRecord(rec) : isAuthoritativeForChannel(rec, env!);
+    if (opts.filterLedgerAuthoritative && env && stableMode) {
       let parsed: Record<string, unknown>;
       try { parsed = JSON.parse(buf.toString('utf8')) as Record<string, unknown>; } catch { return { ok: true, sha: sha256(buf) }; }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: true, sha: sha256(buf) };
-      const authArr = (a: unknown) => Array.isArray(a) ? a.filter(x => x && typeof x === 'object' && isAuthoritativeForChannel(x as StampedProvenanceFields, env)) : [];
+      const authArr = (a: unknown) => Array.isArray(a) ? a.filter(x => x && typeof x === 'object' && checkAuth(x as StampedProvenanceFields)) : [];
       const proj = {
         v: parsed.v, branch: parsed.branch, slug: parsed.slug,
         external_prior_rounds: parsed.external_prior_rounds, external_prior_full: parsed.external_prior_full,
@@ -414,9 +418,10 @@ export function computeFileShaOrNull(
         try {
           const parsed = JSON.parse(line) as Record<string, unknown>;
           if (parsed && typeof parsed === 'object') {
-            if (opts.filterJsonlAuthoritative && !isLabSession(env) && !isAuthoritativeForChannel(parsed as StampedProvenanceFields, env)) continue;
+            if (opts.filterJsonlAuthoritative && stableMode && !checkAuth(parsed as StampedProvenanceFields)) continue;
             const rb = parsed.review_binding as Record<string, unknown> | undefined;
-            if (opts.branchFilterId && typeof rb?.branch_id === 'string' && rb.branch_id.toLowerCase() !== opts.branchFilterId) continue;
+            const rowBid = typeof rb?.branch_id === 'string' ? rb.branch_id : typeof parsed.logged_branch_id === 'string' ? parsed.logged_branch_id : undefined;
+            if (opts.branchFilterId && rowBid && rowBid.toLowerCase() !== opts.branchFilterId) continue;
           }
         } catch {}
         kept.push(line);
@@ -435,7 +440,7 @@ export const hashHoldPayload = (p: Omit<TaskHoldRecord, 'hold_sha256'>, taskId: 
 export const hashApprovalPayload = (p: Omit<ExactHeadApprovalRecord, 'approval_sha256'>, taskId: string): string => sha256(`gstack-continuity-approval:v1\0${taskId}\0${canonicalJson(p)}`);
 
 export function mutateTask<T>(cwd: string, env: Env, taskId: string, fn: (task: TaskContinuityRecord, paths: ReturnType<typeof continuityPaths>, slug: string) => T): { ok: true; value: T; taskFile: string } | { ok: false; error: string } {
-  if (!isValidTaskId(taskId)) return { ok: false, error: `invalid task_id: ${taskId}` };
+  if (!isValidTaskId(taskId) || hasRedactedSecret(taskId, env)) return { ok: false, error: 'invalid or secret-like task_id' };
   const slug = claimSlugForWrite(cwd, env);
   const paths = continuityPaths(env, slug);
   const tf = paths.taskFile(taskId);
@@ -449,7 +454,25 @@ export function mutateTask<T>(cwd: string, env: Env, taskId: string, fn: (task: 
         if (loaded.data.v !== 1 || loaded.data.task_id !== taskId || loaded.data.slug !== slug) throw new Error('corrupt task continuity record');
         task = loaded.data;
       } else if (loaded.reason === 'missing') {
-        task = { v: 1, task_id: taskId, slug, created_at: now, updated_at: now, snapshots: [], transitions: [], test_receipts: [], holds: [], exact_head_approvals: [], ...stampToolProvenance(env) };
+        let seed: TaskContinuityRecord | null = null;
+        if (isLabSession(env)) {
+          const stRes = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.stableTaskFile(taskId));
+          if (stRes.ok) {
+            if (stRes.data.v !== 1 || stRes.data.task_id !== taskId || stRes.data.slug !== slug) throw new Error('corrupt stable task continuity record');
+            seed = stRes.data;
+          } else if (stRes.reason !== 'missing') { throw new Error(`cannot read stable task continuity record: ${stRes.reason}`); }
+        }
+        task = seed
+          ? {
+              v: 1, task_id: taskId, slug, created_at: seed.created_at || now, updated_at: now,
+              snapshots: Array.isArray(seed.snapshots) ? [...seed.snapshots] : [],
+              transitions: Array.isArray(seed.transitions) ? [...seed.transitions] : [],
+              test_receipts: Array.isArray(seed.test_receipts) ? [...seed.test_receipts] : [],
+              holds: Array.isArray(seed.holds) ? [...seed.holds] : [],
+              exact_head_approvals: Array.isArray(seed.exact_head_approvals) ? [...seed.exact_head_approvals] : [],
+              ...stampToolProvenance(env),
+            }
+          : { v: 1, task_id: taskId, slug, created_at: now, updated_at: now, snapshots: [], transitions: [], test_receipts: [], holds: [], exact_head_approvals: [], ...stampToolProvenance(env) };
       } else { throw new Error(`cannot read task continuity record: ${loaded.reason}`); }
       const out = fn(task, paths, slug);
       task.updated_at = now;
@@ -547,9 +570,15 @@ export function autoCaptureBranchSnapshot(cwd: string, env: Env = process.env, o
 }
 
 export function findConflictingBranchOwner(stateRoot: string, paths: ReturnType<typeof continuityPaths>, branch: string, allowedTaskId: string, env: Env): string | null {
-  const bRes = readSafeJson<BranchContinuityBinding>(stateRoot, paths.branchFile(branch));
-  if (bRes.ok && bRes.data.task_id !== allowedTaskId && isAuthoritativeForChannel(bRes.data, env)) return bRes.data.task_id;
   const inLab = isLabSession(env);
+  const bindFiles = inLab ? [paths.branchFile(branch), paths.stableBranchFile(branch)] : [paths.branchFile(branch)];
+  for (const bf of bindFiles) {
+    const bRes = readSafeJson<BranchContinuityBinding>(stateRoot, bf);
+    if (!bRes.ok) { if (bRes.reason !== 'missing') return 'tasks_dir_unreadable'; continue; }
+    if (!isAuthoritativeForChannel(bRes.data, env)) { if (!bf.endsWith('.lab.json')) return 'tasks_dir_unreadable'; continue; }
+    if (bRes.data.task_id !== allowedTaskId) return bRes.data.task_id;
+  }
+  if (!isSafeUnderRoot(stateRoot, paths.tasksDir)) return 'tasks_dir_unsafe';
   const tdLs = lstatOrMissing(paths.tasksDir);
   if (!tdLs.exists) return tdLs.enoent ? null : 'tasks_dir_unreadable';
   if (tdLs.stat.isSymbolicLink() || !tdLs.stat.isDirectory()) return 'tasks_dir_unsafe';
@@ -557,9 +586,11 @@ export function findConflictingBranchOwner(stateRoot: string, paths: ReturnType<
     for (const ent of fs.readdirSync(paths.tasksDir, { withFileTypes: true })) {
       if (!ent.name.endsWith('.json')) continue;
       if (!inLab && ent.name.endsWith('.lab.json')) continue;
-      if (inLab && !ent.name.endsWith('.lab.json')) continue;
-      const r = readSafeJson<TaskContinuityRecord>(stateRoot, path.join(paths.tasksDir, ent.name));
-      if (!r.ok || r.data.task_id === allowedTaskId || !isAuthoritativeForChannel(r.data, env)) continue;
+      const fp = path.join(paths.tasksDir, ent.name);
+      const r = readSafeJson<TaskContinuityRecord>(stateRoot, fp);
+      if (!r.ok) return 'tasks_dir_unreadable';
+      if (!isAuthoritativeForChannel(r.data, env)) { if (!ent.name.endsWith('.lab.json')) return 'tasks_dir_unreadable'; continue; }
+      if (r.data.task_id === allowedTaskId) continue;
       const trs = Array.isArray(r.data.transitions) ? r.data.transitions : [];
       const sns = Array.isArray(r.data.snapshots) ? r.data.snapshots : [];
       const owns = trs.some(t => t && typeof t === 'object' && (t.to_branch === branch || t.from_branch === branch) && isAuthoritativeForChannel(t, env))
@@ -571,7 +602,7 @@ export function findConflictingBranchOwner(stateRoot: string, paths: ReturnType<
 }
 
 export function recordTaskSnapshot(cwd: string, env: Env = process.env, opts: { taskId: string; branch?: string; base?: string; reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number }) {
-  if (!isValidTaskId(opts.taskId)) return { ok: false as const, error: `invalid task_id: ${opts.taskId}` };
+  if (!isValidTaskId(opts.taskId) || hasRedactedSecret(opts.taskId, env)) return { ok: false as const, error: 'invalid or secret-like task_id' };
   const targetBranch = resolveBranchName(cwd, opts.branch);
   const slug = claimSlugForWrite(cwd, env);
   const paths = continuityPaths(env, slug);
@@ -679,11 +710,12 @@ export function verifySnapshotIntegrity(
   if (computeCanonicalDiffSha256(cwd, snap.merge_base, snap.head, snap.tree) !== snap.diff_sha256) return { ok: false, reason: 'snapshot_diff_digest_mismatch' };
   const projectDir = path.join(stateRoot, 'projects', slug);
   const branchId = sha256(snap.branch);
+  const snapIsStable = !isLabOriginatedRecord(snap);
   for (const [rel, expectedSha, errCode, shaOpts] of [
-    [snap.source_digests.review_log_rel, snap.source_digests.review_log_sha256, 'predecessor_review_log_digest_mismatch', { filterJsonlAuthoritative: true, branchFilterId: branchId }],
-    [snap.source_digests.ledger_rel, snap.source_digests.ledger_sha256, 'predecessor_ledger_digest_mismatch', { filterLedgerAuthoritative: true }],
+    [snap.source_digests.review_log_rel, snap.source_digests.review_log_sha256, 'predecessor_review_log_digest_mismatch', { filterJsonlAuthoritative: true, branchFilterId: branchId, filterAsStable: snapIsStable }],
+    [snap.source_digests.ledger_rel, snap.source_digests.ledger_sha256, 'predecessor_ledger_digest_mismatch', { filterLedgerAuthoritative: true, filterAsStable: snapIsStable }],
     [snap.source_digests.convergence_rel, snap.source_digests.convergence_sha256, 'predecessor_convergence_digest_mismatch', {}],
-    [snap.source_digests.approvals_rel, snap.source_digests.approvals_sha256, 'predecessor_approvals_digest_mismatch', { filterJsonlAuthoritative: true }],
+    [snap.source_digests.approvals_rel, snap.source_digests.approvals_sha256, 'predecessor_approvals_digest_mismatch', { filterJsonlAuthoritative: true, filterAsStable: snapIsStable }],
   ] as const) {
     const live = computeFileShaOrNull(projectDir, path.join(projectDir, rel), env, shaOpts);
     if (!live.ok || live.sha !== expectedSha) return { ok: false, reason: errCode };
@@ -736,65 +768,4 @@ export function activeHoldState(holds: readonly TaskHoldRecord[]) {
   return { ship_hold: ship, stop_owner_hold: stop, blocking_dispatch: Boolean(stop), blocking_ship: Boolean(ship || stop) };
 }
 
-export function parseUnifiedZeroLines(diffText: string): { added: Record<string, string[]>; removed: Record<string, string[]> } {
-  const added: Record<string, string[]> = {}, removed: Record<string, string[]> = {};
-  let curFile: string | null = null, prevFile: string | null = null;
-  for (const line of diffText.split('\n')) {
-    if (line.startsWith('--- a/')) { prevFile = line.slice(6).trim(); continue; }
-    if (line.startsWith('--- /dev/null')) { prevFile = null; continue; }
-    if (line.startsWith('+++ b/')) { curFile = line.slice(6).trim(); continue; }
-    if (line.startsWith('+++ /dev/null')) { curFile = prevFile; continue; }
-    if (!curFile || line.startsWith('@@ ') || line.startsWith('diff --git ')) continue;
-    if (line.startsWith('+')) (added[curFile] ??= []).push(line.slice(1));
-    else if (line.startsWith('-')) (removed[curFile] ??= []).push(line.slice(1));
-  }
-  return { added, removed };
-}
 
-export function readTreeOrWorkFile(cwd: string, rev: GitRevSnapshot, rel: string, useWorkTree: boolean, maxBytes: number): { ok: true; content: string } | { ok: false; oversize?: boolean } {
-  if (!useWorkTree) {
-    const raw = gitRawOut(cwd, ['cat-file', '-p', `${rev.tree}:${rel}`]);
-    if (!raw) return { ok: false };
-    return raw.length > maxBytes ? { ok: false, oversize: true } : { ok: true, content: raw.toString('utf8') };
-  }
-  try {
-    const full = path.join(cwd, rel), st = fs.lstatSync(full);
-    if (st.isSymbolicLink() || !st.isFile()) return { ok: false };
-    if (st.size > maxBytes) return { ok: false, oversize: true };
-    return { ok: true, content: fs.readFileSync(full, 'utf8') };
-  } catch { return { ok: false }; }
-}
-
-export function parsePorcelainZ(buf: Buffer | null): string[] {
-  if (!buf) return [];
-  const out: string[] = [], parts = buf.toString('utf8').split('\0');
-  for (let i = 0; i < parts.length; i++) {
-    const entry = parts[i];
-    if (!entry || entry.length < 4) continue;
-    const xy = entry.slice(0, 2), filePath = entry.slice(3);
-    if (filePath) out.push(filePath);
-    if (xy.includes('R') || xy.includes('C')) i++;
-  }
-  return out;
-}
-
-export function resolveRowHexCommit(cwd: string, row: Record<string, unknown>): string {
-  const full = [row.commit_full, row.commit, row.head].find((v): v is string => typeof v === 'string' && SHA40_RE.test(v.trim()));
-  if (full) return full.trim().toLowerCase();
-  const raw = typeof row.commit === 'string' ? row.commit.trim() : '';
-  if (!/^[0-9a-f]{7,40}$/i.test(raw)) return '';
-  return gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${raw}^{commit}`])?.toLowerCase() ?? '';
-}
-
-export function hasAncestorBranch(task: TaskContinuityRecord, env: Env, startBranch: string, targetBranch: string): boolean {
-  const seen = new Set<string>(), trs = Array.isArray(task.transitions) ? task.transitions : [];
-  let cur = startBranch;
-  while (cur && !seen.has(cur)) {
-    if (cur === targetBranch) return true;
-    seen.add(cur);
-    const tr = [...trs].reverse().find(t => t && typeof t === 'object' && !Array.isArray(t) && t.to_branch === cur && isAuthoritativeForChannel(t, env));
-    if (!tr) break;
-    cur = tr.from_branch;
-  }
-  return false;
-}
