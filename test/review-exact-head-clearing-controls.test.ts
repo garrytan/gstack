@@ -327,4 +327,24 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
 
     expect(f.summarize('--reviewed-tree', '0'.repeat(40)).status).toBe(EXIT.refused);
   });
+
+  test('1-pass CLI run fails closed against nested decoy findings_file (preserves runDirReal on early exit)', () => {
+    const decoyRepo = makeMultiPassRepo('feat-decoy-1pass', repos);
+    decoyRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false });
+    const decoyDir = path.join(decoyRepo.run, 'nested', 'p1');
+    fs.mkdirSync(decoyDir, { recursive: true });
+    const decoyFile = path.join(decoyDir, 'judged.jsonl');
+    fs.writeFileSync(decoyFile, `${JSON.stringify({ id: 'red-team#1', severity: 'LOW', blocking: false, action: 'noted', status: 'open' })}\n`);
+    const rows = readJsonlLines(decoyRepo.log);
+    const r = rows.find((x: any) => x.skill === 'review' && x.pass === 1);
+    r.findings_file = decoyFile;
+    r.findings_from = decoyFile;
+    r.converged = true;
+    r.status = 'clean';
+    delete r.findings_sha256;
+    writeJsonl(decoyRepo.log, rows);
+    const res = decoyRepo.summarize();
+    expect(res.status).toBe(EXIT.refused);
+    expect(JSON.parse(res.out).unrecorded).toBe(1);
+  });
 });

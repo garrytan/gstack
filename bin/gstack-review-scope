@@ -250,7 +250,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     clearedFileIndices: exactHeadClearing.clearedFileIndices,
     clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
     clearedPassNumbers: exactHeadClearing.clearedPassNumbers,
-    runDirReal: exactHeadClearing.runDirReal,
+    runDirReal: exactHeadClearing.runDirReal ?? resolveEffectiveRunDir(run, files),
   });
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {

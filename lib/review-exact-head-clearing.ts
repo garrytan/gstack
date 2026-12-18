@@ -719,13 +719,10 @@ export interface ExactHeadClearingResult {
 }
 
 export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): ExactHeadClearingResult {
-  const empty = (): ExactHeadClearingResult => ({ clearedFileIndices: new Set(), clearedFindingFiles: new Set(), clearedPassNumbers: new Set() });
   const { workdir, head, base, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree } = input;
-  if (files.length < 2 || !SHA.test(head) || !runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length || runStages.stale.length || runStages.carried !== undefined || !runStages.bound.length) return empty();
-
   const runDirReal = resolveEffectiveRunDir(run, files);
-  if (!runDirReal) return empty();
-  const none = (): ExactHeadClearingResult => ({ ...empty(), runDirReal });
+  const none = (): ExactHeadClearingResult => ({ clearedFileIndices: new Set(), clearedFindingFiles: new Set(), clearedPassNumbers: new Set(), ...(runDirReal ? { runDirReal } : {}) });
+  if (!runDirReal || files.length < 2 || !SHA.test(head) || !runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length || runStages.stale.length || runStages.carried !== undefined || !runStages.bound.length) return none();
 
   const sinceMs = Date.parse(since);
   const inRunRows = rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && Number.isFinite(rowTimeMs(r)) && (!Number.isFinite(sinceMs) || rowTimeMs(r) >= sinceMs));

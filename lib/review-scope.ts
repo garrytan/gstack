@@ -594,14 +594,28 @@ function rowHydratedFindingFile(row: Record<string, any>, loopRows: readonly Rec
   return undefined;
 }
 
-function hydratedLedgerDirForRow(row: Record<string, any>, hydratedFile: string | undefined, runDirReal?: string): string | undefined {
-  if (!hydratedFile) return undefined;
+function hydratedLedgerDirForRow(row: Record<string, any>, hydratedFile: string | undefined, loopRows: readonly Record<string, any>[], runDirReal?: string): string | undefined {
+  if (!hydratedFile || !runDirReal || path.basename(hydratedFile) !== 'judged.jsonl') return undefined;
   const dir = path.basename(path.dirname(hydratedFile)), rp = positivePass(row.pass);
-  if (runDirReal && path.dirname(hydratedFile) !== path.join(runDirReal, dir)) return undefined;
+  if (path.dirname(hydratedFile) !== path.join(runDirReal, dir)) return undefined;
   if (row.skill === 'review') return rp !== undefined && dir === `p${rp}` ? dir : undefined;
   if (!VOICES_SKILLS.includes(row.skill)) return undefined;
   const m = typeof row.findings_from === 'string' ? /^the pass (\d+) review row \((.+)\)$/.exec(row.findings_from) : null;
-  return m ? (dir === `p${Number(m[1])}` ? dir : undefined) : (rp !== undefined && dir === `p${rp}-voices` ? dir : undefined);
+  if (m) return dir === `p${Number(m[1])}` ? dir : undefined;
+  if (rp !== undefined) return dir === `p${rp}-voices` ? dir : undefined;
+  const vm = /^p([1-9]\d*)-voices$/.exec(dir);
+  return vm && voicesRowMatchesParentReview(row, loopRows, { clearedPassNumbers: new Set([Number(vm[1])]) }) ? dir : undefined;
+}
+
+function isVerifiedFoldedDuplicate(f: Record<string, any>, hydratedDir: string | undefined, hydratedLedgerId: string | undefined, rowFindings: readonly any[], ledgerBlockerKeys: ReadonlySet<string>, requireTargetFp?: string): boolean {
+  if (!hydratedDir || !hydratedLedgerId || ledgerBlockerKeys.has(hydratedLedgerId)) return false;
+  const dupOf = typeof f.duplicate_of === 'string' ? f.duplicate_of.trim() : '';
+  if (!dupOf || isReopenedFinding(f) || isGateFinding(f) || String(f.action ?? '').trim().toLowerCase() === 'open') return false;
+  const dupTarget = parsePassQualifiedLedgerId(dupOf) ? (dupOf.startsWith(`${hydratedDir}/`) ? dupOf : '') : `${hydratedDir}/${dupOf}`;
+  if (!dupTarget || dupTarget === hydratedLedgerId || ((rowBlocks(f) || f.blocking === true) && !ledgerBlockerKeys.has(dupTarget))) return false;
+  return rowFindings.some(t => t && typeof t === 'object' && !(typeof t.duplicate_of === 'string' && t.duplicate_of.trim())
+    && typeof t.id === 'string' && t.id.trim().length > 0 && (parsePassQualifiedLedgerId(t.id.trim()) ? t.id.trim() : `${hydratedDir}/${t.id.trim()}`) === dupTarget
+    && (!requireTargetFp || concreteFindingIdentity(t) === requireTargetFp));
 }
 
 function classifyFindingOpenState(f: Record<string, any>, prior: SeenFinding | undefined, isVerifiedHydrated: boolean, hasConcreteId: boolean, entryBlocks: boolean) {
@@ -643,19 +657,17 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const replaced = (n: number) => allPasses.some(q => (passNo(q) ?? NaN) > n && !q.targetedOnly && (q.judged !== false || named(q.name!)));
   const voidedAt = new Set(allPasses.flatMap((p, i) => { const n = passNo(p); return n !== undefined && Number.isFinite(n) && p.judged === false && p.ids?.length && !named(p.name!) && replaced(n) ? [i] : []; }));
   const voided = [...voidedAt].map(i => `pass ${allPasses[i]!.name}: its ledger was never judged and no review-log row names it (an abandoned pass), so its ${allPasses[i]!.ids!.length} collected findings are left out`);
-  const keptOriginalIndices = allLedgers.map((_, i) => i).filter(i => !voidedAt.has(i));
-  const ledgers = allLedgers.filter((_, i) => !voidedAt.has(i));
-  const ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
-  const hasLedgers = ledgers.length > 0 || ledgerPasses.length > 0;
-  const entriesByBareId = buildLedgerIndex(ledgers, ledgerPasses);
+  const keptOriginalIndices = allLedgers.map((_, i) => i).filter(i => !voidedAt.has(i)), ledgers = allLedgers.filter((_, i) => !voidedAt.has(i)), ledgerPasses = allPasses.filter((_, i) => !voidedAt.has(i));
+  const hasLedgers = ledgers.length > 0 || ledgerPasses.length > 0, entriesByBareId = buildLedgerIndex(ledgers, ledgerPasses), strictHydratedRun = Boolean(options && 'runDirReal' in options);
   const known = ledgerPasses.some(p => p.ids) ? new Set(ledgerPasses.flatMap(p => p.ids ?? [])) : null;
-  const ledgerKeys = new Set([...ledgerPasses.flatMap(p => p.ids ?? []), ...ledgers.flatMap(l => l.flatMap(b => (b.key ? [b.key] : [])))]);
-  const seen = new Map<string, SeenFinding>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
+  const ledgerBlockerKeys = new Set(ledgers.flatMap(l => l.flatMap(b => (b.key ? [b.key] : [])))), ledgerKeys = new Set([...ledgerPasses.flatMap(p => p.ids ?? []), ...ledgerBlockerKeys]);
+  const seen = new Map<string, SeenFinding>(), closedByFpPriorRows = new Map<string, { finding: SeenFinding; pass?: number; commit?: string }>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: ReviewLoopSummary['scope'] = 'unknown';
   for (let rowIdx = 0; rowIdx < loopRows.length; rowIdx++) {
     const row = loopRows[rowIdx]!;
     if (REVIEW_SCOPE_POLICIES.includes(row.review_scope)) scope = row.review_scope;
-    const hydratedFile = rowHydratedFindingFile(row, loopRows), hydratedDir = hydratedLedgerDirForRow(row, hydratedFile, options?.runDirReal);
+    const hydratedFile = rowHydratedFindingFile(row, loopRows), hydratedDir = hydratedLedgerDirForRow(row, hydratedFile, loopRows, options?.runDirReal);
+    const isVerifiedHydrated = Boolean(hydratedDir || (!strictHydratedRun && hydratedFile));
     const rowPassNum = positivePass(row.pass);
     const rowInClearedPass = (row.skill === 'review' && rowPassNum !== undefined && Boolean(options?.clearedPassNumbers?.has(rowPassNum)))
       || (Boolean(options?.clearedPassNumbers?.size) && voicesRowMatchesParentReview(row, loopRows, { clearedPassNumbers: options?.clearedPassNumbers }));
@@ -668,61 +680,59 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const rawHydratedId = !rawLedgerId && hydratedDir && typeof f.id === 'string' && f.id.trim() ? f.id.trim() : undefined;
       const hydratedCand = rawHydratedId ? (parsePassQualifiedLedgerId(rawHydratedId) ? (rawHydratedId.startsWith(`${hydratedDir}/`) ? rawHydratedId : undefined) : `${hydratedDir}/${rawHydratedId}`) : undefined;
       const hydratedLedgerId = hydratedCand && !usedRowKeys.has(hydratedCand) && parsePassQualifiedLedgerId(hydratedCand) && ledgerKeys.has(hydratedCand) && (!known || known.has(hydratedCand)) ? hydratedCand : undefined;
+      const curFp = concreteFindingIdentity(f), rowPass = positivePass(row.pass);
+      const closedEntry = curFp ? closedByFpPriorRows.get(curFp) : undefined;
+      const samePassVoice = Boolean(closedEntry && VOICES_SKILLS.includes(row.skill) && closedEntry.pass !== undefined
+        && (rowPass === closedEntry.pass || (rowPass === undefined && voicesRowMatchesParentReview(row, loopRows, { clearedPassNumbers: new Set([closedEntry.pass]) })))
+        && (!row.commit_full || !closedEntry.commit || row.commit_full === closedEntry.commit));
+      const fpClosedPrior = samePassVoice ? undefined : closedEntry?.finding;
+      if (isVerifiedFoldedDuplicate(f, hydratedDir, hydratedLedgerId, rowFindings, ledgerBlockerKeys, fpClosedPrior ? curFp : undefined)) { usedRowKeys.add(hydratedLedgerId!); continue; }
       const qualifiedLedgerId = hydratedLedgerId ?? (rawLedgerId && ((ledgerKeys.has(rawLedgerId) && !entriesByBareId.has(rawLedgerId)) || parsePassQualifiedLedgerId(rawLedgerId)) ? rawLedgerId : undefined);
       const bareBinding = rawLedgerId && !qualifiedLedgerId ? resolveBareLedgerId(rawLedgerId, row, f, entriesByBareId, hasLedgers) : undefined;
       const bareResolution = bareBinding && sameFindingOrUnbound(bareBinding, bareBinding.kind === 'bound' ? seen.get(bareBinding.key) : undefined, rawLedgerId!, f);
       const resolvedLedgerId = qualifiedLedgerId ?? (bareResolution?.kind === 'bound' ? bareResolution.key : undefined);
       const unboundBareId = bareResolution?.kind === 'unbound' ? rawLedgerId : undefined;
       if (bareResolution?.kind === 'unbound') unbound.push(bareResolution.reason);
-      const curFp = concreteFindingIdentity(f), rowPass = positivePass(row.pass);
       const same = !rawLedgerId && row.skill === LATE_DEFER_SKILL
         ? [...seen].find(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by))?.[0] : undefined;
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
       const baseAnon = findingIdentity(f), anonReopen = isReopenedFinding(f) && f.blocking !== false;
       const anonBlk = (typeof f.blocking === 'boolean' ? f.blocking : (f.severity !== undefined ? rowBlocks(f) : (f.action === 'fixed' || f.action === 'auto-fixed' || anonReopen))) || anonReopen;
-      const anonBase = isGateFinding(f)
-        ? `${baseAnon}:gate:${typeof f.gate === 'string' ? f.gate.trim() : ''}:${typeof f.gate_id === 'string' ? f.gate_id.trim() : ''}:${anonBlk ? 'blk' : 'note'}`
-        : (anonBlk ? baseAnon : `${baseAnon}:note`);
+      const anonBase = isGateFinding(f) ? `${baseAnon}:gate:${typeof f.gate === 'string' ? f.gate.trim() : ''}:${typeof f.gate_id === 'string' ? f.gate_id.trim() : ''}:${anonBlk ? 'blk' : 'note'}` : (anonBlk ? baseAnon : `${baseAnon}:note`);
       let anonKey = anonBase;
       if (!hasConcreteId && usedRowKeys.has(anonKey)) { let occ = 2; while (usedRowKeys.has(`${anonBase}#${occ}`)) occ++; anonKey = `${anonBase}#${occ}`; }
-      const id = resolvedLedgerId ?? (unboundBareId
-        ? (rowPass !== undefined && curFp ? `bare:p${rowPass}:${unboundBareId}:${curFp}` : `bare:r${rowIdx}:f${findingIdx}:${unboundBareId}`)
-        : (hasConcreteId ? (same ?? baseAnon) : anonKey));
+      const id = resolvedLedgerId ?? (unboundBareId ? (rowPass !== undefined && curFp ? `bare:p${rowPass}:${unboundBareId}:${curFp}` : `bare:r${rowIdx}:f${findingIdx}:${unboundBareId}`) : (hasConcreteId ? (same ?? baseAnon) : anonKey));
       usedRowKeys.add(id);
       const prior = qualifiedLedgerId ? demoteConflictingLegacy(id, seen.get(id), f, curFp, seen, [deferred, noted, fixed], unbound, rowIdx, findingIdx) : seen.get(id);
-      const priorClosedByFp = !prior && hydratedLedgerId && curFp ? ((seen.get(curFp)?.disposed && seen.get(curFp)?.action !== 'open' ? seen.get(curFp) : undefined) ?? [...seen.values()].find(s => s.fingerprint === curFp && s.disposed && s.action !== 'open')) : undefined;
+      const priorClosedByFp = !prior ? fpClosedPrior : undefined;
       const classified = typeof f.blocking === 'boolean';
-      const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy)
-        ? (prior?.legacy ?? { bareId: rawLedgerId!, pass: rowPass, unverified: bareResolution?.kind === 'bound' && !!bareResolution.unverified }) : undefined;
+      const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy) ? (prior?.legacy ?? { bareId: rawLedgerId!, pass: rowPass, unverified: bareResolution?.kind === 'bound' && !!bareResolution.unverified }) : undefined;
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp;
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
       const entryBlocks = classified ? Boolean(f.blocking) : (f.severity !== undefined ? rowBlocks(f) : Boolean(prior?.blocks || (!prior?.classified && prior?.action === 'fixed')));
-      const { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen, isBlockingEntry } = classifyFindingOpenState(f, prior ?? priorClosedByFp, Boolean(hydratedFile), hasConcreteId, entryBlocks);
+      const { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen, isBlockingEntry } = classifyFindingOpenState(f, prior ?? priorClosedByFp, isVerifiedHydrated, hasConcreteId, entryBlocks);
       seen.set(id, {
-        locus: rowLocus(f) ?? prior?.locus ?? null,
-        raiser: prior?.raiser ?? raiserOf(f.raised_by),
-        classified: classified || !!prior?.classified,
+        locus: rowLocus(f) ?? prior?.locus ?? null, raiser: prior?.raiser ?? raiserOf(f.raised_by), classified: classified || !!prior?.classified,
         blocks: (classified ? Boolean(f.blocking) : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f)) || reopenedNow,
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || reopenedNow,
-        disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
-        action: reopenedOrOpen ? 'open' : (typeof f.action === 'string' ? f.action : prior?.action),
-        gate: !!prior?.gate || isGateFinding(f),
-        enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
+        disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow), action: reopenedOrOpen ? 'open' : (typeof f.action === 'string' ? f.action : prior?.action),
+        gate: !!prior?.gate || isGateFinding(f), enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
         ...(prior?.fromClearedHydrated || rowIsClearedHydrated ? { fromClearedHydrated: true } : {}),
         ...(prior?.fromUnhydratedClearedPass || (rowInClearedPass && !rowIsClearedHydrated && !disposedNow && isBlockingEntry) ? { fromUnhydratedClearedPass: true } : {}),
         ...(prior?.fromUncleanRow || (!rowInClearedPass && !disposedNow && isBlockingEntry) ? { fromUncleanRow: true } : {}),
-        ...(prior?.reopened || reopenedNow ? { reopened: true } : {}),
-        ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
+        ...(prior?.reopened || reopenedNow ? { reopened: true } : {}), ...(resolvedLedgerId ?? prior?.ledgerId ? { ledgerId: resolvedLedgerId ?? prior?.ledgerId } : {}),
         ...(unboundBareId ?? prior?.bareLedgerId ? { bareLedgerId: unboundBareId ?? prior?.bareLedgerId } : {}),
-        ...(fingerprint ? { fingerprint } : {}),
-        ...(fallbackLabel ? { fallbackLabel } : {}),
-        ...(legacy ? { legacy } : {}),
+        ...(fingerprint ? { fingerprint } : {}), ...(fallbackLabel ? { fallbackLabel } : {}), ...(legacy ? { legacy } : {}),
       });
       if (reopenedOrOpen || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
-      if (f.action === 'deferred') deferred.add(id);
-      if (f.action === 'noted') noted.add(id);
-      if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
+      if (f.action === 'deferred') deferred.add(id); if (f.action === 'noted') noted.add(id); if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
+    }
+    for (const id of usedRowKeys) {
+      const s = seen.get(id);
+      if (s?.disposed && s.action !== 'open' && s.fingerprint && (s.blocks || s.action === 'fixed' || s.action === 'auto-fixed') && !closedByFpPriorRows.has(s.fingerprint)) {
+        closedByFpPriorRows.set(s.fingerprint, { finding: s, pass: row.skill === 'review' ? rowPassNum : undefined, commit: typeof row.commit_full === 'string' ? row.commit_full : undefined });
+      }
     }
   }
   for (const p of ledgerPasses) {
@@ -762,26 +772,17 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
   const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
-  const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };
-  if (unrecorded) out.unrecorded = unrecorded;
+  const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope, rounds: passes.length };
   const open = blockers.filter(([, s]) => !s.enforcedGate && s.action === 'open')
     .map(([k, s]) => s.ledgerId && s.fingerprint && s.ledgerId !== s.fingerprint ? { id: s.ledgerId, fingerprint: s.fingerprint } : s.ledgerId ?? s.fingerprint ?? s.fallbackLabel ?? k);
-  if (open.length) out.open = open;
-  if (ledgers.length) out.ledgers_read = ledgers.length;
-  if (unbound.length) out.unbound = unbound;
-  if (voided.length) out.voided = voided;
-  const fixChecks = Math.max(rowFixChecks, fixCheckStarts.length);
-  if (fixChecks) out.fix_checks = fixChecks;
-  out.rounds = passes.length;
-  const scopedPasses = passes.filter(r => r.scope === 'scoped').length;
-  if (scopedPasses) out.scoped = scopedPasses;
-  const byRole: Record<string, number> = {};
-  let bytes = 0; let measured = false;
+  const fixChecks = Math.max(rowFixChecks, fixCheckStarts.length), scopedPasses = passes.filter(r => r.scope === 'scoped').length;
+  if (unrecorded) out.unrecorded = unrecorded; if (open.length) out.open = open; if (ledgers.length) out.ledgers_read = ledgers.length;
+  if (unbound.length) out.unbound = unbound; if (voided.length) out.voided = voided; if (fixChecks) out.fix_checks = fixChecks; if (scopedPasses) out.scoped = scopedPasses;
+  const byRole: Record<string, number> = {}; let bytes = 0, measured = false;
   for (const row of rows.filter(r => inRun(r) && DISPATCH_SKILLS.includes(r.skill))) {
     for (const d of rowDispatches(row)) { byRole[d.role] = (byRole[d.role] ?? 0) + 1; if (d.bytes !== null) { bytes += d.bytes; measured = true; } }
   }
-  if (Object.keys(byRole).length) out.dispatches = byRole;
-  if (measured) out.est_input_tokens = Math.round(bytes / 4);
+  if (Object.keys(byRole).length) out.dispatches = byRole; if (measured) out.est_input_tokens = Math.round(bytes / 4);
   return out;
 }
 
