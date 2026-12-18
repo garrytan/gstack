@@ -302,6 +302,9 @@ describe('settings hook preserves the resolved settings target', () => {
   test('symlinked gstack-settings-hook resolves sibling runner, lock, and config helpers on mutations', () => {
     const linkDir = path.join(root, 'symlink-bin');
     fs.mkdirSync(linkDir, { recursive: true });
+    // Place a decoy runner beside the symlink (without core.ts) to prove the loop
+    // follows the symlink all the way to the target instead of short-circuiting.
+    fs.writeFileSync(path.join(linkDir, 'gstack-settings-hook-runner.ts'), 'throw new Error("decoy runner");\n');
     const hookLink = path.join(linkDir, 'gstack-settings-hook');
     fs.symlinkSync(hook, hookLink);
 
@@ -314,12 +317,13 @@ describe('settings hook preserves the resolved settings target', () => {
     const afterAdd = JSON.parse(fs.readFileSync(target, 'utf8'));
     expect(afterAdd.hooks.Stop).toHaveLength(1);
 
-    // Seed a live plan-tune hook and opt out via gstack-config in GSTACK_STATE_ROOT;
-    // prune-stale --repoint must resolve sibling gstack-config from the symlink target dir.
+    // Seed a live plan-tune hook matching KNOWN_HOOKS['question-log-hook'] and opt out
+    // via gstack-config in GSTACK_STATE_ROOT; prune-stale --repoint must resolve sibling
+    // gstack-config from the symlink target dir, then repoint once opt-out is cleared.
     const oldRoot = path.join(root, 'old-root');
     const newRoot = path.join(root, 'new-root');
-    const liveHook = path.join(oldRoot, 'plan-tune/bin/question-log-hook');
-    const newHook = path.join(newRoot, 'plan-tune/bin/question-log-hook');
+    const liveHook = path.join(oldRoot, 'hosts/claude/hooks/question-log-hook');
+    const newHook = path.join(newRoot, 'hosts/claude/hooks/question-log-hook');
     fs.mkdirSync(path.dirname(liveHook), { recursive: true });
     fs.mkdirSync(path.dirname(newHook), { recursive: true });
     fs.writeFileSync(liveHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -329,21 +333,33 @@ describe('settings hook preserves the resolved settings target', () => {
     fs.mkdirSync(stateRoot, { recursive: true });
     fs.writeFileSync(path.join(stateRoot, 'config.yaml'), 'plan_tune_hooks: no\n');
 
+    const ptMatcher = '(AskUserQuestion|mcp__.*__AskUserQuestion)';
     const ptAdd = spawnSync(
       'bash',
-      [hookLink, 'add-event', '--event', 'PostToolUse', '--matcher', 'AskUserQuestion', '--command', liveHook, '--source', 'plan-tune-cathedral'],
+      [hookLink, 'add-event', '--event', 'PostToolUse', '--matcher', ptMatcher, '--command', liveHook, '--source', 'plan-tune-cathedral'],
       { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
     );
     expect(ptAdd.status, `stdout=${ptAdd.stdout}\nstderr=${ptAdd.stderr}`).toBe(0);
 
-    const prune = spawnSync(
+    const pruneOptOut = spawnSync(
       'bash',
       [hookLink, 'prune-stale', '--repoint', newRoot],
       { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
     );
-    expect(prune.status, `stdout=${prune.stdout}\nstderr=${prune.stderr}`).toBe(0);
-    const afterPrune = JSON.parse(fs.readFileSync(target, 'utf8'));
-    expect(afterPrune.hooks.PostToolUse[0].hooks[0].command).toBe(liveHook);
+    expect(pruneOptOut.status, `stdout=${pruneOptOut.stdout}\nstderr=${pruneOptOut.stderr}`).toBe(0);
+    const afterOptOut = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterOptOut.hooks.PostToolUse[0].hooks[0].command).toBe(liveHook);
+
+    // Positive control: clearing the opt-out repoints the same hook to newHook.
+    fs.writeFileSync(path.join(stateRoot, 'config.yaml'), 'plan_tune_hooks: yes\n');
+    const pruneEnabled = spawnSync(
+      'bash',
+      [hookLink, 'prune-stale', '--repoint', newRoot],
+      { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(pruneEnabled.status, `stdout=${pruneEnabled.stdout}\nstderr=${pruneEnabled.stderr}`).toBe(0);
+    const afterEnabled = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterEnabled.hooks.PostToolUse[0].hooks[0].command).toBe(newHook);
   });
 
   test('relative symlink hop inside a symlinked directory resolves physically past decoy sibling bin', () => {

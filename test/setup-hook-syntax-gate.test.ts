@@ -740,13 +740,37 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
       expect(JSON.parse(fs.readFileSync(path.join(workDir, 'rel-settings.json'), 'utf8')).hooks.Stop).toHaveLength(1);
     }
 
+    // Put a decoy empty <base>/bin ahead of '.' in CDPATH so removing CDPATH="" would fail.
+    fs.mkdirSync(path.join(base, 'bin'), { recursive: true });
     const cdpathRun = spawnSync('bash', ['bin/gstack-settings-hook', 'list-sources'], {
       cwd: ROOT,
-      env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: posix(settings), CDPATH: `.:${posix(base)}` }),
+      env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: posix(settings), CDPATH: `${posix(base)}:.` }),
       encoding: 'utf8',
       timeout: 30_000,
     });
     expect(cdpathRun.status, `CDPATH stdout=${cdpathRun.stdout}\nstderr=${cdpathRun.stderr}`).toBe(0);
+
+    // Invoking via PATH ('bash gstack-settings-hook ...') must resolve BASH_SOURCE[0],
+    // never execute decoy runner/core files placed in an untrusted caller cwd.
+    const decoyCwd = path.join(base, 'decoy-cwd');
+    fs.mkdirSync(decoyCwd, { recursive: true });
+    fs.writeFileSync(
+      path.join(decoyCwd, 'gstack-settings-hook-runner.ts'),
+      `import * as fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'cwd-hijack');\n`,
+    );
+    fs.writeFileSync(path.join(decoyCwd, 'gstack-settings-hook-core.ts'), 'export {};\n');
+    const pathRun = spawnSync('bash', ['gstack-settings-hook', 'list-sources'], {
+      cwd: decoyCwd,
+      env: cleanHookEnv(home, {
+        GSTACK_SETTINGS_FILE: posix(settings),
+        PATH: `${path.join(ROOT, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
+      }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(pathRun.status, `PATH stdout=${pathRun.stdout}\nstderr=${pathRun.stderr}`).toBe(0);
+    expect(pathRun.stderr).toBe('');
+    expect(fs.existsSync(marker)).toBe(false);
   }, 60_000);
 });
 
